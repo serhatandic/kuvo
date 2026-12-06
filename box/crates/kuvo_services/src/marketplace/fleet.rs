@@ -122,17 +122,22 @@ impl MarketplaceService {
         }
         let b = &act.body;
         let result = match action {
-            "connection" | "remote-connection" => return (200, json!(self.connections.fleet_connection_details(&app))),
+            "connection" | "remote-connection" => return (200, json!(self.connections.fleet_connection_details(&app).await)),
             "remote-start" if app.auth == "oauth" => {
                 let Some(port) = b["port"].as_u64().and_then(|p| u16::try_from(p).ok()) else { return no(400, "The browser return address is missing."); };
                 self.connections.start_sign_in_at(&app, port).await
             }
-            "remote-finish" if app.auth == "oauth" => self.connections.finish_remote_sign_in(&app, str_at(b,"attempt"), b).await
-                .map(|problems| json!({"connection":self.connections.connection_state(&app),"problems":problems})),
-            "remote-sign-out" => self.connections.disconnect(&app).map(|()| json!({"connection":self.connections.connection_state(&app),"problems":self.connections.project_apps(None)})),
+            "remote-finish" if app.auth == "oauth" => match self.connections.finish_remote_sign_in(&app, str_at(b,"attempt"), b).await {
+                Ok(problems) => Ok(json!({"connection":self.connections.connection_state(&app).await,"problems":problems})),
+                Err(e) => Err(e),
+            },
+            "remote-sign-out" => match self.connections.disconnect(&app).await {
+                Ok(()) => Ok(json!({"connection":self.connections.connection_state(&app).await,"problems":self.connections.project_apps(None).await})),
+                Err(e) => Err(e),
+            },
             "start" if app.auth == "oauth" => self.connections.start_sign_in(&app).await,
             "status" | "remote-status" if app.auth == "oauth" => {
-                self.connections.sign_in_status(&app, str_at(b, "attempt"))
+                self.connections.sign_in_status(&app, str_at(b, "attempt")).await
             }
             "cancel" | "remote-cancel" if app.auth == "oauth" => self
                 .connections
@@ -167,7 +172,7 @@ impl MarketplaceService {
 
     pub(super) async fn callback_status(&self, app: &InstalledApp, attempt: &str) -> (u16, Value) {
         if let Some(reply) = self.connections.remote_action(app, attempt, "status", None).await { return reply; }
-        self.connections.sign_in_status(app, attempt).map_or_else(conn_pair, |v| (200,v))
+        self.connections.sign_in_status(app, attempt).await.map_or_else(conn_pair, |v| (200,v))
     }
 
     pub(super) async fn callback_cancel(&self, app: &InstalledApp, attempt: &str) -> (u16, Value) {
@@ -179,7 +184,10 @@ impl MarketplaceService {
 
     pub(super) async fn callback_finish(&self, app: &InstalledApp, attempt: &str, address: &str) -> (u16, Value) {
         if let Some(reply) = self.connections.remote_action(app, attempt, "finish", Some(address)).await { return reply; }
-        self.connections.finish_sign_in(app, attempt, address).await.map_or_else(conn_pair, |problems| (200,json!({"connection":self.connections.connection_state(app),"problems":problems})))
+        match self.connections.finish_sign_in(app, attempt, address).await {
+            Ok(problems) => (200, json!({"connection":self.connections.connection_state(app).await,"problems":problems})),
+            Err(e) => conn_pair(e),
+        }
     }
 
     async fn computer_connection(&self, app: &InstalledApp, c: &MarketplaceComputer) -> Connection {

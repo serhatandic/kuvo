@@ -890,7 +890,7 @@ impl MarketplaceService {
         self.refresh_installations().await?;
         // Receiving a signed snapshot is sufficient even if projection's
         // background watcher has not yet woken.
-        self.reconcile(None, &[]);
+        self.reconcile(None, &[]).await;
         if self.files_on_this_box(name) {
             return Err(no(
                 409,

@@ -283,7 +283,18 @@ impl Resident {
 
     pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> { self.changes.subscribe() }
 
-    pub(crate) fn with_vault<T>(&self, work: impl FnOnce(&mut Vault) -> Result<T>) -> Result<T> {
+    /// Work on the vault from outside this module, on the vault's own thread (see `block`): it
+    /// may wait on the Keychain or Kuvo Helper for minutes, and must never hold an async worker.
+    pub(crate) async fn with_vault<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Vault) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.block(move |local| work(&mut local.vault)).await
+    }
+
+    /// The same, for a test that has no runtime to wait on.
+    #[cfg(test)]
+    pub(crate) fn with_vault_now<T>(&self, work: impl FnOnce(&mut Vault) -> Result<T>) -> Result<T> {
         self.with(|local| work(&mut local.vault))
     }
 

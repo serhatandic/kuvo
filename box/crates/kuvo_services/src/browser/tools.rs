@@ -99,8 +99,8 @@ impl ToolServer {
     pub(super) fn help_desktop_version(&self) -> Option<String> {
         crate::mac_app::read(&self.home.join("run"))?.desktop_version
     }
-    pub(super) fn help_apps(&self) -> Option<Vec<Value>> {
-        self.marketplace.get()?.upgrade()?.help_apps()
+    pub(super) async fn help_apps(&self) -> Option<Vec<Value>> {
+        self.marketplace.get()?.upgrade()?.help_apps().await
     }
     pub fn attach(&self, dispatcher: &Dispatcher) {
         let _ = self.dispatcher.set(dispatcher.downgrade());

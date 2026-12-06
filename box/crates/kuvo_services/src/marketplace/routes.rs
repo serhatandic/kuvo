@@ -153,20 +153,29 @@ impl MarketplaceService {
     }
 
     async fn agent_options(&self, agent: &CatalogAgent) -> Value {
-        let missing = missing_apps(agent, &self.catalog, &self.installations, &self.connections);
+        let missing = missing_apps(agent, &self.catalog, &self.installations, &self.connections).await;
         bot_options(agent, self.agent_bots.get().map(AsRef::as_ref), missing).await
     }
 
-    pub fn reconcile(&self, state: Option<&Installations>, discovered: &[PathBuf]) -> Vec<String> {
+    pub async fn reconcile(&self, state: Option<&Installations>, discovered: &[PathBuf]) -> Vec<String> {
         let owned;
         let state = match state {
             Some(s) => s,
             None => match self.installations.read() { Ok(s) => { owned = s; &owned } Err(e) => return vec![e] },
         };
-        let mut p = self.installations.project_skills(Some(state), discovered);
-        p.extend(self.connections.project_apps(Some(&state.apps)));
-        p.extend(project_bot_scopes(&self.bots_dir, state));
+        let mut p = self.project_skills(state, discovered);
+        p.extend(self.connections.project_apps(Some(&state.apps)).await);
+        p.extend(self.project_scopes(state));
         p
+    }
+
+    /// The files-only parts of `reconcile` (a caller on a blocking thread keeps them there).
+    pub(super) fn project_skills(&self, state: &Installations, discovered: &[PathBuf]) -> Vec<String> {
+        self.installations.project_skills(Some(state), discovered)
+    }
+
+    pub(super) fn project_scopes(&self, state: &Installations) -> Vec<String> {
+        project_bot_scopes(&self.bots_dir, state)
     }
 
     /// The main holds the installation list. A member may not have received its latest
@@ -185,8 +194,8 @@ impl MarketplaceService {
         if !value.is_null() {
             self.installations.accept_snapshot(value).await
                 .map_err(|_| no(503, "The integration list changed. Try again in a moment."))?;
-            self.connections.project_apps(None);
-            self.connections.clean_removed_connections();
+            self.connections.project_apps(None).await;
+            self.connections.clean_removed_connections().await;
         }
         Ok(())
     }
@@ -205,12 +214,13 @@ impl MarketplaceService {
 
     /// The help tool reads only the locally known installation list and connection
     /// states. It does not refresh, project credentials, or forward a desktop route.
-    pub(crate) fn help_apps(&self) -> Option<Vec<Value>> {
+    pub(crate) async fn help_apps(&self) -> Option<Vec<Value>> {
         let state = self.read_state().ok()?;
-        Some(state.apps.iter().map(|app| json!({
-            "name": app.title,
-            "connection": self.connections.connection_state(app),
-        })).collect())
+        let mut apps = Vec::with_capacity(state.apps.len());
+        for app in &state.apps {
+            apps.push(json!({ "name": app.title, "connection": self.connections.connection_state(app).await }));
+        }
+        Some(apps)
     }
 
     fn files_on_this_box(&self, id: &str) -> bool {
@@ -228,8 +238,8 @@ impl MarketplaceService {
         })
     }
 
-    fn app_card(&self, app: &InstalledApp, installed: bool, details: bool) -> Value {
-        let conn = installed.then(|| self.connections.connection_state(app));
+    async fn app_card(&self, app: &InstalledApp, installed: bool, details: bool) -> Value {
+        let conn = if installed { Some(self.connections.connection_state(app).await) } else { None };
         let logo = (app.logo.is_some() || (app.origin == "catalog" && self.catalog.offered_apps().iter().any(|a| a.id == app.id)))
             .then(|| format!("{ROOT}/apps/{}/logo", app.id));
         let status = match (installed, conn) {
@@ -359,7 +369,7 @@ impl MarketplaceService {
         let mut apps: Vec<Value> = futures_util::stream::iter(app_list.into_iter().map(|app| {
             let installed = confirmed_apps.iter().any(|x| x.id == app.id);
             async move {
-                let mut card = self.app_card(&app, installed, false);
+                let mut card = self.app_card(&app, installed, false).await;
                 if installed { self.checklist_card(&app, &mut card).await; }
                 card
             }
@@ -627,15 +637,15 @@ impl MarketplaceService {
 
         match res {
             SaveOutcome::Saved { state, receipt } => {
-                let mut out = json!({ "problems": self.reconcile(Some(&state), &[]) });
+                let mut out = json!({ "problems": self.reconcile(Some(&state), &[]).await });
                 if matches!(item, "remove-app" | "save-app" | "replace-app") {
-                    self.connections.clean_removed_connections();
+                    self.connections.clean_removed_connections().await;
                 }
                 if let Some(r) = receipt { out["receipt"] = r; }
                 (200, out)
             }
             SaveOutcome::Done { status: 200, mut value } => {
-                if let Some(m) = value.as_object_mut() { m.insert("problems".into(), json!(self.reconcile(None, &[]))); }
+                if let Some(m) = value.as_object_mut() { m.insert("problems".into(), json!(self.reconcile(None, &[]).await)); }
                 (200, value)
             }
             SaveOutcome::Done { status, value } => (status, value),
@@ -684,17 +694,17 @@ impl MarketplaceService {
                         return no(409, &format!("{} couldn’t confirm the removal. Check Marketplace again before retrying.", p.name));
                     }
                 }
-                if accepted && matches!(item,"edit-skill"|"adopt-skill") { self.reconcile(None,&[]); }
+                if accepted && matches!(item,"edit-skill"|"adopt-skill") { self.reconcile(None,&[]).await; }
                 if changes_app && (accepted || item == "remove-app") {
-                    self.connections.project_apps(None);
-                    self.connections.clean_removed_connections();
+                    self.connections.project_apps(None).await;
+                    self.connections.clean_removed_connections().await;
                 }
             }
             return result;
         }
         let (st, mut val) = self.shared_mutation(item, &body).await;
         if st == 200 && !places.is_empty() && let Some(m) = val.as_object_mut() {
-            m.insert("problems".into(), json!(self.reconcile(None, places)));
+            m.insert("problems".into(), json!(self.reconcile(None, places).await));
         }
         (st, val)
     }
@@ -781,7 +791,7 @@ impl MarketplaceService {
     }
 
     async fn add_agent_local(&self, agent: &CatalogAgent, body: &Value) -> (u16, Value) {
-        let problems = self.reconcile(None, &[]);
+        let problems = self.reconcile(None, &[]).await;
         if !problems.is_empty() { return no(409, &problems[0]); }
         let model = body.get("model").filter(|m| m.get("id").is_some_and(Value::is_string) && m.get("providerID").is_some_and(Value::is_string));
         let model_ok = model.is_some_and(|m| str_at(m, "providerID") != "auto");
@@ -810,7 +820,15 @@ impl MarketplaceService {
         }
         let state = match self.read_state() { Ok(s) => s, Err(e) => return e };
         let here = if self.is_mac { "this Mac" } else { "this machine" };
-        if agent.apps.iter().any(|id| !state.apps.iter().any(|a| a.id == *id && self.connections.connection_state(a) == "ready")) {
+        let mut all_ready = true;
+        for id in &agent.apps {
+            let ready = match state.apps.iter().find(|a| a.id == *id) {
+                Some(a) => self.connections.connection_state(a).await == "ready",
+                None => false,
+            };
+            if !ready { all_ready = false; break; }
+        }
+        if !all_ready {
             return no(409, &format!("Connect the required apps on {here} before adding this agent."));
         }
         if agent.skills.iter().any(|id| !state.skills.iter().any(|s| s.name == *id)) {
@@ -1234,7 +1252,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                 let Some(a) = inst.cloned().or_else(|| s.catalog_app(&id)) else {
                     return reply(no(404, "This integration is no longer installed. Refresh Marketplace."));
                 };
-                let mut card = s.app_card(&a, inst.is_some(), true);
+                let mut card = s.app_card(&a, inst.is_some(), true).await;
                 if inst.is_some() { s.checklist_card(&a, &mut card).await; }
                 reply((200, card))
             }
@@ -1249,7 +1267,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                 let result = s.add_catalog_app(&a, &b).await;
                 if result.0 == 200 && a.auth == "open" {
                     if let Ok(kept) = s.require_app(&a.id) {
-                        if let Err(e) = s.connections.enable_here(&kept) { return reply(conn_pair(e)); }
+                        if let Err(e) = s.connections.enable_here(&kept).await { return reply(conn_pair(e)); }
                     }
                 }
                 result
@@ -1300,14 +1318,14 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                     let started = s.connections.start_sign_in(&app).await.map_err(|e| pair_refusal(conn_pair(e)))?;
                     return Ok(RouteReply::json_as_kept::<202>(started));
                 }
-                if app.auth == "token" { s.connections.connect_token(&app, str_at(&b, "token")).map_err(|e| pair_refusal(conn_pair(e)))?; }
-                Ok(RouteReply::json_as_kept::<200>(json!({ "connection": s.connections.connection_state(&app), "problems": s.connections.project_apps(None) })))
+                if app.auth == "token" { s.connections.connect_token(&app, str_at(&b, "token")).await.map_err(|e| pair_refusal(conn_pair(e)))?; }
+                Ok(RouteReply::json_as_kept::<200>(json!({ "connection": s.connections.connection_state(&app).await, "problems": s.connections.project_apps(None).await })))
             }
         });
     }
-    reg!(routes, svc, post_kuvo_marketplace_apps_id_disconnect::Spec, app, |s, app, _q, _b| match s.connections.disconnect(&app) {
+    reg!(routes, svc, post_kuvo_marketplace_apps_id_disconnect::Spec, app, |s, app, _q, _b| match s.connections.disconnect(&app).await {
         Err(e) => conn_pair(e),
-        Ok(()) => (200, json!({ "connection": s.connections.connection_state(&app), "problems": s.connections.project_apps(None) })),
+        Ok(()) => (200, json!({ "connection": s.connections.connection_state(&app).await, "problems": s.connections.project_apps(None).await })),
     });
     reg!(routes, svc, post_kuvo_marketplace_apps_id_remove::Spec, id(false), |s, id, _q, b| s.remove_app_scope(&id, str_at(&b,"scope")).await);
     reg!(routes, svc, post_kuvo_marketplace_apps_id_rename::Spec, id(false), |s, id, _q, b| s.rename_app(&id, &b).await);
