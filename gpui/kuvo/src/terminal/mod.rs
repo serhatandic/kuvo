@@ -471,6 +471,13 @@ impl TerminalView {
         cx.emit(TerminalEvent::Restart);
     }
 
+    /// Its shell made again where it never started (its computer is back: woken, #5065).
+    pub fn start_if_never_started(&mut self, cx: &mut Context<Self>) {
+        if !self.started && matches!(self.state, TerminalState::Unavailable(_) | TerminalState::Ended(_)) {
+            self.try_again(cx);
+        }
+    }
+
     /// Asks for a shell again in place (one that couldn't start, or a computer that can't be
     /// reached for one yet, which may have been updated since).
     fn try_again(&mut self, cx: &mut Context<Self>) {

@@ -432,7 +432,9 @@ label), shown where the user acted; the row says only `Waking…` meanwhile. Try
 `POST kuvo/computers/:key/connect`. An ended plan stays listed while its data can be exported, with
 `sandbox.line` (`tone: urgent` in its last three days, `short` where there's little room) and `sandbox.banner`; `exportLabel` only where
 this box holds the account, else `exportNote`; `resubscribeLabel` only where the plan is on sale to the
-account (sales open and the plan available, as a grant makes it). A granted plan has `sandbox.grant`
+account (sales open and the plan available, as a grant makes it); `heading` (drawn under its name on
+its page, in red) only in its last days and not while an export runs. The panel's Files, file and
+terminal tabs say a wake as the conversation does. A granted plan has `sandbox.grant`
 (on its subscription's sandbox too), and no Change or Cancel is drawn for it; nor for an ended one.
 A rented computer is on standby only while its plan runs; one whose plan ended is never woken.
 `GET kuvo/account/rentals/:id/export/file` (`rental.export.file`, this computer's app only) streams

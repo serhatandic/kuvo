@@ -2942,12 +2942,14 @@ impl Workspace {
             .cloned();
         // (Its computer by name, as its composer's chip says it, for a side chat's.)
         let on = view.and_then(|view| view.read(cx).composer().read(cx).session_on_name().map(str::to_owned));
+        let waking = view.map(|view| view.read(cx).waking().clone());
         let shown = key.as_ref().and_then(|key| self.panel_shown_later.remove(key));
         let bot = self.bot_chat().is_some();
         let shown_opens = shown.is_some();
         self.panel.update(cx, |panel, cx| {
             panel.set_conversation_on(key, place, elsewhere, bot, cx);
             panel.set_computer_named(on, cx);
+            panel.set_waking(waking, cx);
             match shown {
                 Some((_, Some(folder))) => panel.reveal_folder(&folder, cx),
                 Some((kind, None)) => panel.open(kind, cx),

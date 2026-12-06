@@ -247,6 +247,14 @@ impl FilesView {
         cx.notify();
     }
 
+    /// Reads every folder that couldn't be read again (its computer is back: woken, #5065).
+    pub fn retry_unread(&mut self, cx: &mut Context<Self>) {
+        let unread: Vec<String> = self.folders.iter().filter(|(_, read)| matches!(read, Read::Failed(_) | Read::Unreadable(_))).map(|(folder, _)| folder.clone()).collect();
+        for folder in unread {
+            self.retry(&folder, cx);
+        }
+    }
+
     /// Reads a folder that couldn't be read again.
     pub fn retry(&mut self, folder: &str, cx: &mut Context<Self>) {
         self.folders.insert(folder.to_owned(), Read::Loading);

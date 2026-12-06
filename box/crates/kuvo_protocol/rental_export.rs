@@ -42,7 +42,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             ("granted", serde_json::json!("bool")),
             ("standby", serde_json::json!({"object":{"words":"string"}})),
             ("line", serde_json::json!({"object":{"words":"string","short?":"string","tone":{"oneOf":[{"literal":"quiet"},{"literal":"urgent"}]}}})),
-            ("banner", serde_json::json!({"object":{"title":"string","deletesAt":"string","fileName":"string","exportLabel?":"string","exportNote?":"string","resubscribeLabel?":"string"}})),
+            ("banner", serde_json::json!({"object":{"title":"string","deletesAt":"string","fileName":"string","exportLabel?":"string","exportNote?":"string","resubscribeLabel?":"string","heading?":"string"}})),
             ("export", export_shape()),
             ("grant", serde_json::json!({"object":{"title":"string","words":"string"}})),
         ])?;
