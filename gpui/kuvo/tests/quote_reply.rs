@@ -158,14 +158,18 @@ fn ask_in_side_chat_opens_a_new_side_chat_with_the_words_quoted(cx: &mut TestApp
     select(&view, "When the server", "(the email is taken)", cx);
     click(cx, "selection-side-chat");
     let side = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).side_chat()).expect("a side chat, open in the panel");
-    assert_eq!(side.read_with(cx, |side, _| side.quoted().map(str::to_owned)).as_deref(), Some("When the server answers 409 (the email is taken)"));
-    assert!(shows(cx, "side-chat-quote-0"), "the quote over its field");
+    assert_eq!(side.read_with(cx, |side, cx| side.quoted(cx)), ["When the server answers 409 (the email is taken)"]);
+    assert!(shows(cx, "quote-0"), "the quote over its field");
     assert!(view.read_with(cx, |view, _| view.selected_text().is_empty()), "the selection let go");
     // Asked: the question goes with the quote ahead of it.
     cx.simulate_input("Which status code is right?");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    let asked = stand_in.seen_at("POST", "kuvo/agents/api/kuvo/btw/ses_signup").last().and_then(|seen| seen.body.clone());
+    // (A side chat of its own: its first message goes to it, the quote ahead of its words.)
+    let started = stand_in.starts().last().cloned().expect("a side chat started");
+    assert_eq!(started["side"], serde_json::json!("ses_signup"));
+    let side = started["session"].as_str().unwrap().to_owned();
+    let asked = stand_in.seen_at("POST", &format!("kuvo/sessions/{side}/send")).last().and_then(|seen| seen.body.clone());
     let asked = asked.map(|body| body.to_string()).unwrap_or_default();
     assert!(asked.contains("> When the server answers 409 (the email is taken)\\n\\nWhich status code is right?"), "{asked}");
 }

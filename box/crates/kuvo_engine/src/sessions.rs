@@ -18,6 +18,10 @@ use serde_json::{Map, Value, json};
 
 use crate::{Engine, api};
 
+/// The note naming the conversation a side chat is kept beside (`kuvo.sideOf`): a session of its
+/// own, in that conversation's folder, listed only with it.
+pub const SIDE_OF: &str = "sideOf";
+
 #[derive(Deserialize, PartialEq)]
 pub(crate) struct Session {
     pub id: String,
@@ -60,6 +64,11 @@ impl Session {
 
     pub(crate) fn notes(&self) -> Option<&Map<String, Value>> {
         self.metadata.get("kuvo")?.as_object()
+    }
+
+    /// The conversation it's a side chat of (`kuvo.sideOf`), for one started on the side.
+    pub(crate) fn side_of(&self) -> Option<&str> {
+        self.notes()?.get(SIDE_OF)?.as_str().filter(|id| !id.is_empty())
     }
 
     pub(crate) fn directory(&self) -> &str {
@@ -169,6 +178,7 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
         }
     });
     let local = engine.clone();
+    let listed = list.clone();
     routes.register::<move_project::Spec, _, _>(Access::Any, move |call| {
         let engine = local.clone();
         let list = list.clone();
@@ -261,6 +271,7 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
     let local = engine.clone();
     routes.register::<delete::Spec, _, _>(Access::Any, move |call| {
         let engine = local.clone();
+        let list = listed.clone();
         async move {
             let id = id(&call)?;
             let given = body(&call).unwrap_or_default();
@@ -292,6 +303,7 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
                     return Err(stale());
                 }
                 forget(&engine, &id).await;
+                delete_sides(&engine, &list, &id).await;
                 return Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?));
             }
             // (One that isn't here is gone already, unless the client read it as it was.)
@@ -305,6 +317,18 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
             Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?))
         }
     });
+}
+
+/// A deleted conversation's side chats go with it.
+async fn delete_sides(engine: &Engine, list: &crate::LocalSessions, main: &str) {
+    let sides = list.catalog().sides(main).into_iter().map(|(id, _)| id.to_owned()).collect::<Vec<_>>();
+    for side in sides {
+        let Ok(Some((source, _))) = engine.agent_session(&side).await else { continue };
+        match source.delete(&side).await {
+            Ok(_) => forget(engine, &side).await,
+            Err(error) => eprintln!("Kuvo could not delete side chat {side} with its conversation: {error}"),
+        }
+    }
 }
 
 fn stale() -> Refusal {

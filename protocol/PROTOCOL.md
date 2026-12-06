@@ -716,6 +716,18 @@ words.
   Vectors: `vectors/session-lists.json`.
 - A session marked `kuvo.branchedFrom`, `kuvo.startedBy` or, on one from before handoffs went,
   `kuvo.handoffFrom` shows under that conversation when both are in the same list, newest first. A subagent is never grouped this way.
+- **Side chats.** A side chat is a session of its own, started with `POST kuvo/sessions {side}` on
+  the box of the conversation it's beside: in that conversation's folder, on its model unless
+  another is named (`kuvo/models/offered?side=` offers it so), marked `kuvo.sideOf`, `hidden` in
+  the lists, and listed only by `kuvo/sessions/:id/sides`. It runs as any session (tools, pictures,
+  asks, Stop); its own instructions name the conversation, which it reads as it is now with
+  `read_conversation`. It never writes into it (`send_message` to it is refused) and goes when it's
+  deleted. A client shows its tabs beside that conversation, never in a sidebar list: closing one
+  archives it, and the tabs of those not archived come back as the conversation opens. Its asks
+  and notices open that conversation with its tab.
+  Compatibility: the side questions before them (`btw.*`, kept in `agents/side-questions.json`)
+  are gone. They were one-off answers with no session to carry on in, so a box with side chats
+  neither reads nor shows them; the file stays for a box from before, which still answers them.
   A client with a conversation open follows `kuvo.carriedTo` when it's archived: the new
   conversation takes its place, draft and all.
 - **Read state is the box's.** A session is unread while `time.idle` is later than `time.viewed`.

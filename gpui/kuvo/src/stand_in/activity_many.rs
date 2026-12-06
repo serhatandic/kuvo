@@ -92,12 +92,10 @@ fn the_rest(stand_in: &StandIn, session: &str, sessions: Vec<Value>, now: f64) {
         "started": now - (ix as f64 + 2.) * 600_000., "ended": now - (ix as f64 + 1.) * 600_000.,
         "state": "finished", "model": DONE_MODELS[ix % DONE_MODELS.len()],
     })).collect());
-    stand_in.set_side_questions(session, (0..MANY).map(|ix| json!({
-        "id": format!("q_many_{ix:03}"),
-        "question": format!("Why does the {} still behave differently on the narrow layout than on the wide one? ({ix})", topic(ix)),
-        "asked": now - (ix as f64 + 2.) * 120_000., "answered": now - (ix as f64 + 1.) * 120_000.,
-        "state": "answered", "answer": "Because the narrow layout reads its own copy of the settings.",
-    })).collect());
+    for ix in 0..MANY {
+        let title = format!("Why does the {} still behave differently on the narrow layout than on the wide one? ({ix})", topic(ix));
+        stand_in.add_side_chat(session, &format!("ses_many_side{ix:03}"), &title, false, Vec::new(), now - (ix as f64 + 1.) * 120_000.);
+    }
     // (Its box counts them all, and its pictures apart.)
     stand_in.enable_output_kind_filter();
     outputs(stand_in, session);

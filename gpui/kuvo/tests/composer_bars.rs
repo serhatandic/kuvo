@@ -1225,12 +1225,12 @@ fn customize_chooses_the_cards_sections_and_the_box_keeps_them(cx: &mut TestAppC
     let stand_in = StandIn::at(Replies::Never, NOW);
     running(&stand_in);
     made(&stand_in);
-    stand_in.set_side_questions("ses_signup", vec![json!({ "id": "q1", "question": "Why twice?", "asked": NOW - 60_000.0, "answered": NOW - 50_000.0, "state": "answered", "answer": "Blur and submit." })]);
+    stand_in.add_side_chat("ses_signup", "ses_side_q1", "Why twice?", false, Vec::new(), NOW - 50_000.0);
     let (workspace, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "activity-outputs-header") && shown(cx, "activity-processes-header"), "what's live and Outputs show at first");
     assert!(!shown(cx, "activity-side-chats-header"), "side chats wait until chosen");
-    let threads = "kuvo/agents/api/kuvo/btw/ses_signup/threads";
+    let threads = "kuvo/sessions/ses_signup/sides";
     assert!(stand_in.seen_at("GET", threads).is_empty(), "a hidden section reads nothing");
 
     click(cx, "activity-customize");
@@ -1471,7 +1471,7 @@ fn activity_caps_every_section_and_lists_all_of_one_apart(cx: &mut TestAppContex
 
     for (first, sixth, all) in [
         ("activity-session-ses_many_004", "activity-session-ses_many_005", "activity-show-all-sessions"),
-        ("activity-side-chat-q_many_004", "activity-side-chat-q_many_005", "activity-show-all-side-chats"),
+        ("activity-side-chat-ses_many_side004", "activity-side-chat-ses_many_side005", "activity-show-all-side-chats"),
         ("activity-process-sh_many_004", "activity-process-sh_many_005", "activity-show-all-processes"),
     ] {
         assert!(shown(cx, first) && !shown(cx, sixth), "{all}: the first five");
@@ -1500,7 +1500,7 @@ fn activity_caps_every_section_and_lists_all_of_one_apart(cx: &mut TestAppContex
     assert!(shown(cx, "activity-all-sessions") && shown(cx, "activity-session-ses_many_005"));
     click(cx, "activity-all-back");
     click(cx, "activity-show-all-side-chats");
-    assert!(shown(cx, "activity-all-side-chats") && shown(cx, "activity-side-chat-q_many_005"));
+    assert!(shown(cx, "activity-all-side-chats") && shown(cx, "activity-side-chat-ses_many_side005"));
 }
 
 /// A bot's card at the smallest window (720 px, #5314): the chat keeps its narrowest beside it; the

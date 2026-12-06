@@ -3487,6 +3487,12 @@ impl Workspace {
     /// The Library's "Show in conversation": the conversation, brought to the message once it's there.
     pub fn open_session_at(&mut self, session: &str, message: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.opening_session = None;
+        // A side chat (a notice of its ask, say) opens beside its conversation, in its tab.
+        if let Some(main) = self.listing.facts(session).and_then(|facts| facts.side_of.clone()).filter(|main| main != session) {
+            self.open_session_at(&main, None, window, cx);
+            self.arrive(panel::Arrival::SideChat(session.to_owned()), cx);
+            return;
+        }
         // A row or a session just started here already has the box's address. Links can arrive
         // before the merged list, so ask the nearest box where to open one it hasn't listed yet.
         if self.live && self.listing.facts(session).is_none() && !self.started_on.contains_key(session) {

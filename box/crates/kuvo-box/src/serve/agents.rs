@@ -39,7 +39,6 @@ pub(super) mod background;
 pub(super) mod rows;
 pub(super) mod sessions;
 pub(super) mod shells;
-pub(super) mod side_questions;
 pub(super) mod tools;
 pub(super) mod turns;
 
