@@ -10,6 +10,7 @@ agent-tools.own
 agents
 agents.accounts
 agents.edit-resend
+agents.plan
 agents.send-result
 agents.start
 agents.undo.status

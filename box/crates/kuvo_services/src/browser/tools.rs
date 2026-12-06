@@ -344,6 +344,19 @@ impl ToolServer {
         if name == "kuvo_help" {
             return super::help::answer(self, &params["arguments"], cancel).await;
         }
+        // (The list is the conversation's own steps: the box reads it from the call, as it reads
+        // every agent's to-do tool's, and keeps nothing else.)
+        if name == kuvo_store::todos::OWN_TOOL {
+            let todos = params["arguments"]["todos"].as_array();
+            let each_known = todos.is_some_and(|todos| todos.iter().all(|todo| {
+                todo["title"].as_str().is_some_and(|title| !title.trim().is_empty())
+                    && matches!(todo["status"].as_str(), Some("pending" | "in_progress" | "completed" | "blocked"))
+            }));
+            return match each_known {
+                true => text("Updated the to-do list the user sees.", false),
+                false => text("Give `todos`: every item, each with a `title` and a `status` of pending, in_progress, completed or blocked.", true),
+            };
+        }
         let (route, fallback) = if name.starts_with("vault_") {
             (
                 "kuvo/vault/tools",

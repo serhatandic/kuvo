@@ -63,6 +63,9 @@ pub enum Entry {
     Note { id: String, line: String },
     /// A run under way, after what it has said so far.
     Working { title: String },
+    /// Its to-do list, folded into one row after the message it last changed in (all done, put
+    /// away, or left behind), as its box says; it opens to the list (`Fold::Group(key)`).
+    Plan { key: String, plan: Rc<kuvo_box::todo_list::Plan> },
     /// Yours, sent from here and on its way (`Composer::outgoing`): drawn at once as your message,
     /// until the box's copy (by the same id) takes its place. `failed`: why it couldn't go; `waits`:
     /// its box took it while the agent works, and it's read at the agent's next step.
@@ -104,7 +107,7 @@ impl Entry {
             Entry::Working { .. } => "working",
             Entry::Message(message) => message.id(),
             Entry::TurnEnd { id, .. } | Entry::Outgoing { id, .. } | Entry::Note { id, .. } => id,
-            Entry::Words { key, .. } | Entry::Steps { key, .. } | Entry::Sent { key, .. } => key,
+            Entry::Words { key, .. } | Entry::Steps { key, .. } | Entry::Sent { key, .. } | Entry::Plan { key, .. } => key,
         }
     }
 
@@ -157,11 +160,30 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
     let mut summarizing: Option<String> = None;
     // The group the agent's steps go on in: until anything else shows.
     let mut group: Option<usize> = None;
+    // Its to-do lists' rows, where its box folds them: each after the message it last changed in
+    // (those before the newest, and the newest once it's folded).
+    let mut plans: Vec<Rc<kuvo_box::todo_list::Plan>> = match conversation.plan.take() {
+        Some(mut newest) => {
+            let mut folded: Vec<_> = std::mem::take(&mut newest.earlier).into_iter().map(Rc::new).collect();
+            if newest.shows == kuvo_box::todo_list::Shows::Row {
+                folded.push(Rc::new(newest));
+            }
+            folded
+        }
+        None => Vec::new(),
+    };
     for message in std::mem::take(&mut conversation.messages) {
         let revision = conversation.revision(message.id());
         if let Message::Assistant(step) = message {
+            let here: Vec<_> = plans.iter().filter(|plan| plan.at == step.id).cloned().collect();
+            plans.retain(|plan| plan.at != step.id);
             if shows(&step) {
                 agent_rows(Rc::new(step), revision, &mut group, &mut rows, &mut revisions);
+            }
+            for plan in here {
+                group = None;
+                revisions.push(plan_revision(&plan));
+                rows.push(Entry::Plan { key: format!("plan-{}", plan.id), plan });
             }
             continue;
         }
@@ -212,6 +234,15 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
         revisions.push(0);
     }
     (rows, revisions)
+}
+
+/// A to-do row's revision: another as its list changes, so it's drawn again.
+fn plan_revision(plan: &kuvo_box::todo_list::Plan) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    (&plan.id, &plan.row, plan.ended, plan.done, plan.total).hash(&mut hash);
+    plan.items.iter().for_each(|item| (&item.title, item.state == kuvo_box::todo_list::State::Done, item.blocked).hash(&mut hash));
+    hash.finish() >> 2
 }
 
 /// The rows of one of the agent's steps: its words, each run of them a row, and what it did between
@@ -471,6 +502,11 @@ pub fn render(
         Entry::TurnEnd { line, danger, .. } => turn_end(line, *danger, cx),
         Entry::Note { id, line } => note_line(id, line, cx),
         Entry::Working { title } => working(title, cx),
+        Entry::Plan { key, plan } => {
+            let fold = Fold::Group(key.clone());
+            let opened = open.contains(&fold);
+            crate::todo_list::row(key, plan, opened, Rc::new(move |_: &mut Window, cx: &mut App| toggle(fold.clone(), cx)), cx)
+        }
     };
     frame_with(ix, entry.key(), body, matches!(entry, Entry::Working { .. }), actions)
 }

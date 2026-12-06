@@ -25,6 +25,7 @@
   "background.rs:command_output GET command.shell_route(&format!(\"/output?limit={limit}{cursor}\"))": "api/shell/:id/output kuvo/agents/api/shell/:id/output",
   "browser_view.rs:open_browser_view GET ROUTE": "kuvo/browser/view",
   "client.rs:edit_resend POST route": "kuvo/agents/api/session/:id/edit-resend",
+  "client.rs:dismiss_plan POST route": "kuvo/agents/api/session/:id/plan/dismiss",
   "client.rs:merged_sessions_at_once GET sessions::MERGED_SESSIONS_ROUTE": "kuvo/setup/sessions/list/events",
   "client.rs:get GET path": "-",
   "client.rs:take_action POST action.route.clone()": "kuvo/devices/pair kuvo/agents/start",

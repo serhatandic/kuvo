@@ -75,6 +75,14 @@ impl ToolWords {
         if !messages.iter().any(|row| row["type"] == "assistant") {
             return;
         }
+        // A to-do step is never a step of its own: the conversation's list says it (`plan`).
+        for row in messages.iter_mut().filter(|row| row["type"] == "assistant") {
+            if let Some(content) = row.get_mut("content").and_then(Value::as_array_mut) {
+                content.retain(|step| {
+                    step["type"] != "tool" || !step["name"].as_str().is_some_and(kuvo_store::todos::is_todo_tool)
+                });
+            }
+        }
         let settings = kuvo_store::settings::value_async(&engine.home, engine.is_mac_box().await).await
             .unwrap_or_default();
         let servers = Servers::new(&settings);
