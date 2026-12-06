@@ -2232,6 +2232,68 @@ test("scheduled keepers switch independently with a mixed earlier released resid
   }
 });
 
+// Releases before the independent updater (beta.60 and earlier) learn a release from their main
+// computer, not from its channel. Once the main runs this build it sends no packs, only what it runs.
+test("a released computer that was off while its main updated takes the release its main runs", { timeout: 300000 }, async t => {
+  const binary = boxBinary();
+  const older = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+  if (process.platform === "win32" || !older) return t.skip("Requires the earlier released Unix Rust executable");
+  const { main, member } = await pairedUpdateComputers(t);
+  const version = "0.8.0", previous = "0.8.0-beta.57", engine = "2.2.6";
+  const initial = `versions/${previous}-000000000000/bin`;
+  const native = fs.readFileSync(releaseProgram(binary));
+  const source = path.join(main.env.HOME, "pack");
+  const contents = { "bin/kuvo-box": native, "bin/box-version": Buffer.from(version + "\n") };
+  for (const [file, bytes] of Object.entries(contents)) write(path.join(source, file), bytes, { mode: 0o700 });
+  write(path.join(source, "box.json"), encode({ kuvo: "box/1", version, launch: "rust", engine,
+    files: Object.fromEntries(Object.entries(contents).map(([file, bytes]) => [file, digest(bytes)])) }));
+  const archive = path.join(main.env.HOME, "pack.tar");
+  assert.equal(spawnSync("tar", ["cf", archive, "-C", source, "box.json", "bin"], { timeout: 90000 }).status, 0);
+  const offer = await fixtureReleaseFeed(t, gzipSync(fs.readFileSync(archive), { level: 1 }));
+  // The returning computer's own channel names nothing newer.
+  const empty = createServer((_req, res) => res.writeHead(404).end());
+  empty.listen(0, "127.0.0.1");
+  await once(empty, "listening");
+  t.after(() => { empty.closeAllConnections(); empty.close(); });
+  const selected = `versions/${version}-${offer.hash.slice(0, 12)}/bin`;
+  const env = peer => ({ ...peer.env, KUVO_HOME: peer.home, ...offer.updateEnv,
+    ...(peer === member && { KUVO_TEST_RELEASE_FEED: `http://127.0.0.1:${empty.address().port}/boxes.json` }) });
+  const program = peer => peer === member ? older : binary.file;
+  const control = (peer, ...args) => spawnSync(program(peer), ["keep", ...args], { env: env(peer), cwd: peer.home, encoding: "utf8", timeout: 30000 });
+  const active = peer => fs.readFileSync(path.join(peer.home, "active-release"), "utf8").trim();
+  const confirmed = peer => active(peer) === selected && !fs.existsSync(path.join(peer.home, "run/previous"));
+  for (const peer of [main, member]) {
+    write(path.join(peer.home, initial, "kuvo-box"), peer === member ? fs.readFileSync(older) : native, { mode: 0o700 });
+    write(path.join(peer.home, initial, "box-version"), previous + "\n");
+    write(path.join(peer.home, initial, "..", "box.json"), encode({ kuvo: "box/1", version: previous, launch: "rust", engine }));
+    const chosen = control(peer, "select", initial);
+    assert.equal(chosen.status, 0, chosen.stderr);
+  }
+  const keepers = new Map();
+  const start = peer => keepers.set(peer, launch(program(peer), ["keep"], env(peer), peer.home));
+  const diagnostics = () => [...keepers].map(([peer, keeper]) => [keeper.log(), ...["update.json", "fleet-cannot.json", "serve.log"].map(name => {
+    const file = path.join(peer.home, "run", name);
+    return fs.existsSync(file) ? `${name}: ${fs.readFileSync(file, "utf8").slice(-2000)}` : `${name}: none`;
+  })].join("\n")).join("\n---\n");
+  try {
+    start(main);
+    await until(() => confirmed(main), diagnostics, releaseReturnMs);
+    assert.equal(active(member), initial);
+    const back = performance.now();
+    start(member);
+    await until(() => confirmed(member), diagnostics, releaseReturnMs);
+    t.diagnostic(`the returning computer took its main's release in ${Math.round(performance.now() - back)} ms`);
+    assert.ok(offer.downloaded() >= 2, "each computer fetched the signed pack itself");
+    const serving = readJSON(path.join(member.home, "run/serve.json"));
+    assert.equal((await request(serving, "GET", "kuvo/update")).json.version, version);
+  } finally {
+    for (const [peer, keeper] of keepers) {
+      control(peer, "off");
+      await keeper.stop();
+    }
+  }
+});
+
 test("a feed-isolated connected computer reports the keeper's warning locally and to its peers", { timeout: 60000 }, async t => {
   const binary = boxBinary();
   if (process.platform === "win32") return t.skip("Uses the Rust keeper's file clock");
