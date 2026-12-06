@@ -176,12 +176,11 @@ pub enum Command<'a> {
         name: &'a OsString,
     },
     /// Kuvo's uninstall on this PC, where the Kuvo it has isn't running to be asked
-    /// (`uninstall-windows describe|keep|all <root> [<worktrees>]`).
+    /// (`uninstall-windows describe|keep|all <root> [<worktrees>]`, `… ended <root> keep|all`).
     #[cfg(windows)]
     UninstallWindows {
-        choice: Option<kuvo_setup::leaving::Choice>,
+        asked: crate::uninstall_windows::Asked,
         name: &'a OsString,
-        discard: Option<u64>,
     },
     /// The app taken off a PC that has no Kuvo set up (`remove-app`).
     #[cfg(windows)]
@@ -224,7 +223,7 @@ pub const INSTALL_STATUS_USAGE: &str =
     "usage: kuvo-box install --status --root <name> [--app <bundle>] [--media <folder>]";
 #[cfg(windows)]
 const UNINSTALL_WINDOWS_USAGE: &str =
-    "usage: kuvo-box uninstall-windows describe|keep|all <root> [<worktrees whose changes go>]";
+    "usage: kuvo-box uninstall-windows describe|keep|all <root> [<worktrees whose changes go>], or ended <root> keep|all";
 const UNINSTALL_USAGE: &str = "Usage: kuvo-box uninstall [--check]";
 const HERE_USAGE: &str = "usage: kuvo-box here [<root>]";
 
@@ -265,19 +264,22 @@ impl<'a> Command<'a> {
                 Ok(Self::InstallReleasedMember { identity: &args[1] })
             }
             #[cfg(windows)]
-            [Some("uninstall-windows"), Some(asked), _, discard @ ..] if discard.len() < 2 => {
+            [Some("uninstall-windows"), Some(asked), _, rest @ ..] if rest.len() < 2 => {
+                use crate::uninstall_windows::Asked;
                 use kuvo_setup::leaving::Choice;
-                let choice = match *asked {
-                    "describe" => None,
-                    "keep" => Some(Choice::Keep),
-                    "all" => Some(Choice::All),
+                let count = || match rest.first() {
+                    None => Ok(None),
+                    Some(count) => count.and_then(|count| count.parse().ok()).map(Some).ok_or(Refusal::Usage(UNINSTALL_WINDOWS_USAGE)),
+                };
+                let asked = match (*asked, rest) {
+                    ("describe", []) => Asked::Describe,
+                    ("keep", _) => Asked::Remove(Choice::Keep, count()?),
+                    ("all", _) => Asked::Remove(Choice::All, count()?),
+                    ("ended", [Some("keep")]) => Asked::Ended(Choice::Keep),
+                    ("ended", [Some("all")]) => Asked::Ended(Choice::All),
                     _ => return Err(Refusal::Usage(UNINSTALL_WINDOWS_USAGE)),
                 };
-                let discard = match discard.first() {
-                    None => None,
-                    Some(count) => Some(count.and_then(|count| count.parse().ok()).ok_or(Refusal::Usage(UNINSTALL_WINDOWS_USAGE))?),
-                };
-                Ok(Self::UninstallWindows { choice, name: &args[2], discard })
+                Ok(Self::UninstallWindows { asked, name: &args[2] })
             }
             #[cfg(windows)]
             [Some("uninstall-windows"), ..] => Err(Refusal::Usage(UNINSTALL_WINDOWS_USAGE)),

@@ -24,6 +24,10 @@ pub trait Removes: Send + Sync {
     fn standing(&self) -> Result<RemovalSheet, String> {
         self.sheet()
     }
+    /// How it ended once it stopped answering, where that can be told from here.
+    fn ended(&self, _choice: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl Removes for BoxClient {
@@ -219,7 +223,7 @@ impl RemoveKuvo {
     /// Asks again, while the removal goes, until it's done or says it stopped (its words, and the
     /// choices again).
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let Some(asks) = self.asks.clone() else { return };
+        let (Some(asks), Some(choice)) = (self.asks.clone(), self.choice.clone()) else { return };
         self.busy = Some(cx.spawn(async move |this, cx| {
             let mut follow = Follow::default();
             let outcome = loop {
@@ -229,6 +233,10 @@ impl RemoveKuvo {
                 if let Some(outcome) = follow.heard(standing) {
                     break outcome;
                 }
+            };
+            let outcome = match outcome {
+                Ok(()) => cx.background_executor().spawn(async move { asks.ended(&choice) }).await,
+                stopped => stopped,
             };
             this.update(cx, |this, cx| {
                 this.busy = None;
@@ -245,7 +253,7 @@ impl RemoveKuvo {
         }));
     }
 
-    /// It's done: the computer stopped answering.
+    /// It's done: the computer stopped answering, and nothing says it didn't end well.
     pub fn finished(&mut self, cx: &mut Context<Self>) {
         self.stage = Stage::Done;
         cx.emit(RemoveKuvoEvent::Removed);

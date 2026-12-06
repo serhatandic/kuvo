@@ -223,8 +223,12 @@ pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
                 ) =>
             {
                 // Phase 0.4 established that a reader holding FILE_SHARE_DELETE
-                // can stay on the old file using the POSIX rename flags.
-                rename_open(from, to, &target)
+                // can stay on the old file using the POSIX rename flags. (Nothing there yet: it's
+                // `from` that's held, and that's what is waited for and said.)
+                match rename_open(from, to, &target) {
+                    Err(missing) if missing.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(to).is_err() => Err(error),
+                    result => result,
+                }
             }
             result => result,
         }

@@ -5,17 +5,112 @@
 use std::{
     fs, io,
     path::Path,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use kuvo_os::platform::windows_conventional_path;
 use kuvo_store::files;
-use kuvo_windows_app::{App, Lock, credentials};
+use kuvo_windows_app::{App, Lock, credentials, processes};
 
 use super::{Choice, Places, Report, remove_any, start_worker};
 
 /// How long a setup that's running has to finish before a removal goes on.
 const SETTING_UP: Duration = Duration::from_secs(300);
+
+/// How long what has just stopped has to let go of Kuvo's folder before it's ended.
+const LETTING_GO: Duration = Duration::from_secs(10);
+/// How long another program has (`Places::held`).
+pub(super) const HELD: Duration = Duration::from_secs(30);
+
+impl Places {
+    /// Moves Kuvo's folder, which Windows does only while nothing in it is open. What Kuvo stopped
+    /// lets go in a moment, and a program of Kuvo's own copies in it that's still running is ended;
+    /// what else has something open there is the person's to close.
+    pub(super) fn move_when_free(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let started = Instant::now();
+        let mut ended = false;
+        loop {
+            let Err(error) = files::replace_synced(from, to) else { return Ok(()) };
+            if error.kind() == io::ErrorKind::NotFound {
+                return Err(error);
+            }
+            if started.elapsed() >= self.held {
+                return Err(io::Error::new(error.kind(), format!("Another program has something in Kuvo’s folder open ({}). Close the terminals, editors and File Explorer windows that show it, then try again.", plain(&self.home).display())));
+            }
+            if !ended && started.elapsed() >= LETTING_GO {
+                ended = true;
+                if let Err(error) = processes::end_in(&plain(from)) {
+                    eprintln!("Ending what runs in Kuvo’s folder: {error}");
+                }
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// Waits until Kuvo's folder can be moved, by moving it aside and back: asked before anything
+    /// goes, so that a folder that's held leaves Kuvo as it was.
+    pub(super) fn until_free(&self) -> io::Result<()> {
+        files::create_private_dirs(&self.receipts())?;
+        let aside = self.detached();
+        self.move_when_free(&self.home, &aside)?;
+        self.move_when_free(&aside, &self.home)
+    }
+
+    /// Waits until a removal its worker was given has ended, for at most `limit`: its folder kept, or
+    /// gone with all in it, and only then. (The app itself goes once its windows have.)
+    pub fn wait_ended(&self, choice: Choice, limit: Duration) -> io::Result<()> {
+        let until = Instant::now() + limit;
+        let mut gone = false;
+        loop {
+            // (Looked at before why it stopped, which is noted before its job goes.)
+            let done = match choice {
+                Choice::Keep => self.home.is_dir() && !self.home.join(super::JOB).exists(),
+                // (Twice running: the folder is aside for a moment before anything goes, `until_free`.)
+                Choice::All => {
+                    let before = std::mem::replace(&mut gone, detached(&self.receipts())?.is_empty() && self.only_the_app()?);
+                    before && gone
+                }
+            };
+            if let Some(problem) = super::failed(&self.home) {
+                return Err(io::Error::other(problem));
+            }
+            if done {
+                return Ok(());
+            }
+            if Instant::now() >= until {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "Kuvo hasn’t finished removing itself. Look again later."));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+}
+
+/// Kuvo's folders put aside to be deleted, this removal's and what's left of an earlier one's.
+fn detached(receipts: &Path) -> io::Result<Vec<std::path::PathBuf>> {
+    let entries = match fs::read_dir(receipts) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with(super::DETACHED) {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
+}
+
+/// Deletes them. (A file in one may be held a moment longer, by a virus scan.)
+pub(super) fn clear_detached(receipts: &Path) -> io::Result<()> {
+    detached(receipts)?.iter().try_for_each(|folder| kuvo_windows_app::removal::remove_folder(folder))
+}
+
+/// A path as Windows' programs say it, without its `\\?\`.
+fn plain(path: &Path) -> std::path::PathBuf {
+    windows_conventional_path(path).unwrap_or_else(|| path.to_owned())
+}
 
 /// Held while a removal is carried out: no setup puts the app back meanwhile.
 pub struct Changing {
@@ -42,7 +137,7 @@ pub(super) fn forget_credentials(ours: impl Fn(&str) -> bool, what: &str, report
 /// The app's key and the app itself, once Kuvo's folder is kept or erased.
 pub(super) fn remove(places: &Places, choice: Choice, report: &mut Report) {
     // (Named after Kuvo's folder, as the app writes it: a plain path, in whatever case.)
-    let home = windows_conventional_path(&places.home).unwrap_or_else(|| places.home.clone());
+    let home = plain(&places.home);
     let key = credentials::app_key(&home.display().to_string());
     if forget_credentials(|name| name.eq_ignore_ascii_case(&key), "The app’s key", report) {
         report.signed_out.push("This PC’s app key".into());
@@ -100,6 +195,7 @@ pub fn remove_app_alone(places: &Places) -> io::Result<Report> {
     }
     let mut report = Report { choice: Some(Choice::All), ..Report::default() };
     remove(places, Choice::All, &mut report);
+    clear_detached(&places.receipts())?;
     if places.app.as_ref().is_none_or(|app: &App| !app.installed()) {
         files::remove_tree_synced(&places.home)?;
     }

@@ -65,6 +65,22 @@ impl Home {
     }
 }
 
+/// A file Kuvo's release carries beside its programs (`bot-words.json`). `bin` is that release's own
+/// where it's a link to it; on Windows it's a folder of the few programs that never change place, and
+/// the release is the one `active-release` names.
+pub fn carried(root: &Path, name: &str) -> PathBuf {
+    let here = root.join("bin").join(name);
+    if here.exists() {
+        return here;
+    }
+    crate::files::text_of(&root.join("active-release"))
+        .map(|target| target.trim().to_owned())
+        .filter(|target| target.starts_with("versions/") && target.ends_with("/bin") && !target.contains(".."))
+        .map(|target| root.join(target).join(name))
+        .filter(|file| file.exists())
+        .unwrap_or(here)
+}
+
 /// OpenCode releases are installed side by side under the historical engine directory.
 pub fn opencode_executable(root: &Path) -> Option<PathBuf> {
     let name = if cfg!(windows) { "opencode.exe" } else { "opencode" };
@@ -192,4 +208,24 @@ fn record_opencode_id(folder: &Path, id: &str) -> io::Result<()> {
 fn valid_opencode_id(id: &str) -> bool {
     id.starts_with("ses_") && id.len() > 4 && id.len() <= 128
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_release_carries_is_found_where_bin_isnt_a_link_to_it() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let release = root.join("versions/0.8.0-0123456789ab/bin");
+        std::fs::create_dir_all(&release).unwrap();
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::write(release.join("bot-words.json"), "{}").unwrap();
+        assert_eq!(carried(root, "bot-words.json"), root.join("bin/bot-words.json"), "no release is selected");
+        std::fs::write(root.join("active-release"), "versions/0.8.0-0123456789ab/bin\n").unwrap();
+        assert_eq!(std::fs::read_to_string(carried(root, "bot-words.json")).unwrap(), "{}");
+        std::fs::write(root.join("bin/bot-words.json"), "own").unwrap();
+        assert_eq!(std::fs::read_to_string(carried(root, "bot-words.json")).unwrap(), "own");
+    }
 }

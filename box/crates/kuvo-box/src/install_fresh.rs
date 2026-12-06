@@ -176,6 +176,10 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     if !pending && let Some(code) = running_refusal(&home)? {
         return Ok(code);
     }
+    // (A join begins a new Kuvo here; anything else goes on with the one whose data was kept.)
+    if !pending && verb == InstallVerb::New && kuvo_setup::leaving::kept(home.root()) {
+        return take_up_again(&home, &profile, scratch);
+    }
     let envelope = staging::read_release(&source.join("boxes.json"), staging::MAX_ENVELOPE)?;
     let signed = SignedRelease::verify(&envelope, &key)?;
     if !signed.launches_rust() {
@@ -270,6 +274,35 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     }
     println!("{value}");
     Ok(0)
+}
+
+/// Starts the Kuvo that Remove Kuvo, Keep Data left here for a reinstall: its own version, with its
+/// sessions and settings, which the app's carried release then updates as it updates any.
+fn take_up_again(home: &Home, profile: &Path, scratch: bool) -> Result<u8, Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    kuvo_os::windows::private_home(home.root(), false)?;
+    let marks = ["off", "paused", "stopped"].map(|mark| home.run().join(mark));
+    for mark in &marks {
+        files::remove_file_synced(mark)?;
+    }
+    let started = starts(home, scratch).and_then(|start| if start { start_keeper(home, profile, scratch).map(|()| true) } else { Ok(false) });
+    match started {
+        Ok(started) => {
+            files::remove_file_synced(&home.root().join(kuvo_setup::leaving::KEPT))?;
+            let judged = install::judge(home, None, PLATFORM, None)?;
+            let mut value = json!({"result":"done","verdict":judged.verdict,"started":started,"status":judged.status});
+            if !started {
+                value["message"] = "It's there, and starts by itself only in ~/.kuvo-code.".into();
+            }
+            println!("{value}");
+            Ok(0)
+        }
+        Err(error) => {
+            // (Kept still, to try again.)
+            files::write_secret(&marks[0], b"")?;
+            Ok(answer("failed", Verdict::Fresh, &format!("Kuvo's data is here, but Kuvo couldn't be started: {error}. Try again."), 1))
+        }
+    }
 }
 
 /// (Windows canonicalizes to an extended `\\?\` path; the box's homes use the plain one.)

@@ -575,11 +575,11 @@ pub(crate) fn register_windows_job(
 
 #[cfg(any(windows, test))]
 pub(crate) fn task_xml(sid: &str, program: &Path) -> String {
+    // (Task Scheduler takes it as text, UTF-16 already: a declared encoding makes it refuse it.)
     let program = xml(&program.to_string_lossy());
     let sid = xml(sid);
     format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+        r#"<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
 <RegistrationInfo><Description>Kuvo keeper rescue</Description></RegistrationInfo>
 <Triggers>
 <LogonTrigger><Enabled>true</Enabled><UserId>{sid}</UserId></LogonTrigger>
@@ -943,6 +943,7 @@ mod tests {
     fn windows_task_is_periodic_and_unprivileged() {
         let program = Path::new(r"C:\Users\A & B\.kuvo-code\rescue\Kuvo.exe");
         let xml = task_xml("S-1-5-21-123", program);
+        assert!(!xml.contains("encoding="), "{xml}");
         assert!(xml.contains("<Interval>PT5M</Interval><Duration>P1D</Duration>"));
         assert!(xml.contains("<LogonTrigger><Enabled>true</Enabled><UserId>S-1-5-21-123</UserId>"));
         assert!(xml.contains(

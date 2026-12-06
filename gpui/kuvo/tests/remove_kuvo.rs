@@ -9,11 +9,13 @@
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::computers::ComputersView;
+use kuvo::remove_kuvo::{Follow, RemoveKuvo, Removes};
 use kuvo::stand_in::areas::removal_sheet;
 use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
+use kuvo_box::areas::{RemovalSheet, RemovalStarted};
 use kuvo_ui::{Appearance, Theme};
 use serde_json::json;
 
@@ -223,4 +225,55 @@ fn remove_asked_of_a_sandbox_opens_its_cancel(cx: &mut TestAppContext) {
     assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), None);
     assert_eq!(page.read_with(cx, |page, _| page.confirm_words().map(|(title, _, _)| title)).as_deref(), Some("Cancel ci-runner?"));
     assert!(stand_in.seen_at("GET", "kuvo/removal").is_empty() && stand_in.seen_at("POST", "kuvo/removal").is_empty());
+}
+
+/// This PC's Kuvo, which stops answering once it has handed the removal over, and whose erase then
+/// fails (Windows' uninstall asks how it ended).
+struct StopsThenFails {
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl Removes for StopsThenFails {
+    fn sheet(&self) -> Result<RemovalSheet, String> {
+        serde_json::from_value(removal_sheet("this PC", None, false, false)).map_err(|error| error.to_string())
+    }
+
+    fn remove(&self, _: &str, _: Option<usize>) -> Result<RemovalStarted, String> {
+        Ok(RemovalStarted { state: "removing".into(), ..Default::default() })
+    }
+
+    fn standing(&self) -> Result<RemovalSheet, String> {
+        if self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+            return Err("it isn’t answering".into());
+        }
+        Ok(RemovalSheet { state: Some("removing".into()), ..self.sheet()? })
+    }
+
+    fn ended(&self, choice: &str) -> Result<(), String> {
+        assert_eq!(choice, "all");
+        Err("Another program has something in Kuvo’s folder open.".into())
+    }
+}
+
+/// A removal that failed after Kuvo had stopped says so, with the choices there again: never that
+/// everything is gone.
+#[gpui::test]
+fn a_removal_that_fails_once_kuvo_stopped_is_never_called_done(cx: &mut TestAppContext) {
+    cx.update(|cx| Theme::init(Appearance::Light, cx));
+    let asks = std::sync::Arc::new(StopsThenFails { asked: Default::default() });
+    let view = cx.update(|cx| gpui::AppContext::new(cx, |cx| RemoveKuvo::new(Some(asks), "this PC".into(), true, true, cx)));
+    view.update(cx, |view, cx| view.read(cx));
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        view.pick("all", false, cx);
+        view.go(cx);
+    });
+    for _ in 0..5 {
+        cx.executor().advance_clock(Follow::EVERY);
+        cx.run_until_parked();
+    }
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.refused(), Some("Another program has something in Kuvo’s folder open."));
+        assert_eq!(view.ready(), Some(true), "it can be asked again");
+    });
 }

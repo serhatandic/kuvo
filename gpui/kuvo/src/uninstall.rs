@@ -45,6 +45,12 @@ impl ThisPc {
         Some(ThisPc { home: kuvo_box::place::home_folder()?, program: carried.installer.clone(), app: InstalledApp::around(executable), running: Mutex::new(None) })
     }
 
+    /// For the app this is; none where it carries no box.
+    pub fn of_this_app() -> Option<ThisPc> {
+        let executable = std::env::current_exe().ok()?;
+        ThisPc::new(&executable, &kuvo_box::install::carried(&executable)?)
+    }
+
     /// Asks the box's program this app carries.
     fn asked(&self, words: &[&str]) -> Result<serde_json::Value, String> {
         let mut command = Command::new(&self.program);
@@ -110,6 +116,39 @@ impl Removes for ThisPc {
     fn standing(&self) -> Result<RemovalSheet, String> {
         self.running().ok_or_else(|| "it isn’t running.".to_owned())?.sheet()
     }
+
+    fn ended(&self, choice: &str) -> Result<(), String> {
+        self.asked(&["ended", REAL_ROOT, choice]).map(drop)
+    }
+}
+
+/// This PC's Kuvo, asked from the app it's running: its own box says and does it, and the program
+/// this app carries says how it ended once the box has stopped.
+struct InTheApp {
+    client: BoxClient,
+    this: ThisPc,
+}
+
+impl Removes for InTheApp {
+    fn sheet(&self) -> Result<RemovalSheet, String> {
+        self.client.sheet()
+    }
+
+    fn remove(&self, choice: &str, discard: Option<usize>) -> Result<RemovalStarted, String> {
+        Removes::remove(&self.client, choice, discard)
+    }
+
+    fn ended(&self, choice: &str) -> Result<(), String> {
+        self.this.ended(choice)
+    }
+}
+
+/// Who removes this PC's Kuvo from the app's own Computers page.
+pub fn in_the_app(client: BoxClient) -> Arc<dyn Removes> {
+    match ThisPc::of_this_app() {
+        Some(this) => Arc::new(InTheApp { client, this }),
+        None => Arc::new(client),
+    }
 }
 
 /// An app that can't ask anything, and why.
@@ -139,7 +178,7 @@ pub fn run(arguments: &[String], this: Result<ThisPc, String>, settings: Option<
         cx.set_app_identity(REAL_APP, "Kuvo");
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(600.), px(400.)), cx))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(600.), px(348.)), cx))),
             titlebar: Some(TitlebarOptions { title: Some("Uninstall Kuvo".into()), ..Default::default() }),
             is_resizable: false,
             ..Default::default()
@@ -192,6 +231,7 @@ fn quietly(all: bool, this: Result<ThisPc, String>) -> i32 {
                     break;
                 }
             }
+            this.ended(&choice.id)?;
         }
         let words = plan.done.for_choice(&choice.id);
         Ok(format!("{}. {}", words.title, words.line))

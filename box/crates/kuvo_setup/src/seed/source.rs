@@ -399,7 +399,7 @@ fn starting_settings(
     }
     let servers = configured_servers(&original);
     let mcp_catalog = files
-        .read::<Value>("bin/mcp-catalog.json")
+        .read_carried::<Value>("mcp-catalog.json")
         .ok()
         .flatten()
         .unwrap_or_default();
@@ -530,7 +530,7 @@ fn configured_integrations(files: &Files, keys: &Map<String, Value>) -> Vec<Valu
 
 fn selected_integrations(files: &Files, keys: &Map<String, Value>) -> Vec<Value> {
     let catalog = files
-        .read::<Value>("bin/integrations.json")
+        .read_carried::<Value>("integrations.json")
         .ok()
         .flatten()
         .unwrap_or_default();

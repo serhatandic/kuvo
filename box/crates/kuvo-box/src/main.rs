@@ -172,7 +172,7 @@ fn run() -> Outcome {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Command::InstallReleasedMember { identity } => Ok(install_released::member(identity)),
         #[cfg(windows)]
-        Command::UninstallWindows { choice, name, discard } => Ok(uninstall_windows::run(choice, name, discard)),
+        Command::UninstallWindows { asked, name } => Ok(uninstall_windows::run(asked, name)),
         #[cfg(windows)]
         Command::RemoveApp => removing::app_alone(),
         #[cfg(any(target_os = "linux", windows))]

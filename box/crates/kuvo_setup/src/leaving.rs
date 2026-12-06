@@ -51,6 +51,8 @@ const HELPER_ITEMS: &str = "run.kuvo.code.box";
 const APP_ID: &str = "run.kuvo.code";
 /// The receipts beside the home: an erase's detached folder, and the wipe's earlier ones.
 const RECEIPTS: &str = ".kuvo-code-removal-receipts";
+/// Kuvo's folder there, while it's being deleted; its process's number follows.
+const DETACHED: &str = "erase-removal-";
 
 /// What's removed.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -119,6 +121,9 @@ pub struct Places {
     /// The app, as it's installed for this account (never for a scratch one).
     #[cfg(windows)]
     app: Option<kuvo_windows_app::App>,
+    /// How long another program may hold something open in the folder before its erase is given up.
+    #[cfg(windows)]
+    pub held: Duration,
 }
 
 /// Whether the box in `home` runs on a sandbox rented from Kuvo: one is cancelled, never removed
@@ -168,6 +173,8 @@ impl Places {
             tools,
             #[cfg(windows)]
             app: real.then(kuvo_windows_app::App::of_this_account).transpose()?,
+            #[cfg(windows)]
+            held: app::HELD,
         })
     }
 
@@ -200,6 +207,8 @@ impl Places {
             real: false,
             #[cfg(windows)]
             app: None,
+            #[cfg(windows)]
+            held: app::HELD,
         })
     }
 
@@ -248,6 +257,11 @@ impl Places {
 
     fn receipts(&self) -> PathBuf {
         self.account.join(RECEIPTS)
+    }
+
+    /// Where this process puts Kuvo's folder to delete it.
+    fn detached(&self) -> PathBuf {
+        self.receipts().join(format!("{DETACHED}{}", std::process::id()))
     }
 
     /// A program it runs: the system's for the account's real home, else only the scratch's
@@ -421,6 +435,9 @@ fn carry_out(places: &Places, choice: Choice, backup: Option<&Value>, startup: S
             let vault = vault_key_name(&places.home);
             // (A backup that can't be checked, its disk unplugged say, stops it before anything goes.)
             crate::backup::with_verified_configured_disk(&places.home, &places.home, point.as_ref(), || {
+                // (Nor does anything where Windows can't move the folder yet.)
+                #[cfg(windows)]
+                places.until_free()?;
                 entries_go()?;
                 forget_added_accounts(places, &mut report);
                 erase_home(places)
@@ -448,9 +465,17 @@ fn carry_out(places: &Places, choice: Choice, backup: Option<&Value>, startup: S
 fn erase_home(places: &Places) -> io::Result<()> {
     let receipts = places.receipts();
     files::create_private_dirs(&receipts)?;
-    let detached = receipts.join(format!("erase-removal-{}", std::process::id()));
-    files::replace_synced(&places.home, &detached)?;
-    files::remove_tree_synced(&detached)?;
+    let detached = places.detached();
+    #[cfg(windows)]
+    {
+        places.move_when_free(&places.home, &detached)?;
+        app::clear_detached(&receipts)?;
+    }
+    #[cfg(not(windows))]
+    {
+        files::replace_synced(&places.home, &detached)?;
+        files::remove_tree_synced(&detached)?;
+    }
     if fs::symlink_metadata(&places.home).is_ok() || fs::symlink_metadata(&detached).is_ok() {
         return Err(io::Error::other("Kuvo’s folder couldn’t be erased whole."));
     }
@@ -709,6 +734,12 @@ pub fn backup_on(home: &Path) -> bool {
 pub fn in_a_setup(home: &Path) -> bool {
     let link: Option<crate::model::Link> = Files::new(home.to_owned()).read(crate::actor::LINK).ok().flatten();
     link.is_some_and(|link| link.setup().is_ok() && link.member_list().is_ok_and(|members| members.boxes.len() > 1))
+}
+
+/// Whether the Kuvo in `home` was removed with its data kept, and can be taken up again.
+pub fn kept(home: &Path) -> bool {
+    let report: Option<Report> = Files::new(home.to_owned()).read(KEPT).ok().flatten();
+    report.is_some_and(|report| report.choice == Some(Choice::Keep)) && home.join("run/off").exists() && home.join("bin").join(if cfg!(windows) { "kuvo-box.exe" } else { "kuvo-start" }).exists()
 }
 
 /// Whether a removal was asked here and isn't done.

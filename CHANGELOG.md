@@ -6,6 +6,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo installs on Windows 11 like any app: download `KuvoSetup-x64.exe` (or `KuvoSetup-arm64.exe`), run it, and Kuvo opens, with no administrator and no questions. It's in the Start menu and in Installed apps. Run the setup again to update or repair Kuvo; your sessions and settings stay, and it never goes back to an older version without asking.
+- Uninstalling Kuvo on Windows, from Installed apps or with Remove Kuvo in the app, removes it whole: Kuvo stops, and the app, its Start menu entry, its links and the key it kept in Credential Manager go. You choose to keep Kuvo's data or erase it too. Your projects, coding agents and their sign-ins stay.
+- Installing Kuvo again on Windows or Linux after Remove Kuvo, Keep Data goes on with the sessions and settings that were kept. Before, it set them aside and started anew.
 - A coding agent that isn't installed on a computer offers only Install in Accounts, no longer Remove.
 - On a computer whose OpenCode has your OpenCode Go sign-in, Go's usage ring shows as soon as Kuvo starts there, before OpenCode has first started for it.
 - Kuvo no longer starts Codex when it first starts on a computer just to pick a model for Chief, so its usage history is read without Codex running. A Chief made on a new computer has no model of its own until you pick one in its settings; its conversations start on the computer's usual model.

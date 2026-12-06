@@ -241,8 +241,14 @@ impl ComputersView {
             return;
         }
         if has(&computer, "remove-kuvo") {
-            let asks = self.reach_box(key).map(|client| Arc::new(client) as Arc<dyn Removes>);
             let (name, here, live) = (self.setup_name(key), computer.here && self.this_mac, self.live);
+            let asks = self.reach_box(key).map(|client| {
+                #[cfg(windows)]
+                if here && live {
+                    return crate::uninstall::in_the_app(client);
+                }
+                Arc::new(client) as Arc<dyn Removes>
+            });
             let view = cx.new(|cx| RemoveKuvo::new(asks, name, here, live, cx));
             cx.subscribe(&view, |this, _, event, cx| match event {
                 RemoveKuvoEvent::Closed => this.close_sheet(cx),

@@ -71,24 +71,45 @@ fn windows_of(ids: &[u32]) -> Vec<HWND> {
     search.found
 }
 
+/// The processes running a program in `folder` (a plain path), but for this one.
+pub fn running_in(folder: &Path) -> io::Result<Vec<u32>> {
+    // SAFETY: a snapshot of the computer's processes, closed by `Handle`.
+    let snapshot = Handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }?);
+    let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut found = Vec::new();
+    // SAFETY: the snapshot is open, and the entry says its size.
+    let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) };
+    while more.is_ok() {
+        let id = entry.th32ProcessID;
+        if id != std::process::id() && program_of(id).is_some_and(|program| inside(&program, folder)) {
+            found.push(id);
+        }
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snapshot.0, &mut entry) };
+    }
+    Ok(found)
+}
+
+/// Ends what runs a program in `folder`: only once Kuvo is being taken away, and it didn't end.
+pub fn end_in(folder: &Path) -> io::Result<()> {
+    for id in running_in(folder)? {
+        // SAFETY: a process opened to end it, where it may be.
+        if let Ok(process) = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, id) } {
+            let process = Handle(process);
+            // (Asked again now that it's open: its number can't go to another program meanwhile.)
+            if program_of(id).is_some_and(|program| inside(&program, folder)) {
+                // SAFETY: as above.
+                let _ = unsafe { TerminateProcess(process.0, 1) };
+            }
+        }
+    }
+    Ok(())
+}
+
 impl App {
     /// The processes running a program of this app, but for this one.
     pub fn running(&self) -> io::Result<Vec<u32>> {
-        // SAFETY: a snapshot of the computer's processes, closed by `Handle`.
-        let snapshot = Handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }?);
-        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut found = Vec::new();
-        // SAFETY: the snapshot is open, and the entry says its size.
-        let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) };
-        while more.is_ok() {
-            let id = entry.th32ProcessID;
-            if id != std::process::id() && program_of(id).is_some_and(|program| inside(&program, &self.folder)) {
-                found.push(id);
-            }
-            // SAFETY: as above.
-            more = unsafe { Process32NextW(snapshot.0, &mut entry) };
-        }
-        Ok(found)
+        running_in(&self.folder)
     }
 
     /// Waits until no version of this app runs; whether that came within `limit`.
@@ -134,14 +155,7 @@ impl App {
 
     /// Ends what of the app still runs: only once Kuvo is being taken away, and it wouldn't close.
     pub(crate) fn end(&self) -> io::Result<()> {
-        for id in self.running()? {
-            // SAFETY: a process whose program is in this app's folder, as just read.
-            if let Ok(process) = unsafe { OpenProcess(PROCESS_TERMINATE, false, id) } {
-                let process = Handle(process);
-                // SAFETY: opened to end it.
-                let _ = unsafe { TerminateProcess(process.0, 1) };
-            }
-        }
+        end_in(&self.folder)?;
         self.wait_closed(Duration::from_secs(10)).map(drop)
     }
 }

@@ -751,7 +751,7 @@ fn take_integrations(
         return Ok(());
     };
     let catalog = files
-        .read::<Value>("bin/integrations.json")?
+        .read_carried::<Value>("integrations.json")?
         .ok_or(crate::Error::Invalid("installed integration catalog"))?;
     let entries = catalog["integrations"]
         .as_array()

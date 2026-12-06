@@ -335,9 +335,7 @@ fn link_handler(verb: &str) -> i32 {
 #[cfg(windows)]
 fn uninstall() -> i32 {
     let arguments: Vec<String> = std::env::args().collect();
-    let this = std::env::current_exe()
-        .ok()
-        .and_then(|executable| kuvo::uninstall::ThisPc::new(&executable, &kuvo_box::install::carried(&executable)?))
+    let this = kuvo::uninstall::ThisPc::of_this_app()
         .ok_or_else(|| "Some of Kuvo’s files are missing. Run Kuvo’s setup again, then uninstall it.".to_owned());
     kuvo::uninstall::run(&arguments, this, your_settings())
 }
