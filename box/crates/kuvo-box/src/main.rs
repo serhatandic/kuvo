@@ -22,6 +22,8 @@ mod sign_ins;
 #[cfg(unix)]
 mod ssh_copy;
 mod updates;
+#[cfg(windows)]
+mod uninstall_windows;
 mod vault_asks;
 
 use std::{env, io, path::PathBuf, process::ExitCode};
@@ -169,6 +171,10 @@ fn run() -> Outcome {
         } => Ok(install_released::run(source, identity, hold)),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Command::InstallReleasedMember { identity } => Ok(install_released::member(identity)),
+        #[cfg(windows)]
+        Command::UninstallWindows { choice, name, discard } => Ok(uninstall_windows::run(choice, name, discard)),
+        #[cfg(windows)]
+        Command::RemoveApp => removing::app_alone(),
         #[cfg(any(target_os = "linux", windows))]
         Command::InstallFresh { verb, source, name } => {
             Ok(install_fresh::run(verb, source, name))

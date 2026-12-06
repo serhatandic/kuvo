@@ -175,6 +175,17 @@ pub enum Command<'a> {
         source: &'a OsString,
         name: &'a OsString,
     },
+    /// Kuvo's uninstall on this PC, where the Kuvo it has isn't running to be asked
+    /// (`uninstall-windows describe|keep|all <root> [<worktrees>]`).
+    #[cfg(windows)]
+    UninstallWindows {
+        choice: Option<kuvo_setup::leaving::Choice>,
+        name: &'a OsString,
+        discard: Option<u64>,
+    },
+    /// The app taken off a PC that has no Kuvo set up (`remove-app`).
+    #[cfg(windows)]
+    RemoveApp,
     /// A test fixture writes a file into its scratch home.
     #[cfg(all(windows, feature = "agent-runtime-fixture"))]
     FixtureWrite(&'a OsString),
@@ -211,6 +222,9 @@ const USAGE: &str = "usage: kuvo-box serve | keep [select <release> | handover |
 pub const REHOME_USAGE: &str = "usage: kuvo-box rehome <root> --status | --resume | --settle | --sign-ins | --back | --new [--check | --release <folder> [--keeps-awake on|off]] | --run --app <bundle> --release <folder> --engine <folder>";
 pub const INSTALL_STATUS_USAGE: &str =
     "usage: kuvo-box install --status --root <name> [--app <bundle>] [--media <folder>]";
+#[cfg(windows)]
+const UNINSTALL_WINDOWS_USAGE: &str =
+    "usage: kuvo-box uninstall-windows describe|keep|all <root> [<worktrees whose changes go>]";
 const UNINSTALL_USAGE: &str = "Usage: kuvo-box uninstall [--check]";
 const HERE_USAGE: &str = "usage: kuvo-box here [<root>]";
 
@@ -250,6 +264,25 @@ impl<'a> Command<'a> {
             [Some("install-released-machine-member"), _] => {
                 Ok(Self::InstallReleasedMember { identity: &args[1] })
             }
+            #[cfg(windows)]
+            [Some("uninstall-windows"), Some(asked), _, discard @ ..] if discard.len() < 2 => {
+                use kuvo_setup::leaving::Choice;
+                let choice = match *asked {
+                    "describe" => None,
+                    "keep" => Some(Choice::Keep),
+                    "all" => Some(Choice::All),
+                    _ => return Err(Refusal::Usage(UNINSTALL_WINDOWS_USAGE)),
+                };
+                let discard = match discard.first() {
+                    None => None,
+                    Some(count) => Some(count.and_then(|count| count.parse().ok()).ok_or(Refusal::Usage(UNINSTALL_WINDOWS_USAGE))?),
+                };
+                Ok(Self::UninstallWindows { choice, name: &args[2], discard })
+            }
+            #[cfg(windows)]
+            [Some("uninstall-windows"), ..] => Err(Refusal::Usage(UNINSTALL_WINDOWS_USAGE)),
+            #[cfg(windows)]
+            [Some("remove-app")] => Ok(Self::RemoveApp),
             #[cfg(any(target_os = "linux", windows))]
             [Some(FRESH_INSTALL), Some(verb), _, _] => Ok(Self::InstallFresh {
                 verb: match *verb {

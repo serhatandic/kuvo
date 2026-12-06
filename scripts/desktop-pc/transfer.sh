@@ -6,6 +6,18 @@ ssh_args=(-o BatchMode=yes -i "$KUVO_PC_KEY")
 host=$KUVO_PC_HOST
 remote='.kuvo-code/desktop-build'
 ssh "${ssh_args[@]}" "$host" 'powershell -NoProfile -Command "if ($env:USERNAME -ne '\''kuvo'\'') { throw '\''Use the kuvo account'\'' }; New-Item -ItemType Directory -Force $env:USERPROFILE\.kuvo-code\desktop-build | Out-Null"'
-scp "${ssh_args[@]}" "$work/source.tar.gz" "$here/build.ps1" "$here/build-linux.sh" "$here/setup-linux-arm64.sh" "$host:$remote/"
-ssh "${ssh_args[@]}" "$host" "powershell -NoProfile -ExecutionPolicy Bypass -File $remote/build.ps1 $target $commit $clean $version"
+scp "${ssh_args[@]}" "$work/source.tar.gz" "$here/build.ps1" "$here/sign.ps1" "$here/build-linux.sh" "$here/setup-linux-arm64.sh" "$host:$remote/"
+# The setup is built there, round the app and the release it carries.
+setup=0
+if [[ "$target" == windows-* && -d "$work/kuvo/box-release" ]]; then
+    setup=1
+    tar -czf "$work/box-release.tar.gz" -C "$work/kuvo" box-release
+    scp "${ssh_args[@]}" "$work/box-release.tar.gz" "$host:$remote/"
+    ssh "${ssh_args[@]}" "$host" "cd $(printf '%s' "$remote" | tr / '\\\\') && (if exist $target-$commit\\app rmdir /s /q $target-$commit\\app) && mkdir $target-$commit\\app && tar -xzf box-release.tar.gz -C $target-$commit\\app && del box-release.tar.gz"
+fi
+ssh "${ssh_args[@]}" "$host" "powershell -NoProfile -ExecutionPolicy Bypass -File $remote/build.ps1 $target $commit $clean $version $setup"
 scp "${ssh_args[@]}" "$host:$remote/$target-$commit/$exe" "$work/kuvo/$exe"
+if ((setup)); then
+    scp "${ssh_args[@]}" "$host:$remote/$target-$commit/app/launcher.exe" "$work/kuvo/launcher.exe"
+    scp "${ssh_args[@]}" "$host:$remote/$target-$commit/KuvoSetup.exe" "$work/KuvoSetup.exe"
+fi

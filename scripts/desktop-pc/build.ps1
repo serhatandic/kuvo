@@ -1,4 +1,4 @@
-param([ValidateSet('windows-x64','windows-arm64','linux-x64','linux-arm64')][string]$Target, [ValidatePattern('^[0-9a-f]{40}$')][string]$Commit, [ValidateSet('0','1')][string]$Clean, [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$')][string]$Version)
+param([ValidateSet('windows-x64','windows-arm64','linux-x64','linux-arm64')][string]$Target, [ValidatePattern('^[0-9a-f]{40}$')][string]$Commit, [ValidateSet('0','1')][string]$Clean, [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$')][string]$Version, [ValidateSet('0','1')][string]$Setup = '0')
 $ErrorActionPreference = 'Stop'
 if ($env:USERNAME -ne 'kuvo') { throw 'Use the kuvo build account' }
 $base = Join-Path $env:USERPROFILE '.kuvo-code\desktop-build'
@@ -41,9 +41,30 @@ if ($Target -like 'linux-*') {
     Push-Location "$source\gpui"
     try {
         # GPUI's build script calls fxc from the Windows SDK; vcvarsall makes it available.
-        & cmd.exe /d /c "call `"$vcvars`" $arch && where fxc && cargo build --locked --release -p kuvo --bin kuvo --target $triple"
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        Copy-Item "$env:CARGO_TARGET_DIR\$triple\release\kuvo.exe" "$out\kuvo.exe" -Force
+        $built = "$env:CARGO_TARGET_DIR\$triple\release"
+        function Build([string]$For, [string]$Cargo) {
+            & cmd.exe /d /c "call `"$vcvars`" $For && where fxc && cargo build --locked --release $Cargo"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        Build $arch "-p kuvo --bin kuvo --target $triple"
+        Copy-Item "$built\kuvo.exe" "$out\kuvo.exe" -Force
+        if ($Setup -eq '1') {
+            # The setup (docs/architecture/windows-app.md): the app's version folder, packed, inside it.
+            # (Packed by a program of this PC's own CPU, whichever the app is for.)
+            $sign = Join-Path $PSScriptRoot 'sign.ps1'
+            Build $arch "-p kuvo_windows_setup --bin kuvo-launcher --target $triple"
+            Build 'x64' '-p kuvo_windows_setup --bin kuvo-setup-pack'
+            $app = Join-Path $out 'app'
+            Copy-Item "$out\kuvo.exe" "$app\kuvo.exe" -Force
+            Copy-Item "$built\kuvo-launcher.exe" "$app\launcher.exe" -Force
+            & $sign -Files "$app\kuvo.exe", "$app\launcher.exe"
+            $env:KUVO_SETUP_PAYLOAD = Join-Path $out 'app.payload'
+            & "$env:CARGO_TARGET_DIR\release\kuvo-setup-pack.exe" $Version $app $env:KUVO_SETUP_PAYLOAD
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Build $arch "-p kuvo_windows_setup --bin KuvoSetup --target $triple"
+            Copy-Item "$built\KuvoSetup.exe" "$out\KuvoSetup.exe" -Force
+            & $sign -Files "$out\KuvoSetup.exe"
+        }
     } finally { Pop-Location }
 }
 Write-Output "Build seconds: $($timer.Elapsed.TotalSeconds)"

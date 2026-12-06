@@ -1,5 +1,7 @@
 #!/bin/bash
 # Build one committed desktop revision on a Windows build host, under its separate kuvo account.
+# For Windows with its box release, that's the app's folder (a zip) and KuvoSetup-x64.exe or
+# KuvoSetup-arm64.exe, the setup people download.
 set -euo pipefail
 export COPYFILE_DISABLE=1
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -87,6 +89,7 @@ git -C "$root" archive "$commit" gpui box protocol catalog scripts LICENSE mac/A
 (cd "$work/source" && scripts/build-built.sh) 2>&1 | tee "$log"
 # Ship only the build inputs, not node_modules, and no credentials or local build output.
 tar -czf "$work/source.tar.gz" -C "$work/source" gpui box/Cargo.toml box/Cargo.lock box/rust-toolchain.toml box/crates protocol/vectors/routes/shapes/answers.json protocol/vectors/routes/features.json protocol/gate-required.txt LICENSE catalog
+((binary_only)) || cp -R "$release" "$work/kuvo/box-release"
 # Hold the shared PC lane for transfer, build and download. The runner scripts live in the
 # local checkout; the application sources and generated files are exclusively from the commit.
 export KUVO_PC_HOST="$host" KUVO_PC_KEY="$key"
@@ -102,7 +105,6 @@ if ((binary_only)); then
     printf 'Artifact (app only): %s\n' "$out/$name$suffix" | tee -a "$log"
     exit 0
 fi
-cp -R "$release" "$work/kuvo/box-release"
 if [[ "$target" == linux-* ]]; then
     cp "$work/source/gpui/scripts/linux/install.sh" "$work/kuvo/install.sh"
     sips -Z 512 "$work/source/mac/AppIcon.icon/Assets/artwork-light.png" --out "$work/kuvo/kuvo.png" >/dev/null
@@ -112,6 +114,12 @@ else
     (cd "$work" && zip -qr "$name.$ext" kuvo)
 fi
 mv "$work/$name.$ext" "$out/$name.$ext"
+# What a person downloads on Windows, as it's published.
+if [[ "$target" == windows-* ]]; then
+    setup="$out/KuvoSetup-${target#windows-}.exe"
+    mv "$work/KuvoSetup.exe" "$setup"
+    wc -c "$setup" | tee -a "$log"
+fi
 wc -c "$work/kuvo/$exe" "$out/$name.$ext" | tee -a "$log"
 du -sk "$work/kuvo" | tee -a "$log"
-printf 'Artifact: %s\n' "$out/$name.$ext" | tee -a "$log"
+printf 'Artifact: %s\n' "$out/$name.$ext" ${setup:+"$setup"} | tee -a "$log"

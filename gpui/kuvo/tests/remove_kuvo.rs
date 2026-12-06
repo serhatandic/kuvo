@@ -68,7 +68,7 @@ fn removing(dirty: bool) -> (StandIn, StandIn) {
 }
 
 fn ready(page: &Entity<ComputersView>, cx: &mut VisualTestContext) -> Option<bool> {
-    page.read_with(cx, |page, _| page.sheet_ready())
+    page.read_with(cx, |page, cx| page.sheet_ready(cx))
 }
 
 /// Remove… opens the sheet devbox's own box describes: both choices, neither picked, so its red

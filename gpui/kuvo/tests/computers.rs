@@ -425,7 +425,7 @@ fn a_refusal_is_shown_in_the_boxs_words(cx: &mut TestAppContext) {
     click(cx, "action-remove-button");
     click(cx, "computers-sheet-go");
     assert_eq!(
-        page.read_with(cx, |page, _| page.sheet_refused().map(str::to_owned)).as_deref(),
+        page.read_with(cx, |page, cx| page.sheet_refused(cx).map(str::to_owned)).as_deref(),
         Some("The Mac that set devbox up isn't answering now (it may be asleep, off or offline), so nothing was changed there. Try again once it's back.")
     );
     assert!(shown(cx, "sheet-problem") && shown(cx, "computers-sheet-go"), "still there, to try again");

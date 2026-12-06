@@ -114,13 +114,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
         return Err(io::Error::other("The release or Kuvo home has an invalid path.").into());
     }
     let account = Account::current()?;
-    // (Windows canonicalizes to an extended `\\?\` path; the box's homes use the plain one.)
-    let plain = |path: PathBuf| kuvo_os::platform::windows_conventional_path(&path).unwrap_or(path);
-    let profile = plain(
-        account
-            .home_folder(PLATFORM, &std::env::vars_os().collect())?
-            .canonicalize()?,
-    );
+    let profile = profile(&account)?;
     let home = Home::new(profile.join(name))?;
     let updates = home.updates();
     let install = updates.join("install");
@@ -276,6 +270,16 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     }
     println!("{value}");
     Ok(0)
+}
+
+/// (Windows canonicalizes to an extended `\\?\` path; the box's homes use the plain one.)
+fn plain(path: PathBuf) -> PathBuf {
+    kuvo_os::platform::windows_conventional_path(&path).unwrap_or(path)
+}
+
+/// The account's home folder, where its Kuvo is.
+pub fn profile(account: &Account) -> io::Result<PathBuf> {
+    Ok(plain(account.home_folder(PLATFORM, &std::env::vars_os().collect())?.canonicalize()?))
 }
 
 fn wipe_waiting(home: &Home, verb: InstallVerb) -> u8 {

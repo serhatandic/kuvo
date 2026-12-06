@@ -144,7 +144,13 @@ impl RemovalSheet {
 
     /// What's said once `choice` is done.
     pub fn done(&self, choice: &str) -> &RemovalWords {
-        if choice == "all" { &self.done.all } else { &self.done.keep }
+        self.done.for_choice(choice)
+    }
+}
+
+impl RemovalDone {
+    pub fn for_choice(&self, choice: &str) -> &RemovalWords {
+        if choice == "all" { &self.all } else { &self.keep }
     }
 }
 

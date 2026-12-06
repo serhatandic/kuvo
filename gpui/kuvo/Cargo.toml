@@ -12,6 +12,8 @@ gpui.workspace = true
 gpui_platform.workspace = true
 kuvo_ui.workspace = true
 kuvo_box = { path = "../kuvo_box" }
+# The app as it's installed on Windows: its links, and the launcher that opens its versions.
+kuvo_windows_app = { path = "../../box/crates/kuvo_windows_app" }
 # The box's route contract, that the stand-in is held to (`stand_in::contract`).
 kuvo_protocol = { path = "../../box/crates/kuvo_protocol", optional = true }
 anyhow = "1"
@@ -55,11 +57,10 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 block2 = "0.6"
 
 # Windows: the app's device key in Credential Manager (keeper.rs); one app for each Kuvo home, a
-# second launch handing its links to the first over a named pipe (one_app.rs); `kuvo-code://`
-# links registered for your account (link_handler.rs); and a shown file opened in its default
-# app (open_shown.rs).
+# second launch handing its links to the first over a named pipe (one_app.rs); and a shown file
+# opened in its default app (open_shown.rs).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 # Linux desktop identity in the system's Secret Service.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -76,6 +77,10 @@ kuvo = { path = ".", features = ["stand-in"] }
 futures = "0.3"
 # A picture a message carries, written as the engine keeps it.
 base64 = "0.22"
+
+# Windows: the app's icon and version, in its program.
+[build-dependencies]
+embed-resource = "3"
 
 [features]
 # The made-up box (`--stand-in`), and reading it at once for shots and tests; not in the app shipped.

@@ -1,0 +1,209 @@
+//! Windows: Kuvo uninstalled, as Installed apps asks for it (`Kuvo.exe --uninstall`): Remove Kuvo's
+//! own sheet in a small window, and the same removal behind it. This PC's Kuvo says what it does and
+//! does it; where it isn't running, the box's program this app carries says and does the same
+//! (`kuvo-box uninstall-windows`). Either way a worker outside the app's folder finishes: it takes
+//! the app away once its windows are closed.
+//!
+//! `--quiet`: no window. It keeps Kuvo's data unless `--all-data` says otherwise, says what it did,
+//! and ends with 0 where Kuvo is being removed and 1 where it isn't.
+
+use std::{
+    io::Write as _,
+    os::windows::process::CommandExt as _,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use gpui::{App, AppContext as _, Bounds, Focusable as _, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use kuvo_box::BoxClient;
+use kuvo_box::areas::{RemovalSheet, RemovalStarted};
+use kuvo_box::install::{Carried, REAL_APP, REAL_ROOT};
+use kuvo_ui::{Appearance, Assets, Theme};
+use kuvo_windows_app::App as InstalledApp;
+
+use crate::remove_kuvo::{Follow, RemoveKuvo, RemoveKuvoEvent, Removes};
+
+/// `CREATE_NO_WINDOW`.
+const NO_WINDOW: u32 = 0x0800_0000;
+/// How long the app that's open has to close.
+const CLOSING: Duration = Duration::from_secs(20);
+
+/// This PC's Kuvo, running or not.
+pub struct ThisPc {
+    home: PathBuf,
+    program: PathBuf,
+    app: Option<InstalledApp>,
+    /// Its box, where it runs and said what removing it does.
+    running: Mutex<Option<BoxClient>>,
+}
+
+impl ThisPc {
+    /// For the app at `executable`, which carries the box's program.
+    pub fn new(executable: &Path, carried: &Carried) -> Option<ThisPc> {
+        Some(ThisPc { home: kuvo_box::place::home_folder()?, program: carried.installer.clone(), app: InstalledApp::around(executable), running: Mutex::new(None) })
+    }
+
+    /// Asks the box's program this app carries.
+    fn asked(&self, words: &[&str]) -> Result<serde_json::Value, String> {
+        let mut command = Command::new(&self.program);
+        command.arg("uninstall-windows").args(words).stdin(Stdio::null()).stderr(Stdio::piped()).creation_flags(NO_WINDOW);
+        let said = command.output().map_err(|error| format!("Kuvo’s own program couldn’t be started ({error}). Run Kuvo’s setup again, then uninstall it."))?;
+        let answer: serde_json::Value = serde_json::from_slice(&said.stdout).map_err(|_| {
+            let last = String::from_utf8_lossy(&said.stderr).lines().rev().find(|line| !line.trim().is_empty()).map(|line| line.trim().to_owned());
+            format!("Kuvo’s own program gave no answer{}", last.map(|last| format!(": {last}")).unwrap_or_else(|| ".".into()))
+        })?;
+        match answer["result"].as_str() {
+            Some("failed" | "refused") => Err(answer["message"].as_str().unwrap_or("It couldn’t be done.").to_owned()),
+            _ => Ok(answer),
+        }
+    }
+
+    fn client(&self) -> Option<BoxClient> {
+        let place = kuvo_box::place::this_mac_of(&self.home, REAL_ROOT, REAL_APP)?;
+        Some(BoxClient::new(kuvo_box::place::server(&place, kuvo_box::place::LOCAL_LABEL).ok()?))
+    }
+
+    fn running(&self) -> Option<BoxClient> {
+        self.running.lock().unwrap_or_else(|error| error.into_inner()).clone()
+    }
+}
+
+impl Removes for ThisPc {
+    fn sheet(&self) -> Result<RemovalSheet, String> {
+        // (One that's just starting, or restarting, answers in a moment.)
+        let mut last = String::new();
+        for _ in 0..20 {
+            let answer = self.asked(&["describe", REAL_ROOT])?;
+            if answer["running"] != true {
+                *self.running.lock().unwrap_or_else(|error| error.into_inner()) = None;
+                return serde_json::from_value(answer).map_err(|error| error.to_string());
+            }
+            match self.client().map(|client| (client.sheet(), client)) {
+                Some((Ok(sheet), client)) => {
+                    *self.running.lock().unwrap_or_else(|error| error.into_inner()) = Some(client);
+                    return Ok(sheet);
+                }
+                Some((Err(problem), _)) => last = problem,
+                None => last = "it isn’t answering yet.".into(),
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        Err(last)
+    }
+
+    fn remove(&self, choice: &str, discard: Option<usize>) -> Result<RemovalStarted, String> {
+        // (The app, where it's open, closes first, as its close button closes it. One that doesn't is
+        // closed by what finishes the removal.)
+        if let Some(app) = &self.app {
+            let _ = app.close_windows(CLOSING);
+        }
+        if let Some(client) = self.running() {
+            return Removes::remove(&client, choice, discard);
+        }
+        let discard = discard.map(|count| count.to_string());
+        let words: Vec<&str> = [choice, REAL_ROOT].into_iter().chain(discard.as_deref()).collect();
+        self.asked(&words).map(|_| RemovalStarted { state: "removed".into(), ..Default::default() })
+    }
+
+    fn standing(&self) -> Result<RemovalSheet, String> {
+        self.running().ok_or_else(|| "it isn’t running.".to_owned())?.sheet()
+    }
+}
+
+/// An app that can't ask anything, and why.
+struct Cannot(String);
+
+impl Removes for Cannot {
+    fn sheet(&self) -> Result<RemovalSheet, String> {
+        Err(self.0.clone())
+    }
+
+    fn remove(&self, _: &str, _: Option<usize>) -> Result<RemovalStarted, String> {
+        Err(self.0.clone())
+    }
+}
+
+/// `--uninstall`: its exit status.
+pub fn run(arguments: &[String], this: Result<ThisPc, String>, settings: Option<PathBuf>) -> i32 {
+    if arguments.iter().any(|argument| argument == "--quiet") {
+        return quietly(arguments.iter().any(|argument| argument == "--all-data"), this);
+    }
+    let asks: Arc<dyn Removes> = match this {
+        Ok(this) => Arc::new(this),
+        Err(why) => Arc::new(Cannot(why)),
+    };
+    gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
+        crate::yours::init(settings, cx);
+        cx.set_app_identity(REAL_APP, "Kuvo");
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(600.), px(400.)), cx))),
+            titlebar: Some(TitlebarOptions { title: Some("Uninstall Kuvo".into()), ..Default::default() }),
+            is_resizable: false,
+            ..Default::default()
+        };
+        let opened = cx.open_window(options, |window, cx| {
+            Theme::init(crate::yours::appearance(Appearance::of(window), cx), cx);
+            crate::yours::follow_system(window);
+            let view = cx.new(|cx| RemoveKuvo::new(Some(asks), "this PC".into(), true, true, cx).in_a_window());
+            cx.subscribe(&view, |_, event, cx| match event {
+                RemoveKuvoEvent::Closed | RemoveKuvoEvent::Finished => cx.quit(),
+                RemoveKuvoEvent::Removed => {}
+            })
+            .detach();
+            view.update(cx, |view, cx| view.read(cx));
+            window.focus(&view.focus_handle(cx), cx);
+            view
+        });
+        opened.expect("open Kuvo’s uninstall window");
+        cx.activate(true);
+    });
+    0
+}
+
+fn quietly(all: bool, this: Result<ThisPc, String>) -> i32 {
+    let say = |words: &str| drop(writeln!(std::io::stdout(), "{words}"));
+    let removed = this.and_then(|this| {
+        let plan = this.sheet()?;
+        if let Some(why) = plan.why {
+            return Err(why);
+        }
+        // (Where there's only the app, that's all there is to choose.)
+        let choice = match plan.choices.as_slice() {
+            [only] => only,
+            _ => plan.choice(if all { "all" } else { "keep" }).ok_or("Kuvo didn’t say how it’s removed.")?,
+        };
+        if let Some(why) = &choice.why {
+            return Err(why.clone());
+        }
+        if choice.id == "all" && !plan.uncommitted.is_empty() {
+            let lines: Vec<&str> = plan.uncommitted.iter().map(|tree| tree.line.as_str()).collect();
+            return Err(format!("Some worktrees have changes that aren’t committed, which All Data would delete: {}. Commit them, or uninstall Kuvo from Installed apps, where you can choose to delete them.", lines.join("; ")));
+        }
+        let started = this.remove(&choice.id, None)?;
+        if started.state != "removed" {
+            let mut follow = Follow::default();
+            loop {
+                std::thread::sleep(Follow::EVERY);
+                if let Some(outcome) = follow.heard(this.standing()) {
+                    outcome?;
+                    break;
+                }
+            }
+        }
+        let words = plan.done.for_choice(&choice.id);
+        Ok(format!("{}. {}", words.title, words.line))
+    });
+    match removed {
+        Ok(words) => {
+            say(&words);
+            0
+        }
+        Err(problem) => {
+            say(&format!("Kuvo wasn’t removed: {problem}"));
+            1
+        }
+    }
+}

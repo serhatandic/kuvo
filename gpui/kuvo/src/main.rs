@@ -48,6 +48,12 @@ fn main() {
     if let Some(verb) = std::env::args().find(|argument| argument == "--register-links" || argument == "--unregister-links") {
         std::process::exit(link_handler(&verb));
     }
+    // Windows: Kuvo uninstalled, from Installed apps (`Kuvo.exe --uninstall`, with `--quiet` and
+    // `--all-data` for scripts): Remove Kuvo in a window of its own, the app open or not.
+    #[cfg(windows)]
+    if std::env::args().any(|argument| argument == "--uninstall") {
+        std::process::exit(uninstall());
+    }
     // Windows and Linux: one app for each Kuvo home. Opened again (or by a `kuvo-code://` link)
     // while it's open, this launch hands its links to the app already open, which comes to the
     // front, and ends here. (macOS keeps one app itself, and hands it its links.)
@@ -323,6 +329,17 @@ fn link_handler(verb: &str) -> i32 {
             1
         }
     }
+}
+
+/// Removes Kuvo from this PC, as its own Kuvo does it, or the box's program this app carries.
+#[cfg(windows)]
+fn uninstall() -> i32 {
+    let arguments: Vec<String> = std::env::args().collect();
+    let this = std::env::current_exe()
+        .ok()
+        .and_then(|executable| kuvo::uninstall::ThisPc::new(&executable, &kuvo_box::install::carried(&executable)?))
+        .ok_or_else(|| "Some of Kuvo’s files are missing. Run Kuvo’s setup again, then uninstall it.".to_owned());
+    kuvo::uninstall::run(&arguments, this, your_settings())
 }
 
 /// Whether it's run against the made-up box (`--stand-in`, with the `stand-in` feature).

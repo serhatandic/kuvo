@@ -6,6 +6,9 @@
 //! the keys Kuvo keeps for itself outside its folder, and either keeps `~/.kuvo-code` for a
 //! reinstall (Keep Data) or erases it with what Kuvo left beside it (All Data).
 //!
+//! On Windows the app goes too, with all Windows knows of it (`leaving/app.rs`): its own uninstall
+//! (Installed apps, `Kuvo.exe --uninstall`) is this removal, asked from a window of its own.
+//!
 //! What works without Kuvo stays (#5626): project folders and their branches, and the coding
 //! agents' programs on the computer's PATH (even one Kuvo Code's Install put there) and their own
 //! sign-ins, which the terminal shares. Kuvo never signs an agent out; only its own copies of the
@@ -29,6 +32,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::storage::Files;
+
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
+pub use app::{Changing, hand_over_app, remove_app_alone};
 
 /// The job the resident leaves for its worker, in `run/removing.json`.
 pub const JOB: &str = "run/removing.json";
@@ -108,6 +116,9 @@ pub struct Places {
     real: bool,
     /// A scratch home's stand-ins for `security`, `secret-tool` and `defaults`.
     tools: Option<PathBuf>,
+    /// The app, as it's installed for this account (never for a scratch one).
+    #[cfg(windows)]
+    app: Option<kuvo_windows_app::App>,
 }
 
 /// Whether the box in `home` runs on a sandbox rented from Kuvo: one is cancelled, never removed
@@ -127,6 +138,15 @@ impl Places {
     /// The places of the box in `home`, as this account has them. `home` must be the account's
     /// own `~/.kuvo-code` (a scratch account's, where `HOME` names one).
     pub fn for_home(home: &Path) -> io::Result<Self> {
+        let places = Self::for_account()?;
+        if home.canonicalize()? != places.home {
+            return Err(io::Error::other(NOT_HERE));
+        }
+        Ok(places)
+    }
+
+    /// This account's places, whether or not it has a Kuvo.
+    pub fn for_account() -> io::Result<Self> {
         let env = std::env::vars_os().collect();
         let platform = Platform::current();
         let account = Account::current()?.home_folder(platform, &env)?.canonicalize()?;
@@ -138,7 +158,7 @@ impl Places {
             .map(PathBuf::from)
             .and_then(|tools| tools.canonicalize().ok())
             .filter(|tools| tools.starts_with(&account));
-        let places = Self {
+        Ok(Self {
             home: account.join(".kuvo-code"),
             tmp: if real { PathBuf::from(if platform == Platform::Mac { "/private/tmp" } else { "/tmp" }) } else { account.join("tmp") },
             account,
@@ -146,11 +166,17 @@ impl Places {
             keeper_waits: false,
             real,
             tools,
-        };
-        if home.canonicalize()? != places.home {
-            return Err(io::Error::other(NOT_HERE));
-        }
-        Ok(places)
+            #[cfg(windows)]
+            app: real.then(kuvo_windows_app::App::of_this_account).transpose()?,
+        })
+    }
+
+    /// Whether the app is installed here and goes with Kuvo (Windows').
+    pub fn app_goes(&self) -> bool {
+        #[cfg(windows)]
+        return self.app.as_ref().is_some_and(kuvo_windows_app::App::installed);
+        #[cfg(not(windows))]
+        false
     }
 
     /// A scratch account's places, for a test: never the account's real home folder.
@@ -172,6 +198,8 @@ impl Places {
             platform,
             keeper_waits: false,
             real: false,
+            #[cfg(windows)]
+            app: None,
         })
     }
 
@@ -247,6 +275,10 @@ pub fn facts(places: &Places, home_bytes: Option<u64>) -> Facts {
     let mut bytes = home_bytes.unwrap_or_else(|| size_of(&places.home));
     for path in places.mac_folders().iter().chain(&places.beside()) {
         bytes += size_of(path);
+    }
+    #[cfg(windows)]
+    if let Some(app) = &places.app {
+        bytes += size_of(app.folder());
     }
     Facts { bytes }
 }
@@ -335,9 +367,14 @@ pub fn give_up(home: &Path, job: &Job, problem: &str) -> bool {
 
 /// Carries the removal out once nothing of Kuvo's runs here: the startup entries first (by
 /// `startup`), then the sign-ins outside the folder, then the folder kept (Keep) or erased with
-/// what's beside it (All). `backup`: the verified pre-wipe backup point, where backups are on.
+/// what's beside it (All), and last, on Windows, the app. `backup`: the verified pre-wipe backup
+/// point, where backups are on.
 pub fn finish(places: &Places, choice: Choice, backup: Option<&Value>, startup: Startup) -> io::Result<Report> {
-    carry_out(places, choice, backup, startup).inspect_err(|_| startable(&places.home))
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut report = carry_out(places, choice, backup, startup).inspect_err(|_| startable(&places.home))?;
+    #[cfg(windows)]
+    app::remove(places, choice, &mut report);
+    Ok(report)
 }
 
 fn carry_out(places: &Places, choice: Choice, backup: Option<&Value>, startup: Startup) -> io::Result<Report> {
@@ -417,31 +454,11 @@ fn erase_home(places: &Places) -> io::Result<()> {
     if fs::symlink_metadata(&places.home).is_ok() || fs::symlink_metadata(&detached).is_ok() {
         return Err(io::Error::other("Kuvo’s folder couldn’t be erased whole."));
     }
-    #[cfg(windows)]
-    {
-        // (This program runs from a copy in the receipts folder: it goes once this has exited.)
-        forget_after_exit(&receipts);
-        Ok(())
-    }
+    // (On Windows this program runs from a copy in it, which goes once this has exited:
+    // `forget_worker`.)
     #[cfg(not(windows))]
-    files::remove_tree_synced(&receipts)
-}
-
-#[cfg(windows)]
-fn forget_after_exit(receipts: &Path) {
-    use std::os::windows::process::CommandExt as _;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut command = Command::new("cmd.exe");
-    command
-        .arg("/d")
-        .arg("/c")
-        .raw_arg(format!("ping -n 4 127.0.0.1 >nul & rmdir /s /q \"{}\"", receipts.display()))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
-    let _ = command.spawn();
+    files::remove_tree_synced(&receipts)?;
+    Ok(())
 }
 
 /// Removes a file, link or folder; whether there was one.
@@ -543,8 +560,9 @@ fn forget_added_accounts(places: &Places, report: &mut Report) {
                 },
                 None => true,
             },
-            // (Windows' credential store isn't reached here yet: where Codex's settings put an
-            // added account's sign-in there, it stays.)
+            #[cfg(windows)]
+            Platform::Windows => app::forget_credentials(|name| name.contains(&account), "A Codex account’s sign-in", report),
+            #[cfg(not(windows))]
             Platform::Windows => false,
         };
         if forgotten {
@@ -682,6 +700,17 @@ pub fn backup_why(home: &Path) -> Option<&'static str> {
     }
 }
 
+/// Whether backups are on here, or it can't be told that they're off.
+pub fn backup_on(home: &Path) -> bool {
+    !matches!(crate::backup::pre_wipe_backup_on_disk(home), Ok(None))
+}
+
+/// Whether the Kuvo in `home` has other computers in its setup, as it last noted them.
+pub fn in_a_setup(home: &Path) -> bool {
+    let link: Option<crate::model::Link> = Files::new(home.to_owned()).read(crate::actor::LINK).ok().flatten();
+    link.is_some_and(|link| link.setup().is_ok() && link.member_list().is_ok_and(|members| members.boxes.len() > 1))
+}
+
 /// Whether a removal was asked here and isn't done.
 pub fn asked(home: &Path) -> bool {
     fs::symlink_metadata(home.join(ASKED)).is_ok()
@@ -711,6 +740,11 @@ pub async fn prepare_backup(home: &Path, authority: crate::SetupHandle) -> io::R
 /// the folder, as a folder can't be erased while a program in it runs.
 pub fn hand_over(home: &Path, job: &Job) -> io::Result<()> {
     job.write(home)?;
+    start_worker(home, &["remove-kuvo"])
+}
+
+/// Starts this program outside Kuvo's folders to carry a removal out.
+fn start_worker(home: &Path, args: &[&str]) -> io::Result<()> {
     let program = std::env::current_exe()?;
     // (Kuvo's own variables stay with the resident; the worker reads only its home's.)
     let env: kuvo_os::platform::Environment = std::env::vars_os()
@@ -723,10 +757,9 @@ pub fn hand_over(home: &Path, job: &Job) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW};
         let account = home.parent().ok_or_else(|| io::Error::other(NOT_HERE))?;
+        let account = kuvo_os::platform::windows_conventional_path(account).unwrap_or_else(|| account.to_owned());
         let receipts = account.join(RECEIPTS);
         files::create_private_dirs(&receipts)?;
         files::private_folder(&receipts)?;
@@ -743,25 +776,25 @@ pub fn hand_over(home: &Path, job: &Job) -> io::Result<()> {
         fs::copy(&program, &copy)?;
         let mut command = Command::new(copy);
         command
-            .arg("remove-kuvo")
+            .args(args)
             .env_clear()
             .envs(env)
             .current_dir(account)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        // Outlive this process's job when it allows that, as the wipe's eraser does.
-        let flags = CREATE_NO_WINDOW | DETACHED_PROCESS;
+        // Outlive this process's job when it allows that, as the wipe's eraser does. (A console
+        // that isn't shown, which what it runs uses too: with none, each would open its own.)
         command
-            .creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB)
+            .creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
             .spawn()
-            .or_else(|_| command.creation_flags(flags).spawn())?;
-        return Ok(());
+            .or_else(|_| command.creation_flags(CREATE_NO_WINDOW).spawn())?;
+        Ok(())
     }
     #[cfg(not(windows))]
     {
         let mut spawn = kuvo_os::process::Spawn::new(program, env);
-        spawn.args = vec!["remove-kuvo".into()];
+        spawn.args = args.iter().map(Into::into).collect();
         spawn.cwd = home.parent().map(Path::to_owned);
         let mut worker = spawn.spawn_recoverable("kuvo-remove")?;
         worker.leave_running_on_drop();
@@ -779,16 +812,32 @@ pub fn failed(home: &Path) -> Option<String> {
     noted["problems"][0].as_str().map(str::to_owned)
 }
 
-/// On Windows, the worker's copy of itself beside the folder goes once it has exited.
+/// On Windows, the worker's copy of itself beside the folder goes once it has exited; `erased`: so
+/// does what else Kuvo kept there of earlier removals.
 #[cfg(windows)]
-pub fn forget_worker() {
+pub fn forget_worker(erased: bool) {
+    use std::os::windows::process::CommandExt as _;
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
     let Ok(program) = std::env::current_exe() else { return };
-    if let Some(eraser) = program.parent().filter(|eraser| {
-        eraser.file_name().is_some_and(|name| name.to_string_lossy().starts_with("eraser-"))
-            && eraser.parent().and_then(Path::file_name).is_some_and(|name| name == RECEIPTS)
-    }) {
-        forget_after_exit(eraser);
-    }
+    let Some((eraser, receipts)) = program.parent().and_then(|eraser| Some((eraser, eraser.parent()?))).filter(|(eraser, receipts)| {
+        eraser.file_name().is_some_and(|name| name.to_string_lossy().starts_with("eraser-")) && receipts.file_name().is_some_and(|name| name == RECEIPTS)
+    }) else {
+        return;
+    };
+    // (Asked for once a second until it's gone: this program is in it until it has exited. The
+    // receipts' own folder goes only once it's empty.)
+    let mut command = Command::new("cmd.exe");
+    command
+        .args(["/d", "/v:off", "/c"])
+        .raw_arg("for /l %i in (1,1,60) do @if exist \"%KUVO_GOES%\" (ping -n 2 127.0.0.1 >nul & rmdir /s /q \"%KUVO_GOES%\" & rmdir \"%KUVO_EMPTY%\")")
+        .env("KUVO_GOES", if erased { receipts } else { eraser })
+        .env("KUVO_EMPTY", receipts)
+        .current_dir(receipts.parent().unwrap_or(receipts))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    let _ = command.spawn();
 }
 
 /// The startup entries on each system, as `kuvo-box uninstall` removes them: the login and rescue
