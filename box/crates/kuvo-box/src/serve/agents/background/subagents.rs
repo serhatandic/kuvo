@@ -1,6 +1,8 @@
 //! What completed and active subagents the owning computer already lists: the one list both the
 //! Activity card's Subagents row and the side panel's Subagents tab read (#5601), so they can't
-//! disagree. One rule says which are at work, the same for every coding agent:
+//! disagree. One rule says which are at work, the same for every coding agent, and the session
+//! list marks each subagent's row by it too (`atWork`, #5606), so the sidebar agrees
+//! (`kuvo_store::background::subagent_at_work`):
 //!
 //! - one its agent keeps going in the background (`run/work/background.json`, held by the child's
 //!   own handle, and no longer than background work counts: [`AT_WORK_LIMIT`]), or
@@ -51,6 +53,9 @@ struct Facts {
     #[serde(default)]
     updated: u64,
     asked: Option<u64>,
+    /// Its own ask waits on you (`asked` is said on its top conversation alone).
+    #[serde(default)]
+    own_ask: bool,
     unread: Option<u64>,
     #[serde(default)]
     running: bool,
@@ -197,6 +202,16 @@ impl Listed {
     }
 }
 
+impl Listed {
+    /// Whether a subagent of `session` is at work by the one rule and not waiting on you (the
+    /// Subagents tab's Active, without the names it shows), and when that changes by itself.
+    pub(super) fn helping(&self, file: &Path, session: &str) -> (bool, Option<u64>) {
+        let list = self.sessions.catalog();
+        let (panel, due) = listed(|id| list.row(id).map(|row| row.record()), &Models(Vec::new()), session, helpers(file), super::now());
+        (panel.active.iter().any(|row| !row.asking), due)
+    }
+}
+
 /// The subagents the agents here keep going in the background, each with the session that started
 /// it: every session's, as one a subagent started is filed under that subagent.
 fn helpers(file: &Path) -> Vec<(String, String, u64)> {
@@ -231,7 +246,7 @@ fn listed(
         session: id.to_owned(),
         title: row.map_or_else(|| "Subagent".into(), |row| row.facts.title()),
         since: since.into(),
-        asking: row.is_some_and(|row| row.facts.asked.is_some()),
+        asking: row.is_some_and(|row| row.facts.asked.is_some() || row.facts.own_ask),
         model: models.shown(row.and_then(|row| row.work.as_ref())),
         provider: row.and_then(Row::provider),
     };
@@ -264,12 +279,12 @@ fn listed(
             }
             let facts = &row.facts;
             let background = helpers.iter().find(|(_, helper, _)| *helper == id).map(|(_, _, since)| since);
-            let at_work = background.is_some()
-                || (parent_at_work
-                    && row.turn()
-                    && !facts.away
-                    && !facts.review_part
-                    && row.work.is_some());
+            let at_work = kuvo_store::background::subagent_at_work(
+                background.is_some(),
+                row.turn(),
+                parent_at_work,
+                !facts.away && !facts.review_part && row.work.is_some(),
+            );
             if let Some(since) = background {
                 due = Some(due.map_or(since + AT_WORK_LIMIT, |due: u64| due.min(since + AT_WORK_LIMIT)));
                 active.push(active_row(&id, Some(&row), *since));
@@ -426,6 +441,19 @@ mod tests {
             list.0.get_mut("ses_cmd").unwrap().as_object_mut().unwrap().remove("turn");
             list.fact("ses_cmd", "childOnly", json!(true));
             assert_eq!(list.read(&[]), (ids(&[]), ids(&[])), "{agent}: an earlier list");
+        }
+    }
+
+    /// A subagent whose own ask waits on you is listed waiting on you (`ownAsk`: the list says
+    /// `asked` on its top conversation alone), so it lights no Activity dot (#5606).
+    #[test]
+    fn a_subagent_asking_you_is_listed_waiting() {
+        for agent in AGENTS {
+            let mut list = List::new(true, &["ses_ask"]);
+            list.child(agent, "ses_ask", "ses_lead", true, None).fact("ses_ask", "ownAsk", json!(true));
+            let models = Models(Vec::new());
+            let (read, _) = listed(|id| list.0.get(id).cloned(), &models, "ses_lead", Vec::new(), NOW);
+            assert_eq!(read.active.iter().map(|row| (row.session.as_str(), row.asking)).collect::<Vec<_>>(), [("ses_ask", true)], "{agent}");
         }
     }
 

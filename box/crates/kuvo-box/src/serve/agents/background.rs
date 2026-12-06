@@ -213,6 +213,12 @@ pub(in crate::serve) struct Listed {
 
 impl Listed {
     /// What runs for `session` at `now`, as `settled` has shown it, and when that changes by itself.
+    /// One feed for its Activity (#5196): what's at work under it (`activity`, its bot's too when
+    /// it's one), what it left running (`commands`), its bot's sessions that ended (`finished`), and
+    /// whether anything is at work for it besides its own turn (`atWork`, #5606): a command it left
+    /// running as listed here, or a subagent at work by the box's one rule (the Subagents tab's
+    /// Active) and not waiting on you. A bot's other sessions are never its own work: they have
+    /// rows of their own.
     fn session(&self, file: &Path, session: &str, settled: &mut Settled, now: u64) -> (Value, Option<u64>) {
         let (running, subagents) = read_session(file, session);
         let (commands, due) = settled.settle(running, now);
@@ -225,6 +231,14 @@ impl Listed {
             .peers
             .view()
             .activity(Some(session), bot, true, self.peers.now());
+        let (helping, helping_due) = self.helping(file, session);
+        let at_work = !commands.is_empty() || helping;
+        let finished = bot.map(|bot| {
+            let run = self.bots.parent().unwrap_or(&self.bots).join("run");
+            kuvo_work::work::bot::finished_sessions(&list, &run, bot, session, |id| {
+                activity.sessions.iter().any(|row| row.session == id)
+            })
+        }).unwrap_or_default();
         let subagents: Vec<Value> = subagents
             .into_iter()
             .map(|mut row| {
@@ -245,7 +259,9 @@ impl Listed {
                 row
             })
             .collect();
-        (json!({ "commands": commands, "activity": activity, "subagents": subagents }), due)
+        let due = due.into_iter().chain(helping_due).min();
+        (json!({ "commands": commands, "activity": activity, "subagents": subagents,
+            "atWork": at_work, "finished": finished }), due)
     }
 }
 

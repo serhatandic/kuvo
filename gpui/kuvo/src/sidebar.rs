@@ -907,7 +907,8 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         .and_then(|facts| facts.title.clone())
         .filter(|title| !title.trim().is_empty())
         .unwrap_or_else(|| "New Session".into());
-    let running = facts.as_ref().is_some_and(Facts::is_running);
+    // (At work as its box says: a subagent by its one rule, never for a command it only left running.)
+    let running = facts.as_ref().is_some_and(Facts::is_at_work);
     let asked = facts.as_ref().is_some_and(|facts| facts.asked.is_some());
     // (Its own reply, or one of its subagents' not listed under it.)
     let unread = workspace.listing().session_unread(id) || (section != "subagent" && unread_subagent_hidden(workspace, id));
