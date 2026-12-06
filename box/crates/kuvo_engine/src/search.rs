@@ -73,7 +73,7 @@ fn string<'a>(row: &'a Value, key: &str) -> &'a str {
 }
 
 fn hidden(row: &Value) -> bool {
-    ["engineFor", crate::old_seat::NOTE, "reviewPart", "skillDraft"]
+    ["engineFor", crate::old_seat::NOTE, "reviewPart", "skillDraft", crate::sessions::SIDE_OF]
         .iter()
         .any(|key| match &row["metadata"]["kuvo"][*key] {
             Value::Null | Value::Bool(false) => false,

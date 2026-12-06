@@ -72,10 +72,6 @@ browser.data
 browser.data.never
 browser.panel-tabs
 browser.view
-btw
-btw.choices
-btw.threads
-btw.threads.events
 claude-code
 clients.kind
 computers
@@ -256,6 +252,7 @@ sessions.open
 sessions.pull
 sessions.read
 sessions.read.project
+sessions.side
 sessions.start
 sessions.start.empty
 sessions.unread

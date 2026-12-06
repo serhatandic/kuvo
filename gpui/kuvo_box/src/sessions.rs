@@ -71,6 +71,9 @@ pub struct Facts {
     pub line: Option<Vec<String>>,
     #[serde(default, rename = "reviewPart", skip_serializing_if = "Option::is_none")]
     pub review_part: Option<bool>,
+    /// The conversation it's a side chat of: it opens there, in its tab.
+    #[serde(default, rename = "sideOf", skip_serializing_if = "Option::is_none")]
+    pub side_of: Option<String>,
     #[serde(default, rename = "childOnly", skip_serializing_if = "Option::is_none")]
     pub child_only: Option<bool>,
     #[serde(default, rename = "ownAsk", skip_serializing_if = "Option::is_none")]

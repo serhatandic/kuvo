@@ -66,6 +66,8 @@ pub const FEATURES: &[&str] = &[
     "sessions.models",
     "sessions.move",
     "sessions.pull",
+    // A conversation's side chats are sessions of their own beside it (`kuvo/sessions/:id/sides`).
+    "sessions.side",
     "typed",
     "typed.draft",
     "typed.delivery",
@@ -84,6 +86,7 @@ pub use agent_sessions::{
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
     HeardUntil, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
 };
+pub use sessions::SIDE_OF;
 pub use attachment_retention::{AttachmentConversation, AttachmentRead, AttachmentSource};
 pub use external_asks::{
     AskResult, ExternalAsk, ExternalAskKind, ExternalAsks, ExternalCard, ExternalDecision,

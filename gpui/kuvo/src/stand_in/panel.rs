@@ -1,9 +1,9 @@
 //! The stand-in's answers for the side panel's tabs, as a box answers them: files found by name
 //! (`kuvo/files/find`, ranked as the box ranks them), a command's output as the box cuts it
 //! (`kuvo/work/background/<session>/commands/<id>/output`), a conversation's subagents at work and
-//! done (`kuvo/work/subagents/<session>`), and its side chats (`kuvo/agents/api/kuvo/btw/…`).
+//! done (`kuvo/work/subagents/<session>`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
@@ -14,53 +14,13 @@ use super::work_bars::WorkBars;
 pub struct Panel {
     /// Each conversation's subagents that are done, newest first.
     pub done: BTreeMap<String, Vec<Value>>,
-    /// Each conversation's side questions, oldest first.
-    pub questions: BTreeMap<String, Vec<Value>>,
-    /// Answers the next questions get, in order (none left: it stays being answered).
-    pub answers: Vec<String>,
-    pub asked: u64,
     /// The stand-in's clock.
     pub now: f64,
 }
 
 impl Panel {
-    /// `session`'s side threads, as the box groups them: the latest first, each with its questions.
-    pub fn threads(&self, session: &str) -> Value {
-        let questions = self.questions.get(session).cloned().unwrap_or_default();
-        let mut order: Vec<String> = Vec::new();
-        let mut threads: HashMap<String, Vec<Value>> = HashMap::new();
-        for question in questions {
-            let thread = question["thread"].as_str().or(question["id"].as_str()).unwrap_or_default().to_owned();
-            if !threads.contains_key(&thread) {
-                order.push(thread.clone());
-            }
-            let mut question = question;
-            if question.get("session").is_none() {
-                question["session"] = json!(session);
-            }
-            threads.entry(thread).or_default().push(question);
-        }
-        let mut listed: Vec<Value> = order
-            .into_iter()
-            .map(|id| {
-                let questions = threads.remove(&id).unwrap_or_default();
-                let latest = questions.iter().filter_map(|question| question["answered"].as_f64().or(question["asked"].as_f64())).fold(0.0, f64::max);
-                json!({
-                    "id": id,
-                    "title": questions[0]["question"],
-                    "asked": questions[0]["asked"],
-                    "latest": latest,
-                    "answering": questions.iter().any(|question| question["state"] == "answering"),
-                    "questions": questions,
-                })
-            })
-            .collect();
-        listed.sort_by(|a, b| b["latest"].as_f64().unwrap_or(0.0).total_cmp(&a["latest"].as_f64().unwrap_or(0.0)));
-        json!({ "threads": listed })
-    }
-
     /// What it answers of `route`, if it's one of these.
-    pub fn answer(&mut self, method: &str, route: &str, query: impl Fn(&str) -> Option<String>, body: &Value, work: &WorkBars, git: Option<&Git>) -> Option<(u16, Value)> {
+    pub fn answer(&mut self, method: &str, route: &str, query: impl Fn(&str) -> Option<String>, _body: &Value, work: &WorkBars, git: Option<&Git>) -> Option<(u16, Value)> {
         let segments: Vec<&str> = route.split('/').collect();
         Some(match (method, segments.as_slice()) {
             ("GET", ["kuvo", "files", "find"]) => {
@@ -85,32 +45,6 @@ impl Panel {
                     row
                 }).collect();
                 (200, json!({ "active": active, "done": self.done.get(*session).cloned().unwrap_or_default() }))
-            }
-            ("GET", ["kuvo", "agents", "api", "kuvo", "btw", session, "threads"]) => (200, self.threads(session)),
-            ("POST", ["kuvo", "agents", "api", "kuvo", "btw", session]) => {
-                let Some(question) = body["question"].as_str().filter(|question| !question.trim().is_empty()) else { return Some((400, json!({ "message": "Ask something." }))) };
-                self.asked += 1;
-                let id = format!("btw_{}", self.asked);
-                let thread = body["thread"].as_str().map(str::to_owned).unwrap_or_else(|| id.clone());
-                let asked = self.now + self.asked as f64;
-                let mut said = json!({ "id": id, "session": session, "thread": thread, "question": question, "state": "answering", "asked": asked });
-                // Its model and its files by name, as the box keeps them.
-                if body["model"].is_object() {
-                    said["model"] = body["model"].clone();
-                }
-                if let Some(files) = body["files"].as_array().filter(|files| !files.is_empty()) {
-                    let names: Vec<Value> = files.iter().map(|file| file["name"].as_str().map(str::to_owned).unwrap_or_else(|| file["uri"].as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default().to_owned()).into()).collect();
-                    said["files"] = json!(names);
-                }
-                let kept = said.clone();
-                if !self.answers.is_empty() {
-                    let answer = self.answers.remove(0);
-                    said["state"] = json!("answered");
-                    said["answer"] = json!(answer);
-                    said["answered"] = json!(asked + 1.0);
-                }
-                self.questions.entry((*session).to_owned()).or_default().push(said);
-                (200, json!({ "data": kept }))
             }
             _ => return None,
         })

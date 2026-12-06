@@ -917,10 +917,10 @@ pub struct ActivityCard {
     _outputs: Option<(Follow<Followed<Outputs>>, Task<()>)>,
     _output_pictures: Option<(Follow<Followed<Outputs>>, Task<()>)>,
     /// The conversation's side chats, followed while the popover's open.
-    side: Option<kuvo_box::side_chats::SideThreads>,
+    side: Option<kuvo_box::side_chats::SideChats>,
     /// Its side chats were read, or couldn't be, or its box keeps none.
     side_heard: bool,
-    _side: Option<(Follow<Followed<kuvo_box::side_chats::SideThreads>>, Task<()>)>,
+    _side: Option<(Follow<Followed<kuvo_box::side_chats::SideChats>>, Task<()>)>,
     /// Its subagents at work and done, as its box lists them (none: a box from before).
     subagents: Option<kuvo_box::subagents::Subagents>,
     subagents_heard: bool,
@@ -1000,18 +1000,18 @@ impl ActivityCard {
             let outputs = client.session_outputs(&session, None);
             self.take_outputs_with(match outputs { Ok(page) => Followed::Now(page), Err(error) => Followed::Failed(error) }, client.clone(), false, cx);
         }
-        // Its side chats, where its box keeps them as threads.
+        // Its side chats, sessions of their own its box lists beside it.
         if !self.shows(Section::SideChats, cx) || !client.gate().has(kuvo_box::side_chats::SIDE_CHATS) {
             self._side = None;
         } else if live && self._side.is_none() {
-            let follow = client.follow_side_threads(&session);
+            let follow = client.follow_side_chats(&session);
             let updates = follow.updates().clone();
             let task = cx.spawn(async move |this, cx| {
                 while let Ok(update) = updates.recv().await {
                     let taken = this.update(cx, |this, cx| {
                         this.side_heard = true;
-                        if let Followed::Now(threads) = update {
-                            this.side = Some(threads);
+                        if let Followed::Now(sides) = update {
+                            this.side = Some(sides);
                         }
                         cx.notify();
                     });
@@ -1022,7 +1022,7 @@ impl ActivityCard {
             });
             self._side = Some((follow, task));
         } else if !live && !self.side_heard {
-            self.side = client.side_threads(&session).ok();
+            self.side = client.side_chats(&session).ok();
             self.side_heard = true;
         }
         // Its subagents, at work and done, for the compact row that opens the side panel's tab: the
@@ -1168,22 +1168,22 @@ impl ActivityCard {
     /// The conversation's side chats, the latest first as its box lists them, each opening its tab
     /// in the side panel (as Codex's: a chat bubble and its title; "Answering…" while it is).
     fn side_chats(&self, bars: &WorkBars, cx: &Context<Self>) -> Option<AnyElement> {
-        let threads = &self.side.as_ref().filter(|side| !side.threads.is_empty())?.threads;
+        let sides = &self.side.as_ref().filter(|side| !side.sides.is_empty())?.sides;
         let c = cx.theme().colors.clone();
-        let mut rows: Vec<AnyElement> = threads.iter().take(INLINE_ROWS).map(|thread| self.side_chat_row(thread, cx)).collect();
-        rows.extend(self.show_all_row(Listed::SideChats, threads.len(), cx));
-        let count = div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(threads.len().to_string()).into_any_element();
+        let mut rows: Vec<AnyElement> = sides.iter().take(INLINE_ROWS).map(|side| self.side_chat_row(side, cx)).collect();
+        rows.extend(self.show_all_row(Listed::SideChats, sides.len(), cx));
+        let count = div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(sides.len().to_string()).into_any_element();
         Some(self.section(bars, Section::SideChats, Some(count), None, rows, cx))
     }
 
     /// A side chat's row, opening its tab in the side panel.
-    fn side_chat_row(&self, thread: &kuvo_box::side_chats::SideThread, cx: &Context<Self>) -> AnyElement {
+    fn side_chat_row(&self, side: &kuvo_box::side_chats::SideChat, cx: &Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let id = thread.id.clone();
-        let mut row = TextRow::truncated(format!("activity-side-chat-{id}"), thread.title.clone())
+        let id = side.session.clone();
+        let mut row = TextRow::truncated(format!("activity-side-chat-{id}"), side.title.clone())
             .debug_selector(format!("activity-side-chat-{id}"))
             .leading(slot(Icon::new(IconName::Message).size(IconSize::Nav).color(c.icon)));
-        if thread.answering {
+        if side.running {
             row = row.trailing(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("Answering…"));
         }
         popover_row(row, cx).on_click(cx.listener(move |this, _, window, cx| {
@@ -2532,7 +2532,7 @@ impl ActivityCard {
     fn listed_count(&self, listed: Listed, bars: &WorkBars) -> usize {
         match listed {
             Listed::Sessions => bars.active_rows.len(),
-            Listed::SideChats => self.side.as_ref().map_or(0, |side| side.threads.len()),
+            Listed::SideChats => self.side.as_ref().map_or(0, |side| side.sides.len()),
             Listed::Processes => bars.background.commands.len(),
         }
     }
@@ -2547,7 +2547,7 @@ impl ActivityCard {
             let bars = bars.read(cx);
             match listed {
                 Listed::Sessions => bars.active_rows.get(range).unwrap_or(&[]).iter().map(|row| this.session_row(bars, row, true, cx)).collect(),
-                Listed::SideChats => this.side.as_ref().and_then(|side| side.threads.get(range)).unwrap_or(&[]).iter().map(|thread| this.side_chat_row(thread, cx)).collect(),
+                Listed::SideChats => this.side.as_ref().and_then(|side| side.sides.get(range)).unwrap_or(&[]).iter().map(|side| this.side_chat_row(side, cx)).collect(),
                 Listed::Processes => {
                     let now = bars.now.unwrap_or_else(crate::time::now_ms);
                     bars.background.commands.get(range).unwrap_or(&[]).iter().map(|command| this.process_row(bars, command, now, cx)).collect()

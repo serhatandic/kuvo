@@ -523,6 +523,7 @@ impl Composer {
         let item_selector = if item.is_some_and(|(_, words)| words != "Add description…") { "comment-composer" } else { "item-composer" };
         let placeholder: SharedString = match &target {
             Target::Session { .. } => "Ask anything".into(),
+            Target::New(StartIn::Side(_)) => "Ask a side question…".into(),
             Target::New(_) => "What should we work on?".into(),
             Target::Group { .. } => "Message the group…".into(),
         };
@@ -817,7 +818,7 @@ impl Composer {
     /// Picks where a new conversation runs: another computer by its key, or this one (none).
     /// What it starts on is that computer's to offer, so what was picked for the last is let go.
     pub fn pick_computer(&mut self, key: Option<String>, cx: &mut Context<Self>) {
-        if !matches!(self.target, Target::New(_)) || self.on == key {
+        if !matches!(self.target, Target::New(StartIn::Project(_) | StartIn::Chat)) || self.on == key {
             return;
         }
         // (Only one Runs on lists and can be reached: this window's own box otherwise.)
@@ -897,7 +898,8 @@ impl Composer {
     /// "This Mac ⌄": where a new conversation runs, beside its model, and the menu of your
     /// computers; one that's away says when it was seen, and can't be picked. None with only one.
     fn runs_on_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !matches!(self.target, Target::New(_)) || self.item_editor || self.runs_on.len() < 2 {
+        // (A side chat runs where its conversation is.)
+        if !matches!(self.target, Target::New(StartIn::Project(_) | StartIn::Chat)) || self.item_editor || self.runs_on.len() < 2 {
             return None;
         }
         let label = self.runs_on_name(self.on.as_deref());
@@ -1599,6 +1601,12 @@ impl Composer {
                 }
             }
             Target::New(place) => {
+                // (What it replies to goes ahead of its words: a side chat started over what's
+                // selected in its conversation.)
+                let quotes = std::mem::take(&mut self.quotes);
+                if !quotes.is_empty() {
+                    draft.capture_quote(&|words| quoting::message(&quotes, words));
+                }
                 let model = self.picked.clone();
                 let how = StartHow { worktree: self.starts_in_worktree(), approval: self.picked_approval.clone(), computer: self.on.clone() };
                 let on = self.on.clone();
@@ -1606,6 +1614,7 @@ impl Composer {
                 let place = match place {
                     StartIn::Project(project) => StartIn::Project(there(&project).to_owned()),
                     StartIn::Chat => StartIn::Chat,
+                    StartIn::Side(main) => StartIn::Side(main),
                 };
                 let (paths, here, pasted) = (files.clone(), client.here(), crate::pasted::folder(cx));
                 let names = self.sent_names(&files);
@@ -1642,6 +1651,7 @@ impl Composer {
                             }
                             Err(error) => {
                                 this.attach_as(files, kept_names, cx);
+                                this.set_quotes(quotes, cx);
                                 this.put_back(&text, Some(error), cx)
                             }
                         }
@@ -3188,7 +3198,9 @@ enum Said {
 /// The box's confirmed catalog, whether it is complete, and the conversation's model.
 fn models_of(client: &BoxClient, target: &Target, picked: Option<&ModelRef>, folder: Option<&str>, refresh: bool) -> (Option<Offered>, bool, Option<Said>) {
     let session = match target { Target::Session { id, .. } => Some(id.as_str()), _ => None };
-    let offered = if refresh {
+    let offered = if let Target::New(StartIn::Side(main)) = target {
+        client.offered_models_beside(picked, main, refresh)
+    } else if refresh {
         client.refresh_offered_models(picked, folder, session)
     } else {
         client.offered_models_for_session(picked, folder, session)

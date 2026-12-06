@@ -1947,15 +1947,68 @@ impl StandIn {
         self.state().panel.done.insert(session.to_owned(), done);
     }
 
-    /// `session`'s side questions from now on, oldest first (`{id, thread?, question, asked,
-    /// answered?, state}`), as its side chats list them.
-    pub fn set_side_questions(&self, session: &str, questions: Vec<Value>) {
-        self.state().panel.questions.insert(session.to_owned(), questions);
+    /// A side chat `side` beside `main` (`kuvo.sideOf`), titled `title`, at work or not, with
+    /// `messages`, oldest first: a session of its own in `main`'s folder, on its model, listed only
+    /// with it (`kuvo/sessions/<main>/sides`).
+    pub fn add_side_chat(&self, main: &str, side: &str, title: &str, running: bool, messages: Vec<Value>, updated: f64) {
+        let mut state = self.state();
+        let directory = state.sessions.get(main).and_then(|facts| facts["directory"].as_str()).unwrap_or(HOME).to_owned();
+        state.sessions.insert(side.to_owned(), json!({ "kind": "hidden", "sideOf": main, "directory": directory, "title": title, "created": updated, "updated": updated, "running": running }));
+        let model = state.models.get(main).cloned().unwrap_or(json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" }));
+        state.models.insert(side.to_owned(), model);
+        state.messages.insert(side.to_owned(), messages);
+        if running {
+            state.running.insert(side.to_owned());
+        }
+        state.list_changed();
     }
 
-    /// What the next side questions are answered, in order (none left: they stay being answered).
-    pub fn answer_side_questions(&self, answers: &[&str]) {
-        self.state().panel.answers = answers.iter().map(|answer| (*answer).to_owned()).collect();
+    /// A side chat `side` beside `main`, as it reads at `t`: the question (with `picture`, a file
+    /// as a message carries it), its agent reading the conversation, fetching a page and reading a
+    /// file, and its answer at length; `running`, still at it (the file being read, the answer
+    /// coming).
+    pub fn add_side_chat_example(&self, main: &str, side: &str, t: f64, running: bool, picture: Option<Value>) {
+        let words = if picture.is_some() {
+            "Does this error match what the conversation decided for a taken email? Check the RFC too."
+        } else {
+            "Does the 409 path match what the conversation decided for a taken email? Check the RFC too."
+        };
+        let mut question = user("msg_side_q", t, words);
+        if let Some(picture) = picture {
+            question["files"] = json!([picture]);
+        }
+        let answer = "Yes, mostly. The conversation settled on inserting first and treating Postgres's unique-violation (23505) as \"taken\", and the form does that: one round trip, and no gap where two sign-ups both pass a check.\n\nRFC 9110 says 409 is for a request that conflicts with the current state of the resource, which fits an email that already has an account. Two things don't match yet:\n\n1. The message under the field says \"Something went wrong\" for every 409; the conversation wanted \"That email already has an account.\"\n2. The rate-limit bucket counts the 409 as a failed attempt, so three taken emails in a row lock the form for a minute.\n\nNeither needs the main conversation to stop: both are in `SignupForm.tsx`, lines 44–58.";
+        let form = format!("{}/web/src/signup/Form.tsx", crate::stand_in::git::website());
+        let mut content = vec![
+            tool_with("call_side_1", "kuvo_read_conversation", "completed", json!({ "of": main }), json!({ "title": "Read the conversation", "output": "The user asked for 409 on a taken email; the agent made the insert catch 23505." })),
+            tool_with("call_side_2", "webfetch", "completed", json!({ "url": "https://www.rfc-editor.org/rfc/rfc9110#name-409-conflict" }), json!({ "title": "Fetched rfc-editor.org" })),
+            tool("call_side_3", "read", if running { "running" } else { "completed" }, json!({ "filePath": form })),
+        ];
+        let mut reply = json!({ "type": "assistant", "id": "msg_side_a", "time": { "created": t + 1000.0 }, "agent": "build", "content": [] });
+        if running {
+            content.push(json!({ "type": "text", "text": answer.split("\n\n").take(2).collect::<Vec<_>>().join("\n\n") }));
+        } else {
+            content.push(json!({ "type": "text", "text": answer }));
+            reply["time"]["completed"] = json!(t + 30_000.0);
+            reply["finish"] = json!("stop");
+        }
+        reply["content"] = json!(content);
+        self.add_side_chat(main, side, "Does the 409 path match?", running, vec![question, reply], t + 30_000.0);
+    }
+
+    /// `session`'s messages as the box keeps them now, oldest first.
+    pub fn messages_of(&self, session: &str) -> Vec<Value> {
+        self.state().messages.get(session).cloned().unwrap_or_default()
+    }
+
+    /// The model `session` is on, as the box keeps it.
+    pub fn model_of(&self, session: &str) -> Value {
+        self.state().models.get(session).cloned().unwrap_or(Value::Null)
+    }
+
+    /// The side chats started here (`POST kuvo/sessions` with `side`), by their sessions.
+    pub fn side_chats_of(&self, main: &str) -> Vec<String> {
+        self.state().side_chats(main).into_iter().map(|side| side["session"].as_str().unwrap_or_default().to_owned()).collect()
     }
 
     /// Whether Full Access was confirmed here, and why Auto asks first for now (none: it runs).
@@ -2587,7 +2640,8 @@ impl State {
             }
         }
         // The stand-in acts as the server; these are its archived-list answer rows.
-        let mut archived: Vec<(&String, &Value)> = self.sessions.iter().filter(|(_, facts)| facts["archived"] == json!(true)).collect();
+        // (As the box groups them: projects', chats' and bots' own, never a side chat's or a subagent's.)
+        let mut archived: Vec<(&String, &Value)> = self.sessions.iter().filter(|(_, facts)| facts["archived"] == json!(true) && matches!(facts["kind"].as_str(), Some("project" | "chat" | "bot"))).collect();
         archived.sort_by(|a, b| b.1["updated"].as_f64().unwrap_or(0.).partial_cmp(&a.1["updated"].as_f64().unwrap_or(0.)).unwrap_or(std::cmp::Ordering::Equal));
         let mut groups: Vec<Value> = Vec::new();
         for (id, facts) in archived {
@@ -2801,6 +2855,20 @@ impl State {
     fn groups_list(&self) -> Value {
         let bots: Vec<Value> = self.bots.bots.iter().chain(&self.bots.elsewhere).cloned().collect();
         self.groups.list(&bots)
+    }
+
+    /// `main`'s side chats as its box lists them: the latest first, each titled ("Side chat"
+    /// until it has one) and at work or not.
+    fn side_chats(&self, main: &str) -> Vec<Value> {
+        let mut sides: Vec<(&String, &Value)> = self.sessions.iter().filter(|(_, facts)| facts["sideOf"].as_str() == Some(main)).collect();
+        sides.sort_by(|(a, one), (b, other)| other["updated"].as_f64().unwrap_or(0.).total_cmp(&one["updated"].as_f64().unwrap_or(0.)).then_with(|| a.cmp(b)));
+        sides
+            .into_iter()
+            .map(|(id, facts)| {
+                let title = facts["title"].as_str().filter(|title| !title.is_empty()).unwrap_or("Side chat");
+                json!({ "session": id, "title": title, "created": facts["created"].as_f64().unwrap_or(0.), "running": self.running.contains(id) || facts["running"] == json!(true), "archived": facts["archived"] == json!(true) })
+            })
+            .collect()
     }
 
     fn list_changed(&mut self) {
@@ -3854,6 +3922,13 @@ impl StandIn {
                     listed.extend(accounts.iter().flat_map(|(provider, _)| CLAUDE_MODELS.iter().map(move |(id, name)| (json!({ "providerID": provider, "id": id, "name": name }), vec!["low", "medium", "high"]))).map(|model| with("agents", model)));
                 }
                 let mut said = json!({ "models": listed, "known": { "engine": true, "agents": !state.agents_unknown }, "starting": { "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" } });
+                // (A side chat about to start: on its conversation's model, in its folder.)
+                if let Some(main) = query(path, "side").map(decoded) {
+                    if let Some(model) = state.models.get(&main) {
+                        said["starting"] = model.clone();
+                    }
+                    said["scoped"] = json!(true);
+                }
                 if query(path, "session").map(decoded).is_some_and(|id| state.bots.bots.iter().any(|bot| bot["session"].as_str() == Some(id.as_str()))) {
                     said["scoped"] = json!(true);
                     said["models"].as_array_mut().unwrap().retain(|model| model["side"] == "engine");
@@ -3906,11 +3981,19 @@ impl StandIn {
             }
             ("POST", ["kuvo", "sessions"]) => {
                 let body = request.body.clone().unwrap_or(Value::Null);
+                // (A side chat: in its conversation's folder, on its model, listed only with it.)
+                let side = body["side"].as_str().map(str::to_owned);
+                if let Some(main) = &side
+                    && !state.sessions.contains_key(main)
+                {
+                    return answer(404, json!({ "message": "There's no such conversation here." }));
+                }
                 let id = state.id("ses_new");
                 let now = now_ms();
-                let (kind, mut folder, project) = match body["project"].as_str() {
-                    Some(project) => ("project", project.to_owned(), Some(project.to_owned())),
-                    None => ("chat", format!("{HOME}/.kuvo-code/chats"), None),
+                let (kind, mut folder, project) = match (&side, body["project"].as_str()) {
+                    (Some(main), _) => ("hidden", state.sessions[main]["directory"].as_str().unwrap_or(HOME).to_owned(), state.sessions[main]["project"].as_str().map(str::to_owned)),
+                    (None, Some(project)) => ("project", project.to_owned(), Some(project.to_owned())),
+                    (None, None) => ("chat", format!("{HOME}/.kuvo-code/chats"), None),
                 };
                 // (A worktree of its own, as the box makes one, on a branch of its own.)
                 let worktree = body["worktree"] == json!(true) && project.is_some();
@@ -3923,13 +4006,17 @@ impl StandIn {
                     }
                     state.work_bars.approvals.insert(id.clone(), approval.to_owned());
                 }
-                state.starts.push(json!({ "session": id, "worktree": worktree, "approval": body["approval"] }));
+                state.starts.push(json!({ "session": id, "worktree": worktree, "approval": body["approval"], "side": body["side"] }));
                 let mut facts = json!({ "kind": kind, "directory": folder, "created": now, "updated": now });
                 if let Some(project) = &project {
                     facts["project"] = json!(project);
                 }
+                if let Some(main) = &side {
+                    facts["sideOf"] = json!(main);
+                }
                 state.sessions.insert(id.clone(), facts);
-                let model = body.get("model").filter(|model| model.is_object()).cloned().unwrap_or(json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" }));
+                let own = side.as_ref().and_then(|main| state.models.get(main).cloned());
+                let model = body.get("model").filter(|model| model.is_object()).cloned().or(own).unwrap_or(json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" }));
                 state.models.insert(id.clone(), model);
                 state.messages.insert(id.clone(), Vec::new());
                 state.list_changed();
@@ -3946,6 +4033,8 @@ impl StandIn {
                 state.emit("session.execution.interrupted", json!({ "sessionID": session }));
                 answer(200, json!({ "paused": state.paused.contains(&session), "held": [] }))
             }
+            ("GET", ["kuvo", "sessions", session, "sides"]) => answer(200, json!({ "sides": state.side_chats(session) })),
+            ("GET", ["kuvo", "sessions", session, "sides", "events"]) => answer(200, json!({ "sides": state.side_chats(session) })),
             ("GET", ["kuvo", "sessions", session, "actions"]) => {
                 let (status, value) = state.session_actions_response(session);
                 answer(status, value)

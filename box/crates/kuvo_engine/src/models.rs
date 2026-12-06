@@ -896,7 +896,9 @@ async fn offer(
             "OpenCode isn't running.",
         ));
     }
-    let place = match query("session") {
+    // (A side chat about to start beside `side`: offered in its folder, starting on its model.)
+    let side = query("side");
+    let place = match query("session").or_else(|| side.clone()) {
         Some(id) => Some(picker_folder(engine, &id).await?),
         None => None,
     };
@@ -949,13 +951,20 @@ async fn offer(
             Some(row)
         })
         .collect::<Vec<_>>();
-    let wanted = query("provider").filter(|provider| provider != "auto")
+    let mut wanted = query("provider").filter(|provider| provider != "auto")
         .zip(query("model"))
         .map(|(provider, id)| ModelRef {
             provider,
             id,
             variant: query("variant"),
         });
+    if wanted.is_none()
+        && let Some(main) = &side
+        && let Ok(Some((_, header))) = engine.agent_session(main).await
+    {
+        wanted = header.get("model").cloned().and_then(|model| serde_json::from_value::<ModelRef>(model).ok())
+            .filter(|model| model.provider != "auto" && !model.id.is_empty());
+    }
     // A new conversation with no model named starts on this computer's choices for new sessions:
     // its agent, then how hard its model thinks.
     let chosen = (wanted.is_none() && place.is_none()).then(|| kuvo_store::new_sessions::read(&engine.home));

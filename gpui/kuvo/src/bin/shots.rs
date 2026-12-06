@@ -724,6 +724,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "panel-subagents", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_subagents) },
     Screen { slug: "panel-subagent-detail", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_subagent_detail) },
     Screen { slug: "panel-side-chat", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_side_chat) },
+    // A side chat is a session of its own beside the conversation (#5639): mid-answer, a tool row
+    // still running; and with a picture sent, its long answer above the composer, a picture
+    // attached to the next.
+    Screen { slug: "side-chat-working-5639", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_side_chat) },
+    Screen { slug: "side-chat-picture-5639", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(side_chat_picture) },
     Screen { slug: "panel-many-tabs", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_many_tabs) },
     Screen { slug: "panel-bot-chat", width: 1340., height: 840., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_bot_chat) },
     Screen { slug: "panel-bot-side-chat", width: 1340., height: 840., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_bot_side_chat) },
@@ -1380,7 +1385,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "floating-composer-group-end", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
     Screen { slug: "floating-composer-group-scrolled", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
     Screen { slug: "floating-composer-side-end", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(side_chat_long) },
-    Screen { slug: "floating-composer-side-scrolled", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(side_chat_long) },
     Screen { slug: "floating-composer-scrolled", width: 1280., height: 820., session: Some("ses_lighthouse"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "floating-composer-grown", width: 1280., height: 820., session: Some("ses_lighthouse"), typed: Some("Here are the two screens: the header still wraps on the narrow one, and the footer’s links run into each other."), empty: false, opens: &[], search: None, walks: 0, attach: &["shots/theme-dark.png", "kuvo_ui/src/theme.rs"], panel: None },
     Screen { slug: "composer-queue-two", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -3164,43 +3168,35 @@ fn composer_edited(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<W
     composer.update(cx, |composer, cx| composer.restore("[Image 1] The error still shows under the password field: move it under the email one.", &[picture, file], cx));
 }
 
-/// A side chat with two questions answered.
+/// A side chat, its session's tab showing: its question, its agent's steps (the conversation
+/// read, a page fetched, a file read) and its answer.
 fn panel_side_chat(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.show_panel(Kind::SideChat(None), cx);
-    let Some(view) = workspace.panel().read(cx).side_chat() else { return };
-    for question in ["Why check 23505 instead of querying first?", "Should 409 share the rate-limit bucket?"] {
-        let field = view.read(cx).field().clone();
-        field.update(cx, |field, cx| field.set_text(question, cx));
-        view.update(cx, |view, cx| view.ask(cx));
-    }
-    // The next one's composer: a file attached, on another model than the conversation's.
-    view.update(cx, |view, cx| {
-        view.attach([std::path::PathBuf::from(format!("{}/notes/signup-review.md", kuvo::stand_in::git::website()))], cx);
-        view.pick(kuvo_box::typed::ModelRef { provider_id: "anthropic".into(), id: "claude-sonnet-5-5".into(), variant: Some("medium".into()) }, cx);
-    });
+    workspace.show_panel(Kind::SideChat(Some("ses_side_shot".into())), cx);
 }
 
-/// A long side chat: eight questions, each answered at some length.
+/// A side chat with a picture sent, its long answer above the composer, and a picture attached to
+/// the next message.
+fn side_chat_picture(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.show_panel(Kind::SideChat(Some("ses_side_shot".into())), cx);
+    let Some(view) = workspace.panel().read(cx).side_chat() else { return };
+    let composer = view.read(cx).composer(cx);
+    let path = sent_files_dir().join("side-chat-next.png");
+    std::fs::write(&path, side_chat_png(false)).ok();
+    composer.update(cx, |composer, cx| composer.attach([path], cx));
+}
+
+/// A side chat's picture as a message carries it, or its bytes.
+fn side_chat_png(sent: bool) -> Vec<u8> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    let accent = if sent { image::Rgba([210, 70, 70, 255]) } else { image::Rgba([70, 120, 210, 255]) };
+    image::RgbaImage::from_fn(240, 150, |x, y| if (60..80).contains(&y) && (20..200).contains(&x) { accent } else if y < 30 { image::Rgba([228, 230, 236, 255]) } else { image::Rgba([247, 247, 250, 255]) }).write_to(&mut png, image::ImageFormat::Png).expect("a picture");
+    png.into_inner()
+}
+
+/// A long side chat: a long answer, at its end above the composer.
 fn side_chat_long(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.show_panel(Kind::SideChat(None), cx);
-    let Some(view) = workspace.panel().read(cx).side_chat() else { return };
-    for (ix, question) in SIDE_QUESTIONS.iter().enumerate() {
-        let field = view.read(cx).field().clone();
-        field.update(cx, |field, cx| field.set_text(&format!("{question} ({})", ix + 1), cx));
-        view.update(cx, |view, cx| view.ask(cx));
-    }
+    workspace.show_panel(Kind::SideChat(Some("ses_side_shot".into())), cx);
 }
-
-const SIDE_QUESTIONS: [&str; 8] = [
-    "Why check 23505 instead of querying first?",
-    "Should 409 share the rate-limit bucket?",
-    "Is the email lowercased before the insert?",
-    "What does the form show while it waits?",
-    "Does the test cover a taken email?",
-    "Where is the error message worded?",
-    "Would a retry send the email twice?",
-    "What’s left before this can merge?",
-];
 
 /// A bot's conversation with the side panel opened from the title bar: the New tab page beside it.
 fn panel_bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -3211,11 +3207,7 @@ fn panel_bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
 /// A side chat beside a bot's conversation, with its question answered.
 fn panel_bot_side_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bot_chat(workspace, window, cx);
-    workspace.show_panel(Kind::SideChat(None), cx);
-    let Some(view) = workspace.panel().read(cx).side_chat() else { return };
-    let field = view.read(cx).field().clone();
-    field.update(cx, |field, cx| field.set_text("What do you check first each morning?", cx));
-    view.update(cx, |view, cx| view.ask(cx));
+    workspace.show_panel(Kind::SideChat(Some("ses_mira_side".into())), cx);
 }
 
 /// Many tabs: Changes, two files, a process, the subagents; a file showing.
@@ -5334,13 +5326,15 @@ fn main() -> anyhow::Result<()> {
                     .map(|(session, title)| json!({ "session": session, "title": title, "started": NOW - 3.0 * day, "ended": NOW - 3.0 * day + 18_000.0, "state": "finished", "model": "Claude Sonnet 4.6" }))
                     .collect();
                 stand_in.set_subagents_done("ses_signup", done);
-                stand_in.answer_side_questions(&[
-                    "Postgres raises **23505** atomically on a unique violation, so two sign-ups with the same email can’t both pass a check made first.",
-                    "Yes: counting 409s alongside 201s stops anyone probing whether an address already has an account.",
-                ]);
+            }
+            // A side chat: a session of its own beside the conversation, mid-answer or answered.
+            if matches!(screen.slug, "panel-side-chat" | "side-chat-working-5639" | "side-chat-picture-5639") || screen.slug.starts_with("floating-composer-side") {
+                use base64::Engine as _;
+                let picture = (screen.slug == "side-chat-picture-5639").then(|| serde_json::json!({ "mime": "image/png", "name": "signup-error.png", "source": { "type": "uri", "uri": format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(side_chat_png(true))) } }));
+                stand_in.add_side_chat_example("ses_signup", "ses_side_shot", NOW - 600_000., screen.slug == "side-chat-working-5639", picture);
             }
             if screen.slug == "panel-bot-side-chat" {
-                stand_in.answer_side_questions(&["The queue: anything that's waiting on you, then what's due today, then what moved overnight."]);
+                stand_in.add_side_chat_example("ses_mira", "ses_mira_side", NOW - 600_000., false, None);
             }
             if screen.slug == "session-menu-held" {
                 stand_in.hold_session("ses_dark", Some("Moving to Studio…"));
@@ -5376,10 +5370,8 @@ fn main() -> anyhow::Result<()> {
                         "kind": if name.ends_with(".md") { "document" } else { "code" }, "type": "text/plain", "latest": { "n": 1 }
                     }), b"// fleet");
                 }
-                let client = BoxClient::new(stand_in.clone());
-                stand_in.answer_side_questions(&["Yes, it's atomic.", "Three of them."]);
-                let _ = client.ask_aside("ses_signup", "Why does 23505 mean the email is taken?", None, None, &[]);
-                let _ = client.ask_aside("ses_signup", "Find three random Mac photos", None, None, &[]);
+                stand_in.add_side_chat("ses_signup", "ses_side_a", "Why does 23505 mean the email is taken?", false, Vec::new(), NOW - 300_000.0);
+                stand_in.add_side_chat("ses_signup", "ses_side_b", "Find three random Mac photos", true, Vec::new(), NOW - 60_000.0);
                 stand_in.set_queue("ses_signup", vec![]);
             }
             if screen.slug.starts_with("activity-summarize") {
@@ -5605,10 +5597,8 @@ fn main() -> anyhow::Result<()> {
                     json!({ "session": "ses_sub8", "title": "Read the form's tests", "model": "claude-opus" }),
                     json!({ "session": "ses_sub9", "title": "List the error messages", "model": "gpt-6" }),
                 ]);
-                stand_in.set_side_questions("ses_signup", vec![
-                    json!({ "id": "q1", "question": "Why does the taken-email check run twice?", "asked": NOW - 600_000.0, "answered": NOW - 590_000.0, "state": "answered", "answer": "It's called on blur and on submit." }),
-                    json!({ "id": "q2", "question": "Is the rate limit per address or per IP?", "asked": NOW - 120_000.0, "answered": NOW - 110_000.0, "state": "answered", "answer": "Per address." }),
-                ]);
+                stand_in.add_side_chat("ses_signup", "ses_side_q1", "Why does the taken-email check run twice?", false, Vec::new(), NOW - 590_000.0);
+                stand_in.add_side_chat("ses_signup", "ses_side_q2", "Is the rate limit per address or per IP?", false, Vec::new(), NOW - 110_000.0);
                 if screen.slug == "activity1130-busy-5380" {
                     for (ix, accent) in [[180u8, 90, 220], [230, 120, 40], [40, 170, 170]].into_iter().enumerate() {
                         let name = format!("signup-step-{ix}.png");
@@ -5807,18 +5797,6 @@ fn main() -> anyhow::Result<()> {
                 for (bot, text) in lines {
                     stand_in.group_says("grp_launch", bot, text);
                 }
-            }
-            if screen.slug.starts_with("floating-composer-side") {
-                stand_in.answer_side_questions(&[
-                    "Querying first leaves a gap: two sign-ups with the same email can both pass the check and then race to the insert. The unique index is the one place that settles it, so the code inserts and treats 23505 as “taken”.",
-                    "No. A 409 is a normal answer to a normal request, and counting it would lock someone out for retyping their email. The limiter counts attempts that reach the password check.",
-                    "Yes, in validate.ts, before both the check and the insert, so “Sam@” and “sam@” are the same account.",
-                    "The button turns into a spinner and the fields are read-only until the answer comes, so a double click doesn’t send twice.",
-                    "It does now: signup.test.ts has “a taken email says so”, which inserts one and tries again with different case.",
-                    "In messages.ts, beside the other sign-up errors, so the copy review sees all of them in one place.",
-                    "No: the insert is the only write, and a retry after a 409 gets the same 409. The welcome email goes out only after the insert succeeds.",
-                    "Only the review. The tests pass on staging, and the release notes mention it.",
-                ]);
             }
             if screen.slug == "floating-composer-grown" {
                 stand_in.set_queue("ses_lighthouse", ["Check the form on mobile", "Add a changelog entry"].iter().enumerate().map(|(index, text)| {
@@ -6323,18 +6301,6 @@ fn main() -> anyhow::Result<()> {
                 cx.update_window(any, |root, window, cx| {
                     let workspace = root.downcast::<Workspace>().expect("the workspace");
                     workspace.read(cx).area_view(Area::Bots).and_then(|view| view.read(cx).groups().cloned()).expect("Bots").read(cx).chat("grp_launch").expect("the chat").read(cx).list().scroll_by(px(-360.));
-                    window.refresh();
-                })?;
-                cx.run_until_parked();
-                cx.update_window(any, |_, window, _| window.refresh())?;
-                cx.run_until_parked();
-            }
-            if screen.slug == "floating-composer-side-scrolled" {
-                cx.update_window(any, |root, window, cx| {
-                    let workspace = root.downcast::<Workspace>().expect("the workspace");
-                    let scroll = workspace.read(cx).panel().read(cx).side_chat().expect("the side chat").read(cx).scroll().clone();
-                    let offset = scroll.offset();
-                    scroll.set_offset(gpui::point(offset.x, offset.y + px(360.)));
                     window.refresh();
                 })?;
                 cx.run_until_parked();
