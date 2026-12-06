@@ -132,37 +132,50 @@ impl Ledger {
         nonce: &str,
         run: impl Future<Output = Answer> + Send + 'static,
     ) -> Result<Answer> {
-        let decision = tokio::task::block_in_place(|| self.admit(path, given, nonce))?;
-        let mut received = match decision {
-            Admission::Recorded(answer) => return Ok(answer),
-            Admission::Wait(received) => received,
-            Admission::Run {
-                key,
-                mut claim,
-                publisher,
-                received,
-            } => {
-                let ledger = self.clone();
-                tokio::spawn(async move {
-                    let answer = run.await;
-                    claim.answer = Some(Recorded {
-                        status: 200,
-                        value: answer.clone(),
+        // Admission and the run's start go together in a task of their own, so a caller that
+        // stops waiting can never leave a claim with no run behind it. Admission is short disk
+        // work that never waits on the runtime: the blocking pool.
+        let (ledger, path, given, nonce) = (self.clone(), path.to_owned(), given.clone(), nonce.to_owned());
+        let admitted = tokio::spawn(async move {
+            let admitting = ledger.clone();
+            let decision = tokio::task::spawn_blocking(move || admitting.admit(&path, &given, &nonce))
+                .await
+                .map_err(|_| stopped())??;
+            Ok::<_, Error>(match decision {
+                Admission::Recorded(answer) => Err(answer),
+                Admission::Wait(received) => Ok(received),
+                Admission::Run {
+                    key,
+                    mut claim,
+                    publisher,
+                    received,
+                } => {
+                    tokio::spawn(async move {
+                        let answer = run.await;
+                        claim.answer = Some(Recorded {
+                            status: 200,
+                            value: answer.clone(),
+                        });
+                        claim.at = Some(millis());
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let file = ledger.file(&key);
+                            let bytes = serde_json::to_vec(&claim).expect("vault operation serializes");
+                            if kuvo_store::files::write_secret(&file, &bytes).is_ok() {
+                                publisher.send_replace(Some(answer));
+                            }
+                            if let Ok(mut running) = ledger.running.lock() {
+                                running.remove(&key);
+                            }
+                        })
+                        .await;
                     });
-                    claim.at = Some(millis());
-                    tokio::task::block_in_place(|| {
-                        let file = ledger.file(&key);
-                        let bytes = serde_json::to_vec(&claim).expect("vault operation serializes");
-                        if kuvo_store::files::write_secret(&file, &bytes).is_ok() {
-                            publisher.send_replace(Some(answer));
-                        }
-                        if let Ok(mut running) = ledger.running.lock() {
-                            running.remove(&key);
-                        }
-                    });
-                });
-                received
-            }
+                    Ok(received)
+                }
+            })
+        });
+        let mut received = match admitted.await.map_err(|_| stopped())?? {
+            Err(answer) => return Ok(answer),
+            Ok(received) => received,
         };
         let found = received
             .wait_for(Option::is_some)

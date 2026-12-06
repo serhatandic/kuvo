@@ -165,7 +165,7 @@ impl Resident {
             unreachable!("tool args are an object")
         };
         match name {
-            "vault_items" => self.list_tool(&caller),
+            "vault_items" => self.list_tool(&caller).await,
             "vault_ask" => self.ask_for_item(&caller, &args, cancel).await,
             "vault_run" => self.run_tool(&caller, &args, cancel).await,
             _ => Ok(Answer::failure(format!(
@@ -175,9 +175,10 @@ impl Resident {
         }
     }
 
-    fn list_tool(&self, caller: &Identity) -> Result<Answer> {
-        self.block(|local| {
-            let items: Vec<_> = local.vault.items()?.into_iter().filter(|item| self.broker.gate.agents || supported(item)).collect();
+    async fn list_tool(&self, caller: &Identity) -> Result<Answer> {
+        let (agents, caller) = (self.broker.gate.agents, caller.clone());
+        self.block(move |local| {
+            let items: Vec<_> = local.vault.items()?.into_iter().filter(|item| agents || supported(item)).collect();
             if let Some(why) = local.vault.paused_for(caller.bot.as_ref().map(|bot| bot.id.as_str()), Some(&caller.root))? { return Ok(Answer::spoken(why)); }
             let grants = local.vault.grants()?;
             let mut usable = 0;
@@ -219,9 +220,9 @@ impl Resident {
             let more = if more.is_empty() { more } else { format!("\n\n{more}") };
             Ok(Answer::spoken(format!(
                 "What you may use, by name:\n{}{more}\n\n{}",
-                lines.join("\n"), if self.broker.gate.agents { "Sign in with browser_sign_in, fill one field with browser_fill, or use vault_run in this fixture." } else { "Sign in with browser_sign_in on the item's own site. SSH and Git use Kuvo's SSH agent where available." }
+                lines.join("\n"), if agents { "Sign in with browser_sign_in, fill one field with browser_fill, or use vault_run in this fixture." } else { "Sign in with browser_sign_in on the item's own site. SSH and Git use Kuvo's SSH agent where available." }
             )))
-        })
+        }).await
     }
 
     async fn ask_for_item(
@@ -242,13 +243,15 @@ impl Resident {
             program: None,
             why: Some(format!("{need}: {why}")),
         };
-        self.block(|local| local.note_agent(Action::Asked, None, caller, &place, None, None))?;
+        let asker = caller.clone();
+        self.block(move |local| local.note_agent(Action::Asked, None, &asker, &place, None, None)).await?;
         let mut question = self.broker.question(AskKind::Item, caller);
         question.need = Some(need.into());
         question.why = Some(why.into());
         question.site = site;
         let given = self.broker.wait(question, cancel).await?;
-        let item = self.block(|local| given.item.as_deref().map(|id| local.vault.item(id)).transpose().map(Option::flatten))?;
+        let chosen = given.item.clone();
+        let item = self.block(move |local| chosen.as_deref().map(|id| local.vault.item(id)).transpose().map(Option::flatten)).await?;
         let Some(item) = item.filter(|item| given.decision != Decision::No && (self.broker.gate.agents || supported(item))) else {
             return Ok(Answer::spoken("The user didn't give you anything for this. Go on without it, or say what's missing in your report."));
         };
@@ -260,8 +263,9 @@ impl Resident {
                 &Where::default(), Some("own"), given.by.as_deref(), now)?;
             self.keep_grant(&item.id, who, Some(How::Own), now, vec![entry]).await?;
         } else {
-            self.block(|local| local.note_agent(Action::Allowed, Some(&item), caller,
-                &Where::default(), Some("once"), given.by.as_deref()))?;
+            let (allowed, asker, by) = (item.clone(), caller.clone(), given.by.clone());
+            self.block(move |local| local.note_agent(Action::Allowed, Some(&allowed), &asker,
+                &Where::default(), Some("once"), by.as_deref())).await?;
             self.broker.allow_once(caller, &item.id);
         }
         Ok(Answer::spoken(gave_item(&item, once)))

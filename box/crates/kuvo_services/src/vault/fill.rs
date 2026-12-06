@@ -61,7 +61,7 @@ impl Resident {
         let named = given
             .get("item")
             .filter(|item| !item.is_null() && item.as_str() != Some(""));
-        self.block(|local| {
+        self.block(move |local| {
             if !browser {
                 return Err(Error::refused(
                     403,
@@ -72,7 +72,7 @@ impl Resident {
                 return Err(local.vault.locked_error());
             }
             Ok(())
-        })?;
+        }).await?;
         let session = text(&given, "session").unwrap_or_default();
         let tools: &[&str] = if field {
             &["browser_fill"]
@@ -101,7 +101,7 @@ impl Resident {
             why: text(&given, "why").map(|why| one_line(why, 300)),
             program: None,
         };
-        let item = self.fill_item(named, field, &caller, &site)?;
+        let item = self.fill_item(named.cloned(), field, &caller, &site).await?;
         if !open && (item.kind != Kind::Login || field) {
             return Err(Error::refused(
                 404,
@@ -120,7 +120,8 @@ impl Resident {
         let allowed = self
             .authorize(&item, &caller, &place, false, cancel)
             .await??;
-        self.block(|local| {
+        let said_field = text(&given, "field").map(str::to_owned);
+        self.block(move |local| {
             // Consent can take minutes; do not use an item changed, removed or
             // paused while the person was answering.
             let current = local.vault.item(&item.id)?.ok_or_else(super::store::missing)?;
@@ -134,7 +135,7 @@ impl Resident {
                 return Err(Error::refused(403, "The permission to use this item changed."));
             }
             let values = local.vault.values(&item.id)?;
-            let values = filled(&current, values, field, text(&given, "field"))?;
+            let values = filled(&current, values, field, said_field.as_deref())?;
             let now = millis();
             let entry = Entry::agent(Action::Used, Some(&item), &caller, &place, Some(allowed.as_str()), None, now)?;
             local.vault.note_used(&item.id, now, entry)?;
@@ -146,12 +147,13 @@ impl Resident {
                 answer["username"] = json!(username);
             }
             Ok(answer)
-        })
+        }).await
     }
 
     /// Browser ask cards are shown to clients, never an agent's tool connection.
-    pub fn browser_client(&self, request: &kuvo_server::DispatchRequest) -> bool {
-        self.with(|local| local.client(request).map(|_| ())).is_ok()
+    pub async fn browser_client(&self, request: &kuvo_server::DispatchRequest) -> bool {
+        let request = request.clone();
+        self.block(move |local| local.client(&request).map(|_| ())).await.is_ok()
     }
 
     pub fn browser_site(host: &str) -> Option<String> {
@@ -159,11 +161,11 @@ impl Resident {
     }
 
     /// Names only (no values) for a sign-in ask on the browser's current site.
-    pub fn browser_saved_choices(&self, host: &str) -> Result<Vec<Value>> {
+    pub async fn browser_saved_choices(&self, host: &str) -> Result<Vec<Value>> {
         let Some(site) = ask_site(host) else {
             return Ok(Vec::new());
         };
-        self.with(|local| {
+        self.block(move |local| {
             if local.vault.locked() {
                 return Ok(Vec::new());
             }
@@ -176,7 +178,7 @@ impl Resident {
                 choices.push(choice);
             }
             Ok(choices)
-        })
+        }).await
     }
 
     /// A user's explicit choice of a saved sign-in. The returned value is
@@ -193,11 +195,12 @@ impl Resident {
         let site = ask_site(host)
             .ok_or_else(|| Error::refused(400, "Kuvo Code fills only on a secure page (https)."))?;
         let caller = self.broker.reader.caller(session).await;
-        self.block(|local| {
-            let by = local.client(request)?;
+        let (request, id) = (request.clone(), id.to_owned());
+        self.block(move |local| {
+            let by = local.client(&request)?;
             let item = local
                 .vault
-                .item(id)?
+                .item(&id)?
                 .filter(|item| item.kind == Kind::Login && item.changed == changed)
                 .ok_or_else(|| Error::refused(409, "That saved sign-in changed. Pick it again."))?;
             if !item.usable_on(&site) {
@@ -231,13 +234,13 @@ impl Resident {
             )?;
             local.vault.note_used(&item.id, now, entry)?;
             Ok(json!({"type":"signIn","username": item.username, "password": password.expose()}))
-        })
+        }).await
     }
 
     /// The user's own explicit fill from the authenticated live browser view.
     /// This is not agent authority; the site, item version and item pause still
     /// apply. No route or tool returns the resulting Secret.
-    pub(crate) fn browser_user_login(
+    pub(crate) async fn browser_user_login(
         &self,
         request: &kuvo_server::DispatchRequest,
         origin: &str,
@@ -249,8 +252,10 @@ impl Resident {
         if !crate::browser::manager::is_manual_view_client(request) {
             return Err(Error::refused(403, "Only the user can choose a saved sign-in."));
         }
-        self.block(|local| {
-            let by = local.client(request)?;
+        let (request, id) = (request.clone(), id.to_owned());
+        self.block(move |local| {
+            let id = id.as_str();
+            let by = local.client(&request)?;
             let item = local.vault.item(id)?
                 .filter(|item| item.kind == Kind::Login && item.changed == changed)
                 .ok_or_else(|| Error::refused(409, "That saved sign-in changed. Pick it again."))?;
@@ -268,17 +273,19 @@ impl Resident {
                 Some("user"), Some(&by), now)?;
             local.vault.note_used(id, now, entry)?;
             Ok((item.username, password))
-        })
+        }).await
     }
 
-    fn fill_item(
+    async fn fill_item(
         &self,
-        named: Option<&Value>,
+        named: Option<Value>,
         field: bool,
         caller: &Identity,
         site: &str,
     ) -> Result<Item> {
-        self.block(|local| {
+        let (caller_, site_) = (caller.clone(), site.to_owned());
+        self.on_lane(move |resident| resident.with(|local| {
+            let (caller, site) = (&caller_, site_.as_str());
             if let Some(named) = named {
                 let name = named.as_str().unwrap_or_default();
                 let item = local.vault.named(name)?
@@ -305,12 +312,12 @@ impl Resident {
             let grants = local.vault.grants()?;
             let mut items = local.vault.items()?.into_iter().filter(|item| {
                 item.kind == Kind::Login && item.usable_on(site)
-                    && (caller.grant(item, &grants, true).is_some() || self.broker.has_once(caller, &item.id, false))
+                    && (caller.grant(item, &grants, true).is_some() || resident.broker.has_once(caller, &item.id, false))
             });
             let item = items.next().ok_or_else(|| Error::refused(404, "No sign-in in the vault is yours to use on this site."))?;
             if items.next().is_some() { return Err(Error::refused(404, "More than one sign-in fits this site.")); }
             Ok(item)
-        })
+        })).await
     }
 }
 

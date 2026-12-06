@@ -572,8 +572,9 @@ impl Fleet {
         resident: &Arc<Resident>,
         setup: &VaultSetup,
     ) -> Result<()> {
+        let setup_id = setup.id.clone();
         if setup.value.is_none()
-            && blocking(resident, |vault| vault.had_fleet_catalogue(&setup.id)).await?
+            && blocking(resident, move |vault| vault.had_fleet_catalogue(&setup_id)).await?
         {
             return Err(Error::refused(
                 409,
@@ -624,10 +625,11 @@ impl Fleet {
         }
         let here = self.here()?;
         blocking(resident, |vault| vault.check_fleet_health()).await?;
+        let setup_id = setup.id.clone();
         if from != here
-            && blocking(resident, |vault| {
+            && blocking(resident, move |vault| {
                 Ok(vault.fleet_items()?.iter().any(|item| {
-                    item.fleet_setup.as_deref() != Some(&setup.id)
+                    item.fleet_setup.as_deref() != Some(&setup_id)
                         && item.can_adopt()
                         && !item.integration_credential()
                 }))
@@ -770,18 +772,20 @@ impl Fleet {
             .item
             .as_ref()
             .is_none_or(|item| item.only_on_computer.is_none() || from == here);
-        if stage {
-            blocking(resident, |vault| vault.keep_fleet_pending(&proposal)).await?;
-        }
+        let proposal = if stage {
+            lend(resident, proposal, |vault, proposal| vault.keep_fleet_pending(proposal)).await?.0
+        } else {
+            proposal
+        };
         let result = self.save(&setup, from, &catalogue).await;
         if let Err(error) = result {
             if stage && error.status != 503 {
-                blocking(resident, |vault| vault.drop_fleet_pending(&proposal.id)).await?;
+                blocking(resident, move |vault| vault.drop_fleet_pending(&proposal.id)).await?;
             }
             return Err(error);
         }
         if stage {
-            blocking(resident, |vault| {
+            blocking(resident, move |vault| {
                 vault.settle_fleet_pending(&proposal, &catalogue, &here)
             })
             .await
@@ -831,10 +835,11 @@ impl Fleet {
             at: now,
         };
         let pending = PendingGrant { change, activity };
-        blocking(resident, |vault| vault.keep_pending_grant(&pending)).await?;
+        let (pending, ()) =
+            lend(resident, pending, |vault, pending| vault.keep_pending_grant(pending)).await?;
         self.submit_grant(resident, &setup, &pending).await?;
         let accepted = self.await_grant(&pending.change).await?;
-        blocking(resident, |vault| vault.settle_pending_grant(&pending))
+        blocking(resident, move |vault| vault.settle_pending_grant(&pending))
             .await
             .map_err(|_| accepted_pending())?;
         resident.vault_changed();
@@ -859,7 +864,8 @@ impl Fleet {
             .await
         };
         if result.as_ref().is_err_and(|error| error.status != 503) {
-            blocking(resident, |vault| vault.drop_pending_grant(&change.revision)).await?;
+            let revision = change.revision.clone();
+            blocking(resident, move |vault| vault.drop_pending_grant(&revision)).await?;
         }
         result
     }
@@ -950,9 +956,10 @@ impl Fleet {
         self.catalogue_available(resident, &setup).await?;
         let catalogue = Catalogue::of(&setup)?;
         let here = self.here()?;
-        if blocking(resident, |vault| {
+        let setup_id = setup.id.clone();
+        if blocking(resident, move |vault| {
             Ok(vault.fleet_items()?.iter().any(|item| {
-                item.fleet_setup.as_deref() != Some(&setup.id)
+                item.fleet_setup.as_deref() != Some(&setup_id)
                     && item.can_adopt()
                     && !item.integration_credential()
             }))
@@ -964,8 +971,9 @@ impl Fleet {
                 "This computer is bringing over its older vault items. Try again in a moment.",
             ));
         }
-        let mut proposal = blocking(resident, |vault| {
-            vault.prepare_fleet_edit(&setup.id, &here, &catalogue, by, edit)
+        let (setup_id, here_) = (setup.id.clone(), here.clone());
+        let mut proposal = blocking(resident, move |vault| {
+            vault.prepare_fleet_edit(&setup_id, &here_, &catalogue, by, edit)
         })
         .await?;
         // A staged member edit also covers the only-on-this-computer case:
@@ -976,21 +984,22 @@ impl Fleet {
             self.decide(resident, &here, proposal).await?;
             return self.result(&setup.id, &id, &revision);
         }
-        blocking(resident, |vault| vault.keep_fleet_pending(&proposal)).await?;
+        proposal = lend(resident, proposal, |vault, proposal| vault.keep_fleet_pending(proposal)).await?.0;
         if let Err(error) = self.ask(&setup, &proposal).await {
             // A definite rejection never leaves a pending edit. An unavailable
             // reply can be retried with the same revision (no duplicate add).
             if error.status != 503 {
-                blocking(resident, |vault| vault.drop_fleet_pending(&proposal.id)).await?;
+                blocking(resident, move |vault| vault.drop_fleet_pending(&proposal.id)).await?;
             }
             return Err(error);
         }
         let accepted = self.await_accept(&proposal).await?;
-        blocking(resident, |vault| {
-            vault.settle_fleet_pending(&proposal, &accepted, &here)
+        proposal = lend(resident, proposal, move |vault, proposal| {
+            vault.settle_fleet_pending(proposal, &accepted, &here)
         })
         .await
-        .map_err(|_| accepted_pending())?;
+        .map_err(|_| accepted_pending())?
+        .0;
         resident.vault_changed();
         let id = proposal.id.clone();
         let revision = std::mem::take(&mut proposal.revision);
@@ -1076,8 +1085,11 @@ impl Fleet {
                     return;
                 };
                 let seen = current.value.is_some()
-                    || blocking(resident, |vault| vault.had_fleet_catalogue(&setup))
-                        .await
+                    || blocking(resident, {
+                        let setup = setup.clone();
+                        move |vault| vault.had_fleet_catalogue(&setup)
+                    })
+                    .await
                         .unwrap_or(true);
                 let _ = self.send(host, &json!({"kind":"cataloguePresence","setup":setup,"epoch":epoch,"seen":seen})).await;
             }
@@ -1149,10 +1161,13 @@ impl Fleet {
                 else {
                     return;
                 };
-                let values = blocking(resident, |vault| {
+                let (id_, revision_, fleet_setup_) =
+                    (id.clone(), item.revision.clone(), item.fleet_setup.clone());
+                let values = blocking(resident, move |vault| {
+                    let id = id_;
                     if vault.item(&id)?.is_some_and(|kept| {
-                        kept.revision == item.revision
-                            && kept.fleet_setup == item.fleet_setup
+                        kept.revision == revision_
+                            && kept.fleet_setup == fleet_setup_
                             && kept.only_on_computer.is_none()
                     }) {
                         vault.values(&id).map(Some)
@@ -1199,22 +1214,15 @@ impl Fleet {
                     let Ok(here) = self.here() else {
                         return;
                     };
-                    if blocking(resident, |vault| {
-                        vault.install_fleet_copy(
-                            accepted.clone(),
-                            values,
-                            Some(
-                                catalogue
-                                    .grants
-                                    .iter()
-                                    .filter(|grant| grant.item == accepted.id)
-                                    .cloned()
-                                    .collect(),
-                            ),
-                            None,
-                            false,
-                            &here,
-                        )
+                    let grants = catalogue
+                        .grants
+                        .iter()
+                        .filter(|grant| grant.item == accepted.id)
+                        .cloned()
+                        .collect();
+                    let accepted = accepted.clone();
+                    if blocking(resident, move |vault| {
+                        vault.install_fleet_copy(accepted, values, Some(grants), None, false, &here)
                     })
                     .await
                     .is_ok()
@@ -1243,7 +1251,8 @@ impl Fleet {
         }
         if setup.value.is_none() && !setup.main_here {
             if let Ok(host) = self.main(&setup) {
-                let seen = blocking(resident, |vault| vault.had_fleet_catalogue(&setup.id))
+                let setup_id = setup.id.clone();
+                let seen = blocking(resident, move |vault| vault.had_fleet_catalogue(&setup_id))
                     .await
                     .unwrap_or(true);
                 let _ = self.send(host, &json!({"kind":"cataloguePresence","setup":setup.id,"epoch":setup.epoch,"seen":seen})).await;
@@ -1277,30 +1286,30 @@ impl Fleet {
         if let Err(error) = self.catalogue_available(resident, &setup).await {
             return Ok(error.status == 503);
         }
-        let catalogue = Catalogue::of(&setup)?;
+        let catalogue = Arc::new(Catalogue::of(&setup)?);
         let pause_intents = blocking(resident, |vault| vault.pending_pauses()).await?;
         for pending in pause_intents {
             if pending.change.setup != setup.id {
-                blocking(resident, |vault| vault.drop_pending_pause(&pending.change.revision)).await?;
+                blocking(resident, move |vault| vault.drop_pending_pause(&pending.change.revision)).await?;
             } else if pending.change.accepted(&catalogue) {
-                blocking(resident, |vault| vault.settle_pending_pause(&pending)).await?;
+                blocking(resident, move |vault| vault.settle_pending_pause(&pending)).await?;
                 resident.vault_changed();
             } else if pending.change.fits(&catalogue) && pending.change.target.valid(&catalogue) {
                 let _ = self.submit_pause(resident, &setup, &pending).await;
                 return Ok(true);
             } else {
-                blocking(resident, |vault| vault.drop_pending_pause(&pending.change.revision)).await?;
+                blocking(resident, move |vault| vault.drop_pending_pause(&pending.change.revision)).await?;
             }
         }
         let grant_intents = blocking(resident, |vault| vault.pending_grants()).await?;
         for pending in grant_intents {
             if pending.change.setup != setup.id {
-                blocking(resident, |vault| {
+                blocking(resident, move |vault| {
                     vault.drop_pending_grant(&pending.change.revision)
                 })
                 .await?;
             } else if pending.change.accepted(&catalogue) {
-                blocking(resident, |vault| vault.settle_pending_grant(&pending)).await?;
+                blocking(resident, move |vault| vault.settle_pending_grant(&pending)).await?;
                 resident.vault_changed();
             } else if pending.change.fits(&catalogue)
                 && catalogue.item(&pending.change.item).is_some()
@@ -1308,7 +1317,7 @@ impl Fleet {
                 let _ = self.submit_grant(resident, &setup, &pending).await;
                 return Ok(true);
             } else {
-                blocking(resident, |vault| {
+                blocking(resident, move |vault| {
                     vault.drop_pending_grant(&pending.change.revision)
                 })
                 .await?;
@@ -1318,11 +1327,12 @@ impl Fleet {
         // First recover every durable intent whose decision was published.
         for proposal in pending {
             if proposal.setup != setup.id {
-                blocking(resident, |vault| vault.quarantine_fleet_pending(&proposal)).await?;
+                blocking(resident, move |vault| vault.quarantine_fleet_pending(&proposal)).await?;
                 continue;
             }
             if proposal.accepted(&catalogue) {
-                blocking(resident, |vault| {
+                let (catalogue, here) = (catalogue.clone(), here.clone());
+                blocking(resident, move |vault| {
                     vault.settle_fleet_pending(&proposal, &catalogue, &here)
                 })
                 .await?;
@@ -1333,7 +1343,7 @@ impl Fleet {
                     let id = proposal.id.clone();
                     if let Err(error) = self.decide(resident, &sender, proposal).await {
                         if error.status != 503 {
-                            blocking(resident, |vault| vault.drop_fleet_pending(&id)).await?;
+                            blocking(resident, move |vault| vault.drop_fleet_pending(&id)).await?;
                         }
                     }
                 } else {
@@ -1344,14 +1354,14 @@ impl Fleet {
                     }
                     if let Err(error) = self.ask(&setup, &proposal).await {
                         if error.status != 503 {
-                            blocking(resident, |vault| vault.drop_fleet_pending(&proposal.id))
+                            blocking(resident, move |vault| vault.drop_fleet_pending(&proposal.id))
                                 .await?;
                         }
                     }
                 }
                 return Ok(true);
             } else {
-                blocking(resident, |vault| vault.drop_fleet_pending(&proposal.id)).await?;
+                blocking(resident, move |vault| vault.drop_fleet_pending(&proposal.id)).await?;
             }
         }
         let current = blocking(resident, |vault| vault.fleet_items()).await?;
@@ -1359,7 +1369,8 @@ impl Fleet {
             .iter()
             .filter(|item| item.fleet_setup.as_deref() != Some(&setup.id) && !item.can_adopt())
         {
-            blocking(resident, |vault| vault.remove(&item.id).map(|_| ())).await?;
+            let id = item.id.clone();
+            blocking(resident, move |vault| vault.remove(&id).map(|_| ())).await?;
             resident.vault_changed();
         }
         // Register any old, still local item before considering managed
@@ -1369,17 +1380,20 @@ impl Fleet {
                 && item.can_adopt()
                 && !item.integration_credential()
         }) {
-            let proposal = blocking(resident, |vault| {
-                vault.prepare_fleet_migration(&setup.id, &here, &catalogue, legacy)
+            let (setup_id, here_, catalogue_, legacy) =
+                (setup.id.clone(), here.clone(), catalogue.clone(), legacy.clone());
+            let proposal = blocking(resident, move |vault| {
+                vault.prepare_fleet_migration(&setup_id, &here_, &catalogue_, &legacy)
             })
             .await?;
             if setup.main_here {
                 self.decide(resident, &here, proposal).await?;
             } else {
-                blocking(resident, |vault| vault.keep_fleet_pending(&proposal)).await?;
+                let (proposal, ()) =
+                    lend(resident, proposal, |vault, proposal| vault.keep_fleet_pending(proposal)).await?;
                 if let Err(error) = self.ask(&setup, &proposal).await {
                     if error.status != 503 {
-                        blocking(resident, |vault| vault.drop_fleet_pending(&proposal.id)).await?;
+                        blocking(resident, move |vault| vault.drop_fleet_pending(&proposal.id)).await?;
                     }
                     return Err(error);
                 }
@@ -1402,11 +1416,14 @@ impl Fleet {
                         .as_deref()
                         .is_some_and(|owner| owner != here)
             }) {
-                blocking(resident, |vault| vault.remove(&item.id).map(|_| ())).await?;
+                let id = item.id.clone();
+                blocking(resident, move |vault| vault.remove(&id).map(|_| ())).await?;
                 resident.vault_changed();
             }
         }
-        blocking(resident, |vault| {
+        let catalogue_ = catalogue.clone();
+        blocking(resident, move |vault| {
+            let catalogue = catalogue_;
             vault.reconcile_fleet_grants(&catalogue)?;
             vault.reconcile_fleet_pauses(&catalogue)
         }).await?;
@@ -1549,11 +1566,26 @@ impl Fleet {
     }
 }
 
-/// Stay off the async executor while Keychain or disk writes run. The scoped
-/// block_in_place keeps borrowed intent data out of another plaintext clone.
-async fn blocking<T>(
+/// Stay off the async executor while Keychain or disk writes run: on the vault's own thread
+/// (`Resident::block`). What the work reads is moved there or shared, never another plaintext
+/// clone; see `lend`.
+async fn blocking<T: Send + 'static>(
     resident: &Resident,
-    work: impl FnOnce(&mut super::Vault) -> Result<T>,
+    work: impl FnOnce(&mut super::Vault) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    tokio::task::block_in_place(|| resident.with_vault(work))
+    resident.block(move |local| work(&mut local.vault)).await
+}
+
+/// The same, lending the work a value it hands back: a proposal and its secrets are never copied.
+async fn lend<S: Send + 'static, T: Send + 'static>(
+    resident: &Resident,
+    lent: S,
+    work: impl FnOnce(&mut super::Vault, &S) -> Result<T> + Send + 'static,
+) -> Result<(S, T)> {
+    resident
+        .block(move |local| {
+            let done = work(&mut local.vault, &lent)?;
+            Ok((lent, done))
+        })
+        .await
 }

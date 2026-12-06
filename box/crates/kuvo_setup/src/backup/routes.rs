@@ -737,8 +737,7 @@ where
                         json!({ "message": "Open backups on this computer." }),
                     )));
                 }
-                let reply =
-                    tokio::task::spawn_blocking(move || service.handle(action, call.body)).await;
+                let reply = on_own_thread(move || service.handle(action, call.body)).await;
                 Ok(no_store(match reply {
                     Ok(Ok((200, value))) => RouteReply::json::<200>(value),
                     Ok(Ok((400, value))) => RouteReply::json::<400>(value),
@@ -757,6 +756,15 @@ where
             }
         },
     );
+}
+
+/// A backup step runs on a thread of its own, not the capped blocking pool: it can copy for
+/// minutes over SSH or Relay, and some steps wait on the runtime (`Handle::block_on`: the setup
+/// actor, Relay mail), which needs the pool.
+async fn on_own_thread<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> std::io::Result<T> {
+    kuvo_os::threads::own_thread("kuvo-backup", work).await
 }
 
 pub fn register(
@@ -849,7 +857,7 @@ pub fn register(
                 _ = timer_fires::sleep_until(Timer::BackupDaily, due) => {},
             }
             let service = daily.clone();
-            let _ = tokio::task::spawn_blocking(move || service.handle(Action::Now, Request::default())).await;
+            let _ = on_own_thread(move || service.handle(Action::Now, Request::default())).await;
             // A failed scheduled export is real work; keep its retry, including
             // across the configuration's own newly written error field.
             retry = Some(Instant::now() + Duration::from_secs(15 * 60));

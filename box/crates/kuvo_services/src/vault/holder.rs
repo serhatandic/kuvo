@@ -167,11 +167,8 @@ async fn connection(
     let mut answer = json!({ "formatVersion": 1, "nonce": nonce });
     if !hello.hello.is_empty() {
         let hello: String = hello.hello.chars().take(100).collect();
-        let resident = resident.clone();
-        if let Some(proof) = tokio::task::spawn_blocking(move || resident.holder_proof(&hello))
-            .await
-            .map_err(io::Error::other)?
-        {
+        let worker = resident.clone();
+        if let Some(proof) = resident.lane.run(move || worker.holder_proof(&hello)).await? {
             answer["proof"] = Value::String(proof);
         }
     }
@@ -198,10 +195,8 @@ async fn connection(
     let proved = if let Some(proof) = sent.headers.remove(VAULT_AUTH) {
         let hash = URL_SAFE_NO_PAD.encode(Sha256::digest(&sent.body));
         let covered = format!("{nonce}\0{method}\0{}\0{hash}", sent.path);
-        let resident = resident.clone();
-        tokio::task::spawn_blocking(move || resident.proved_holder_client(&covered, &proof))
-            .await
-            .map_err(io::Error::other)?
+        let worker = resident.clone();
+        resident.lane.run(move || worker.proved_holder_client(&covered, &proof)).await?
     } else {
         false
     };

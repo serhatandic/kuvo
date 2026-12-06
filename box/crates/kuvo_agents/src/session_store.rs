@@ -122,6 +122,9 @@ pub struct SessionStore {
     /// Durable transcript writes, for a tool that reaches its MCP server
     /// before the native event stream has projected its running block.
     messages: tokio::sync::watch::Sender<u64>,
+    /// This process's deletes take the native delete lock one at a time, so only one thread ever
+    /// waits on it however many conversations are being deleted.
+    deleting: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
 impl SessionStore {
@@ -142,6 +145,7 @@ impl SessionStore {
             listed: Default::default(),
             lines: tokio::sync::watch::channel(0).0,
             messages: tokio::sync::watch::channel(0).0,
+            deleting: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
         }
     }
 
@@ -850,10 +854,7 @@ impl SessionStore {
         if !native_delete::folder_is_plain(&self.root, &folder)? {
             return Ok(false);
         }
-        let lock = self.root.join(".native-delete.lock");
-        let _deleting = tokio::task::spawn_blocking(move || {
-            OwnedLock::acquire(&lock, Duration::from_secs(120))
-        }).await??;
+        let _deleting = self.native_delete_lock().await?;
         if !native_delete::folder_is_plain(&self.root, &folder)? {
             return Ok(false);
         }
@@ -872,6 +873,24 @@ impl SessionStore {
             }
             sqlite::retire_agent_session(folder)
         }).await
+    }
+
+    /// The store's lock on explicit deletions, waited for up to two minutes as before. This
+    /// process's deletes wait their turn first, so only the turn's one thread waits on the file
+    /// lock, on a thread of its own rather than the capped blocking pool. The thread keeps the
+    /// turn if its waiting task is dropped.
+    async fn native_delete_lock(&self) -> io::Result<(OwnedLock, tokio::sync::OwnedSemaphorePermit)> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+        let turn = tokio::time::timeout_at(deadline, self.deleting.clone().acquire_owned())
+            .await
+            .map_err(|_| io::Error::from(ErrorKind::WouldBlock))?
+            .map_err(io::Error::other)?;
+        let lock = self.root.join(".native-delete.lock");
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        kuvo_os::threads::own_thread("kuvo-native-delete", move || {
+            OwnedLock::acquire(&lock, left).map(|lock| (lock, turn))
+        })
+        .await?
     }
 
     /// Read native OpenCode ownership from saved agent records for read-only
@@ -942,10 +961,7 @@ impl SessionStore {
         }
         // The last owner may be retiring on another move or explicit delete.
         // Keep the shared-reference check and portable retirement in one lock.
-        let lock = self.root.join(".native-delete.lock");
-        let _deleting = tokio::task::spawn_blocking(move || {
-            OwnedLock::acquire(&lock, Duration::from_secs(120))
-        }).await??;
+        let _deleting = self.native_delete_lock().await?;
         if !native_delete::folder_is_plain(&self.root, &folder)? {
             return Ok(false);
         }
@@ -1038,7 +1054,9 @@ impl SessionStore {
             return true;
         };
         let lock = self.root.join(format!(".{id}.lock"));
-        let taken = tokio::task::spawn_blocking(move || loop {
+        // A thread of its own, not the capped blocking pool: it can wait 30 seconds and more, once
+        // for each busy conversation.
+        let taken = kuvo_os::threads::own_thread("kuvo-conversation-free", move || loop {
             let then = MOVING_IN.now(&folder);
             match OwnedLock::acquire(&lock, Duration::from_secs(30)) {
                 Err(error) if error.kind() == ErrorKind::WouldBlock && MOVING_IN.waited_out(&folder, then) => {}
@@ -2089,5 +2107,51 @@ mod tests {
         let page = store.message_page("ses_moving", None, 2, MessageOrder::NewestFirst).await.unwrap().unwrap();
         let ids: Vec<_> = page.messages.iter().map(|row| row["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["msg_new", "msg_49"]);
+    }
+
+    // On the box's runtime, its blocking pool capped (`kuvo_os::threads`): more busy conversations
+    // than the pool has threads each wait for their writer to let go, and short blocking work
+    // (a send's file write, say) still runs at once meanwhile; once the writers let go, every wait
+    // says the conversation is free.
+    #[test]
+    fn waiting_for_many_busy_conversations_leaves_the_capped_pool_free() {
+        let runtime = kuvo_os::threads::runtime().unwrap();
+        runtime.block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let store = SessionStore::new(root.path().to_owned());
+            let busy = kuvo_os::threads::BLOCKING_THREADS + 16;
+            let held = (0..busy)
+                .map(|n| OwnedLock::acquire(&root.path().join(format!(".ses_busy{n}.lock")), Duration::ZERO).unwrap())
+                .collect::<Vec<_>>();
+            let waiting = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let waits = (0..busy)
+                .map(|n| {
+                    let (store, waiting) = (store.clone(), waiting.clone());
+                    tokio::spawn(async move {
+                        // (Counted in the same step that starts its wait.)
+                        waiting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        store.until_free(&format!("ses_busy{n}")).await
+                    })
+                })
+                .collect::<Vec<_>>();
+            while waiting.load(std::sync::atomic::Ordering::SeqCst) < busy {
+                tokio::task::yield_now().await;
+            }
+            // (Each wait is held by its writer: none is done.)
+            assert!(waits.iter().all(|wait| !wait.is_finished()));
+            // Twice the pool's worth of short work, all of it done well within the waits' 30 s.
+            let started = std::time::Instant::now();
+            let short = (0..kuvo_os::threads::BLOCKING_THREADS * 2)
+                .map(|_| tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(20))))
+                .collect::<Vec<_>>();
+            for job in short {
+                tokio::time::timeout(Duration::from_secs(10), job).await.expect("short work runs while conversations are busy").unwrap();
+            }
+            assert!(started.elapsed() < Duration::from_secs(10));
+            drop(held);
+            for wait in waits {
+                assert!(tokio::time::timeout(Duration::from_secs(10), wait).await.expect("a wait ends once its writer lets go").unwrap());
+            }
+        });
     }
 }

@@ -61,7 +61,7 @@ impl ExternalAsks for VaultAsks {
         viewer: &'a DispatchRequest,
     ) -> AskResult<'a, Vec<ExternalAsk>> {
         Box::pin(async move {
-            self.vault.session_asks(sessions, viewer).map(|asks| {
+            self.vault.session_asks(sessions, viewer).await.map(|asks| {
                 asks.into_iter()
                     .map(|ask| ExternalAsk {
                         at: ask.at,
@@ -101,6 +101,7 @@ impl ExternalAsks for VaultAsks {
                 request: answer.request,
                 cancel: answer.cancel,
             })
+            .await
         })
     }
 
@@ -108,8 +109,11 @@ impl ExternalAsks for VaultAsks {
         self.waiting.clone()
     }
 
-    fn item_refusal(&self, item: &str) -> Option<Refusal> {
-        self.vault.item_refusal(item)
+    fn item_refusal<'a>(
+        &'a self,
+        item: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Refusal>> + Send + 'a>> {
+        Box::pin(self.vault.item_refusal(item))
     }
 }
 

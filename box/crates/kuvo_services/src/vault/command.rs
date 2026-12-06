@@ -75,7 +75,8 @@ impl Resident {
             why: Some(why.trim().into()),
             site: None,
         };
-        let wanted = self.block(|local| variables.iter().map(|(variable, value)| {
+        let named = variables.clone();
+        let wanted = self.block(move |local| named.iter().map(|(variable, value)| {
             if !valid_variable(variable) {
                 return Err(Error::refused(400, format!("“{}” isn't a variable's name.", one_line(variable, 40))));
             }
@@ -94,7 +95,7 @@ impl Resident {
             let field = field_of(&item, field.as_deref())?.into();
             if item.fields.iter().any(|field| field == "private_key") { return Err(Error::refused(403, "Use SSH keys through Kuvo’s SSH agent, not through a command.")); }
             Ok(Wanted { variable: variable.clone(), item, field })
-        }).collect::<Result<Vec<_>>>())?;
+        }).collect::<Result<Vec<_>>>()).await?;
         let mut unique = HashSet::new();
         let mut allowed = Vec::new();
         for wanted in &wanted {
@@ -105,7 +106,7 @@ impl Resident {
                 .authorize(&wanted.item, caller, &place, true, cancel)
                 .await?
             {
-                Ok(how) => allowed.push((&wanted.item, how)),
+                Ok(how) => allowed.push((wanted.item.clone(), how)),
                 Err(UseDenied::Refused(message)) => return Ok(Answer::failure(message)),
             }
         }
@@ -113,7 +114,8 @@ impl Resident {
             .folder
             .as_ref()
             .filter(|folder| folder.is_dir())
-            .unwrap_or(&self.broker.account);
+            .unwrap_or(&self.broker.account)
+            .clone();
         let timeout = args
             .get("timeout")
             .and_then(|value| {
@@ -125,8 +127,9 @@ impl Resident {
             .unwrap_or(300.0);
         let left = CALL_BUDGET.saturating_sub(started.elapsed()).as_secs() as f64;
         let seconds = timeout.min(600.0).min(left).max(1.0);
-        let (spawn, scratch, hidden, variables) = self.block(|local| {
-            let scratch_root = self.broker.home.join("run/vault-run");
+        let (scratch_root, caller, command) =
+            (self.broker.home.join("run/vault-run"), caller.clone(), command.to_owned());
+        let (spawn, scratch, hidden, variables) = self.block(move |local| {
             kuvo_store::files::create_private_dirs(&scratch_root).map_err(|error| {
                 Error::disk("Couldn't prepare the vault's temporary folder.", error)
             })?;
@@ -162,16 +165,17 @@ impl Resident {
             }
             for (item, how) in &allowed {
                 let now = millis();
-                let entry = Entry::agent(Action::Used, Some(item), caller, &place, Some(how.as_str()), None, now)?;
+                let entry = Entry::agent(Action::Used, Some(item), &caller, &place, Some(how.as_str()), None, now)?;
                 local.vault.note_used(&item.id, now, entry)?;
             }
-            let mut spawn = shell(environment, folder, command)?;
+            let mut spawn = shell(environment, &folder, &command)?;
             spawn.stdout = Stdio::Pipe;
             spawn.stderr = Stdio::Pipe;
             Ok((spawn, scratch, hidden, credentials))
-        })?;
+        }).await?;
         let cancel = cancel.clone();
-        let output = tokio::task::spawn_blocking(move || {
+        // A thread of its own, not the capped blocking pool: a command can run for ten minutes.
+        let output = kuvo_os::threads::own_thread("kuvo-vault-command", move || {
             let _scratch = scratch;
             let outcome = run(spawn, &variables, Duration::from_secs_f64(seconds), &cancel);
             match outcome {

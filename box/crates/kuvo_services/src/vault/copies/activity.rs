@@ -48,14 +48,15 @@ impl Fleet {
         let view = self.peers.view();
         let local = view.roster.local();
         let limit = filter.page_size();
-        let mut entries = tokio::task::block_in_place(|| {
-            resident.with(|local| {
+        let (listed, mine) = (filter.clone(), by.clone());
+        let mut entries = resident
+            .block(move |local| {
                 local.vault.recover_if_pending()?;
                 local
                     .activity
-                    .list(filter.clone(), &by, super::super::helper::millis())
+                    .list(listed, &mine, super::super::helper::millis())
             })
-        })?;
+            .await?;
         label(&mut entries, &local.name, &local.id);
         let mut notes = Vec::new();
         if let Some(setup) = self.setup.vault_setup() {
@@ -192,15 +193,16 @@ impl Fleet {
         }
         // Revalidate membership just before answering the authenticated query.
         let Some(host) = self.host(&key) else { return };
-        let entries = tokio::task::block_in_place(|| {
-            resident.with(|local| {
+        let (filter, by) = (query.filter, query.by.clone());
+        let entries = resident
+            .block(move |local| {
                 local.vault.recover_if_pending()?;
                 local
                     .activity
-                    .list(query.filter, &query.by, super::super::helper::millis())
+                    .list(filter, &by, super::super::helper::millis())
             })
-        })
-        .ok();
+            .await
+            .ok();
         let reply = ActivityReply {
             setup: query.setup,
             id: query.id,
