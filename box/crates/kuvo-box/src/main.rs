@@ -280,7 +280,13 @@ fn at_home(command: AtHome<'_>) -> Outcome {
             let test = |name| std::env::var(name).ok().filter(|_| scratch);
             let key = test("KUVO_TEST_RELEASE_KEY");
             let key = kuvo_keeper::manifest::update_keys(key.as_deref());
-            let feed = test("KUVO_TEST_RELEASE_FEED").unwrap_or_else(|| updates::RELEASES.into());
+            // Each release's own files are under download/v<version>/: on GitHub, or under a
+            // test's stand-in for its releases, read first as the keeper does.
+            let feed = match (test("KUVO_TEST_RELEASES"), test("KUVO_TEST_RELEASE_FEED")) {
+                (Some(releases), _) => format!("{}/download", releases.trim_end_matches('/')),
+                (None, Some(feed)) => feed,
+                (None, None) => format!("{}/download", kuvo_keeper::updater::RELEASES),
+            };
             let result = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?

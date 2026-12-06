@@ -21,9 +21,11 @@ is suspected, not proven.
   staging, switching and rollback. No resident, peer, queue, link, agent or
   app dependency. Check the installed channel's feed (public or private) on
   startup and every five minutes, with jitter, deadlines and backoff.
-  Private installs keep their channel URL; public beta installs follow
-  `boxes-beta.json` and stable installs `boxes.json` on the latest stable
-  release. When a stable release arrives, both feeds start at that release.
+  Private installs keep their channel URL; beta installs follow
+  `boxes.json` on the fixed `beta` tag (GitHub's latest skips prereleases)
+  and stable installs `boxes.json` on the latest stable release (the table
+  is `CHANNELS` in `kuvo_keeper/src/updater.rs`). When a stable release
+  arrives, both feeds start at that release.
 - Reuse signed `box/1` manifests, platform pack SHA-256, checked file lists
   and bounded self-tests. Both online and offline public keys are pinned. Stream packs to disk. Reject unsigned, non-spreading, older
   or changed same-version releases, except existing signed migration steps.
@@ -289,7 +291,13 @@ redirected only in the isolated runtime preload to the test feed and key.
   must remain possible independently of whether the resident is answering.
   The broker's process/sleep accounting needs a separate review for
   transitional standalone updaters.
-- Public publishing is parked; the independent keeper uses the existing
-  stable endpoint if the separate beta manifest returns not found. When
-  public publishing resumes, publish the signed `boxes-beta.json` alongside
-  the stable manifest, after all its packs are reachable.
+- A beta's feed not found means no newer beta: the keeper doesn't fall back
+  to the stable feed (a 404 is quietly "nothing newer", and the stable feed
+  never had a newer beta). Each beta, and each stable release, refreshes
+  the `beta` tag's signed `boxes.json` after all its packs are reachable.
+  Keepers before this one read `latest/download/boxes-beta.json`, then
+  `latest/download/boxes.json`: the first beta on the tag reaches them only
+  if the newest full release also carries a `boxes-beta.json` naming that
+  beta (never put a beta in its `boxes.json`, which every stable computer
+  reads). Released programs still name the repository's old name
+  (kuvo-code), reached by GitHub's redirect: never reuse that name.

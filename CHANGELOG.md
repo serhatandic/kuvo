@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Computers on a beta now update to the next beta by themselves: each checks the beta releases on GitHub (github.com/serhatandic/kuvo, the repository's new name), where before it looked only at the newest full release and never saw a newer beta.
 - For people building a client of their own: a small test client with no rules of its own now drives Kuvo's features through the box's routes alone (conversations, the queue, Stop, permission asks, the sidebar's lists, every Settings page, accounts and usage, computers, the Work Queue, bots and the bell). What it can't yet do without deciding something itself is listed, each with the item that moves it into Kuvo on every computer, so a new Windows or Linux client has less to rebuild. See docs/testing.md, "The thin client".
 - What you paste long into a group chat, such as a log or some code, now shows in a box of its own in your message, as it does in a conversation: monospaced, the first 12 lines with "Show all N lines" under them. It works with a computer that has this version; an older one shows the message folded as plain words.
 - With a Work Queue mention of a number that no item has yet (like #9000), edits no longer read the whole queue a second time: only adding, importing or bringing back an item that takes a number does, and it still links the mention to that item. With 1,200 items each edit paid for that second read.
