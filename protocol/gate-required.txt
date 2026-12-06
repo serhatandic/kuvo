@@ -14,7 +14,6 @@ bots.job-fields
 bots.now
 bots.state
 bots.wake-ups
-btw.threads.events
 clients.kind
 computers
 computers.add
@@ -73,6 +72,7 @@ sessions.location
 sessions.mentions
 sessions.models
 sessions.needsYou
+sessions.side
 sessions.start.empty
 settings
 settings.flows

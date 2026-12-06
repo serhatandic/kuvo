@@ -1266,7 +1266,7 @@
     },
     "POST kuvo/sessions": {
       "area": "sessions",
-      "description": "Start a session here, with a task or empty for your first message; Runs on asks the chosen box."
+      "description": "Start a session here, with a task or empty for your first message; Runs on asks the chosen box. `side`: a conversation's id, to start a side chat beside it (PROTOCOL.md, \"Side chats\")."
     },
     "POST kuvo/agent-tools": {
       "area": "sessions",
@@ -1294,6 +1294,14 @@
     "GET kuvo/sessions/list/events": {
       "area": "sessions",
       "description": "The list now, then a line as anything changes; `since` resumes from a line's `at`."
+    },
+    "GET kuvo/sessions/:id/sides": {
+      "area": "sessions",
+      "description": "The conversation's side chats, the latest first: each a session of its own (`session`), its `title` (\"Side chat\" until it has one), whether it's at work, and whether it's `archived` (put away: a client brings back the tabs of those that aren't). They're listed only here, never in the session lists' rows a sidebar shows (there they're `hidden`, with `sideOf`)."
+    },
+    "GET kuvo/sessions/:id/sides/events": {
+      "area": "sessions",
+      "description": "The conversation's side chats now, then again as they change."
     },
     "GET kuvo/sessions/page": {
       "area": "sessions",
@@ -1416,7 +1424,7 @@
     },
     "GET kuvo/models/offered": {
       "area": "sessions",
-      "description": "The models a picker offers here, in order, and the one a new session starts on."
+      "description": "The models a picker offers here, in order, and the one a new session starts on. `side=<id>`: for a side chat started beside that conversation, offered in its folder and starting on its model."
     },
     "GET kuvo/models/starred": {
       "area": "sessions",
@@ -1491,13 +1499,6 @@
     "POST kuvo/sessions/:id/queue/:item/ack": {
       "area": "sessions",
       "description": "Clear a removal's recovery copy (`receipt`) once the client has used it."
-    },
-    "GET kuvo/agents/api/kuvo/btw/:session/threads": {
-      "area": "sessions",
-      "description": "(The coding agents' bridge's, passed on by the box's link as it came.)"
-    },
-    "GET kuvo/agents/api/kuvo/btw/:session/threads/events": {
-      "area": "sessions"
     },
     "DELETE kuvo/sessions/:id/queue/:item": {
       "area": "sessions",

@@ -469,6 +469,15 @@ impl Work {
         {
             return Ok(refused(starter_words(&target.name, &caller.data)));
         }
+        // A side chat's answers stay on the side: it reads its conversation, never writes into it.
+        if let Some(caller) = caller
+            && caller.data["metadata"]["kuvo"]["sideOf"].as_str() == Some(target.session.as_str())
+        {
+            return Ok(refused(format!(
+                "You're a side chat beside {}: your answers stay here, so answer the user here. Read it with read_conversation.",
+                target.name
+            )));
+        }
         // A few at a time: two agents shouldn't keep writing to each other unattended. Taken back
         // if it doesn't go, so one tried again isn't counted twice.
         let key = caller.map_or("outside", |caller| caller.session.as_str());

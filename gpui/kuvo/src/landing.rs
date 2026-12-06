@@ -17,7 +17,7 @@ pub fn render(workspace: &Workspace, _window: &mut Window, cx: &mut Context<Work
     let place = workspace.landing_place();
     let label = match &place {
         StartIn::Project(directory) => workspace.project_name(directory),
-        StartIn::Chat => "No project".to_owned(),
+        StartIn::Chat | StartIn::Side(_) => "No project".to_owned(),
     };
     // Every project the computer picked in Runs on has, newest first, then none (a chat).
     let on = workspace.landing().read(cx).runs_on().map(str::to_owned);

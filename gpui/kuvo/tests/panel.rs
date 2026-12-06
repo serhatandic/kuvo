@@ -740,142 +740,179 @@ fn the_subagents_tab_lists_those_at_work_and_done_and_opens_one_to_its_conversat
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).as_deref(), Some("ses_dark"));
 }
 
+/// A side chat is a session of its own beside the conversation (not a fork of it, nor read-only):
+/// a new one's composer starts it on the box beside the conversation, on the conversation's model
+/// as its box offers it, with the first message going to it, never to the conversation; the tab is
+/// that session's from then on, and it opens again from the conversation's Activity.
 #[gpui::test]
-fn a_side_chat_asks_aside_follows_up_in_its_thread_and_opens_again_from_the_outputs(cx: &mut TestAppContext) {
+fn a_side_chat_starts_a_session_of_its_own_beside_the_conversation(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.answer_side_questions(&["Postgres raises 23505 atomically.", "Yes: both count."]);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    let before = stand_in.messages_of("ses_signup").len();
     cx.simulate_keystrokes("cmd-alt-0");
     cx.run_until_parked();
     click(cx, "tile-side-chat");
     assert_eq!(showing(&workspace, cx), Some(Kind::SideChat(None)));
     let view = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).side_chat()).unwrap();
-    let field = view.read_with(cx, |view, _| view.field().clone());
+    let composer = view.read_with(cx, |view, cx| view.composer(cx));
+    // The conversation's own composer: its model chip on the conversation's model, as its box says.
+    let main_model = stand_in.model_of("ses_signup");
+    assert_eq!(composer.read_with(cx, |composer, _| composer.model()).map(|model| serde_json::to_value(model).unwrap()), Some(main_model.clone()));
+    let field = composer.read_with(cx, |composer, _| composer.field().clone());
     cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
     cx.simulate_input("Why check 23505?");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    assert_eq!(sent(&stand_in, "kuvo/agents/api/kuvo/btw/ses_signup"), [json!({ "question": "Why check 23505?" })]);
-    assert_eq!(showing(&workspace, cx), Some(Kind::SideChat(Some("btw_1".into()))), "the tab is its thread's now");
-    assert!(bounds(cx, "side-question-btw_1").is_some());
 
-    // A follow-up goes in the same thread.
+    // Started on the box beside the conversation, on its model: a session of its own.
+    let starts = stand_in.starts();
+    let start = starts.last().expect("a session started");
+    assert_eq!(start["side"], json!("ses_signup"));
+    let side = start["session"].as_str().unwrap().to_owned();
+    assert_eq!(sent(&stand_in, "kuvo/sessions").last().unwrap()["model"], main_model);
+    assert_eq!(stand_in.side_chats_of("ses_signup"), [side.clone()]);
+    assert_eq!(showing(&workspace, cx), Some(Kind::SideChat(Some(side.clone()))), "the tab is its session's now");
+    assert_eq!(view.read_with(cx, |view, cx| view.session(cx)), Some(side.clone()));
+    // Its first message went to it, and nothing to the conversation, whose transcript is as it was.
+    assert_eq!(sent(&stand_in, &format!("kuvo/sessions/{side}/send")).len(), 1);
+    assert!(sent(&stand_in, "kuvo/sessions/ses_signup/send").is_empty());
+    assert_eq!(stand_in.messages_of("ses_signup").len(), before);
+    // The composer under it is its session's, and keeps the keyboard for the next message.
+    let composer = view.read_with(cx, |view, cx| view.composer(cx));
+    assert_eq!(composer.read_with(cx, |composer, _| composer.target().clone()), kuvo::composer::Target::Session { id: side.clone(), place: kuvo_box::messages::Where::Engine });
     cx.simulate_input("And the bucket?");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    assert_eq!(sent(&stand_in, "kuvo/agents/api/kuvo/btw/ses_signup").last().unwrap(), &json!({ "question": "And the bucket?", "thread": "btw_1" }));
-    let thread = view.read_with(cx, |view, _| view.thread().map(|thread| thread.questions.len()));
-    assert_eq!(thread, Some(2));
+    assert_eq!(composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned()), "And the bucket?");
 
-    // Closed, it's in the conversation's activity card (Side chats chosen in it), and opens its
-    // tab again.
+    // Closed, it's put away on its box (its tab doesn't come back by itself), and it's in the
+    // conversation's Activity (Side chats chosen in it), which opens it again and brings it back.
+    let put_away = |stand_in: &StandIn| BoxClient::new(stand_in.clone()).side_chats("ses_signup").unwrap().sides.iter().find(|each| each.session == side).map(|each| each.archived);
+    assert_eq!(put_away(&stand_in), Some(false));
     stand_in.set_activity_card(&[("side-chats", true)]);
-    let tab = tab_of(&workspace, cx, &Kind::SideChat(Some("btw_1".into())));
+    let tab = tab_of(&workspace, cx, &Kind::SideChat(Some(side.clone())));
     click(cx, &format!("panel-tab-close-{tab}"));
+    assert_eq!(put_away(&stand_in), Some(true));
     click(cx, "conversation-activity-button");
-    click(cx, "activity-side-chat-btw_1");
-    assert_eq!(showing(&workspace, cx), Some(Kind::SideChat(Some("btw_1".into()))));
+    click(cx, &format!("activity-side-chat-{side}"));
+    assert_eq!(showing(&workspace, cx), Some(Kind::SideChat(Some(side.clone()))));
+    assert_eq!(put_away(&stand_in), Some(false));
 }
 
-/// A long side chat ends above its floating composer (11-23): whatever comes in after it's asked
-/// (the question, its answer, the composer's height as it's measured), it stays at its end.
+/// Its tabs come back: going to another conversation and back keeps them, and a conversation
+/// opened afresh (the app started again) shows its side chats' tabs as its box lists them.
 #[gpui::test]
-fn a_long_side_chat_keeps_its_last_answer_above_the_composer(cx: &mut TestAppContext) {
+fn a_conversations_side_chats_come_back_as_tabs_when_it_opens(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let answer = "The unique index is the one place that settles it, so the code inserts first and treats 23505 as taken. Querying first leaves a gap two sign-ups can both pass.";
-    stand_in.answer_side_questions(&[answer; 8]);
+    stand_in.add_side_chat_example("ses_signup", "ses_side_kept", NOW - 300_000., false, None);
+    // One whose tab was closed: put away, it doesn't come back by itself.
+    stand_in.add_side_chat("ses_signup", "ses_side_closed", "Closed before", false, Vec::new(), NOW - 600_000.);
+    BoxClient::new(stand_in.clone()).archive_session("ses_side_closed", true).unwrap();
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    // Opened with its questions asked before it's first drawn (the composer's height not measured
-    // yet), each question and its answer coming in after.
-    workspace.update(cx, |workspace, cx| {
-        workspace.show_panel(Kind::SideChat(None), cx);
-        let view = workspace.panel().read(cx).side_chat().unwrap();
-        for ix in 1..=8 {
-            let field = view.read(cx).field().clone();
-            field.update(cx, |field, cx| field.set_text(&format!("Why check 23505 instead of querying first? ({ix})"), cx));
-            view.update(cx, |view, cx| view.ask(cx));
-        }
-    });
+    cx.simulate_keystrokes("cmd-alt-i");
     cx.run_until_parked();
-    let view = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).side_chat()).unwrap();
-    // (Drawn twice: the composer's height is measured as it's laid out.)
+    let kept = Kind::SideChat(Some("ses_side_kept".into()));
+    assert_eq!(showing(&workspace, cx), Some(Kind::Changes), "the tab showing stays the one it starts on");
+    let tab = tab_of(&workspace, cx, &kept);
+    let closed = Kind::SideChat(Some("ses_side_closed".into()));
+    assert!(workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).strip().unwrap().tabs().iter().all(|tab| tab.kind != closed)), "a side chat put away stays away");
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_limits", window, cx));
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_signup", window, cx));
+    cx.run_until_parked();
+    assert_eq!(tab_of(&workspace, cx, &kept), tab, "the same tab, as it was left");
+    click(cx, &format!("panel-tab-{tab}"));
+    assert_eq!(showing(&workspace, cx), Some(kept.clone()));
+    // Its own transcript: its agent's answer, after its steps.
+    assert!(bounds(cx, "entry-msg_side_a").is_some(), "its answer");
+
+    // Opened by itself (a notice of what it asks, say), it opens beside its conversation, in its tab.
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_limits", window, cx));
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_session("ses_side_kept", window, cx));
+    cx.run_until_parked();
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).as_deref(), Some("ses_signup"));
+    assert_eq!(showing(&workspace, cx), Some(kept));
+}
+
+/// It draws as a conversation does (#5639): its messages and tool rows scroll, the composer sits
+/// under them, and the end of a long answer stays above the composer, nothing over it.
+#[gpui::test]
+fn a_side_chat_draws_its_transcript_and_tool_rows_above_its_composer(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.add_side_chat_example("ses_signup", "ses_side_long", NOW - 300_000., false, None);
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    workspace.update(cx, |workspace, cx| workspace.show_panel(Kind::SideChat(Some("ses_side_long".into())), cx));
+    cx.run_until_parked();
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
-    let (asked, last) = view.read_with(cx, |view, _| view.thread().map(|thread| (thread.questions.len(), thread.questions.last().map(|question| question.id.clone())))).expect("its questions");
-    let last = last.expect("its last question");
-    assert_eq!(asked, 8);
-    let long = view.read_with(cx, |view, _| view.scroll().max_offset().y);
-    assert!(long > px(200.), "longer than the panel: {long:?}");
-    let composer = bounds(cx, "side-chat-composer").expect("the composer");
-    let question = bounds(cx, &format!("side-question-{last}")).expect("the last question");
-    assert!(question.bottom() <= composer.top(), "the last question ends above the composer: {question:?}, {composer:?}");
-    let answered = bounds(cx, "side-chat-end").expect("the transcript's end");
-    assert!(answered.top() <= composer.top() + px(1.), "its answer ends above the composer: {answered:?}, {composer:?}");
+    let side = bounds(cx, "side-chat").expect("the side chat");
+    let card = bounds(cx, "composer-card").expect("a composer");
+    assert!(side.contains(&card.center()), "the side chat's own composer: {card:?} in {side:?}");
+    let answer = bounds(cx, "entry-msg_side_a").expect("its answer");
+    assert!(side.contains(&answer.origin), "its answer in the side chat");
+    assert!(answer.bottom() <= card.top() + px(1.), "the answer ends above the composer: {answer:?}, {card:?}");
 }
 
+/// Pictures go with its messages as with any conversation's, and another model than the
+/// conversation's can be picked for it; the conversation keeps its own.
 #[gpui::test]
-fn a_side_chat_asks_on_the_model_picked_with_a_file_attached_and_leaves_the_conversations_model(cx: &mut TestAppContext) {
+fn a_side_chat_starts_on_the_model_picked_with_a_picture(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.answer_side_questions(&["The debounce is 30 seconds."]);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    cx.simulate_keystrokes("cmd-alt-0");
+    workspace.update(cx, |workspace, cx| workspace.show_panel(Kind::SideChat(None), cx));
     cx.run_until_parked();
-    click(cx, "tile-side-chat");
-    // The conversation's composer's paperclip and its one model chip: on the conversation's own model.
-    assert!(bounds(cx, "side-chat-attach").is_some());
-    assert!(bounds(cx, "side-chat-model").is_some() && bounds(cx, "effort-chip").is_none());
     let view = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).side_chat()).unwrap();
-    assert_eq!(view.read_with(cx, |view, _| view.chip_label()).as_deref(), Some("Claude Opus 5.5"));
-
-    // Another model, picked in the conversation's picker.
-    click(cx, "side-chat-model");
-    click(cx, "model-row-anthropic/claude-sonnet-5-5");
-    assert_eq!(view.read_with(cx, |view, _| view.chip_label()).as_deref(), Some("Claude Sonnet 5.5"));
-    // And its effort, in the picker's Reasoning, said on the chip.
-    click(cx, "side-chat-model");
-    click(cx, "model-effort-low");
-
-    // A file dropped on it, shown above the field.
+    let composer = view.read_with(cx, |view, cx| view.composer(cx));
     let folder = tempfile::tempdir().unwrap();
-    let notes = folder.path().join("notes.md");
-    std::fs::write(&notes, "Debounce: 30s").unwrap();
-    {
-        use gpui::{ExternalPaths, FileDropEvent, InputEvent as _};
-        let position = bounds(cx, "side-chat-composer").unwrap().center();
-        cx.update(|window, cx| { window.dispatch_event(FileDropEvent::Entered { position, paths: ExternalPaths([notes.clone()].into_iter().collect()) }.to_platform_input(), cx); });
-        cx.run_until_parked();
-        cx.update(|window, cx| { window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx); });
-        cx.run_until_parked();
-    }
-    assert!(bounds(cx, "attachments").is_some_and(|strip| strip.top() >= bounds(cx, "side-chat-composer").unwrap().top()), "in the side chat's composer");
-
-    let field = view.read_with(cx, |view, _| view.field().clone());
-    cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
-    cx.simulate_input("Which delay?");
-    cx.simulate_keystrokes("enter");
+    let picture = folder.path().join("error.png");
+    // A 1×1 PNG.
+    std::fs::write(&picture, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0, 0x05, 0, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]).unwrap();
+    composer.update(cx, |composer, cx| {
+        composer.pick(kuvo_box::typed::ModelRef { provider_id: "anthropic".into(), id: "claude-sonnet-5-5".into(), variant: Some("low".into()) }, cx);
+        composer.attach([picture.clone()], cx);
+        composer.field().update(cx, |field, cx| field.set_text("What's wrong here?", cx));
+    });
     cx.run_until_parked();
-    // The model and the file go to the box with the question.
-    let asked = sent(&stand_in, "kuvo/agents/api/kuvo/btw/ses_signup");
-    assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0]["question"], json!("Which delay?"));
-    assert_eq!(asked[0]["model"]["providerID"], json!("anthropic"));
-    assert_eq!(asked[0]["model"]["id"], json!("claude-sonnet-5-5"));
-    assert_eq!(asked[0]["model"]["variant"], json!("low"));
-    assert_eq!(asked[0]["files"].as_array().map(Vec::len), Some(1));
-    assert_eq!(asked[0]["files"][0]["name"], json!("notes.md"));
-    // Shown with its file, the composer emptied; the conversation stays on its own model.
-    assert!(bounds(cx, "side-file-btw_1-0").is_some());
-    assert!(view.read_with(cx, |view, _| view.attached().is_empty()));
-    assert!(stand_in.seen_at("POST", "api/session/ses_signup/model").is_empty());
+    composer.update(cx, |composer, cx| composer.send(cx));
+    cx.run_until_parked();
+    let start = stand_in.starts().last().cloned().expect("started");
+    let side = start["session"].as_str().unwrap().to_owned();
+    let asked = sent(&stand_in, "kuvo/sessions");
+    assert_eq!(asked.last().unwrap()["side"], json!("ses_signup"));
+    assert_eq!(asked.last().unwrap()["model"]["id"], json!("claude-sonnet-5-5"));
+    assert_eq!(asked.last().unwrap()["model"]["variant"], json!("low"));
+    let message = sent(&stand_in, &format!("kuvo/sessions/{side}/send"));
+    assert_eq!(message.len(), 1);
+    let files = message[0]["files"].as_array().cloned().unwrap_or_default();
+    assert_eq!(files.len(), 1, "{message:?}");
+    // (Its path on this computer, or its bytes for another's.)
+    assert!(files[0]["uri"].as_str().is_some_and(|uri| uri.ends_with("/error.png") || uri.starts_with("data:image/png")), "the picture goes with it: {files:?}");
+    assert!(stand_in.seen_at("POST", "api/session/ses_signup/model").is_empty(), "the conversation stays on its own model");
+}
+
+/// Beside a conversation on another of your computers, it starts there, as that conversation runs.
+#[gpui::test]
+fn a_side_chat_beside_a_conversation_on_another_computer_starts_there(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let machine = stand_in.peer_box("key_devbox").expect("the machine");
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_releases");
+    workspace.update(cx, |workspace, cx| workspace.show_panel(Kind::SideChat(None), cx));
+    cx.run_until_parked();
+    let view = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).side_chat()).unwrap();
+    let composer = view.read_with(cx, |view, cx| view.composer(cx));
+    composer.update(cx, |composer, cx| composer.field().update(cx, |field, cx| field.set_text("What's the release waiting on?", cx)));
+    composer.update(cx, |composer, cx| composer.send(cx));
+    cx.run_until_parked();
+    assert_eq!(machine.side_chats_of("ses_releases").len(), 1, "started on the conversation's computer");
+    assert!(stand_in.side_chats_of("ses_releases").is_empty());
 }
 
 #[gpui::test]
 fn a_bots_conversation_opens_the_panel_from_the_title_bar_and_its_side_chats_open_there(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.answer_side_questions(&["It reads the queue first."]);
+    // A side chat started beside the bot's conversation before.
+    stand_in.add_side_chat_example("ses_mira", "ses_mira_side", NOW - 300_000., false, None);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    // A side chat asked in the bot's conversation before.
-    BoxClient::new(stand_in.clone()).ask_aside("ses_mira", "What do you check first?", None, None, &[]).unwrap();
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.show_area(kuvo::area::Area::Bots, window, cx);
         workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx);
@@ -895,17 +932,17 @@ fn a_bots_conversation_opens_the_panel_from_the_title_bar_and_its_side_chats_ope
     // panel, the bot's conversation still there.
     stand_in.set_activity_card(&[("side-chats", true)]);
     click(cx, "conversation-activity-button");
-    click(cx, "activity-side-chat-btw_1");
+    click(cx, "activity-side-chat-ses_mira_side");
     assert!(bounds(cx, "side-panel").is_some(), "the side chat opens the panel");
     assert!(bounds(cx, "bot-chat-title").is_some(), "still in the bot's conversation");
-    assert_eq!(showing(&workspace, cx), Some(Kind::SideChat(Some("btw_1".into()))));
-    assert!(bounds(cx, "side-question-btw_1").is_some());
+    assert_eq!(showing(&workspace, cx), Some(Kind::SideChat(Some("ses_mira_side".into()))));
+    assert!(bounds(cx, "entry-msg_side_a").is_some());
 
     // Back in Sessions, the session's own tabs, not the bot's.
     workspace.update_in(cx, |workspace, window, cx| workspace.show_area(kuvo::area::Area::Sessions, window, cx));
     cx.run_until_parked();
     assert!(bounds(cx, "side-panel").is_some());
-    assert_ne!(showing(&workspace, cx), Some(Kind::SideChat(Some("btw_1".into()))));
+    assert_ne!(showing(&workspace, cx), Some(Kind::SideChat(Some("ses_mira_side".into()))));
 }
 
 #[gpui::test]
@@ -1338,32 +1375,4 @@ fn a_wide_table_reports_its_preview_limit_but_not_when_full_source_is_visible(cx
     assert!(bounds(cx, "file-capped").is_none(), "the source itself fits");
     click(cx, "file-rendered");
     assert!(bounds(cx, "file-capped").is_some());
-}
-
-/// A side chat on a conversation whose model can't run on its computer (#5545): its model chip
-/// says so as the conversation's composer does, naming that computer, never as if it runs; and
-/// its picker says why.
-#[gpui::test]
-fn a_side_chats_chip_says_its_model_cant_run_on_the_conversations_computer(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.share_setup_lists();
-    let machine = stand_in.peer_box("key_devbox").expect("the machine");
-    let refusal = "opus needs a sign-in to Claude Code: sign in, or choose another model.";
-    machine.set_model_state("ses_releases", json!({
-        "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": "signIn",
-        "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": refusal,
-        "action": { "do": "signIn", "label": "Sign In", "help": "Sign in to Claude Code" },
-    }));
-    let (workspace, cx) = open(cx, stand_in.clone(), "ses_releases");
-    let name = workspace.read_with(cx, |workspace, _| workspace.listing().computer_of("ses_releases").map(|on| on.name.clone())).expect("on another computer");
-    cx.simulate_keystrokes("cmd-alt-0");
-    cx.run_until_parked();
-    click(cx, "tile-side-chat");
-    let view = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).side_chat()).unwrap();
-    let said = format!("not signed in on {name}");
-    assert_eq!(view.read_with(cx, |view, _| view.unavailable().map(|unavailable| unavailable.said)), Some(said.clone()));
-    // (Neither chip, the composer's nor the side chat's, says it as if it runs.)
-    assert!(bounds(cx, "model-chip-effort-High").is_none());
-    click(cx, "side-chat-model");
-    assert!(bounds(cx, "model-unavailable").is_some(), "its picker says why");
 }

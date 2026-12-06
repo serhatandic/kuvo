@@ -314,7 +314,6 @@ pub async fn run(
     let mut agent_turns = None;
     let mut agent_reads = None;
     let mut carrying = None;
-    let mut side_questions = None;
     let mut routes = Registry::new();
     kuvo_services::mac_permissions::register(&mut routes, home, kind == ComputerKind::Mac);
     crate::box_app::register(
@@ -395,13 +394,6 @@ pub async fn run(
             accounts.clone(),
             runs.clone(),
         ));
-        let questions = kuvo_agents::side_questions::SideQuestions::start(
-            home,
-            sessions.clone(),
-            accounts.clone(),
-        );
-        agents::side_questions::register(questions.clone(), &mut routes);
-        side_questions = Some(questions);
         agents::asks::register(runs.clone(), sessions.clone(), &mut routes);
         agents::asks::follow(runs.clone(), sessions.clone(), accounts.feed().clone());
         let inventory = agents::sessions::Inventory {
@@ -1342,9 +1334,6 @@ pub async fn run(
         analytics::finish(analytics).await;
     }
     analytics_follow.inspect(tokio::task::JoinHandle::abort);
-    if let Some(questions) = side_questions {
-        questions.stop();
-    }
     if let Some((runs, runtime)) = agent_handover {
         // Making way for the next resident, its coding agents go on for it to take up; stopping
         // for good (turned off, paused, or with no keeper to start another), they stop with it.

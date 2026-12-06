@@ -208,6 +208,17 @@ async fn create_as(
         ),
         None => None,
     };
+    // A side chat: a session of its own, beside the conversation `side` names, in its folder
+    // (`kuvo.sideOf`). Started by you, never by an agent.
+    let side = match string("side") {
+        Some(_) if starter.is_some() || remote.is_some() || local.is_some() => {
+            return Err(bad("A side chat is started by you beside a conversation: leave out startedBy."));
+        }
+        Some(id) => Some(side_main(engine, id).await.ok_or_else(|| {
+            Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here.")
+        })?),
+        None => None,
+    };
     let parent_notes = |field| {
         parent
             .as_ref()
@@ -293,7 +304,9 @@ async fn create_as(
         });
     let chats = engine.home.join("chats");
     let mut named = None;
-    let mut folder = if flag("chat") {
+    let mut folder = if let Some(main) = &side {
+        PathBuf::from(main.directory())
+    } else if flag("chat") {
         chats.clone()
     } else {
         if let Some(project) = string("project") {
@@ -413,6 +426,7 @@ async fn create_as(
         Some(lead) => lead.model.clone(),
         None => parent
             .as_ref()
+            .or(side.as_ref())
             .and_then(|parent| parent.extra.get("model").cloned()),
     };
     // A starter's model by name or effort, by the one rule every client's picker offers by;
@@ -486,7 +500,7 @@ async fn create_as(
     };
     let agents = agents.expect("the coding agents, checked");
 
-    let created_tree = if flag("worktree") {
+    let created_tree = if flag("worktree") && side.is_none() {
         let under = under
             .as_ref()
             .ok_or_else(|| bad("A chat has no worktree: give a project."))?;
@@ -535,6 +549,9 @@ async fn create_as(
     }
     if let Some(call) = local.and_then(|lead| lead.call.as_ref()) {
         notes["call"] = json!(call);
+    }
+    if let Some(main) = &side {
+        notes[sessions::SIDE_OF] = json!(main.id);
     }
     // A lead on another computer: who it is and where, its line, and the Don't Allows it brings.
     let brought: Vec<Value> = remote.map_or_else(Vec::new, |lead| {
@@ -595,7 +612,18 @@ async fn create_as(
         steps.made(id);
     }
     let _ = engine.tell_worktree(id).await;
-    if parent.is_none() && requested.is_some() {
+    // Told in its own instructions which conversation it's beside, and how it reads it.
+    if let Some(main) = &side {
+        kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
+            feature: Some(kuvo_telemetry::catalog::Feature::AskAside),
+        });
+        let told = side_instructions(&main.title, &main.id);
+        if !matches!(agents.set_instruction(id, SIDE, Some(told)).await, Ok(true)) {
+            eprintln!("Kuvo could not tell side chat {id} which conversation it's beside.");
+        }
+    }
+    // (A side chat's mode is its own: it doesn't become the one new conversations start in.)
+    if parent.is_none() && side.is_none() && requested.is_some() {
         let _turn = engine.turn("approval-settings").await;
         if let Ok(latest) = disk::read::<Value>(&approval_file).await {
             let mut updated = latest.filter(Value::is_object).unwrap_or_else(|| json!({}));
@@ -856,6 +884,40 @@ pub struct ParentLead {
 
 /// The key of what a session is told of who started it, in its own instructions.
 pub const STARTED: &str = "kuvo.started";
+
+/// The key of what a side chat is told of the conversation it's beside, in its own instructions.
+pub const SIDE: &str = "kuvo.side";
+
+/// What a side chat is told in its own instructions: the conversation it's beside (`title`, at
+/// `address`), that it reads it as it is now with read_conversation, and that its answers stay on
+/// the side.
+pub fn side_instructions(title: &str, address: &str) -> String {
+    let named = if title.trim().is_empty() {
+        format!("the conversation at address {address}")
+    } else {
+        format!("the conversation “{}” (address {address})", title.trim())
+    };
+    format!(
+        "You're a side chat beside {named}, working in its folder. The user talks with you here, on the side, while that conversation goes on by itself. When what they ask needs what was said or done there, read it with read_conversation (of: {address}): it's read as it is now, so read it again for anything newer. Your answers stay here: don't write into that conversation (no send_message to it)."
+    )
+}
+
+/// The conversation a side chat is started beside: `id`, or the one it's beside where `id` is
+/// itself a side chat.
+async fn side_main(engine: &Engine, id: &str) -> Option<Session> {
+    let read = |id: String| async move {
+        if !sessions::valid_id(&id) {
+            return None;
+        }
+        let (_, header) = engine.agent_session(&id).await.ok()??;
+        serde_json::from_value::<Session>(Value::Object(header)).ok()
+    };
+    let session = read(id.to_owned()).await?;
+    match session.side_of().map(str::to_owned) {
+        Some(main) => read(main).await,
+        None => Some(session),
+    }
+}
 
 /// How a started session's first message names who it's from: its starter, who can hand it work.
 const STARTER: &str = "Your starter.";

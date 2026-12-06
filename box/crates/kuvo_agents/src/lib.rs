@@ -38,7 +38,6 @@ pub mod session_view;
 pub mod subagent;
 mod snapshots;
 pub mod sign_in;
-pub mod side_questions;
 mod told;
 pub mod tool_forwarder;
 pub mod tool_relay;

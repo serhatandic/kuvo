@@ -78,6 +78,7 @@ struct RetentionAncestry {
     carried_from: Option<String>,
     started_by: Option<String>,
     beside: Option<String>,
+    side_of: Option<String>,
 }
 
 impl RetentionHeader {
@@ -87,7 +88,7 @@ impl RetentionHeader {
         if let Some(from) = self.metadata.and_then(|metadata| metadata.kuvo) {
             ancestors.extend(
                 [from.branched_from, from.handoff_from, from.carried_from,
-                    from.started_by, from.beside]
+                    from.started_by, from.beside, from.side_of]
                     .into_iter()
                     .flatten(),
             );
