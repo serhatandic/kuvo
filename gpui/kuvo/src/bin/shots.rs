@@ -1004,6 +1004,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "queue5261-note-editing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue5261_note_editing) },
     Screen { slug: "queue5261-note-delete", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue5261_note_delete) },
     Screen { slug: "sidebar5386-unread-hidden", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sidebar5386_unread_hidden) },
+    // #5606: a subagent's line under its open conversation, at work as its box says, and only
+    // holding a command it left running (not at work: no spinner).
+    Screen { slug: "sidebar5606-subagent-at-work", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "sidebar5606-subagent-holding-command", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "bell5344-update-named", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5344_update_named) },
     Screen { slug: "projects-menu-read-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "project-menu-read", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -4762,6 +4766,13 @@ fn main() -> anyhow::Result<()> {
                 if let Some(devbox) = stand_in.peer_box("key_devbox") {
                     devbox.unread("ses_invoices", NOW - 60_000.0);
                 }
+            }
+            if let Some(case) = screen.slug.strip_prefix("sidebar5606-subagent-") {
+                stand_in.set_facts("ses_signup", |facts| facts["subagents"] = serde_json::json!(["ses_sub"]));
+                stand_in.set_facts("ses_sub", |facts| {
+                    facts["running"] = serde_json::json!(true);
+                    facts["atWork"] = serde_json::json!(case == "at-work");
+                });
             }
             if screen.slug == "sidebar-show-more" {
                 for _ in 0..40 {

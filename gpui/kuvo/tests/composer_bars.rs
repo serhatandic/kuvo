@@ -402,7 +402,6 @@ fn a_bots_conversation_shows_its_sessions_and_wake_schedule(cx: &mut TestAppCont
     let (workspace, cx) = open(cx, stand_in);
     click(cx, "rail-bots");
     click(cx, "bot-bot_mira");
-    assert!(shown(cx, "conversation-activity-running"));
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "activity-sessions") && shown(cx, "activity-wake-ups") && shown(cx, "wake-build"));
     assert!(shown(cx, "wake-group-wakeups") && !shown(cx, "wake-group-watches"));
@@ -413,6 +412,27 @@ fn a_bots_conversation_shows_its_sessions_and_wake_schedule(cx: &mut TestAppCont
     assert!(shown(cx, "activity-session-ses_cms"));
     click(cx, "activity-session-ses_cms");
     assert_eq!(workspace.read_with(cx, |workspace, _| (workspace.area(), workspace.opened().map(str::to_owned))), (Area::Sessions, Some("ses_cms".into())));
+}
+
+/// A bot's conversation's dot is its own work alone, as its box says (#5606): the sessions the bot
+/// started are at work on their own rows in its Activity and put no dot on its button; a command
+/// its conversation left running does.
+#[gpui::test]
+fn a_bots_dot_is_its_own_work_not_the_sessions_it_started(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "bot-bot_mira");
+    assert!(!shown(cx, "conversation-activity-running"), "its sessions at work aren't its own work");
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-session-ses_signup") && shown(cx, "activity-session-ses_cms"), "they're on their own rows");
+    click(cx, "conversation-activity-button");
+
+    stand_in.set_background("ses_mira", json!({ "commands": [{ "id": "sh_1", "command": "npm run dev", "started": NOW }], "subagents": [] }), &[]);
+    let view = workspace.read_with(cx, |workspace, cx| workspace.bot_chat().unwrap().1.read(cx).bars().clone());
+    view.update(cx, |bars, cx| bars.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "conversation-activity-running"), "a command it left running is");
 }
 
 #[gpui::test]

@@ -148,12 +148,7 @@ impl Work {
             }
             row["state"] = match &state {
                 Some(state) => state.clone(),
-                None if stopped[*id].is_number()
-                    && num(ended(work, facts)) < num(&stopped[*id]) =>
-                {
-                    json!("stopped")
-                }
-                None => json!(finished(work, facts)),
+                None => json!(ended_state(work, facts, &stopped[*id])),
             };
             if state.as_ref().is_some_and(|state| state == "asking") {
                 row["asks"] = json!(asks.get(*id).map_or("Waiting for you", String::as_str));
@@ -197,6 +192,65 @@ impl Work {
             "projects": projects.projects.iter().filter(|each| each["removed"] != true && each["madeBy"]["bot"] == bot).collect::<Vec<_>>(),
         }))
     }
+}
+
+/// Where a session that's no longer at work ended up: stopped where you stopped it after its last
+/// turn ended (`stopped`, from `stopped.json`), else as its work says.
+fn ended_state(work: &Value, facts: &Value, stopped: &Value) -> &'static str {
+    if stopped.is_number() && num(ended(work, facts)) < num(stopped) {
+        "stopped"
+    } else {
+        finished(work, facts)
+    }
+}
+
+/// The most of a bot's ended sessions its conversation's Activity lists.
+const FINISHED_MOST: usize = 60;
+
+/// A bot's sessions that ended (finished, failed or stopped), the latest started first, as its
+/// conversation's Activity lists them (`finished` in `kuvo/work/background/<session>`, #5196):
+/// each as `kuvo/work?bot=` lists it. Its conversation (`conversation`) and those still at work
+/// (`at_work`) aren't among them. `run` is the box's `run` folder.
+pub fn finished_sessions(
+    catalog: &kuvo_engine::SessionCatalog,
+    run: &Path,
+    bot: &str,
+    conversation: &str,
+    at_work: impl Fn(&str) -> bool,
+) -> Vec<Value> {
+    let stopped = read(&run.join("work/stopped.json"));
+    // (The latest started first, cut before any row is read whole.)
+    let mut ids: Vec<(&str, u64)> = catalog
+        .work_by_bot(bot)
+        .iter()
+        .filter(|id| *id != conversation && !at_work(id))
+        .filter_map(|id| Some((id.as_str(), catalog.row(id)?.created())))
+        .collect();
+    ids.sort_by(|(a, one), (b, other)| other.cmp(one).then(b.cmp(a)));
+    let rows: Vec<(&str, Value)> = ids
+        .into_iter()
+        .take(FINISHED_MOST)
+        .filter_map(|(id, _)| Some((id, catalog.row(id)?.record())))
+        .filter(|(_, record)| record.is_object())
+        .collect();
+    rows.into_iter()
+        .filter_map(|(id, record)| {
+            let (facts, work) = (&record["facts"], &record["work"]);
+            let state = ended_state(work, facts, &stopped[id]);
+            if state == "idle" {
+                return None;
+            }
+            let project = facts["project"].as_str().or(facts["directory"].as_str()).unwrap_or_default();
+            let mut row = work_row(id, facts, work, catalog.project_name(project));
+            if let Some(provider) = record["provider"].as_str()
+                .and_then(|provider| kuvo_engine::session_provider::resolve_session_provider(Some(provider), None, None))
+            {
+                row["provider"] = json!(provider);
+            }
+            row["state"] = json!(state);
+            Some(row)
+        })
+        .collect()
 }
 
 /// When its last turn ended.

@@ -6,7 +6,7 @@
 //! written made all of them again from JSON, and compared every one.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -151,6 +151,8 @@ struct Decor {
     asking_message: Option<String>,
     /// Its direct ask is still to be told to its starter, before the news has an ID.
     waiting_for_ask_news: bool,
+    /// A subagent's: whether it's at work, by the box's one rule (#5606).
+    at_work: Option<bool>,
 }
 
 impl Decor {
@@ -175,6 +177,9 @@ impl Decor {
         if self.own_ask {
             facts.extra.insert("ownAsk".into(), json!(true));
         }
+        if let Some(at_work) = self.at_work {
+            facts.extra.insert("atWork".into(), json!(at_work));
+        }
         facts.asking_message.clone_from(&self.asking_message);
         facts.waiting_for_ask_news = self.waiting_for_ask_news;
     }
@@ -191,6 +196,7 @@ pub(super) struct Measured {
 struct Inputs {
     rows: Arc<Vec<Row>>,
     background: HashMap<String, AtWork>,
+    kept_subagents: HashSet<String>,
     databases: Arc<super::engine_facts::Databases>,
 }
 
@@ -251,7 +257,9 @@ impl Derive {
                 .map(|project| project.directory.clone())
                 .collect();
         }
-        let background = kuvo_store::background::at_work(&home.join("run"), crate::disk::now());
+        let kept = kuvo_store::background::Kept::read(&home.join("run"));
+        let now = crate::disk::now();
+        let (background, kept_subagents) = (kept.at_work(now), kept.subagents(now));
         let mut dirty = BTreeSet::new();
         // (The rows in the same places as last time, what they left running and their activity
         // the same: only those whose header or run changed are looked at.)
@@ -321,13 +329,15 @@ impl Derive {
         self.last = Some(Inputs {
             rows: Arc::clone(rows),
             background,
+            kept_subagents,
             databases: Arc::clone(&engine.databases),
         });
         for id in dirty.iter().chain(&gone) {
             self.index(id);
         }
 
-        let (decor, needs) = decorate(&self.base, &self.related, home, asks);
+        let kept = self.last.as_ref().map(|last| &last.kept_subagents);
+        let (decor, needs) = decorate(&self.base, &self.related, kept.unwrap_or(&HashSet::new()), home, asks);
         // (Those whose decoration came, went or changed.)
         let mut old = self.decor.iter().peekable();
         let mut new = decor.iter().peekable();
@@ -527,6 +537,7 @@ type Needs = Vec<(String, u64, Value)>;
 fn decorate(
     base: &BTreeMap<String, Base>,
     related: &BTreeSet<String>,
+    kept: &HashSet<String>,
     home: &Path,
     asks: &crate::asks::Book,
 ) -> (BTreeMap<String, Decor>, Needs) {
@@ -562,6 +573,12 @@ fn decorate(
             }
             current = &next.facts;
         }
+    }
+    // Each subagent at work or not, by the box's one rule, as the Subagents tab says it (#5606).
+    let mut at_work = HashMap::new();
+    for (id, _) in subagents.clone() {
+        let at = at_work_of(id, base, kept, &mut at_work);
+        decor.entry(id.clone()).or_default().at_work = Some(at);
     }
     let mut by_parent: BTreeMap<&str, Vec<(&str, bool, u64)>> = BTreeMap::new();
     for (id, row) in subagents {
@@ -678,6 +695,42 @@ fn decorate(
         }
     }
     (decor, needs)
+}
+
+/// Whether subagent `id` is at work by the box's one rule
+/// (`kuvo_store::background::subagent_at_work`): what started it is worked out first, up to the
+/// conversation, whose own turn is what counts for it. Each is worked out once (`known`).
+fn at_work_of<'a>(
+    id: &'a str,
+    base: &'a BTreeMap<String, Base>,
+    kept: &HashSet<String>,
+    known: &mut HashMap<&'a str, bool>,
+) -> bool {
+    let mut chain: Vec<(&'a str, &'a Base)> = Vec::new();
+    let mut current = id;
+    let starter = loop {
+        if let Some(&at) = known.get(current) {
+            break at;
+        }
+        let Some((key, row)) = base.get_key_value(current) else { break false };
+        if row.facts.kind != Kind::Subagent {
+            break row.row.running;
+        }
+        // (A loop in what started what is never at work.)
+        if chain.len() > 100 || chain.iter().any(|(seen, _)| *seen == key.as_str()) {
+            break false;
+        }
+        chain.push((key.as_str(), row));
+        let Some(up) = row.facts.extra.get("parent").and_then(Value::as_str) else { break false };
+        current = up;
+    };
+    let mut at = starter;
+    for (key, row) in chain.into_iter().rev() {
+        let counts = !row.facts.flag("away") && !row.facts.flag("reviewPart") && row.facts.work.is_some();
+        at = kuvo_store::background::subagent_at_work(kept.contains(key), row.row.running, at, counts);
+        known.insert(key, at);
+    }
+    known.get(id).copied().unwrap_or(at)
 }
 
 #[cfg(test)]
