@@ -59,6 +59,12 @@ pub(super) fn outcome(
     if !files.is_empty() {
         metadata.insert("files".into(), Value::Array(files));
     }
+    // A task it made keeps the number it gave it: its later updates name it by that.
+    if native == "TaskCreate"
+        && let Some(id) = structured.map(|native| &native["task"]["id"]).filter(|id| id.is_string() || id.is_u64())
+    {
+        metadata.insert("taskId".into(), id.clone());
+    }
     if native == "Bash"
         && let Some(structured) = structured.filter(|value| value.is_object())
     {

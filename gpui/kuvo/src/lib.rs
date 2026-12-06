@@ -64,6 +64,7 @@ pub mod stand_in;
 pub mod terminal;
 pub mod time;
 pub mod title_bar;
+pub mod todo_list;
 pub mod tool_step;
 pub mod updates;
 pub mod usage_note;

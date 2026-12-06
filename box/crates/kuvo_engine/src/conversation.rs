@@ -20,9 +20,12 @@ pub(crate) fn moments(
     seed: Vec<(String, Blocked)>,
     merged: tokio::sync::watch::Sender<Arc<Moments>>,
     stop: tokio_util::sync::CancellationToken,
+    engine: Option<crate::Engine>,
 ) {
     tokio::spawn(async move {
         let mut follow = moments::Follow::seeded(seed);
+        // Each conversation's to-do line, read again as its list or its turn changes.
+        let mut plans: std::collections::BTreeMap<String, (String, String)> = std::collections::BTreeMap::new();
         let mut queue_changes = queues.limit_changes();
         let mut active_limits = queues.active_limits().await.unwrap_or_default();
         loop {
@@ -30,6 +33,7 @@ pub(crate) fn moments(
             active_limits.retain(|_, reset| reset.is_none_or(|reset| reset > at));
             let deadline = active_limits.values().flatten().copied().min();
             let mut now = follow.moments();
+            now.plans.clone_from(&plans);
             now.stopped.retain(|_, blocked| *blocked != Blocked::Limit);
             now.stopped.extend(active_limits.keys().map(|id| (id.clone(), Blocked::Limit)));
             merged.send_if_modified(|current| {
@@ -57,7 +61,17 @@ pub(crate) fn moments(
                         None => std::future::pending().await,
                     }
                 } => match event {
-                    Ok(event) => follow.hear(&event.session, event.kind, &event.data),
+                    Ok(event) => {
+                        follow.hear(&event.session, event.kind, &event.data);
+                        if PLAN_CHANGES.contains(&event.kind)
+                            && let Some(engine) = &engine
+                        {
+                            match engine.plan(&event.session).await {
+                                Some(plan) => plans.insert(event.session.clone(), (plan.short, plan.line)),
+                                None => plans.remove(&event.session),
+                            };
+                        }
+                    }
                     Err(crate::NotHeard::Missed) => follow.missed(),
                     Err(crate::NotHeard::Closed) => events = None,
                 },
@@ -71,6 +85,17 @@ pub(crate) fn moments(
         }
     });
 }
+
+/// What can change a conversation's to-do line: its list, its turn starting or ending, and an ask.
+const PLAN_CHANGES: &[&str] = &[
+    "session.plan.updated",
+    "session.execution.started",
+    "session.execution.succeeded",
+    "session.execution.failed",
+    "session.execution.interrupted",
+    "permission.asked",
+    "form.created",
+];
 
 impl crate::Engine {
     /// Rows of a conversation (a page's `data`) as clients are shown them: its summaries titled

@@ -162,8 +162,54 @@ describe("Grok", () => {
     assert.ok(texts(rows).join("").includes("All good."));
     const tools = toolCalls(rows);
     assertMatch(tools.find((tool) => tool.tool === "shell" || tool.name === "shell"), { state: { status: "completed", input: { command: "npm test" } } });
-    assert.ok(tools.some((tool) => (tool.tool ?? tool.name) === "todowrite"), JSON.stringify(tools.map((tool) => tool.tool ?? tool.name)));
+    // (Its to-do list is the conversation's list, never a step: #5627.)
+    assert.ok(!tools.some((tool) => (tool.tool ?? tool.name) === "todowrite"), JSON.stringify(tools.map((tool) => tool.tool ?? tool.name)));
+    assert.deepEqual((await plan(id)).items, [{ title: "Test", active: "Test", state: "done" }, { title: "Ship", active: "Ship", state: "pending" }]);
     assert.equal(idles(rows).at(-1).outcome ?? "succeeded", "succeeded");
+  });
+
+  /** The conversation's to-do list, as its newest page says it. */
+  async function plan(id) {
+    const page = await request(acp.listener, "GET", acp.route(id) + "/message?limit=50&order=desc", undefined, headers);
+    assert.equal(page.status, 200, page.text);
+    return page.json.plan;
+  }
+
+  // A scripted agent brings its to-do list up to date across two turns (#5627): the box says one
+  // list on the conversation's newest page, in one shape, with its words; nothing is left under
+  // way once a turn ends; the list folds into one row of the transcript once every item is done;
+  // and no to-do step is ever a row of the transcript. (Each agent's own tool maps into the same
+  // list: box/test/fixtures/todos/agents.json, box/crates/kuvo_engine/src/plan.rs.)
+  test("a to-do list brought up to date across two turns is one list, never a step", { timeout: 60000 }, async () => {
+    const entries = (...states) => ["Read the failing test", "Fix the parser", "Run the tests"].map((content, n) => ({ content, status: states[n] }));
+    const id = await begin([
+      { update: { sessionUpdate: "plan", entries: entries("in_progress", "pending", "pending") } },
+      words("Reading it."),
+      { update: { sessionUpdate: "plan", entries: entries("completed", "in_progress", "pending") } },
+      words("Fixed the parser; the tests are next time."),
+    ]);
+    let rows = await acp.idles(id);
+    const first = await plan(id);
+    assert.deepEqual(first.items.map((item) => [item.title, item.state]), [["Read the failing test", "done"], ["Fix the parser", "pending"], ["Run the tests", "pending"]], "nothing under way once the turn ends");
+    assert.deepEqual([first.done, first.total, first.title, first.count, first.line], [1, 3, "1 of 3 done", "1 of 3", "1/3"]);
+    assert.deepEqual([first.shows, first.stale, first.ended, first.from, first.to, first.more ?? null], ["dock", true, false, 0, 3, null]);
+    assert.ok(!toolCalls(rows).some((tool) => (tool.tool ?? tool.name) === "todowrite"));
+
+    acp.script(`next ${id}`, [
+      { update: { sessionUpdate: "plan", entries: entries("completed", "completed", "in_progress") } },
+      words("Running them."),
+      { update: { sessionUpdate: "plan", entries: entries("completed", "completed", "completed") } },
+      words("All three done."),
+    ]);
+    await acp.prompt(id, `next ${id}`);
+    rows = await acp.idles(id, 2);
+    const second = await plan(id);
+    assert.deepEqual(second.items.map((item) => item.state), ["done", "done", "done"]);
+    assert.deepEqual([second.title, second.row, second.shows, second.ended, second.stale], ["3 of 3", "Plan · 3 of 3 done", "row", true, false]);
+    assert.notEqual(second.id, first.id, "the list changed");
+    const lastReply = rows.filter((row) => row.type === "assistant").at(-1);
+    assert.equal(second.at, lastReply.id, "its row follows the message it last changed in");
+    assert.ok(!toolCalls(rows).some((tool) => (tool.tool ?? tool.name) === "todowrite"), "no plan rows");
   });
 
   test("two conversations on the account share one Grok", { timeout: 60000 }, async () => {

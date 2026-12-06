@@ -26,6 +26,7 @@ use kuvo_protocol::routes::{
     delete_kuvo_agents_api_shell_id as stop_command, get_kuvo_agents_api_session_active as active,
     get_kuvo_agents_api_session_id as read, get_kuvo_agents_api_session_id_message as transcript,
     post_kuvo_agents_api_session_id_model as select_model,
+    post_kuvo_agents_api_session_id_plan_dismiss as dismiss_plan,
     types::GetKuvoAgentsApiSessionIdMessageStatus200Cursor as Cursor,
 };
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
@@ -479,6 +480,17 @@ impl AgentSessionSource for Inventory {
             }
         });
         Some(waiting)
+    }
+
+    fn todo_rows<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<(Vec<(i64, Value)>, Vec<i64>)>> {
+        Box::pin(async move { self.store.todo_rows(id).await })
+    }
+
+    fn plan_changed(&self, id: &str) {
+        if let Some(hub) = self.events.get() {
+            let data = serde_json::json!({ "sessionID": id });
+            hub.send(AgentEvent { session: id.to_owned(), kind: "session.plan.updated", data, sequence: None });
+        }
     }
 
     fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
@@ -1120,6 +1132,22 @@ pub(crate) fn register(
             Ok(RouteReply::json::<200>(stop_command::Status200 {}))
         }
     });
+    let (plans, dismissing) = (sessions.clone(), engine.clone());
+    routes.register::<dismiss_plan::Spec, _, _>(Access::DesktopOrPaired, move |call| {
+        let (sessions, engine) = (plans.clone(), dismissing.clone());
+        async move {
+            let given = call.param("id").unwrap_or_default();
+            let id = percent_decode_str(given)
+                .decode_utf8()
+                .map_err(|_| missing(given))?
+                .into_owned();
+            if sessions.read(&id).await.map_err(super::refuse)?.is_none() {
+                return Err(missing(&id));
+            }
+            let dismissed = engine.dismiss_plan(&id, &call.body.plan).await?;
+            Ok(RouteReply::json::<200>(dismiss_plan::Status200 { dismissed }))
+        }
+    });
     routes.register::<transcript::Spec, _, _>(Access::Any, move |call| {
         let (sessions, opencode, engine) = (sessions.clone(), opencode.clone(), engine.clone());
         async move {
@@ -1128,6 +1156,7 @@ pub(crate) fn register(
                 .decode_utf8()
                 .map_err(|_| missing(given))?;
             let query = TranscriptQuery::parse(&call.request.path);
+            let newest = query.after.is_none() && query.filter.is_none() && matches!(query.order, MessageOrder::NewestFirst);
             // (One of OpenCode's older ones is taken in the first time it's read.)
             if let Some(history) = &opencode
                 && let Err(error) = history.take(&id).await
@@ -1164,9 +1193,15 @@ pub(crate) fn register(
                         None => format!("{order}:{last}"),
                     }
                 });
+            // (The newest page says the conversation's to-do list; one further back doesn't.)
+            let plan = match newest {
+                true => engine.plan(&id).await.and_then(|plan| serde_json::to_value(plan).ok()),
+                false => None,
+            };
             Ok(RouteReply::json::<200>(transcript::Status200 {
                 data: engine.shown_rows(&id, page.messages).await,
                 cursor: Cursor { next },
+                plan,
             }))
         }
     });
@@ -1249,10 +1284,25 @@ fn feed_events(runs: &SessionRuns, store: SessionStore) -> AgentEventHub {
     let mut line = runs.events();
     let mut pending = runs.asks().pending();
     let mut known: BTreeSet<AskKey> = pending.borrow().keys().cloned().collect();
+    // (A turn starting or ending changes how its to-do list is drawn: told once the running set
+    // has changed, so a read it makes sees the turn as it is now.)
+    let mut running = SessionRuns::changes(runs);
+    let mut ran: BTreeSet<String> = (**running.borrow()).clone();
     let words = hub.clone();
     tokio::spawn(async move {
         loop {
             tokio::select! {
+                changed = running.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    let now: BTreeSet<String> = (**running.borrow_and_update()).clone();
+                    for session in now.symmetric_difference(&ran) {
+                        let data = serde_json::json!({ "sessionID": session });
+                        words.send(AgentEvent { session: session.clone(), kind: "session.plan.updated", data, sequence: None });
+                    }
+                    ran = now;
+                }
                 event = line.recv() => match event {
                     Ok(event) if event.is_delta() => {}
                     Ok(event) => {
@@ -1276,6 +1326,13 @@ fn feed_events(runs: &SessionRuns, store: SessionStore) -> AgentEventHub {
                             Ask::Question(_) => ("form.created", serde_json::json!({ "form": card })),
                         };
                         words.send(AgentEvent { session: key.session.clone(), kind, data, sequence: None });
+                    }
+                    // (A conversation asking you, or answered, has its to-do list drawn again: an
+                    // item under way isn't shown spinning while it waits on you.)
+                    let asked: BTreeSet<String> = now.keys().filter(|key| !known.contains(*key)).chain(known.iter().filter(|key| !now.contains_key(*key))).map(|key| key.session.clone()).collect();
+                    for session in asked {
+                        let data = serde_json::json!({ "sessionID": session });
+                        words.send(AgentEvent { session, kind: "session.plan.updated", data, sequence: None });
                     }
                     known = now.keys().cloned().collect();
                 }

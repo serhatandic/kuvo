@@ -21,6 +21,7 @@ pub mod time_labels;
 pub mod new_sessions;
 pub mod your_instructions;
 pub mod own_tools;
+pub mod todos;
 pub mod queue_preferences;
 
 /// Milliseconds since 1970 on this computer's clock.

@@ -1434,6 +1434,18 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "outputs-popover-collapsed", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity_folded) },
     Screen { slug: "outputs-popover-loading", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity_loading) },
     Screen { slug: "stage-viewer-single", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(open_single_picture) },
+    // A conversation's to-do list (#5627): the dock running, longer than five, folded to its
+    // header, just done; the row it folds to in the transcript, shut and open; one left open with
+    // its ×; the sidebar's working line.
+    Screen { slug: "todo5627-running", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "todo5627-more", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "todo5627-collapsed", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "todo5627-done", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "todo5627-row", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "todo5627-row-open", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "todo5627-stale", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "todo5627-two-lists", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "todo5627-sidebar", width: 1280., height: 820., session: Some("ses_lighthouse"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
 ];
 
 /// An area's row, picked: what its page shows.
@@ -4640,6 +4652,76 @@ fn long_messages(stand_in: &StandIn, typed: bool) {
     stand_in.add_message("ses_webhook", reply("msg_lm4", t + 61_000., "That's it: the machine goes into DarkWake for maintenance every hour, and the retry's 30-second timer is suspended while it sleeps, so the retry fires late and the test's 45-second deadline passes. I'll make the test's clock a fake one, so sleep can't move it."));
 }
 
+/// The sign-up fix's to-do list, as its box words it (`box/crates/kuvo_engine/src/plan.rs`): each
+/// item's state (`done`, `in_progress`, `pending`), whether its turn runs, where it shows, and
+/// whether it's left open.
+fn todo_plan_said(states: &[&str], running: bool, shows: &str, stale: bool) -> serde_json::Value {
+    const ITEMS: [(&str, &str); 7] = [
+        ("Reproduce the wiped form", "Reproducing the wiped form"),
+        ("Keep the typed fields on a taken email", "Keeping the typed fields"),
+        ("Say which field is taken", "Saying which field is taken"),
+        ("Run the sign-up tests", "Running the sign-up tests"),
+        ("Check the other forms", "Checking the other forms"),
+        ("Update the changelog", "Updating the changelog"),
+        ("Ask for a review", "Asking for a review"),
+    ];
+    let items: Vec<serde_json::Value> = states.iter().zip(ITEMS).map(|(state, (title, active))| serde_json::json!({ "title": title, "active": active, "state": state })).collect();
+    let (done, total) = (states.iter().filter(|state| **state == "done").count(), states.len());
+    let doing = states.iter().position(|state| *state == "in_progress").map(|n| ITEMS[n].1);
+    let title = match doing {
+        _ if done == total => format!("{done} of {total}"),
+        Some(doing) => format!("{done} of {total} · {doing}"),
+        None if running => format!("{done} of {total}"),
+        None => format!("{done} of {total} done"),
+    };
+    let first_open = states.iter().position(|state| *state != "done").unwrap_or(0);
+    let from = first_open.saturating_sub(1).min(total.saturating_sub(5));
+    let to = (from + 5).min(total);
+    serde_json::json!({
+        "id": format!("msg_s2/call_plan_{done}"), "items": items, "done": done, "total": total, "shows": shows,
+        "ended": done == total, "stale": stale, "title": title,
+        "short": format!("{done}/{total}"), "line": match doing { Some(doing) => format!("{done}/{total} · {doing}"), None => format!("{done}/{total}") },
+        "count": format!("{done} of {total}"), "from": from, "to": to,
+        "more": (total > to - from).then(|| format!("… +{} more", total - (to - from))),
+        "blockedWord": "(blocked)", "at": "msg_s2", "row": format!("Plan · {done} of {total} done"), "name": "Plan", "dismiss": "Put the list away",
+    })
+}
+
+/// The stand-in for each to-do screen (`todo5627-<step>`).
+fn todo_plan(stand_in: &StandIn, step: &str) {
+    let running = ["done", "done", "done", "in_progress", "pending"];
+    let plan = match step {
+        "running" | "collapsed" | "done" | "sidebar" => todo_plan_said(&running, true, "dock", false),
+        "more" => todo_plan_said(&["done", "done", "in_progress", "pending", "pending", "pending", "pending"], true, "dock", false),
+        "row" | "row-open" => todo_plan_said(&["done"; 5], false, "row", false),
+        // (The fix's list done at msg_s2; a second, for the other forms, done at msg_s5.)
+        "two-lists" => {
+            let mut second = todo_plan_said(&["done", "done"], false, "row", false);
+            second["items"] = serde_json::json!([
+                { "title": "Fix the profile form", "active": "Fixing the profile form", "state": "done" },
+                { "title": "Add a test for a taken username", "active": "Adding the test", "state": "done" },
+            ]);
+            second["id"] = serde_json::json!("msg_s5/call_plan_second");
+            second["at"] = serde_json::json!("msg_s5");
+            second["earlier"] = serde_json::json!([todo_plan_said(&["done"; 5], false, "row", false)]);
+            second
+        }
+        "stale" => todo_plan_said(&["done", "done", "done", "done", "pending"], false, "dock", true),
+        _ => return,
+    };
+    stand_in.add_agent_session("ses_signup");
+    if matches!(step, "row" | "row-open" | "stale" | "two-lists") {
+        stand_in.set_running("ses_signup", false);
+    }
+    if step == "sidebar" {
+        stand_in.set_facts("ses_signup", |facts| {
+            facts["plan"] = serde_json::json!("3/5");
+            facts["planLine"] = serde_json::json!("3/5 · Running the sign-up tests");
+        });
+    }
+    stand_in.set_plan("ses_signup", Some(plan));
+}
+
 fn main() -> anyhow::Result<()> {
     // (A screen set up as no test does may meet drift from the box: said, not stopped on.)
     StandIn::drift_said_only();
@@ -4790,6 +4872,9 @@ fn main() -> anyhow::Result<()> {
             }
             if let Some(rest) = screen.slug.strip_prefix("long-messages") {
                 long_messages(&stand_in, rest.starts_with("-typed"));
+            }
+            if let Some(step) = screen.slug.strip_prefix("todo5627-") {
+                todo_plan(&stand_in, step);
             }
             if screen.slug == "warn-failed-send" {
                 stand_in.fail_sends();
@@ -6001,6 +6086,26 @@ fn main() -> anyhow::Result<()> {
                 });
             })?;
             cx.run_until_parked();
+            if let Some(step) = screen.slug.strip_prefix("todo5627-") {
+                let reader = BoxClient::new(agents.clone());
+                cx.update_window(any, |root, _, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    let Some(view) = workspace.read(cx).conversation().cloned() else { return };
+                    view.update(cx, |view, cx| match step {
+                        "collapsed" => view.toggle_plan(cx),
+                        "row-open" => view.toggle(kuvo::entries::Fold::Group("plan-msg_s2/call_plan_5".into()), cx),
+                        // (Its last item done just now: the dock says so a moment before it folds.)
+                        "done" => {
+                            agents.set_plan("ses_signup", Some(todo_plan_said(&["done"; 5], true, "row", false)));
+                            if let Ok(read) = kuvo::conversation::read_now(&reader, "ses_signup") {
+                                view.take(kuvo_box::follow::ConversationUpdate::Conversation(read), cx);
+                            }
+                        }
+                        _ => {}
+                    });
+                })?;
+                cx.run_until_parked();
+            }
             if let Some(step) = screen.slug.strip_prefix("stale994-").filter(|step| !matches!(*step, "never" | "computers" | "computer")) {
                 // devbox's page was read: now it doesn't answer (or the box says it's away), and
                 // the page is read again; or it's slow, or Try Again is pressed.

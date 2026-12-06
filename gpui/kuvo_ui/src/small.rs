@@ -527,6 +527,57 @@ pub fn ring(size: Pixels, stroke: Pixels, share: f32, color: Hsla, track: Hsla) 
     .size(size)
 }
 
+/// A to-do item's mark, the same for every agent: a dashed circle for one still to do, and a
+/// filled circle with a check for one done (`color` fills it, `on` draws the check). One under way
+/// is a [`spinner`]. `size` across; it holds its place in a row.
+pub fn todo_mark(done: bool, size: Pixels, color: Hsla, on: Hsla) -> impl IntoElement {
+    use gpui::{LineCap, PathBuilder, PathStyle, StrokeOptions, canvas, point};
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let stroke = px(1.2);
+            let r = (size - stroke) / 2. - px(0.5);
+            let center = point(bounds.origin.x + size / 2., bounds.origin.y + size / 2.);
+            let at = |angle: f32| point(center.x + r * angle.sin(), center.y - r * angle.cos());
+            if done {
+                let mut disc = PathBuilder::fill();
+                disc.move_to(at(0.));
+                disc.arc_to(point(r, r), px(0.), false, true, at(std::f32::consts::PI));
+                disc.arc_to(point(r, r), px(0.), false, true, at(0.));
+                disc.close();
+                if let Ok(path) = disc.build() {
+                    window.paint_path(path, color);
+                }
+                let unit = f32::from(size) / 16.;
+                let mark = |x: f32, y: f32| point(bounds.origin.x + px(x * unit), bounds.origin.y + px(y * unit));
+                let mut check = PathBuilder::stroke(px(1.4)).with_style(PathStyle::Stroke(StrokeOptions { line_width: 1.4, line_cap: LineCap::Round, ..Default::default() }));
+                check.move_to(mark(5.0, 8.2));
+                check.line_to(mark(7.1, 10.3));
+                check.line_to(mark(11.0, 6.0));
+                if let Ok(path) = check.build() {
+                    window.paint_path(path, on);
+                }
+                return;
+            }
+            // (Eight dashes round, each a third of its share of the circle left open.)
+            const DASHES: usize = 8;
+            let share = std::f32::consts::TAU / DASHES as f32;
+            for n in 0..DASHES {
+                let from = n as f32 * share + share * 0.18;
+                let to = from + share * 0.64;
+                let mut dash = PathBuilder::stroke(stroke).with_style(PathStyle::Stroke(StrokeOptions { line_width: f32::from(stroke), line_cap: LineCap::Round, ..Default::default() }));
+                dash.move_to(at(from));
+                dash.arc_to(point(r, r), px(0.), false, true, at(to));
+                if let Ok(path) = dash.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .flex_none()
+    .size(size)
+}
+
 /// A spinner: a turning arc, for work in progress. Holds still when the system asks for less
 /// motion (GPUI's animations do that themselves). Tests find it by its id.
 pub fn spinner(id: impl Into<ElementId>, size: IconSize, color: Hsla) -> impl IntoElement {

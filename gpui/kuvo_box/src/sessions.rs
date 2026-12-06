@@ -110,6 +110,12 @@ pub struct Facts {
     /// It's retrying what stopped it (a limit, an error), as its engine says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retrying: Option<bool>,
+    /// Its to-do list while it runs, as its box words it: how far it is ("3/5"), and with what
+    /// it's doing ("3/5 · Running tests").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    #[serde(default, rename = "planLine", skip_serializing_if = "Option::is_none")]
+    pub plan_line: Option<String>,
     /// It ended a turn you haven't read: when (ms, its `time.idle`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread: Option<f64>,

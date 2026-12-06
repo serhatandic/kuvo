@@ -44,6 +44,9 @@ pub(crate) type BotLook = Rc<dyn Fn(&str, &App) -> Option<(String, Look)>>;
 pub struct WorkBars {
     client: BoxClient,
     session: String,
+    /// Its to-do list's name and count ("Plan", "3 of 5"), as its box words them: all Activity
+    /// shows of the list.
+    plan_count: Option<(String, String)>,
     live: bool,
     /// The bot this conversation is, whose sessions show in a bar of their own.
     bot: Option<String>,
@@ -145,6 +148,7 @@ impl WorkBars {
             shown: false,
             conversation: None,
             toggle: None,
+            plan_count: None,
             trigger_focus: cx.focus_handle(),
             wakes: None,
             wake_computer: String::new(),
@@ -498,6 +502,19 @@ impl WorkBars {
 
     /// The conversation as its view last read it: where it lives, whether it runs and how many
     /// messages it has. While its Activity shows, its context is read again as a step or turn ends.
+    /// Its to-do list's count, as Activity shows it.
+    pub fn plan_count(&self) -> Option<&str> {
+        self.plan_count.as_ref().map(|(_, count)| count.as_str())
+    }
+
+    /// Its to-do list's count now (none: it has none).
+    pub fn plan_changed(&mut self, count: Option<(String, String)>, cx: &mut Context<Self>) {
+        if self.plan_count != count {
+            self.plan_count = count;
+            cx.notify();
+        }
+    }
+
     pub fn conversation_changed(&mut self, place: Where, running: bool, messages: usize, cx: &mut Context<Self>) {
         self.place = Some(place);
         let told = Some((running, messages));
@@ -2670,7 +2687,22 @@ impl ActivityCard {
             // As Codex orders its: how full it is, what's scheduled, what it made, who works for it,
             // then the rest; only those chosen.
             let shows = |section| self.shows(section, cx);
+            // Its to-do list, by its count alone: the list itself is over the composer.
+            let plan = bars.plan_count.clone().map(|(name, count)| {
+                div()
+                    .debug_selector(|| "activity-plan".into())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(space::S2)
+                    .px(space::S2)
+                    .py(space::S1_5)
+                    .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(name))
+                    .child(div().debug_selector(|| "activity-plan-count".into()).text_ui(TypeSize::Caption).text_color(c.text_faint).child(count))
+                    .into_any_element()
+            });
             let sections: Vec<AnyElement> = [
+                plan,
                 self.context_strip(bars, cx).filter(|_| shows(Section::Context)),
                 wake,
                 self.outputs(bars, cx).filter(|_| shows(Section::Outputs)),

@@ -11,7 +11,7 @@ mod edit_sent;
 mod queue_removal;
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render,
+    actions, Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::asks::Asks;
@@ -236,11 +236,25 @@ pub struct ConversationView {
     edit_sent: Option<edit_sent::EditSent>,
     /// The keyboard's place in a card that went: given back to the composer as it's next drawn.
     edit_sent_keys: edit_sent::Keys,
+    /// Its to-do list, as its box last said it.
+    plan: Option<kuvo_box::todo_list::Plan>,
+    /// The dock folded to its header (a click on it, or ⌘⇧T): this window's own.
+    plan_collapsed: bool,
+    /// The list just finished, kept in the dock a moment before it folds into the transcript (its id).
+    plan_ending: Option<String>,
+    /// The list put away with its ×, while its box hears it (its id).
+    plan_put_away: Option<String>,
 }
+
+actions!(plan_dock, [TogglePlan]);
+
+/// How long a finished list stays in the dock before it folds into the transcript.
+pub const PLAN_ENDS_AFTER: Duration = Duration::from_secs(5);
 
 /// The conversation's keys: an edited message's ⌘Return.
 pub fn bind_keys(cx: &mut App) {
     edit_sent::bind_keys(cx);
+    cx.bind_keys([gpui::KeyBinding::new("cmd-shift-t", TogglePlan, Some("ConversationPage"))]);
 }
 
 impl Focusable for ConversationView {
@@ -355,6 +369,10 @@ impl ConversationView {
             now: None,
             edit_sent: None,
             edit_sent_keys: None,
+            plan: None,
+            plan_collapsed: false,
+            plan_ending: None,
+            plan_put_away: None,
             _waking: None,
         };
         view._waking = Some(cx.observe(&view.waking, |_, _, cx| cx.notify()));
@@ -1454,6 +1472,7 @@ impl ConversationView {
                     .collect();
                 self.composer.update(cx, |composer, cx| composer.arrived(|id| has.get(id).copied(), cx));
                 self.running = running;
+                self.take_plan(conversation.plan.clone(), cx);
                 let (rows, revisions) = entries::entries(conversation);
                 let (rows, revisions) = self.with_outgoing(rows, revisions, cx);
                 self.show(rows, revisions);
@@ -2630,6 +2649,10 @@ impl Render for ConversationView {
                 let cx: &App = cx;
                 let this = list_view.read(cx);
                 let Some(entry) = this.entries.get(ix) else { return div().into_any_element() };
+                // (A list just done stays in the dock a moment: never drawn twice.)
+                if matches!(entry, Entry::Plan { plan, .. } if this.plan_ending.as_ref() == Some(&plan.id)) {
+                    return div().into_any_element();
+                }
                 let own = match entry {
                     Entry::Earlier => this.earlier_row(&list_view, cx),
                     Entry::Outgoing { id, failed: Some(_), .. } | Entry::Outgoing { id, held: true, .. } => this.unsent_actions(id),
@@ -2744,6 +2767,8 @@ impl Render for ConversationView {
         let (listed, inset) = (self.read && !self.entries.is_empty(), self.list.bottom_inset());
         div()
             .debug_selector(|| "conversation-page".into())
+            .key_context("ConversationPage")
+            .on_action(cx.listener(|this, _: &TogglePlan, _, cx| this.toggle_plan(cx)))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && this.queue_dragging.is_some() && cx.has_active_drag() {
@@ -2841,6 +2866,7 @@ impl ConversationView {
             if asking && beside {
                 over.push(div().pb(space::S2).child(self.asks.clone()).into_any_element());
             }
+            over.extend(self.plan_dock(cx));
             over.extend(self.queue_view(cx));
             let in_place = if asking && !beside {
                 Some(self.asks.clone().into_any_element())
@@ -2861,6 +2887,90 @@ impl ConversationView {
             }
         };
         crate::composer::dock::dock("conversation-composer-stack", &self.list, over, composer, cx)
+    }
+}
+
+impl ConversationView {
+    /// Its to-do list as its box says it now. One that was in the dock and is now done stays there
+    /// a moment (`PLAN_ENDS_AFTER`) before it folds into the transcript.
+    fn take_plan(&mut self, plan: Option<kuvo_box::todo_list::Plan>, cx: &mut Context<Self>) {
+        use kuvo_box::todo_list::Shows;
+        let ended_here = matches!((&self.plan, &plan), (Some(was), Some(now)) if was.shows == Shows::Dock && !was.ended && now.ended);
+        if ended_here && let Some(now) = &plan {
+            self.plan_ending = Some(now.id.clone());
+            self.tasks.retain(|task| !task.is_ready());
+            self.tasks.push(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PLAN_ENDS_AFTER).await;
+                let _ = this.update(cx, |this, cx| this.plan_folds(cx));
+            }));
+        } else if plan.as_ref().is_none_or(|now| Some(&now.id) != self.plan_ending.as_ref()) {
+            self.plan_ending = None;
+        }
+        if plan.as_ref().is_none_or(|now| Some(&now.id) != self.plan_put_away.as_ref()) {
+            self.plan_put_away = None;
+        }
+        let count = plan.as_ref().map(|plan| (plan.name.clone(), plan.count.clone()));
+        self.bars.update(cx, |bars, cx| bars.plan_changed(count, cx));
+        self.plan = plan;
+    }
+
+    /// The list done a moment ago folds into its row in the transcript.
+    fn plan_folds(&mut self, cx: &mut Context<Self>) {
+        let Some(ending) = self.plan_ending.take() else { return };
+        if let Some(ix) = self.entries.iter().position(|entry| matches!(entry, Entry::Plan { plan, .. } if plan.id == ending)) {
+            self.list.changed(ix);
+        }
+        cx.notify();
+    }
+
+    /// The list the dock shows, if it shows one: as its box says, or just done.
+    pub fn docked_plan(&self) -> Option<&kuvo_box::todo_list::Plan> {
+        let plan = self.plan.as_ref()?;
+        let shows = plan.shows == kuvo_box::todo_list::Shows::Dock || self.plan_ending.as_ref() == Some(&plan.id);
+        (shows && self.plan_put_away.as_ref() != Some(&plan.id)).then_some(plan)
+    }
+
+    /// The dock folds to its header, or opens again (a click on it, or ⌘⇧T).
+    pub fn toggle_plan(&mut self, cx: &mut Context<Self>) {
+        if self.docked_plan().is_some() {
+            self.plan_collapsed = !self.plan_collapsed;
+            cx.notify();
+        }
+    }
+
+    /// Puts the list away (the dock's ×): its box folds it into the transcript, on every client.
+    pub fn dismiss_plan(&mut self, cx: &mut Context<Self>) {
+        let Some(plan) = self.docked_plan().filter(|plan| plan.stale) else { return };
+        let (client, session, id) = (self.client.clone(), self.session.clone(), plan.id.clone());
+        self.plan_put_away = Some(id.clone());
+        cx.notify();
+        let task = cx.background_executor().spawn(async move { client.dismiss_plan(&session, &id) });
+        self.tasks.retain(|task| !task.is_ready());
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let put_away = task.await;
+            let _ = this.update(cx, |this, cx| {
+                // (Not put away, it shows again, as its box has it.)
+                if !matches!(put_away, Ok(true)) {
+                    this.plan_put_away = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn plan_dock(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let plan = self.docked_plan()?;
+        let (toggler, dismisser) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let toggle: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |_: &mut Window, cx: &mut App| {
+            let _ = toggler.update(cx, |this, cx| this.toggle_plan(cx));
+        });
+        let dismiss = plan.stale.then(|| {
+            Rc::new(move |_: &mut Window, cx: &mut App| {
+                let _ = dismisser.update(cx, |this, cx| this.dismiss_plan(cx));
+            }) as Rc<dyn Fn(&mut Window, &mut App)>
+        });
+        let dock = crate::todo_list::dock(plan, self.plan_collapsed, toggle, dismiss, cx);
+        Some(div().w_full().max_w(px(COLUMN)).child(dock).into_any_element())
     }
 }
 
