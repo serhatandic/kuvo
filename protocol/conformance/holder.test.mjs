@@ -125,9 +125,10 @@ async function withHolder(t, settings, scenario) {
 test("hold/1 lets a new controller finish the same agent's turn",
   { timeout: 15000 }, t => withHolder(t, { capture: process.env.KUVO_CONFORMANCE_HOLDER_TRANSCRIPT },
     async ({ ready, connect, holder, folder, recordPath, capture }) => {
+    // (A Codex holder keeps the answers it was given to native asks, since b7819c654 (#5490).)
     function welcome(generation, seq, meta) {
       return { hello: "hold/1", pid: ready.pid, child: ready.child, generation, seq, first: 1,
-        gap: false, exited: null, stderr: "", meta };
+        gap: false, exited: null, stderr: "", meta: { askAnswerReceipts: {}, ...meta } };
     }
 
     const original = connect("original");

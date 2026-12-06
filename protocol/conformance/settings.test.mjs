@@ -140,7 +140,8 @@ test("your instructions for every session: kept as given, refused when stale or 
   assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { text: "Answer in Turkish." });
   const stale = await ask("PATCH", "kuvo/settings/instructions", { row: at.id, was: at.revision, value: "Use pnpm." });
   assert.equal(stale.status, 409, stale.text);
-  assert.deepEqual(stale.json, { message: "It changed since you read it.", page: saved.json });
+  // (Asked as another computer's app would: it says where the page was updated from (e411885f6, #994).)
+  assert.deepEqual(stale.json, { message: "Updated from Instructions — check and try again", page: saved.json });
   const was = row(saved.json, at.id).revision;
   const long = await ask("PATCH", "kuvo/settings/instructions", { row: at.id, was, value: "a".repeat(20001) });
   assert.equal(long.status, 400, long.text);
@@ -646,7 +647,8 @@ test("settings lists sections and keeps the conversation threshold with its own 
   assert.equal(readFileSync(path.join(box.home,"box","conversation-compaction.json"),"utf8"),'"600000"');
   const stale = await ask("PATCH","kuvo/settings/conversations",{...change,value:"never"});
   assert.equal(stale.status,409,stale.text);
-  assert.deepEqual(stale.json,{message:"It changed since you read it.",page:saved.json});
+  // (Asked as another computer's app would: it says where the page was updated from (e411885f6, #994).)
+  assert.deepEqual(stale.json,{message:"Updated from Settings — check and try again",page:saved.json});
   const invalid = await ask("PATCH","kuvo/settings/conversations",{row:at.id,was:row(saved.json,at.id).revision,value:"not a choice"});
   assert.equal(invalid.status,400,invalid.text);
   assert.equal(invalid.json.message,"Pick one of its choices.");
