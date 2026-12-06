@@ -7,6 +7,7 @@ mod rental_shown;
 mod found;
 mod features;
 mod session_prs;
+mod this_computer;
 mod help;
 mod library_artifacts;
 mod marketplace;
@@ -1726,6 +1727,8 @@ fn info(
         "started": null,
         "engineState": "idle",
         "chats": chats.to_string_lossy(),
+        // (Its own app's first run names it, and says how its Kuvo starts, #5629.)
+        "thisComputer": this_computer::words(is_mac, kuvo_os::platform::ON_WINDOWS),
     });
     if is_mac {
         answer["app"] = json!("");

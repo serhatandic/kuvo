@@ -6,13 +6,15 @@
 
 use gpui::{Bounds, Entity, Focusable as _, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
-use kuvo::first_run::{FirstRun, Step};
+use kuvo::first_run::{ComputerRow, FirstRun, Step};
+use kuvo::workspace::BoxState;
 use kuvo::settings::sign_in::POLL;
 use kuvo::stand_in::first_run::Scenario;
 use kuvo::stand_in::settings::Ending;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
+use kuvo_box::setup::AgentState;
 use kuvo_box::models::StartIn;
 use kuvo_ui::{Appearance, Theme};
 use serde_json::json;
@@ -65,6 +67,12 @@ fn tick(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+/// The welcome's agent rows as the box worded them: each agent's id, state and words, in order.
+fn states(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<(String, AgentState, String)> {
+    let welcome = run(workspace, cx).read_with(cx, |run, _| run.welcome_agents().cloned()).expect("the box's rows");
+    welcome.agents.into_iter().map(|row| (row.id, row.state, row.words)).collect()
+}
+
 /// The names of the accounts a step lists, in order.
 fn names(accounts: Vec<&kuvo_box::accounts::AccountEntry>) -> Vec<String> {
     accounts.into_iter().map(|entry| entry.integration.name.clone()).collect()
@@ -91,8 +99,9 @@ fn on_a_new_computer_you_install_an_agent_sign_in_choose_a_folder_and_land_on_it
     assert_eq!(step(&workspace, cx), Step::Welcome);
     assert!(!shown(cx, "rail-settings"));
 
-    // Only the free models run: the agents and plans come next, not skipped.
-    assert!(!shown(cx, "first-run-signed-in"));
+    // Only the free models run: the agents and plans come next, not skipped; the welcome's way on
+    // is a quiet Skip for now.
+    assert!(shown(cx, "first-run-next-quiet"));
     click(cx, "first-run-next");
     assert_eq!(step(&workspace, cx), Step::Agents);
     for agent in ["claude-code", "codex-cli", "antigravity", "cursor", "grok-cli"] {
@@ -238,7 +247,7 @@ fn a_sign_in_that_fails_says_why_in_place_and_cancel_gives_one_up(cx: &mut TestA
 fn ready_models_still_visit_every_step_forward_and_back(cx: &mut TestAppContext) {
     let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Running);
     let (workspace, cx) = open(cx, stand_in.clone());
-    assert!(shown(cx, "first-run-signed-in"), "the welcome says what's signed in");
+    assert!(shown(cx, "agent-row-claude-code-words") && shown(cx, "first-run-next-primary"), "the welcome says what's ready");
     // Return is the way on.
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -467,7 +476,12 @@ fn signed_in_with_a_key_alone_the_welcome_still_opens_agents(cx: &mut TestAppCon
         stand_in.set_account_said(account, json!({ "state": "signedOut", "line": "Sign in", "actions": [{ "id": "signIn", "label": "Sign In" }] }));
     }
     let (workspace, cx) = open(cx, stand_in);
-    assert!(shown(cx, "first-run-signed-in"), "OpenRouter's key is what's ready");
+    // OpenCode is ready by OpenRouter's key, and Claude Code by the account added beside its own;
+    // the others say they're signed out.
+    let rows = states(&workspace, cx);
+    assert!(rows.contains(&("opencode-agent".into(), AgentState::Ready, "Ready".into())), "{rows:?}");
+    assert!(rows.contains(&("claude-code".into(), AgentState::Ready, "Ready".into())), "{rows:?}");
+    assert!(rows.contains(&("codex-cli".into(), AgentState::SignedOut, "Signed out".into())), "{rows:?}");
     click(cx, "first-run-next");
     assert_eq!(step(&workspace, cx), Step::Agents);
 }
@@ -479,7 +493,8 @@ fn whether_the_accounts_step_is_passed_over_is_the_boxs_to_say(cx: &mut TestAppC
     stand_in.set_first_run(|first_run| first_run.ready_says = Some(false));
     let (workspace, cx) = open(cx, stand_in.clone());
     assert_eq!(stand_in.seen_at("GET", "kuvo/setup/ready").len(), 1);
-    assert!(!shown(cx, "first-run-signed-in"));
+    // (The rows say how each agent stands all the same.)
+    assert!(shown(cx, "agent-row-claude-code-words"));
     click(cx, "first-run-next");
     assert_eq!(step(&workspace, cx), Step::Agents);
 }
@@ -518,6 +533,159 @@ fn the_box_saying_ready_still_opens_agents(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, stand_in);
     click(cx, "first-run-next");
     assert_eq!(step(&workspace, cx), Step::Agents);
+}
+
+// MARK: The welcome's agents (#5629)
+
+#[gpui::test]
+fn the_welcome_lists_each_agent_on_a_row_of_its_own(cx: &mut TestAppContext) {
+    // Two ready, one signed out, three not installed.
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Mixed);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    assert_eq!(
+        states(&workspace, cx),
+        [
+            ("claude-code".into(), AgentState::Ready, "Ready".into()),
+            ("codex-cli".into(), AgentState::Ready, "Ready".into()),
+            ("cursor".into(), AgentState::SignedOut, "Signed out".into()),
+            ("antigravity".into(), AgentState::NotInstalled, "Not installed".into()),
+            ("grok-cli".into(), AgentState::NotInstalled, "Not installed".into()),
+            ("opencode-agent".into(), AgentState::NotInstalled, "Not installed".into()),
+        ]
+    );
+    // Ready rows offer nothing; a signed-out one offers Sign In.
+    assert!(shown(cx, "agent-row-claude-code") && shown(cx, "agent-row-codex-cli") && !shown(cx, "agent-row-claude-code-act"));
+    assert!(shown(cx, "agent-row-cursor-act"));
+    // Each row on a line of its own, one under the other.
+    let (claude, codex) = (bounds(cx, "agent-row-claude-code").unwrap(), bounds(cx, "agent-row-codex-cli").unwrap());
+    assert!(codex.top() >= claude.bottom(), "{claude:?} {codex:?}");
+    // Those to install are behind a quiet disclosure, in the box's words.
+    let welcome = run(&workspace, cx).read_with(cx, |run, _| run.welcome_agents().cloned()).unwrap();
+    assert_eq!(welcome.install_fold.map(|fold| fold.words).as_deref(), Some("Install more agents (3)"));
+    assert!(shown(cx, "agent-rows-install-fold") && !shown(cx, "agent-row-grok-cli"));
+    click(cx, "agent-rows-install-fold");
+    for agent in ["antigravity", "grok-cli", "opencode-agent"] {
+        assert!(shown(cx, &format!("agent-row-{agent}-act")), "{agent} offers Install");
+    }
+    click(cx, "agent-rows-install-fold");
+    assert!(!shown(cx, "agent-row-grok-cli"));
+    // Ready ones: Continue, the box's way on, to the next step as before.
+    assert_eq!((welcome.title.as_str(), welcome.next.label.as_str(), welcome.next.quiet), ("Welcome to Kuvo", "Continue", false));
+    assert!(shown(cx, "first-run-next-primary") && !shown(cx, "agent-rows-more"));
+    click(cx, "first-run-next");
+    assert_eq!(step(&workspace, cx), Step::Agents);
+}
+
+#[gpui::test]
+fn six_ready_agents_show_three_and_fold_the_rest(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::AllReady);
+    let (workspace, cx) = open(cx, stand_in);
+    let rows = states(&workspace, cx);
+    assert_eq!(rows.len(), 6);
+    assert!(rows.iter().all(|(_, state, _)| *state == AgentState::Ready), "{rows:?}");
+    let welcome = run(&workspace, cx).read_with(cx, |run, _| run.welcome_agents().cloned()).unwrap();
+    assert_eq!(welcome.ready_fold.as_ref().map(|fold| (fold.after, fold.words.as_str())), Some((3, "3 more ready")));
+    let shown_rows = |cx: &mut VisualTestContext| rows.iter().filter(|(id, _, _)| shown(cx, &format!("agent-row-{id}"))).count();
+    assert_eq!(shown_rows(cx), 3);
+    assert!(shown(cx, "agent-rows-more") && !shown(cx, "agent-rows-install-fold"));
+    click(cx, "agent-rows-more");
+    assert_eq!(shown_rows(cx), 6);
+    click(cx, "agent-rows-more");
+    assert_eq!(shown_rows(cx), 3);
+}
+
+#[gpui::test]
+fn with_no_agent_installed_the_card_asks_for_one_with_every_agent_open(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
+    let (workspace, cx) = open(cx, stand_in);
+    let welcome = run(&workspace, cx).read_with(cx, |run, _| run.welcome_agents().cloned()).unwrap();
+    assert_eq!(welcome.title, "Install a coding agent to get started");
+    assert_eq!(welcome.line.as_deref(), Some("Pick any agent below—you can add more anytime."));
+    assert_eq!((welcome.next.label.as_str(), welcome.next.quiet), ("Skip for now", true));
+    assert!(welcome.install_fold.is_none() && welcome.ready_fold.is_none());
+    // Every agent listed open, each with Install: never an empty box.
+    assert!(!welcome.agents.is_empty() && welcome.agents.iter().all(|row| row.state == AgentState::NotInstalled));
+    for row in &welcome.agents {
+        assert!(shown(cx, &format!("agent-row-{}-act", row.id)), "{} offers Install", row.id);
+    }
+    assert!(!shown(cx, "agent-rows-install-fold") && shown(cx, "first-run-next-quiet"));
+    // Skip for now goes on all the same.
+    click(cx, "first-run-next");
+    assert_eq!(step(&workspace, cx), Step::Agents);
+}
+
+#[gpui::test]
+fn install_and_sign_in_change_a_row_in_place(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Mixed);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    // Sign In: the row says it's signing in, its sign-in under it; Cancel gives it up.
+    click(cx, "agent-row-cursor-act");
+    assert!(shown(cx, "agent-row-cursor-busy") && shown(cx, "sign-in") && !shown(cx, "agent-row-cursor-act"));
+    click(cx, "agent-row-cursor-cancel");
+    assert!(!shown(cx, "sign-in") && shown(cx, "agent-row-cursor-act"));
+    // Install, from behind the fold: the same install as the agents' step, then its sign-in opens
+    // in place, and once signed in, the box says it's ready.
+    click(cx, "agent-rows-install-fold");
+    click(cx, "agent-row-grok-cli-act");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/agents/api/integration/grok-cli/install").len(), 1);
+    assert_eq!(step(&workspace, cx), Step::Welcome);
+    assert!(shown(cx, "agent-row-grok-cli-busy") && shown(cx, "sign-in"));
+    assert!(states(&workspace, cx).contains(&("grok-cli".into(), AgentState::SignedOut, "Signed out".into())));
+    let welcome = run(&workspace, cx).read_with(cx, |run, _| run.welcome_agents().cloned()).unwrap();
+    assert_eq!(welcome.install_fold.map(|fold| fold.words).as_deref(), Some("Install more agents (2)"));
+    stand_in.end_sign_ins(Ending::Complete, None);
+    tick(cx);
+    assert!(!shown(cx, "sign-in") && !shown(cx, "agent-row-grok-cli-busy"));
+    assert!(states(&workspace, cx).contains(&("grok-cli".into(), AgentState::Ready, "Ready".into())));
+    assert!(shown(cx, "agent-row-grok-cli-words"));
+    assert_eq!(step(&workspace, cx), Step::Welcome);
+}
+
+#[gpui::test]
+fn going_on_with_a_sign_in_open_on_the_welcome_gives_it_up(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Mixed);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "agent-row-cursor-act");
+    assert!(run(&workspace, cx).read_with(cx, |run, _| run.sign_in().is_some()));
+    click(cx, "first-run-next");
+    assert_eq!(step(&workspace, cx), Step::Agents);
+    assert!(run(&workspace, cx).read_with(cx, |run, _| run.sign_in().is_none()), "not left running out of sight");
+}
+
+#[gpui::test]
+fn a_box_before_the_welcomes_rows_shows_the_welcome_as_it_was(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Running);
+    stand_in.set_first_run(|first_run| first_run.no_welcome = true);
+    let (workspace, cx) = open(cx, stand_in);
+    // What's signed in on one line, and Get Started: no rows of the box's to draw.
+    assert!(shown(cx, "first-run-signed-in") && !shown(cx, "agent-rows") && shown(cx, "first-run-next-primary"));
+    assert!(run(&workspace, cx).read_with(cx, |run, _| run.welcome_agents().is_none()));
+    click(cx, "first-run-next");
+    assert_eq!(step(&workspace, cx), Step::Agents);
+}
+
+#[gpui::test]
+fn this_computers_row_shows_only_while_its_kuvo_isnt_ready(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Mixed);
+    let (workspace, cx) = open(cx, stand_in);
+    let first_run = run(&workspace, cx);
+    // Ready: no row for it, the card opens on the agents.
+    assert_eq!(first_run.read_with(cx, |run, _| run.computer_row()), None);
+    assert!(!shown(cx, "first-run-computer-starting") && !shown(cx, "first-run-computer-failed") && shown(cx, "agent-rows"));
+    // Starting again: its row, in its box's words (kept from when it last answered).
+    first_run.update(cx, |run, cx| run.set_box(BoxState::Connecting, "This Mac".into(), None, cx));
+    cx.run_until_parked();
+    assert_eq!(first_run.read_with(cx, |run, _| run.computer_row()), Some(ComputerRow::Starting("Setting up this Mac…".into())));
+    assert!(shown(cx, "first-run-computer-starting") && !shown(cx, "agent-rows"));
+    // It couldn't start: why, with Try Again, which reaches it again; ready, the row goes.
+    workspace.update_in(cx, |workspace, _, cx| workspace.connected(Err(kuvo_box::Error::NotRunning("Kuvo isn’t answering on this Mac.".into())), cx));
+    cx.run_until_parked();
+    assert_eq!(first_run.read_with(cx, |run, _| run.computer_row()), Some(ComputerRow::Failed { title: "Couldn’t start".into(), why: "Kuvo isn’t answering on this Mac.".into() }));
+    assert!(shown(cx, "first-run-computer-failed") && !shown(cx, "agent-rows"));
+    click(cx, "first-run-computer-again");
+    assert_eq!(first_run.read_with(cx, |run, _| run.computer_row()), None);
+    assert!(!shown(cx, "first-run-computer-failed") && shown(cx, "agent-rows"));
+    assert_eq!(step(&workspace, cx), Step::Welcome);
 }
 
 // MARK: What macOS allows Kuvo Helper

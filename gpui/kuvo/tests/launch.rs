@@ -158,7 +158,8 @@ fn a_new_mac_is_set_up_and_lands_in_the_welcome(cx: &mut TestAppContext) {
     assert_eq!(verbs(&bundle), ["status", "new"]);
     // Its box answers: the app is open on the first run's welcome, in the same card.
     assert!(opened(&launch, cx));
-    assert!(shown(cx, "first-run-card") && shown(cx, "first-run-computer") && !shown(cx, "launch-computer"));
+    // (This Mac's Kuvo is ready: the card opens on the agents, with no row for it.)
+    assert!(shown(cx, "first-run-card") && !shown(cx, "first-run-computer-starting") && !shown(cx, "launch-computer"));
     assert!(handed_release(&box_here, &carried_release));
 }
 
@@ -233,7 +234,7 @@ fn a_box_that_takes_a_moment_to_start_is_waited_for(cx: &mut TestAppContext) {
     here.answers(&StandIn::first_run(Replies::Never, NOW, Scenario::Nothing));
     wait(cx, Duration::from_millis(500));
     assert!(opened(&launch, cx));
-    assert!(shown(cx, "first-run-computer"));
+    assert!(shown(cx, "first-run-card") && !shown(cx, "first-run-computer-failed") && !shown(cx, "first-run-computer-starting"));
     assert_eq!(verbs(&bundle), ["status", "new"]);
 }
 

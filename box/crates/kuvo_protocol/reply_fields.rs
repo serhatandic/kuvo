@@ -1,8 +1,9 @@
 //! Additive reply fields beyond the frozen route export.
 //! Standby, project folders and activity folders are optional compatibility fields;
 //! current Rust setup/list/activity projections do not normally emit them.
-//! The open route's `workingTitle` (#5615), a queue's `actions`, `shownIn` and `bar` (#5616), and an
-//! ask's `of` and `keys` (#5617) are what a client draws instead of deciding it.
+//! The open route's `workingTitle` (#5615), a queue's `actions`, `shownIn` and `bar` (#5616), an
+//! ask's `of` and `keys` (#5617), and the first run's `welcome` and `kuvo/info`'s `thisComputer`
+//! (#5629) are what a client draws instead of deciding it.
 
 use super::{Answers, Child, Compound, Shape, shape};
 use std::error::Error;
@@ -56,6 +57,10 @@ fn add(
 
 /// A bot's ended session, as its conversation's Activity lists it (`kuvo/work?bot=`'s row).
 const FINISHED: &str = r#"{"list":{"object":{"session":"string","title":"string","folder":"string","project?":"string","provider?":"string","startedBy":"string","depth":"number","model?":{"object":{"id":"string","providerID":"string","variant?":"string"}},"mode?":"string","state":{"oneOf":[{"literal":"finished"},{"literal":"failed"},{"literal":"stopped"}]},"started":"number","tokens":"number","cost?":"number"}}}"#;
+
+/// The first run's coding agents (#5629): one row each, ready first, with the folds' words and
+/// the card's title, line and way on.
+const WELCOME: &str = r#"{"object":{"title":"string","line?":"string","agents":{"list":{"object":{"id":"string","name":"string","icon?":"string","state":{"oneOf":[{"literal":"ready"},{"literal":"signedOut"},{"literal":"notInstalled"}]},"words":"string","action?":{"object":{"id":{"oneOf":[{"literal":"signIn"},{"literal":"install"}]},"label":"string","busy":"string","here?":{"literal":true}}}}}},"readyFold?":{"object":{"after":"number","words":"string"}},"installFold?":{"object":{"words":"string"}},"next":{"object":{"label":"string","quiet":"bool"}}}}"#;
 
 /// One of a waiting message's actions, or the queue's (#5616).
 const ACTION: &str = r#"{"object":{"id":"string","title":"string","tooltip?":"string"}}"#;
@@ -120,6 +125,17 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             }
             "GET kuvo/setup" | "GET kuvo/setup/events" => {
                 add(answer, &[], "standby", r#""string""#)?
+            }
+            "GET kuvo/setup/ready" => add(answer, &[], "welcome", WELCOME)?,
+            // This computer as its own app's first run names it, and how its Kuvo starts (#5629).
+            "GET kuvo/info" => {
+                let Shape::Compound(Compound::OneOf(kinds)) = answer else {
+                    return Err("The exported kuvo/info shape has changed".into());
+                };
+                for kind in kinds.to_mut() {
+                    let (Child::Owned(info) | Child::Named { shape: info, .. }) = kind else { continue };
+                    add(info, &[], "thisComputer", r#"{"object":{"called":"string","starting":"string","failed":"string"}}"#)?;
+                }
             }
             "GET kuvo/sessions/list"
             | "GET kuvo/sessions/list/events"
