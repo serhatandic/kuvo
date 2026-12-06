@@ -700,7 +700,8 @@ fn short(name: &str) -> String {
     format!("{stem}{extension}")
 }
 
-fn media_type(name: &str) -> &'static str {
+/// A file's media type, by its name's extension.
+pub(in crate::queue) fn media_type(name: &str) -> &'static str {
     let extension = Path::new(name).extension().and_then(|ext| ext.to_str());
     TYPES
         .iter()
