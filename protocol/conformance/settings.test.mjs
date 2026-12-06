@@ -1214,9 +1214,9 @@ function markingOpenCode(home) {
   chmodSync(program, 0o755);
   return () => existsSync(mark) ? readFileSync(mark, "utf8") : null;
 }
-async function signingBox(t, name) {
+async function signingBox(t, name, options) {
   const { oauthMcp } = await import("./oauth-mcp.mjs");
-  const server = await oauthMcp();
+  const server = await oauthMcp(options);
   t.after(() => server.close());
   const {computer}=await bench(t);
   const box=await computer(name);
@@ -1235,8 +1235,45 @@ async function signingBox(t, name) {
   };
   const shown=async(what,check)=>{let now;await until(async()=>check(now=item(await page(),"server-Cloudflare-MCP")),()=>`${what}: ${JSON.stringify(now)}`,30000,200);return now;};
   const noOpenCode=()=>{assert.equal(opencodeStarted(),null,"OpenCode was started");assert.deepEqual(openCodeUnder(started.child.pid),[]);};
-  return {box,server,ask,page,act,add,shown,noOpenCode};
+  return {box,server,ask,page,act,add,shown,noOpenCode,plain};
 }
+
+// A server whose sign-in page is on the computer it's added to (a program's own 127.0.0.1 page that
+// sends the browser on to the service on the web), added from Kuvo Code somewhere else: nothing to do
+// on that computer (a server or a sandbox has no app). The page on the web it leads to opens in the
+// browser elsewhere, and the address that browser ends on, pasted, finishes it there: the sign-in is
+// kept on that computer (#5635).
+test("a server's sign-in page on its own computer opens elsewhere as the page on the web it leads to, and is kept there", {timeout:120000}, async t => {
+  const http = await import("node:http");
+  const start = http.createServer((request, answer) => {
+    answer.writeHead(302, {location: `https://idp.example.test/authorize${new URL(request.url, "http://127.0.0.1").search}`});
+    answer.end();
+  });
+  await new Promise(resolve => start.listen(0, "127.0.0.1", resolve));
+  t.after(() => start.close());
+  const startPage = `http://127.0.0.1:${start.address().port}/start`;
+  const {box,server,page,plain,shown}=await signingBox(t,"MCP Elsewhere",{page:startPage});
+  // (Asked without the app's header: a client on another computer.)
+  const elsewhere=(method,route,body)=>plain(method,route,body);
+  const servers=row(await page(),"servers");
+  const added=await perform(elsewhere,"mcp",servers,"add",{...opening(servers,"add"),name:"Cloudflare MCP",runs:"remote",url:server.url,oauth:true,codemode:true});
+  assert.equal(added.status,200,added.text);
+  const waiting=item(added.json,"server-Cloudflare-MCP");
+  const flow=waiting.flow;
+  assert.equal(flow?.state,"waiting",JSON.stringify(waiting));
+  assert.ok(flow.opens.startsWith("https://idp.example.test/authorize?"),flow.opens);
+  assert.ok(!JSON.stringify(waiting).includes("Kuvo Code on"),"nothing to do on that computer");
+  assert.equal(flow.code?.action,"finish","the address it ends on can be pasted");
+  // The browser elsewhere, signed in on that page: sent back to an address on the server's computer.
+  const back=await server.browse(startPage+flow.opens.slice("https://idp.example.test/authorize".length));
+  const finished=await elsewhere("POST",`kuvo/settings/mcp/${encodeURIComponent(waiting.id)}/finish`,{was:waiting.revision,values:{code:back}});
+  assert.equal(finished.status,200,finished.text);
+  await shown("The sign-in never finished",s=>s?.flow?.state==="done"&&s.badge?.words==="Connected");
+  assert.deepEqual(server.tokens,["authorization_code"]);
+  await until(()=>server.calls.some(c=>c.method==="tools/list"&&c.authorization.startsWith("Bearer ")),()=>`Its tools were never listed: ${JSON.stringify(server.calls)}`,30000,100);
+  const token=server.calls.find(c=>c.method==="tools/list").authorization.slice("Bearer ".length);
+  assert.ok(readFileSync(path.join(box.home,"keys/mcp-oauth.json"),"utf8").includes(token),"kept on that computer");
+});
 
 test("adding a server on the web that asks for a sign-in starts it: its page opens, and once signed in its tools are there", {timeout:120000}, async t => {
   const {box,server,ask,add,shown,noOpenCode}=await signingBox(t,"MCP Sign In");

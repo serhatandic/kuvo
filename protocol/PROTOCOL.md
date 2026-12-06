@@ -1234,6 +1234,9 @@ What a client must know that the routes don't say.
   that attempt's checked `kuvo/sign-in/return` route. Stop on completion, cancellation or after five
   minutes; keep paste available. Settings' MCP action response names `startedFlow` only for a flow
   that action started, and accepts its checked return with that `flowId` and the initiating identity.
+  A sign-in page on the box's own computer (a program's `127.0.0.1` start page) is never sent to a
+  client elsewhere: the box follows it to the web page it leads to and names that page instead,
+  whose return comes back as any other; one that leads to no web page is refused in words.
   A current provider key whose maker refused its subscription entitlement has state `ended` and
   line "Subscription ended"; the account stays listed and its actions stay available. An ended
   subscription has no rail circle. A missing or different key never inherits that refusal.

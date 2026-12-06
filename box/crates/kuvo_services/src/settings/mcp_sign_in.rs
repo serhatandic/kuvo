@@ -28,7 +28,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use super::{Context, Settings, refused};
-use crate::sign_in_return::{callback_of, failure_words, is_return, loopback};
+use crate::sign_in_return::{Followed, callback_of, failure_words, is_return, loopback};
 
 /// How long a flow that ended is still shown, so you see it went through (or why not).
 const ENDED_SHOWN: Duration = Duration::from_secs(120);
@@ -292,10 +292,21 @@ pub(super) async fn start(ctx: &Context, row: &str, name: &str, entry: &Value, w
         Err(OAuthError::Unsupported(why)) => return Err((StatusCode::CONFLICT, format!("{name} can't be signed in to from here. {why}"))),
         Err(_) => return Err(not_started()),
     };
-    // (A sign-in page on this computer itself opens only here.)
-    if !from_app_here(ctx) && loopback(&pending.page).is_some() {
-        return Err((StatusCode::CONFLICT, format!("Open Kuvo Code on {where_} and start the sign-in there. The sign-in page only opens on that computer.")));
-    }
+    // A sign-in page on this computer itself can't open elsewhere: the page on the web it leads to
+    // opens instead, and comes back as any other does (#5635).
+    let page = if !from_app_here(ctx) && loopback(&pending.page).is_some() {
+        match crate::sign_in_return::page_on_the_web(&pending.page).await {
+            Followed::Web(page) => page,
+            Followed::OwnPage => return Err((StatusCode::CONFLICT, elsewhere(name, where_))),
+            Followed::Unreached => {
+                let mut said = where_.chars();
+                let at = said.next().map(|first| first.to_uppercase().chain(said).collect::<String>()).unwrap_or_default();
+                return Err((StatusCode::BAD_GATEWAY, format!("{at} couldn’t open {name}’s sign-in page just now. Try again.")));
+            }
+        }
+    } else {
+        pending.page.clone()
+    };
     let home = ctx.settings.home.clone();
     let asked = integration.clone();
     let _ = tokio::task::spawn_blocking(move || sign_ins::mark_turned_down(&home, &asked)).await;
@@ -306,7 +317,7 @@ pub(super) async fn start(ctx: &Context, row: &str, name: &str, entry: &Value, w
         row: row.into(),
         id: id.clone(),
         server: name.into(),
-        url: Some(pending.page.clone()),
+        url: Some(page),
         state: State::Waiting,
         line: None,
         owner: owner(ctx),
@@ -317,6 +328,12 @@ pub(super) async fn start(ctx: &Context, row: &str, name: &str, entry: &Value, w
     let returns = Returns { settings: ctx.settings.clone(), sign_ins, pending, path, integration, id, server: name.to_owned(), url: url.to_owned() };
     tokio::spawn(returns.listen(listener, stop));
     Ok(Started::Yes)
+}
+
+/// Why a server's sign-in can't be done from another computer: its page is only on `where_` and
+/// leads to none on the web. Nothing for you to do there (a server or a sandbox has no app).
+pub(super) fn elsewhere(name: &str, where_: &str) -> String {
+    format!("{name}’s sign-in page is only on {where_}, and leads to no page on the web, so it can’t open in your browser here.")
 }
 
 /// A flow's return address: where its page sends the browser back, on this computer.

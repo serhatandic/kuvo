@@ -31,8 +31,55 @@ fn sign_in_return(url: &str) -> Option<String> {
     (port <= 65535).then(|| found[1].to_owned())
 }
 
-/// Load a sign-in's return here, as the browser would have, no further than it answers (a
-/// redirect isn't followed). `accepted`: it must have taken it (2xx or 3xx).
+/// How many times a page on this computer may send the browser on, as it's followed here.
+const HOPS: usize = 5;
+
+/// Where a sign-in page on this computer itself (a program's own start page on `127.0.0.1`), which
+/// a browser on another computer can't open, leads (#5635), as followed here.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Followed {
+    /// The page on the web it sends the browser to: opened from the other computer instead, it
+    /// comes back as any other does (its return forwarded or pasted, and loaded here).
+    Web(String),
+    /// A page of its own (or one not on the web): only a browser here can open it.
+    OwnPage,
+    /// It couldn't be followed now (no answer, or an error).
+    Unreached,
+}
+
+/// Whether `url` is on this computer itself: `localhost`, any `127.x` address, `[::1]` or `0.0.0.0`.
+fn on_this_computer(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        None => false,
+    }
+}
+
+/// A sign-in page on this computer itself, followed here, through its own hops, to where it leads.
+pub async fn page_on_the_web(page: &str) -> Followed {
+    let Ok(client) = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy().timeout(Duration::from_secs(10)).build() else { return Followed::Unreached };
+    let Ok(mut at) = url::Url::parse(page) else { return Followed::OwnPage };
+    for _ in 0..=HOPS {
+        if !on_this_computer(&at) {
+            // (Only a page on the web over https: an address on a network of this computer's own
+            // isn't one a browser elsewhere should be sent to.)
+            return if at.scheme() == "https" { Followed::Web(at.to_string()) } else { Followed::OwnPage };
+        }
+        let Ok(response) = client.get(at.clone()).send().await else { return Followed::Unreached };
+        let status = response.status();
+        if status.is_server_error() || status.is_client_error() { return Followed::Unreached }
+        let Some(to) = status.is_redirection().then(|| response.headers().get(http::header::LOCATION).and_then(|to| to.to_str().ok()).map(str::to_owned)).flatten() else { return Followed::OwnPage };
+        let Ok(next) = at.join(&to) else { return Followed::OwnPage };
+        at = next;
+    }
+    Followed::OwnPage
+}
+
+/// Load a sign-in's return here, as the browser would have: a redirect to another address on this
+/// computer is followed (a program's own return that hands on to Kuvo's, #5635), one elsewhere
+/// isn't, and one that's gone by then ends it. `accepted`: it must have taken it (2xx or 3xx).
 pub async fn load(url: &str, accepted: bool) -> Result<Value, Refusal> {
     let Some(url) = sign_in_return(url) else {
         return Err(Refusal::new(StatusCode::BAD_REQUEST, "That isn't an address a sign-in returns to on this computer."));
@@ -48,8 +95,21 @@ pub async fn load(url: &str, accepted: bool) -> Result<Value, Refusal> {
         .send()
         .await
         .map_err(|_| Refusal::new(StatusCode::BAD_GATEWAY, "Nothing on this computer took it. Start the sign-in again."))?;
+    // (Whether it was taken is the return's own answer; what it hands on to is only delivered.)
     let status = response.status();
+    let mut hop = status;
+    let mut at = url::Url::parse(&url).ok();
+    let mut next = response.headers().get(http::header::LOCATION).and_then(|to| to.to_str().ok()).map(str::to_owned);
     let _ = response.bytes().await;
+    for _ in 0..HOPS {
+        let Some(to) = next.take().filter(|_| hop.is_redirection()).and_then(|to| at.as_ref()?.join(&to).ok()).filter(|to| to.scheme() == "http" && on_this_computer(to)) else { break };
+        // (Gone already: the return was taken, as its program ended.)
+        let Ok(response) = client.get(to.clone()).send().await else { break };
+        hop = response.status();
+        next = response.headers().get(http::header::LOCATION).and_then(|to| to.to_str().ok()).map(str::to_owned);
+        at = Some(to);
+        let _ = response.bytes().await;
+    }
     if accepted && !(status.is_success() || status.is_redirection()) {
         return Err(Refusal::new(
             StatusCode::BAD_REQUEST,
@@ -110,6 +170,61 @@ mod tests {
     fn duplicate_account_failure_keeps_the_box_words() {
         let message = serde_json::json!(kuvo_agents::resident::ACCOUNT_ALREADY_ADDED);
         assert_eq!(failure_words(false, Some(&message)), kuvo_agents::resident::ACCOUNT_ALREADY_ADDED);
+    }
+
+    /// A program's page on this computer, answering each path as given: (path, status, Location).
+    async fn program(answers: Vec<(&'static str, u16, Option<String>)>) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = asked.clone();
+        let answers: Vec<(&str, u16, Option<String>)> = answers.into_iter().map(|(path, status, to)| (path, status, to.map(|to| to.replace("{port}", &port.to_string())))).collect();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = vec![0; 4096];
+                let read = stream.read(&mut request).await.unwrap_or(0);
+                let path = String::from_utf8_lossy(&request[..read]).split(' ').nth(1).unwrap_or_default().to_owned();
+                kept.lock().unwrap().push(path.clone());
+                let (status, to) = answers.iter().find(|(at, ..)| path.split('?').next() == Some(*at)).map_or((404, None), |(_, status, to)| (*status, to.clone()));
+                let location = to.map(|to| format!("Location: {to}\r\n")).unwrap_or_default();
+                let _ = stream.write_all(format!("HTTP/1.1 {status} X\r\n{location}Content-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await;
+            }
+        });
+        (port, asked, server)
+    }
+
+    /// A program's start page on this computer is followed here, through its own hops, to the page
+    /// on the web it sends the browser to; one that is a page of its own leads to none (#5635).
+    #[tokio::test]
+    async fn a_page_on_this_computer_is_followed_to_the_page_on_the_web_it_leads_to() {
+        let (port, _, server) = program(vec![
+            ("/start", 302, Some("/authorize".into())),
+            ("/authorize", 307, Some("https://idp.example.test/login?redirect_uri=http%3A%2F%2F127.0.0.1%3A{port}%2Fcb&state=s".into())),
+            ("/own", 200, None),
+            ("/lan", 302, Some("http://192.168.1.20/login".into())),
+        ]).await;
+        assert_eq!(page_on_the_web(&format!("http://127.0.0.1:{port}/start")).await,
+            Followed::Web(format!("https://idp.example.test/login?redirect_uri=http%3A%2F%2F127.0.0.1%3A{port}%2Fcb&state=s")));
+        assert_eq!(page_on_the_web(&format!("http://127.0.0.1:{port}/own")).await, Followed::OwnPage);
+        assert_eq!(page_on_the_web(&format!("http://127.0.0.1:{port}/lan")).await, Followed::OwnPage, "not on the web");
+        assert_eq!(page_on_the_web(&format!("http://127.0.0.1:{port}/gone")).await, Followed::Unreached);
+        assert_eq!(page_on_the_web("https://idp.example.test/login").await, Followed::Web("https://idp.example.test/login".into()), "a page on the web is itself");
+        server.abort();
+    }
+
+    /// A program's return, loaded here, that hands on to Kuvo's own return on this computer is
+    /// followed there (so a server's sign-in finishes); whether it was taken is the return's own
+    /// answer.
+    #[tokio::test]
+    async fn a_return_that_hands_on_to_another_address_here_is_followed_there() {
+        let (port, asked, server) = program(vec![
+            ("/cb", 302, Some("http://127.0.0.1:{port}/mcp/oauth/callback?code=k&state=s2".into())),
+            ("/mcp/oauth/callback", 404, None),
+        ]).await;
+        assert_eq!(load(&format!("http://127.0.0.1:{port}/cb?code=c&state=s"), true).await.ok(), Some(json!({"status":302})));
+        assert_eq!(*asked.lock().unwrap(), ["/cb?code=c&state=s", "/mcp/oauth/callback?code=k&state=s2"]);
+        server.abort();
     }
 
     #[test]
