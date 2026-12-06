@@ -27,7 +27,7 @@ use std::{
     time::Duration,
 };
 
-use kuvo_engine::{BotEngine, BoxMessage, EngineEvent};
+use kuvo_engine::{BotEngine, BoxMessage, EngineEvent, SESSION_NEWS_FROM, WakeEngine};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -36,7 +36,7 @@ use super::{
     unanswering::{ModelRef, error_of, hold_words},
 };
 use lines::{STOPPED_OPENING, wake_line_shown, wake_text};
-use told::{ENGINE, Kept, Note, Tried, Waiting, now};
+use told::{AskLine, ENGINE, Folded, Kept, Note, Tried, Unread, Waiting, now};
 use turns::{BeganBy, LastReply};
 
 /// How long the box gathers what's to tell a conversation before it writes.
@@ -94,6 +94,17 @@ pub fn is_archived(session: &Value) -> bool {
 
 pub(crate) fn truthy(value: &Value) -> bool {
     !matches!(value, Value::Null | Value::Bool(false)) && value != 0 && value != ""
+}
+
+fn is_ask(line: &String) -> bool {
+    line.starts_with("[Session asks]")
+}
+
+/// Whether news goes at its conversation's next step, not after its turn: with an ask among the
+/// `new` lines, or among the `unread` ones it goes with; not for those alone where you stopped the
+/// conversation, as that would set it going again.
+fn steers(new: &[String], unread: &[String], stopped: bool) -> bool {
+    new.iter().any(is_ask) || !stopped && unread.iter().any(is_ask)
 }
 
 /// Marks the watcher over as its task ends: what it was still to look at later isn't.
@@ -340,7 +351,8 @@ impl Watcher {
 
     async fn send_now(&self, starter: &str) {
         let taken = self.kept().take_waiting(starter);
-        let Some(waiting) = taken.and_then(|taken| serde_json::from_value::<Waiting>(taken).ok())
+        let Some(mut waiting) =
+            taken.and_then(|taken| serde_json::from_value::<Waiting>(taken).ok())
         else {
             return;
         };
@@ -361,7 +373,9 @@ impl Watcher {
         let split = tried
             .as_ref()
             .map_or(waiting.lines.len(), |tried| tried.lines);
-        let first = unstopped(&waiting.lines[..split]);
+        // (Not the news it goes in place of: that was sent before the stop, and this is all of it.)
+        let folded = tried.as_ref().map_or(0, |tried| tried.folded.min(split));
+        let first = [waiting.lines[..folded].to_vec(), unstopped(&waiting.lines[folded..split])].concat();
         let after = unstopped(&waiting.lines[split..]);
         let again = tried.filter(|_| !first.is_empty());
         let (lines, rest) = match again {
@@ -379,14 +393,6 @@ impl Watcher {
         if lines.is_empty() {
             return;
         }
-        let is_ask = |line: &String| line.starts_with("[Session asks]");
-        let asks = match (&again, &waiting.tried) {
-            (Some(again), _) => again.asks,
-            (None, Some(_)) => lines.iter().any(is_ask),
-            (None, None) => waiting.asks,
-        };
-        let rest_asks = rest.iter().any(is_ask);
-        let whole = [lines.clone(), rest.clone()].concat();
         let engine = self.work().list.engine().agents_wake_engine();
         let id = match (&again, &engine) {
             (Some(again), _) => Some(again.id.clone()),
@@ -420,17 +426,52 @@ impl Watcher {
                 .discard_ask_news(waiting.ask_lines.into_values());
             return;
         }
+        // The news sent before that still waits there unread goes with these, as one message in
+        // its place (#5632): taken back once this one is sent, so none is lost on the way.
+        let reached = matches!(place, Some(Some(_))) && !archived && id.is_some();
+        let (mut lines, mut replaces, mut folded) = (lines, Vec::new(), folded);
+        let asks = match (&again, &engine) {
+            (Some(again), engine) => {
+                replaces = again.replaces.clone();
+                let (unread, new) = lines.split_at(folded);
+                // (You may have stopped it since it was tried.)
+                match engine {
+                    Some(engine) if !unread.is_empty() => {
+                        steers(new, unread, engine.stopped(starter).await)
+                    }
+                    _ => again.asks,
+                }
+            }
+            (None, Some(engine)) if reached => {
+                let unread = self.fold_unread(engine, starter).await;
+                let asks = steers(&lines, &unread.lines, engine.stopped(starter).await);
+                folded = unread.lines.len();
+                lines = [unread.lines, lines].concat();
+                waiting.ask_lines.extend(unread.ask_lines);
+                replaces = unread.replaces;
+                asks
+            }
+            _ => lines.iter().any(is_ask),
+        };
+        let rest_asks = rest.iter().any(is_ask);
+        let whole = [lines.clone(), rest.clone()].concat();
         let mut posted = false;
         let sent = match (engine, id, place.flatten()) {
             (Some(engine), Some(id), Some(_)) if !archived => {
                 posted = true;
                 let line = wake_line_shown(&lines);
-                let note = json!({ "kuvo": { "note": { "from": "Its sessions", "line": line } } });
+                let mut sessions: Vec<&str> = Vec::new();
+                for each in lines.iter().filter_map(|line| address_in(line)) {
+                    if !sessions.contains(&each) {
+                        sessions.push(each);
+                    }
+                }
+                let note = json!({ "from": SESSION_NEWS_FROM, "line": line, "sessions": sessions });
                 let message = BoxMessage {
                     id: id.clone(),
                     text: wake_text(&lines),
-                    metadata: Some(note),
-                    from: "Its sessions",
+                    metadata: Some(json!({ "kuvo": { "note": note } })),
+                    from: SESSION_NEWS_FROM,
                     words: &line,
                     steer: asks,
                 };
@@ -443,6 +484,28 @@ impl Watcher {
                     &id,
                 );
                 let told = engine.tell(starter, message).await;
+                if told.is_ok() {
+                    let ask_lines = lines.iter().filter_map(|line| {
+                        Some((line.clone(), waiting.ask_lines.get(line)?.clone()))
+                    });
+                    let mut sent = Unread {
+                        id: id.clone(),
+                        lines: lines.clone(),
+                        ask_lines: ask_lines.collect(),
+                        replaces: replaces.clone(),
+                    };
+                    // Noted first: one not taken back now is with the next news, its lines not
+                    // said again. (One being read already is read twice rather than not at all.)
+                    self.kept().note_unread(starter, sent.clone());
+                    for earlier in &replaces {
+                        if matches!(engine.withdraw(starter, earlier).await, Ok(true)) {
+                            sent.replaces.retain(|each| each != earlier);
+                        }
+                    }
+                    if sent.replaces != replaces {
+                        self.kept().note_unread(starter, sent);
+                    }
+                }
                 told.map(drop).map_err(|_| Some(id))
             }
             (_, id, _) => Err(id),
@@ -455,6 +518,8 @@ impl Watcher {
                     id,
                     lines: lines.len(),
                     asks,
+                    replaces,
+                    folded,
                 });
                 let back = Waiting {
                     lines: whole,
@@ -500,6 +565,22 @@ impl Watcher {
             },
         );
         self.soon(starter, GATHER);
+    }
+
+    /// The news sent to `starter` before that still waits there unread, to go with its next; none
+    /// where that can't be read now (its own next time).
+    async fn fold_unread(&self, engine: &WakeEngine, starter: &str) -> Folded {
+        let unread = self.kept().unread_by(starter);
+        if unread.is_empty() {
+            return Folded::default();
+        }
+        let Ok(waits) = engine.waiting(starter).await else {
+            return Folded::default();
+        };
+        let open = |ask: &AskLine| self.kept().session_told(&ask.session).told_ask(Some(&ask.ask));
+        let folded = Folded::of(unread, &waits, open);
+        self.kept().forget_unread(starter, &folded.read);
+        folded
     }
 
     /// A line for `starter`, kept until it's sent.
@@ -1019,5 +1100,22 @@ impl Watcher {
         let held = held.map(|held| hold_words(&held, &self.work().home));
         let why = error.as_ref().map(|error| error.message.as_str());
         self.work().failed_line(session, why, held)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // #5632: a bot you stopped, an ask waiting there unread: another session's finish, which goes
+    // out with that ask, waits as it would alone.
+    #[test]
+    fn an_ask_waiting_unread_sets_no_stopped_bot_going() {
+        let ask = ["[Session asks] \"A\" in app (address ses_a)".to_owned()];
+        let done = ["[Session finished] \"B\" in app (address ses_b)".to_owned()];
+        assert!(!steers(&done, &ask, true));
+        assert!(steers(&done, &ask, false), "an open ask isn't put behind the turn");
+        assert!(steers(&ask, &done, true), "a new ask goes at once, as it did");
+        assert!(!steers(&done, &done, false));
     }
 }
