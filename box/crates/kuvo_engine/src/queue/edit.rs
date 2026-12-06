@@ -109,6 +109,8 @@ async fn save_reply(engine: &Engine, list: &crate::LocalSessions, call: RouteCal
     }
     // (Made as a send makes it, before the turn: keeping its files can take a moment.)
     let made = send::recompose(engine, list, &session, &id, &given.words, given.files).await?;
+    // Being handed to the agent now: decided once that send is answered, not "busy, try again".
+    super::handoff::answered(engine, &session, &id, super::handoff::HANDOFF_WAIT).await?;
     let _turn = engine.turn(&session).await;
     let _admitted = crate::session_move::admit(engine, &session, None).await?;
     let current = engine.queues.get(&session).await.map_err(save_failed)?;

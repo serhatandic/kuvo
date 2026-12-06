@@ -17,6 +17,68 @@ Too many things fail in Kuvo Code because a client asks a box something and wait
 2. **One open line per client.** A client opens one stream per box. The box pushes each change on it (sessions, queues, conversations, asks, bots, the Work Queue, computers), and the client draws the last state it received. A request only changes something; the result comes back on the line. A computer counts as offline only after its line has been silent for a while (the box sends a heartbeat). A slow answer is never read as offline.
 3. **The box answers from what it knows.** Requests are answered from state the box already keeps: where each session runs, the session list, its queue. Slow or blocking work (git, the engine, fsync, sweeps) runs off the request path, and its result arrives on the line. The link's loop never waits on a lock or a child process.
 
+## Who retries (#5196)
+
+The box retries a message; the app never decides when to send one again. A message the user sent
+is never lost, never sent twice, and never needs sending again by hand.
+
+- **What can fail, and how.** (1) *The hand-off to this computer's box*: the box is restarting or
+  updating, or the way to it is down, so the request gets no answer. (2) *Delivery to the
+  conversation*: its agents here are starting, or its computer is away, asleep or on an older
+  Kuvo. The relay says "unreachable" (it wasn't handed on), or a try goes and its answer is lost
+  (it may be there). (3) *The box restarting mid-try*.
+- **Where pending deliveries are kept.** The box saves each draft in its outbox
+  (`run/owned-data/outbox/<operation>.json`) before it answers `202`, and moves it to
+  `message-receipts/` once it's settled. Its lanes read the outbox when the box starts, so a
+  message survives an app or box restart. A first try to another computer is marked `tried`
+  before it goes and cleared if the relay says it wasn't handed on, so a try a restart cuts short
+  is settled by that computer, which takes each operation once. The app keeps nothing durable for
+  a send; its row comes back from the box's queue. (It keeps a removal's receipt, so a removal its
+  box never answered can be offered again after the app restarts.)
+- **The schedule** is the box's: each conversation's lane tries its oldest draft first. One that
+  couldn't go is tried again 5 s later, or at once when the setup's computers change, the relay
+  reconnects, or the system wakes. A frozen ownership decision waits for its change. No client
+  needs to be connected.
+- **What the app reads.** The conversation's delivery queue (`kuvo/sessions/<id>/delivery` and its
+  events) lists each draft still at this box with `on: "box"` and the box's `deliveryLine` (on the
+  item, and for the queue): `Not sent yet · waiting to reach studio-mini` until a try went with no
+  answer, then `Waiting for studio-mini to confirm delivery`. The words stay the same across
+  retries while that computer is away (#5323). A first try that's out doesn't count as maybe there
+  until it ends without an answer. The queue reads each record together with which first tries
+  are out, under the outbox's writer, and is read again as a first try ends. Settled drafts leave
+  the list; the receipt (`kuvo/data/messages/<op>` and its events) says committed, or interrupted
+  with the box's words.
+- **Duplicates.** The draft's id is its idempotency key. The operation is a hash of the setup, the
+  conversation and the id, so offering it again gets the same receipt (`202`, or `200` once
+  delivered), and a different body under the same id is refused. The owner takes each operation
+  once, so a retry after a lost answer settles it rather than sending it again.
+- **What the box waits for before it answers.** A change to a waiting message waits for what's out
+  to be answered:
+  - Edit or Remove of a draft still at this box waits for its try to its conversation, up to 22 s
+    (`OWNER_WAIT` plus two retries).
+  - Edit or Remove of a message in this box's paused queue waits for its hand-off to the agent, up
+    to 20 s (`HANDOFF_WAIT`).
+  - Remove of a message still on its way (`?arriving=1`) waits, up to `HANDOFF_WAIT`, for it to
+    arrive and takes it out in the same request.
+
+  A message the agents' own line is handing over (`handing`) is still answered busy at once.
+- **What the app still does.** It sends each draft once and offers it again, under the same id,
+  only when its own box never answered (`Unreachable`, `NotRunning`) or couldn't take it then: a
+  `5xx`, `408`, `425` or `429`, or an `ambiguous` answer. A removal or its acknowledgement is
+  offered again under its receipt on the same terms, or after a `409` or `502`–`504` (busy, still
+  arriving). An Edit answered busy is saved again at each of the box's next heartbeats, up to six, and then shows the box's words. Each is offered again when that box is next
+  heard from on its line (its `hello` or heartbeat, `Line::next_heard`), so the box sets the pace,
+  at most one heartbeat (5 s) apart. A line something waits on stays open though no view follows
+  it. The app has no timer of its own for any of these. Any other answer is final.
+- **Mixed versions.** A newer app with a box before `typed.delivery` sends through
+  `kuvo/sessions/<id>/send` the same way. It reads a pending receipt when that box is heard from
+  (marked COMPAT; the same runs in tests without a live line), and draws nothing extra where an
+  item has no `deliveryLine`. An older box's at-once busy and arriving answers are offered again
+  at its heartbeat, as above, so they still settle. An older app with a newer box keeps working:
+  the routes and fields are unchanged, and its own timed retries reuse the same id or receipt,
+  which the box takes once. It only gets some answers later, because the box waits before saying
+  busy.
+
 ## What the completed design removes
 
 - "The draft's outcome is unknown", and the client-side fence that kept a lost send from being asked again.
@@ -42,8 +104,9 @@ The picker still ships. Its approved removal depends on these changes:
 ## Already built
 
 - GPUI shows a send at once, keyed by its ID, and keeps it until the conversation has it.
-- GPUI retries an interrupted send with the same ID. The box settles an interrupted
-  claim against its queue or transcript. The agents bridge persists queued messages.
+- GPUI offers a send its box never answered again with the same ID, once that box is heard from
+  ("Who retries"). The box settles an interrupted claim against its queue or transcript. The
+  agents bridge persists queued messages.
 - Machine and compatibility tool calls wait for the resident box. Sends, session
   starts, Work Queue edits and approved commands keep restart receipts. Durable
   delivery for all tool calls is still partial.

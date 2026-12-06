@@ -2,7 +2,7 @@
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -374,6 +374,9 @@ pub(crate) struct Delivery {
     changes: watch::Receiver<u64>,
     updates: watch::Sender<u64>,
     sending: Sending,
+    /// The decision writer, held while the queue reads its records and which first tries are
+    /// out, so the two agree (#5323).
+    writer: Arc<tokio::sync::Semaphore>,
     _task: Arc<Task>,
 }
 
@@ -857,22 +860,29 @@ const AGAIN: Duration = Duration::from_secs(5);
 const OWNER_WAIT: Duration = Duration::from_secs(12);
 
 /// The messages being handed to their conversation (here, or on its computer) now, by their
-/// operation. Until that try is answered, the message is neither here's to change nor its
-/// conversation's yet: an edit of it waits for the answer.
+/// operation, and whether it's that message's first try there. Until that try is answered, the
+/// message is neither here's to change nor its conversation's yet: an edit of it waits for the
+/// answer.
 #[derive(Clone, Default)]
-struct Sending(Arc<(std::sync::Mutex<HashSet<String>>, tokio::sync::Notify)>);
+struct Sending(Arc<(std::sync::Mutex<HashMap<String, bool>>, tokio::sync::Notify)>);
 
 /// One message out, for as long as it lives.
 struct Out(Sending, String);
 
 impl Sending {
-    fn begin(&self, key: &str) -> Out {
-        self.0.0.lock().expect("sending").insert(key.to_owned());
+    fn begin(&self, key: &str, first: bool) -> Out {
+        self.0.0.lock().expect("sending").insert(key.to_owned(), first);
         Out(self.clone(), key.to_owned())
     }
 
     fn has(&self, key: &str) -> bool {
-        self.0.0.lock().expect("sending").contains(key)
+        self.0.0.lock().expect("sending").contains_key(key)
+    }
+
+    /// Whether `key`'s first try is out now: its record says tried (kept so before it went, for a
+    /// restart cutting it short), but until that try's answer it's only on its way (#5323).
+    fn first_out(&self, key: &str) -> bool {
+        self.0.0.lock().expect("sending").get(key).copied().unwrap_or(false)
     }
 
     /// Waits, at most `most`, for `key`'s try to end; whether it did.
@@ -1113,7 +1123,7 @@ impl Lanes {
     }
 
     async fn try_one(&self, key: &str, custody_only: bool) -> Tried {
-        let (saved, op, first, _out) = {
+        let (saved, op, first, out) = {
             let _writer = self
                 .engine
                 .decision_writer
@@ -1137,6 +1147,10 @@ impl Lanes {
             }
             // (Kept as tried before it goes: a try cut short by a restart may have reached it too.)
             let first = op.owner != "here" && !saved.tried;
+            // (Marked out while the writer is held: an edit sees it out, or done. Marked before
+            // it's kept as tried, so a read of the queue between the two still says it's only on
+            // its way.)
+            let out = self.sending.begin(key, first);
             let mut saved = saved;
             if first {
                 saved.tried = true;
@@ -1147,11 +1161,9 @@ impl Lanes {
                     return Tried::Again;
                 }
             }
-            // (Marked out while the writer is held: an edit sees it out, or done.)
-            let out = self.sending.begin(key);
             (saved, op, first, out)
         };
-        match finish(
+        let tried = match finish(
             &self.engine,
             &self.list,
             &self.root,
@@ -1169,7 +1181,14 @@ impl Lanes {
                 Tried::Again
             }
             _ => Tried::Again,
+        };
+        // (A first try ended: what the queue says of it may change with no write of its record,
+        // from on its way to maybe there.)
+        drop(out);
+        if first {
+            self.updates.send_modify(|change| *change = change.wrapping_add(1));
         }
+        tried
     }
 
     /// A message whose only try didn't reach its computer, no longer taken as maybe there.
@@ -1211,6 +1230,7 @@ impl Delivery {
         let (updates, changes) = watch::channel(0u64);
         let reach = watch::channel(0).0;
         let sending = Sending::default();
+        let writer = engine.decision_writer.clone();
         let lanes = Lanes {
             hears_owners: false,
             settled: Arc::new(Notify::new()),
@@ -1232,6 +1252,7 @@ impl Delivery {
             changes,
             updates,
             sending,
+            writer,
             _task: Arc::new(Task(task)),
         }
     }
@@ -1661,11 +1682,21 @@ impl Delivery {
             .collect::<std::collections::BTreeSet<_>>();
         let mut unsent = false;
         let mut unconfirmed = false;
-        for (saved, op) in pending(&self.store)
-            .await
-            .map_err(store_error)?
+        // (Each record read with whether its first try is out, under the writer a try marks
+        // itself out and tried under, so they agree.)
+        let rows = {
+            let _writer = self.writer.acquire().await.expect("the decision writer stays open");
+            let rows = pending(&self.store).await.map_err(store_error)?;
+            rows.into_iter()
+                .map(|(saved, op)| {
+                    let out = self.sending.first_out(&saved.receipt.operation);
+                    (saved, op, out)
+                })
+                .collect::<Vec<_>>()
+        };
+        for (saved, op, first_out) in rows
             .into_iter()
-            .filter(|(saved, op)| op.record == session && target.owns(saved))
+            .filter(|(saved, op, _)| op.record == session && target.owns(saved))
         {
             let id = &op.body["id"];
             if id.as_str().is_some_and(|id| ids.contains(id)) {
@@ -1710,7 +1741,10 @@ impl Delivery {
             if target.owner != "here"
                 && let Some(name) = &target.name
             {
-                if saved.tried {
+                // (Steady while its computer is away: each try marks it tried before it goes and
+                // not after the relay says it couldn't reach it. Only a try that went without an
+                // answer leaves it maybe there.)
+                if saved.tried && !first_out {
                     item["deliveryLine"] = json!(format!("Waiting for {name} to confirm delivery"));
                     unconfirmed = true;
                 } else {

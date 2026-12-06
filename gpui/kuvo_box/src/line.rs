@@ -91,6 +91,8 @@ struct State {
     /// The box answered the line `404`: it's on a release from before it (mid-update, or catching
     /// up). Asked again as any drop is, and never said to what follows.
     before_the_line: bool,
+    /// Each waiting to hear from the box again ([`Line::next_heard`]).
+    waiting: Vec<async_channel::Sender<()>>,
 }
 
 /// The line to one box. Every client of the same transport shares it ([`Line::of`]).
@@ -99,6 +101,25 @@ pub struct Line {
     timing: Mutex<LineTiming>,
     state: Mutex<State>,
     woken: Condvar,
+}
+
+/// Waiting to hear from a box again ([`Line::next_heard`]).
+pub struct Heard {
+    /// (A line nothing else holds would go, and with it what it's to tell.)
+    _line: Arc<Line>,
+    heard: async_channel::Receiver<()>,
+}
+
+impl Heard {
+    /// Once the box next says it's there.
+    pub async fn recv(&self) {
+        let _ = self.heard.recv().await;
+    }
+
+    /// The same, on a thread of its own.
+    pub fn recv_blocking(&self) {
+        let _ = self.heard.recv_blocking();
+    }
 }
 
 /// A topic followed on a line. Dropping it ends it.
@@ -169,6 +190,36 @@ impl Line {
     pub fn heard_within(&self, recent: Duration) -> bool {
         let state = self.state();
         state.running && state.heard.is_some_and(|heard| heard.elapsed() < recent)
+    }
+
+    /// Answers once the box next says it's there: the line's `hello` as it opens (again, after the
+    /// box restarted or the way to it came back) or its heartbeat. A request the box never answered
+    /// (one that didn't reach it, or that it couldn't take just then) is offered again then, under
+    /// its own id, never on a timer of the client's own (docs/architecture/message-delivery.md,
+    /// "Who retries"). A line that's running stays open while something waits on it, though
+    /// nothing follows it any more; drop it to stop waiting. (A line that isn't running isn't
+    /// started for it: a client's views follow what they draw, and its own box's lists always.)
+    pub fn next_heard(self: &Arc<Self>) -> Heard {
+        let (told, heard) = async_channel::bounded(1);
+        self.state().waiting.push(told);
+        Heard { _line: self.clone(), heard }
+    }
+
+    /// The box said it's there (its `hello` or a heartbeat): each waiting to hear from it is told.
+    /// (A stand-in's test says it as the box it stands in for comes back.)
+    pub fn heard_from_box(&self) {
+        let waiting = {
+            let mut state = self.state();
+            // (Kept open a while after, as after its last topic goes: what's offered again may
+            // need to wait on it once more.)
+            if !state.waiting.is_empty() && state.topics.is_empty() {
+                state.empty = Some(Instant::now());
+            }
+            std::mem::take(&mut state.waiting)
+        };
+        for told in waiting {
+            let _ = told.try_send(());
+        }
     }
 
     /// Follows `route` on the line: `sink` hears each thing it says, on the line's own thread, until
@@ -306,11 +357,17 @@ impl Line {
         self.state().topics.values().map(|topic| topic.sink.clone()).collect()
     }
 
-    /// Whether it's ended: no topics for a moment. Ends it then.
+    /// Whether nothing needs the line: no topics, and nothing waiting to hear from its box.
+    fn unneeded(state: &mut State) -> bool {
+        state.waiting.retain(|told| !told.is_closed());
+        state.topics.is_empty() && state.waiting.is_empty()
+    }
+
+    /// Whether it's ended: no topics for a moment, and nothing waiting on it. Ends it then.
     fn ended(&self) -> bool {
         let linger = self.timing().linger;
         let mut state = self.state();
-        if state.topics.is_empty() && state.empty.is_none_or(|empty| empty.elapsed() >= linger) {
+        if Self::unneeded(&mut state) && state.empty.is_none_or(|empty| empty.elapsed() >= linger) {
             state.running = false;
             state.line = None;
             state.ready = false;
@@ -397,6 +454,11 @@ impl Line {
                         heard_any = true;
                         retry = self.timing().retry_after;
                         self.take(&said, resumed, version, streams);
+                        // (Its hello and heartbeat, not every topic's line: what waits on it is
+                        // offered again at the box's pace, however busy the line is.)
+                        if said.get("hello").is_some() || said.get("beat").is_some() {
+                            self.heard_from_box();
+                        }
                         if self.state().topics.is_empty() && self.ended_soon() {
                             stream.closer.close();
                             break;
@@ -434,10 +496,11 @@ impl Line {
         }
     }
 
-    /// Whether the topics have been gone long enough to end the line.
+    /// Whether the topics have been gone long enough to end the line, with nothing waiting on it.
     fn ended_soon(&self) -> bool {
         let linger = self.timing().linger;
-        self.state().empty.is_some_and(|empty| empty.elapsed() >= linger)
+        let mut state = self.state();
+        Self::unneeded(&mut state) && state.empty.is_some_and(|empty| empty.elapsed() >= linger)
     }
 
     /// Takes one thing the line said.
