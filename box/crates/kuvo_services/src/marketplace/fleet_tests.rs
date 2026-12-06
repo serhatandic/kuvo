@@ -37,6 +37,8 @@ struct Network {
     cant_keep_lab: AtomicBool,
     keys: Mutex<HashMap<String, String>>,
     removal_reply: Mutex<Option<(u16, Value)>>,
+    /// The computers a token was sent to, in order.
+    tokens_sent: Mutex<Vec<String>>,
 }
 struct Peer {
     key: String,
@@ -57,11 +59,27 @@ impl MarketplacePeers for Peer {
                 supports_fleet: name != "Lab" || !self.network.cant_keep_lab.load(Ordering::SeqCst),
                 supports_remote_sign_in: name != "Lab" || !self.network.cant_keep_lab.load(Ordering::SeqCst),
                 supports_app_snapshot: name != "Lab" || !self.network.legacy_lab.load(Ordering::SeqCst),
+                supports_token_copy: name != "Lab" || !self.network.cant_keep_lab.load(Ordering::SeqCst),
             })
             .collect()
     }
     fn peer_bots(&self) -> HashMap<String, Vec<AgentBotRef>> {
         HashMap::new()
+    }
+    /// The vault's encrypted lane, as far as this scenario goes: the token reaches only the
+    /// addressed computer's Marketplace, which keeps it in its own vault.
+    fn send_token<'a>(&'a self, key: &'a str, app: &'a str, name: &'a str, token: &'a str) -> PeerActFuture<'a> {
+        self.network.tokens_sent.lock().unwrap().push(key.to_owned());
+        let peer = self.network.computers.lock().unwrap().get(key).and_then(Weak::upgrade);
+        Box::pin(async move {
+            match peer {
+                Some(peer) => {
+                    let (status, message) = peer.receive_token(app, name, token).await;
+                    (status, json!({"message":message}))
+                }
+                None => (503, json!({"message":"That computer is away."})),
+            }
+        })
     }
     fn forward<'a>(&'a self, key: &'a str, act: PeerAct) -> PeerActFuture<'a> {
         if act.item == "remove-app"
@@ -156,7 +174,7 @@ impl Provider {
                     ]}
                 }
             })),
-            "/mcp" => {
+            "/mcp" | "/other-mcp" => {
                 let auth = req
                     .headers()
                     .get("authorization")
@@ -460,6 +478,7 @@ async fn marketplace_add_reaches_cloudflare_sign_in_after_a_failed_connection() 
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
         removal_reply: Default::default(),
+        tokens_sent: Default::default(),
     });
     let (provider, client, server) = provider_with_recording(true).await;
     let (a, _, relay) = computer(root.path(), "Studio", network, client, None).await;
@@ -489,6 +508,7 @@ async fn marketplace_add_still_reports_a_server_that_never_connects() {
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
         removal_reply: Default::default(),
+        tokens_sent: Default::default(),
     });
     let (provider, client, server) = provider().await;
     provider.never_connects.store(true, Ordering::SeqCst);
@@ -513,6 +533,7 @@ async fn marketplace_custom_add_does_not_sign_in_on_the_coordinator_when_another
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
         removal_reply: Default::default(),
+        tokens_sent: Default::default(),
     });
     let (provider, client, server) = provider().await;
     let (a, a_vault, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
@@ -566,6 +587,7 @@ async fn sign_in_on_a_computer_whose_box_has_no_safe_store_keeps_the_grant_in_a_
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
         removal_reply: Default::default(),
+        tokens_sent: Default::default(),
     });
     let (provider, client, server) = provider().await;
     let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
@@ -622,6 +644,7 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
         removal_reply: Default::default(),
+        tokens_sent: Default::default(),
     });
     let (provider, client, server) = provider().await;
     let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
@@ -935,6 +958,9 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     )
     .await;
     assert_eq!(flow["current"]["computer"], "Desk");
+    // The walk in words: which computer, how far along, and the one after it.
+    assert_eq!(flow["step"], "Signing in for Desk · 1 of 2");
+    assert_eq!(flow["next"], "Next: Lab");
     let attempt = flow["attempt"].clone();
     let (_, waiting) = ask(
         &a,
@@ -990,6 +1016,8 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     )
     .await;
     assert_eq!(flow["current"]["computer"], "Lab");
+    assert_eq!(flow["step"], "Signing in for Lab · 2 of 2");
+    assert!(flow.get("next").is_none(), "{flow}");
     let (_, cancelled) = ask(
         &a,
         http::Method::POST,
@@ -1022,6 +1050,7 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     )
     .await;
     assert_eq!(skipped["state"], "finished");
+    assert_eq!(skipped["done"], "1 left: skipped on Lab");
     assert_eq!(skipped["computers"][2]["state"], "not-signed-in");
     assert_eq!(skipped["computers"][2]["skipped"], true);
     // A computer still online but running a release before per-computer sign-in
@@ -1046,23 +1075,43 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     network.lab_away.store(false, Ordering::SeqCst);
     let (_, status) = ask(&a, http::Method::GET, "example/connections", None).await;
     assert_eq!(status["offered"], json!(["Lab"]));
-    // A connection read must see the same presence transition as the rows.
-    // In this fixture there is no resident presence watcher to rescue it.
+    // No reminder for a computer that's back (#5571): the integration's own row says what's
+    // missing there, a dot per computer in order, and the box counts it under Not Signed In.
     let (status, browse) = a.catalog_view(&HashMap::new()).await;
     assert_eq!(status, 200);
-    assert_eq!(browse["reminders"], json!([{
-        "computer":"Lab","name":"Lab","words":"Lab is back. Example isn’t signed in there yet.",
-        "integrations":[{"id":"example","name":"Example"}],
-        "actions":[{"id":"sign-in","title":"Sign In on Lab"},{"id":"later","title":"Later"}]
-    }]));
+    assert!(browse.get("reminders").is_none(), "{browse}");
+    let apps = &browse["areas"][0];
+    assert_eq!(apps["line"], "Tools your agents can use across your computers.");
+    let card = apps["items"].as_array().unwrap().iter().find(|item| item["id"] == "example").unwrap().clone();
+    assert_eq!(card["signedIn"]["words"], "Signed in on 2 of 3 computers");
+    assert_eq!(card["signedIn"]["action"], json!({"id":"sign-in-all","title":"Sign In on Lab","count":1}));
+    assert_eq!(card["signedIn"]["dots"], json!([
+        {"computer":"Studio","name":"Studio","state":"signed-in","label":"Studio · Signed in"},
+        {"computer":"Desk","name":"Desk","state":"signed-in","label":"Desk · Signed in"},
+        {"computer":"Lab","name":"Lab","state":"not-yet","label":"Lab · Not signed in yet"},
+    ]));
+    let ticks: Vec<&Value> = card["signIns"].as_array().unwrap().iter().map(|row| &row["pick"]).collect();
+    assert_eq!(ticks, [&json!({"ticked":true,"enabled":false}), &json!({"ticked":true,"enabled":false}), &json!({"ticked":true,"enabled":true})]);
+    assert_eq!(card["pick"]["go"], "Sign In on {count} Computers");
+    assert_eq!(apps["filters"][1], json!({"id":"not-signed-in","title":"Not Signed In","count":1}));
+    let (_, missing) = a.catalog_view(&HashMap::from([("missing".to_owned(), "true".to_owned())])).await;
+    let shown: Vec<&Value> = missing["areas"][0]["items"].as_array().unwrap().iter().map(|item| &item["id"]).collect();
+    assert_eq!(shown, [&json!("example")]);
+    assert_eq!(missing["areas"][0]["filteredLine"], "1 integration not signed in everywhere");
+    // On Desk its own row comes first.
+    let (_, desk_card) = ask(&b, http::Method::GET, "example", None).await;
+    assert_eq!(desk_card["signIns"][0]["computer"], "Desk");
+    // Only the computers picked are walked; the others are left out.
     let (_, flow) = ask(
         &a,
         http::Method::POST,
         "example/sign-in-all",
-        Some(json!({"action":"start"})),
+        Some(json!({"action":"start","computers":["Lab"]})),
     )
     .await;
     assert_eq!(flow["current"]["computer"], "Lab");
+    assert_eq!(flow["step"], "Signing in for Lab · 1 of 1");
+    assert_eq!(flow["computers"][1]["leftOut"], true);
     finish(&a, &flow["current"]["signIn"], &client).await;
     let (_, done) = ask(
         &a,
@@ -1079,10 +1128,14 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
             .iter()
             .all(|r| r["state"] == "connected" && r["signedInAt"].is_number())
     );
+    assert_eq!(done["done"], "All signed in");
     assert_eq!(provider.issued.lock().unwrap().len(), 3);
     let (status, browse) = a.catalog_view(&HashMap::new()).await;
     assert_eq!(status, 200);
-    assert!(browse.get("reminders").is_none(), "{browse}");
+    let card = browse["areas"][0]["items"].as_array().unwrap().iter().find(|item| item["id"] == "example").unwrap().clone();
+    assert_eq!(card["signedIn"]["words"], "Signed in");
+    assert!(card["signedIn"].get("dots").is_none() && card["signedIn"].get("action").is_none() && card.get("pick").is_none(), "{card}");
+    assert_eq!(browse["areas"][0]["filters"].as_array().unwrap().len(), 1, "Not Signed In goes once nothing's missing");
     let oauth = |vault: &VaultResident| {
         vault
             .with_vault_now(|v| {
@@ -1170,6 +1223,7 @@ async fn marketplace_removal_and_same_name_readd_while_a_computer_is_away() {
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
         removal_reply: Default::default(),
+        tokens_sent: Default::default(),
     });
     let (_, client, server) = provider().await;
     let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
@@ -1279,6 +1333,7 @@ async fn marketplace_member_deletes_on_the_main_and_requires_a_committed_removal
         cant_keep_lab: AtomicBool::new(false),
         keys: Mutex::new(HashMap::from([("Studio".into(), primary_key), ("Desk".into(), member_key)])),
         removal_reply: Default::default(),
+        tokens_sent: Default::default(),
     });
     let (_, client, server) = provider().await;
     let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), Some(main.handle())).await;
@@ -1339,6 +1394,7 @@ async fn marketplace_missing_setup_does_not_fall_back_to_old_local_installations
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
         removal_reply: Default::default(),
+        tokens_sent: Default::default(),
     });
     let (_, client, server) = provider().await;
     let (svc, _, relay) = computer(root.path(), "Studio", network, client, Some(setup.handle())).await;
@@ -1366,6 +1422,7 @@ async fn marketplace_names_custom_servers_and_removes_an_integration_only_here()
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
         removal_reply: Default::default(),
+        tokens_sent: Default::default(),
     });
     let (provider, client, server) = provider().await;
     let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
@@ -1432,6 +1489,7 @@ async fn a_held_vault_wait_does_not_stall_an_unrelated_request() {
         cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
         removal_reply: Default::default(),
+        tokens_sent: Default::default(),
     });
     let (svc, vault, relay) = computer(root.path(), "Studio", network, reqwest::Client::new(), None).await;
     let app = InstalledApp {
@@ -1491,4 +1549,214 @@ async fn a_held_vault_wait_does_not_stall_an_unrelated_request() {
         assert_eq!(said, ["sign-in", "Err(409)", "[]"][n % 3], "ask {n}");
     }
     relay.stop().await;
+}
+
+/// A token pasted once on Studio is saved on Desk and Lab (#5571): each keeps it sealed in its own
+/// vault, as if it had been entered there, and Studio's own isn't touched. A computer that's away
+/// says so on its row, with Try Again; the token is never written in plain text in any home.
+#[tokio::test]
+async fn a_token_pasted_once_is_kept_on_each_computer_picked() {
+    let root = tempfile::tempdir().unwrap();
+    let network = Arc::new(Network {
+        computers: Default::default(),
+        lab_away: AtomicBool::new(false),
+        legacy_lab: AtomicBool::new(false),
+        cant_keep_lab: AtomicBool::new(false),
+        keys: Default::default(),
+        removal_reply: Default::default(),
+        tokens_sent: Default::default(),
+    });
+    let (provider, client, server) = provider().await;
+    let (a, a_vault, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (b, b_vault, b_relay) = computer(root.path(), "Desk", network.clone(), client.clone(), None).await;
+    let (c, c_vault, c_relay) = computer(root.path(), "Lab", network.clone(), client, None).await;
+    let (status, added) = ask(&a, http::Method::POST, "custom", Some(json!({"title":"Token example","url":format!("{}/mcp", provider.origin),"auth":"token"}))).await;
+    assert_eq!(status, 200, "{added}");
+    let app = a.require_app("token-example").unwrap();
+    for svc in [&b, &c] {
+        assert_eq!(svc.shared_mutation("save-app", &json!({"app":app})).await.0, 200);
+    }
+    // The row offers it as an OAuth row would; the sheet ticks the two missing and asks once.
+    let (_, card) = ask(&a, http::Method::GET, "token-example", None).await;
+    assert_eq!(card["signedIn"]["action"]["title"], "Sign In on 3 Computers");
+    assert_eq!(card["pick"]["go"], "Save on {count} Computers");
+    let ticks: Vec<(&str, &Value)> = card["signIns"].as_array().unwrap().iter().map(|row| (row["name"].as_str().unwrap(), &row["pick"])).collect();
+    assert_eq!(ticks, [("Studio", &json!({"ticked":true,"enabled":true})), ("Desk", &json!({"ticked":true,"enabled":true})), ("Lab", &json!({"ticked":true,"enabled":true}))]);
+    let secret = "fixture-token-for-this-test-only-5571";
+    let kept = |vault: &Arc<VaultResident>| {
+        let (vault, name) = (vault.clone(), crate::marketplace::connections::credentials_name(&app));
+        async move { vault.with_vault(move |v| Ok(v.named(&name)?.is_some())).await.unwrap() }
+    };
+    // The service can't be reached: it can't be told, so it isn't kept. (First, before any
+    // connection to it is open.)
+    provider.never_connects.store(true, Ordering::SeqCst);
+    let (status, unreached) = ask(&a, http::Method::POST, "token-example/save-token", Some(json!({"token":secret,"computers":["Studio","Desk","Lab"]}))).await;
+    assert_eq!((status, unreached["message"].as_str()), (502, Some("Couldn’t reach Token example to check the token. Try again.")));
+    provider.never_connects.store(false, Ordering::SeqCst);
+    // The service refuses it: it's said, and kept nowhere, not even sent.
+    let (status, refused) = ask(&a, http::Method::POST, "token-example/save-token", Some(json!({"token":secret,"computers":["Studio","Desk","Lab"]}))).await;
+    assert_eq!((status, refused["message"].as_str()), (422, Some("Token example refused this token.")));
+    assert!(network.tokens_sent.lock().unwrap().is_empty(), "never sent unchecked");
+    for vault in [&a_vault, &b_vault, &c_vault] { assert!(!kept(vault).await, "kept nowhere unchecked"); }
+    provider.issued.lock().unwrap().push(secret.to_owned());
+    // The service takes it: checked once (with `initialize` and `tools/list`), then saved.
+    let (status, checked) = ask(&a, http::Method::POST, "token-example/save-token", Some(json!({"token":secret,"computers":["Desk","Lab"],"check":true}))).await;
+    assert_eq!((status, &checked), (200, &json!({"checked":true})));
+    assert!(network.tokens_sent.lock().unwrap().is_empty(), "a check alone saves nothing");
+    let listed = |provider: &Provider| provider.calls.lock().unwrap().iter().filter(|(method, _, _)| method == "tools/list").count();
+    assert_eq!(listed(&provider), 1);
+    let (status, saved) = ask(&a, http::Method::POST, "token-example/save-token", Some(json!({"token":secret,"computers":["Desk","Lab"]}))).await;
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!(listed(&provider), 3, "not checked again here, but on Desk and Lab, each for itself");
+    assert_eq!(saved["computers"], json!([
+        {"computer":"Desk","name":"Desk","state":"signed-in","words":"Signed in"},
+        {"computer":"Lab","name":"Lab","state":"signed-in","words":"Signed in"},
+    ]));
+    assert_eq!(*network.tokens_sent.lock().unwrap(), ["Desk", "Lab"], "sent to the computers picked, once each");
+    for vault in [&b_vault, &c_vault] {
+        let name = crate::marketplace::connections::credentials_name(&app);
+        let token = vault.with_vault(move |v| {
+            let item = v.named(&name)?.unwrap();
+            Ok(v.values(&item.id)?["token"].expose().to_owned())
+        }).await.unwrap();
+        assert_eq!(token, secret);
+    }
+    let (_, status) = ask(&a, http::Method::GET, "token-example/connections", None).await;
+    let states: Vec<&str> = status["computers"].as_array().unwrap().iter().map(|row| row["state"].as_str().unwrap()).collect();
+    assert_eq!(states, ["not-signed-in", "connected", "connected"], "Studio's own is left as it was");
+    // Away: that computer's own reason, and Try Again.
+    network.lab_away.store(true, Ordering::SeqCst);
+    let (_, saved) = ask(&a, http::Method::POST, "token-example/save-token", Some(json!({"token":secret,"computers":["Lab"]}))).await;
+    assert_eq!(saved["computers"][0]["state"], "failed");
+    assert_eq!(saved["computers"][0]["line"], "Lab is away. It can be saved there when it’s back.");
+    assert_eq!(saved["computers"][0]["actions"], json!([{"id":"try-again","title":"Try Again"}]));
+    assert_eq!(saved["computers"][0]["pasteAgain"], "Paste the token again to retry");
+    // Nowhere written in plain text: the vaults keep it sealed.
+    for entry in walkdir(root.path()) {
+        let bytes = std::fs::read(&entry).unwrap_or_default();
+        assert!(!bytes.windows(secret.len()).any(|window| window == secret.as_bytes()), "{} has the token in plain text", entry.display());
+    }
+    a_relay.stop().await;
+    b_relay.stop().await;
+    c_relay.stop().await;
+    server.abort();
+}
+
+/// A computer refuses a token that isn't for one of its token integrations, and the row on the
+/// computer it was pasted on says why in words naming that computer (#5571). An older computer
+/// can't be picked, is never sent it, and says so at once; a computer picked twice is sent it once.
+#[tokio::test]
+async fn a_token_only_lands_where_its_integration_is_and_older_computers_say_why() {
+    let root = tempfile::tempdir().unwrap();
+    let network = Arc::new(Network {
+        computers: Default::default(),
+        lab_away: AtomicBool::new(false),
+        legacy_lab: AtomicBool::new(false),
+        cant_keep_lab: AtomicBool::new(true),
+        keys: Default::default(),
+        removal_reply: Default::default(),
+        tokens_sent: Default::default(),
+    });
+    let (provider, client, server) = provider().await;
+    let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (b, b_vault, b_relay) = computer(root.path(), "Desk", network.clone(), client.clone(), None).await;
+    let (c, _, c_relay) = computer(root.path(), "Lab", network.clone(), client, None).await;
+    for (title, path) in [("Token example", "mcp"), ("Studio only", "other-mcp")] {
+        let (status, added) = ask(&a, http::Method::POST, "custom", Some(json!({"title":title,"url":format!("{}/{path}", provider.origin),"auth":"token"}))).await;
+        assert_eq!(status, 200, "{added}");
+    }
+    let app = a.require_app("token-example").unwrap();
+    for svc in [&b, &c] {
+        assert_eq!(svc.shared_mutation("save-app", &json!({"app":app})).await.0, 200);
+    }
+    let secret = "fixture-token-for-this-test-only-5571";
+    provider.issued.lock().unwrap().push(secret.to_owned());
+    let name = crate::marketplace::connections::credentials_name(&app);
+
+    // Desk keeps nothing for an integration it doesn't have, or under another credential's name.
+    assert_eq!(b.receive_token("studio-only", &name, secret).await.0, 409);
+    assert_eq!(b.receive_token("token-example", "another-credential", secret).await.0, 409);
+    let kept = b_vault.with_vault(move |v| Ok(v.named(&name)?.is_some())).await.unwrap();
+    assert!(!kept, "nothing kept on a refusal");
+    // Pasted on Studio for one Desk hasn't got: Desk's reason, naming Desk.
+    let (_, saved) = ask(&a, http::Method::POST, "studio-only/save-token", Some(json!({"token":secret,"computers":["Desk"]}))).await;
+    assert_eq!(saved["computers"][0]["state"], "failed");
+    assert_eq!(saved["computers"][0]["line"], "The integration hasn’t reached Desk yet.");
+
+    // Lab is older: its row can't be picked and says so; the sheet leaves it out.
+    let (_, card) = ask(&a, http::Method::GET, "token-example", None).await;
+    let lab = card["signIns"].as_array().unwrap().iter().find(|row| row["name"] == "Lab").unwrap().clone();
+    assert_eq!(lab["pick"], json!({"ticked":false,"enabled":false}));
+    assert_eq!(lab["line"], "It can keep sign-ins once its Kuvo Code updates.");
+    assert_eq!(card["signedIn"]["action"]["title"], "Sign In on 2 Computers");
+    // Asked anyway, it answers at once and is never sent it; Desk, named twice, is sent it once.
+    network.tokens_sent.lock().unwrap().clear();
+    let (_, saved) = ask(&a, http::Method::POST, "token-example/save-token", Some(json!({"token":secret,"computers":["Lab","Desk","Desk"]}))).await;
+    assert_eq!(saved["computers"].as_array().unwrap().len(), 2);
+    assert_eq!(saved["computers"][0]["line"], "Lab takes a token from here once its Kuvo Code updates.");
+    assert_eq!(saved["computers"][1]["state"], "signed-in");
+    assert_eq!(*network.tokens_sent.lock().unwrap(), ["Desk"]);
+    a_relay.stop().await;
+    b_relay.stop().await;
+    c_relay.stop().await;
+    server.abort();
+}
+
+/// A token the service takes from Studio, but that Lab can't check from where it is (a network or
+/// address rule there): Desk keeps it, and only Lab's row says why, in words naming it (#5571).
+#[tokio::test]
+async fn a_computer_whose_own_check_fails_is_the_only_row_that_does() {
+    let root = tempfile::tempdir().unwrap();
+    let network = Arc::new(Network {
+        computers: Default::default(),
+        lab_away: AtomicBool::new(false),
+        legacy_lab: AtomicBool::new(false),
+        cant_keep_lab: AtomicBool::new(false),
+        keys: Default::default(),
+        removal_reply: Default::default(),
+        tokens_sent: Default::default(),
+    });
+    let (provider, client, server) = provider().await;
+    // (Lab's own way to the service leads nowhere: through a proxy on a port nothing listens on.)
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let nowhere = reqwest::Client::builder().proxy(reqwest::Proxy::all(format!("http://{closed}")).unwrap())
+        .add_root_certificate(reqwest::Certificate::from_pem(include_bytes!("test-tls/ca.pem")).unwrap())
+        .timeout(Duration::from_secs(5)).build().unwrap();
+    let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (b, b_vault, b_relay) = computer(root.path(), "Desk", network.clone(), client, None).await;
+    let (c, c_vault, c_relay) = computer(root.path(), "Lab", network.clone(), nowhere, None).await;
+    let (status, added) = ask(&a, http::Method::POST, "custom", Some(json!({"title":"Token example","url":format!("{}/mcp", provider.origin),"auth":"token"}))).await;
+    assert_eq!(status, 200, "{added}");
+    let app = a.require_app("token-example").unwrap();
+    for svc in [&b, &c] {
+        assert_eq!(svc.shared_mutation("save-app", &json!({"app":app})).await.0, 200);
+    }
+    let secret = "fixture-token-for-this-test-only-5571";
+    provider.issued.lock().unwrap().push(secret.to_owned());
+    let (status, saved) = ask(&a, http::Method::POST, "token-example/save-token", Some(json!({"token":secret,"computers":["Desk","Lab"]}))).await;
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!(saved["computers"][0], json!({"computer":"Desk","name":"Desk","state":"signed-in","words":"Signed in"}));
+    assert_eq!(saved["computers"][1]["state"], "failed");
+    assert_eq!(saved["computers"][1]["line"], "Lab couldn’t reach Token example to check the token.");
+    let name = crate::marketplace::connections::credentials_name(&app);
+    for (vault, kept) in [(&b_vault, true), (&c_vault, false)] {
+        let name = name.clone();
+        assert_eq!(vault.with_vault(move |v| Ok(v.named(&name)?.is_some())).await.unwrap(), kept);
+    }
+    a_relay.stop().await;
+    b_relay.stop().await;
+    c_relay.stop().await;
+    server.abort();
+}
+
+fn walkdir(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() { folders.push(path) } else { files.push(path) }
+        }
+    }
+    files
 }

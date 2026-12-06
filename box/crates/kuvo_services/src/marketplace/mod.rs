@@ -21,13 +21,12 @@ use crate::{
     vault::Resident as VaultResident,
 };
 
-pub const FEATURES: &[&str] = &["marketplace", "marketplace.skills.remove", "marketplace.integrations", "marketplace.sign-in-all", "marketplace.app-snapshot", "marketplace.skills.add-to-kuvo", "marketplace.skills.editor", "marketplace.remote-sign-in"];
+pub const FEATURES: &[&str] = &["marketplace", "marketplace.skills.remove", "marketplace.integrations", "marketplace.sign-in-all", "marketplace.app-snapshot", "marketplace.skills.add-to-kuvo", "marketplace.skills.editor", "marketplace.remote-sign-in", "marketplace.token-copies"];
 
 pub struct ResidentMarketplace {
     pub service: Arc<routes::MarketplaceService>,
     relay: Option<connections::RelayServer>,
     projection: tokio::task::JoinHandle<()>,
-    presence: tokio::task::JoinHandle<()>,
 }
 
 impl ResidentMarketplace {
@@ -58,7 +57,7 @@ impl ResidentMarketplace {
         ));
         let connections = Arc::new(connections::Connections::new(
             installations.clone(),
-            vault,
+            vault.clone(),
             config.clone(),
             computer_name.clone(),
         ));
@@ -83,6 +82,18 @@ impl ResidentMarketplace {
             peers,
         ));
         routes::register(routes, service.clone());
+        // A token another computer sends for one of these integrations is kept here, in this
+        // computer's own vault, as one entered here would be (#5571).
+        let keeper = Arc::downgrade(&service);
+        vault.keep_tokens_with(Arc::new(move |app, name, token| {
+            let keeper = keeper.clone();
+            Box::pin(async move {
+                match keeper.upgrade() {
+                    Some(service) => service.receive_token(&app, &name, &token).await,
+                    None => (503, "Integrations aren’t ready on this computer yet.".into()),
+                }
+            })
+        }));
         let bg = service.clone();
         let mut watches = FileSet::new(WatchHub::default());
         watches.set_files(vec![
@@ -107,23 +118,16 @@ impl ResidentMarketplace {
                 previous = recheck(&bg, previous, force).await;
             }
         });
-        let svc = service.clone();
-        let presence = tokio::spawn(async move {
-            let observed = svc.clone();
-            svc.peers.watch_presence(Box::new(move || observed.observe_presence())).await;
-        });
         Self {
             service,
             relay,
             projection,
-            presence,
         }
     }
 
     pub async fn stop(self) {
         self.service.editor.stop_all();
         self.projection.abort();
-        self.presence.abort();
         if let Some(relay) = self.relay {
             relay.stop().await;
         }

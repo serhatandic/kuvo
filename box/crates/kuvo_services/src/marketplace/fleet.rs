@@ -29,6 +29,7 @@ pub(in crate::marketplace) struct Connection {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct ComputerConnection {
     pub key: String,
     pub name: String,
@@ -36,6 +37,9 @@ pub(super) struct ComputerConnection {
     pub connection: Connection,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     skipped: bool,
+    /// Not picked for this sign-in (#5571): the walk passes it by.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    left_out: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -71,6 +75,65 @@ pub(super) struct SignInAll {
     cancel_pending: Option<String>,
     #[serde(skip)]
     revision: String,
+    /// The computers to walk, in turn, as the walk started: its "1 of 3".
+    #[serde(skip)]
+    walk: Vec<String>,
+}
+
+fn walkable(row: &ComputerConnection) -> bool {
+    !row.skipped && !row.left_out && !row.connection.removed
+        && matches!(row.connection.state, ConnectionState::NotSignedIn | ConnectionState::Refused | ConnectionState::WaitingForIntegration)
+}
+
+impl SignInAll {
+    /// The answer, with the walk in words (#5571): the step under way and the one after it, or how
+    /// it ended.
+    fn answer(&self) -> Value {
+        let mut value = json!(self);
+        let name = |key: &str| self.computers.iter().find(|row| row.key == key).map_or_else(|| key.to_owned(), |row| row.name.clone());
+        if let Some(current) = &self.current {
+            let at = self.walk.iter().position(|key| *key == current.computer);
+            let total = self.walk.len().max(1);
+            value["step"] = json!(format!("Signing in for {} · {} of {total}", name(&current.computer), at.map_or(1, |at| at + 1)));
+            let after = at.map_or(&self.walk[..0], |at| &self.walk[at + 1..]);
+            if let Some(next) = after.iter().find(|key| self.computers.iter().any(|row| row.key == **key && walkable(row))) {
+                value["next"] = json!(format!("Next: {}", name(next)));
+            }
+        }
+        if self.state == FlowState::Finished {
+            let (words, all_in) = self.done_words();
+            value["done"] = json!(words);
+            value["doneTone"] = json!(if all_in { "good" } else { "warning" });
+        }
+        value
+    }
+
+    /// "All signed in", or what's left and why: "2 left: refused on hetzner, skipped on lab".
+    fn done_words(&self) -> (String, bool) {
+        let left: Vec<&ComputerConnection> = self.computers.iter()
+            .filter(|row| !row.left_out && !row.connection.removed && row.connection.state != ConnectionState::Connected)
+            .collect();
+        if left.is_empty() {
+            return ("All signed in".into(), true);
+        }
+        let mut reasons: Vec<(&str, Vec<&str>)> = Vec::new();
+        for row in &left {
+            let why = match row.connection.state {
+                ConnectionState::Refused => "refused",
+                _ if row.skipped => "skipped",
+                ConnectionState::Away => "away",
+                ConnectionState::Locked => "vault locked",
+                ConnectionState::Unavailable | ConnectionState::WaitingForIntegration => "can’t sign in yet",
+                _ => "not signed in",
+            };
+            match reasons.iter_mut().find(|(each, _)| *each == why) {
+                Some((_, list)) => list.push(&row.name),
+                None => reasons.push((why, vec![&row.name])),
+            }
+        }
+        let parts: Vec<String> = reasons.iter().map(|(why, list)| format!("{why} on {}", checklist::names(list))).collect();
+        (format!("{} left: {}", left.len(), parts.join(", ")), false)
+    }
 }
 
 pub(super) type FleetFlows = Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<SignInAll>>>>>;
@@ -150,11 +213,11 @@ impl MarketplaceService {
 
     pub(super) async fn sign_in_on(&self, app: &InstalledApp, computer: &str) -> (u16, Value) {
         let Some(c) = self.peers.computers(&self.computer_name).into_iter().find(|c| c.key == computer) else { return no(404, "That computer is no longer in your setup."); };
-        if app.auth != "oauth" { return no(400, "Enter the service’s token on that computer."); }
+        if app.auth != "oauth" { return no(400, "This integration takes a token: paste it on the sign-in sheet."); }
         if c.here {
             return self.connections.start_sign_in(app).await.map_or_else(conn_pair, |v| (200, v));
         }
-        if !c.supports_remote_sign_in { return no(409, "Update Kuvo on that computer to sign in for it from here."); }
+        if !c.supports_remote_sign_in { return no(409, &format!("{} can be signed in from here once its Kuvo Code updates.", c.name)); }
         let Some(port) = self.connections.relay_port() else { return no(503, "The sign-in return service is starting."); };
         let (status, answer) = self.on_computer(&c, "remote-start", app, json!({"port":port})).await;
         if status != 200 { return (status, answer); }
@@ -166,7 +229,7 @@ impl MarketplaceService {
 
     pub(super) async fn sign_out_on(&self, app: &InstalledApp, computer: &str) -> (u16, Value) {
         let Some(c) = self.peers.computers(&self.computer_name).into_iter().find(|c| c.key == computer) else { return no(404, "That computer is no longer in your setup."); };
-        if !c.supports_remote_sign_in { return no(409, "Update Kuvo on that computer to sign out for it from here."); }
+        if !c.supports_remote_sign_in { return no(409, &format!("{} can be signed out from here once its Kuvo Code updates.", c.name)); }
         self.on_computer(&c, "remote-sign-out", app, json!({})).await
     }
 
@@ -215,13 +278,16 @@ impl MarketplaceService {
     }
 
     pub(super) async fn all_connections(&self, app: &InstalledApp) -> Vec<ComputerConnection> {
-        let computers = self.observed_computers();
+        // (This computer first, then the others in the setup's order: every row lists them so.)
+        let mut computers = self.peers.computers(&self.computer_name);
+        computers.sort_by_key(|c| !c.here);
         futures_util::future::join_all(computers.iter().map(|c| async move {
             ComputerConnection {
                 key: c.key.clone(),
                 name: c.name.clone(),
                 connection: self.computer_connection(app, c).await,
                 skipped: false,
+                left_out: false,
             }
         }))
         .await
@@ -270,20 +336,33 @@ impl MarketplaceService {
             *slot = None;
         }
         if action == "start" {
+            // Only the computers picked, where the client says which (an older one walks them all).
+            let picked: Option<HashSet<&str>> = body["computers"].as_array().map(|list| list.iter().filter_map(Value::as_str).collect());
             if let Some(flow) = slot.as_ref().filter(|f| f.state == FlowState::Running) {
-                return (200, json!(flow));
+                // (One under way for other computers: it isn't taken for the ones picked now.)
+                let walking: HashSet<&str> = flow.walk.iter().map(String::as_str).collect();
+                if picked.as_ref().is_some_and(|picked| *picked != walking) {
+                    return no(409, "A sign-in for this integration is already under way. Finish or stop it first.");
+                }
+                return (200, flow.answer());
             }
+            let mut computers = self.all_connections(app).await;
+            for row in &mut computers {
+                row.left_out = picked.as_ref().is_some_and(|picked| !picked.contains(row.key.as_str()));
+            }
+            let walk = computers.iter().filter(|row| walkable(row)).map(|row| row.key.clone()).collect();
             let mut flow = SignInAll {
                 attempt: random_uuid_v4(),
                 state: FlowState::Running,
-                computers: self.all_connections(app).await,
+                computers,
                 current: None,
                 cancel_pending: None,
                 expires: now + Duration::from_secs(30 * 60),
                 revision: connection_revision(app),
+                walk,
             };
             self.advance_sign_in(app, &mut flow).await;
-            let answer = json!(flow);
+            let answer = flow.answer();
             *slot = Some(flow);
             return (200, answer);
         }
@@ -295,7 +374,7 @@ impl MarketplaceService {
         };
         flow.expires = now + Duration::from_secs(30 * 60);
         if flow.state != FlowState::Running {
-            return (200, json!(flow));
+            return (200, flow.answer());
         }
         let Some(current) = flow.current.clone() else {
             if action == "cancel" {
@@ -305,7 +384,7 @@ impl MarketplaceService {
             } else {
                 return no(400, "Choose a sign-in action.");
             }
-            return (200, json!(flow));
+            return (200, flow.answer());
         };
         let computer = self
             .peers
@@ -324,7 +403,7 @@ impl MarketplaceService {
             .expect("current computer is in the list");
         if action == "cancel" || action == "skip" {
             if action == "skip" && body["computer"] != current.computer {
-                return (200, json!(flow));
+                return (200, flow.answer());
             }
             if let Some(c) = &computer
                 && current.sign_in.is_some()
@@ -349,7 +428,7 @@ impl MarketplaceService {
                 }
                 self.advance_sign_in(app, flow).await;
             }
-            return (200, json!(flow));
+            return (200, flow.answer());
         }
         if action != "next" {
             return no(400, "Choose a sign-in action.");
@@ -358,7 +437,7 @@ impl MarketplaceService {
         // existing /finish route (earlier peers). Progress only advances when
         // the target reports its completed attempt.
         if body["computer"] != current.computer {
-            return (200, json!(flow));
+            return (200, flow.answer());
         }
         if let Some(c) = &computer
             && c.available
@@ -367,7 +446,7 @@ impl MarketplaceService {
                 let (status, result) = if let Some(reply) = self.connections.remote_action(app, attempt, "status", None).await { reply }
                     else { self.on_computer(c, "status", app, json!({"attempt":attempt})).await };
                 if status == 200 && result["state"] != "connected" {
-                    return (200, json!(flow));
+                    return (200, flow.answer());
                 }
                 row.connection = self.computer_connection(app, c).await;
                 if row.connection.state == ConnectionState::Refused
@@ -382,7 +461,7 @@ impl MarketplaceService {
                     row.connection.state,
                     ConnectionState::NotSignedIn | ConnectionState::Refused
                 ) {
-                    return (200, json!(flow));
+                    return (200, flow.answer());
                 }
             }
         } else {
@@ -390,13 +469,13 @@ impl MarketplaceService {
         }
         flow.current = None;
         self.advance_sign_in(app, flow).await;
-        (200, json!(flow))
+        (200, flow.answer())
     }
 
     async fn advance_sign_in(&self, app: &InstalledApp, flow: &mut SignInAll) {
         let computers = self.peers.computers(&self.computer_name);
         for row in &mut flow.computers {
-            if row.skipped || row.connection.removed {
+            if row.skipped || row.left_out || row.connection.removed {
                 continue;
             }
             // A computer may have been signed in or opted out since the
@@ -460,7 +539,7 @@ impl MarketplaceService {
         if !flow
             .computers
             .iter()
-            .any(|r| !r.skipped && r.connection.state == ConnectionState::WaitingForIntegration)
+            .any(|r| !r.skipped && !r.left_out && r.connection.state == ConnectionState::WaitingForIntegration)
         {
             flow.state = FlowState::Finished;
         }
