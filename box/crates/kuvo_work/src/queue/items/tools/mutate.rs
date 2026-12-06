@@ -490,7 +490,7 @@ impl Writer {
             mut docs,
             mut row,
             staged,
-            compaction,
+            mut compaction,
             operation,
         } = prepared
         else {
@@ -506,6 +506,7 @@ impl Writer {
             .map_err(storage_refusal)?;
         if let Some(number) = allocated.first() {
             row["number"] = (*number).into();
+            compaction.numbered(&all);
         }
         let writer = self.clone();
         tokio::task::spawn_blocking(move || {
