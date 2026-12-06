@@ -179,7 +179,9 @@ describe("a client with no rules of its own", () => {
     await queued(session, queue => queue.items?.some(each => each.id === "msg_thinAfterStop"), "the queued message");
     const stopped = await client.stop(session);
     assert.equal(stopped.status, 200, stopped.text);
-    await turnEnded(session, "interrupted");
+    // The turn's end, in the box's words.
+    const end = draw.conversation(await turnEnded(session, "interrupted"))[0];
+    assert.deepEqual([end.line, end.tone], ["Stopped", "quiet"]);
     // (Paused, by the box's flag: it sends no words for it, #5616.)
     const held = draw.queue(await queued(session, queue => queue.paused === true, "the queue held"));
     assert.equal(held.paused, true);
@@ -188,6 +190,29 @@ describe("a client with no rules of its own", () => {
     codex.script("Then this", [words("r1", "Resumed.")]);
     assert.equal((await client.resume(session)).status, 200);
     await opened(session, open => says(open, "Resumed."), "the held message answered");
+  });
+
+  test("words a turn's end, a running turn and a group of tool steps from the box alone", { timeout: 90000 }, async () => {
+    const session = await start();
+    const ran = (id, command) => [
+      item("item/started", { type: "commandExecution", id, command }),
+      item("item/completed", { type: "commandExecution", id, command, status: "completed", exitCode: 0, aggregatedOutput: "ok" }),
+    ];
+    codex.script("Look around", [...ran("g1", "ls"), ...ran("g2", "pwd"), words("g3", "Looked."), { until: "thin-words-go" }]);
+    await send(session, "msg_thinWords", "Look around");
+    // While it runs: its row's words, as the box says them.
+    const running = await opened(session, open => open.running === true && says(open, "Looked."), "its turn running with its words");
+    assert.ok(draw.working(running)?.length > 0, JSON.stringify(running.workingTitle));
+    // The two commands it ran before its words: one group, counted by the box.
+    const groups = draw.conversation(running).flatMap(row => row.groups ?? []);
+    assert.deepEqual(groups.map(group => group.line), ["Ran 2 commands"]);
+    codex.go("thin-words-go");
+    // Its end: a finished turn, which the box says nothing of (a stopped one's words are below);
+    // nothing runs, so no working row.
+    const ended = await turnEnded(session);
+    const end = draw.conversation(ended)[0];
+    assert.deepEqual([end.type, end.line], ["idle", null]);
+    assert.equal(draw.working(ended), undefined);
   });
 
   test("sees a permission ask on its card and answers it with a choice the card offers", { timeout: 90000 }, async () => {
@@ -452,9 +477,9 @@ describe("a client with no rules of its own", () => {
   // What a client still can't do without deciding it itself: logic still living in the app, each
   // with the Work Queue item that moves it to the box.
   for (const [what, item] of [
-    ["words a turn's end, a running turn and a group of tool steps from the box alone", "#5615"],
     ["offers Steer, Send Now or Send on each waiting message as the box says, and its refusals in the box's words", "#5616"],
     ["answers a permission card with Return and Escape as the box marks them", "#5617"],
+    ["draws a group of tool steps cut by a page, and steps heard as they go, as the box groups and counts them", "#5636"],
     ["names an untitled conversation and a project, and draws Chats and Pinned as the box cuts them", "#5618"],
     ["draws Settings › Accounts, Models and Usage from kuvo/settings, every word the box's", "#5620"],
     ["says where the setup's update stands, each computer's status and who can become main, in the box's words", "#5621"],

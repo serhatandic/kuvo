@@ -264,6 +264,7 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
                         None => {}
                     }
                     engine.tool_words.fill_page(&engine, session_tail.map(|(session, _, _, _)| session), &mut page).await;
+                    crate::conversation::turn_words::fill(&mut page);
                 }
                 let mut reply = Reply::json(status, page);
                 reply.headers = headers;

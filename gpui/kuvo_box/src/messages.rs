@@ -114,8 +114,9 @@ pub enum Message {
     System(Note),
     /// A command you ran yourself in the conversation's folder.
     Shell(ShellRun),
-    /// The end of a turn, and how it went (`succeeded`, `failed`, `interrupted`).
-    Idle { id: String, time: Time, outcome: String },
+    /// The end of a turn, and how it went (`succeeded`, `failed`, `interrupted`), with what its
+    /// box says of it (`end`: none from a box before #5615).
+    Idle { id: String, time: Time, outcome: String, end: Option<TurnEnd> },
     /// Anything else (a switch of mode or model, a summary, a kind from a newer engine): kept by
     /// its id, type and time, with all it said.
     Other { id: String, kind: String, time: Time, raw: Value },
@@ -222,6 +223,38 @@ pub struct News {
     pub group: Option<String>,
 }
 
+/// A turn's end, as its box words it (#5615): its line (none where it shows nothing) and its tone
+/// (`danger`, `quiet`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnEnd {
+    pub line: Option<String>,
+    pub tone: Option<String>,
+}
+
+/// How a step that stopped with an error says so, in its box's words (`kuvo.stopped`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Stopped {
+    pub title: String,
+    pub line: String,
+}
+
+/// A group of the agent's tool steps, as its box groups them on a page (`kuvo.stepGroups`, #5615):
+/// its key, which of this step's parts are in it, and, where it folds, its counted line (`line`:
+/// every step; `done`: those finished). `partial`: it may go on from before the page, so its key
+/// and count are the page's alone.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct StepGroup {
+    pub key: String,
+    #[serde(default)]
+    pub parts: Vec<usize>,
+    #[serde(default)]
+    pub line: Option<String>,
+    #[serde(default)]
+    pub done: Option<String>,
+    #[serde(default)]
+    pub partial: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Step {
     pub id: String,
@@ -247,6 +280,26 @@ impl Step {
     pub fn posted(&self) -> Option<Posted> {
         let posted = self.metadata.as_ref()?.get("kuvo")?.get("posted")?.clone();
         serde_json::from_value(posted).ok()
+    }
+
+    /// How it stopped with an error, as its box words it (`kuvo.stopped`). None from a box before
+    /// #5615.
+    pub fn stopped(&self) -> Option<Stopped> {
+        let stopped = self.metadata.as_ref()?.get("kuvo")?.get("stopped")?.clone();
+        serde_json::from_value(stopped).ok()
+    }
+
+    /// The groups its box put its tool steps in (`kuvo.stepGroups`), where it read them on a page.
+    /// None from a box before #5615, and for a step heard only as it went, not read yet.
+    pub fn step_groups(&self) -> Option<Vec<StepGroup>> {
+        let groups = self.metadata.as_ref()?.get("kuvo")?.get("stepGroups")?.clone();
+        serde_json::from_value(groups).ok()
+    }
+
+    /// The group its box put part `n` in, where it did. (Not one that may go on from before the
+    /// page it was read on: its key and count are that page's, and change as the page moves on.)
+    pub fn group_of(&self, n: usize) -> Option<StepGroup> {
+        self.step_groups()?.into_iter().find(|group| group.parts.contains(&n)).filter(|group| !group.partial)
     }
 }
 
@@ -452,6 +505,11 @@ impl<'de> Deserialize<'de> for Message {
                     id: raw.get("id").and_then(Value::as_str).unwrap_or("").to_owned(),
                     time: serde_json::from_value(raw.get("time").cloned().unwrap_or(Value::Null)).unwrap_or_default(),
                     outcome: raw.get("outcome").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    // (A box that words it says `line` always: `null` where it shows nothing.)
+                    end: raw.get("line").map(|line| TurnEnd {
+                        line: line.as_str().filter(|line| !line.trim().is_empty()).map(str::to_owned),
+                        tone: raw.get("tone").and_then(Value::as_str).map(str::to_owned),
+                    }),
                 },
                 _ => Message::Other {
                     id: raw.get("id").and_then(Value::as_str).unwrap_or("").to_owned(),
@@ -577,6 +635,9 @@ pub struct Opened {
     on: Option<crate::sessions::OnComputer>,
     #[serde(default)]
     parts: Vec<OpenedParts>,
+    /// What its row says while a turn runs (#5615): none from a box before it.
+    #[serde(default, rename = "workingTitle")]
+    pub working_title: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -635,6 +696,9 @@ pub struct Conversation {
     /// Oldest first: the newest read, and any earlier pages read before them.
     pub messages: Vec<Message>,
     pub running: bool,
+    /// What its row says while a turn runs, as its box words it (`workingTitle` where it's
+    /// opened in one answer, #5615): none from a box that doesn't.
+    pub working_title: Option<String>,
     /// The way back to messages before these, while there may be some.
     pub earlier: Option<String>,
     /// Its computer isn't answering: these are its last copy, as the client's own box kept it.
@@ -724,6 +788,7 @@ impl Conversation {
             place,
             messages: Vec::new(),
             running: false,
+            working_title: None,
             earlier: None,
             away: None,
             wake: None,

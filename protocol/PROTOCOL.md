@@ -625,10 +625,21 @@ counts.
 Every word a client shows comes from the box, drawn unchanged: a step's `title` and `doing` and its
 failure `line`; a computer's `title`, `detail` and `notice`; account and service titles; a model's
 `refusal` and `action`; approval options' `title` and `detail`; update lines; a summary's `title` and `workingTitle`. A client acts on the
-values (`reach`, `working`, `state`), never on the words. Every client groups tool steps the same
-way: the steps between two blocks of agent words form one group, a group of two or more folds to a
-counted line, and a failed step still shows. A write that sends `was` gets `409` if the session
-changed since it was read.
+values (`reach`, `working`, `state`), never on the words. A write that sends `was` gets `409` if
+the session changed since it was read.
+
+A conversation's page says what a client would otherwise word or count (#5615). A turn's end
+(`idle`) has `line` and `tone` (`danger`, `quiet`), both `null` where it shows nothing; a step
+that stopped with an error has `metadata.kuvo.stopped: {title, line}`. A page's tool steps and
+thinking are grouped in `metadata.kuvo.stepGroups` on each row a group reaches: `{key, parts, line?,
+done?}`, `parts` being which of the row's `content` are in it. A group with `line` folds to it
+(`done` counts the finished steps, for while one is under way); a failed step still shows. A row
+read alone carries no groups. A group nothing on the page comes before says `partial`: it may go
+on from before the page, and its key and count are the page's. A client draws it as the page says;
+one that joins pages joins it to the steps before it (that rule moves to the box with #5636). `kuvo/sessions/:session/open` says `workingTitle` for a running
+turn's row. A client draws these; where a box sends none (before #5615), the steps between two
+blocks of agent words form one group, and a group of two or more tool steps folds to a counted
+line.
 
 A successful `start_session` tool step carries optional `startedSession: {session, title, computer:
 {id, name}}`, naming the session it made and the computer it was started on (id is its computer

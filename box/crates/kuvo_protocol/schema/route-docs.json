@@ -1166,7 +1166,7 @@
     },
     "GET kuvo/agents/api/session/:id/message": {
       "area": "sessions",
-      "description": "The transcript of a coding-agent session, kept in the same format across box updates. Each of your messages says `attachments`: the files it carries, named, kinded and placed by the box, each with the `uri` a client opens it by where the box keeps it on disk (null for one carried in the message, whose `file` holds its bytes; see `message_files.rs`); a row without them, or files without `uri`, is from an older box."
+      "description": "The transcript of a coding-agent session, kept in the same format across box updates. Each of your messages says `attachments`: the files it carries, named, kinded and placed by the box, each with the `uri` a client opens it by where the box keeps it on disk (null for one carried in the message, whose `file` holds its bytes; see `message_files.rs`); a row without them, or files without `uri`, is from an older box. A turn's end (`idle`) says `line` and `tone` (`danger`, `quiet`; both `null` where it shows nothing), a step that stopped with an error `metadata.kuvo.stopped` (`title`, `line`), and a page's tool steps are grouped in `metadata.kuvo.stepGroups` (PROTOCOL.md, “Words are the box's”); none from a box before #5615."
     },
     "POST kuvo/agents/api/session/:id/prompt": {
       "area": "sessions"
@@ -1301,7 +1301,7 @@
     },
     "GET kuvo/sessions/:session/open": {
       "area": "sessions",
-      "description": "A session opened in one answer: where it is (`place`, or `on` another computer), whether it runs, its newest page (`limit`, newest first), and the parts of your messages on it (`parts`, by message id and text). Another computer's is read there in one trip; while it's away, its last copy with `away`, as its messages are."
+      "description": "A session opened in one answer: where it is (`place`, or `on` another computer), whether it runs, its newest page (`limit`, newest first), and the parts of your messages on it (`parts`, by message id and text). Another computer's is read there in one trip; while it's away, its last copy with `away`, as its messages are. `workingTitle` is what a running turn's row says (“Working…”) where nothing more particular runs; none from a box before #5615. Its page carries the box's words for the conversation (PROTOCOL.md, “Words are the box's”)."
     },
     "GET kuvo/peer-session/:computer/:session/location": {
       "area": "sessions",
