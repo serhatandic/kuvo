@@ -8,7 +8,7 @@ use std::{
 };
 
 use kuvo_telemetry::{
-    Analytics, Config, SetupSwitch, Why,
+    Analytics, Config, OffTaken, SetupSwitch, Why,
     catalog::{self, *},
     classify,
     send::now_ms,
@@ -187,7 +187,9 @@ async fn turning_it_off_sends_one_last_event_then_nothing_and_clears_the_queue()
     let after = capture.requests();
     assert!(!folder.join("queue.jsonl").exists());
     assert!(!analytics.status().sending);
-    assert_eq!(std::fs::read_to_string(folder.join("switch.json")).unwrap().trim(), "{\"enabled\":false,\"noted\":true}");
+    let switch: Value = serde_json::from_slice(&std::fs::read(folder.join("switch.json")).unwrap()).unwrap();
+    assert_eq!((&switch["enabled"], &switch["noted"]), (&json!(false), &json!(true)), "{switch}");
+    assert!(switch["pendingOff"]["id"].is_u64(), "kept as pending until a setup takes it: {switch}");
     // On again: sends that it's back on.
     analytics.change(Some(true), false).await.unwrap();
     analytics.flush().await;
@@ -356,7 +358,7 @@ async fn an_idle_sender_makes_no_requests_and_takes_no_wakeups() {
     let folder = home.path().join("analytics");
     // An existing install: nothing waits to be sent.
     store::Store::new(folder.clone()).identity().unwrap();
-    store::Store::new(folder.clone()).set_local(None, true).unwrap();
+    store::Store::new(folder.clone()).set_local(None, true, None).unwrap();
     let (capture, url) = Capture::start(&[]).await;
     let (analytics, _) = Analytics::start(folder, config(&url, 180_000));
     assert!(analytics.status().sending);
@@ -380,16 +382,161 @@ async fn nothing_is_recorded_or_written_before_the_first_launch_note() {
     analytics.flush().await;
     // The setup's value, the note not shown yet, holds it too.
     let setup_id = "00112233445566778899aabbccddeeff".to_owned();
-    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: false, setup_id: setup_id.clone() });
+    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: false, setup_id: setup_id.clone(), revision: 1 });
     analytics.flush().await;
     assert_eq!(capture.requests(), 0);
     assert!(!folder.exists(), "nothing written: no IDs, queue, log or markers");
     // Shown on another of the setup's computers: this one starts.
-    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: true, setup_id: setup_id.clone() });
+    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: true, setup_id: setup_id.clone(), revision: 1 });
     analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
     analytics.flush().await;
     let events = capture.events();
     assert_eq!(names(&events), ["box_installed", "feature_used"], "what came before the note is gone");
     assert!(events.iter().all(|event| event["properties"]["setup_id"] == json!(setup_id)));
     assert!(folder.join("identity.json").exists() && folder.join("sent.log").exists());
+}
+
+/// #5603: turned off here while the main computer can't hear it, the "off" stays pending and holds
+/// against the setup's value, however new, until the main computer says which change took it and
+/// the value here has that change: across a restart, and when the note's Keep On reaches the
+/// setup. Then the setup's value holds again, and an "on" after it works.
+#[tokio::test]
+async fn an_off_here_holds_until_the_setups_value_here_has_taken_it() {
+    let (capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let setup_id = "00112233445566778899aabbccddeeff".to_owned();
+    let kept = |enabled: bool, revision: u64| SetupSwitch::Kept { enabled, noted: true, setup_id: setup_id.clone(), revision };
+    let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.setup_switch(kept(true, 3));
+    analytics.flush().await;
+    assert!(analytics.status().sending);
+    analytics.change(Some(false), false).await.unwrap();
+    // The main computer couldn't take it: the setup's value as it was comes again.
+    analytics.setup_switch(kept(true, 3));
+    analytics.flush().await;
+    let status = analytics.status();
+    let pending = status.pending_off.clone().expect("the off is pending");
+    assert_eq!(pending.taken, None);
+    assert!(!status.enabled && !status.sending, "{status:?}");
+    let before = capture.requests();
+    analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
+    analytics.record_app(vec![("update_now_shown".into(), serde_json::Map::new())]).unwrap();
+    analytics.flush().await;
+    // Keep On answered on another computer, or any newer value before the main computer took the
+    // off: still off here (no clock is compared).
+    for revision in [4, 1_000] {
+        analytics.setup_switch(kept(true, revision));
+        analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
+        analytics.flush().await;
+        assert!(!analytics.status().sending, "the setup's value {revision}");
+    }
+    drop(analytics);
+    ended.wait().await;
+
+    // After a restart it still holds, before and after the setup's value reaches it.
+    let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
+    assert_eq!(analytics.status().pending_off, Some(pending.clone()));
+    analytics.setup_switch(kept(true, 4));
+    analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
+    analytics.flush().await;
+    assert!(!analytics.status().sending);
+    // The main computer took another off (an earlier one of this computer's): not this one.
+    let change = |revision| OffTaken { setup_id: setup_id.clone(), revision };
+    analytics.taken(pending.id + 1, change(5));
+    analytics.flush().await;
+    assert_eq!(analytics.status().pending_off, Some(pending.clone()));
+    // It took this one, in change 5: off here until the value here is that change.
+    analytics.taken(pending.id, change(5));
+    analytics.flush().await;
+    assert_eq!(analytics.status().pending_off.and_then(|pending| pending.taken), Some(change(5)));
+    analytics.setup_switch(kept(true, 4));
+    analytics.flush().await;
+    assert!(!analytics.status().sending);
+    // Another setup's value (this computer moved to another setup), however new: still off here,
+    // and passed on again, to that setup.
+    let elsewhere = SetupSwitch::Kept { enabled: true, noted: true, setup_id: "ffeeddccbbaa99887766554433221100".into(), revision: 9 };
+    analytics.setup_switch(elsewhere);
+    analytics.flush().await;
+    assert!(!analytics.status().sending);
+    assert_eq!(analytics.status().pending_off.map(|pending| pending.taken), Some(None), "to be passed on again");
+    analytics.setup_switch(kept(true, 4));
+    analytics.taken(pending.id, change(5));
+    analytics.flush().await;
+    assert_eq!(capture.requests(), before, "nothing went while the off was pending");
+
+    // The setup's value has it: off everywhere, and no longer pending.
+    analytics.setup_switch(kept(false, 5));
+    analytics.flush().await;
+    assert_eq!(analytics.status().pending_off, None);
+    let switch: Value = serde_json::from_slice(&std::fs::read(folder.join("switch.json")).unwrap()).unwrap();
+    assert!(switch.get("pendingOff").is_none(), "{switch}");
+    // An "on" after it, from another computer: this one sends again.
+    analytics.setup_switch(kept(true, 6));
+    analytics.flush().await;
+    assert!(analytics.status().sending);
+    // An older value, read before and passed on late: an older "on" never replaces a newer value;
+    // an older "off" stops it all the same.
+    analytics.setup_switch(kept(false, 7));
+    analytics.setup_switch(kept(true, 6));
+    analytics.flush().await;
+    assert!(!analytics.status().sending, "an older on replaced a newer off");
+    analytics.setup_switch(kept(true, 8));
+    analytics.setup_switch(kept(false, 7));
+    analytics.flush().await;
+    assert!(!analytics.status().sending);
+}
+
+/// This computer's own switch unreadable: off, whatever the setup's value says (#5603: it may have
+/// held an "off" not yet taken).
+#[tokio::test]
+async fn an_unreadable_switch_here_is_off_against_the_setups_on() {
+    let (capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("switch.json"), b"{\"enabled\": false, \"pendingOff\": \"later\"}").unwrap();
+    let (analytics, _) = Analytics::start(folder, config(&url, 0));
+    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: true, setup_id: "00112233445566778899aabbccddeeff".into(), revision: 3 });
+    analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
+    analytics.flush().await;
+    assert!(!analytics.status().sending);
+    assert_eq!(capture.requests(), 0);
+}
+
+/// Turned off where its switch can't be written: off all the same, and pending (#5603).
+#[cfg(unix)]
+#[tokio::test]
+async fn an_off_that_cant_be_written_still_holds() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let analytics = noted(folder.clone(), config(&url, 0)).await;
+    assert!(analytics.status().sending);
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let changed = analytics.change(Some(false), false).await;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(changed.is_err(), "it says it couldn't be written");
+    let status = analytics.status();
+    assert!(!status.enabled && !status.sending && status.pending_off.is_some(), "{status:?}");
+}
+
+#[test]
+fn a_pending_off_holds_until_the_setups_value_has_the_change_that_took_it() {
+    use kuvo_telemetry::{OffTaken, PendingOff, pending_off_stands};
+    let id = || "00112233445566778899aabbccddeeff".to_owned();
+    let kept = |enabled, revision| SetupSwitch::Kept { enabled, noted: true, setup_id: id(), revision };
+    let waiting = PendingOff { id: 7, taken: None };
+    for setup in [SetupSwitch::Local, SetupSwitch::Unreadable, kept(true, 9), kept(false, 9), kept(true, u64::MAX)] {
+        assert!(pending_off_stands(&waiting, &setup), "not taken yet: {setup:?}");
+    }
+    let taken = PendingOff { id: 7, taken: Some(OffTaken { setup_id: id(), revision: 5 }) };
+    assert!(pending_off_stands(&taken, &SetupSwitch::Local));
+    assert!(pending_off_stands(&taken, &SetupSwitch::Unreadable));
+    assert!(pending_off_stands(&taken, &kept(true, 4)), "the value here is older than the change");
+    assert!(!pending_off_stands(&taken, &kept(false, 5)), "the value here has it");
+    assert!(!pending_off_stands(&taken, &kept(true, 6)), "an on after it");
+    let other = SetupSwitch::Kept { enabled: true, noted: true, setup_id: "f".repeat(32), revision: 99 };
+    assert!(pending_off_stands(&taken, &other), "another setup's value");
 }

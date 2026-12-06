@@ -12,6 +12,8 @@
 //
 // KUVO_BOX_BIN: the box both run. KUVO_TEST_CHROME_BUILD (optional): a Chrome for Testing build, as
 // a box keeps one (its `chromium-version` beside it), given to B as its browser, read only.
+// KUVO_TEST_ANALYTICS_URL (optional): a test's own capture server on this computer, where both
+// send their anonymous usage (in batches every 100 ms).
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
@@ -46,7 +48,9 @@ try {
   const { computer, leases, relay } = await bench({ after: (cleanup) => cleanups.push(cleanup) }, { agents: true });
   const chrome = process.env.KUVO_TEST_CHROME_BUILD;
   // (A shell with no profile to ask questions, whoever runs the tests.)
-  const shell = { SHELL: "/bin/bash", BASH_SILENCE_DEPRECATION_WARNING: "1" };
+  const capture = process.env.KUVO_TEST_ANALYTICS_URL;
+  const shell = { SHELL: "/bin/bash", BASH_SILENCE_DEPRECATION_WARNING: "1",
+    ...(capture ? { KUVO_TEST_ANALYTICS_URL: capture, KUVO_TEST_ANALYTICS_BATCH_MS: "100" } : {}) };
   const a = await computer("A", undefined, () => shell);
   const search = process.env.KUVO_TEST_BROWSER_SEARCH;
   const b = await computer("B", undefined, () => ({ ...shell, ...(chrome ? { KUVO_BROWSER_IDLE: "60", KUVO_BROWSER_TAB_IDLE: "3600", ...(search ? { KUVO_SEARCH: search } : {}) } : {}) }));

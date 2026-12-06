@@ -90,7 +90,7 @@ pub use actor::{
     QueueNumberAllocation, QueueNumberLease, QueueSetup, SetupHandle, SetupRuntime, UsageSetup, VaultCatalogChanges, VaultSetup,
     is_mac_home, transient_ssh_pairings,
 };
-pub use actor::analytics::{SetupAnalytics, Shared as SharedAnalytics};
+pub use actor::analytics::{AnalyticsChanged, SetupAnalytics, Shared as SharedAnalytics};
 pub use discovery::locate;
 pub use installer::carried::JoinedWork;
 pub use model::{Receipt, SharedKind};
