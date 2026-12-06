@@ -14,13 +14,17 @@ import { sessionOf } from "./engine.mjs";
 const skip = process.platform === "win32" ? "the browser doesn't run on native Windows" : false;
 
 test("an ask is listed in the conversation it's for, by its name, and an answer that fits it reaches the browser once", { timeout: 60000, skip }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await bench(t, { agents: true });
   const lab = await computer("Lab");
-  const { home, engine, env } = lab;
+  const { home, engine, env, agents } = lab;
   const run = path.join(home, "run");
-  // A subagent asks: it's filed in the conversation it works for.
-  engine.sessions.push(sessionOf({ id: "ses_lead", title: "Fixer", directory: path.join(home, "..", "work") }));
-  engine.sessions.push({ ...sessionOf({ id: "ses_sub", title: "A helper", directory: path.join(home, "..", "work") }), parentID: "ses_lead" });
+  // A subagent asks: it's filed in the conversation it works for. (Its conversations where the
+  // computer keeps them: the Rust box's coding agents (since 3f80eee65), an older release's engine.)
+  const directory = path.join(home, "..", "work");
+  agents.seed("ses_lead", { title: "Fixer", directory });
+  agents.seed("ses_sub", { title: "A helper", directory, parent: "ses_lead" });
+  engine.sessions.push(sessionOf({ id: "ses_lead", title: "Fixer", directory }));
+  engine.sessions.push({ ...sessionOf({ id: "ses_sub", title: "A helper", directory }), parentID: "ses_lead" });
   const ask = lab.connect(await lab.start().ready());
   // The browser's socket: what it's given, in order.
   const said = [];
