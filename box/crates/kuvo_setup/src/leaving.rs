@@ -294,6 +294,14 @@ pub struct Report {
 /// The startup entries' removal, as the keeper does it on each system.
 pub type Startup<'a> = &'a mut dyn FnMut() -> io::Result<()>;
 
+/// Nothing was removed, so Kuvo stays installed: without the mark its worker stopped it by, it
+/// starts again (its rescue job, or the next start) and its sheet says what stopped the removal.
+fn startable(places: &Places) {
+    if let Err(error) = files::remove_file_synced(&places.home.join("run/off")) {
+        eprintln!("Removing Kuvo: it stays marked off: {error}");
+    }
+}
+
 /// Carries the removal out once nothing of Kuvo's runs here: the startup entries first (by
 /// `startup`), then the sign-ins outside the folder, then the folder kept (Keep) or erased with
 /// what's beside it (All). `backup`: the verified pre-wipe backup point, where backups are on.
@@ -306,6 +314,7 @@ pub fn finish(places: &Places, choice: Choice, backup: Option<&Value>, startup: 
     // (Nothing is touched while anything of Kuvo's still runs here.)
     let running = crate::uninstall::live_processes(&records).map_err(io::Error::other)?;
     if !running.is_empty() {
+        startable(places);
         return Err(io::Error::other(format!(
             "Kuvo is still running here ({}), so nothing was removed.",
             running.join(", ")
@@ -313,6 +322,7 @@ pub fn finish(places: &Places, choice: Choice, backup: Option<&Value>, startup: 
     }
     files::write_secret(&places.home.join("run/off"), b"")?;
     if let Err(error) = startup() {
+        startable(places);
         return Err(io::Error::other(format!("Kuvo’s startup entries couldn’t be removed: {error}")));
     }
     // (The keys Kuvo keeps for the accounts it added go on both choices; the agents' own

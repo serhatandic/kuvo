@@ -249,6 +249,8 @@ fn nothing_is_removed_while_kuvo_still_runs_here() {
     // (A process of this test's own, recorded as Kuvo's keeper; stopped by its PID after.)
     let mut keeper = Command::new("sleep").arg("30").spawn().unwrap();
     write(&home.join("run/box.pid"), &keeper.id().to_string());
+    // (The worker tells the keeper to stop for good first.)
+    write(&home.join("run/off"), "");
     let startup = std::cell::Cell::new(false);
     let refused = leaving::finish(&scratch.places(Platform::Mac), Choice::All, None, &mut startup_noted(&startup));
     keeper.kill().unwrap();
@@ -257,6 +259,25 @@ fn nothing_is_removed_while_kuvo_still_runs_here() {
     let error = refused.unwrap_err().to_string();
     assert!(error.contains("still running"), "{error}");
     assert!(!startup.get(), "its startup entries stay");
+    assert!(home.join("data/opencode/auth.json").is_file(), "nothing was removed");
+    assert!(scratch.asked().is_empty(), "nothing was signed out");
+    assert!(!home.join("run/off").exists(), "Kuvo can start again and say why");
+}
+
+/// A crontab that can't be read, say: Kuvo is still there whole, so it can start again and say why.
+#[test]
+fn a_removal_whose_startup_entries_stay_leaves_kuvo_able_to_start() {
+    let scratch = Scratch::new();
+    let home = scratch.home();
+    write(&home.join("run/off"), "");
+    let refused = leaving::finish(&scratch.places(Platform::Linux), Choice::All, None, &mut || {
+        assert!(home.join("run/off").is_file(), "nothing starts it while its entries are removed");
+        Err(std::io::Error::other("the crontab can't be read"))
+    });
+
+    let error = refused.unwrap_err().to_string();
+    assert!(error.contains("the crontab can't be read"), "{error}");
+    assert!(!home.join("run/off").exists(), "Kuvo can start again and say why");
     assert!(home.join("data/opencode/auth.json").is_file(), "nothing was removed");
     assert!(scratch.asked().is_empty(), "nothing was signed out");
 }
