@@ -20,7 +20,7 @@ use kuvo_protocol::{
     routes::{
         get_kuvo_work_queue, get_kuvo_work_queue_events as events, get_kuvo_work_queue_items_item,
         get_kuvo_work_queue_items_item_files_name, get_kuvo_work_queue_refs,
-        post_kuvo_work_queue_refs,
+        post_kuvo_work_queue_refs, post_kuvo_work_queue_seen,
     },
 };
 use kuvo_server::{
@@ -189,6 +189,24 @@ pub async fn register(
         let name = decode(call.param("item"));
         let client = work_queue_client(&call.request.caller);
         async move { typed(here.item(name, client).await?) }
+    });
+
+    // The Work Queue opened on this computer: its rail's count starts again from now (#5622).
+    let here = reads.clone();
+    registry.register::<post_kuvo_work_queue_seen::Spec, _, _>(Access::Any, move |call| {
+        let here = here.clone();
+        let client = work_queue_client(&call.request.caller);
+        async move {
+            if !client {
+                return Err(Refusal::new(StatusCode::FORBIDDEN, "Only Kuvo Code on your computers or iPhone can do this."));
+            }
+            blocking(move || {
+                super::badge::open(&here.store, &super::badge::needs_you(&here.store.items()?))?;
+                Ok(json!({"badge": 0}))
+            })
+            .await
+            .and_then(typed)
+        }
     });
 
     let here = reads.clone();

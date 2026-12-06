@@ -97,3 +97,18 @@ fn a_question_waiting_shows_blue_over_grey_and_stays_on_the_open_area(cx: &mut T
     assert!(at.origin.x > icon.center().x && at.origin.y < icon.center().y, "at the icon's top-right: {at:?} on {icon:?}");
     assert!(at.bottom_right().x <= icon.bottom_right().x && at.origin.y >= icon.origin.y, "inside its tile: {at:?} on {icon:?}");
 }
+
+/// The rail's Work Queue count is the box's (#5622): it keeps when the Work Queue was last opened
+/// on its computer. Opening it tells the box, and the dot goes once the box counts none.
+#[gpui::test]
+fn the_queues_dot_is_the_boxs_count_and_opening_the_queue_tells_the_box(cx: &mut TestAppContext) {
+    let stand_in = quiet();
+    stand_in.queue_says("Nothing is open now.", 2);
+    let (_workspace, cx) = open(cx, stand_in.clone(), Area::Bots);
+    assert_eq!(dot(cx, "queue"), Some("needs-you"), "the box counts two, whatever this app last kept");
+    let at = bounds(cx, "rail-queue").expect("the Work Queue's button");
+    cx.simulate_click(at.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(stand_in.seen_at("POST", "kuvo/work-queue/seen").len(), 1);
+    assert_eq!(dot(cx, "queue"), None);
+}

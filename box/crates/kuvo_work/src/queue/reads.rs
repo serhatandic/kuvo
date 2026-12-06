@@ -111,6 +111,7 @@ impl Reads {
             &Seen::read(&self.store)?,
             &sessions,
             &Assignees::read(&self.store),
+            &super::labels::shown(&self.store, self.setup.queue_setup().as_ref())?,
         );
         Ok(answer)
     }
@@ -172,6 +173,8 @@ impl Reads {
         fields.insert("body".into(), "".into());
         fields.insert("told".into(), true.into());
         fields.insert("can".into(), can);
+        let labels = super::labels::shown(&self.store, self.setup.queue_setup().as_ref())?;
+        item["activity"] = view::activity(&item, all, &labels, jiff::Zoned::now().date());
         Ok(Some(item))
     }
 
