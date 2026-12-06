@@ -568,7 +568,16 @@ impl Resident {
                         // (`holder=1`; else it leaves the list, and that computer lets go of it
                         // when it's back).
                         let on_holder = matches!(change, super::copies::Edit::Change(..)) || call.request.path.split_once('?').is_some_and(|(_, query)| query.split('&').any(|pair| pair == "holder=1"));
-                        if on_holder && let Some(holder) = fleet.holder_elsewhere(&id) {
+                        // (A holder that's no longer one of your computers took the value with it:
+                        // the item can only leave the list.)
+                        let holder = fleet.holder_elsewhere(&id);
+                        if on_holder && holder.as_ref().is_some_and(|holder| !fleet.in_setup(holder)) {
+                            if matches!(change, super::copies::Edit::Change(..)) {
+                                Err(Error::refused(409, "The computer that kept it is no longer one of yours, and its value went with it. Delete it, or add it again."))?;
+                            }
+                            return typed::<R, 200>(fleet.edit(&resident, by, change).await?);
+                        }
+                        if on_holder && let Some(holder) = holder {
                             let given = match change {
                                 super::copies::Edit::Change(_, given) => Some(given),
                                 _ => None,

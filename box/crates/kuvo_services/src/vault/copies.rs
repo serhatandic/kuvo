@@ -513,6 +513,11 @@ impl Fleet {
         self.request_from(host, &request, &message).await
     }
 
+    /// Whether computer `key` (an item's holder) is still one of the setup's.
+    pub fn in_setup(&self, key: &str) -> bool {
+        decode_exact::<32>(key).is_some_and(|key| self.peers.view().roster.member(&key).is_some())
+    }
+
     /// The computer that alone keeps item `id`, where that's another one (its key).
     pub fn holder_elsewhere(&self, id: &str) -> Option<String> {
         let setup = self.setup.vault_setup()?;
@@ -527,15 +532,35 @@ impl Fleet {
         let key = decode_exact::<32>(holder).ok_or_else(offline)?;
         let view = self.peers.view();
         let name = view.roster.member(&key).map(|member| member.name.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| "The computer that keeps it".into());
+        // (Where it's kept stays as it is: a change from here never has the holder share its value.)
+        if given.as_ref().is_some_and(|given| given.contains_key("onlyHere")) {
+            return Err(Error::refused(400, format!("Where it’s kept can’t be changed from here: its value stays on {name}.")));
+        }
         let away = || Error::refused(503, format!("{name} isn’t answering, so nothing was changed. Try again once it’s back."));
-        if view.roster.member(&key).is_some() && !view.advertises(&key, HOLDER_CHANGES) && self.host(&key).is_some() {
+        if view.lacks(&key, HOLDER_CHANGES) {
             return Err(Error::refused(409, format!("{name} can take this change once its Kuvo Code updates, which it does by itself.")));
         }
         let host = self.host(&key).ok_or_else(away)?;
         let before = self.setup.vault_setup().and_then(|setup| Catalogue::of(&setup).ok()).and_then(|catalogue| catalogue.item(id).map(|item| item.revision.clone()));
         let request = token()?;
         let message = json!({"kind":"change","request":request,"id":id,"given":given,"by":by});
-        self.request_within(host, &request, &message, HOLDER_WAIT).await.map_err(|error| if error.status == 503 { away() } else { error })?;
+        // (Only where it was never reached is nothing changed for sure: once it has the change,
+        // it may still save it after this stops waiting.)
+        let (tx, rx) = oneshot::channel();
+        self.replies.lock().map_err(|_| offline())?.insert(request.clone(), (key, tx));
+        let answer = async {
+            self.send(host, &message).await.map_err(|_| away())?;
+            match tokio::time::timeout(HOLDER_WAIT, rx).await {
+                Ok(Ok((200, _))) => Ok(()),
+                Ok(Ok((status, words))) => Err(Error::refused(status, format!("{name} couldn’t save it. {words}"))),
+                _ => Err(Error::refused(504, format!("{name} has the change but hasn’t said it’s saved yet. Check again in a moment."))),
+            }
+        }
+        .await;
+        if let Ok(mut pending) = self.replies.lock() {
+            pending.remove(&request);
+        }
+        answer?;
         // (Its answer comes once the main has the change; this computer's copy follows.)
         let mut changes = self.setup.vault_catalog_changes();
         let _ = tokio::time::timeout(WAIT, async {
@@ -561,6 +586,9 @@ impl Fleet {
     /// Another computer asks for a change to an item only this one keeps: made here, as this
     /// computer's own edit.
     async fn change_held(&self, resident: &Arc<Resident>, id: String, given: Option<Map<String, Value>>, by: String) -> Result<()> {
+        if given.as_ref().is_some_and(|given| given.contains_key("onlyHere")) {
+            return Err(Error::refused(400, "Where it’s kept is changed only here."));
+        }
         let held = self.setup.vault_setup().and_then(|setup| Catalogue::of(&setup).ok()).and_then(|catalogue| catalogue.item(&id).and_then(|item| item.only_on_computer.clone()));
         if held.is_none() || held != self.here().ok() {
             return Err(Error::refused(409, "This computer doesn’t keep that item on its own."));

@@ -123,6 +123,18 @@ test("joined computers keep independent sealed copies, local-only items stay put
   assert.ok(await same(b.ask, privateItem.id, secret("dev-new")),"devbox keeps the new value");
   assert.equal(fs.existsSync(itemPath(main, privateItem.id)), false, "main never keeps it");
   assert.equal((await listed(primary)).find(item => item.id === privateItem.id).onlyOnComputer, b.key);
+  // Nothing asked from here makes devbox share it.
+  const shared_=await primary("PATCH",`${VAULT}/items/${privateItem.id}`,{onlyHere:false},header);
+  assert.equal(shared_.status,400,shared_.text);
+  assert.equal(fs.existsSync(itemPath(main, privateItem.id)), false);
+  assert.equal((await listed(primary)).find(item => item.id === privateItem.id).onlyOnComputer, b.key);
+  // Deleted from here, by devbox: gone from the list and from devbox's vault.
+  const spare=await add(desktop.ask, "Spare local", secret("spare-only"), true);
+  await until(async () => (await listed(primary)).some(item=>item.id===spare.id), "the spare item never reached main's list", 30000);
+  const removed=await primary("DELETE",`${VAULT}/items/${spare.id}?holder=1`,undefined,header);
+  assert.equal(removed.status,200,removed.text);
+  await until(async () => !(await listed(primary)).some(item=>item.id===spare.id) && !fs.existsSync(itemPath(b.other, spare.id)),
+    "the spare item stayed after devbox deleted it", 30000);
   const projectRow = pageRows.find(r=>r.id===`item-${shared.id}`).actions.find(a=>a.id==="who").form.fields.find(f=>f.id.startsWith("remote-project-"));
   assert.match(projectRow.line,/fixture-project · devbox/);
   assert.match(projectRow.can.why,/devbox/);

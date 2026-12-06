@@ -132,7 +132,8 @@ impl Vault {
                     }
                     Some("delete") if away => action["can"] = json!({ "why": format!("{holder} is away. It can be deleted once it’s back.") }),
                     Some("delete") => {}
-                    _ => action["can"] = json!({ "why": note }),
+                    _ if action["copies"].is_null() => action["can"] = json!({ "why": note }),
+                    _ => {}
                 }
             }
             changed(row);
