@@ -955,7 +955,7 @@ impl Writer {
             operation,
             digest,
             staged,
-            compaction,
+            mut compaction,
             body_changed,
         } = prepared
         else {
@@ -971,6 +971,7 @@ impl Writer {
             .map_err(storage_refusal)?;
         if let Some(number) = assigned.first() {
             item["number"] = (*number).into();
+            compaction.numbered(&all);
         }
         let writer = self.clone();
         tokio::task::spawn_blocking(move || {
@@ -1091,7 +1092,7 @@ impl Writer {
             let Some(reference) = writer.refs.parse(&name) else {
                 return Err(Refusal::new(StatusCode::NOT_FOUND, "There's no such item."));
             };
-            let (all, compaction) = writer.changes(now)?;
+            let (all, mut compaction) = writer.changes(now)?;
             if let Some(answer) = operation.as_deref().map(|operation| tools::kept_answer(&writer.store, &all, operation)).transpose()?.flatten() {
                 compaction.finish(&writer, now)?;
                 return Ok(answer);
@@ -1175,6 +1176,10 @@ impl Writer {
                 view::mutation(&response, &Assignees::read(&writer.store))
             };
             file.save(&writer.store).map_err(storage_refusal)?;
+            if matches!(removal, Removal::Restore) {
+                // Its number is live again: mentions of it that were unbound bind.
+                compaction.numbered(&all);
+            }
             compaction.finish(&writer, now)?;
             Ok(answer)
         })

@@ -33,6 +33,32 @@ pub(super) struct Compaction {
     sync_mentions: Option<std::collections::HashMap<String, u32>>,
 }
 
+impl Compaction {
+    fn new(expired: HashSet<String>, owners: Vec<String>) -> Self {
+        // No mention sync: an ordinary write gives out no number, so nothing unbound can bind.
+        // (A write that does says so, with `numbered`.)
+        Self {
+            expired,
+            owners,
+            sync_mentions: None,
+        }
+    }
+
+    /// The write gives out a number, or brings back an item that has one: after it, mentions of
+    /// that number bind to its item. `before` is the queue as it was, so only a number that is new
+    /// to it binds. The sync reads the whole queue, so it starts only here, and only while some
+    /// mention is still unbound (#5611).
+    pub(super) fn numbered(&mut self, before: &[Item]) {
+        self.sync_mentions = crate::queue::mentions::before_numbering(before);
+    }
+
+    /// Whether `finish` will bind mentions after the write.
+    #[cfg(test)]
+    fn syncs_mentions(&self) -> bool {
+        self.sync_mentions.is_some()
+    }
+}
+
 impl Writer {
     pub(super) fn fence(&self, family: Fence, id: &str) -> Result<Option<Fields>, Refusal> {
         RECEIPT
@@ -80,15 +106,7 @@ impl Writer {
                 true
             });
         }
-        let sync_mentions = crate::queue::mentions::before_numbering(&items);
-        Ok((
-            items,
-            Compaction {
-                expired,
-                owners,
-                sync_mentions,
-            },
-        ))
+        Ok((items, Compaction::new(expired, owners)))
     }
     /// Only the rows whose unbound index changed need writing. This
     /// runs on the disk worker, under the caller's existing queue lock.
@@ -187,5 +205,70 @@ fn prune(row: &mut Fields, ids: &HashSet<String>) -> bool {
         true
     } else {
         links.len() != before
+    }
+}
+
+#[cfg(test)]
+mod scenarios {
+    use super::*;
+    use crate::queue::mentions::{before_numbering, sync_indexes};
+
+    fn item(id: &str, number: u32, body: &str, mention: Option<Value>) -> Item {
+        let mut row = json!({
+            "id": id, "owner": "usr_you", "number": number, "title": id, "body": body,
+            "status": "todo", "order": number,
+            "created": {"at": 1, "by": {"user": true}}, "updated": {"at": 1, "by": {"user": true}},
+        });
+        if let Some(mention) = mention {
+            let targets: Vec<_> = mention["item"].as_str().into_iter().collect();
+            row["mentionIndex"] = json!({"body": [mention], "notes": [], "targets": targets});
+        }
+        Item::read("usr_you", &row).expect("a queue item")
+    }
+
+    fn queue(bound: bool) -> Vec<Item> {
+        let mention = if bound {
+            json!({"start": 4, "end": 9, "number": 9000, "item": "wqi_BBBBBBBBBBBBBBBBBBBB"})
+        } else {
+            json!({"start": 4, "end": 9, "number": 9000})
+        };
+        let mut items = vec![item("wqi_AAAAAAAAAAAAAAAAAAAA", 1, "See #9000", Some(mention))];
+        if bound {
+            items.push(item("wqi_BBBBBBBBBBBBBBBBBBBB", 9000, "The target", None));
+        }
+        items
+    }
+
+    #[test]
+    fn an_ordinary_write_does_not_read_the_whole_queue_again_for_an_unbound_mention() {
+        let items = queue(false);
+        assert!(
+            before_numbering(&items).is_some(),
+            "a saved mention of #9000 is unbound: this is what started the sync on every write"
+        );
+        let ordinary = Compaction::new(HashSet::new(), Vec::new());
+        assert!(!ordinary.syncs_mentions());
+    }
+
+    #[test]
+    fn a_write_that_gives_a_number_binds_a_mention_of_it() {
+        let items = queue(false);
+        let mut creating = Compaction::new(HashSet::new(), Vec::new());
+        creating.numbered(&items);
+        assert!(creating.syncs_mentions());
+        // The new item takes #9000: only a number new since `before` binds.
+        let mut after = items.clone();
+        after.push(item("wqi_BBBBBBBBBBBBBBBBBBBB", 9000, "The target", None));
+        let before = before_numbering(&items).expect("an unbound mention");
+        let bound = sync_indexes(&after, &before);
+        assert_eq!(bound.len(), 1);
+        assert_eq!(bound[0].0, 0, "the mentioning item's index is rewritten");
+    }
+
+    #[test]
+    fn a_number_given_with_nothing_unbound_syncs_nothing() {
+        let mut creating = Compaction::new(HashSet::new(), Vec::new());
+        creating.numbered(&queue(true));
+        assert!(!creating.syncs_mentions());
     }
 }

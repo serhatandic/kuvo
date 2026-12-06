@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- With a Work Queue mention of a number that no item has yet (like #9000), edits no longer read the whole queue a second time: only adding, importing or bringing back an item that takes a number does, and it still links the mention to that item. With 1,200 items each edit paid for that second read.
 - A computer waiting on its Keychain or Kuvo Helper (while Marketplace checks, keeps or removes an app's sign-in) no longer holds up other requests: those waits are made on the vault's own thread, where before a few of them could stall everything else the computer was doing until the Keychain answered.
 - A Work Queue item restored from an older backup opens again, with its files: one whose files were saved by an older version gave an error instead. Just after a restore, an item held for review is no longer shown as one that can't be kept while your main computer takes up the Work Queue again.
 - A busy computer keeps far fewer idle threads in the background (at most 64 for short file and disk work, where it once grew to hundreds), so it uses less CPU when idle. Long waits (adding a computer over SSH, backups, vault commands and the Keychain, deleting conversations, installing an agent's packages) no longer hold up that work, so a message you send still goes at once while they run. An agent's packages that stop downloading now give up after 15 minutes with "took too long. Try again." instead of waiting for good.
