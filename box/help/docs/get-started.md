@@ -14,7 +14,7 @@ Kuvo runs on Macs with Apple silicon, on macOS 26 or later.
 
 ## First launch
 
-Kuvo sets itself up on this Mac, then shows **Welcome to Kuvo**. Click **Get Started**.
+Kuvo sets itself up on this Mac, then shows **Welcome to Kuvo**, with a row for each coding agent: **Ready**, **Signed out** with **Sign In**, or **Not installed** with **Install**. Sign in or install from the row, then click **Continue**. With no agent installed yet, the card asks you to install one; click **Skip for now** to go on without one.
 
 If an earlier Kuvo Code was on this Mac, Kuvo first moves your sessions to the new Kuvo. This takes a few minutes.
 

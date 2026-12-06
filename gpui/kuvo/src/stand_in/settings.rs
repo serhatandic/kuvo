@@ -373,6 +373,33 @@ impl Settings {
         self.ended.clear();
     }
 
+    /// Each coding agent ready (installed and signed in), signed out (installed) or not installed,
+    /// by its own account's id (one not named isn't installed); the accounts added beside them go.
+    /// OpenCode is ready by its providers: they're signed out where it isn't ready.
+    pub fn agents_stand(&mut self, ready: &[&str], signed_out: &[&str]) {
+        self.agents.retain(|agent| !agent["id"].as_str().is_some_and(|id| id.contains('@')));
+        for agent in &mut self.agents {
+            let id = agent["id"].as_str().unwrap_or_default().to_owned();
+            let (is_ready, installed) = (ready.contains(&id.as_str()), ready.contains(&id.as_str()) || signed_out.contains(&id.as_str()));
+            let opencode = id == "opencode-agent";
+            agent["connections"] = if is_ready && !opencode { signed_in("sam@example.com", "oauth") } else { json!([]) };
+            agent["metadata"]["installed"] = json!(installed);
+            if let Some(metadata) = agent["metadata"].as_object_mut() {
+                metadata.remove("signInEnded");
+                if installed {
+                    metadata.remove("install");
+                } else {
+                    metadata.insert("install".into(), json!("npm install -g @stand-in/agent"));
+                }
+            }
+            if opencode && !is_ready {
+                for account in &mut self.engine {
+                    account["connections"] = json!([]);
+                }
+            }
+        }
+    }
+
     /// The plans that need you, as a box says them in `kuvo/setup/ready` (`needsYou`): those
     /// Accounts lists, not added beside an agent's own, whose sign-in ended or says something's
     /// wrong, the coding agents' first; none where a side can't say.
@@ -392,6 +419,37 @@ impl Settings {
             }
         }
         Some(needing)
+    }
+
+    /// The coding agents' accounts as the welcome's rows are made from (each with its name, and
+    /// `removed` where it was taken out here), and whether one of OpenCode's providers is signed in
+    /// (none where they can't be read); none where the agents can't be read.
+    pub fn welcome_agents(&mut self) -> Option<(Vec<Value>, Option<bool>)> {
+        let agents_query = |name: &str| (name == "agents").then(|| "1".to_owned());
+        let (status, said) = self.answer("GET", "kuvo/sign-in/accounts", &agents_query, &Value::Null, super::NAME, true)?;
+        if status != 200 {
+            return None;
+        }
+        let agents = said["accounts"]
+            .as_array()?
+            .iter()
+            .filter(|row| row["listed"] == true)
+            .filter_map(|row| {
+                let account = self.agents.iter().find(|each| each["id"] == row["id"])?;
+                let mut row = row.clone();
+                row["name"] = account["name"].clone();
+                if account["metadata"]["removed"] == true {
+                    row["removed"] = json!(true);
+                }
+                Some(row)
+            })
+            .collect();
+        let engine_ready = match self.answer("GET", "kuvo/sign-in/accounts", &|_| None, &Value::Null, super::NAME, true) {
+            Some((200, said)) => Some(said["accounts"].as_array().is_some_and(|accounts| accounts.iter().any(|row| row["listed"] == true && row["kind"] == "provider" && row["id"] != "github-work-queue" && row["state"] == "signedIn"))),
+            // (OpenCode's providers can't be read just now.)
+            _ => None,
+        };
+        Some((agents, engine_ready))
     }
 
     /// Every sign-in there is works: none has ended.

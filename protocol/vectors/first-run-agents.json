@@ -1,0 +1,148 @@
+{
+  "about": "The first run's coding agents, one row each (`kuvo/setup/ready`'s `welcome`, #5629): from the coding agents' accounts as Accounts describes them (each with its `name`, and `removed` for one taken out of Kuvo Code here) and whether any of OpenCode's providers is signed in (`engineReady`; null where they couldn't be read). Read by the box (kuvo_work, first_run_agents.rs) and the desktop app's stand-in box.",
+  "cases": [
+    {
+      "about": "Two ready, one signed out, three not installed: ready first, then signed out, then those to install behind their fold. An account added beside an agent's own isn't a row of its own, and one removed here isn't listed.",
+      "agents": [
+        { "id": "claude-code", "name": "Claude Code", "service": "claude", "state": "signedIn", "actions": [{ "id": "signInAgain", "label": "Sign In Again" }] },
+        { "id": "claude-code@w0rk", "name": "Claude Code · Work", "service": "claude", "state": "signedIn", "added": true, "actions": [] },
+        { "id": "codex-cli", "name": "Codex", "service": "codex", "state": "signedOut", "actions": [{ "id": "signIn", "label": "Sign In", "here": true }] },
+        { "id": "cursor", "name": "Cursor", "service": "cursor", "state": "notInstalled", "actions": [{ "id": "install", "label": "Install" }] },
+        { "id": "antigravity", "name": "Antigravity", "service": "antigravity", "state": "signedIn", "actions": [] },
+        { "id": "grok-cli", "name": "Grok", "service": "grok", "state": "notInstalled", "actions": [{ "id": "install", "label": "Install" }] },
+        { "id": "gemini-cli", "name": "Gemini CLI", "state": "notInstalled", "actions": [{ "id": "install", "label": "Install" }] },
+        { "id": "qwen", "name": "Qwen Code", "state": "signedOut", "removed": true, "actions": [{ "id": "install", "label": "Add" }] }
+      ],
+      "engineReady": false,
+      "welcome": {
+        "title": "Welcome to Kuvo",
+        "agents": [
+          { "id": "claude-code", "name": "Claude Code", "icon": "claude", "state": "ready", "words": "Ready" },
+          { "id": "antigravity", "name": "Antigravity", "icon": "antigravity", "state": "ready", "words": "Ready" },
+          { "id": "codex-cli", "name": "Codex", "icon": "codex", "state": "signedOut", "words": "Signed out", "action": { "id": "signIn", "label": "Sign In", "busy": "Signing in…", "here": true } },
+          { "id": "cursor", "name": "Cursor", "icon": "cursor", "state": "notInstalled", "words": "Not installed", "action": { "id": "install", "label": "Install", "busy": "Installing…" } },
+          { "id": "grok-cli", "name": "Grok", "icon": "grok", "state": "notInstalled", "words": "Not installed", "action": { "id": "install", "label": "Install", "busy": "Installing…" } },
+          { "id": "gemini-cli", "name": "Gemini CLI", "state": "notInstalled", "words": "Not installed", "action": { "id": "install", "label": "Install", "busy": "Installing…" } }
+        ],
+        "installFold": { "words": "Install more agents (3)" },
+        "next": { "label": "Continue", "quiet": false }
+      }
+    },
+    {
+      "about": "Six ready: three show, the rest behind one fold that says how many.",
+      "agents": [
+        { "id": "claude-code", "name": "Claude Code", "service": "claude", "state": "signedIn", "actions": [] },
+        { "id": "codex-cli", "name": "Codex", "service": "codex", "state": "signedIn", "actions": [] },
+        { "id": "antigravity", "name": "Antigravity", "service": "antigravity", "state": "signedIn", "actions": [] },
+        { "id": "cursor", "name": "Cursor", "service": "cursor", "state": "signedIn", "actions": [] },
+        { "id": "grok-cli", "name": "Grok", "service": "grok", "state": "signedIn", "actions": [] },
+        { "id": "opencode-agent", "name": "OpenCode", "service": "opencode", "state": "signedOut", "actions": [] }
+      ],
+      "engineReady": true,
+      "welcome": {
+        "title": "Welcome to Kuvo",
+        "agents": [
+          { "id": "claude-code", "name": "Claude Code", "icon": "claude", "state": "ready", "words": "Ready" },
+          { "id": "codex-cli", "name": "Codex", "icon": "codex", "state": "ready", "words": "Ready" },
+          { "id": "antigravity", "name": "Antigravity", "icon": "antigravity", "state": "ready", "words": "Ready" },
+          { "id": "cursor", "name": "Cursor", "icon": "cursor", "state": "ready", "words": "Ready" },
+          { "id": "grok-cli", "name": "Grok", "icon": "grok", "state": "ready", "words": "Ready" },
+          { "id": "opencode-agent", "name": "OpenCode", "icon": "opencode", "state": "ready", "words": "Ready" }
+        ],
+        "readyFold": { "after": 3, "words": "3 more ready" },
+        "next": { "label": "Continue", "quiet": false }
+      }
+    },
+    {
+      "about": "Exactly three ready: no fold.",
+      "agents": [
+        { "id": "claude-code", "name": "Claude Code", "service": "claude", "state": "signedIn", "actions": [] },
+        { "id": "codex-cli", "name": "Codex", "service": "codex", "state": "signedIn", "actions": [] },
+        { "id": "antigravity", "name": "Antigravity", "service": "antigravity", "state": "signedIn", "actions": [] }
+      ],
+      "engineReady": false,
+      "welcome": {
+        "title": "Welcome to Kuvo",
+        "agents": [
+          { "id": "claude-code", "name": "Claude Code", "icon": "claude", "state": "ready", "words": "Ready" },
+          { "id": "codex-cli", "name": "Codex", "icon": "codex", "state": "ready", "words": "Ready" },
+          { "id": "antigravity", "name": "Antigravity", "icon": "antigravity", "state": "ready", "words": "Ready" }
+        ],
+        "next": { "label": "Continue", "quiet": false }
+      }
+    },
+    {
+      "about": "None installed: the card asks for one, every agent listed open with Install, and the way on is a quiet Skip for now.",
+      "agents": [
+        { "id": "claude-code", "name": "Claude Code", "service": "claude", "state": "notInstalled", "actions": [{ "id": "install", "label": "Install" }] },
+        { "id": "codex-cli", "name": "Codex", "service": "codex", "state": "notInstalled", "actions": [{ "id": "install", "label": "Install" }] },
+        { "id": "opencode-agent", "name": "OpenCode", "service": "opencode", "state": "notInstalled", "actions": [{ "id": "install", "label": "Install" }] }
+      ],
+      "engineReady": true,
+      "welcome": {
+        "title": "Install a coding agent to get started",
+        "line": "Pick any agent below—you can add more anytime.",
+        "agents": [
+          { "id": "claude-code", "name": "Claude Code", "icon": "claude", "state": "notInstalled", "words": "Not installed", "action": { "id": "install", "label": "Install", "busy": "Installing…" } },
+          { "id": "codex-cli", "name": "Codex", "icon": "codex", "state": "notInstalled", "words": "Not installed", "action": { "id": "install", "label": "Install", "busy": "Installing…" } },
+          { "id": "opencode-agent", "name": "OpenCode", "icon": "opencode", "state": "notInstalled", "words": "Not installed", "action": { "id": "install", "label": "Install", "busy": "Installing…" } }
+        ],
+        "next": { "label": "Skip for now", "quiet": true }
+      }
+    },
+    {
+      "about": "Installed but none ready: each says why in its words, every one offers Sign In, OpenCode's too while none of its providers is signed in, and an agent's own row is ready where an account added beside it is signed in.",
+      "agents": [
+        { "id": "claude-code", "name": "Claude Code", "service": "claude", "state": "ended", "actions": [{ "id": "signInAgain", "label": "Sign In Again", "here": true }] },
+        { "id": "codex-cli", "name": "Codex", "service": "codex", "state": "unchecked", "actions": [{ "id": "signIn", "label": "Sign In" }] },
+        { "id": "cursor", "name": "Cursor", "service": "cursor", "state": "problem", "actions": [{ "id": "signInAgain", "label": "Sign In Again" }] },
+        { "id": "opencode-agent", "name": "OpenCode", "service": "opencode", "state": "signedOut", "actions": [] },
+        { "id": "grok-cli", "name": "Grok", "service": "grok", "state": "signedOut", "actions": [{ "id": "signIn", "label": "Sign In" }] },
+        { "id": "grok-cli@a1", "name": "Grok · Work", "service": "grok", "state": "problem", "added": true, "actions": [] }
+      ],
+      "engineReady": false,
+      "welcome": {
+        "title": "Welcome to Kuvo",
+        "agents": [
+          { "id": "claude-code", "name": "Claude Code", "icon": "claude", "state": "signedOut", "words": "Sign-in ended", "action": { "id": "signIn", "label": "Sign In", "busy": "Signing in…", "here": true } },
+          { "id": "codex-cli", "name": "Codex", "icon": "codex", "state": "signedOut", "words": "Couldn’t check", "action": { "id": "signIn", "label": "Sign In", "busy": "Signing in…" } },
+          { "id": "cursor", "name": "Cursor", "icon": "cursor", "state": "signedOut", "words": "Sign-in problem", "action": { "id": "signIn", "label": "Sign In", "busy": "Signing in…" } },
+          { "id": "opencode-agent", "name": "OpenCode", "icon": "opencode", "state": "signedOut", "words": "Signed out", "action": { "id": "signIn", "label": "Sign In", "busy": "Signing in…" } },
+          { "id": "grok-cli", "name": "Grok", "icon": "grok", "state": "signedOut", "words": "Signed out", "action": { "id": "signIn", "label": "Sign In", "busy": "Signing in…" } }
+        ],
+        "next": { "label": "Skip for now", "quiet": true }
+      }
+    },
+    {
+      "about": "OpenCode's providers couldn't be read just now (`engineReady` null): OpenCode says it couldn't check, never that it's signed out.",
+      "agents": [
+        { "id": "claude-code", "name": "Claude Code", "service": "claude", "state": "signedIn", "actions": [] },
+        { "id": "opencode-agent", "name": "OpenCode", "service": "opencode", "state": "signedOut", "actions": [] }
+      ],
+      "engineReady": null,
+      "welcome": {
+        "title": "Welcome to Kuvo",
+        "agents": [
+          { "id": "claude-code", "name": "Claude Code", "icon": "claude", "state": "ready", "words": "Ready" },
+          { "id": "opencode-agent", "name": "OpenCode", "icon": "opencode", "state": "signedOut", "words": "Couldn’t check", "action": { "id": "signIn", "label": "Sign In", "busy": "Signing in…" } }
+        ],
+        "next": { "label": "Continue", "quiet": false }
+      }
+    },
+    {
+      "about": "An agent's own sign-in signed out while an account added beside it is signed in: the agent is ready.",
+      "agents": [
+        { "id": "claude-code", "name": "Claude Code", "service": "claude", "state": "signedOut", "actions": [{ "id": "signIn", "label": "Sign In" }] },
+        { "id": "claude-code@w0rk", "name": "Claude Code · Work", "service": "claude", "state": "signedIn", "added": true, "actions": [] }
+      ],
+      "engineReady": false,
+      "welcome": {
+        "title": "Welcome to Kuvo",
+        "agents": [
+          { "id": "claude-code", "name": "Claude Code", "icon": "claude", "state": "ready", "words": "Ready" }
+        ],
+        "next": { "label": "Continue", "quiet": false }
+      }
+    }
+  ]
+}

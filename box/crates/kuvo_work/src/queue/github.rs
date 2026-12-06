@@ -2,6 +2,7 @@ mod command;
 pub mod session_prs;
 mod hold;
 mod account_facts;
+mod first_run_agents;
 mod providers;
 mod readings;
 mod returns;
