@@ -2098,8 +2098,49 @@ async fn remove_reply(
     engine: &Engine,
     call: RouteCall<()>,
 ) -> Result<RouteReply<remove::Spec>, Refusal> {
-    let session = sessions::id(&call)?;
-    let id = queue_item(&call)?;
+    let mut arriving = false;
+    let answer = remove_once(engine, &call, &mut arriving).await;
+    if !arriving {
+        return answer;
+    }
+    // Still on its way here: it's held as it arrives (in this box's queue, or the agents' line).
+    // Waited for (a bounded while) and taken out in this same request, so the client is told what
+    // became of it rather than asked to ask again.
+    let (session, id) = (sessions::id(&call)?, queue_item(&call)?);
+    if !arrival(engine, &session, &id, handoff::HANDOFF_WAIT).await? {
+        return answer;
+    }
+    remove_once(engine, &call, &mut arriving).await
+}
+
+/// Waits, at most `most`, for a message marked arriving to come: whether it's no longer marked
+/// (it came and is held, here or in the agents' line, or the mark ran out). Whatever became of it,
+/// the removal is then tried again.
+async fn arrival(engine: &Engine, session: &str, id: &str, most: Duration) -> Result<bool, Refusal> {
+    let deadline = tokio::time::Instant::now() + most;
+    let mut changes = engine.queues.changes();
+    loop {
+        changes.borrow_and_update();
+        let queue = engine.queues.get(session).await.map_err(save_failed)?;
+        if queue.contains(id) || !queue.arriving(id) {
+            return Ok(true);
+        }
+        tokio::select! {
+            changed = changes.changed() => if changed.is_err() { return Ok(false); },
+            () = tokio::time::sleep_until(deadline) => return Ok(false),
+        }
+    }
+}
+
+/// One try at taking `call`'s item out; `arriving`: it isn't here yet, and is marked to be held
+/// as it arrives.
+async fn remove_once(
+    engine: &Engine,
+    call: &RouteCall<()>,
+    arriving: &mut bool,
+) -> Result<RouteReply<remove::Spec>, Refusal> {
+    let session = sessions::id(call)?;
+    let id = queue_item(call)?;
     let token = crate::query(&call.request.path, "receipt");
     if token.as_deref().is_some_and(|token| !send::valid_id(token)) {
         return Err(Refusal::new(
@@ -2107,12 +2148,14 @@ async fn remove_reply(
             "Give a valid removal receipt.",
         ));
     }
-    // Do not wait for a native POST to return just to tell the composer that
-    // that POST still owns this waiting draft.
-    let prior = engine.queues.get(&session).await.map_err(save_failed)?;
-    if prior.contains(&id)
-        && let Err(refusal) = prior.handoffs.check(&id)
-    {
+    // A native POST still owns this waiting draft: wait for its answer (not under the turn,
+    // which that POST holds), a bounded while, and only then say it's still on its way. The
+    // client asks once and shows the answer; it never asks again on a timer of its own.
+    let mut waited = false;
+    loop {
+        let prior = engine.queues.get(&session).await.map_err(save_failed)?;
+        let check = if prior.contains(&id) { prior.handoffs.check(&id) } else { Ok(()) };
+        let Err(refusal) = check else { break };
         if let Some(token) = &token
             && tokio::fs::try_exists(spent_path(engine, &session, &id, token))
                 .await
@@ -2120,7 +2163,11 @@ async fn remove_reply(
         {
             return Err(not_waiting());
         }
-        return Err(refusal);
+        if waited {
+            return Err(refusal);
+        }
+        handoff::answered(engine, &session, &id, handoff::HANDOFF_WAIT).await?;
+        waited = true;
     }
     let _turn = engine.turn(&session).await;
     let _admitted = crate::session_move::admit(engine, &session, None).await?;
@@ -2235,6 +2282,7 @@ async fn remove_reply(
                         .await
                         .map_err(save_failed)?;
                 }
+                *arriving = true;
                 return Err(Refusal::json(
                     StatusCode::CONFLICT,
                     json!({ "message": "It’s still on its way, and is taken out as it arrives.", "arriving": true }),

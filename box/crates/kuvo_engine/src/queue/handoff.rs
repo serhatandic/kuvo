@@ -65,6 +65,29 @@ impl Handoffs {
     }
 }
 
+/// How long a change of a waiting message (an edit, a take-back) waits for its send to the agent
+/// to be answered, before saying it's still on its way. The client asks once and shows what this
+/// says: it never asks again on a timer of its own (docs/architecture/message-delivery.md).
+pub(super) const HANDOFF_WAIT: Duration = Duration::from_secs(20);
+
+/// Waits, at most `most`, for a send of `id` to the agent that's still out to be answered, so a
+/// change asked meanwhile is decided here once it has. (Whatever the queue says then is checked
+/// again by the caller, under its turn.)
+pub(super) async fn answered(engine: &Engine, session: &str, id: &str, most: Duration) -> Result<(), Refusal> {
+    let deadline = tokio::time::Instant::now() + most;
+    let mut changes = engine.queues.changes();
+    loop {
+        changes.borrow_and_update();
+        if engine.queues.get(session).await.map_err(save_failed)?.handoffs.check(id).is_ok() {
+            return Ok(());
+        }
+        tokio::select! {
+            changed = changes.changed() => if changed.is_err() { return Ok(()); },
+            () = tokio::time::sleep_until(deadline) => return Ok(()),
+        }
+    }
+}
+
 fn busy(message: &str) -> Refusal {
     Refusal::new(StatusCode::BAD_GATEWAY, message)
 }

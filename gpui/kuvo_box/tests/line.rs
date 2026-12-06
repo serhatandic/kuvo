@@ -699,3 +699,50 @@ fn bot_and_sidebar_watches_share_the_line_and_keep_receiving_after_relink() {
     boxes.take(&[], true);
     assert!(second.state().live.is_none(), "removal closes the line as well");
 }
+
+/// What didn't reach a box waits to hear from it again (`Line::next_heard`): the line stays open
+/// for it though nothing follows that box any more, and its `hello` as it comes back, or a
+/// heartbeat, tells it (docs/architecture/message-delivery.md, "Who retries").
+#[test]
+fn a_waiter_keeps_the_line_and_hears_the_box_come_back() {
+    let box_ = StandIn::default();
+    box_.state().messages = vec![user("msg_1", "Hi", 1.0)];
+    let client = BoxClient::new(box_.clone());
+    let line = client.line();
+    line.set_timing(LineTiming { quiet: Duration::from_millis(200), retry_after: Duration::from_millis(5), most: Duration::from_millis(20), linger: Duration::from_millis(5), ..LineTiming::default() });
+    let follow = client.follow_conversation(SESSION, at_once());
+    until("the conversation followed", || box_.state().names.contains_key(EVENTS) && box_.state().live.is_some());
+    // The box goes away, and the conversation is closed: nothing follows it now.
+    box_.state().down = true;
+    box_.drop_stream();
+    let heard = line.next_heard();
+    drop(follow);
+    let (told, hears) = channel();
+    let waiting = std::thread::spawn(move || {
+        heard.recv_blocking();
+        let _ = told.send(());
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(hears.try_recv().is_err(), "told while the box was away");
+    let tries = box_.opened().len();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(box_.opened().len() > tries, "the line was let go of while something waited on it");
+    // It's back: its hello says so.
+    box_.state().down = false;
+    hears.recv_timeout(Duration::from_secs(5)).expect("not told as the box came back");
+    waiting.join().unwrap();
+
+    // A heartbeat tells one waiting while the line is open.
+    let _follow = client.follow_conversation(SESSION, at_once());
+    until("the conversation followed again", || box_.state().names.contains_key(EVENTS) && box_.state().live.is_some());
+    let heard = line.next_heard();
+    let (told, hears) = channel();
+    let waiting = std::thread::spawn(move || {
+        heard.recv_blocking();
+        let _ = told.send(());
+    });
+    let live = box_.state().live.clone().unwrap();
+    live.send(format!("{}\n", json!({ "beat": 0 })).into_bytes()).unwrap();
+    hears.recv_timeout(Duration::from_secs(5)).expect("not told by a heartbeat");
+    waiting.join().unwrap();
+}
