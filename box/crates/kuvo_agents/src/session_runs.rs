@@ -20,7 +20,7 @@ use crate::{
 use kuvo_os::timer_fires::{self, Timer};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io::{self, ErrorKind},
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
@@ -130,7 +130,7 @@ enum Command {
         session: String,
         turn: String,
     },
-    /// A turn ended while its conversation was busy (`Service::after_end`): it's free now.
+    /// What follows a turn's end (`Service::after_end`), unless a later end's replaced it.
     AfterEnd { session: String, wait: u64 },
     /// Uncertain handoffs looked at again.
     Reconciled {
@@ -142,7 +142,97 @@ enum Command {
         held: BTreeSet<String>,
         reply: Reply<Handover>,
     },
+    /// What waited for a conversation another writer held may go (`Service::handle`): `taken`,
+    /// whether it was free just now (or kept, or couldn't be looked at).
+    Free { session: String, wait: u64, taken: bool },
+    /// A Stop, which stopped its turn at once: what it takes back from the line (Send Now, a
+    /// card's answer), in its place among the conversation's commands (`Service::stop_now`).
+    Stopped { session: String },
+    /// Access to a rented computer ended: what was marked to go by itself in the line is let go of.
+    Revoked { session: String },
+    /// The first message steered goes now if nothing runs (`Service::wake`).
+    Wake { session: String },
+    /// What waits goes on, once a change to the conversation's files ended or a turn failed to
+    /// start: or what follows an end that waited for it. `idle`: said idle if nothing starts.
+    GoOn { session: String, idle: bool },
+    /// A turn started: what was steered meanwhile goes into it (`Service::started_delivery`).
+    Started { session: String },
+    /// A turn failed to start: its message is kept or left, and what waits goes on.
+    StartFailed { session: String },
 }
+
+/// What a command for a conversation needs before it goes (`Service::handle`).
+#[derive(Clone, Copy, PartialEq)]
+enum Needs {
+    /// Its turn among the conversation's commands.
+    Turn,
+    /// Its turn, and the conversation free of other writers: it may change it where it runs.
+    Free,
+}
+
+impl Command {
+    /// The conversation whose commands this one goes in order with, if it's one's, and what it
+    /// needs of it. (A tool's ask only reads what the actor holds: it never waits.)
+    fn conversation(&self) -> Option<(&str, Needs)> {
+        match self {
+            // (Stopping background work goes at once: it doesn't change the conversation.)
+            Self::Line(line::Request::StopBackground { .. }) => None,
+            Self::Line(request) => Some((request.session(), Needs::Free)),
+            Self::Steered(steered) => Some((steered.session(), Needs::Free)),
+            Self::EditResend { session, .. }
+            | Self::RetryAnswer { session, .. }
+            | Self::StepBoundary { session, .. }
+            | Self::AfterEnd { session, .. }
+            | Self::Reconciled { session, .. }
+            | Self::Stopped { session }
+            | Self::Revoked { session }
+            | Self::Wake { session }
+            | Self::GoOn { session, .. }
+            | Self::Started { session }
+            | Self::StartFailed { session } => Some((session, Needs::Free)),
+            Self::MoveProject { session, .. }
+            | Self::Retire { session, .. }
+            | Self::Release { session }
+            | Self::Revert { session, .. } => Some((session, Needs::Turn)),
+            Self::ChildInputFinished { parent, .. } => Some((parent, Needs::Turn)),
+            Self::RentalBusy { .. }
+            | Self::RentalRevoke { .. }
+            | Self::ToolAskSink { .. }
+            | Self::HandOver { .. }
+            | Self::Free { .. } => None,
+        }
+    }
+
+    /// One someone waits on answered with `why`, its conversation kept from Kuvo; the rest given
+    /// back, to go as they would (each waiting its second for the conversation, as every
+    /// command once did).
+    fn refused(self, why: impl Fn() -> io::Error) -> Option<Self> {
+        match self {
+            Self::Line(request) => {
+                request.while_unavailable(why);
+                None
+            }
+            Self::EditResend { reply, .. } => {
+                let _ = reply.send(Err(why()));
+                None
+            }
+            command => Some(command),
+        }
+    }
+}
+
+/// What waits for a conversation another writer holds, in the order it came.
+struct Parked {
+    commands: VecDeque<Command>,
+    /// Times it was found taken again just as it was free: after `MISSES`, the rest go anyway.
+    missed: u32,
+    /// Which wait it is (`Command::Free`'s): one an earlier set was waiting on is let go of.
+    wait: u64,
+}
+
+/// How often a conversation may be taken again just as it was free before what waits for it goes
+/// anyway, each waiting its second (as every command once did): so each goes, however busy it is.
+const MISSES: u32 = 3;
 
 #[derive(Clone)]
 struct Live {
@@ -211,6 +301,9 @@ struct Conversation {
     own: Option<line::OwnStart>,
     /// Explicit Stop also declines an agent's late autonomous continuation.
     decline_own: bool,
+    /// A Stop went at once, and its place among what waits for the conversation hasn't come yet
+    /// (`Command::Stopped`): nothing starts before it.
+    stopped_ahead: bool,
 }
 
 /// How long a quiet conversation keeps its agent threads.
@@ -363,6 +456,7 @@ impl SessionRuns {
             events: events.clone(),
             ends: Arc::new(tokio::sync::Mutex::new(ends)),
             commands: commands.downgrade(),
+            notices: line::notices(store.clone(), agents.feed().clone()),
         };
         tokio::spawn(service.run(requests, update));
         Self {
@@ -1048,6 +1142,9 @@ struct Service {
     ends: Arc<tokio::sync::Mutex<crate::sequence::TurnEnds>>,
     commands: mpsc::WeakSender<Command>,
     restoring: Arc<update::Restorings>,
+    /// Notices for subagents' conversations, written one after another off the actor
+    /// (`Service::notice`).
+    notices: mpsc::UnboundedSender<(String, String)>,
 }
 
 type Prepared = (String, io::Result<Live>);
@@ -1081,6 +1178,12 @@ struct State {
     after_ends: BTreeMap<String, (bool, u64)>,
     /// The last wait given out.
     after_end_waits: u64,
+    /// Commands for conversations another writer holds (or held as they came), each
+    /// conversation's in the order they came: they go once it's free (`Command::Free`), and
+    /// no other conversation's wait for them (`Service::handle`).
+    parked: BTreeMap<String, Parked>,
+    /// The last wait given out to a parked set.
+    parked_waits: u64,
 }
 
 impl State {
@@ -1115,6 +1218,8 @@ impl Service {
             closing: false,
             after_ends: BTreeMap::new(),
             after_end_waits: 0,
+            parked: BTreeMap::new(),
+            parked_waits: 0,
         };
         for entry in self.agents.roster().all() {
             if let Ok(sessions) = entry.agent.open_sessions().await {
@@ -1165,7 +1270,11 @@ impl Service {
                     }
                 } => self.close_idle(&mut state).await,
                 next = commands.recv() => {
-                    let Some(command) = next else { break };
+                    let Some(command) = next else {
+                        // (What waited for a busy conversation goes before the resident stops.)
+                        self.unpark_all(&mut state).await;
+                        break;
+                    };
                     self.handle(&mut state, command).await;
                 }
                 prepared = state.preparations.join_next(), if !state.preparations.is_empty() => {
@@ -1187,25 +1296,179 @@ impl Service {
         }
     }
 
+    /// `command` now; or, for a conversation another writer holds, once it's free, after what
+    /// came for it before (in order: nothing lost, nothing twice). So the actor never waits on one
+    /// conversation's lock, and no other conversation's commands wait meanwhile (#5604). A Stop
+    /// stops its turn at once even so (`Service::stop_now`).
+    /// (Looked at just before: a lock taken in between is waited for, as before.)
     async fn handle(&self, state: &mut State, command: Command) {
+        let Some((session, needs)) = command.conversation() else {
+            return self.run_command(state, command).await;
+        };
+        let session = session.to_owned();
+        let waiting = state.parked.contains_key(&session);
+        if !waiting && (needs == Needs::Turn || !self.store.busy(&session).await) {
+            return self.run_command(state, command).await;
+        }
         match command {
+            Command::Line(line::Request::Interrupt { session, resume: false, reply }) => {
+                self.stop_now(state, session, reply).await;
+            }
+            command => self.park(state, &session, command),
+        }
+    }
+
+    /// `command` kept for after what waits for `session`; waited for off the actor, the first.
+    fn park(&self, state: &mut State, session: &str, command: Command) {
+        if let Some(parked) = state.parked.get_mut(session) {
+            parked.commands.push_back(command);
+            return;
+        }
+        state.parked_waits += 1;
+        let wait = state.parked_waits;
+        let commands = VecDeque::from([command]);
+        state.parked.insert(session.to_owned(), Parked { commands, missed: 0, wait });
+        self.until_free(session, wait);
+    }
+
+    /// `Command::Free` for `session` once no other writer holds it, or it's kept (or can't be
+    /// looked at) a while.
+    fn until_free(&self, session: &str, wait: u64) {
+        let (store, commands, session) = (self.store.clone(), self.commands.clone(), session.to_owned());
+        tokio::spawn(async move {
+            let taken = store.until_free(&session).await;
+            if let Some(commands) = commands.upgrade() {
+                let _ = commands.send(Command::Free { session, wait, taken }).await;
+            }
+        });
+    }
+
+    /// What waited for `session`, in order, for as long as it's free. Kept from Kuvo all the
+    /// while (`taken` false), what someone waits on is answered that it's busy, and the rest goes
+    /// as it would. Taken again just as it was free, it's waited for again, `MISSES` times at
+    /// most.
+    async fn unpark(&self, state: &mut State, session: &str, wait: u64, taken: bool) {
+        if !state.parked.get(session).is_some_and(|parked| parked.wait == wait) {
+            return;
+        }
+        if !taken && let Some(parked) = state.parked.remove(session) {
+            let kept = || {
+                io::Error::new(ErrorKind::WouldBlock, "This conversation is busy: try again in a moment.")
+            };
+            let mut commands = VecDeque::new();
+            for command in parked.commands {
+                if let Command::Line(request) = &command {
+                    line::forget_relay(state, request);
+                }
+                commands.extend(command.refused(kept));
+            }
+            state.parked.insert(session.to_owned(), Parked { commands, missed: MISSES, wait });
+        }
+        while let Some(parked) = state.parked.get_mut(session) {
+            if parked.missed < MISSES && self.store.busy(session).await {
+                parked.missed += 1;
+                let wait = parked.wait;
+                self.until_free(session, wait);
+                return;
+            }
+            if !Box::pin(self.unpark_one(state, session)).await {
+                return;
+            }
+        }
+    }
+
+    /// The first that waits for `session`, at once. While it goes, what waited after it is set
+    /// aside: what it starts for the conversation goes now, as it would have, or waits ahead of
+    /// those (for a `Command::Free` of its own). Whether the next can go now.
+    async fn unpark_one(&self, state: &mut State, session: &str) -> bool {
+        let Some(mut rest) = state.parked.remove(session) else {
+            return false;
+        };
+        let Some(command) = rest.commands.pop_front() else {
+            return false;
+        };
+        self.run_command(state, command).await;
+        if let Some(started) = state.parked.get_mut(session) {
+            started.commands.extend(rest.commands);
+            return false;
+        }
+        if rest.commands.is_empty() {
+            return false;
+        }
+        state.parked.insert(session.to_owned(), rest);
+        true
+    }
+
+    /// Everything that waited for a busy conversation, at once (each waiting its second for it,
+    /// as every command once did): as the resident makes way or stops, nothing is left behind.
+    async fn unpark_all(&self, state: &mut State) {
+        while let Some(session) = state.parked.keys().next().cloned() {
+            while Box::pin(self.unpark_one(state, &session)).await {}
+        }
+    }
+
+    /// A Stop for a conversation another writer holds, or with commands waiting for it: its turn
+    /// stops now, and what it takes back from the line, and lets go of, waits in its place
+    /// (`Command::Stopped`), so what comes after still sees it done, and what follows the turn's
+    /// end comes after it. Until then nothing starts there: what came before it (a message sent
+    /// just before) waits in line, as after a Stop, rather than start a turn of its own.
+    async fn stop_now(&self, state: &mut State, session: String, reply: Reply<line::Stopping>) {
+        let editing = state.parked.get(&session).is_some_and(|parked| {
+            parked.commands.iter().any(|command| matches!(command, Command::EditResend { .. }))
+        });
+        let refusal = self.line_refusal(state, &session).or_else(|| {
+            editing.then(|| io::Error::new(ErrorKind::InvalidInput, "A message edit is under way."))
+        });
+        if let Some(refusal) = refusal {
+            let _ = reply.send(Err(refusal));
+            return;
+        }
+        self.park(state, &session, Command::Stopped { session: session.clone() });
+        state.conversation(&session).stopped_ahead = true;
+        let _ = reply.send(Ok(self.interrupt(state, &session, false).await));
+    }
+
+    async fn run_command(&self, state: &mut State, command: Command) {
+        match command {
+            Command::Free { session, wait, taken } => self.unpark(state, &session, wait, taken).await,
+            Command::Stopped { session } => {
+                // (As the Stop would have left it here: nothing goes by itself after it.)
+                let conversation = state.conversation(&session);
+                conversation.stopped_ahead = false;
+                conversation.go = false;
+                conversation.decline_own = true;
+                if let Err(error) = self.stop_line(state, &session).await {
+                    eprintln!("Kuvo could not take back what a Stop holds in {session}: {error}");
+                }
+            }
+            // (Unless access came back meanwhile.)
+            Command::Revoked { session } => {
+                if kuvo_os::rental::blocked() == Some(kuvo_os::rental::Blocked::Unpaid) {
+                    self.revoke_line(&session).await;
+                }
+            }
+            Command::Wake { session } => self.wake(state, &session).await,
+            Command::GoOn { session, idle } => {
+                if state.after_ends.contains_key(&session) {
+                    self.follow_end(state, &session).await;
+                } else {
+                    self.advance(state, &session, None).await;
+                    if idle {
+                        self.emit_idle(state, &session);
+                    } else {
+                        self.arm_idle(state, &session);
+                    }
+                }
+            }
+            Command::Started { session } => self.started_delivery(state, &session).await,
+            Command::StartFailed { session } => self.start_failed(state, &session).await,
             Command::RentalRevoke { reply } => {
                 let mut ids: BTreeSet<_> = state.conversations.keys().cloned().collect();
                 ids.extend(self.store.background().child_ids());
                 ids.extend(self.store.background().commands().into_iter().filter(|job| job.running).map(|job| job.session));
                 for session in &ids {
-                    let _ = self.store.edit_line(session, |line| {
-                        let mut changed = false;
-                        for input in &mut line.inputs {
-                            changed |= input.send_now || input.held;
-                            input.send_now = false;
-                            input.held = false; // a restart marker is not permission to replay an expired turn
-                            if input.start_state == Some(crate::inbox::StartState::Preparing) {
-                                input.start_state = None; changed = true;
-                            }
-                        }
-                        ((), changed)
-                    }).await;
+                    // (Its turn stops now even if its line waits: access has ended.)
+                    Box::pin(self.handle(state, Command::Revoked { session: session.clone() })).await;
                     if let line::Stopping::Turn(turn) = self.interrupt(state, session, false).await {
                         tokio::spawn(async move { let _ = turn.interrupt().await; });
                     }
@@ -1225,20 +1488,28 @@ impl Service {
                         || c.go || c.continue_after_exit || c.editing || c.checking || c.own.is_some()
                         || c.recovered.is_some() || !c.handing.is_empty()
                         || !c.child_inputs.is_empty() || !c.waiting_files.is_empty())
+                    || !state.parked.is_empty()
                     || self.store.background().commands().iter().any(|job| job.running)
                     || !self.store.background().child_ids().is_empty();
-                let result = async {
-                    if busy { return Ok(true); }
-                    for header in self.store.headers().await? {
-                        if let Some((line, held, _)) = self.store.admitted_line(header.id()).await?
-                            && line.iter().any(|input| input.start_state.is_some() || input.steer_receipt.is_some()
-                                || ((input.send_now || input.held) && !held.contains(&input.id))) {
-                            return Ok(true);
+                if busy {
+                    let _ = reply.send(Ok(true));
+                    return;
+                }
+                // (Every line read off the actor: one a client holds waits there, not here.)
+                let store = self.store.clone();
+                tokio::spawn(async move {
+                    let result = async {
+                        for header in store.headers().await? {
+                            if let Some((line, held, _)) = store.admitted_line(header.id()).await?
+                                && line.iter().any(|input| input.start_state.is_some() || input.steer_receipt.is_some()
+                                    || ((input.send_now || input.held) && !held.contains(&input.id))) {
+                                return Ok(true);
+                            }
                         }
-                    }
-                    Ok(false)
-                }.await;
-                let _ = reply.send(result);
+                        Ok(false)
+                    }.await;
+                    let _ = reply.send(result);
+                });
             }
             Command::MoveProject { session, directory, folders, reply } => {
                 let closing = state.closing;
@@ -1564,7 +1835,9 @@ impl Service {
                 remaining,
             } => self.reconciled(state, &session, retry, remaining).await,
             Command::HandOver { held, reply } => {
-                // (What follows an end still waiting goes first, as it would have at once.)
+                // (What waits for a busy conversation, and what follows an end still waiting, go
+                // first, as they would have at once.)
+                self.unpark_all(state).await;
                 for session in state.after_ends.keys().cloned().collect::<Vec<_>>() {
                     self.follow_end(state, &session).await;
                 }
@@ -1623,25 +1896,62 @@ impl Service {
     }
 
     async fn prepared(&self, state: &mut State, prepared: Prepared) {
-        let (session, mut outcome) = prepared;
-        let selected = match &state.conversation(&session).doing {
-            Doing::Starting { id, .. } => Some(id.clone()),
-            _ => None,
+        let (session, outcome) = prepared;
+        let conversation = state.conversation(&session);
+        let stop = kuvo_os::rental::blocked() == Some(kuvo_os::rental::Blocked::Unpaid)
+            || matches!(&conversation.doing, Doing::Starting { stop, .. } if stop.is_cancelled());
+        let retired = conversation.retired;
+        let live = match outcome {
+            Ok(live) if retired => {
+                // Deleted while it started: stop it rather than run it.
+                let turn = live.turn.clone();
+                tokio::spawn(async move {
+                    let _ = turn.interrupt().await;
+                });
+                return self.not_started(state, &session).await;
+            }
+            Ok(live) => live,
+            // (What becomes of its message waits for a busy conversation.)
+            Err(_) => return Box::pin(self.handle(state, Command::StartFailed { session })).await,
         };
-        if outcome.is_err()
-            && let Some(id) = selected
-        {
-            let written = self.store.has_message(&session, &id).await.unwrap_or(false);
-            let line = self.store.line(&session).await;
+        let turn = live.turn.clone();
+        state.conversation(&session).doing = if stop {
+            let stopping = turn.clone();
+            tokio::spawn(async move {
+                let _ = stopping.interrupt().await;
+            });
+            Doing::Stopping(live)
+        } else {
+            Doing::Running(live)
+        };
+        let ended = session.clone();
+        state
+            .turns
+            .spawn(async move { (ended, turn.finished().await) });
+        self.publish(state);
+        let _ = self.events.send(InboxEvent::Started {
+            session: session.clone(),
+        });
+        // (What was steered meanwhile waits for a busy conversation, before its steps.)
+        Box::pin(self.handle(state, Command::Started { session })).await;
+    }
+
+    /// A turn that failed to start (`Command::StartFailed`): its message leaves the line if its
+    /// row was written as it failed, or is held there; then it ends as a failed one.
+    async fn start_failed(&self, state: &mut State, session: &str) {
+        if let Doing::Starting { id, .. } = &state.conversation(session).doing {
+            let id = id.clone();
+            let written = self.store.has_message(session, &id).await.unwrap_or(false);
+            let line = self.store.line(session).await;
             if written && let Ok(Some(line)) = line
                 && !line.iter().any(|input| input.id == id && input.start_state.is_some()) {
                 // (Its row was written as its turn failed to start: it's in its conversation.)
                 let row = line.iter().find(|input| input.id == id).map_or(Value::Null, |input| input.row());
-                let _ = self.leave_line(&session, &id, row, None).await;
+                let _ = self.leave_line(session, &id, row, None).await;
             } else {
                 let _ = self
                     .store
-                    .edit_line(&session, move |line| {
+                    .edit_line(session, move |line| {
                         if let Some(input) = line.inputs.iter_mut().find(|input| input.id == id) {
                             let changed = !input.held;
                             input.held = true;
@@ -1652,61 +1962,25 @@ impl Service {
                     .await;
             }
         }
-        let conversation = state.conversation(&session);
-        let stop = kuvo_os::rental::blocked() == Some(kuvo_os::rental::Blocked::Unpaid)
-            || matches!(&conversation.doing, Doing::Starting { stop, .. } if stop.is_cancelled());
-        if conversation.retired
-            && let Ok(live) = &outcome
-        {
-            // Deleted while it started: stop it rather than run it.
-            let turn = live.turn.clone();
-            tokio::spawn(async move {
-                let _ = turn.interrupt().await;
-            });
-            outcome = Err(io::Error::new(
-                ErrorKind::NotFound,
-                "That conversation is being deleted.",
-            ));
+        self.not_started(state, session).await;
+    }
+
+    /// A turn that never started ends as a failed one: what waits goes on.
+    async fn not_started(&self, state: &mut State, session: &str) {
+        let conversation = state.conversation(session);
+        conversation.doing = Doing::Idle;
+        if let Some(recovered) = conversation.recovered.take() {
+            update::stopped_restoring(&self.restoring, session);
+            self.let_go(recovered);
         }
-        match &outcome {
-            Ok(live) => {
-                let turn = live.turn.clone();
-                conversation.doing = if stop {
-                    let stopping = turn.clone();
-                    tokio::spawn(async move {
-                        let _ = stopping.interrupt().await;
-                    });
-                    Doing::Stopping(live.clone())
-                } else {
-                    Doing::Running(live.clone())
-                };
-                let ended = session.clone();
-                state
-                    .turns
-                    .spawn(async move { (ended, turn.finished().await) });
-                self.publish(state);
-                let _ = self.events.send(InboxEvent::Started {
-                    session: session.clone(),
-                });
-                self.started_delivery(state, &session).await;
+        if !state.conversation(session).retired {
+            self.settle_relays(state, session, None).await;
+            for command in std::mem::take(&mut state.conversation(session).waiting_files) {
+                Box::pin(self.handle(state, command)).await;
             }
-            Err(_) => {
-                // A turn that never started ends as a failed one.
-                conversation.doing = Doing::Idle;
-                if let Some(recovered) = conversation.recovered.take() {
-                    update::stopped_restoring(&self.restoring, &session);
-                    self.let_go(recovered);
-                }
-                let conversation = state.conversation(&session);
-                if !conversation.retired {
-                    self.settle_relays(state, &session, None).await;
-                    for command in std::mem::take(&mut state.conversation(&session).waiting_files) {
-                        Box::pin(self.handle(state, command)).await;
-                    }
-                    self.advance(state, &session, None).await;
-                    self.emit_idle(state, &session);
-                }
-            }
+            // (After those, if they wait for a busy conversation.)
+            let session = session.to_owned();
+            Box::pin(self.handle(state, Command::GoOn { session, idle: true })).await;
         }
     }
 
@@ -1749,7 +2023,7 @@ impl Service {
                         session: session.clone(),
                         input,
                     });
-                    self.wake(state, &session).await;
+                    Box::pin(self.handle(state, Command::Wake { session: session.clone() })).await;
                 } else if self.store.edit_pending(&session) {
                     // A failed rollback isn't safe to continue from.
                     state.conversation(&session).retired = true;
@@ -1781,19 +2055,16 @@ impl Service {
         }
         let _ = reply.send(result);
         for command in waiting {
-            self.handle(state, command).await;
+            Box::pin(self.handle(state, command)).await;
         }
-        if state.files.is_empty() {
+        if state.files.is_empty() && !state.handover_waiting.is_empty() {
+            self.unpark_all(state).await;
             for (held, reply) in std::mem::take(&mut state.handover_waiting) {
                 let _ = reply.send(Ok(self.hand_over(state, &held).await));
             }
         }
-        if state.after_ends.contains_key(&session) {
-            self.follow_end(state, &session).await;
-        } else {
-            self.advance(state, &session, None).await;
-            self.arm_idle(state, &session);
-        }
+        // (What follows waits for a busy conversation, after what came for it before.)
+        Box::pin(self.handle(state, Command::GoOn { session, idle: false })).await;
     }
 
     async fn turn_ended(
@@ -1857,25 +2128,16 @@ impl Service {
     /// What follows a turn's end: the next in its line, or its conversation idle. Not while a
     /// client holds the conversation (writing it): the line can't be read until it's done, and
     /// every conversation's commands, their turns' ends among them, would wait meanwhile (up to a
-    /// second). Then it follows once the conversation is free (`Command::AfterEnd`). (Looked at
-    /// just before: one taken in between waits, as before.)
+    /// second). Then it follows once the conversation is free, after what came for it before
+    /// (`Command::AfterEnd`, through `Service::handle`).
     /// Kept in `State::after_ends` meanwhile: followed once it's free, before a handover, or as a
     /// change to its files ends; let go of if a turn starts in it first.
     async fn after_end(&self, state: &mut State, session: &str, succeeded: bool) {
         state.after_end_waits += 1;
         let wait = state.after_end_waits;
         state.after_ends.insert(session.to_owned(), (succeeded, wait));
-        if !self.store.busy(session).await {
-            self.follow_end(state, session).await;
-            return;
-        }
-        let (store, commands, session) = (self.store.clone(), self.commands.clone(), session.to_owned());
-        tokio::spawn(async move {
-            store.until_free(&session).await;
-            if let Some(commands) = commands.upgrade() {
-                let _ = commands.send(Command::AfterEnd { session, wait }).await;
-            }
-        });
+        let session = session.to_owned();
+        Box::pin(self.handle(state, Command::AfterEnd { session, wait })).await;
     }
 
     /// What follows a turn's end that's still waiting in `session`, if one is. Not while its files
