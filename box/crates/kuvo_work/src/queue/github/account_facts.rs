@@ -516,8 +516,9 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
         }
         // The agent taken out of Kuvo Code on this computer (#993): what works without Kuvo Code
         // stays (#5626), said only where it's so: its program, where it's on the computer, and
-        // its own sign-in, where it's signed in with the one the terminal shares.
-        if !added && flag("removable") {
+        // its own sign-in, where it's signed in with the one the terminal shares. One not
+        // installed here has nothing to take out yet: Install only.
+        if !added && !installs && flag("removable") {
             let installed = meta.get("program").and_then(|program| program["path"].as_str()).is_some_and(|path| !plain(&path.into()).is_empty());
             let signed_in = !said.is_empty() && flag("signOutShared");
             let stays = match (installed, signed_in) {
@@ -698,6 +699,10 @@ mod tests {
         let added = agent("claude-code@w0rk", "Claude Code · Work", json!({"agent": "claude", "installed": true, "removable": true, "accountID": "w0rk"}));
         assert_eq!(remove(&added).unwrap()["label"], "Remove Account");
         assert!(remove(&agent("codex-cli", "Codex", json!({"agent": "codex", "installed": true}))).is_none());
+        // Not installed here: Install only, as with its other actions.
+        let missing = agent("opencode-agent", "OpenCode", json!({"agent": "opencode", "installed": false, "install": "curl …", "removable": true}));
+        let ids: Vec<Value> = said(&missing)["actions"].as_array().unwrap().iter().map(|action| action["id"].clone()).collect();
+        assert_eq!(ids, [json!("install")], "an agent that isn't installed offers Install, not Remove");
 
         // Removed: off its place, last, under Add a Coding Agent, with Add.
         let removed = agent("grok-cli", "Grok", json!({"agent": "grok", "installed": false, "install": "curl …", "removed": true}));
