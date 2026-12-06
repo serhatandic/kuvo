@@ -296,6 +296,8 @@ enum Answers {
     Never,
     /// It took it.
     Takes,
+    /// Not there (the relay couldn't reach it), said only once the test lets the try end.
+    NotNowOnceLet,
 }
 
 /// The conversation's computer, answering each try as it's told (the last answer from then on),
@@ -305,11 +307,35 @@ struct Answering {
     asked: Mutex<Vec<String>>,
     held: Mutex<Vec<String>>,
     change: tokio::sync::Notify,
+    /// Lets a `NotNowOnceLet` try end.
+    gate: tokio::sync::Notify,
+    /// The setup's computers changed (one may be back): a waiting lane tries at once.
+    setup: tokio::sync::broadcast::Sender<()>,
+    /// How many tries it took.
+    took: AtomicUsize,
 }
 
 impl Answering {
     fn new(answers: &[Answers]) -> Arc<Self> {
-        Arc::new(Self { answers: Mutex::new(answers.iter().copied().collect()), asked: Mutex::new(Vec::new()), held: Mutex::new(Vec::new()), change: tokio::sync::Notify::new() })
+        Arc::new(Self {
+            answers: Mutex::new(answers.iter().copied().collect()),
+            asked: Mutex::new(Vec::new()),
+            held: Mutex::new(Vec::new()),
+            change: tokio::sync::Notify::new(),
+            gate: tokio::sync::Notify::new(),
+            setup: tokio::sync::broadcast::channel(16).0,
+            took: AtomicUsize::new(0),
+        })
+    }
+
+    /// From now on, answers each try with `answer`.
+    fn answer(&self, answer: Answers) {
+        *self.answers.lock().unwrap() = [answer].into();
+    }
+
+    /// Says the setup's computers changed, as the relay does when one comes back.
+    fn computers_changed(&self) {
+        let _ = self.setup.send(());
     }
 
     fn asked(&self) -> Vec<String> {
@@ -331,6 +357,18 @@ impl crate::SessionOwnership for Answering {
     fn current_pairing(&self, _: &crate::ComputerKey, _: &str) -> crate::DeviceAccess {
         crate::DeviceAccess::Allowed
     }
+    fn changes(&self) -> Option<crate::ownership::OwnershipChanges> {
+        let told = self.setup.subscribe();
+        Some(Box::pin(futures_util::stream::unfold(told, |mut told| async move {
+            loop {
+                match told.recv().await {
+                    Ok(()) => return Some(((), told)),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        })))
+    }
     fn hold(&self, _: crate::ComputerKey, request: crate::OwnedRequest) -> crate::PeerReply<'_> {
         let crate::OwnerAction::Deliver { message } = &request.action else { panic!("not a held message") };
         let id = message["draft"]["id"].as_str().unwrap_or_default().to_owned();
@@ -351,10 +389,17 @@ impl crate::SessionOwnership for Answering {
         Box::pin(async move {
             match answer {
                 Answers::NotNow => Err(crate::Unanswered::Refused(refusal())),
+                Answers::NotNowOnceLet => {
+                    self.gate.notified().await;
+                    Err(crate::Unanswered::Refused(refusal()))
+                }
                 Answers::Lost => Err(crate::Unanswered::Lost(refusal())),
                 Answers::Custody => Err(crate::Unanswered::Custody),
                 Answers::Never => std::future::pending().await,
-                Answers::Takes => Ok(crate::OwnedReply { status: 200, body: json!({ "message": id }) }),
+                Answers::Takes => {
+                    self.took.fetch_add(1, Ordering::SeqCst);
+                    Ok(crate::OwnedReply { status: 200, body: json!({ "message": id }) })
+                }
             }
         })
     }
@@ -363,13 +408,19 @@ impl crate::SessionOwnership for Answering {
 /// This box, its messages' conversation on `other`.
 fn held_for(other: Arc<Answering>) -> (tempfile::TempDir, Dispatcher) {
     let home = tempfile::tempdir().unwrap();
-    let engine = Engine::new(home.path().to_owned(), Default::default())
+    let dispatcher = box_at(home.path(), other);
+    (home, dispatcher)
+}
+
+/// The same, started in `home` (again, as after a restart).
+fn box_at(home: &std::path::Path, other: Arc<Answering>) -> Dispatcher {
+    let engine = Engine::new(home.to_owned(), Default::default())
         .unwrap()
         .with_agent_sessions(Arc::new(LostAnswers::default()))
         .with_session_ownership(other);
     let mut routes = Registry::new();
     engine.register(&mut routes);
-    (home, routes.build(LineTiming::default()))
+    routes.build(LineTiming::default())
 }
 
 fn other_key() -> String {
@@ -667,4 +718,205 @@ async fn a_sleeping_computers_held_messages_all_reach_custody_in_order() {
         let (_, receipt) = request(&dispatcher, Method::GET, &format!("kuvo/data/messages/{operation}"), json!({})).await;
         assert_eq!(receipt["status"], "pending");
     }
+}
+
+/// What a client following the queue of a conversation on `other_key()` sees, read once.
+async fn delivery_line(dispatcher: &Dispatcher) -> (Option<String>, Vec<Option<String>>) {
+    let (status, shown) = request(dispatcher, Method::GET, &format!("kuvo/sessions/{SESSION}/delivery?computer={}", other_key()), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    let line = |value: &Value| value["deliveryLine"].as_str().map(str::to_owned);
+    (line(&shown), shown["items"].as_array().into_iter().flatten().map(line).collect())
+}
+
+/// While the conversation's computer is away, each try of a message for it ends with the relay
+/// saying it couldn't reach it. Its line stays "Not sent yet" through every round, before, while
+/// and after each try: it never flips to "waiting to confirm" and back (#5323). Once that computer
+/// is back it goes, once, and the line goes with it.
+#[tokio::test]
+async fn an_away_computers_message_keeps_one_steady_line_and_goes_once_when_it_is_back() {
+    let other = Answering::new(&[Answers::NotNowOnceLet]);
+    let (_home, dispatcher) = held_for(other.clone());
+    let unsent = Some("Not sent yet · waiting to reach mini-local".to_owned());
+    let mut feed = Followed::open(&dispatcher, &format!("kuvo/sessions/{SESSION}/delivery/events?computer={}", other_key())).await;
+    let operation = hold(&dispatcher, "msg_steady", "For the away computer").await;
+    for round in 1..=3 {
+        until_asked(&other, round).await;
+        // Its try is out: it's kept as tried, and it's still only on its way.
+        assert_eq!(delivery_line(&dispatcher).await, (unsent.clone(), vec![unsent.clone()]), "round {round}, while the try was out");
+        other.gate.notify_one();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(delivery_line(&dispatcher).await, (unsent.clone(), vec![unsent.clone()]), "round {round}, after the relay said it couldn't reach it");
+        // (The relay says the computers changed: the lane tries again at once, not in 5 s.)
+        other.computers_changed();
+    }
+    // It's back.
+    other.answer(Answers::Takes);
+    other.gate.notify_one();
+    other.computers_changed();
+    let seen = Mutex::new(Vec::new());
+    feed.until("its message delivered", |line| {
+        seen.lock().unwrap().push(line["deliveryLine"].clone());
+        line["items"].as_array().is_some_and(Vec::is_empty)
+    }).await;
+    let seen = seen.into_inner().unwrap();
+    assert!(seen.iter().all(|line| line.is_null() || line == "Not sent yet · waiting to reach mini-local"), "the line flipped: {seen:?}");
+    assert!(seen.iter().any(|line| line == "Not sent yet · waiting to reach mini-local"), "the line never said it: {seen:?}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(other.took.load(Ordering::SeqCst), 1, "delivered more than once: {:?}", other.asked());
+    let (_, receipt) = request(&dispatcher, Method::GET, &format!("kuvo/data/messages/{operation}"), json!({})).await;
+    assert_eq!(receipt["status"], "committed", "{receipt}");
+    assert_eq!(delivery_line(&dispatcher).await, (None, Vec::new()));
+}
+
+/// A message left with this box for an away computer belongs to the box from its `202`: the app
+/// restarting (and offering the same id again, as one that never heard the answer does) adds
+/// nothing, and the box restarting keeps it. Once its computer is back it goes once.
+#[tokio::test]
+async fn a_message_left_with_the_box_survives_restarts_and_is_sent_once() {
+    let home = tempfile::tempdir().unwrap();
+    let draft = json!({ "id": "msg_restarts", "text": "Before the restart", "message": {} });
+    let path = format!("kuvo/sessions/{SESSION}/delivery?computer={}", other_key());
+    let away = Answering::new(&[Answers::NotNow]);
+    let operation = {
+        let dispatcher = box_at(home.path(), away.clone());
+        let operation = hold(&dispatcher, "msg_restarts", "Before the restart").await;
+        until_asked(&away, 1).await;
+        // The app, started again, offers it once more under its id: the same receipt, one message.
+        let (status, again) = request(&dispatcher, Method::POST, &path, draft.clone()).await;
+        assert_eq!((status, again["operation"].as_str()), (StatusCode::ACCEPTED, Some(operation.as_str())), "{again}");
+        let (_, items) = delivery_line(&dispatcher).await;
+        assert_eq!(items.len(), 1, "the same id was kept twice");
+        operation
+    };
+    // (This box stops: its routes and its outbox's lanes go with it.)
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Started again, its computer back: it goes, once, by itself.
+    let back = Answering::new(&[Answers::Takes]);
+    let dispatcher = box_at(home.path(), back.clone());
+    until_asked(&back, 1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (status, again) = request(&dispatcher, Method::POST, &path, draft).await;
+    assert_eq!(status, StatusCode::OK, "offered again after it went: {again}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!((back.took.load(Ordering::SeqCst), back.asked()), (1, vec!["msg_restarts".to_owned()]));
+    let (_, receipt) = request(&dispatcher, Method::GET, &format!("kuvo/data/messages/{operation}"), json!({})).await;
+    assert_eq!(receipt["status"], "committed", "{receipt}");
+}
+
+/// A conversation's agents that turn every message away for a moment (restarting), then take them.
+#[derive(Default)]
+struct ComesBack {
+    line: Mutex<Vec<Value>>,
+    away: std::sync::atomic::AtomicBool,
+    tries: AtomicUsize,
+    took: AtomicUsize,
+}
+
+impl AgentSessionSource for ComesBack {
+    fn inventory(&self) -> AgentSessionRead<'_> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move {
+            Ok((id == SESSION).then(|| json!({ "id": id, "model": { "providerID": "stand", "id": "one" } }).as_object().cloned().unwrap()))
+        })
+    }
+
+    fn line<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
+        Box::pin(async move { Ok((id == SESSION).then(|| self.line.lock().unwrap().clone())) })
+    }
+
+    fn put_in_line<'a>(&'a self, _: &'a str, prompt: AgentLinePrompt) -> AgentCall<'a, ()> {
+        Box::pin(async move {
+            self.tries.fetch_add(1, Ordering::SeqCst);
+            if self.away.load(Ordering::SeqCst) {
+                return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "The agents are restarting."));
+            }
+            let mut line = self.line.lock().unwrap();
+            if !line.iter().any(|row| row["id"] == prompt.id.as_str()) {
+                line.push(json!({ "id": prompt.id, "type": "user", "delivery": "queue", "payload": { "text": prompt.text, "files": prompt.files } }));
+                self.took.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(())
+        })
+    }
+
+    fn take_back<'a>(&'a self, _: &'a str, item: &'a str) -> AgentCall<'a, AgentTakeBack> {
+        Box::pin(async move {
+            let mut line = self.line.lock().unwrap();
+            let before = line.len();
+            line.retain(|row| row["id"] != item);
+            Ok(if line.len() < before { AgentTakeBack::Removed } else { AgentTakeBack::Missing })
+        })
+    }
+}
+
+/// Removed while it's still on its way to its conversation (the app shows it sent, the queue
+/// doesn't list it yet): the box waits for it to arrive and takes it out in the same request, so
+/// the app asks once and is told it's out, with its words (it never reaches the agent's turn).
+#[tokio::test]
+async fn a_message_removed_while_still_on_its_way_is_taken_out_as_it_arrives_in_one_request() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(ComesBack::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let mut routes = Registry::new();
+    engine.register(&mut routes);
+    let dispatcher = routes.build(LineTiming::default());
+    let id = "msg_onItsWay";
+    let path = format!("kuvo/sessions/{SESSION}/queue/{id}?receipt=msg_removeOne&arriving=1");
+    let remove = request(&dispatcher, Method::DELETE, &path, json!({}));
+    let arrives = async {
+        // (Once the removal has marked it to be held as it arrives.)
+        for _ in 0..400 {
+            if engine.queues.get(SESSION).await.unwrap().arriving(id) { break }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(engine.queues.get(SESSION).await.unwrap().arriving(id), "never marked arriving");
+        request(&dispatcher, Method::POST, &format!("kuvo/sessions/{SESSION}/send"), json!({ "id": id, "words": "Take this back", "delivery": "queue" })).await
+    };
+    let ((status, removed), (sent, said)) = tokio::time::timeout(Duration::from_secs(30), async { tokio::join!(remove, arrives) }).await.expect("the removal never answered");
+    assert!(sent.is_success(), "{said}");
+    assert_eq!(status, StatusCode::OK, "asked to ask again: {removed}");
+    assert_eq!(removed["removed"]["words"], "Take this back", "{removed}");
+    assert!(agents.line.lock().unwrap().is_empty(), "it stayed in the agents' line: {:?}", agents.line.lock().unwrap());
+}
+
+/// A message for a conversation here, sent while its agents are briefly unreachable: the box keeps
+/// it and tries again by itself; it reaches them once they're back, once, and the app offering it
+/// again meanwhile (its own answer lost) changes nothing.
+#[tokio::test]
+async fn a_message_sent_while_the_agents_are_briefly_unreachable_goes_once_they_are_back() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(ComesBack::default());
+    agents.away.store(true, Ordering::SeqCst);
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let mut routes = Registry::new();
+    engine.register(&mut routes);
+    let dispatcher = routes.build(LineTiming::default());
+    let draft = json!({ "id": "msg_comesBack", "text": "Run it again", "message": { "delivery": "queue" } });
+    let path = format!("kuvo/sessions/{SESSION}/delivery?computer=here");
+    let (status, saved) = request(&dispatcher, Method::POST, &path, draft.clone()).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{saved}");
+    let operation = saved["operation"].as_str().unwrap().to_owned();
+    for _ in 0..400 {
+        if agents.tries.load(Ordering::SeqCst) > 0 { break }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(agents.tries.load(Ordering::SeqCst) > 0, "it was never tried");
+    let (status, again) = request(&dispatcher, Method::POST, &path, draft.clone()).await;
+    assert_eq!((status, again["operation"].as_str()), (StatusCode::ACCEPTED, Some(operation.as_str())), "{again}");
+    agents.away.store(false, Ordering::SeqCst);
+    let mut settled = Value::Null;
+    for _ in 0..200 {
+        settled = request(&dispatcher, Method::GET, &format!("kuvo/data/messages/{operation}"), json!({})).await.1;
+        if settled["status"] != "pending" { break }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(settled["status"], "committed", "{settled}");
+    let (status, _) = request(&dispatcher, Method::POST, &path, draft).await;
+    assert_eq!(status, StatusCode::OK);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(agents.took.load(Ordering::SeqCst), 1);
+    assert_eq!(agents.line.lock().unwrap().len(), 1, "{:?}", agents.line.lock().unwrap());
 }

@@ -1335,7 +1335,7 @@
     },
     "POST kuvo/sessions/:id/delivery": {
       "area": "sessions",
-      "description": "Leave a composer draft with this box to deliver to its owner (`?computer=`), once per id."
+      "description": "Leave a composer draft with this box to deliver to its owner (`?computer=`), once per id. Saved before the answer: from then on the box retries it, and the client offers it again only if this request was never answered."
     },
     "GET kuvo/sessions/:id/delivery": {
       "area": "sessions",
@@ -1343,11 +1343,11 @@
     },
     "GET kuvo/sessions/:id/delivery/events": {
       "area": "sessions",
-      "description": "The owner's queue plus drafts waiting here; `deliveryLine` says what still waits here."
+      "description": "The owner's queue plus drafts waiting here; `deliveryLine` says what still waits here, steady across retries: not sent yet until a try went without an answer."
     },
     "DELETE kuvo/sessions/:id/delivery/:message": {
       "area": "sessions",
-      "description": "Take back a draft still waiting here; a `receipt` makes the removal replayable."
+      "description": "Take back a draft still waiting here; a `receipt` makes the removal replayable. A try out to its conversation is waited for before the answer."
     },
     "POST kuvo/sessions/:id/delivery/:message/steer": {
       "area": "sessions",
@@ -1477,7 +1477,8 @@
       "description": "Edit a waiting message in its place: opened with its words and files and the revision a save names; saved with `words` (and `files`) only while it's still at that revision. Its place, id and way stay; one handed to the agent meanwhile is never sent again (404 `delivered`)."
     },
     "POST kuvo/sessions/:id/queue/:item/edit": {
-      "area": "sessions"
+      "area": "sessions",
+      "description": "Save a waiting message's words in its place, from the revision it was opened at. One still being handed to the agent from this box's paused queue is waited for (a bounded while) before the box says it's busy."
     },
     "POST kuvo/sessions/:id/queue/:item/ack": {
       "area": "sessions",
@@ -1492,7 +1493,7 @@
     },
     "DELETE kuvo/sessions/:id/queue/:item": {
       "area": "sessions",
-      "description": "Take a waiting message away, whole, for Edit or Undo; `?receipt=` makes it replayable."
+      "description": "Take a waiting message away, whole, for Edit or Undo; `?receipt=` makes it replayable. One still being handed to the agent from this box's paused queue, or still arriving (`arriving=1`), is waited for (a bounded while) before the box says so."
     },
     "GET kuvo/settings": {
       "area": "settings-pages",

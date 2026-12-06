@@ -3,7 +3,6 @@
 //! good), steered into the run under way, or sent now; and the queue resumed after a Stop.
 
 use serde::Deserialize;
-use std::time::Duration;
 
 use crate::client::{BoxClient, Draft, Sent, draft_body};
 use crate::error::{Error, Refusal, Result};
@@ -197,10 +196,10 @@ impl BoxClient {
         self.value(&Request::post(format!("{}/reorder", route(session)), serde_json::json!({ "item": item, "anchor": anchor, "before": before })))
     }
 
-    /// Takes `item` out of the queue (wherever it waits), with what it was.
-    /// An operation ID lets a subsequent retry recover its own removal across reconnects.
-    /// `arriving`: this client still shows it on its way (sent, not listed yet). The box takes it
-    /// out as it arrives (`409` meanwhile, asked again), or says it went to the agent already.
+    /// Takes `item` out of the queue (wherever it waits), with what it was. Asked once: a removal
+    /// receipt lets the client offer it again, should its box not take it now (`not_now`), and get
+    /// the same answer. `arriving`: this client still shows it on its way (sent, not listed yet).
+    /// The box waits for it to arrive and takes it out then, or says it went to the agent already.
     pub fn remove_queued_with_receipt(&self, session: &str, item: &str, receipt: Option<&str>, arriving: bool) -> Result<Option<Removed>> {
         #[derive(Deserialize)]
         struct Answer {
@@ -225,17 +224,7 @@ impl BoxClient {
             }
             serde_json::from_slice::<Answer>(&response.body).map_err(|error| Error::BadAnswer(error.to_string()))
         };
-        let mut answer = read();
-        for delay in [200, 800] {
-            let Err(error) = &answer else { break };
-            if !removal_retryable(error) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(delay));
-            answer = read();
-        }
-        let answer = answer?;
-        Ok(answer.removed)
+        Ok(read()?.removed)
     }
 
     /// Opens `item` for Edit (`queue.edit`): its words, files and revision.
@@ -271,7 +260,12 @@ fn saved(client: &BoxClient, path: &str, body: serde_json::Value) -> std::result
     answer["edited"]["revision"].as_u64().map(|revision| revision as u32).ok_or_else(|| NotEdited::Failed(Error::BadAnswer("The edit's revision wasn't said.".into())))
 }
 
-pub fn removal_retryable(error: &Error) -> bool {
+/// Whether a removal (or its acknowledgement) wasn't taken now: its box never answered (it's
+/// restarting, or the way to it is down), or said it can't yet (`409` busy or still arriving,
+/// `502`–`504`: a send to the agent still out). Offered again under its receipt once that box is
+/// next heard from ([`crate::line::Line::next_heard`]), never on a timer of the client's own: the
+/// box sets the pace, and a box that waits for those itself (this one) seldom says so.
+pub fn not_now(error: &Error) -> bool {
     matches!(error, Error::Unreachable(_) | Error::NotRunning(_)) || matches!(error.status(), Some(409 | 502..=504))
 }
 

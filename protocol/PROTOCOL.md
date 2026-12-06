@@ -20,7 +20,8 @@ are in `vectors/`.
   Each row names its computer (`computer: {id, name}`), and a client sends a row's actions to that
   computer's own box.
 - **Ids, and delivery once.** A client gives what it sends (a message, a draft, a save) an id of
-  its own. It sends it again under the same id until a box says it has it. A box takes an id once.
+  its own. It sends it again under the same id only while its box hasn't answered, once that box is
+  heard from again, never on a timer of its own. A box takes an id once, and retries delivery itself.
 - **Features, not versions.** A client checks `kuvo/info`'s `features` before it uses a route
   ("Features and mixed versions").
 
@@ -134,8 +135,14 @@ shown (each view keeps its last state), and a read that failed because the link 
 
 The full rules are in [Message delivery](../docs/architecture/message-delivery.md). What a client relies on:
 
-- A send gets its id when you press Send. The client draws it at once, keyed by that id, keeps it
-  until the conversation has it, and retries only under that id.
+- A send gets its id when you press Send. The client draws it at once, keyed by that id, and keeps
+  it until the conversation has it. It sends it once. Only a request its box never answered (the box
+  restarting, the way to it down) or couldn't take just then (`5xx`) is offered again, under that
+  id, when the box is next heard from on the line (`hello` or a heartbeat). Whatever the box answers is final: from its answer on, the box
+  retries delivery (docs/architecture/message-delivery.md, "Who retries").
+- A change to a waiting message (Edit, Remove, `?arriving=1`) is answered once a try or a hand-off
+  to the agent that's out has been answered, or the message has arrived, within a bounded wait.
+  A client offers a busy answer again only when the box is next heard from, never on a timer.
 - A box takes an id once (`link/server/sent-once.ts`: `idempotency-key` on `…/prompt`,
   `kuvo/sessions/<id>/send`, `…/queue/add`). A repeat waits for a send still on its way, gets the
   same answer for an hour after one that went, and is tried again after one refused or never
@@ -247,8 +254,8 @@ are unchanged.
   known move stops delivery rather than reach a second owner. A draft still at the nearest box can
   be removed (with a `receipt`, then `…/ack`), steered or sent now there. A remote draft still
   in the nearest box's outbox has `on: "box"` and a box-worded `deliveryLine` on its queue item:
-  not sent yet if known not to have reached its computer, waiting for confirmation if it may
-  have reached it. The queue's existing `deliveryLine` summarizes these drafts. Draw the item's
+  not sent yet until a try went with no answer, waiting for confirmation once it may have
+  reached it. It stays the same across retries while that computer is away. The queue's existing `deliveryLine` summarizes these drafts. Draw the item's
   words verbatim with the waiting message; neither treat it as delivered nor as a terminal
   failure. An item already present in the owner's queue takes precedence.
 
