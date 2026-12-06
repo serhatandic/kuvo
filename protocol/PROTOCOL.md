@@ -661,7 +661,8 @@ that stopped with an error has `metadata.kuvo.stopped: {title, line}`. A page's 
 thinking are grouped in `metadata.kuvo.stepGroups` on each row a group reaches: `{key, parts, line?,
 done?}`, `parts` being which of the row's `content` are in it. A group with `line` folds to it
 (`done` counts the finished steps, for while one is under way); a failed step still shows. A row
-read alone carries no groups. A group nothing on the page comes before says `partial`: it may go
+read alone carries no groups. A to-do list's row ends a group, as anything else the conversation shows
+does: each of `plan.earlier`, and `plan` once it `shows: row`, drawn after its `at`. A group nothing on the page comes before says `partial`: it may go
 on from before the page, and its key and count are the page's. A client draws it as the page says;
 one that joins pages joins it to the steps before it (that rule moves to the box with #5636). `kuvo/sessions/:session/open` says `workingTitle` for a running
 turn's row. A client draws these; where a box sends none (before #5615), the steps between two

@@ -100,7 +100,13 @@ const PLAN_CHANGES: &[&str] = &[
 impl crate::Engine {
     /// Rows of a conversation (a page's `data`) as clients are shown them: its summaries titled
     /// and each step in words, as the engine's pages are.
-    pub async fn shown_rows(&self, session: &str, mut rows: Vec<Value>) -> Vec<Value> {
+    pub async fn shown_rows(&self, session: &str, rows: Vec<Value>) -> Vec<Value> {
+        self.shown_rows_around(session, rows, None).await
+    }
+
+    /// As `shown_rows`, for a conversation with the to-do list `plan` (`Engine::plan`, read by the
+    /// caller): each of its lists' rows in the transcript ends the group of steps it stands in.
+    pub async fn shown_rows_around(&self, session: &str, mut rows: Vec<Value>, plan: Option<&crate::plan::Plan>) -> Vec<Value> {
         // (Each of yours says the files it carries: the box decides which `[name]` is one.)
         for row in &mut rows {
             crate::parts::mark_files(&self.home, row).await;
@@ -108,7 +114,8 @@ impl crate::Engine {
         let mut page = json!({ "data": rows });
         compaction_page(&mut page);
         self.tool_words.fill_page(self, Some(session), &mut page).await;
-        turn_words::fill(&mut page);
+        let lists: std::collections::HashSet<&str> = plan.into_iter().flat_map(crate::plan::Plan::rows_after).collect();
+        turn_words::fill_around(&mut page, &lists);
         match page["data"].take() {
             Value::Array(rows) => rows,
             _ => Vec::new(),

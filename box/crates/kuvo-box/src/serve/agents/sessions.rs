@@ -1193,13 +1193,13 @@ pub(crate) fn register(
                         None => format!("{order}:{last}"),
                     }
                 });
-            // (The newest page says the conversation's to-do list; one further back doesn't.)
-            let plan = match newest {
-                true => engine.plan(&id).await.and_then(|plan| serde_json::to_value(plan).ok()),
-                false => None,
-            };
+            // (Read once: every page's step groups end at its lists' rows; only the newest page
+            // says the list itself.)
+            let plan = engine.plan(&id).await;
+            let data = engine.shown_rows_around(&id, page.messages, plan.as_ref()).await;
+            let plan = plan.filter(|_| newest).and_then(|plan| serde_json::to_value(plan).ok());
             Ok(RouteReply::json::<200>(transcript::Status200 {
-                data: engine.shown_rows(&id, page.messages).await,
+                data,
                 cursor: Cursor { next },
                 plan,
             }))
