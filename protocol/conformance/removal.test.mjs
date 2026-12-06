@@ -1249,6 +1249,44 @@ test("a released computer enrolls again, keeping work done after unlink", {
   }
 });
 
+test("a Mac that left while its main computer was away tells it once it's back, its removal given up since", {
+  skip: process.platform !== "darwin", timeout: 90000,
+}, async t => {
+  const { computer, leases } = await bench(t);
+  const main = await computer("Studio");
+  const member = await computer("Desk");
+  const leading = main.start();
+  const ask = main.connect(await leading.ready());
+  const initial = (await ask("GET", "kuvo/setup")).json;
+  const offered = await ask("POST", "kuvo/computers/add/code", {}, fromMac);
+  assert.equal(offered.status, 201, offered.text);
+  await until(() => leases.leaseFor(initial.setup), "The main computer did not claim a relay lease.");
+  const joined = await member.join(offered.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  let resident = member.start();
+  const key = (await member.connect(await resident.ready())("GET", "kuvo/setup")).json.you.key;
+  const state = () => readJSON(path.join(member.home, "run", "link.json"));
+  // (A journal that can't be cleaned up holds its leaving until the main computer has gone.)
+  const journal = path.join(member.home, "data", "opencode", "opencode.db-journal");
+  write(path.join(member.home, "data", "opencode", "opencode.db"), "");
+  fs.mkdirSync(journal);
+  const removed = await ask("POST", `kuvo/computers/${key}/unlink`, {}, fromMac);
+  assert.equal(removed.status, 200, removed.text);
+  await until(() => state().localUnlink, () => `The member did not save the unlink fence.\n${resident.log()}`);
+  await leading.stop();
+  fs.rmdirSync(journal);
+  await until(() => state().localUnlink?.completed, () => `The member did not leave.\n${resident.log()}`, 30000);
+  await resident.stop();
+  write(path.join(member.home, "box", "kind"), "mac");
+  assert.equal(fs.existsSync(path.join(member.home, "run", "removal-asked.json")), false);
+  resident = member.start();
+  await resident.ready();
+  await main.start().ready();
+  await until(() => !state().localUnlink
+    && readJSON(path.join(main.home, "run", "link.json")).shared.membershipAndAccess.value.removals[key].delivered,
+  () => `The main computer was not told.\n${resident.log()}`, 45000);
+});
+
 test("a departing member clears credentials and keeps its work before acknowledging unlink", { timeout: 90000 }, async t => {
   const { computer, leases } = await bench(t);
   const main = await computer("Studio");
