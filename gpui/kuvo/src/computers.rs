@@ -135,7 +135,7 @@ enum Item {
     Working { title: String, open: bool },
     /// Something at work there (or waiting for it, where it's away), which opens it.
     Work { key: String, session: String, title: String, line: String, waiting: bool, first: bool, last: bool },
-    /// A sandbox never sleeps: said once, on an away computer that has work waiting.
+    /// A sandbox wakes by itself for work: said once, on an away computer that has work waiting.
     Offer { words: String },
     /// A rented sandbox's plan: its price, renewal, and Change Plan (its subscription).
     Plan { title: String, words: String, change: Option<String> },
@@ -486,6 +486,7 @@ impl ComputersView {
             Item::Head { line, .. } if key == "computer-head-line" => Some((line.clone(), String::new())),
             Item::Update { title, words, .. } if key == "setup-update" => Some((title.clone(), words.clone())),
             Item::Plan { title, words, .. } if key == "sandbox-plan" => Some((title.clone(), words.clone())),
+            Item::Offer { words } if key == "sandbox-offer" => Some((words.clone(), String::new())),
             Item::Row { computer, tag, status, .. } if key == format!("computers-row-{}", computer.key) => Some((tag.clone().unwrap_or_default(), format!("{status:?}"))),
             Item::Row { computer, line: Some(line), .. } if key == format!("computers-stale-{}", computer.key) => Some((line.short_words().to_owned(), String::new())),
             Item::Stale { line, .. } if key == "computer-stale" => Some((line.words.clone(), String::new())),
@@ -700,7 +701,7 @@ impl ComputersView {
             }
             items.push(Item::AddFoot { ready: adding.can && !self.host.read(cx).text().trim().is_empty(), busy: self.add_busy.is_some() });
             if self.account.as_ref().is_some_and(|account| account.read(cx).supported) {
-                items.push(Item::Offer { words: "Or rent a sandbox: a Linux computer Kuvo runs for you, which never sleeps.".into() });
+                items.push(Item::Offer { words: "Or rent a sandbox: a Linux computer Kuvo runs for you. It rests when idle and wakes by itself when there’s work.".into() });
             }
         } else if let Some(problem) = &self.add_problem {
             items.push(Item::Notice { key: "add-problem".into(), tone: Tone::Attention, title: "That couldn’t be done".into(), words: problem.clone() , action: None });
@@ -1216,10 +1217,10 @@ impl ComputersView {
             if more > 0 && !away {
                 items.push(Item::Note { key: "at-work-more".into(), words: format!("{more} more at work there."), busy: false });
             }
-            // A sandbox never sleeps: said once, where work waits on one that's away.
+            // A sandbox wakes by itself for work: said once, where work waits on one that's away.
             if away && self.offer_sandbox {
                 let who = work.iter().find_map(|at| at.bot.clone()).unwrap_or_else(|| "its work".into());
-                items.push(Item::Offer { words: format!("A sandbox never sleeps, so {who} could keep working there.") });
+                items.push(Item::Offer { words: format!("A sandbox wakes by itself when there’s work, so {who} could keep working there.") });
             }
         } else if let Some(working) = computer.working.filter(|_| !away) {
             // (A box that counts its work but doesn't list it.)

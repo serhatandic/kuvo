@@ -42,7 +42,7 @@ describe("capacity holds", () => {
       plans: [
         {
           id: "starter", name: "Starter", units: 1, currency: "USD", monthlyCents: 1900, yearlyCents: 19000, available: true, includesLicence: false, launchPrice: true,
-          pitch: "One always-on sandbox for overnight jobs and personal builds.",
+          pitch: "One sandbox of your own, ready whenever you are, for overnight jobs and personal builds.",
           points: ["Works while your laptop sleeps", "Joins your Computers list"],
           note: "Personal projects only",
           recommended: false,

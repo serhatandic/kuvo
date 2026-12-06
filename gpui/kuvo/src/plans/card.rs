@@ -1,5 +1,5 @@
 //! The quiet offer at the sidebar's foot (#5112): with no sandbox rented, "Sandboxes · Rent a
-//! computer that never sleeps. From $19 a month.", which opens Plans. Once you rent one, it's gone:
+//! computer that's ready whenever you are. From $19 a month.", which opens Plans. Once you rent one, it's gone:
 //! sandboxes are simply computers, listed where computers are (the user, 12-02).
 
 use gpui::{AnyElement, App, ClickEvent, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div};
@@ -19,8 +19,8 @@ pub fn offered(account: &Account, any_sandbox: bool) -> bool {
 pub fn card(account: &Account, open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     let line = match account.from_price() {
-        Some(price) => format!("Rent a computer that never sleeps. From {price}."),
-        None => "Rent a computer that never sleeps.".into(),
+        Some(price) => format!("Rent a computer that’s ready whenever you are. From {price}."),
+        None => "Rent a computer that’s ready whenever you are.".into(),
     };
     div()
         .flex_none()
