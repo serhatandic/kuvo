@@ -282,6 +282,15 @@ pub fn take(
             patch["botOwn"] = serde_json::json!(line.own.then_some(true));
         }
         let patch = serde_json::to_string(&patch)?;
+        // (And into its rollups, #5599.)
+        super::rollup::relabel(
+            db,
+            id,
+            (line.root != *id).then_some(line.root.as_str()),
+            line.bot
+                .as_deref()
+                .map(|bot| (bot, line.name.as_deref(), line.own)),
+        )?;
         // (Patched as the whole body: a record's stored body is kept without what its columns
         // hold, `slim`.)
         let rows = {

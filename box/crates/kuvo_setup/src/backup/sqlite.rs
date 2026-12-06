@@ -481,7 +481,16 @@ pub(super) fn merge_insights(
             return Err(Error::Message("Unsupported Insights database"));
         }
     }
+    kuvo_store::insight_rollup::register_key_hash(&db)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Records older than 40 days are folded into rollups (#5599): the index's, and the backup's.
+    let rollups = |schema: &str| -> rusqlite::Result<bool> {
+        tx.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM {schema}.sqlite_master WHERE type='table' AND name='insight_rollup')"),
+            [],
+            |row| row.get(0),
+        )
+    };
     let sequence: Option<String> = tx
         .query_row(
             "SELECT body FROM main.state WHERE key = 'sequence'",
@@ -499,9 +508,17 @@ pub(super) fn merge_insights(
             "DELETE FROM event WHERE computer NOT IN (SELECT value FROM json_each(?1))",
             [&origins],
         )?;
+        if rollups("main")? {
+            tx.execute(
+                "DELETE FROM insight_rollup WHERE computer NOT IN (SELECT value FROM json_each(?1))",
+                [&origins],
+            )?;
+        }
         tx.commit()?;
         return Ok(());
     }
+    kuvo_store::insight_rollup::schema_in(&tx, "main")?;
+    let restored_rollups = rollups("archived")?;
     let before = seq;
     let recovered = tx.execute(r#"    WITH recovered AS MATERIALIZED (
       SELECT saved.*, ? + ROW_NUMBER() OVER (ORDER BY saved.at, saved.key) AS next,
@@ -509,6 +526,9 @@ pub(super) fn merge_insights(
         kept.account AS prior_account
       FROM archived.event AS saved LEFT JOIN main.event AS kept ON kept.key = saved.key
       WHERE saved.computer IN (SELECT value FROM json_each(?))
+        -- (Not one folded here, nor one hiding a record counted here in its place.)
+        AND NOT EXISTS (SELECT 1 FROM main.insight_folded f WHERE f.h = insight_key_hash(saved.key)
+          OR (f.h = insight_key_hash(saved.supersedes) AND f.superseded = 0))
         AND (kept.key IS NULL
           OR (saved.computer = kept.computer AND saved.partial < kept.partial)
           OR (saved.computer <> kept.computer AND (
@@ -545,6 +565,26 @@ pub(super) fn merge_insights(
         params![seq, origins],
     )?;
     seq += enriched as u64;
+    if restored_rollups {
+        // The backup's rollups, for each quarter hour this index has none of: its own stand
+        // otherwise (they hold the same records). Their records' keys come with them, and a record
+        // here that they hold goes, whatever its quarter hour (a turn's record hidden by a call
+        // folded there, say).
+        tx.execute_batch(&format!(
+            "CREATE TEMP TABLE taken AS SELECT DISTINCT at FROM archived.insight_rollup r
+               WHERE NOT EXISTS (SELECT 1 FROM main.insight_rollup m WHERE m.at = r.at);
+             INSERT OR IGNORE INTO main.insight_folded SELECT * FROM archived.insight_folded
+               WHERE at - at % {bucket} IN (SELECT at FROM temp.taken);
+             DELETE FROM main.event WHERE insight_key_hash(key) IN (SELECT h FROM main.insight_folded);",
+            bucket = kuvo_store::insight_rollup::BUCKET
+        ))?;
+        tx.execute(
+            "INSERT INTO main.insight_rollup SELECT * FROM archived.insight_rollup
+               WHERE at IN (SELECT at FROM temp.taken) AND computer IN (SELECT value FROM json_each(?1))",
+            [&origins],
+        )?;
+        tx.execute_batch("DROP TABLE temp.taken;")?;
+    }
     if recovered != 0 {
         tx.execute("DELETE FROM main.state WHERE key = 'prices-v1'", [])?;
     }
@@ -621,5 +661,51 @@ mod insights_tests {
         let future = temp.path().join("future.sqlite");
         index(&future, 2, "later", "{}");
         assert!(merge_insights(Some(&main), &future, &scope).is_err());
+    }
+
+    /// A backup's rollups (#5599) are restored for each quarter hour the index has none of, with
+    /// the keys of the records they hold; a record either holds is counted once.
+    #[test]
+    fn a_backup_with_rollups_restores_them_and_counts_each_record_once() {
+        use kuvo_store::insight_rollup::{BUCKET, key_hash, schema_in};
+        let temp = tempfile::tempdir().unwrap();
+        let (main, archived) = (temp.path().join("main.sqlite"), temp.path().join("archived.sqlite"));
+        let (here, there) = (BUCKET * 1000, BUCKET * 2000);
+        // Each holds a record the other folded: this index, one in the quarter hour only the
+        // backup has rolled up; the backup, one in the quarter hour this index has.
+        index(&main, 1, "folded-there", "{}");
+        index(&archived, 1, "folded-here", "{}");
+        let rollup = |path: &std::path::Path, at: i64, folded: &[&str]| {
+            let db = rusqlite::Connection::open(path).unwrap();
+            schema_in(&db, "main").unwrap();
+            db.execute(
+                "INSERT INTO insight_rollup(at,last,session,computer,provider,human,skills,n,unpriced,partial,cost,tokens)
+                 VALUES(?1,?1,'old','own','claude',0,'[]',3,0,0,1.5,30)",
+                [at],
+            )
+            .unwrap();
+            for key in folded {
+                db.execute("INSERT INTO insight_folded VALUES(?,?,0)", rusqlite::params![key_hash(key), at]).unwrap();
+            }
+        };
+        rollup(&main, here, &["folded-here"]);
+        rollup(&archived, here, &["one-of-here"]);
+        rollup(&archived, there, &["folded-there"]);
+        let db = rusqlite::Connection::open(&main).unwrap();
+        db.execute("UPDATE event SET at=? WHERE key='folded-there'", [there + 5]).unwrap();
+        drop(db);
+        let scope = InsightOrigins {
+            own: "own".into(),
+            accepted: vec!["own".into()],
+        };
+        merge_insights(Some(&main), &archived, &scope).unwrap();
+        let db = rusqlite::Connection::open(&main).unwrap();
+        let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        // This index's quarter hour is its own; the backup's other one is restored.
+        assert_eq!(count(&format!("SELECT COUNT(*) FROM insight_rollup WHERE at={here}")), 1);
+        assert_eq!(count(&format!("SELECT COUNT(*) FROM insight_rollup WHERE at={there}")), 1);
+        // Neither record counts twice: each is held in a rollup only.
+        assert_eq!(count("SELECT COUNT(*) FROM event"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM insight_folded"), 2);
     }
 }

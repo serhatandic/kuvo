@@ -17,7 +17,8 @@ pub(super) struct Metrics {
     pub(super) unpriced: u64,
     pub(super) partial: u64,
 }
-pub(super) const METRICS: &str = "SUM(cost) AS cost,SUM(tokens) AS tokens,SUM(cache_read) AS cached,SUM(input) AS input,SUM(cache_write) AS creation,SUM(output) AS output,COALESCE(SUM(human),0) AS messages,COUNT(*) FILTER(WHERE human=0) AS calls,SUM(processed) AS processed,COUNT(*) FILTER(WHERE human=0 AND cost IS NULL) AS unpriced,COUNT(*) FILTER(WHERE human=0 AND partial=1) AS partial";
+/// (Over `rollup::records`: a rollup holds `n` records, `unpriced` and `partial` of them so.)
+pub(super) const METRICS: &str = "SUM(cost) AS cost,SUM(tokens) AS tokens,SUM(cache_read) AS cached,SUM(input) AS input,SUM(cache_write) AS creation,SUM(output) AS output,COALESCE(SUM(human*n),0) AS messages,COALESCE(SUM(n) FILTER(WHERE human=0),0) AS calls,SUM(processed) AS processed,COALESCE(SUM(unpriced) FILTER(WHERE human=0),0) AS unpriced,COALESCE(SUM(partial) FILTER(WHERE human=0),0) AS partial";
 pub(super) fn metrics(row: &rusqlite::Row<'_>, start: usize) -> rusqlite::Result<Metrics> {
     Ok(Metrics {
         cost: row.get(start)?,
@@ -140,6 +141,7 @@ impl Service {
         let pending =
             self.pending_computers(&db, &scope, params.get("computer").map(String::as_str))?;
         let where_sql = &filter.clauses;
+        let records = &rollup::records(false, None, true);
         match view {
             View::Detail => {
                 let mut query=db.prepare(&format!("SELECT cost,tokens,{} FROM event WHERE {where_sql} AND human=0 ORDER BY at,key LIMIT 101 OFFSET {offset}",body_columns("event")))?;
@@ -160,6 +162,14 @@ impl Service {
                 }
                 let next = (calls.len() > 100).then_some(offset + 100);
                 calls.truncate(100);
+                // Calls older than 40 days are kept as totals only (#5599): where any of this
+                // conversation's were, the list says so.
+                let older = db.query_row(
+                    // (A rollup is the record with no key.)
+                    &format!("SELECT EXISTS(SELECT 1 FROM {records} WHERE {where_sql} AND human=0 AND key IS NULL)"),
+                    filter.args(),
+                    |r| r.get::<_, bool>(0),
+                )?;
                 let destination = self.conversation_destination(
                     params
                         .get("session")
@@ -167,16 +177,16 @@ impl Service {
                         .unwrap_or_default(),
                 );
                 return Ok(
-                    json!({"data":{"calls":calls,"next":next,"destination":destination,"pendingComputers":pending,"localComputers":local_computers}}),
+                    json!({"data":{"calls":calls,"next":next,"older":older.then_some(rollup::OLDER_CALLS),"destination":destination,"pendingComputers":pending,"localComputers":local_computers}}),
                 );
             }
             View::Sessions => {
                 let totals = db.query_row(
-                    &format!("SELECT {METRICS} FROM event WHERE {where_sql}"),
+                    &format!("SELECT {METRICS} FROM {records} WHERE {where_sql}"),
                     filter.args(),
                     |r| metrics(r, 0),
                 )?;
-                let mut query=db.prepare(&format!("SELECT session,MAX(title),MAX(at),MAX(latest_computer),{METRICS} FROM (SELECT event.*,FIRST_VALUE(computer) OVER(PARTITION BY session ORDER BY at DESC,key) AS latest_computer FROM event WHERE {where_sql}) GROUP BY session ORDER BY at DESC,session LIMIT 51 OFFSET {offset}"))?;
+                let mut query=db.prepare(&format!("SELECT session,MAX(title),MAX(last),MAX(latest_computer),{METRICS} FROM (SELECT event.*,FIRST_VALUE(computer) OVER(PARTITION BY session ORDER BY last DESC,key) AS latest_computer FROM {records} WHERE {where_sql}) GROUP BY session ORDER BY MAX(last) DESC,session LIMIT 51 OFFSET {offset}"))?;
                 let rows = query.query_map(filter.args(), |row| {
                     Ok((
                         row.get::<_, String>(0)?,
@@ -208,7 +218,7 @@ impl Service {
             View::Overview => {}
         }
         let (totals, sessions) = db.query_row(
-            &format!("SELECT {METRICS},COUNT(DISTINCT session) FROM event WHERE {where_sql}"),
+            &format!("SELECT {METRICS},COUNT(DISTINCT session) FROM {records} WHERE {where_sql}"),
             filter.args(),
             |row| Ok((metrics(row, 0)?, row.get::<_, u64>(11)?)),
         )?;
@@ -216,7 +226,7 @@ impl Service {
         for (i, (name, start)) in days.iter().enumerate() {
             let range = filter.range(*start, days.get(i + 1).map_or(now + 1, |v| v.1));
             let facts = db.query_row(
-                &format!("SELECT {METRICS} FROM event WHERE {where_sql}"),
+                &format!("SELECT {METRICS} FROM {records} WHERE {where_sql}"),
                 range.args(),
                 |row| metrics(row, 0),
             )?;
@@ -225,7 +235,7 @@ impl Service {
             daily.push(value);
         }
         let grouped = |name: &str, extra: &str, group: &str| -> Result<Vec<Value>> {
-            let mut query=db.prepare(&format!("SELECT {name} AS name,MIN(provider) AS provider,{METRICS} FROM event {extra} WHERE {where_sql} AND human=0 GROUP BY {group} ORDER BY COALESCE(cost,0) DESC,COALESCE(tokens,0) DESC,name LIMIT 2000"))?;
+            let mut query=db.prepare(&format!("SELECT {name} AS name,MIN(provider) AS provider,{METRICS} FROM {records} {extra} WHERE {where_sql} AND human=0 GROUP BY {group} ORDER BY COALESCE(SUM(cost),0) DESC,COALESCE(SUM(tokens),0) DESC,name LIMIT 2000"))?;
             let rows = query.query_map(filter.args(), |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -333,7 +343,7 @@ impl Service {
             .map(|(key, name)| json!({"key":key,"name":name}))
             .collect::<Vec<_>>();
         let bot_choices = {
-            let mut query=db.prepare("SELECT bot,COALESCE(MAX(bot_name),bot) FROM event WHERE bot IS NOT NULL AND computer IN (SELECT value FROM json_each(?)) GROUP BY bot ORDER BY 2 COLLATE NOCASE,bot")?;
+            let mut query=db.prepare(&format!("SELECT bot,COALESCE(MAX(bot_name),bot) FROM {records} WHERE bot IS NOT NULL AND computer IN (SELECT value FROM json_each(?)) GROUP BY bot ORDER BY 2 COLLATE NOCASE,bot"))?;
             let rows = query.query_map([serde_json::to_string(&keys)?], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })?;
