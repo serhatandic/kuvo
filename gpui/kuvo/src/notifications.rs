@@ -248,8 +248,14 @@ pub struct Notifier {
     told_seen: HashSet<String>,
     /// The box keeping it, the setup's notices are followed through.
     keeper: Option<BoxClient>,
+    /// The notifications posted, by notice id, with their kind as the box words it for the
+    /// published list (`data.analyticsKind`): said when one's clicked (`notification_acted`).
+    posted_kinds: std::collections::VecDeque<(String, Option<String>)>,
     _yours: Subscription,
 }
+
+/// How many posted notifications' kinds are kept, the oldest going first.
+const POSTED_KINDS_KEPT: usize = 200;
 
 impl EventEmitter<Open> for Notifier {}
 
@@ -257,7 +263,7 @@ impl Notifier {
     pub fn new(effects: Effects, cx: &mut Context<Self>) -> Notifier {
         // The Dock's switch turned: its count goes, or comes back.
         let yours = cx.observe_global::<yours::Store>(|this: &mut Notifier, cx| this.update_badge(cx));
-        Notifier { effects, waiting: HashMap::new(), following: None, seen: HashMap::new(), badge: None, in_kuvo: Vec::new(), unseen: 0, reach: None, updating: HashMap::new(), held: HashMap::new(), pending_shown: Default::default(), to_acknowledge: HashMap::new(), kept: None, dismissed: HashSet::new(), told_seen: HashSet::new(), keeper: None, _yours: yours }
+        Notifier { effects, waiting: HashMap::new(), following: None, seen: HashMap::new(), badge: None, in_kuvo: Vec::new(), unseen: 0, reach: None, updating: HashMap::new(), held: HashMap::new(), pending_shown: Default::default(), to_acknowledge: HashMap::new(), kept: None, dismissed: HashSet::new(), told_seen: HashSet::new(), keeper: None, posted_kinds: Default::default(), _yours: yours }
     }
 
     /// How to reach each of your computers' boxes, by key ("" for this Mac's).
@@ -481,6 +487,10 @@ impl Notifier {
         // (An agent that updated itself is news for the bell alone, as its box says.)
         if show == yours::Show::Everywhere && notice.posts() && (!in_front || settings.in_front() && !yours_alone) {
             let post = Post { tag: open.tag(&told.id), title, body, sound: settings.sound && !notice.quiet() };
+            if self.posted_kinds.len() >= POSTED_KINDS_KEPT {
+                self.posted_kinds.pop_front();
+            }
+            self.posted_kinds.push_back((told.id.clone(), notice.data.get("analyticsKind").cloned()));
             (self.effects.post)(post, cx);
         }
     }
@@ -748,6 +758,14 @@ impl Notifier {
     /// A notification clicked: where it opens, said to the window.
     pub fn clicked(&mut self, tag: &str, cx: &mut Context<Self>) {
         if let Some(open) = Open::of_tag(tag) {
+            // Its kind as its box worded it, where this app posted it (none from before a restart,
+            // or from a box that doesn't say).
+            let id = tag.split('|').next().unwrap_or_default();
+            let properties = match self.posted_kinds.iter().find(|(posted, _)| posted == id).and_then(|(_, kind)| kind.clone()) {
+                Some(kind) => serde_json::json!({ "kind": kind }),
+                None => serde_json::json!({}),
+            };
+            crate::usage_note::tell("notification_acted", properties, cx);
             cx.emit(open);
         }
     }

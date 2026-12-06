@@ -17,6 +17,19 @@ use kuvo_telemetry::{
 };
 use serde_json::{Map, json};
 
+/// Where the first-launch note's link goes: the privacy page's part on usage data, which says what's
+/// sent from the published list (docs/telemetry.md).
+const LIST: &str = "https://kuvo.run/privacy#usage-data";
+
+/// The first-launch note's words, as the app draws them: a small card at the window's corner that
+/// closes by itself after `closesAfterMs` of being looked at (sharing stays on), or with its close.
+const NOTE_TITLE: &str = "Anonymous usage data";
+const NOTE_WORDS: &str = "Kuvo shares anonymous usage counts, never your prompts, code or files.";
+const NOTE_MORE: &str = "Learn more →";
+const NOTE_KEEP_ON: &str = "Keep On";
+const NOTE_TURN_OFF: &str = "Turn Off";
+const NOTE_CLOSES_AFTER_MS: u64 = 120_000;
+
 /// The commit a release was built from, where its build said.
 const COMMIT: Option<&str> = option_env!("KUVO_BUILD_COMMIT");
 
@@ -299,8 +312,14 @@ async fn pending_changes(status: &mut tokio::sync::watch::Receiver<kuvo_telemetr
 fn answer(analytics: &Analytics) -> serde_json::Value {
     let status = analytics.status();
     let mut value = json!({
-        "enabled": status.enabled, "noted": status.noted, "sending": status.sending, "setupWide": status.setup_wide,
+        "enabled": status.enabled, "noted": status.noted, "noteDue": status.note_due(), "sending": status.sending, "setupWide": status.setup_wide,
         "log": analytics.store().log_path().display().to_string(),
+        // What's sent, in plain words, for the first-launch note's link.
+        "list": LIST,
+        "note": {
+            "title": NOTE_TITLE, "words": NOTE_WORDS, "more": NOTE_MORE, "keepOn": NOTE_KEEP_ON, "turnOff": NOTE_TURN_OFF,
+            "closesAfterMs": NOTE_CLOSES_AFTER_MS,
+        },
     });
     if let Some(why) = status.why {
         value["why"] = json!(why.word());

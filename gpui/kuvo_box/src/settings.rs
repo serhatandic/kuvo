@@ -108,6 +108,34 @@ pub struct Analytics {
     /// value reaches it).
     #[serde(default)]
     pub setup_wide: bool,
+    /// Whether the app shows the first-launch note now, as the box decides it (`noteDue`): once
+    /// for the setup, and only where something would be sent. An older box doesn't say: no note.
+    #[serde(default)]
+    pub note_due: bool,
+    /// The published list of everything sent, as the box gives its address: the note's link.
+    #[serde(default)]
+    pub list: Option<String>,
+    /// The note's words and how long it stays while looked at (none from a box that doesn't say
+    /// them: then there's no note).
+    #[serde(default)]
+    pub note: Option<UsageNote>,
+}
+
+/// The first-launch usage note's words, as the box says them (`note` in `kuvo/analytics`).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageNote {
+    pub title: String,
+    pub words: String,
+    /// The link's words (to `list`).
+    pub more: String,
+    /// The primary choice's words, which close it with sharing on (none from a box that doesn't
+    /// say them: no such button, the close does the same).
+    #[serde(default)]
+    pub keep_on: Option<String>,
+    pub turn_off: String,
+    /// How long it stays, counted only while it's looked at, before it closes by itself.
+    pub closes_after_ms: u64,
 }
 
 impl BoxClient {
@@ -119,6 +147,19 @@ impl BoxClient {
     /// Turns anonymous usage on or off for all your computers: answered as it stands then.
     pub fn set_analytics(&self, enabled: bool) -> Result<Analytics> {
         self.value(&with_method("PUT", "kuvo/analytics", json!({ "enabled": enabled })))
+    }
+
+    /// The first-launch note was shown (and, where `turn_off`, you turned sharing off in it):
+    /// answered as it stands then.
+    pub fn note_shown(&self, turn_off: bool) -> Result<Analytics> {
+        let body = if turn_off { json!({ "enabled": false, "noted": true }) } else { json!({ "noted": true }) };
+        self.value(&with_method("PUT", "kuvo/analytics", body))
+    }
+
+    /// The app's own events (`update_now_shown`, `notification_acted`), sent through this box,
+    /// which takes only those on the published list (docs/telemetry.md).
+    pub fn app_events(&self, events: Value) -> Result<Value> {
+        self.value(&with_method("POST", "kuvo/analytics/events", json!({ "events": events })))
     }
 
     /// The engine's settings document.
