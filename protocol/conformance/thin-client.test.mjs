@@ -54,6 +54,8 @@ describe("a client with no rules of its own", () => {
     waiting: "kuvo/setup/waiting/counts/events",
     runsOn: "kuvo/setup/runs-on/events",
     bell: "kuvo/setup/notices/events",
+    // (The bell as a device that shows what needs you nowhere follows it, by its own setting.)
+    bellNoAsks: "kuvo/setup/notices/events?hide=needsYou",
     agents: "kuvo/agents/api/event",
   };
   const seen = name => line.state[name];
@@ -201,8 +203,13 @@ describe("a client with no rules of its own", () => {
     const shown = draw.ask(card);
     assert.equal(shown.kind, "permission");
     assert.ok(shown.title.length > 0 && shown.choices.every(choice => choice.title.length > 0), JSON.stringify(card));
-    // While it asks, the sidebar's counts say a session waits on you.
+    // While it asks, the sidebar's counts say a session waits on you; the bell lists the ask, but
+    // not for a device that hides what needs you.
     await until(() => seen("waiting")?.sessions === 1, () => `The waiting count never said 1: ${JSON.stringify(seen("waiting"))}`);
+    const asking = rows => rows?.some(row => row.session === session);
+    await until(() => asking(seen("bell")?.bell) && seen("bellNoAsks")?.bell && !asking(seen("bellNoAsks").bell)
+      && seen("bellNoAsks").bellCount === seen("bell").bellCount - 1,
+      () => `The bells never differed by the ask: ${JSON.stringify([seen("bell")?.bell, seen("bellNoAsks")?.bell])}`);
     // The user picks Allow Once (the choice whose answer is `once`); the client sends it as the card has it.
     const once = card.choices.find(choice => choice.answer === "once");
     const answered = await client.answer(session, card.id, draw.answerOf(once));
@@ -317,7 +324,22 @@ describe("a client with no rules of its own", () => {
   test("reads the bell's number and its dot as the box counts them", { timeout: 60000 }, async () => {
     // (Codex's update is bell news; each turn's news is for system notifications alone.)
     const bell = await until(() => seen("bell")?.notices && seen("bell"), "The bell never came.");
-    assert.deepEqual(draw.bell(bell), { count: 1, unseen: 1 });
+    const { count, unseen } = draw.bell(bell);
+    assert.deepEqual({ count, unseen }, { count: 1, unseen: 1 });
+  });
+
+  test("lists the bell's rows as the box lists them, each worded, without filtering the feed", { timeout: 60000 }, async () => {
+    const bell = await until(() => seen("bell")?.bell && seen("bell"), "The bell never listed its rows.");
+    const drawn = draw.bell(bell);
+    // As many rows as the box counts, none of them a turn's news (those are in its notices alone).
+    assert.equal(drawn.rows.length, drawn.count);
+    assert.ok(bell.notices.length > drawn.rows.length, JSON.stringify(bell.notices.map(row => row.id)));
+    const [update] = drawn.rows;
+    assert.ok(update.title.length > 0 && update.detail.length > 0, JSON.stringify(update));
+    assert.equal(update.seen, false);
+    assert.equal(update.opens.computer, bell.origins[0].computer.id);
+    // (The same notice the feed carries for system notifications: one list for each.)
+    assert.ok(bell.notices.some(row => row.id === update.id), JSON.stringify(update));
   });
 
   test("sends once under its own id with no retries of its own: the box takes it once, and nothing waits in its outbox (#5196)", { timeout: 90000 }, async () => {
@@ -409,7 +431,6 @@ describe("a client with no rules of its own", () => {
     ["offers Steer, Send Now or Send on each waiting message as the box says, and its refusals in the box's words", "#5616"],
     ["answers a permission card with Return and Escape as the box marks them", "#5617"],
     ["names an untitled conversation and a project, and draws Chats and Pinned as the box cuts them", "#5618"],
-    ["lists the bell's rows without filtering the feed", "#5619"],
     ["draws Settings › Accounts, Models and Usage from kuvo/settings, every word the box's", "#5620"],
     ["says where the setup's update stands, each computer's status and who can become main, in the box's words", "#5621"],
     ["shows a Work Queue item's history, its empty lists and the rail's count from the box", "#5622"],

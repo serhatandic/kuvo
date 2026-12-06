@@ -143,6 +143,114 @@ fn in_bell(entry: &GetKuvoSetupNoticesEventsStatus200NoticesItem) -> bool {
         .is_none_or(|bell| bell != "0")
 }
 
+type Merged = GetKuvoSetupNoticesEventsStatus200NoticesItem;
+pub type BellRow = GetKuvoSetupNoticesEventsStatus200BellItem;
+type BellAction = GetKuvoSetupNoticesEventsStatus200BellItemAction;
+type BellProgress = GetKuvoSetupNoticesEventsStatus200BellItemProgress;
+
+/// The kinds of bell news a device has set to show nowhere (`hide=needsYou,finished,bots`, by the
+/// names of its Notifications settings): the bell it's served, and its counts, leave them out.
+/// Agents' updates and usage warnings are always listed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Hidden(BTreeSet<String>);
+
+impl Hidden {
+    /// From a request's `hide` (comma-separated); names it doesn't know are let be.
+    pub fn of(asked: Option<&str>) -> Self {
+        Self(asked.into_iter().flat_map(|names| names.split(',')).map(str::trim)
+            .filter(|name| matches!(*name, "needsYou" | "finished" | "bots")).map(str::to_owned).collect())
+    }
+
+    fn hides(&self, category: &str) -> bool {
+        let setting = match category {
+            "update" | "usage" => return false,
+            "permission" | "question" => "needsYou",
+            "report" | "message" => "bots",
+            _ => "finished",
+        };
+        self.0.contains(setting)
+    }
+}
+
+fn data<'a>(entry: &'a Merged, key: &str) -> Option<&'a str> {
+    entry.notice.data.as_ref()?.get(key).map(String::as_str).filter(|value| !value.is_empty())
+}
+
+/// A bell row as a client draws it (#5619): its two lines, where it opens, whether it's been
+/// seen, and its one button or progress, all in the box's words. An agent's update names its
+/// computer first on its second line, where a long title can't cut it off; the rest name what
+/// they're about after their title.
+fn bell_row(entry: &Merged) -> BellRow {
+    let notice = &entry.notice;
+    let update = notice.category == "update";
+    let computer_named = update.then(|| data(entry, "computerName").or(notice.subtitle.as_deref().filter(|name| !name.is_empty()))).flatten();
+    let title = notice.title.clone().filter(|title| !title.is_empty()).unwrap_or_else(|| "Kuvo".into());
+    let title = match notice.subtitle.as_deref().filter(|subtitle| !subtitle.is_empty() && computer_named.is_none()) {
+        Some(subtitle) => format!("{title} · {subtitle}"),
+        None => title,
+    };
+    let body = notice.body.clone().unwrap_or_default();
+    // (Its words, after its computer's name.)
+    let named = |said: &str| match computer_named {
+        Some(name) if said.is_empty() => name.to_owned(),
+        Some(name) => format!("{name} · {said}"),
+        None => said.to_owned(),
+    };
+    // (Why it couldn't, after its computer's name unless the words name it already, as a computer
+    // that can't be reached says.)
+    let why = |said: &str| match computer_named {
+        Some(name) if said.starts_with(name) => said.to_owned(),
+        _ => named(said),
+    };
+    let offers = update && data(entry, "action") == Some("update") && data(entry, "provider").is_some();
+    let label = data(entry, "updateLabel");
+    let update_action = |title: &str, primary: bool| BellAction {
+        id: "update".into(),
+        title: title.into(),
+        primary: Some(primary),
+        busy: Some("Updating…".into()),
+        again: Some("Try Again".into()),
+    };
+    let progress = |state: &str, title: &str| BellProgress { state: state.into(), title: title.into() };
+    let (detail, action, progress) = match (update.then(|| data(entry, "updateState")).flatten(), offers) {
+        (Some("updating"), _) => (named(&body), None, Some(progress("updating", label.unwrap_or("Updating…")))),
+        (Some("updated"), _) => (named(&body), None, Some(progress("updated", "Updated"))),
+        (Some("failed"), true) => (
+            why(data(entry, "updateError").unwrap_or("The update could not be installed.")),
+            Some(update_action(label.unwrap_or("Try Again"), false)),
+            None,
+        ),
+        // (Its computer can't be reached now: why, with Try Again, as the setup says.)
+        (_, true) if data(entry, "awayReason").is_some() => (
+            why(data(entry, "awayReason").unwrap_or_default()),
+            Some(update_action("Try Again", false)),
+            None,
+        ),
+        (_, true) => (named(&body), Some(update_action(label.unwrap_or("Update"), true)), None),
+        // (An agent's update there's nothing to do about: it goes once it's over.)
+        (_, false) if update && data(entry, "update").is_some() => (named(&body), None, None),
+        (_, false) => (
+            named(&body),
+            Some(BellAction { id: "open".into(), title: "Open".into(), primary: None, busy: None, again: None }),
+            None,
+        ),
+    };
+    BellRow {
+        id: entry.id.clone(),
+        at: entry.at.clone(),
+        computer: entry.computer.id.clone(),
+        session: data(entry, "session").map(str::to_owned),
+        title,
+        detail,
+        seen: data(entry, "seen") == Some("1"),
+        service: data(entry, "service").map(str::to_owned),
+        provider: data(entry, "provider").map(str::to_owned).filter(|_| update),
+        computer_name: computer_named.map(str::to_owned),
+        action,
+        progress,
+    }
+}
+
 const NEWS_FOR: Millis = 600_000;
 
 pub fn load(run: &Path, telling: bool) -> History {
@@ -402,6 +510,11 @@ impl View {
     }
 
     pub fn merged_notices(&self, now: Millis) -> get_kuvo_setup_notices_events::Status200 {
+        self.merged_notices_hiding(now, &Hidden::default())
+    }
+
+    /// The setup's notices, and the bell as a device that hides `hidden` lists and counts it.
+    pub fn merged_notices_hiding(&self, now: Millis, hidden: &Hidden) -> get_kuvo_setup_notices_events::Status200 {
         let here = GetKuvoSetupNoticesEventsStatus200OriginsItem {
             computer: self.roster.local(),
             away: false,
@@ -457,27 +570,69 @@ impl View {
                 .then(a.computer.id.cmp(&b.computer.id))
                 .then(a.id.cmp(&b.id))
         });
-        let bell_count = notices.iter().filter(|entry| in_bell(entry)).count();
-        let unseen_count = notices
+        // The bell's own rows, newest first; its counts are of those.
+        let bell: Vec<BellRow> = notices
             .iter()
-            .filter(|entry| {
-                in_bell(entry)
-                    && entry
-                        .notice
-                        .data
-                        .as_ref()
-                        .and_then(|data| data.get("seen"))
-                        .is_none_or(|seen| seen != "1")
-            })
-            .count();
+            .rev()
+            .filter(|entry| in_bell(entry) && !hidden.hides(&entry.notice.category))
+            .map(bell_row)
+            .collect();
+        let unseen_count = bell.iter().filter(|row| !row.seen).count();
         get_kuvo_setup_notices_events::Status200 {
-            bell_count: Some(Number::from(bell_count)),
+            bell_count: Some(Number::from(bell.len())),
             unseen_count: Some(Number::from(unseen_count)),
+            bell: Some(bell),
             pending_computers: Some(
                 self.pending(FEATURE, |key| self.notice_copies.contains_key(key)),
             ),
             origins,
             notices,
         }
+    }
+}
+
+#[cfg(test)]
+mod bell_tests {
+    use super::*;
+
+    fn update(data: &[(&str, &str)], body: &str) -> Merged {
+        let mut fields: BTreeMap<String, String> = [("service", "codex"), ("provider", "codex-cli"), ("computerName", "Office")]
+            .into_iter().chain(data.iter().copied()).map(|(key, value)| (key.to_owned(), value.to_owned())).collect();
+        fields.insert("update".into(), fields.get("update").cloned().unwrap_or_else(|| "available".into()));
+        serde_json::from_value(serde_json::json!({
+            "id": "ntc_1", "at": 1, "computer": {"id": "key_office", "name": "Office"}, "away": false,
+            "notice": {"category": "update", "title": "Codex 2.0 is available", "body": body, "subtitle": "Office", "data": fields},
+        })).unwrap()
+    }
+
+    fn drawn(row: &BellRow) -> (String, Option<(String, bool)>, Option<String>) {
+        (row.detail.clone(), row.action.as_ref().map(|action| (action.title.clone(), action.primary == Some(true))), row.progress.as_ref().map(|progress| progress.title.clone()))
+    }
+
+    /// Each state of an agent's update, worded as the app worded it before the box did (#5619).
+    #[test]
+    fn an_updates_row_is_worded_in_each_state_as_the_app_worded_it() {
+        let cases: [(&[(&str, &str)], &str, (&str, Option<(&str, bool)>, Option<&str>)); 8] = [
+            (&[("action", "update"), ("updateState", "available"), ("updateLabel", "Update")], "You have 1.0.", ("Office · You have 1.0.", Some(("Update", true)), None)),
+            (&[("action", "update"), ("updateState", "updating"), ("updateLabel", "Updating…")], "You have 1.0.", ("Office · You have 1.0.", None, Some("Updating…"))),
+            (&[("updateState", "updated"), ("updateLabel", "Updated")], "You have 2.0.", ("Office · You have 2.0.", None, Some("Updated"))),
+            (&[("update", "updated"), ("updateState", "updated")], "It was 1.0.", ("Office · It was 1.0.", None, Some("Updated"))),
+            (&[("action", "update"), ("updateState", "failed"), ("updateError", "spawn npm ENOENT"), ("updateLabel", "Try Again")], "", ("Office · spawn npm ENOENT", Some(("Try Again", false)), None)),
+            (&[("updateState", "failed"), ("updateError", "spawn npm ENOENT")], "You have 1.0.", ("Office · You have 1.0.", None, None)),
+            (&[("action", "update"), ("updateState", "available"), ("awayReason", "It may be asleep or offline."), ("updateLabel", "Try Again")], "", ("Office · It may be asleep or offline.", Some(("Try Again", false)), None)),
+            (&[("action", "update"), ("updateState", "failed"), ("updateError", "Office can’t be reached.")], "", ("Office can’t be reached.", Some(("Try Again", false)), None)),
+        ];
+        for (data, body, (detail, action, progress)) in cases {
+            let row = bell_row(&update(data, body));
+            assert_eq!(drawn(&row), (detail.to_owned(), action.map(|(title, primary)| (title.to_owned(), primary)), progress.map(str::to_owned)), "{data:?}");
+            assert_eq!(row.title, "Codex 2.0 is available", "its computer is on its second line, not after its title");
+            assert_eq!(row.computer_name.as_deref(), Some("Office"));
+        }
+        // An older box's update, which says nothing of Update: it opens its computer.
+        let older: Merged = serde_json::from_value(serde_json::json!({
+            "id": "ntc_2", "at": 1, "computer": {"id": "key_office", "name": "Office"}, "away": false,
+            "notice": {"category": "update", "title": "Grok 1.1 is available", "data": {}},
+        })).unwrap();
+        assert_eq!(bell_row(&older).action.map(|action| action.id), Some("open".to_owned()));
     }
 }

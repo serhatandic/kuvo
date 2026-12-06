@@ -1000,8 +1000,17 @@ previous one. A compatible engine stays running across the release switch.
 - The owner filters session question/permission notices against its live requests (by
   `data.requestSession` or `data.session`, and `data.request`). An answer or cancellation
   removes the matching notice from its next publication, regardless of who answered.
-  `bellCount` counts the merged rows with `data.bell != "0"`; `unseenCount` counts those
-  without `data.seen: "1"`. Use the former for the header and the latter for the dot.
+  `bellCount` counts the merged rows with `data.bell != "0"` (less what `hide` leaves out);
+  `unseenCount` counts those without `data.seen: "1"`. Use the former for the header and the
+  latter for the dot.
+- `bell` (#5619) is the bell itself, newest first: list its rows as given, never `notices`.
+  Each row has its words (`title`, `detail`), where it opens (`computer`, `session`), `seen`, the
+  agent's mark (`service`), an update's `computerName` (to lead a client's own failure, as `detail`
+  leads the box's), and at most one `action` (`open`, or `update` with the agent's
+  `provider`; `busy` is what to show once it's clicked, `again` after a failed request) or
+  `progress`. `hide=needsYou,finished,bots` asks for the bell as a device that shows those kinds
+  nowhere: they leave `bell` and its counts, but not `notices`. A box from before it sends no
+  `bell`.
 - (Unverified) `kuvo/attention` lets a client hold the box's phone pushes back. No current client
   sends it.
 

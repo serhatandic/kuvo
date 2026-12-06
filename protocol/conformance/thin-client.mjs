@@ -114,8 +114,19 @@ export const draw = {
   subagentsTab: tab => ({ active: tab.active.map(row => row.session), done: tab.done.map(row => row.session) }),
   /** A subagent's line in the sidebar: its spinner is the box's `atWork`. */
   subagentLine: facts => ({ title: facts.title, atWork: facts.atWork }),
-  /** The bell's number and its dot, as the box counts them. Its rows: #5619. */
-  bell: bell => ({ count: bell.bellCount, unseen: bell.unseenCount }),
+  /**
+   * The bell: its number and its dot as the box counts them, and its own rows as it lists them
+   * (newest first), each with its words, where it opens, whether it's seen and its one button or
+   * progress.
+   */
+  bell: bell => ({
+    count: bell.bellCount, unseen: bell.unseenCount,
+    rows: (bell.bell ?? []).map(row => ({
+      id: row.id, title: row.title, detail: row.detail, seen: row.seen,
+      opens: { computer: row.computer, session: row.session },
+      button: row.action?.title, progress: row.progress?.title,
+    })),
+  }),
 };
 
 /** One box, reached as a client reaches it. `record` is its `run/serve.json`. */

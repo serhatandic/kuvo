@@ -20,6 +20,67 @@ pub struct SetupTold {
     pub pending_computers: Vec<crate::areas::SetupComputer>,
     pub origins: Vec<NoticeOrigin>,
     pub notices: Vec<SetupNotice>,
+    /// The bell's own rows, newest first, each worded by the box (#5619): listed as given. None
+    /// from a box from before it.
+    #[serde(default)]
+    pub bell: Option<Vec<BellRow>>,
+    /// How many rows the bell lists, and how many of them aren't seen (the dot), as the box
+    /// counts them.
+    #[serde(default, rename = "bellCount")]
+    pub bell_count: Option<usize>,
+    #[serde(default, rename = "unseenCount")]
+    pub unseen_count: Option<usize>,
+}
+
+/// A row of the bell as the box words it: its two lines, where it opens, whether it's been seen,
+/// the coding agent it's about, and its one button or progress.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct BellRow {
+    pub id: String,
+    /// The computer it opens (its key; `here` for the one serving the feed before it said its key).
+    pub computer: String,
+    #[serde(default)]
+    pub session: Option<String>,
+    pub title: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub seen: bool,
+    /// Its agent's mark, by the plan limits' service ids.
+    #[serde(default)]
+    pub service: Option<String>,
+    /// The agent an update button updates.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// The computer an agent's update is on, by name: what leads why a request from here failed.
+    #[serde(default, rename = "computerName")]
+    pub computer_name: Option<String>,
+    #[serde(default)]
+    pub action: Option<BellAction>,
+    #[serde(default)]
+    pub progress: Option<BellProgress>,
+}
+
+/// A bell row's button: `open` (where it's about) or `update` (its agent, on its computer), its
+/// words, and for an update the words while it runs (`busy`) and after a request that failed
+/// (`again`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct BellAction {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub primary: bool,
+    #[serde(default)]
+    pub busy: Option<String>,
+    #[serde(default)]
+    pub again: Option<String>,
+}
+
+/// Where an agent's update is, as its computer says it: `updating` or `updated`, with its words.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct BellProgress {
+    pub state: String,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -221,7 +282,16 @@ fn strings<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Re
 impl BoxClient {
     /// Setup-wide history with the same origin keys on every box.
     pub fn follow_setup_notices(&self) -> Follow<Followed<SetupTold>> {
-        follow_lines(self, "kuvo/setup/notices/events".into())
+        self.follow_setup_notices_hiding(&[])
+    }
+
+    /// The same, the bell's rows and counts leaving out the kinds this device shows nowhere
+    /// (`needsYou`, `finished`, `bots`: its Notifications settings), as the box leaves them out.
+    pub fn follow_setup_notices_hiding(&self, hidden: &[&str]) -> Follow<Followed<SetupTold>> {
+        if hidden.is_empty() {
+            return follow_lines(self, "kuvo/setup/notices/events".into());
+        }
+        follow_lines(self, format!("kuvo/setup/notices/events?hide={}", hidden.join(",")))
     }
 
     /// The bell's notices seen, by the merged rows' ids ([`RETAINED`]): no dot or system

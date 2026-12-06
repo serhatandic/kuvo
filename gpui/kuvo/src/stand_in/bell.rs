@@ -13,6 +13,9 @@ pub struct Bell {
     pub rows: Option<Vec<Value>>,
     pub seen: HashSet<String>,
     pub dismissed: HashSet<String>,
+    /// The bell's own rows as the box words them, newest first (`bell`); none: a box from before
+    /// it listed them.
+    pub said: Option<Vec<Value>>,
 }
 
 fn id(row: &Value) -> &str {
@@ -42,12 +45,29 @@ impl Bell {
             .collect();
         let bell = notices.iter().filter(|row| in_bell(row)).count();
         let unseen = notices.iter().filter(|row| in_bell(row) && row["notice"]["data"]["seen"] != json!("1")).count();
-        json!({
+        let mut frame = json!({
             "origins": [{ "computer": { "id": "here", "name": "This Mac" }, "telling": true, "away": false }],
             "notices": notices,
             "bellCount": bell,
             "unseenCount": unseen,
-        })
+        });
+        if let Some(said) = &self.said {
+            let rows: Vec<Value> = said
+                .iter()
+                .filter(|row| !self.dismissed.contains(id(row)))
+                .map(|row| {
+                    let mut row = row.clone();
+                    if self.seen.contains(id(&row)) {
+                        row["seen"] = json!(true);
+                    }
+                    row
+                })
+                .collect();
+            frame["bellCount"] = json!(rows.len());
+            frame["unseenCount"] = json!(rows.iter().filter(|row| row["seen"] != json!(true)).count());
+            frame["bell"] = json!(rows);
+        }
+        frame
     }
 
     /// Its answer to a POST of seen, dismiss or Clear All; none for another route.
@@ -57,7 +77,7 @@ impl Bell {
             ("POST", "kuvo/setup/notices/seen") if self.rows.is_some() => self.seen.extend(ids()),
             ("POST", "kuvo/setup/notices/dismiss") if self.rows.is_some() => self.dismissed.extend(ids()),
             ("POST", "kuvo/setup/notices/clear") if self.rows.is_some() => {
-                let all: Vec<String> = self.rows.iter().flatten().filter(|row| in_bell(row)).map(|row| id(row).to_owned()).collect();
+                let all: Vec<String> = self.rows.iter().flatten().filter(|row| in_bell(row)).chain(self.said.iter().flatten()).map(|row| id(row).to_owned()).collect();
                 self.dismissed.extend(all);
             }
             _ => return None,

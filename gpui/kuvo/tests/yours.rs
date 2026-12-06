@@ -1009,6 +1009,133 @@ fn opening_the_bell_keeps_its_notices_and_clear_all_takes_them_away(cx: &mut Tes
     assert!(!shown(cx, "notifications-clear-all") && !shown(cx, "notifications-dot"));
 }
 
+/// The bell's own rows as the box lists and words them (#5619), newest first: words this app
+/// would never make, so what's drawn can only be the box's.
+fn listed_bell() -> Vec<serde_json::Value> {
+    vec![
+        json!({ "id": "ntc_limit", "at": 4.0, "computer": "here", "title": "Claude is at 90% of its weekly limit", "detail": "As the box says it.", "seen": false,
+                "action": { "id": "open", "title": "Show Me" } }),
+        json!({ "id": "ntc_claude", "at": 1.0, "computer": "here", "title": "Claude Code 2.1.333 is available", "detail": "This Mac · as the box says it", "seen": false,
+                "service": "claude", "provider": "claude-code",
+                "action": { "id": "update", "title": "Get It", "primary": true, "busy": "Getting it…", "again": "Once More" } }),
+    ]
+}
+
+/// The bell a box lists and words (#5619): drawn as given, in its order, with its count and its
+/// dot; nothing picked out, worded or counted here. Opening it tells the box what wasn't seen;
+/// Update says it's under way in the box's words; Open and Clear All go as the box's next frame
+/// says. (That a device's hidden kinds are left out by the box, `hide`, is the thin client's
+/// conformance test, over the real line.)
+#[gpui::test]
+fn the_bell_draws_the_rows_its_box_lists_and_words_as_given(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.keep_bell(kept_bell());
+    stand_in.list_bell(listed_bell());
+    let (notifier, cx) = home_over(cx, stand_in.clone());
+    cx.update(|window, _| window.activate_window());
+    let keeper = BoxClient::new(stand_in.clone());
+    let frame = |stand_in: &StandIn| serde_json::from_value::<kuvo_box::notices::SetupTold>(stand_in.bell_frame()).unwrap();
+    notifier.update(cx, |notifier, cx| notifier.take_setup(frame(&stand_in), Some(keeper.clone()), cx));
+    cx.run_until_parked();
+    let rows = |notifier: &Entity<Notifier>, cx: &mut VisualTestContext| notifier.read_with(cx, |notifier, _| notifier.in_kuvo().iter().map(|each| (each.id.clone(), each.title.clone(), each.detail())).collect::<Vec<_>>());
+    assert_eq!(rows(&notifier, cx), [
+        ("ntc_limit".to_owned(), "Claude is at 90% of its weekly limit".to_owned(), "As the box says it.".to_owned()),
+        ("ntc_claude".to_owned(), "Claude Code 2.1.333 is available".to_owned(), "This Mac · as the box says it".to_owned()),
+    ]);
+    assert_eq!(notifier.read_with(cx, |notifier, _| (notifier.bell_count(), notifier.unseen())), (2, 2));
+    assert!(shown(cx, "notifications-dot"));
+    click(cx, "notifications");
+    // Opened: what wasn't seen is told seen; the dot goes, the rows stay.
+    assert_eq!(stand_in.bell_marks().0, ["ntc_claude", "ntc_limit"]);
+    assert!(!shown(cx, "notifications-dot"));
+    assert!(shown(cx, "notice-mark-ntc_claude") && shown(cx, "notice-update-ntc_claude") && shown(cx, "notice-open-ntc_limit"));
+    notifier.update(cx, |notifier, cx| notifier.take_setup(frame(&stand_in), Some(keeper.clone()), cx));
+    cx.run_until_parked();
+    assert_eq!(notifier.read_with(cx, |notifier, _| notifier.unseen()), 0);
+    // Update: it runs on its computer, and the row says so in the box's words for it.
+    click(cx, "notice-update-ntc_claude");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/agents/api/kuvo/updates/claude-code").len(), 1);
+    assert!(shown(cx, "notice-updating-ntc_claude"));
+    // Open: dismissed on the box, and gone once its next frame says so.
+    click(cx, "notice-open-ntc_limit");
+    cx.run_until_parked();
+    assert_eq!(stand_in.bell_marks().1, ["ntc_limit"]);
+    notifier.update(cx, |notifier, cx| notifier.take_setup(frame(&stand_in), Some(keeper.clone()), cx));
+    cx.run_until_parked();
+    assert_eq!(rows(&notifier, cx).iter().map(|row| row.0.as_str()).collect::<Vec<_>>(), ["ntc_claude"]);
+    assert_eq!(notifier.read_with(cx, |notifier, _| notifier.bell_count()), 1);
+    // Clear All: cleared on the box; its next frame lists nothing.
+    if !shown(cx, "notifications-card") {
+        click(cx, "notifications");
+    }
+    click(cx, "notifications-clear-all");
+    cx.run_until_parked();
+    notifier.update(cx, |notifier, cx| notifier.take_setup(frame(&stand_in), Some(keeper.clone()), cx));
+    cx.run_until_parked();
+    assert!(rows(&notifier, cx).is_empty());
+    assert_eq!(notifier.read_with(cx, |notifier, _| notifier.bell_count()), 0);
+}
+
+/// An update row the box words, for an agent the stand-in doesn't have: Update there fails.
+fn listed_update(detail: &str, title: &str, primary: bool) -> serde_json::Value {
+    json!({ "id": "ntc_none", "at": 1.0, "computer": "here", "title": "Nonesuch 2.0 is available", "detail": detail, "seen": true,
+            "service": "codex", "provider": "nonesuch", "computerName": "This Mac",
+            "action": { "id": "update", "title": title, "primary": primary, "busy": "Updating…", "again": "Try Again" } })
+}
+
+/// Update from a bell the box words (#5619): a request that fails says why after its computer's
+/// name, as the box leads its own reasons, and offers it again; whatever the box says of the row
+/// next is the row's, even where its button does the same.
+#[gpui::test]
+fn a_failed_update_from_the_bell_names_its_computer_and_gives_way_to_the_boxs_next_word(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.keep_bell(kept_bell());
+    stand_in.list_bell(vec![listed_update("This Mac · You have 1.0.", "Update", true)]);
+    let (notifier, cx) = home_over(cx, stand_in.clone());
+    cx.update(|window, _| window.activate_window());
+    let keeper = BoxClient::new(stand_in.clone());
+    let frame = |stand_in: &StandIn| serde_json::from_value::<kuvo_box::notices::SetupTold>(stand_in.bell_frame()).unwrap();
+    notifier.update(cx, |notifier, cx| notifier.take_setup(frame(&stand_in), Some(keeper.clone()), cx));
+    notifier.update(cx, |notifier, cx| notifier.update_in_kuvo("ntc_none", cx));
+    cx.run_until_parked();
+    let row = |notifier: &Entity<Notifier>, cx: &mut VisualTestContext| notifier.read_with(cx, |notifier, _| notifier.in_kuvo().iter().find(|each| each.id == "ntc_none").map(|each| (each.detail(), each.act.clone())));
+    let (detail, act) = row(&notifier, cx).expect("the row");
+    assert!(detail.starts_with("This Mac · ") && matches!(act, Act::Update(Updating::Failed(_))), "{detail} {act:?}");
+    // The same frame again: what this app said stays.
+    notifier.update(cx, |notifier, cx| notifier.take_setup(frame(&stand_in), Some(keeper.clone()), cx));
+    assert!(row(&notifier, cx).unwrap().0.starts_with("This Mac · No such agent"));
+    // The box says something else of it (its computer away), with a button that does the same.
+    stand_in.list_bell(vec![listed_update("This Mac · It may be asleep or offline.", "Try Again", false)]);
+    notifier.update(cx, |notifier, cx| notifier.take_setup(frame(&stand_in), Some(keeper.clone()), cx));
+    assert_eq!(row(&notifier, cx), Some(("This Mac · It may be asleep or offline.".to_owned(), Act::Update(Updating::Offered))));
+}
+
+/// A row that comes while the bell's being told seen has its dot (#5619): only what was told seen
+/// waits for the box to mark it.
+#[gpui::test]
+fn a_row_that_comes_while_seen_is_told_has_its_dot(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.keep_bell(kept_bell());
+    stand_in.list_bell(listed_bell());
+    let (notifier, cx) = home_over(cx, stand_in.clone());
+    let keeper = BoxClient::new(stand_in.clone());
+    let frame = |stand_in: &StandIn| serde_json::from_value::<kuvo_box::notices::SetupTold>(stand_in.bell_frame()).unwrap();
+    notifier.update(cx, |notifier, cx| {
+        notifier.take_setup(frame(&stand_in), Some(keeper.clone()), cx);
+        notifier.opened(cx);
+        assert_eq!(notifier.unseen(), 0, "told seen: no dot");
+        // Before the box has marked them: a new row, not seen.
+        let mut rows = listed_bell();
+        rows.insert(0, json!({ "id": "ntc_new", "at": 5.0, "computer": "here", "title": "Fixer asks", "detail": "Which one?", "seen": false, "action": { "id": "open", "title": "Open" } }));
+        let mut told = serde_json::from_value::<kuvo_box::notices::SetupTold>(stand_in.bell_frame()).unwrap();
+        told.unseen_count = Some(3);
+        told.bell_count = Some(3);
+        told.bell = Some(rows.into_iter().map(|row| serde_json::from_value(row).unwrap()).collect());
+        notifier.take_setup(told, Some(keeper.clone()), cx);
+        assert_eq!(notifier.unseen(), 1, "the new row's dot");
+    });
+}
+
 /// Claude Code's update on this computer, mini-local, as a box that keeps the bell lists it in `state`
 /// (#5534): its title and words as that box words them.
 fn update_row(state: &str, title: &str, body: &str) -> serde_json::Value {

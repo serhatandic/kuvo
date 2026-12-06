@@ -460,7 +460,7 @@
     },
     "GET kuvo/setup/notices/events": {
       "area": "box",
-      "description": "Recent notices for the whole setup. Owners and their original notice IDs stay stable."
+      "description": "Recent notices for the whole setup. Owners and their original notice IDs stay stable. `bell` is the bell's own rows, newest first, worded; `hide=needsYou,finished,bots` leaves out what this device hides."
     },
     "GET kuvo/notices": {
       "area": "box",
