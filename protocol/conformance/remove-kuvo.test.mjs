@@ -143,3 +143,20 @@ for (const keeper of ["waits", "has died"]) test(`a removal that can't go on sta
   assert.equal(fs.readFileSync(here.table, "utf8"), others);
   here.ownStays();
 });
+
+test("the keeper waits while its folder is being erased", unix, async t => {
+  const here = await computer(t);
+  const resident = await here.listener(undefined, "the keeper should start Kuvo");
+  write(here.path("run/off"), "");
+  await stopPids([resident.pid]);
+  // A worker that takes several of the keeper's rounds to erase the folder it set aside.
+  const worker = launch(process.execPath, ["-e", "setTimeout(() => {}, 5000)", "kuvo-box remove-kuvo"], isolatedEnv(path.dirname(here.account)), here.account);
+  t.after(() => worker.stop());
+  const ended = [];
+  const both = Promise.all([worker.exited.then(() => ended.push("worker")), here.started.exited.then(() => ended.push("keeper"))]);
+  const receipts = path.join(here.account, ".kuvo-code-removal-receipts");
+  fs.mkdirSync(receipts);
+  fs.renameSync(here.home, path.join(receipts, `erase-removal-${worker.child.pid}`));
+  await both;
+  assert.deepEqual(ended, ["worker", "keeper"], "in WSL 2 the distribution runs only while its keeper does");
+});
