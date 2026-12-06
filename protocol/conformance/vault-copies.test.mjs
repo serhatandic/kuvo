@@ -113,7 +113,16 @@ test("joined computers keep independent sealed copies, local-only items stay put
   const pageRows = page.groups.flatMap(g=>g.rows.flatMap(r=>r.items??[r]));
   const localRow = pageRows.find(r=>r.id===`item-${privateItem.id}`);
   assert.match(localRow.line,/devbox holds this item/);
-  assert.ok(localRow.actions.every(a=>a.can?.why.includes("devbox")));
+  assert.doesNotMatch(localRow.line,/there/);
+  // It's edited and deleted from here, by devbox (#5646); who can use it is still set there.
+  assert.deepEqual(localRow.actions.filter(a=>a.can).map(a=>a.id),["who"]);
+  const editForm=localRow.actions.find(a=>a.id==="edit").form;
+  assert.ok(!editForm.fields.some(f=>f.id==="onlyHere"||f.shows||f.checkSecret),"nothing here shows, compares or moves its value");
+  const edited=await primary("POST",`kuvo/settings/vault/${localRow.id}/edit`,{was:editForm.revision,values:{name:"Local login",site:"example.test",username:"",password:secret("dev-new")}},header);
+  assert.equal(edited.status,200,edited.text);
+  assert.ok(await same(b.ask, privateItem.id, secret("dev-new")),"devbox keeps the new value");
+  assert.equal(fs.existsSync(itemPath(main, privateItem.id)), false, "main never keeps it");
+  assert.equal((await listed(primary)).find(item => item.id === privateItem.id).onlyOnComputer, b.key);
   const projectRow = pageRows.find(r=>r.id===`item-${shared.id}`).actions.find(a=>a.id==="who").form.fields.find(f=>f.id.startsWith("remote-project-"));
   assert.match(projectRow.line,/fixture-project · devbox/);
   assert.match(projectRow.can.why,/devbox/);
@@ -193,6 +202,11 @@ test("joined computers keep independent sealed copies, local-only items stay put
     assert.equal(copy.can,undefined);
     assert.doesNotMatch(awayRow.line,/away/);
     assert.ok(awayRow.actions.filter(a=>a.id!==copy.id).every(a=>a.can?.why.includes("devbox is away")));
+    // Asked of devbox while it isn't answering: said so, and nothing is removed.
+    const refused=await primary("DELETE",`${VAULT}/items/${privateItem.id}?holder=1`,undefined,header);
+    assert.equal(refused.status,503,refused.text);
+    assert.match(refused.json.message,/^devbox isn’t answering, so nothing was changed\./);
+    assert.ok((await listed(primary)).some(item=>item.id===privateItem.id),"still listed");
   } finally {
     reconnect();
   }

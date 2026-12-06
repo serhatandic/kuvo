@@ -563,6 +563,18 @@ impl Resident {
                     if let Some(change) = change {
                         let (request, verified) = (call.request.clone(), call.extension::<VerifiedVaultClient>().cloned());
                         let by = resident.block(move |local| local.client_as(&request, verified.as_ref())).await?;
+                        // An item only another computer keeps is changed there, as that computer's
+                        // own edit (#5646): always for an edit; a removal where it's asked to
+                        // (`holder=1`; else it leaves the list, and that computer lets go of it
+                        // when it's back).
+                        let on_holder = matches!(change, super::copies::Edit::Change(..)) || call.request.path.split_once('?').is_some_and(|(_, query)| query.split('&').any(|pair| pair == "holder=1"));
+                        if on_holder && let Some(holder) = fleet.holder_elsewhere(&id) {
+                            let given = match change {
+                                super::copies::Edit::Change(_, given) => Some(given),
+                                _ => None,
+                            };
+                            return typed::<R, 200>(fleet.change_on_holder(&holder, &id, given, by).await?);
+                        }
                         return typed::<R, 200>(fleet.edit(&resident, by, change).await?);
                     }
                 }

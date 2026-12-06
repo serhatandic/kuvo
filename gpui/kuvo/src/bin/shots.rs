@@ -1144,6 +1144,11 @@ const SCREENS: &[Screen] = &[
     // From a Vault row in a short window: the sheet scrolled to that computer's row.
     Screen { slug: "settings-vault-integration-tokens-open-sentry-short", width: 1280., height: 420., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_tokens_open_sentry) },
     Screen { slug: "settings-vault-integration-tokens-open-hover", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_tokens) },
+    // An item only another computer holds (#5646): edited from here; refused while that computer
+    // isn't answering; and its row while it's away.
+    Screen { slug: "settings-vault-held-edit", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_held_edit) },
+    Screen { slug: "settings-vault-held-unanswered", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_held_unanswered) },
+    Screen { slug: "settings-vault-held-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_held_row) },
     Screen { slug: "settings-vault-empty", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault-public-key", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_public_key) },
     Screen { slug: "settings-vault-ssh-refused", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_ssh_refused) },
@@ -2793,6 +2798,20 @@ fn vault_sheet(w: &mut Workspace, title: &str, action: &str, window: &mut Window
     view.read(cx).form().cloned()
 }
 fn vault_item(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_sheet(w, "GitHub", "edit", window, cx); }
+/// Stripe's sign-in, held only on hetzner, being edited from here (#5646).
+fn vault_held_edit(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_sheet(w, "Stripe", "edit", window, cx); }
+/// The same, saved while hetzner isn't answering: refused in the box's words, nothing changed.
+fn vault_held_unanswered(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(form) = vault_sheet(w, "Stripe", "edit", window, cx) {
+        form.update(cx, |form, cx| form.submit(cx));
+    }
+}
+/// Stripe's row while hetzner, which holds it, is away.
+fn vault_held_row(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "vault", window, cx);
+    let place = view.read(cx).place();
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Found { place, row: Some("row-item-v_stripe0001".into()) }, cx));
+}
 /// An SSH key's sheet: its public key in type, with Copy.
 fn vault_public_key(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_sheet(w, "GitHub Deploy Key", "edit", window, cx); }
 /// Integration Tokens, scrolled to.
@@ -5143,6 +5162,12 @@ fn main() -> anyhow::Result<()> {
                         stand_in.marketplace_sign_in_done(app, computer);
                     }
                     stand_in.marketplace_sign_in_refused("sentry", "lokum-key");
+                }
+                match screen.slug {
+                    "settings-vault-held-edit" => stand_in.with_vault(|vault| vault.held_elsewhere("hetzner", false, true)),
+                    "settings-vault-held-unanswered" => stand_in.with_vault(|vault| vault.held_elsewhere("hetzner", false, false)),
+                    "settings-vault-held-away" => stand_in.with_vault(|vault| vault.held_elsewhere("hetzner", true, true)),
+                    _ => {}
                 }
                 if screen.slug == "settings-vault-locked" {
                     stand_in.with_vault(|vault| vault.locked = true);

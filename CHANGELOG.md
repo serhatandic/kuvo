@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A Vault item kept only on another computer can be edited and deleted from here: that computer makes the change, and its value never comes here to do it. If that computer isn't answering, the Vault says so and leaves the item as it was.
 - A coding agent that isn't installed on a computer offers only Install in Accounts, no longer Remove.
 - On a computer whose OpenCode has your OpenCode Go sign-in, Go's usage ring shows as soon as Kuvo starts there, before OpenCode has first started for it.
 - Kuvo no longer starts Codex when it first starts on a computer just to pick a model for Chief, so its usage history is read without Codex running. A Chief made on a new computer has no model of its own until you pick one in its settings; its conversations start on the computer's usual model.

@@ -1654,11 +1654,11 @@
     },
     "PATCH kuvo/vault/items/:id": {
       "area": "vault",
-      "description": "Changes an item; a value `null` takes it away."
+      "description": "Changes an item; a value `null` takes it away. An item only another computer keeps (`onlyOnComputer`) is changed by that computer, sent to it sealed over the vault's encrypted mail (`vault.holder-changes`); its value never comes here. 503 with words when that computer isn't answering: nothing is changed."
     },
     "DELETE kuvo/vault/items/:id": {
       "area": "vault",
-      "description": "Removes an item, with its values and grants."
+      "description": "Removes an item, with its values and grants. With ?holder=1, an item only another computer keeps is removed by that computer, and 503 with words, nothing removed, while it isn't answering; without it, the item leaves the list and that computer lets go of it when it's back."
     },
     "GET kuvo/vault/items/:id/values": {
       "area": "vault",

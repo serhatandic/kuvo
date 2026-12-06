@@ -771,15 +771,37 @@ pub async fn read(ctx: &Context) -> Value {
             let held = details["onlyOnComputerName"].as_str();
             let elsewhere = details["availableHere"] == false || item.only_on_computer.as_deref().is_some_and(|key| key != "here" && Some(key) != known.computer_key.as_deref());
             let holding = held.unwrap_or("another computer");
+            let away = details["onlyOnComputerAway"] == true;
             let note = if elsewhere {
-                if details["onlyOnComputerAway"] == true { format!("{holding} is away. It holds this item.") }
-                else { format!("{holding} holds this item. Change it there.") }
+                if away { format!("{holding} is away. It holds this item.") }
+                else { format!("{holding} holds this item.") }
             } else { format!("Only on {}",capitalized(&computer)) };
-            if !elsewhere || details["onlyOnComputerAway"] != true { row["line"] = json!(format!("{item_line} · {note}")); }
+            if !elsewhere || !away { row["line"] = json!(format!("{item_line} · {note}")); }
             row["badge"] = json!({"words":if elsewhere {format!("Only on {holding}")}else{format!("Only on {}",capitalized(&computer))},"tone":"quiet"});
             if elsewhere {
+                // Edited and deleted from here, by the computer that holds it (#5646): new values go
+                // to it sealed, and nothing of its value comes here, so nothing here shows or
+                // compares one, and where it's kept stays as it is. Who can use it is still set
+                // where it's held.
                 for action in row["actions"].as_array_mut().unwrap() {
-                    if action["copies"].is_null() { action["can"] = json!({"why":note}); }
+                    match action["id"].as_str() {
+                        Some("edit") => {
+                            if let Some(fields) = action["form"]["fields"].as_array_mut() {
+                                fields.retain(|field| field["id"] != "onlyHere");
+                                for field in fields.iter_mut().filter_map(Value::as_object_mut) {
+                                    field.remove("shows");
+                                    field.remove("checkSecret");
+                                }
+                            }
+                            action["form"]["note"] = json!(format!("{holding} saves the change. A value left empty stays as it is."));
+                            if away { action["can"] = json!({"why":format!("{holding} is away. It can be changed once it’s back.")}); }
+                        }
+                        Some("delete") => {
+                            if away { action["can"] = json!({"why":format!("{holding} is away. It can be deleted once it’s back.")}); }
+                        }
+                        _ if action["copies"].is_null() => action["can"] = json!({"why":note}),
+                        _ => {}
+                    }
                 }
             }
         }
@@ -1287,8 +1309,11 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
     let Some(item) = known.items.iter().find(|i| i.id == id) else {
         return Err(stale(read(ctx).await));
     };
-    if item.only_on_computer.as_deref().is_some_and(|key| key != "here" && Some(key) != known.computer_key.as_deref()) {
-        return Err(refused(StatusCode::FORBIDDEN,"Change this item on the computer that keeps it."));
+    // Only another computer keeps it (#5646): its edit and delete go there, through the vault's
+    // route; who can use it is set where it's held.
+    let elsewhere = item.only_on_computer.as_deref().is_some_and(|key| key != "here" && Some(key) != known.computer_key.as_deref());
+    if elsewhere && !matches!(action, "edit" | "delete") {
+        return Err(refused(StatusCode::FORBIDDEN, "Who can use it can’t be changed from here yet."));
     }
     let route = format!("kuvo/vault/items/{}", encoded(id));
     match action {
@@ -1298,6 +1323,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
             let mut changes = Map::new();
             for (field, value) in given["values"].as_object().into_iter().flatten() {
                 if value.is_string()
+                    && !elsewhere
                     && item.fields.contains(field)
                     && let Ok(same) = ctx
                         .ask(
@@ -1313,7 +1339,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
                 changes.insert(field.clone(), value.clone());
             }
             let mut body = json!({});
-            if given["onlyHere"].is_boolean() && given["onlyHere"] != item.only_on_computer.is_some() { body["onlyHere"] = given["onlyHere"].clone(); }
+            if !elsewhere && given["onlyHere"].is_boolean() && given["onlyHere"] != item.only_on_computer.is_some() { body["onlyHere"] = given["onlyHere"].clone(); }
             if given["name"] != item.name {
                 body["name"] = given["name"].clone();
             }
@@ -1414,6 +1440,8 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
             Ok(())
         }
         "delete" => {
+            // (Removed where it's held, by that computer; one that isn't answering keeps it.)
+            let route = if elsewhere { format!("{route}?holder=1") } else { route };
             ctx.ask(Method::DELETE, &route, None).await?;
             Ok(())
         }
