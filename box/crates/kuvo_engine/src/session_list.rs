@@ -23,6 +23,7 @@ use futures_util::StreamExt;
 use http::StatusCode;
 use kuvo_os::watch::{Notice, Options, Subscription, WatchHub};
 use kuvo_protocol::routes::{
+    get_kuvo_sessions_id_sides as sides, get_kuvo_sessions_id_sides_events as sides_events,
     get_kuvo_sessions_list as read, get_kuvo_sessions_list_events as events,
     get_kuvo_sessions_page as page,
 };
@@ -125,6 +126,19 @@ impl SessionCatalog {
         self.0.iter().flat_map(|snapshot| {
             snapshot.sessions.asking.keys().filter_map(|id| Some((id.as_str(), ListedRow(snapshot.sessions.get(id)?))))
         })
+    }
+
+    /// The side chats kept beside `main` (`kuvo.sideOf`), the latest first.
+    pub fn sides(&self, main: &str) -> Vec<(&str, ListedRow<'_>)> {
+        let mut sides = self
+            .rows()
+            .filter(|(_, row)| {
+                row.fact(crate::sessions::SIDE_OF).and_then(Value::as_str) == Some(main)
+                    && row.fact("away") != Some(&Value::Bool(true))
+            })
+            .collect::<Vec<_>>();
+        sides.sort_by(|(a, one), (b, other)| other.updated().cmp(&one.updated()).then_with(|| a.cmp(b)));
+        sides
     }
 
     /// Every row, by id.
@@ -2404,7 +2418,10 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
         Kind::Subagent
     } else if crate::old_seat::marked(Some(note(crate::old_seat::NOTE))).is_some() {
         Kind::Seat
-    } else if !note("engineFor").is_null() || !note("reviewPart").is_null() || !note("skillDraft").is_null() {
+    } else if !note("engineFor").is_null() || !note("reviewPart").is_null() || !note("skillDraft").is_null()
+        || session.side_of().is_some()
+    {
+        // (A side chat is listed only with its conversation: `sideOf`, `SessionCatalog::sides`.)
         Kind::Hidden
     } else if Path::new(directory).starts_with(home.join("bots")) {
         Kind::Bot
@@ -2462,6 +2479,9 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
     }
     if kind == Kind::Subagent {
         set("parent", json!(session.parent));
+    }
+    if let Some(main) = session.side_of() {
+        set(crate::sessions::SIDE_OF, json!(main));
     }
     let messages = note("messages");
     if kind == Kind::Subagent || messages["via"] == "none" {
@@ -2639,11 +2659,59 @@ fn archived_groups<'a>(
         .collect()
 }
 
+/// A conversation's side chats as clients show them (`kuvo/sessions/:id/sides`): each by its
+/// address, its title ("Side chat" until it has one), when it was started, whether it's at work,
+/// and whether it was put away (archived: its tab closed).
+fn sides_answer(snapshot: &Arc<Snapshot>, main: &str) -> Value {
+    let catalog = SessionCatalog::of(Some(Arc::clone(snapshot)));
+    let sides = catalog.sides(main).into_iter().map(|(id, row)| {
+        let title = row.fact("title").and_then(Value::as_str)
+            .filter(|title| !title.is_empty() && *title != "New session")
+            .unwrap_or("Side chat");
+        let flag = |name| row.fact(name) == Some(&Value::Bool(true));
+        json!({ "session": id, "title": title, "created": row.created(), "running": flag("running"), "archived": flag("archived") })
+    });
+    json!({ "sides": sides.collect::<Vec<_>>() })
+}
+
 pub(crate) fn register(
     list: LocalSessions,
     routes: &mut Registry,
     merged_page: impl Fn(&str, usize, u32) -> Option<page::Status200> + Send + Sync + 'static,
 ) {
+    let local = list.clone();
+    routes.register::<sides::Spec, _, _>(Access::Any, move |call| {
+        let mut local = local.clone();
+        async move {
+            let main = crate::sessions::id(&call)?;
+            let snapshot = local.current(&call.cancel).await?;
+            Ok(RouteReply::json::<200>(typed(sides_answer(&snapshot, &main))?))
+        }
+    });
+    let local = list.clone();
+    routes.register::<sides_events::Spec, _, _>(Access::Any, move |call| {
+        let mut local = local.clone();
+        async move {
+            let main = crate::sessions::id(&call)?;
+            let mut snapshot = local.current(&call.cancel).await?;
+            Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
+                let mut last = Value::Null;
+                loop {
+                    let next = sides_answer(&snapshot, &main);
+                    if next != last {
+                        let answer: sides_events::Status200 = serde_json::from_value(next.clone()).map_err(io::Error::other)?;
+                        yield JsonLine::new(answer)?;
+                        last = next;
+                    }
+                    tokio::select! {
+                        changed = local.snapshot.changed() => if changed.is_err() { break; },
+                        () = call.cancel.cancelled() => break,
+                    }
+                    if let Some(current) = local.snapshot.borrow_and_update().clone() { snapshot = current; }
+                }
+            }))
+        }
+    });
     let local = list.clone();
     routes.register::<read::Spec, _, _>(Access::Any, move |call| {
         let mut local = local.clone();

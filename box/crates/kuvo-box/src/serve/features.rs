@@ -64,10 +64,6 @@ pub(super) fn advertised(
     if agent_accounts {
         features.extend([
             "agents.accounts",
-            "btw",
-            "btw.choices",
-            "btw.threads",
-            "btw.threads.events",
             "moves.agents",
         ]);
     }

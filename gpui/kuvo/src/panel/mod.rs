@@ -103,7 +103,7 @@ pub enum Arrival {
     Process { session: String, command: kuvo_box::background::Command },
     /// Its subagents, one of them open.
     Subagents(Option<String>),
-    /// A side chat, by its thread.
+    /// A side chat, by its session.
     SideChat(String),
     /// A new side chat, asking about the words quoted (Ask in Side Chat over a selection).
     NewSideChat(String),
@@ -157,6 +157,10 @@ struct Conversation {
     browser_discovered: bool,
     browser_discovering: bool,
     closed_during_discovery: HashSet<String>,
+    /// Its side chats were asked of its box, for their tabs to come back.
+    sides_discovered: bool,
+    /// Its side chats put away (their tabs closed), as its box last said.
+    sides_archived: HashSet<String>,
 }
 
 pub struct SidePanel {
@@ -222,7 +226,7 @@ impl SidePanel {
     fn conversation(&mut self, _cx: &mut Context<Self>) -> &mut Conversation {
         if !self.conversations.contains_key(&self.key) {
             let strip = Strip::new(&mut self.next);
-            self.conversations.insert(self.key.clone(), Conversation { strip, bot: false, started: false, place: None, client: None, on: None, files: None, views: HashMap::new(), subscriptions: Vec::new(), browser_discovered: false, browser_discovering: false, closed_during_discovery: HashSet::new() });
+            self.conversations.insert(self.key.clone(), Conversation { strip, bot: false, started: false, place: None, client: None, on: None, files: None, views: HashMap::new(), subscriptions: Vec::new(), browser_discovered: false, browser_discovering: false, closed_during_discovery: HashSet::new(), sides_discovered: false, sides_archived: HashSet::new() });
         }
         self.conversations.get_mut(&self.key).expect("made above")
     }
@@ -235,7 +239,7 @@ impl SidePanel {
         }
         let start = crate::yours::now(cx).panel.starts_with;
         let next = &mut self.next;
-        let conversation = self.conversations.entry(self.key.clone()).or_insert_with(|| Conversation { strip: Strip::new(next), bot: false, started: false, place: None, client: None, on: None, files: None, views: HashMap::new(), subscriptions: Vec::new(), browser_discovered: false, browser_discovering: false, closed_during_discovery: HashSet::new() });
+        let conversation = self.conversations.entry(self.key.clone()).or_insert_with(|| Conversation { strip: Strip::new(next), bot: false, started: false, place: None, client: None, on: None, files: None, views: HashMap::new(), subscriptions: Vec::new(), browser_discovered: false, browser_discovering: false, closed_during_discovery: HashSet::new(), sides_discovered: false, sides_archived: HashSet::new() });
         if std::mem::replace(&mut conversation.started, true) || !conversation.strip.is_fresh() {
             return;
         }
@@ -254,6 +258,7 @@ impl SidePanel {
     // Chrome just because the panel was opened on a conversation.
     fn discover_browser_tabs(&mut self, cx: &mut Context<Self>) {
         if !self.shown { return; }
+        self.discover_side_chats(cx);
         let key = self.key.clone();
         let group = key.clone().unwrap_or_default();
         let client = self.current().and_then(|c| c.client.clone()).unwrap_or_else(|| self.client.clone());
@@ -314,6 +319,59 @@ impl SidePanel {
                 }
             });
         }).detach();
+    }
+
+    /// The conversation in view's side chats, as its box lists them: each one's tab comes back
+    /// beside the others, the tab showing left as it is. Asked once a conversation (and again where
+    /// its computer changes); a tab closed since stays closed.
+    fn discover_side_chats(&mut self, cx: &mut Context<Self>) {
+        let Some(main) = self.key.clone() else { return };
+        let client = self.current().and_then(|conversation| conversation.client.clone()).unwrap_or_else(|| self.client.clone());
+        if !client.gate().has(kuvo_box::side_chats::SIDE_CHATS) {
+            return;
+        }
+        let conversation = self.conversation(cx);
+        if std::mem::replace(&mut conversation.sides_discovered, true) {
+            return;
+        }
+        let key = self.key.clone();
+        if !self.live {
+            let read = client.side_chats(&main);
+            self.take_side_chats(key, read, cx);
+            return;
+        }
+        let read = cx.background_executor().spawn(async move { client.side_chats(&main) });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            this.update(cx, |this, cx| this.take_side_chats(key, read, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn take_side_chats(&mut self, key: Option<String>, read: kuvo_box::Result<kuvo_box::side_chats::SideChats>, cx: &mut Context<Self>) {
+        let Some(conversation) = self.conversations.get_mut(&key) else { return };
+        let Ok(read) = read else {
+            // (Asked again the next time it shows.)
+            conversation.sides_discovered = false;
+            return;
+        };
+        let active = conversation.strip.active().id;
+        let mut added = false;
+        // (The latest first, as its box lists them: each after the tabs there are; one put away
+        // stays away.)
+        conversation.sides_archived = read.sides.iter().filter(|side| side.archived).map(|side| side.session.clone()).collect();
+        for side in read.sides.into_iter().filter(|side| !side.archived) {
+            let kind = Kind::SideChat(Some(side.session));
+            if conversation.strip.tabs().iter().any(|tab| tab.kind == kind) {
+                continue;
+            }
+            conversation.strip.append(kind, &mut self.next);
+            added = true;
+        }
+        conversation.strip.select(active);
+        if added && self.key == key {
+            self.after_move(cx);
+        }
     }
 
     /// Marks the conversation in view's panel as asked for: what you open is what it starts on.
@@ -405,6 +463,7 @@ impl SidePanel {
                 conversation.subscriptions.clear();
                 conversation.browser_discovered = false;
                 conversation.browser_discovering = false;
+                conversation.sides_discovered = false;
                 conversation.closed_during_discovery.clear();
                 let browser_ids: Vec<_> = conversation.strip.tabs().iter().filter(|tab| matches!(tab.kind, Kind::Browser(_))).map(|tab| tab.id).collect();
                 for id in browser_ids { conversation.strip.close(id, &mut self.next); }
@@ -558,7 +617,13 @@ impl SidePanel {
                 self.commands.insert(id.clone(), command);
                 self.open(Kind::Process { session, command: id }, cx);
             }
-            Arrival::SideChat(thread) => self.open(Kind::SideChat(Some(thread)), cx),
+            Arrival::SideChat(session) => {
+                // (One put away comes back: its tab comes back with the conversation again.)
+                if self.conversations.get_mut(&self.key).is_some_and(|conversation| conversation.sides_archived.remove(&session)) {
+                    self.put_away_side_chat(&session, false, cx);
+                }
+                self.open(Kind::SideChat(Some(session)), cx);
+            }
             Arrival::NewSideChat(quote) => {
                 self.open(Kind::SideChat(None), cx);
                 if let Some(view) = self.side_chat() {
@@ -644,7 +709,12 @@ impl SidePanel {
     pub fn close(&mut self, id: u64, cx: &mut Context<Self>) {
         let next = &mut self.next;
         let Some(conversation) = self.conversations.get_mut(&self.key) else { return };
-        if conversation.strip.close(id, next).is_some() {
+        if let Some(closed) = conversation.strip.close(id, next) {
+            // A side chat's tab closed: put away on its box, so it doesn't come back by itself.
+            let side = match &closed.kind { Kind::SideChat(Some(side)) => Some(side.clone()), _ => None };
+            if let Some(side) = &side {
+                conversation.sides_archived.insert(side.clone());
+            }
             if let Some(View::Browser(view)) = conversation.views.remove(&id) {
                 if conversation.browser_discovering && let Some(id) = view.read(cx).panel_id() {
                     conversation.closed_during_discovery.insert(id.to_owned());
@@ -654,8 +724,22 @@ impl SidePanel {
             if !conversation.strip.tabs().iter().any(|tab| matches!(tab.kind, Kind::Files | Kind::File(_))) {
                 conversation.files = None;
             }
+            if let Some(side) = side {
+                self.put_away_side_chat(&side, true, cx);
+            }
             self.after_move(cx);
         }
+    }
+
+    /// Puts a side chat away on its box (`archived`: its tab closed), or brings it back.
+    fn put_away_side_chat(&mut self, side: &str, archived: bool, cx: &mut Context<Self>) {
+        let client = self.current().and_then(|conversation| conversation.client.clone()).unwrap_or_else(|| self.client.clone());
+        let side = side.to_owned();
+        if !self.live {
+            let _ = client.archive_session(&side, archived);
+            return;
+        }
+        cx.background_executor().spawn(async move { client.archive_session(&side, archived) }).detach();
     }
 
     /// The showing tab moved: its view made where it's new, each told whether it's on screen, and
@@ -744,20 +828,21 @@ impl SidePanel {
                 }));
                 conversation.views.insert(tab.id, View::Terminal(view));
             }
-            Kind::SideChat(thread) if !conversation.views.contains_key(&tab.id) => {
-                let Some(session) = key else { return };
+            Kind::SideChat(session) if !conversation.views.contains_key(&tab.id) => {
+                let Some(main) = key else { return };
                 let on = conversation.on.clone();
-                let view = cx.new(|cx| SideChatView::new(client, live, session, thread, cx).on(on));
+                let view = cx.new(|cx| SideChatView::new(client, live, main, session, cx).on(on));
                 let id = tab.id;
-                // Its first question started a thread: the tab is that thread's from now on.
+                // Its first message started its session: the tab is that session's from now on.
                 conversation.subscriptions.push(cx.subscribe(&view, move |this: &mut SidePanel, _, event: &side_chat::SideChatEvent, cx| match event {
-                    side_chat::SideChatEvent::Started(thread) => {
+                    side_chat::SideChatEvent::Started(session) => {
                         if let Some(conversation) = this.conversations.get_mut(&this.key) {
-                            conversation.strip.set_kind(id, Kind::SideChat(Some(thread.clone())));
+                            conversation.strip.set_kind(id, Kind::SideChat(Some(session.clone())));
                         }
                         cx.notify();
                     }
                 }));
+                conversation.subscriptions.push(cx.observe(&view, |_, _, cx| cx.notify()));
                 conversation.views.insert(tab.id, View::SideChat(view));
             }
             Kind::Changes if !conversation.views.contains_key(&tab.id) => {

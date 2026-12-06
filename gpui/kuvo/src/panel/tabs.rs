@@ -20,7 +20,7 @@ pub enum Kind {
     Process { session: String, command: String },
     /// The conversation's subagents.
     Subagents,
-    /// A side chat: a side thread by the id the box gives it, or one not asked yet.
+    /// A side chat: its session, or one not started yet.
     SideChat(Option<String>),
     /// A terminal, by the tab's own number.
     Terminal(u64),

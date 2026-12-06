@@ -297,6 +297,8 @@ pub enum StartIn {
     Project(String),
     /// A chat, in no project.
     Chat,
+    /// A side chat beside the conversation with this id: in its folder, on its box (`side`).
+    Side(String),
 }
 
 /// How a new conversation starts, as its composer picked: in a worktree of its own, and in which mode
@@ -435,10 +437,23 @@ impl BoxClient {
         Ok(legacy)
     }
 
+    /// The models a side chat about to start beside `main` can be on, in its folder: the one it
+    /// starts on is that conversation's, as its box says.
+    pub fn offered_models_beside(&self, wanted: Option<&ModelRef>, main: &str, refresh: bool) -> Result<Offered> {
+        self.read_offered_models_as(wanted, None, None, Some(main), refresh)
+    }
+
     fn read_offered_models(&self, wanted: Option<&ModelRef>, folder: Option<&str>, session: Option<&str>, refresh: bool) -> Result<Offered> {
+        self.read_offered_models_as(wanted, folder, session, None, refresh)
+    }
+
+    fn read_offered_models_as(&self, wanted: Option<&ModelRef>, folder: Option<&str>, session: Option<&str>, side: Option<&str>, refresh: bool) -> Result<Offered> {
         let mut query = Vec::new();
         if refresh {
             query.push("refresh=1".to_owned());
+        }
+        if let Some(side) = side {
+            query.push(format!("side={}", paths::query_value(side)));
         }
         if let Some(session) = session {
             query.push(format!("session={}", paths::query_value(session)));
@@ -515,6 +530,7 @@ impl BoxClient {
         let mut body = match place {
             StartIn::Project(project) => json!({ "project": project }),
             StartIn::Chat => json!({ "chat": true }),
+            StartIn::Side(main) => json!({ "side": main }),
         };
         if let Some(model) = model {
             body["model"] = json!(model);
