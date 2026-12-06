@@ -32,6 +32,7 @@
   "client.rs:session_page GET &sessions::page_route(project, cursor)": "kuvo/sessions/page",
   "client.rs:conversation_runtime GET &messages::peer_route(&on.id, session, \"location\")": "kuvo/peer-session/:computer/:session/location",
   "client.rs:conversation_page GET &location.message_route(session, messages::newest_route(place, session, limit))": "api/session/:id/message kuvo/agents/api/session/:id/message kuvo/peer-session/:computer/:session/messages",
+  "client.rs:open_conversation GET &messages::open_route(session, limit)": "kuvo/sessions/:session/open",
   "client.rs:messages GET &messages::newest_route(place, session, limit)": "api/session/:id/message kuvo/agents/api/session/:id/message",
   "client.rs:send_message POST parts::send_route(session)": "kuvo/sessions/:session/send",
   "client.rs:submit_draft POST route": "kuvo/sessions/:session/submit kuvo/sessions/:session/draft",

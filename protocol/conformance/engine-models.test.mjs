@@ -8,20 +8,28 @@ import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
 import { seedAcpSession } from "./acp.mjs";
 import { stopPids } from "./claude.mjs";
+import { openCodeEnv, openCodeProgram } from "./opencode-model.mjs";
 
-// The managed OpenCode server, backed by deterministic HTTP responses. This runs a scratch-owned
-// stub, not an OpenCode binary or a sign-in.
+// The computer's own OpenCode (#5540), found on its PATH as Kuvo finds it: a stand-in program, not
+// an OpenCode binary or a sign-in. It says it's 2.2.6 and answers the box's checks of its commands
+// and HTTP surface (run with an in-memory database) by itself; started as the box's server, it
+// forwards every request to this computer's deterministic HTTP engine stand-in.
 function installModelServer(here) {
-  // Earlier residents found OpenCode at a version-specific location. The fake
-  // program works with that lookup or the current installed-version lookup.
-  const pin = new URL("../../box/resources/shared/engine-pin.json", import.meta.url);
-  const version = fs.existsSync(pin) ? readJSON(pin).version : "1.0.0";
-  const script = path.join(here.home, "workspace", "serve");
-  const proxy = `const http = require("node:http");
+  const root = path.dirname(here.env.HOME);
+  const program = openCodeProgram(root, here.home);
+  write(program, `#!${process.execPath}
+const http = require("node:http");
 const args = process.argv.slice(2);
-if (args[0] === "--version") { console.log("opencode fixture"); process.exit(0); }
+if (args.includes("--version")) { console.log("opencode v2.2.6"); process.exit(0); }
+if (args.includes("--help")) { console.log(args[0] === "serve" ? "serve --hostname --port" : "api GET"); process.exit(0); }
 const port = Number(args[args.indexOf("--port") + 1]);
-const server = http.createServer((req, res) => {
+const checking = process.env.OPENCODE_DB === ":memory:";
+const schema = { paths: { "/api/experimental/session/import": { post: {} }, "/api/experimental/session/{sessionID}/export": { get: {} } } };
+http.createServer((req, res) => {
+  const at = new URL(req.url, "http://opencode").pathname;
+  if (at === "/openapi.json") return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(schema));
+  if (checking && at === "/api/event") return res.writeHead(200, { "content-type": "text/event-stream" }).write('data: {"type":"server.connected","data":{}}\\n\\n');
+  if (checking) return res.writeHead(200, { "content-type": "application/json" }).end('{"data":[]}');
   const upstream = http.request({ hostname: "127.0.0.1", port: ${here.engine.record.port},
     method: req.method, path: req.url, headers: req.headers }, reply => {
     res.writeHead(reply.statusCode, reply.headers);
@@ -31,16 +39,13 @@ const server = http.createServer((req, res) => {
   upstream.on("error", () => res.destroy());
   req.pipe(upstream);
   res.on("close", () => upstream.destroy());
-});
-server.listen(port, "127.0.0.1");`;
-  write(script, proxy);
-  // The managed server runs its executable with the relative script name
-  // `serve` in the scratch workspace. Use this test's Node, not a real engine.
-  const executable = path.join(here.home, "engine", version, process.platform === "win32" ? "opencode.exe" : "opencode");
-  fs.mkdirSync(path.dirname(executable), { recursive: true });
-  if (process.platform === "win32") fs.copyFileSync(process.execPath, executable);
-  else fs.symlinkSync(process.execPath, executable);
+}).listen(port, "127.0.0.1");
+`, { mode: 0o755 });
+  // (Its update checks ask a registry that isn't there, not npm's.)
+  Object.assign(here.env, openCodeEnv(root, here.env), { KUVO_TEST_NPM_REGISTRY: "http://127.0.0.1:1" });
 }
+// (Windows runs a program, not a script, as the computer's OpenCode.)
+const noScripts = process.platform === "win32" && "The stand-in OpenCode is a script, which Windows doesn't run as a program.";
 async function modelsBench(t) {
   // Before the bench clears its scratch home, stop only the process it records
   // from the executable this fixture installed. A resident can leave a server alive.
@@ -192,7 +197,7 @@ const session = (here, id, model, directory = here.home) => {
   return { ...sessionOf({ id, directory }), ...(model && { model }) };
 };
 
-test("the model picker offers models that run and chooses a supported starting model", { timeout: 45000 }, async t => {
+test("the model picker offers models that run and chooses a supported starting model", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("engine-model-picker");
   const ready = reference("opencode", "one");
@@ -234,7 +239,7 @@ test("the model picker offers models that run and chooses a supported starting m
   assert.equal(scoped.json.note, undefined, "OpenCode is itself a coding agent.");
 });
 
-test("the picker distinguishes free access from zero pricing and supplies an unnamed provider’s id", { timeout: 45000 }, async t => {
+test("the picker distinguishes free access from zero pricing and supplies an unnamed provider’s id", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("engine-model-free");
   const stock = [
@@ -276,7 +281,7 @@ test("the picker distinguishes free access from zero pricing and supplies an unn
     startChoice: { label: "Choose a Model", refusal: "Choose a model to send it." } });
 });
 
-test("the picker falls back from a signed-out default and says none when nothing runs", { timeout: 45000 }, async t => {
+test("the picker falls back from a signed-out default and says none when nothing runs", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("engine-picker-fallback");
   const chosen = reference("github-copilot", "chosen");
@@ -306,7 +311,7 @@ test("the picker falls back from a signed-out default and says none when nothing
   assert.equal(empty.starting, null);
 });
 
-test("catalog reads are reused until a credential change publishes the new picker", { timeout: 45000 }, async t => {
+test("catalog reads are reused until a credential change publishes the new picker", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("engine-model-cache");
   const first = { ...reference("anthropic", "first"), name: "First" };
@@ -357,7 +362,7 @@ test("catalog reads are reused until a credential change publishes the new picke
   await until(async () => (await read()).join() === "first", "The picker kept the signed-out credentials.");
 });
 
-test("the engine's catalog distinguishes a working model, an account key and no default", { timeout: 45000 }, async t => {
+test("the engine's catalog distinguishes a working model, an account key and no default", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("engine-models");
   const free = reference("opencode", "free");
@@ -389,7 +394,7 @@ test("the engine's catalog distinguishes a working model, an account key and no 
   assert.equal(choose.json.message, "Choose a model to start a session.");
 });
 
-test("only known folders use a project’s models, and session readiness uses its own folder", { timeout: 45000 }, async t => {
+test("only known folders use a project’s models, and session readiness uses its own folder", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("engine-model-folders");
   const project = path.join(here.home, "project");
@@ -433,7 +438,7 @@ test("only known folders use a project’s models, and session readiness uses it
   await assertStarting(project, plain);
 });
 
-test("session readiness retries a default the engine could not answer", { timeout: 45000 }, async t => {
+test("session readiness retries a default the engine could not answer", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("engine-model-default-temporary");
   const model = reference("anthropic", "base");
@@ -467,7 +472,7 @@ test("session readiness retries a default the engine could not answer", { timeou
   assert.equal(existing.json.place, "agents");
 });
 
-test("an unloaded model catalog leaves session readiness and the picker start unknown", { timeout: 45000 }, async t => {
+test("an unloaded model catalog leaves session readiness and the picker start unknown", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("unloaded-model-catalog");
   const model = reference("local", "one");
@@ -508,7 +513,7 @@ test("an unloaded model catalog leaves session readiness and the picker start un
   assert.deepEqual((await offered()).json.starting, model);
 });
 
-test("session readiness distinguishes sign-in, project credentials, and a model turned off", { timeout: 45000 }, async t => {
+test("session readiness distinguishes sign-in, project credentials, and a model turned off", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("engine-model-credentials");
   const openai = reference("openai", "main");
@@ -572,7 +577,7 @@ test("session readiness distinguishes sign-in, project credentials, and a model 
   assert.deepEqual(picker.json.starting, openai);
 });
 
-test("a model removed from a catalog keeps the name the box last knew", { timeout: 45000 }, async t => {
+test("a model removed from a catalog keeps the name the box last knew", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("engine-model-name");
   const known = reference("local", "one");
@@ -609,7 +614,7 @@ test("a model removed from a catalog keeps the name the box last knew", { timeou
   });
 });
 
-test("a model missing from a signed-in provider is marked gone while later models remain available", { timeout: 45000 }, async t => {
+test("a model missing from a signed-in provider is marked gone while later models remain available", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("signed-in-gone-model");
   const gone = reference("anthropic", "ended");
@@ -643,7 +648,7 @@ test("a model missing from a signed-in provider is marked gone while later model
   assert.equal(changed.refusal, "Previous model is no longer among Anthropic’s models: choose another model.");
 });
 
-test("provider refresh holds folders with active work and settles them after the work ends", { timeout: 45000 }, async t => {
+test("provider refresh holds folders with active work and settles them after the work ends", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("engine-model-refresh");
   const quiet = path.join(here.home, "quiet");
@@ -681,7 +686,7 @@ test("provider refresh holds folders with active work and settles them after the
   assert.deepEqual(here.engine.closed, [quiet, busy, quiet, busy]);
 });
 
-test("a replacement engine clears an older pending provider refresh without closing a folder", { timeout: 45000 }, async t => {
+test("a replacement engine clears an older pending provider refresh without closing a folder", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("engine-model-refresh-restart");
   const folder = path.join(here.home, "project");
@@ -694,7 +699,7 @@ test("a replacement engine clears an older pending provider refresh without clos
   assert.deepEqual(here.engine.closed, []);
 });
 
-test("the picker settles a folder that finishes before its deferred GitLab refresh is saved", { timeout: 45000 }, async t => {
+test("the picker settles a folder that finishes before its deferred GitLab refresh is saved", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("engine-model-picker-refresh-race");
   const folder = path.join(here.home, "project");
@@ -720,7 +725,7 @@ test("the picker settles a folder that finishes before its deferred GitLab refre
   assert.deepEqual(here.engine.closed, [folder]);
 });
 
-test("overlapping picker refreshes share the release of a quiet folder and keep the busy one", { timeout: 45000 }, async t => {
+test("overlapping picker refreshes share the release of a quiet folder and keep the busy one", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("engine-model-overlapping-picker");
   const quiet = path.join(here.home, "quiet");
@@ -751,7 +756,7 @@ test("overlapping picker refreshes share the release of a quiet folder and keep 
   assert.deepEqual(here.engine.closed, [quiet, busy]);
 });
 
-test("an engine-wide refresh checks new work and locations reopened while it closes them", { timeout: 45000 }, async t => {
+test("an engine-wide refresh checks new work and locations reopened while it closes them", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("engine-model-refresh-sweep");
   const one = path.join(here.home, "one");
@@ -783,7 +788,38 @@ test("an engine-wide refresh checks new work and locations reopened while it clo
   assert.equal(fs.existsSync(path.join(here.home, "run/models-due.json")), false);
 });
 
-test("provider refresh refuses unavailable catalogs and engines without closing a folder", { timeout: 45000 }, async t => {
+// Refresh Models while another client opens a project again each time it's closed (#5193). OpenCode
+// says nothing as a project opens again, so the box looks again: soon at first, then less often,
+// and at its ten seconds it gives up with its reason, the project left open. The clock is real:
+// looking every half second, as it once did, closed the project about twenty times.
+test("an engine-wide refresh looks again less often as a project keeps opening, and gives up at its deadline", { timeout: 45000, skip: noScripts }, async t => {
+  const { computer } = await modelsBench(t);
+  const here = await computer("engine-model-refresh-reopening");
+  const project = path.join(here.home, "project");
+  here.engine.open.add(project);
+  here.engine.providers.push({ id: "github-copilot" });
+  here.engine.integrations.push({ id: "github-copilot", methods: [], connections: [] });
+  const closes = [];
+  here.engine.locationClosed = folder => {
+    closes.push(performance.now());
+    here.engine.open.add(folder);
+  };
+  const record = await here.start().ready();
+  const began = performance.now();
+  const refreshed = await request(record, "POST", "kuvo/accounts/github-copilot/refresh", undefined, {}, 30000);
+  const took = performance.now() - began;
+  assert.equal(refreshed.status, 409, refreshed.text);
+  assert.equal(refreshed.json.message, "A project on this computer kept opening again as its engine closed them, so it couldn't ask for these models again now: try again in a moment, or they show by themselves within twenty minutes.");
+  assert.ok(took >= 10000, `It gave up after ${Math.round(took)} ms, before its ten seconds.`);
+  const gaps = closes.slice(1).map((at, i) => Math.round(at - closes[i]));
+  assert.ok(closes.length >= 4 && closes.length <= 12, `It closed the project ${closes.length} times, ${gaps.join(", ")} ms apart.`);
+  // (The last look comes whenever the ten seconds leave it, so it's not compared on its own.)
+  assert.ok(Math.max(...gaps) > 2 * gaps[0], `Its looks didn't get further apart: ${gaps.join(", ")} ms.`);
+  assert.deepEqual([...here.engine.open], [project]);
+  assert.equal(fs.existsSync(path.join(here.home, "run/models-due.json")), false);
+});
+
+test("provider refresh refuses unavailable catalogs and engines without closing a folder", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("engine-model-refresh-errors");
   here.engine.open.add(path.join(here.home, "project"));
@@ -809,12 +845,12 @@ test("provider refresh refuses unavailable catalogs and engines without closing 
   fs.rmSync(path.join(down.home, "run/engine.json"));
   const unavailable = await request(await down.start().ready(), "POST", "kuvo/accounts/github-copilot/refresh");
   assert.equal(unavailable.status, 503, unavailable.text);
-  assert.match(unavailable.json.message, /engine isn't running/i);
+  assert.equal(unavailable.json.message, "OpenCode isn't running.");
 });
 
 // First run uses the same model offering and account state as Settings, but may not treat an
 // unread side as ready.
-test("first run knows a free model is not an account and a plan's ended sign-in needs attention", { timeout: 45000 }, async t => {
+test("first run knows a free model is not an account and a plan's ended sign-in needs attention", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const free = await computer("first-run-free");
   const paid = await computer("first-run-paid");
@@ -867,7 +903,7 @@ test("first run knows a free model is not an account and a plan's ended sign-in 
   }
 });
 
-test("a plan whose sign-in was refused shows Sign-in ended until a step works again", { timeout: 45000 }, async t => {
+test("a plan whose sign-in was refused shows Sign-in ended until a step works again", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("ended-plan");
   const provider = "github-copilot";
@@ -936,7 +972,7 @@ test("a plan whose sign-in was refused shows Sign-in ended until a step works ag
   } finally { await box.stop(); }
 });
 
-test("Disconnect removes only a plan's saved sign-ins and keys", { timeout: 45000 }, async t => {
+test("Disconnect removes only a plan's saved sign-ins and keys", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("disconnect-plan");
   const provider = "github-copilot";
@@ -960,7 +996,7 @@ test("Disconnect removes only a plan's saved sign-ins and keys", { timeout: 4500
     here.engine.refuseCredentialDeletes = new Set([credential.id]);
     const partial = await forget(provider);
     assert.equal(partial.status, 502, partial.text);
-    assert.equal(partial.json.message, "The engine didn't remove a sign-in. Try again.");
+    assert.equal(partial.json.message, "OpenCode didn't remove a sign-in. Try again.");
     assert.deepEqual(here.engine.credentials, [credential, other]);
     assert.deepEqual((await request(record, "GET", "kuvo/accounts/ended")).json, { providers: [provider] });
     here.engine.refuseCredentialDeletes.clear();
@@ -973,7 +1009,7 @@ test("Disconnect removes only a plan's saved sign-ins and keys", { timeout: 4500
 
 // OpenCode runs only while something uses it, so by the time you press Disconnect it may have
 // stopped since Accounts read its plans. Disconnect starts it again rather than refusing.
-test("Disconnect works after OpenCode stopped since Accounts read the plan", { timeout: 60000 }, async t => {
+test("Disconnect works after OpenCode stopped since Accounts read the plan", { timeout: 60000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("disconnect-after-stop");
   const provider = "github-copilot";
@@ -1041,7 +1077,7 @@ async function keyedModelBench(t, signedIn = false) {
 
 // The HTTP mutation can finish before the corresponding server event is delivered.
 // A client's very next picker read must use the new provider state, not its cached list.
-test("adding and removing a provider key updates an already-opened picker before server events arrive", { timeout: 45000 }, async t => {
+test("adding and removing a provider key updates an already-opened picker before server events arrive", { timeout: 45000, skip: noScripts }, async t => {
   const { here, box, provider, key, call, picker, expected, idle } = await keyedModelBench(t);
   try {
     assert.deepEqual(await picker(), []);
@@ -1079,7 +1115,7 @@ test("adding and removing a provider key updates an already-opened picker before
   } finally { await box.stop(); }
 });
 
-test("a successful disconnect with a temporarily unavailable model list does not keep its old models", { timeout: 45000 }, async t => {
+test("a successful disconnect with a temporarily unavailable model list does not keep its old models", { timeout: 45000, skip: noScripts }, async t => {
   const { here, box, provider, call, picker, expected, idle } = await keyedModelBench(t, true);
   try {
     assert.deepEqual(await picker(), expected);
@@ -1095,7 +1131,7 @@ test("a successful disconnect with a temporarily unavailable model list does not
 });
 
 
-test("a loaded account list with no model credentials is a confirmed empty picker even with search and MCP connections", { timeout: 45000 }, async t => {
+test("a loaded account list with no model credentials is a confirmed empty picker even with search and MCP connections", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("known-empty-model-picker");
   here.engine.integrations.push(
