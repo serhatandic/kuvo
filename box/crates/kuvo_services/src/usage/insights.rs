@@ -46,6 +46,8 @@ mod views;
 mod keep;
 #[path = "insight_slim.rs"]
 mod slim;
+#[path = "insight_rollup.rs"]
+mod rollup;
 pub(crate) use views::register_views;
 use views::*;
 #[cfg(test)]
@@ -493,6 +495,7 @@ impl Service {
         native_index::schema(&db)?;
         super::history::schema(&db)?;
         lineage::schema(&db)?;
+        rollup::schema(&db)?;
         Ok(db)
     }
     /// `db` again if the index it's on has moved since it was opened (`keep`, #5574). Called with
@@ -746,6 +749,14 @@ fn save_event(
 ) -> Result<()> {
     let field = |name: &str| body[name].as_str();
     let key = field("key").ok_or("missing usage event key")?;
+    // (Folded into a rollup, it stays there, #5599: only its conversation's title is taken, as
+    // every record of it would take it.)
+    if rollup::folded(db, key, field("supersedes"))? {
+        if let (Some(session), Some(title)) = (field("session"), field("title")) {
+            rollup::retitle(db, session, title)?;
+        }
+        return Ok(());
+    }
     let encoded = serde_json::to_string(&body)?;
     // Explicit absence belongs in the record; incomplete buckets belong in
     // the indexed aggregate flag. The wire retains the known/null buckets.

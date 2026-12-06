@@ -250,6 +250,7 @@ fn standouts(tops: &BTreeMap<String, Top>, overall: Option<f64>) -> Vec<Value> {
     }
     result
 }
+#[allow(clippy::too_many_arguments)]
 fn where_summary(
     db: &Connection,
     keys: &[String],
@@ -258,6 +259,7 @@ fn where_summary(
     start: i64,
     now: i64,
     prior: i64,
+    rollups: bool,
 ) -> Result<Filter> {
     use rusqlite::types::Value as Sql;
     let mut given = params.clone();
@@ -267,11 +269,11 @@ fn where_summary(
         filter.values.push(Sql::Text(session.clone()));
         let n = filter.values.len();
         filter.clauses.push_str(&format!(
-            " AND (event.session=?{n} OR json_extract(event.body,'$.root')=?{n})"
+            " AND (event.session=?{n} OR event.root=?{n})"
         ));
     }
     if let Some(model) = params.get("model").filter(|s| !s.is_empty()) {
-        let mut query=db.prepare("SELECT DISTINCT model FROM event WHERE at>=? AND computer IN (SELECT value FROM json_each(?))")?;
+        let mut query=db.prepare(&format!("SELECT DISTINCT model FROM {} WHERE at>=? AND computer IN (SELECT value FROM json_each(?))", rollup::records(false, None, rollups)))?;
         let rows = query.query_map(params![prior, serde_json::to_string(selected)?], |row| {
             row.get::<_, Option<String>>(0)
         })?;
@@ -493,10 +495,21 @@ impl Service {
         let named = self.computers(&scope);
 
         let start = bounds[period as usize].1;
-        let filter = where_summary(&db, &keys, &selected, &params, start, now, bounds[0].1)?;
+        // (An index no box of #5599 has opened yet has no rollups.)
+        let rollups: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='insight_rollup')",
+            [],
+            |row| row.get(0),
+        )?;
+        let filter =
+            where_summary(&db, &keys, &selected, &params, start, now, bounds[0].1, rollups)?;
         let wh = &filter.clauses;
+        // (A record's line is read only where it's asked for: one conversation's.)
+        let lined = params.contains_key("session");
+        let records = &rollup::records(lined, None, rollups);
         let rows = {
-            let mut query=db.prepare(&format!("SELECT session,MAX(title),MAX(bot),MAX(bot_name),MAX(json_extract(body,'$.root')),COALESCE(MAX(json_extract(body,'$.botOwn')),0),{SUMS} FROM event WHERE {wh} GROUP BY session"))?;
+            let records = rollup::records(true, None, rollups);
+            let mut query=db.prepare(&format!("SELECT session,MAX(title),MAX(bot),MAX(bot_name),MAX(root),COALESCE(MAX(bot_own),0),{SUMS} FROM {records} WHERE {wh} GROUP BY session"))?;
             let rows = query.query_map(filter.args(), |r| {
                 Ok(SessionRow {
                     id: r.get(0)?,
@@ -540,7 +553,7 @@ impl Service {
             .map(|(id, _)| id)
             .collect::<Vec<_>>();
         if !missing.is_empty() {
-            let mut q=db.prepare("SELECT session,MAX(title) FROM event WHERE session IN (SELECT value FROM json_each(?)) AND computer IN (SELECT value FROM json_each(?)) GROUP BY session")?;
+            let mut q=db.prepare(&format!("SELECT session,MAX(title) FROM {} WHERE session IN (SELECT value FROM json_each(?)) AND computer IN (SELECT value FROM json_each(?)) GROUP BY session", rollup::records(false, None, rollups)))?;
             let titles = q.query_map(
                 params![
                     serde_json::to_string(&missing)?,
@@ -653,7 +666,7 @@ impl Service {
         let mut providers = BTreeMap::<String, Sums>::new();
         let mut models = BTreeMap::<String, (String, Sums, BTreeMap<String, Sums>)>::new();
         {
-            let mut query=db.prepare(&format!("SELECT provider,model,{SUMS} FROM event WHERE {wh} AND human=0 GROUP BY provider,model"))?;
+            let mut query=db.prepare(&format!("SELECT provider,model,{SUMS} FROM {records} WHERE {wh} AND human=0 GROUP BY provider,model"))?;
             let rows = query.query_map(filter.args(), |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -703,7 +716,7 @@ impl Service {
         );
         let computers = {
             let mut query = db.prepare(&format!(
-                "SELECT computer,{SUMS} FROM event WHERE {wh} AND human=0 GROUP BY computer"
+                "SELECT computer,{SUMS} FROM {records} WHERE {wh} AND human=0 GROUP BY computer"
             ))?;
             let rows =
                 query.query_map(filter.args(), |r| Ok((r.get::<_, String>(0)?, sums(r, 1)?)))?;
@@ -732,14 +745,15 @@ impl Service {
         };
         let prior_filter = filter.range(bounds[0].1, start);
         let (prior, calls) = db.query_row(
-            &format!("SELECT {SUMS},COUNT(*) FILTER(WHERE human=0) FROM event WHERE {wh}"),
+            &format!("SELECT {SUMS},COALESCE(SUM(n) FILTER(WHERE human=0),0) FROM {records} WHERE {wh}"),
             prior_filter.args(),
             |r| Ok((sums(r, 0)?, r.get::<_, u64>(4)?)),
         )?;
         let change=(calls>0).then(||json!({"cost":(prior.cost>0.).then(||(total.cost-prior.cost)/prior.cost),"tokens":(prior.tokens>0).then(||(total.tokens as f64-prior.tokens as f64)/prior.tokens as f64),"cacheRate":overall.zip(prior.rate()).map(|(a,b)|a-b)}));
         let mut trend = vec![];
         {
-            let mut query=db.prepare(&format!("SELECT COALESCE(SUM(cost),0),COALESCE(SUM(processed),0) FROM event INDEXED BY event_time WHERE {wh}"))?;
+            let records = rollup::records(lined, Some("event_time"), rollups);
+            let mut query=db.prepare(&format!("SELECT COALESCE(SUM(cost),0),COALESCE(SUM(processed),0) FROM {records} WHERE {wh}"))?;
             for (i, (name, from)) in bounds.iter().enumerate().skip(period as usize) {
                 let until = bounds.get(i + 1).map_or(now + 1, |(_, at)| *at);
                 let range = filter.range(*from, until);

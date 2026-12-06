@@ -203,7 +203,9 @@ impl Service {
                 // Read relevant saved session headers only on a changed engine channel.
                 // An old index seeds that set once, including retained peer observations.
                 let known = if checkpoint.lineage_version == 0 || force_headers {
-                    let mut q = tx.prepare("SELECT DISTINCT session FROM event")?;
+                    let mut q = tx.prepare(
+                        "SELECT session FROM event UNION SELECT session FROM insight_rollup",
+                    )?;
                     let rows = q.query_map([], |row| row.get::<_, String>(0))?;
                     rows.collect::<rusqlite::Result<Vec<_>>>()?
                 } else {
