@@ -954,6 +954,12 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "computers-versions", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "computers-many", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "computer-this", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
+    // A computer's backups, one row on its page as its box says them (#5067): backed up, the last
+    // try failed, never set up.
+    Screen { slug: "computer-backup-healthy", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "computer-backup-due", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "computer-backup-failed", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "computer-backup-off", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "computer-page", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers) },
     Screen { slug: "computer-away", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_away) },
     Screen { slug: "computer-older", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_older) },
@@ -1085,6 +1091,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "rail-card-claude-max", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
     Screen { slug: "rail-card-claude-used-up", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
     Screen { slug: "rail-card-codex-resets", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
+    // A card's ↻ beside when its numbers were read (#5067), at rest and turning while the box
+    // reads them again.
+    Screen { slug: "rail-card-refresh", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
+    Screen { slug: "rail-card-refresh-turning", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_refreshing) },
     Screen { slug: "rail-card-codex-confirm", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_confirm) },
     Screen { slug: "rail-card-antigravity-20", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_2) },
     Screen { slug: "rail-card-antigravity-4", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
@@ -4331,6 +4341,14 @@ fn ring_card_2(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Works
     workspace.rings().update(cx, |rings, cx| rings.show_card(2, cx));
 }
 
+/// Codex's card, its ↻ turning while the box reads the limits again.
+fn ring_card_refreshing(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.rings().update(cx, |rings, cx| {
+        rings.show_card(1, cx);
+        rings.hold_refreshing(cx);
+    });
+}
+
 /// Codex's card asking before a reset is used.
 fn ring_card_confirm(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.rings().update(cx, |rings, cx| {
@@ -5171,6 +5189,16 @@ fn main() -> anyhow::Result<()> {
             // Computers: only this Mac, and a long list.
             if screen.slug == "computers-alone" {
                 stand_in.computers_alone();
+            }
+            let backup = match screen.slug {
+                "computer-backup-healthy" => Some(kuvo::stand_in::areas::BackupSample::Healthy),
+                "computer-backup-due" => Some(kuvo::stand_in::areas::BackupSample::Due),
+                "computer-backup-failed" => Some(kuvo::stand_in::areas::BackupSample::Failed),
+                "computer-backup-off" => Some(kuvo::stand_in::areas::BackupSample::Off),
+                _ => None,
+            };
+            if backup.is_some() {
+                stand_in.set_backup_sample(backup);
             }
             if matches!(screen.slug, "computers-roles" | "computer-roles" | "computer-rename" | "computers-handover" | "computer-remove" | "computer-remove-away" | "computer-remove-last" | "computers-removed") {
                 stand_in.setup_roles();

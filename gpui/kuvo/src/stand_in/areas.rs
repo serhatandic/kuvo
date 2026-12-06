@@ -24,6 +24,10 @@ pub struct Areas {
     pub usage_refresh_failed: bool,
     /// The resets used (`limits/reset`, confirmed): Codex's card has that many fewer.
     pub resets_used: u32,
+    /// How many times the limits were refreshed (`limits/refresh`, a card's ↻).
+    pub usage_refreshes: u32,
+    /// How this computer's backups stand, where its box serves backup status.
+    pub backup: Option<BackupSample>,
     pub usage_refresh_delayed: bool,
     pub usage_refresh_pending: bool,
     pub usage_refresh_completed: bool,
@@ -173,6 +177,40 @@ pub fn setup(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Opti
     }
 }
 
+/// How this computer's backups stand, as its box says its row (`kuvo/box/backups/status`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackupSample {
+    /// Backed up at 04:00 today, to studio-mini: nothing to start.
+    Healthy,
+    /// Last backed up yesterday at 04:00: Back Up Now.
+    Due,
+    /// One under way (Back Up Now asked).
+    Running,
+    /// The last try failed: its disk is full.
+    Failed,
+    /// Never set up.
+    Off,
+}
+
+/// Its backup row, as the box words it (`box/crates/kuvo_setup/src/backup/routes.rs`).
+fn backup_row(sample: BackupSample, now: f64) -> Value {
+    // (Today at 04:00 on this computer's clock, else yesterday's where that's still to come.)
+    let seconds = (now / 1000.) as i64;
+    let offset = crate::pasted::utc_offset(seconds);
+    let mut at = (((seconds + offset).div_euclid(86_400) * 86_400 - offset) * 1000 + 4 * 3_600_000) as f64;
+    if at > now {
+        at -= 86_400_000.;
+    }
+    let kept = |at: f64| json!([{ "text": "Backup · " }, { "text": "", "at": at, "as": "day" }, { "text": " (encrypted, on studio-mini)" }]);
+    match sample {
+        BackupSample::Healthy => json!({ "tone": "calm", "words": kept(at) }),
+        BackupSample::Due => json!({ "tone": "calm", "words": kept(at - 86_400_000.), "action": { "id": "now", "label": "Back Up Now" } }),
+        BackupSample::Running => json!({ "tone": "calm", "running": true, "words": [{ "text": "Backing up now…" }] }),
+        BackupSample::Failed => json!({ "tone": "warning", "words": [{ "text": "Backup failed · disk full" }], "action": { "id": "now", "label": "Try Again" } }),
+        BackupSample::Off => json!({ "tone": "off", "words": [{ "text": "Backups are off." }] }),
+    }
+}
+
 /// Usage responses drawn by the screenshot harness.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum UsageSample {
@@ -271,7 +309,8 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
             let (rows, rail) = match areas.usage {
                 _ if areas.empty => (Vec::new(), None),
                 UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsSaid => {
-                    let (rows, rail) = carded(now, areas.usage, areas.resets_used);
+                    let (mut rows, mut rail) = carded(now, areas.usage, areas.resets_used);
+                    updated(&mut rows, &mut rail);
                     (rows, Some(rail))
                 }
                 sample => (accounts(now, sample), None),
@@ -285,6 +324,14 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
             }
             json!({ "data": data })
         }
+        "kuvo/box/backups/status" => match areas.backup {
+            Some(sample) => json!({
+                "enabled": sample != BackupSample::Off, "destinationKind": (sample != BackupSample::Off).then_some("computer"),
+                "destinationAvailable": (sample != BackupSample::Off).then_some(true), "lastVerifiedAt": Value::Null,
+                "attention": sample == BackupSample::Failed, "row": backup_row(sample, now),
+            }),
+            None => return None,
+        },
         "kuvo/waiting" => json!({ "sessions": needing, "bots": bots_asking, "queue": 0 }),
         "kuvo/box/at-work" => json!({ "applies": !areas.no_menu_bar, "working": 0, "sessions": [], "asking": [], "waiting": { "sessions": needing, "bots": bots_asking, "queue": 0 }, "background": 0, "busy": false, "rings": [] }),
         _ => return None,
@@ -531,7 +578,7 @@ fn listed(areas: &Areas) -> Vec<Value> {
         if busy {
             setup["why"] = json!("It’s being set up now.");
         }
-        json!({ "key": format!("key_added_{name}"), "name": name, "kind": "machine", "id": name, "reach": "connected", "version": "0.8.0", "engine": "2.3.0", "system": "macOS 15.1", "via": "relay", "working": 0, "atWork": [], "limits": [],
+        json!({ "key": format!("key_added_{name}"), "name": name, "kind": "machine", "id": name, "reach": "connected", "version": "0.8.0", "engine": "2.3.0", "system": "macOS 15.1", "working": 0, "atWork": [], "limits": [],
             "features": kuvo_box::gate::REQUIRED,
             "actions": [{ "id": "rename", "label": "Rename" },
                 { "id": "remove", "label": "Remove", "confirm": { "title": format!("Remove {name}?"), "message": format!("Your other computers stop reaching {name}. It keeps running, with its sessions, and you can add it again later."), "label": "Remove" }, "removal": { "choices": ["unlink", "wipe"] } },
@@ -729,7 +776,7 @@ fn said_more(mut computers: Vec<Value>, areas: &Areas, now: f64) -> Vec<Value> {
                 let name = rental["name"].as_str().unwrap_or("Sandbox").to_owned();
                 let joined = key.is_some();
                 let mut row = json!({ "key": key.unwrap_or_else(|| format!("sandbox:{}", rental["id"].as_str().unwrap_or_default())), "name": name, "kind": "machine", "systemType": "linux",
-                    "reach": if joined { "connected" } else { "connecting" }, "title": if joined { "Connected" } else { "Connecting" }, "via": "relay", "working": if joined { 2 } else { 0 }, "limits": [], "limitServices": [], "actions": [],
+                    "reach": if joined { "connected" } else { "connecting" }, "title": if joined { "Connected" } else { "Connecting" }, "working": if joined { 2 } else { 0 }, "limits": [], "limitServices": [], "actions": [],
                     "system": "Ubuntu 24.04.1 LTS", "features": kuvo_box::gate::REQUIRED, "reachTitles": reach_titles() });
                 if joined {
                     row["atWork"] = json!([{ "id": "ses_sb_1", "title": "Nightly dependency updates", "agent": "Claude Code", "since": now - 35. * minute }, { "id": "ses_sb_2", "title": "Check the API against the new schema", "agent": "Codex", "since": now - 60. * minute }]);
@@ -756,25 +803,25 @@ fn computers(alone: bool, more: usize) -> Vec<Value> {
     let remove = |name: &str| json!({ "id": "remove", "label": "Remove", "confirm": { "title": format!("Remove {name}?"), "message": format!("Your other computers stop reaching {name}. It keeps running, with its sessions, and you can add it again later."), "label": "Remove" }, "removal": { "choices": ["unlink", "wipe"] } });
     let mut computers = vec![json!({
         "key": "key_stand_in", "name": super::NAME, "kind": "mac", "here": true, "reach": "connected",
-        "version": "0.8.0-beta.12", "kuvo": HERE_KUVO, "engine": "2.3.0", "system": "macOS 15.1", "via": "here", "working": 1, "atWork": [{ "id": "ses_limits", "title": "Plan limits" }], "limits": ["claude", "codex", "copilot", "grok", "openrouter"],
+        "version": "0.8.0-beta.12", "kuvo": HERE_KUVO, "engine": "2.3.0", "system": "macOS 15.1", "working": 1, "atWork": [{ "id": "ses_limits", "title": "Plan limits" }], "limits": ["claude", "codex", "copilot", "grok", "openrouter"],
         "features": kuvo_box::gate::REQUIRED, "actions": [],
     })];
     if !alone {
         computers.extend([
-            json!({ "key": "key_devbox", "name": "devbox", "kind": "machine", "id": "devbox", "reach": "connected", "version": "0.8.0", "engine": "2.3.0", "system": "Ubuntu 24.04.1 LTS", "via": "relay", "working": 2,
+            json!({ "key": "key_devbox", "name": "devbox", "kind": "machine", "id": "devbox", "reach": "connected", "version": "0.8.0", "engine": "2.3.0", "system": "Ubuntu 24.04.1 LTS", "working": 2,
                 "atWork": [{ "id": "ses_dev_1", "title": "Migrate the billing tables" }, { "id": "ses_dev_2", "title": "Nightly test run" }], "limits": ["claude"], "features": kuvo_box::gate::REQUIRED,
                 "actions": [{ "id": "rename", "label": "Rename" }, remove("devbox")] }),
-            json!({ "key": "key_studio", "name": "studio-mini", "kind": "mac", "reach": "away", "version": "0.8.0-beta.10", "kuvo": "0.8.0-beta.32", "engine": "2.3.0", "system": "macOS 15.1", "via": "relay", "working": 0, "atWork": [], "limits": [], "features": kuvo_box::gate::REQUIRED,
+            json!({ "key": "key_studio", "name": "studio-mini", "kind": "mac", "reach": "away", "version": "0.8.0-beta.10", "kuvo": "0.8.0-beta.32", "engine": "2.3.0", "system": "macOS 15.1", "working": 0, "atWork": [], "limits": [], "features": kuvo_box::gate::REQUIRED,
                 "actions": [{ "id": "connect", "label": "Connect" }] }),
             // A Mac on an older Kuvo Code: what it answers lacks what this app needs, and it never said what's at work.
-            json!({ "key": "key_old", "name": "old-mini", "kind": "mac", "reach": "connected", "version": "0.9.180", "engine": "1.14.0", "system": "macOS 14.6", "via": "relay", "limits": ["claude"], "features": ["clients.kind", "messages.commands", "messages.send", "queue.stop.arriving", "sessions.list", "sessions.start.empty"], "actions": [] }),
+            json!({ "key": "key_old", "name": "old-mini", "kind": "mac", "reach": "connected", "version": "0.9.180", "engine": "1.14.0", "system": "macOS 14.6", "limits": ["claude"], "features": ["clients.kind", "messages.commands", "messages.send", "queue.stop.arriving", "sessions.list", "sessions.start.empty"], "actions": [] }),
         ]);
     }
     let reaches = ["connected", "connected", "away", "connecting"];
     computers.extend((0..more).map(|ix| {
         let reach = reaches[ix % reaches.len()];
         let name = format!("worker-{:02}", ix + 1);
-        let mut computer = json!({ "key": format!("key_more_{ix}"), "name": name, "kind": "machine", "id": name, "reach": reach, "via": "relay", "limits": [], "actions": [] });
+        let mut computer = json!({ "key": format!("key_more_{ix}"), "name": name, "kind": "machine", "id": name, "reach": reach, "limits": [], "actions": [] });
         computer["working"] = json!(if reach == "connected" { ix % 3 } else { 0 });
         computer["features"] = json!(kuvo_box::gate::REQUIRED);
         let mut actions = vec![json!({ "id": "rename", "label": "Rename" })];
@@ -972,7 +1019,7 @@ pub fn joining(name: &str, state: &str, reason: &str) -> Value {
         _ if reason == "failed" => ("Waiting to finish…".to_owned(), format!("{name} couldn’t finish its update, trying again in 4 minutes")),
         _ => ("Waiting to finish…".to_owned(), format!("{name} is busy, trying again in 4 minutes")),
     };
-    json!({ "key": "", "name": name, "id": name, "kind": "machine", "reach": "connecting", "via": "relay",
+    json!({ "key": "", "name": name, "id": name, "kind": "machine", "reach": "connecting",
         "system": "Ubuntu 24.04.1 LTS", "title": title, "reachTitles": reach_titles(), "detail": detail, "limits": [], "limitServices": [], "actions": [],
         "joining": { "state": state, "reason": reason, "since": 1_800_000_000_000_i64, "tries": 2, "next": 1_800_000_240_000_i64 } })
 }
@@ -1015,6 +1062,25 @@ pub fn fleet(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Opti
 
 /// What the box says of accounts with their cards and the rail's rings (#952, PROTOCOL.md "Cards
 /// and the rail"), worded as the box words them, for the samples that show them.
+/// When each card's current numbers were read, as the box says it beside its ↻ (`updated`), and a
+/// shared ring's, the newest of its accounts; none where a card says `asOf`.
+fn updated(rows: &mut [Value], rail: &mut Value) {
+    for row in rows.iter_mut() {
+        let newest = row["windows"].as_array().into_iter().flatten().filter_map(|window| window["read"].as_f64()).max_by(f64::total_cmp);
+        if let Some(read) = newest.filter(|_| row["card"].is_object() && row["card"].get("asOf").is_none()) {
+            row["card"]["updated"] = json!([{ "text": "Updated ", "at": read, "as": "ago", "tone": "faint" }]);
+        }
+    }
+    for item in rail.as_array_mut().into_iter().flatten() {
+        let members: Vec<&Value> = item["rows"].as_array().into_iter().flatten().filter_map(|id| rows.iter().find(|row| row["id"] == *id)).collect();
+        if members.len() < 2 || members.iter().any(|member| member["card"].get("updated").is_none()) {
+            continue;
+        }
+        let newest = members.iter().filter_map(|member| member["card"]["updated"][0]["at"].as_f64()).max_by(f64::total_cmp);
+        item["updated"] = json!([{ "text": "Updated ", "at": newest, "as": "ago", "tone": "faint" }]);
+    }
+}
+
 fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value) {
     let sep = json!({ "text": " · ", "tone": "faint" });
     let five = |at: f64| (at / (5.0 * MINUTE)).round() * 5.0 * MINUTE;

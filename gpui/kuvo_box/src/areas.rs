@@ -357,9 +357,6 @@ pub struct Computer {
     pub engine: Option<String>,
     #[serde(default)]
     pub system: Option<String>,
-    /// How the box that answers reaches it: `here` or `relay`.
-    #[serde(default)]
-    pub via: String,
     /// How many of its sessions are at work, when the box supplied a count.
     #[serde(default)]
     pub working: Option<usize>,
@@ -1153,6 +1150,10 @@ pub struct Card {
     /// Its numbers aren't current: as of when (`asOf`), said quietly; empty where they are.
     #[serde(default, deserialize_with = "readable")]
     pub as_of: Vec<CardWord>,
+    /// When its current numbers were read (`updated`: "Updated 3m ago"), beside its refresh;
+    /// empty where `asOf` says it, and from an older box.
+    #[serde(default, deserialize_with = "readable")]
+    pub updated: Vec<CardWord>,
     /// All its readings are old (the box's word, with `asOf`): its ring is drawn muted.
     #[serde(default)]
     pub stale: bool,
@@ -1208,6 +1209,10 @@ pub struct RailItem {
     /// What needs you across its accounts, each named by its account: at most two.
     #[serde(default, deserialize_with = "readable")]
     pub insights: Vec<CardInsight>,
+    /// When its accounts' numbers were last read (`updated`), beside its refresh; empty where one
+    /// isn't current, and from an older box.
+    #[serde(default, deserialize_with = "readable")]
+    pub updated: Vec<CardWord>,
 }
 
 /// A computer an account is signed in on, as a row says it: `here`, the computer whose box answered.
@@ -1432,6 +1437,12 @@ impl BoxClient {
         self.read_usage(&Request::get("kuvo/agents/api/kuvo/limits"))
     }
 
+    /// Reads every account's plan limits again now (`limits/refresh`, a card's ↻), answered with
+    /// the snapshot once the box has.
+    pub fn refresh_limits(&self) -> Result<UsageSnapshot> {
+        self.read_usage(&Request::post("kuvo/agents/api/kuvo/limits/refresh", serde_json::json!({})))
+    }
+
     fn read_usage(&self, request: &Request) -> Result<UsageSnapshot> {
         #[derive(Deserialize)]
         struct Answer {
@@ -1627,7 +1638,7 @@ mod tests {
         .unwrap();
         assert_eq!(said.computers.len(), 2, "one in a shape this can't read is left out");
         assert!(said.computers[0].here && said.computers[0].is_mac());
-        assert_eq!((said.computers[1].reach.as_str(), said.computers[1].via.as_str()), ("connecting", "relay"));
+        assert_eq!(said.computers[1].reach, "connecting");
         // What's at work is said where the box said it; one that never said has no count at all.
         assert_eq!(said.computers[0].working, Some(2));
         let facts: Computer = serde_json::from_str(r#"{"key":"k3","name":"mini","kind":"machine","reach":"connected","via":"relay","atWork":[{"id":"ses_1","title":"Ship it"},{"id":"ses_2"},{"title":"no id"}],"actions":[{"id":"connect","label":"Connect"},{"label":"no id"}],"limits":[]}"#).unwrap();

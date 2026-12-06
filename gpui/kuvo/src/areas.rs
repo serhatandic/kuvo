@@ -1542,7 +1542,7 @@ impl AreaView {
     /// knows which it is, and what its `kuvo/info` said it is; nothing is claimed of its reach
     /// (no dot), which only the list says.
     fn this_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let this = Computer { name: self.this_box.to_string(), kind: self.this_kind.clone(), here: true, via: "here".into(), ..Default::default() };
+        let this = Computer { name: self.this_box.to_string(), kind: self.this_kind.clone(), here: true, ..Default::default() };
         self.computer_row(&this, cx)
     }
 

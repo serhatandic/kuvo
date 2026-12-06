@@ -760,6 +760,11 @@ fn a_card_and_its_lines_use_the_existing_as_of_threshold() {
             stale.then(|| &Value::Bool(true))
         );
         assert_eq!(card.get("asOf").is_some(), stale);
+        // (Current numbers say when they were read, beside the card's ↻; old ones say `asOf`.)
+        assert_eq!(
+            card.get("updated"),
+            (!stale).then(|| json!([{ "text": "Updated ", "at": NOW, "as": "ago", "tone": "faint" }])).as_ref()
+        );
     }
 }
 
