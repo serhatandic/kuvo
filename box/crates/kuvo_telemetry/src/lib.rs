@@ -10,4 +10,5 @@ pub mod store;
 pub mod values;
 
 pub use catalog::{Event, Spec, check};
-pub use send::{Analytics, Config, SetupSwitch, Status, Why, record};
+pub use send::{Analytics, Config, SetupSwitch, Status, Why, pending_off_stands, record};
+pub use store::{PendingOff, Taken as OffTaken};

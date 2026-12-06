@@ -7,15 +7,30 @@ use serde_json::json;
 use super::{Owner, Response, SetupHandle, computer_requests::ComputerRequest};
 use crate::{Error, SharedKind, edits::Submitter, model::Role};
 
-/// What the setup keeps: whether analytics are on, and the ID its computers send.
+/// What the setup keeps: whether analytics are on, and the ID its computers send. (Fields a
+/// newer computer adds are skipped, not refused.)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct SetupAnalytics {
     pub enabled: bool,
     /// The first-launch note was shown on one of the setup's computers: nothing is recorded before.
     #[serde(default)]
     pub noted: bool,
     pub setup_id: String,
+    /// Counts the main computer's changes to this value: a computer's own "off" holds until the
+    /// value it has from the main computer is at least the change that took it.
+    #[serde(default)]
+    pub revision: u64,
+}
+
+/// What the setup made of a change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnalyticsChanged {
+    /// The switch is the setup's, not this computer's alone for now.
+    pub setup_wide: bool,
+    /// The setup's ID and which change of its value has it, as the main computer keeps it after
+    /// the change (where it says).
+    pub kept: Option<(String, u64)>,
 }
 
 /// The setup's analytics as this computer sees them.
@@ -56,7 +71,7 @@ impl SetupHandle {
         set: Option<bool>,
         noted: bool,
         local: SetupAnalytics,
-    ) -> Result<bool, String> {
+    ) -> Result<AnalyticsChanged, String> {
         let answer = self
             .request_command(super::Command::Analytics { set, noted, local })
             .await
@@ -67,7 +82,13 @@ impl SetupHandle {
                 .unwrap_or("Your main computer couldn't change it now.")
                 .to_owned());
         }
-        Ok(answer.value["setupWide"] == true)
+        Ok(AnalyticsChanged {
+            setup_wide: answer.value["setupWide"] == true,
+            kept: answer.value["setupId"]
+                .as_str()
+                .zip(answer.value["revision"].as_u64())
+                .map(|(id, revision)| (id.to_owned(), revision)),
+        })
     }
 }
 
@@ -108,7 +129,8 @@ impl Owner {
         let _ = reply.send(answer);
     }
 
-    /// On the main computer: the switch as set, keeping the setup's ID.
+    /// On the main computer: the switch as set, keeping the setup's ID; and which change of the
+    /// setup's value has it.
     pub(super) async fn keep_analytics(
         &mut self,
         set: Option<bool>,
@@ -119,16 +141,29 @@ impl Owner {
             Shared::Kept(kept) => Some(kept),
             Shared::Local | Shared::Unreadable => None,
         };
-        let after = SetupAnalytics {
-            enabled: set.or(before.as_ref().map(|kept| kept.enabled)).unwrap_or(local.enabled),
-            noted: noted || before.as_ref().map_or(local.noted, |kept| kept.noted),
-            setup_id: before.as_ref().map_or(local.setup_id, |kept| kept.setup_id.clone()),
-        };
+        let after = kept_after(before.as_ref(), set, noted, local);
         if before.as_ref() != Some(&after) {
             self.save(SharedKind::SetupAnalytics, json!(after), None, None).await?;
         }
-        Ok(Response::ok(json!({"setupWide": true})))
+        Ok(Response::ok(json!({"setupWide": true, "setupId": after.setup_id, "revision": after.revision})))
     }
+}
+
+/// The setup's value after a change. Sets apply in the order the main computer gets them (no
+/// computer's clock is compared with another's): an "off" passed on late, from a computer that
+/// couldn't reach the main computer, undoes an "on" made meanwhile. Each change counts.
+fn kept_after(before: Option<&SetupAnalytics>, set: Option<bool>, noted: bool, local: SetupAnalytics) -> SetupAnalytics {
+    let mut after = SetupAnalytics {
+        enabled: set.or(before.map(|kept| kept.enabled)).unwrap_or(local.enabled),
+        noted: noted || before.map_or(local.noted, |kept| kept.noted),
+        setup_id: before.map_or(local.setup_id, |kept| kept.setup_id.clone()),
+        revision: before.map_or(0, |kept| kept.revision),
+    };
+    let unchanged = before.is_some_and(|kept| (kept.enabled, kept.noted) == (after.enabled, after.noted));
+    if !unchanged {
+        after.revision += 1;
+    }
+    after
 }
 
 fn alone() -> Response {
@@ -146,11 +181,43 @@ mod tests {
         assert_eq!(Shared::of(None), Shared::Local);
         assert_eq!(
             Shared::of(Some(&json!({"enabled": false, "setupId": id}))),
-            Shared::Kept(SetupAnalytics { enabled: false, noted: false, setup_id: id.into() })
+            Shared::Kept(SetupAnalytics { enabled: false, noted: false, setup_id: id.into(), revision: 0 })
         );
         for broken in [json!({"enabled": "no", "setupId": id}), json!({"enabled": true}), json!({"enabled": true, "setupId": "me@example.com"}), json!(null)] {
             assert_eq!(Shared::of(Some(&broken)), Shared::Unreadable, "{broken}");
         }
+    }
+
+    /// #5603: sets apply in the order the main computer gets them, whatever the clocks: an "off"
+    /// passed on late undoes an "on" kept meanwhile. Each change counts; the note's Keep On
+    /// changes nothing else.
+    #[test]
+    fn the_main_keeps_sets_in_the_order_it_gets_them_and_counts_each_change() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let local = || SetupAnalytics { enabled: true, noted: false, setup_id: "f".repeat(32), revision: 0 };
+        let kept = |enabled, noted, revision| SetupAnalytics { enabled, noted, setup_id: id.into(), revision };
+        // The first value: a computer's own (off there), counted.
+        let first = SetupAnalytics { enabled: false, ..local() };
+        assert_eq!(kept_after(None, None, true, first.clone()), SetupAnalytics { noted: true, revision: 1, ..first });
+        // Keep On answered: noted, counted, still on.
+        let start = kept(true, false, 4);
+        let noted = kept_after(Some(&start), None, true, local());
+        assert_eq!(noted, kept(true, true, 5));
+        // Shown again: nothing changes, nothing counted.
+        assert_eq!(kept_after(Some(&noted), None, true, local()), noted);
+        // An off arrives, then an on, then a late off: each wins as it comes.
+        let off = kept_after(Some(&noted), Some(false), false, local());
+        assert_eq!(off, kept(false, true, 6));
+        assert_eq!(kept_after(Some(&off), Some(false), false, local()), off, "the same off again");
+        let on = kept_after(Some(&off), Some(true), false, local());
+        assert_eq!(on, kept(true, true, 7));
+        assert_eq!(kept_after(Some(&on), Some(false), false, local()), kept(false, true, 8));
+    }
+
+    #[test]
+    fn a_setup_value_with_a_field_a_newer_computer_added_is_read() {
+        let value = json!({"enabled": false, "setupId": "0123456789abcdef0123456789abcdef", "later": 1});
+        assert!(matches!(Shared::of(Some(&value)), Shared::Kept(SetupAnalytics { enabled: false, revision: 0, .. })));
     }
 
     #[test]
