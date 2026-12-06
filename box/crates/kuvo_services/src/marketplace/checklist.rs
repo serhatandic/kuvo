@@ -69,8 +69,8 @@ impl MarketplaceService {
         if !self.peers.computers(&self.computer_name).iter().any(|c| c.key == computer && c.here) {
             return no(409, "Enter the service’s token on that computer.");
         }
-        match self.connections.connect_token(app, str_at(body,"token")) {
-            Ok(()) => (200, json!({"connection":self.connections.connection_state(app),"problems":self.connections.project_apps(None)})),
+        match self.connections.connect_token(app, str_at(body,"token")).await {
+            Ok(()) => (200, json!({"connection":self.connections.connection_state(app).await,"problems":self.connections.project_apps(None).await})),
             Err(e) => conn_pair(e),
         }
     }

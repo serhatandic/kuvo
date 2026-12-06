@@ -148,15 +148,20 @@ pub struct AgentSetup {
 }
 
 /// The apps an agent needs that aren't connected here, by their catalog titles.
-pub(crate) fn missing_apps(agent: &CatalogAgent, catalog: &CatalogStore, installations: &InstallationsStore, connections: &Connections) -> Vec<Value> {
+pub(crate) async fn missing_apps(agent: &CatalogAgent, catalog: &CatalogStore, installations: &InstallationsStore, connections: &Connections) -> Vec<Value> {
     let apps = installations.read().map(|s| s.apps).unwrap_or_default();
     let cat_apps = catalog.catalog().apps;
-    agent.apps.iter().filter_map(|id| {
-        let ready = apps.iter().find(|a| a.id == *id).is_some_and(|a| connections.connection_state(a) == "ready");
-        if ready { return None; }
+    let mut missing = Vec::new();
+    for id in &agent.apps {
+        let ready = match apps.iter().find(|a| a.id == *id) {
+            Some(app) => connections.connection_state(app).await == "ready",
+            None => false,
+        };
+        if ready { continue; }
         let title = cat_apps.iter().find(|a| a.id == *id).map_or(id.as_str(), |a| a.title.as_str());
-        Some(json!({ "id": id, "title": title }))
-    }).collect()
+        missing.push(json!({ "id": id, "title": title }));
+    }
+    missing
 }
 
 /// What adding `agent` offers here: the models the picker offers that a bot can start on (not a
