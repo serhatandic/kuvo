@@ -697,7 +697,7 @@
     },
     "POST kuvo/groups/:id": {
       "area": "groups",
-      "description": "Writes to the chat (`{text}`, only the words: the chat's computer adds the named-agents block)."
+      "description": "Writes to the chat (`{text, pasted?}`, only the words and where in them a long paste is, as a session's send has it: the chat's computer adds the named-agents block)."
     },
     "PATCH kuvo/groups/:id": {
       "area": "groups"

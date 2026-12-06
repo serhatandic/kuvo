@@ -530,9 +530,10 @@ impl Composer {
         let takes_files = !matches!(target, Target::Group { .. });
         let field = cx.new(|cx| {
             let field = TextField::new(cx).multi_line(item.map_or(1, |(lines, _)| lines), if item_editor { 12 } else { 10 }).bare().submits_on_enter(!item_editor && crate::yours::now(cx).general.send_with == crate::yours::SendWith::Return).placeholder(item.map_or_else(|| placeholder.clone(), |(_, words)| words.into()));
-            // (What's pasted long is kept apart in what's sent: drawn monospaced, folded. A group
-            // chat's messages carry only words.)
-            if takes_files && !item_editor { field.takes_files().marks_pastes(kuvo_box::parts::is_long_paste) } else { field }
+            // (What's pasted long is kept apart in what's sent: drawn monospaced, folded, in a
+            // group chat's too, whose messages carry only words and what was pasted in them.)
+            let field = if takes_files && !item_editor { field.takes_files() } else { field };
+            if item_editor { field } else { field.marks_pastes(kuvo_box::parts::is_long_paste) }
         });
         let pasting = cx.subscribe(&field, |this: &mut Composer, _, pasted: &Pasted, cx| this.paste(pasted.clone(), cx));
         // A file's name is a chip in the words: one Backspace takes it, and the file with it.
@@ -1569,7 +1570,9 @@ impl Composer {
                 // (What it replies to goes ahead of its words, as every app writes a quote.)
                 let quotes = std::mem::take(&mut self.quotes);
                 let words = if quotes.is_empty() { text.clone() } else { quoting::message(&quotes, &text) };
-                self.spawn(cx, move || client.write_to_group(&id, &words), move |this, result, cx| {
+                // (What was pasted moves past what it replies to, as in a session's.)
+                let pasted = kuvo_box::parts::pasted_for(&text, &words, &draft.pasted);
+                self.spawn(cx, move || client.write_to_group(&id, &words, &pasted), move |this, result, cx| {
                     this.sending = false;
                     match result {
                         Ok(()) => cx.emit(ComposerEvent::Wrote),
