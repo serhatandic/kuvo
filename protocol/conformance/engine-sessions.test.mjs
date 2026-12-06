@@ -266,7 +266,7 @@ test("concurrent session note writes keep each other's notes", { timeout: 45000 
   assert.equal((await edit("ses_absent", "pinned", true)).status, 404);
 });
 
-test("session note writers share older lock paths and remove only stale locks", { timeout: 45000 }, async t => {
+test("session note writers wait on a conversation's lock, not the retired writer's, and remove only stale locks", { timeout: 45000 }, async t => {
   const session = "ses_noteLock";
   const other = "ses_otherNoteLock";
   const { here } = await onAgents(t, "compatible-session-note-locks", [session, other], { start: false });
@@ -293,18 +293,16 @@ test("session note writers share older lock paths and remove only stale locks", 
     fs.rmdirSync(live);
   }
   assert.equal((await first).status, 200);
+  // A lock the retired TypeScript writer left (`run/work/.notes.lock`) holds nothing up, and stays
+  // where it is (54806ba86, #5193).
   fs.mkdirSync(old, { recursive: true });
-  const second = rename(session, "After the older writer");
-  second.catch(() => {});
   try {
-    await new Promise(resolve => setTimeout(resolve, 150));
-    assert.equal(await title(), "After the other writer");
+    assert.equal((await rename(session, "After the older writer")).status, 200);
+    assert.equal(await title(), "After the older writer");
     assert.equal(fs.existsSync(old), true);
   } finally {
     fs.rmdirSync(old);
   }
-  assert.equal((await second).status, 200);
-  assert.equal(await title(), "After the older writer");
   assert.equal(fs.existsSync(live), false);
 });
 
@@ -631,7 +629,8 @@ test("the queue line follows its agent's line, and a conversation that isn't her
   }
   const missing = await request(record, "GET", "kuvo/sessions/ses_missing/queue?items=1", undefined, desktop);
   assert.equal(missing.status, 200, missing.text);
-  assert.deepEqual(missing.json, { paused: false, held: [], items: null });
+  // (With what's said over the queue in each state: nothing, for a queue that isn't held (#5616).)
+  assert.deepEqual(missing.json, { paused: false, held: [], items: null, bar: { running: {}, idle: {} } });
 });
 
 test("a reordered stopped queue drains in its new order once resumed", { timeout: 60000 }, async t => {
@@ -1543,14 +1542,16 @@ test("a message removed while on its way can be taken back when it arrives", { t
   const at = "kuvo/sessions/" + id;
   assert.equal((await request(resident, "POST", at + "/stop", undefined, desktop)).status, 200);
   const route = at + "/queue/msg_arriving?arriving=1";
-  const before = await request(resident, "DELETE", route, undefined, desktop);
-  assert.equal(before.status, 409);
-  assert.equal(before.json.arriving, true);
+  // Asked before it's here, the removal waits for it (a bounded while) and takes it out as it
+  // arrives, in the same request (fc005af3e, #5196).
+  const removal = request(resident, "DELETE", route, undefined, desktop, 30000);
+  const queues = path.join(here.home, "run", "queues.json");
+  await until(() => fs.existsSync(queues) && readJSON(queues)[id]?.arriving?.msg_arriving, "The removal never marked it as on its way.");
   const send = await request(resident, "POST", at + "/send", { id: "msg_arriving", words: "Keep it here first" }, desktop);
   assert.equal(send.status, 200);
   assert.deepEqual(send.json, { waits: true });
-  const after = await request(resident, "DELETE", route, undefined, desktop);
-  assert.equal(after.status, 200);
+  const after = await removal;
+  assert.equal(after.status, 200, after.text);
   assert.equal(after.json.removed.words, "Keep it here first");
   assert.deepEqual(here.agents.prompts(), []);
 });
@@ -1614,8 +1615,18 @@ test("assistant tool steps carry the same words on message pages", { timeout: 45
   const route = `kuvo/agents/api/session/${session}/message`;
   const page = await request(record, "GET", route + "?order=asc", undefined, desktop);
   assert.equal(page.status, 200, page.text);
-  // (The tool parts' IDs the agents need aside, as the engine's rows had none.)
-  const strip = row => { const { agent, model: used, time, ...rest } = row; return { ...rest, content: rest.content?.map(part => { if (!part.id?.startsWith("added_")) return part; const { id, ...step } = part; return step; }) }; };
+  // (The tool parts' IDs the agents need aside, as the engine's rows had none. And the page's
+  // groups of steps (#5615, f26daf58c): those are the page's, tested with the box's turn words,
+  // not each step's own words this case is about.)
+  const ungrouped = row => {
+    if (!row.metadata?.kuvo?.stepGroups) return row;
+    const { stepGroups, ...kuvo } = row.metadata.kuvo;
+    const { kuvo: _, ...metadata } = row.metadata;
+    const { metadata: __, ...rest } = row;
+    const kept = Object.keys(kuvo).length ? { ...metadata, kuvo } : metadata;
+    return Object.keys(kept).length ? { ...rest, metadata: kept } : rest;
+  };
+  const strip = row => { const { agent, model: used, time, ...rest } = ungrouped(row); return { ...rest, content: rest.content?.map(part => { if (!part.id?.startsWith("added_")) return part; const { id, ...step } = part; return step; }) }; };
   for (const [index, entry] of cases.entries()) {
     assert.deepEqual(strip(page.json.data[index]), entry.read, entry.name);
   }
@@ -1784,10 +1795,13 @@ test("a removal requested before a send reaches a busy conversation holds that m
   const { here, record } = await busyOnAgents(t, "engine-arrival-busy", id, { title: "Busy" });
   const route = "kuvo/sessions/" + id;
   const remove = route + "/queue/msg_onTheWay?arriving=1";
-  assert.equal((await request(record, "DELETE", remove, undefined, desktop)).status, 409);
+  // (Asked before it's here: it waits for it and takes it out as it arrives (fc005af3e, #5196).)
+  const removal = request(record, "DELETE", remove, undefined, desktop, 30000);
+  const queues = path.join(here.home, "run", "queues.json");
+  await until(() => fs.existsSync(queues) && readJSON(queues)[id]?.arriving?.msg_onTheWay, "The removal never marked it as on its way.");
   const send = await request(record, "POST", route + "/send", { id: "msg_onTheWay", words: "Change this", delivery: "queue" }, desktop);
   assert.equal(send.status, 200);
-  const removed = await request(record, "DELETE", remove, undefined, desktop);
+  const removed = await removal;
   assert.equal(removed.status, 200, removed.text);
   assert.equal(removed.json.removed.words, "Change this");
   assert.deepEqual(await queueItems(record, id), []);

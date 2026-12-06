@@ -1003,12 +1003,13 @@ impl Owner {
 
     pub(super) async fn resume_local_unlink(&mut self) -> Result<(), Error> {
         let removing = crate::leaving::asked(self.files.root());
-        if self.kind != ComputerKind::Machine && !removing {
-            return Ok(());
-        }
         let Some(mut pending) = self.local_unlink()? else {
             return Ok(());
         };
+        // (Done here already, its old main is told until it has heard, whatever became of the removal.)
+        if self.kind != ComputerKind::Machine && !removing && !pending.completed {
+            return Ok(());
+        }
         let Some(host) = Host::from_text(&pending.primary.key, &pending.primary.address) else {
             return Err(Error::Invalid("unlink issuer"));
         };

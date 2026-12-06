@@ -249,6 +249,8 @@ fn nothing_is_removed_while_kuvo_still_runs_here() {
     // (A process of this test's own, recorded as Kuvo's keeper; stopped by its PID after.)
     let mut keeper = Command::new("sleep").arg("30").spawn().unwrap();
     write(&home.join("run/box.pid"), &keeper.id().to_string());
+    // (The worker tells the keeper to stop for good first.)
+    write(&home.join("run/off"), "");
     let startup = std::cell::Cell::new(false);
     let refused = leaving::finish(&scratch.places(Platform::Mac), Choice::All, None, &mut startup_noted(&startup));
     keeper.kill().unwrap();
@@ -259,6 +261,93 @@ fn nothing_is_removed_while_kuvo_still_runs_here() {
     assert!(!startup.get(), "its startup entries stay");
     assert!(home.join("data/opencode/auth.json").is_file(), "nothing was removed");
     assert!(scratch.asked().is_empty(), "nothing was signed out");
+    assert!(!home.join("run/off").exists(), "Kuvo can start again and say why");
+}
+
+/// A crontab that can't be read, say: Kuvo is still there whole, so it can start again and say why.
+#[test]
+fn a_removal_whose_startup_entries_stay_leaves_kuvo_able_to_start() {
+    let scratch = Scratch::new();
+    let home = scratch.home();
+    write(&home.join("run/off"), "");
+    let refused = leaving::finish(&scratch.places(Platform::Linux), Choice::All, None, &mut || {
+        assert!(home.join("run/off").is_file(), "nothing starts it while its entries are removed");
+        Err(std::io::Error::other("the crontab can't be read"))
+    });
+
+    let error = refused.unwrap_err().to_string();
+    assert!(error.contains("the crontab can't be read"), "{error}");
+    assert!(!home.join("run/off").exists(), "Kuvo can start again and say why");
+    assert!(home.join("data/opencode/auth.json").is_file(), "nothing was removed");
+    assert!(scratch.asked().is_empty(), "nothing was signed out");
+}
+
+/// All Data whose backup can't be checked any more (its disk unplugged since, say) stops before its
+/// startup entries and the added accounts' keys go: Kuvo starts with the computer as before.
+#[test]
+fn all_data_whose_backup_cant_be_checked_removes_nothing() {
+    let scratch = Scratch::new();
+    write(&scratch.home().join("backup/configuration.json"), r#"{"enabled":true}"#);
+    let startup = std::cell::Cell::new(false);
+    let refused = leaving::finish(&scratch.places(Platform::Linux), Choice::All, None, &mut startup_noted(&startup));
+    assert!(refused.is_err());
+    assert!(!startup.get(), "its startup entries stay");
+    assert!(scratch.asked().is_empty(), "nothing was signed out");
+    assert!(!scratch.home().join("run/off").exists(), "Kuvo can start again and say why");
+}
+
+/// Kuvo keeps what its coding agents' ended holders leave (their last output, their log, the record
+/// of one that was killed): a computer that has ever run an agent can be removed all the same. Only
+/// a holder that still runs stops it.
+#[test]
+fn only_a_live_agents_holder_stops_a_removal() {
+    let scratch = Scratch::new();
+    let hold = scratch.home().join("run/agents/hold");
+    write(&hold.join("lifecycle.log"), "ended");
+    write(&hold.join("evidence/0123456789ab.journal"), "its last output");
+    let mut agent = Command::new("sleep").arg("30").spawn().unwrap();
+    let process = kuvo_os::process::ProcessIdentity::read(agent.id()).unwrap().unwrap();
+    let record = serde_json::json!({"proto": "hold/1", "id": "0123456789ac", "pid": agent.id(), "process": process});
+    write(&hold.join("0123456789ac.json"), &record.to_string());
+    let running = scratch.places(Platform::Linux).still_running().unwrap();
+    agent.kill().unwrap();
+    agent.wait().unwrap();
+
+    assert_eq!(running, ["coding agents' processes"]);
+    assert!(scratch.places(Platform::Linux).still_running().unwrap().is_empty(), "it was killed: its record is all that's left");
+    // (One just starting has its journal before its record.)
+    write(&hold.join("0123456789ad.journal"), "");
+    assert_eq!(scratch.places(Platform::Linux).still_running().unwrap(), ["coding agents' processes"]);
+}
+
+/// A shell keeper waits until the removal is over: it isn't Kuvo still running.
+#[test]
+fn a_keeper_that_waits_doesnt_stop_a_removal() {
+    let scratch = Scratch::new();
+    write(&scratch.home().join("run/box.pid"), &std::os::unix::process::parent_id().to_string());
+    let mut places = scratch.places(Platform::Linux);
+    assert_eq!(places.still_running().unwrap(), ["keeper"]);
+    places.keeper_waits = true;
+    assert!(places.still_running().unwrap().is_empty());
+}
+
+/// A removal its worker gives up on isn't asked any more: the next sheet says why, Kuvo can start.
+#[test]
+fn a_removal_given_up_on_says_why_and_is_over() {
+    let scratch = Scratch::new();
+    let home = scratch.home();
+    let job = leaving::Job { choice: Choice::All, after: 1, backup: None, format_version: 1 };
+    job.write(&home).unwrap();
+    leaving::note_asked(&home, Some(Choice::All)).unwrap();
+    write(&home.join("run/off"), "");
+    assert!(leaving::give_up(&home, &job, "the crontab can't be read"), "its folder is there to start");
+    assert_eq!(leaving::failed(&home).as_deref(), Some("the crontab can't be read"));
+    assert!(!leaving::asked(&home) && leaving::Job::read(&home).unwrap().is_none());
+    assert!(!home.join("run/off").exists());
+
+    fs::remove_dir_all(&home).unwrap();
+    assert!(!leaving::give_up(&home, &job, "erased"), "nothing to start, and nothing is written back");
+    assert!(!home.exists());
 }
 
 #[test]

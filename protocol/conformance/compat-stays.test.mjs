@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { readJSON, until, write } from "./adapter.mjs";
+import { firstTold, readJSON, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { stopFixtureHolders, stopPids } from "./claude.mjs";
 import { opencodePid } from "./opencode-model.mjs";
@@ -117,7 +117,8 @@ test("a message a 0.7 Mac wrote the blocks of itself keeps its parts", { timeout
   const text = "After this\n\n<from-widget>\nThe user sent this from a widget shown in this conversation (show_widget), titled:\nPlans\n</from-widget>";
   const own = await add({ id: "msg_own", text, delivery: "steer" });
   assert.equal(own.status, 200, own.text);
-  await until(() => here.agents.prompts().includes(text), () => `It never heard it as written: ${JSON.stringify(here.agents.prompts())}`, 20000, 100);
+  // (As a conversation's first, behind the Work Queue's line (f078275de).)
+  await until(() => here.agents.prompts().includes(firstTold(text)), () => `It never heard it as written: ${JSON.stringify(here.agents.prompts())}`, 20000, 100);
   // Kept as written, with the parts clients draw it by beside it; a plain one has none.
   const plain = await add({ id: "msg_plain", text: "Just words" });
   assert.equal(plain.status, 200, plain.text);

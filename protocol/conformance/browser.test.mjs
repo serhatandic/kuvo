@@ -152,11 +152,13 @@ test("the tool server lists browser and show tools and answers an attributed sho
   assert.equal(started.serverInfo.name,"kuvo");
   assert.equal(started.protocolVersion,"2025-06-18");
   const {tools} = await ask("tools/list");
-  for (const name of ["browser_navigate","browser_snapshot","browser_click","browser_ask_code","show_file","show_in_panel","show_widget","mark_final","list_agents"]) {
+  for (const name of ["browser_navigate","browser_snapshot","browser_click","browser_ask_code","show_file","show_in_panel","mark_final","list_agents"]) {
     const found = tools.find(t=>t.name===name);
     assert.ok(found,`Missing ${name}`);
     assert.equal(found.inputSchema.type,"object");
   }
+  // (Not offered until the desktop app draws widgets in chat (4cf198f8c); a call to it is still answered.)
+  assert.equal(tools.some(t=>t.name==="show_widget"),false,"show_widget offered");
   const shown = await ask("tools/call",{name:"show_in_panel",arguments:{path:"report.txt"},_meta:{"ai.opencode/sessionID":"ses_show"}});
   assert.deepEqual(shown,{content:[{type:"text",text:`Give the full path: ${file}`}],isError:true});
   assert.ok(!existsSync(path.join(box.home,"run","browser.pid")));

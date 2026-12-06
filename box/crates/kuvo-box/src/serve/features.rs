@@ -102,6 +102,7 @@ pub(super) fn advertised(
             "agents.updates.notices",
             "agents.undo.status",
             "agents.edit-resend",
+            "agents.plan",
             "branch",
         ]);
     }
@@ -239,6 +240,7 @@ pub(super) fn advertised(
         "work-queue.preferences",
         "work-queue.lifecycle",
         "work-queue.notes.edit",
+        "work-queue.badge",
     ]);
     // move protocol (kuvo_peers/moves/listing.rs and transfer).
     features.extend(["moves", "moves.check", "moves.two-computers"]);

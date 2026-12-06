@@ -256,8 +256,10 @@ test("a conversation on another computer is read live, and from its last copy wh
   const { session, messages: seeded, member, labRun, lab, desktop, read } = await conversationPair(t);
   // (A box with Edit and resend, `agents.edit-resend`, says of each of your messages whether it can
   // be: this one, with no snapshot of its files kept, can't. And it says the files each carries,
-  // #5557: none here. Read here, read on Lab itself, or from the copy kept while Lab is away.)
-  const messages = seeded.map(row => row.type === "user" ? { ...row, canEdit: false, attachments: [] } : row);
+  // #5557: none here. A turn's end says its line and tone, here none (#5615, f26daf58c). Read here,
+  // read on Lab itself, or from the copy kept while Lab is away.)
+  const messages = seeded.map(row => row.type === "user" ? { ...row, canEdit: false, attachments: [] }
+    : row.type === "idle" ? { ...row, line: null, tone: null } : row);
   let last;
   const live = await livePage(read);
   assert.deepEqual(live.json.data, messages);

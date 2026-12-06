@@ -137,11 +137,11 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
 
 // Seed the sign-ins in the store the box reads. Keep the stand-in engine's HTTP list as well
 // (an older release reads that), including on a switch or sign-out.
-export function setEngineCredentials(box, credentials) {
+// (`database`: the box's old private OpenCode store unless given, such as the computer's own.)
+export function setEngineCredentials(box, credentials, database = path.join(box.home, "data", "opencode", "opencode.db")) {
   box.engine.credentials = credentials;
-  const folder = path.join(box.home, "data", "opencode");
-  fs.mkdirSync(folder, { recursive: true });
-  const db = new DatabaseSync(path.join(folder, "opencode.db"));
+  fs.mkdirSync(path.dirname(database), { recursive: true });
+  const db = new DatabaseSync(database);
   try {
     // A running resident may be reading the credential store during a sign-out.
     db.exec("PRAGMA busy_timeout=5000");

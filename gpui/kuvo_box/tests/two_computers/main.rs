@@ -949,8 +949,11 @@ fn after_the_update_each_computers_own_items_end_up_in_one_list_on_the_main() {
         assert!(rows[0].computer.is_none(), "{letter} is kept on A, the main");
     }
     assert_eq!(app.work_item_file(&item("b"), "plan.txt").expect("B's attachment, read on A"), plan);
-    let kept = std::fs::read_to_string(queue_item_path(&two.a.home, &item("b"))).unwrap();
-    let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    // (A's list answers from its journal as soon as it takes B's items, a moment before each has
+    // its own file (088249e1e, #5567).)
+    let kept: serde_json::Value = until("B's item in a file of its own on A", Duration::from_secs(30), || {
+        serde_json::from_slice(&std::fs::read(queue_item_path(&two.a.home, &item("b"))).ok()?).ok()
+    });
     let rows = kept["items"].as_array().unwrap();
     assert_eq!(rows.len(), 1, "one item in its own file");
     let moved = &rows[0];
@@ -967,6 +970,19 @@ fn after_the_update_each_computers_own_items_end_up_in_one_list_on_the_main() {
         two.b.home.join("run/work-queue/moved.json").exists().then_some(())
     });
     assert_eq!(std::fs::read(two.b.home.join("run/work-queue/queues/usr_you.json")).unwrap(), b_own, "B's old queue file is set aside as it was");
+
+    // A's box starts again: B's item is still on the main, as it was, with its number and its file.
+    two.stop_box("A");
+    two.start_box("A");
+    let said = until("A to list its items again once its box is back", Duration::from_secs(60), || {
+        app.work_queue_view().ok().filter(|said| said.items.iter().any(|listed| listed.id == item("a")))
+    });
+    let rows: Vec<_> = said.items.iter().filter(|listed| listed.id == item("b")).collect();
+    assert_eq!(rows.len(), 1, "B's item is still listed once on A after A's box restarted: {rows:?}");
+    assert_eq!(rows[0].number, Some(202), "and keeps its number");
+    let again: serde_json::Value = serde_json::from_slice(&std::fs::read(queue_item_path(&two.a.home, &item("b"))).expect("B's item still in its own file on A")).unwrap();
+    assert_eq!(again, kept, "B's item on A's disk as it was");
+    assert_eq!(app.work_item_file(&item("b"), "plan.txt").expect("B's attachment, read on A after the restart"), plan);
 }
 
 // MARK: Another computer's outputs are asked for, never copied (#5206)

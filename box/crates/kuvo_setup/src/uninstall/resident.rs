@@ -17,11 +17,20 @@ const STOP: &str = "run/uninstall-stop";
 const OWNER: &str = "run/.client-owner";
 const ACTIVE: &str = "Kuvo Code is still running. Stop it before uninstalling.";
 
-pub async fn stop_live(home: &Home) -> Option<Outcome> {
+pub(super) async fn stop_live(home: &Home) -> Option<Outcome> {
     stop_live_here(home)
         .await
         .err()
         .map(|error| refusal(&error.to_string()))
+}
+
+/// The resident isn't asked to stop any more, nor kept from starting.
+pub(super) fn forget_stop(home: &Home) {
+    for asked in [STOP, "run/off"] {
+        if let Err(error) = files::remove_file_synced(&home.root().join(asked)) {
+            eprintln!("uninstall: {asked} stays: {error}");
+        }
+    }
 }
 
 async fn stop_live_here(home: &Home) -> io::Result<()> {

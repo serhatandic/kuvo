@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use kuvo_os::process::ProcessIdentity;
+use kuvo_os::process::{ProcessIdentity, ProcessState};
 use kuvo_store::{
     files::{remove_file_synced, remove_tree_synced},
     home::Home,
@@ -29,7 +29,7 @@ use crate::{
 #[cfg(unix)]
 mod resident;
 #[cfg(unix)]
-pub use resident::{stop_live, wait_for_stop};
+pub use resident::wait_for_stop;
 
 const STOPPED: &str = "Kuvo Code is stopped on this computer and won't start again. Its folder stays, with your sessions and settings.";
 const DESKTOP: &str = "Kuvo Code couldn’t delete this desktop’s local identity.";
@@ -39,8 +39,9 @@ const MAIN_UNINSTALL: &str = "Choose another main computer first.";
 const DESKTOP_NOT_REVOKED: &str =
     "Kuvo Code couldn’t confirm that your main computer revoked this desktop’s access.";
 
+pub(crate) const KEEPER: &str = "keeper";
 const PROCESSES: &[(&str, &str)] = &[
-    ("run/box.pid", "keeper"),
+    ("run/box.pid", KEEPER),
     ("run/engine.json", "engine"),
     ("run/agents.pid", "coding agents"),
     ("run/link.pid", "link"),
@@ -77,6 +78,26 @@ pub fn run(
         Ok(outcome) => outcome,
         Err(error) => refusal(&error.to_string()),
     }
+}
+
+/// Stops a live resident that has no keeper's script to stop it, then uninstalls as `run` does.
+/// Refused, what asked the resident to stop goes: Kuvo stays installed, so it can start again.
+#[cfg(unix)]
+pub fn stop_and_run(
+    home: &Home,
+    startup: impl FnOnce(bool) -> io::Result<StartupEntries>,
+) -> io::Result<Outcome> {
+    let was_off = home.run().join("off").exists();
+    // (The startup entries' removal runs tasks of its own: it isn't called from this runtime.)
+    let stopped = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(resident::stop_live(home));
+    let outcome = stopped.unwrap_or_else(|| run(home, false, startup));
+    if outcome.value["result"] == "refused" && !was_off {
+        resident::forget_stop(home);
+    }
+    Ok(outcome)
 }
 
 fn app_owned(root: &Path) -> bool {
@@ -181,30 +202,21 @@ fn stopped_machine(
     }
     // Fence periodic rescue before removing startup entries. An already-started
     // updater sees this marker and drops ownership before startup removal.
+    // If they can't all be removed, Kuvo stays installed and startable: a mark
+    // left behind would keep it from starting, and updating, ever again.
+    let was_off = files.path("run/off").exists();
     files.write_bytes("run/off", b"")?;
-    let entries = startup(false).map_err(|source| at(root, source))?;
-    // WSL 2's Windows sign-in task removes its record once it's gone.
-    if files.path("run/wsl-task").exists() {
-        return Ok(refusal(
-            "Kuvo Code couldn’t confirm its startup entries were removed.",
-        ));
-    }
-    if mac && entries.launch_agent.is_none() {
-        return Ok(refusal(
-            "Kuvo Code couldn’t confirm it had stopped this Mac’s background work.",
-        ));
-    }
-    if files.path("bin/kuvo-start").exists()
-        && if kuvo_os::platform::ON_MAC {
-            entries.launch_agent.is_none()
-        } else {
-            entries.crontab.is_none()
-        }
+    let removed = remove_startup_entries(&files, mac, startup);
+    if !matches!(removed, Ok(Ok(_)))
+        && !was_off
+        && let Err(error) = remove_file_synced(&files.path("run/off"))
     {
-        return Ok(refusal(
-            "Kuvo Code couldn’t confirm its startup entries were removed.",
-        ));
+        eprintln!("uninstall: Kuvo stays marked off: {error}");
     }
+    let entries = match removed? {
+        Ok(entries) => entries,
+        Err(reason) => return Ok(refusal(reason)),
+    };
     for needed in ["run/serve.needed", "run/link.needed"] {
         remove_file_synced(&files.path(needed))
             .map_err(|source| at(&files.path(needed), source))?;
@@ -237,6 +249,35 @@ fn stopped_machine(
             "launchAgent": entries.launch_agent.unwrap_or(false), "crontab": entries.crontab.unwrap_or(false), "startsAgain": [], "left": [root], "message": note}),
         note: Some(note),
     })
+}
+
+/// Removes the startup entries and confirms they're gone, or says why that couldn't be confirmed.
+fn remove_startup_entries(
+    files: &Files,
+    mac: bool,
+    startup: impl FnOnce(bool) -> io::Result<StartupEntries>,
+) -> Result<Result<StartupEntries, &'static str>, Error> {
+    const UNCONFIRMED: &str = "Kuvo Code couldn’t confirm its startup entries were removed.";
+    let entries = startup(false).map_err(|source| at(files.root(), source))?;
+    // WSL 2's Windows sign-in task removes its record once it's gone.
+    if files.path("run/wsl-task").exists() {
+        return Ok(Err(UNCONFIRMED));
+    }
+    if mac && entries.launch_agent.is_none() {
+        return Ok(Err(
+            "Kuvo Code couldn’t confirm it had stopped this Mac’s background work.",
+        ));
+    }
+    if files.path("bin/kuvo-start").exists()
+        && if kuvo_os::platform::ON_MAC {
+            entries.launch_agent.is_none()
+        } else {
+            entries.crontab.is_none()
+        }
+    {
+        return Ok(Err(UNCONFIRMED));
+    }
+    Ok(Ok(entries))
 }
 
 fn removal_in_progress(link: &Link) -> bool {
@@ -442,10 +483,48 @@ pub(crate) fn live_processes(files: &Files) -> Result<Vec<&'static str>, Error> 
             running.push(*role);
         }
     }
-    if !files.names("run/agents/hold")?.is_empty() {
+    if agents_held(files)? {
         running.push("coding agents' processes");
     }
     Ok(running)
+}
+
+/// Whether a coding agent's holder still runs here, as its record in `run/agents/hold` names it.
+/// What ended holders leave there (their last output in `evidence`, `lifecycle.log`, the record of
+/// one that was killed) isn't one. A record that can't be read may be.
+fn agents_held(files: &Files) -> Result<bool, Error> {
+    const HOLD: &str = "run/agents/hold";
+    let names = files.names(HOLD)?;
+    for name in &names {
+        if let Some(id) = name.strip_suffix(".json") {
+            let Some(record) = files.read::<Value>(&format!("{HOLD}/{id}.json"))? else {
+                continue;
+            };
+            let process = serde_json::from_value::<ProcessIdentity>(record["process"].clone());
+            let gone = match (process, record["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok())) {
+                (Ok(process), _) => process.state() == ProcessState::Stale,
+                // (A holder from before 0.8 noted only its number.)
+                (Err(_), Some(pid)) => matches!(ProcessIdentity::read(pid), Ok(None)),
+                (Err(_), None) => false,
+            };
+            if !gone {
+                return Ok(true);
+            }
+        } else if let Some(id) = name.strip_suffix(".journal")
+            && !names.contains(&format!("{id}.json"))
+        {
+            // (One just starting writes its journal before its record; one that never got to it
+            // left its journal long ago.)
+            let journal = files.path(&format!("{HOLD}/{name}"));
+            if fs::metadata(&journal)
+                .and_then(|entry| entry.modified())
+                .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < Duration::from_secs(60)))
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn claim(files: &Files, path: &str) -> Result<OwnedLock, Error> {

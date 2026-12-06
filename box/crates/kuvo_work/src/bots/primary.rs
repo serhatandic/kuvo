@@ -4,7 +4,7 @@ use std::{io, path::Path};
 
 use serde_json::{Value, json};
 
-use super::{Bots, here::{self, BotHere}, reach};
+use super::{Bots, here::{self, BotHere}};
 
 pub(super) const GREETING: &str = "Hi, I'm Chief. I run things for you in Kuvo: I can do quick things myself, hand bigger work to sessions and your other bots, keep track of it, and tell you when something needs you. What should we get done, or want a quick look around?";
 const MAIN_JOB: &str = "Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you";
@@ -81,8 +81,11 @@ impl Bots {
                     return Ok(());
                 }
             }
+            // (By the box's rule alone: made as the box starts, it starts no coding agent to ask
+            // for its models. Where the rule can't say yet, Chief is made with none, as a primary
+            // may be, and starts on the rule's model when it first works.)
             let model = match self.inner.engine.bot_engine() {
-                Some(engine) => reach::starting_model(&engine).await,
+                Some(engine) => engine.starting_model("").await.flatten(),
                 None => None,
             };
             let mut given = json!({

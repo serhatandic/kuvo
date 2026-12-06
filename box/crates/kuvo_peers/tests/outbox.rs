@@ -142,7 +142,7 @@ fn a_cut_short_settlement_is_reconciled_before_the_next_send() {
     let sending = run.path().join("outbox/sending");
     fs::write(
         sending.join("ltr_interrupted.failed"),
-        br#"{"letter":{},"why":"Refused"}"#,
+        serde_json::to_vec(&serde_json::json!({ "letter": letter(NOW, "Do not send again"), "why": "Refused", "said": false })).unwrap(),
     )
     .unwrap();
     let mut outbox = Outbox::open(run.path()).unwrap();

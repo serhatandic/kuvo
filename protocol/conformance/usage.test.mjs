@@ -3799,10 +3799,13 @@ test('Insights breakdown order and detail agree for mixed priced and partial cal
   const call=box.connect(await box.start().ready());
   const summary=await call('GET','kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC&refresh=1');assert.equal(summary.status,200,summary.text);
   const data=await until(async()=>{const result=await call('GET','kuvo/agents/api/kuvo/insights?period=7&zone=UTC');assert.equal(result.status,200,result.text);return result.json.data.totals.tokens===52&&result.json.data;},'Both sources were not counted');
-  assert.deepEqual(data.providers.map(row=>row.name),['openai','claude']);
-  assert.deepEqual(data.breakdowns.model.map(row=>row.name),['gpt-5.5','claude-opus-4-6']);
-  assert.deepEqual(data.breakdowns.agent.map(row=>row.name),['openai','build']);
-  assert.deepEqual(data.providers.map(row=>[row.tokens,row.processed,row.partial]),[[15,100,1],[37,46,2]]);
+  // Rows rank by their summed spend, then summed tokens (3bec62ecb): records
+  // and rollups are read together, so no single call's figures order them.
+  assert.deepEqual(data.providers.map(row=>row.name),['claude','openai']);
+  assert.deepEqual(data.breakdowns.model.map(row=>row.name),['claude-opus-4-6','gpt-5.5']);
+  assert.deepEqual(data.breakdowns.agent.map(row=>row.name),['build','openai']);
+  assert.deepEqual(data.providers.map(row=>[row.tokens,row.processed,row.partial]),[[37,46,2],[15,100,1]]);
+  assert.ok(data.providers[0].cost>0);assert.equal(data.providers[1].cost,null);
 });
 
 test('a retained peer reading from a newer computer keeps its service and bounded extras across restart, and leaves with that computer',{timeout:90000},async t=>{
@@ -4340,7 +4343,8 @@ test('three account holders borrow one reading, a remote-only refresh chooses on
     const joined=await computer.join(invite.json.code);assert.equal(joined.code,0,joined.log);
     setEngineCredentials(computer,sign(computer===lab?'fixture-lab':'fixture-third'));
     const resident=computer.start(),listener=await resident.ready(),call=computer.connect(listener);residents.push(resident);calls.push(call);
-    await until(async()=>{const d=await read(call);return d.rows.find(r=>r.id===first.id)?.rings.short.used===.23;},'Joining computer did not learn the reading',30000,100);
+    // (Until it has, the joining computer may show the account waiting for its first reading, with no ring.)
+    await until(async()=>{const d=await read(call);return d.rows.find(r=>r.id===first.id)?.rings.short?.used===.23;},'Joining computer did not learn the reading',30000,100);
     const line=await openLine(listener,'','kuvo/box/at-work/events',{},30000);t.after(()=>line.close());
     try{await until(async()=>{const d=await read(call);return d.accounts.find(a=>a.provider==='openai')?.windows[0]?.used===.23&&d.accounts.find(a=>a.provider==='openai')?.checked===undefined;},'Joining computer did not borrow the peer’s fresh reading',20000,100);}finally{line.close();}
   }

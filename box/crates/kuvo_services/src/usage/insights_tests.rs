@@ -802,9 +802,26 @@ async fn codex_keeps_the_model_and_running_totals_across_unwritten_progress() {
     let revision: u64 = db
         .query_row("SELECT revision FROM native_sequence", [], |r| r.get(0))
         .unwrap();
+    // The usage history's prices are derived from the calls; stale ones are put
+    // right by the migration even when the calls themselves are unchanged.
+    let prices = |db: &rusqlite::Connection| {
+        let mut q = db
+            .prepare("SELECT position,ordinal,model,tokens FROM native_price ORDER BY position,ordinal")
+            .unwrap();
+        q.query_map([], |r| {
+            Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?, r.get::<_, String>(2)?, r.get::<_, u64>(3)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+    };
+    let priced = prices(&db);
+    assert!(!priced.is_empty());
+    db.execute("DELETE FROM native_price", []).unwrap();
     drop(db);
     fold(&service, at.as_millisecond());
     let db = service.open().unwrap();
+    assert_eq!(prices(&db), priced, "a parser migration puts the usage history's prices right");
     assert_eq!(
         db.query_row(
             "SELECT json_extract(cursor,'$.codex_format') FROM native_file",

@@ -43,6 +43,12 @@ impl Handoffs {
                 .is_some_and(|pid| matches!(ProcessIdentity::read(*pid), Ok(None)))
     }
 
+    /// Whether this box has a send of `id` out now, to be answered here. (One an earlier box left
+    /// unconfirmed names no process, or another: nothing here will answer it.)
+    fn sending_here(&self, id: &str) -> bool {
+        self.unresolved(id) && self.handoff_pids.get(id) == Some(&std::process::id())
+    }
+
     fn start(&mut self, id: &str, pid: u32) {
         self.clear(id);
         self.handoff.push(id.to_owned());
@@ -70,15 +76,16 @@ impl Handoffs {
 /// says: it never asks again on a timer of its own (docs/architecture/message-delivery.md).
 pub(super) const HANDOFF_WAIT: Duration = Duration::from_secs(20);
 
-/// Waits, at most `most`, for a send of `id` to the agent that's still out to be answered, so a
-/// change asked meanwhile is decided here once it has. (Whatever the queue says then is checked
-/// again by the caller, under its turn.)
+/// Waits, at most `most`, for a send of `id` to the agent that this box has out to be answered, so
+/// a change asked meanwhile is decided here once it has. One an earlier box left unconfirmed isn't
+/// waited on: nothing will answer it. (Whatever the queue says then is checked again by the
+/// caller, under its turn.)
 pub(super) async fn answered(engine: &Engine, session: &str, id: &str, most: Duration) -> Result<(), Refusal> {
     let deadline = tokio::time::Instant::now() + most;
     let mut changes = engine.queues.changes();
     loop {
         changes.borrow_and_update();
-        if engine.queues.get(session).await.map_err(save_failed)?.handoffs.check(id).is_ok() {
+        if !engine.queues.get(session).await.map_err(save_failed)?.handoffs.sending_here(id) {
             return Ok(());
         }
         tokio::select! {

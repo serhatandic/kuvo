@@ -812,7 +812,9 @@ fixture also keeps its reported processed total separate from known buckets.
 An incomplete bucket is null, with the indexed aggregate marked partial; the
 record's explicit `partial` flag is reserved for a missing token object, as
 TS does. The mixed partial/complete fixture verifies exact model, agent and
-provider breakdown order using the reference SQL alias ordering. The old
+provider breakdown order: since rollups are read with records (3bec62ecb),
+by summed spend, then summed tokens, not the reference's ordering by one
+row's columns. The old
 Rust resident failed those order and per-call detail assertions. The exact
 new seeded differential matches 4/5 usage answers, with only the real coverage
 scan time in the fifth; session-list preflight establishes the same owner
