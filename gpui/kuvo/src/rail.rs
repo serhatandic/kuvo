@@ -17,7 +17,7 @@ use kuvo_box::{BoxClient, Refusal, follow::Followed};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize,
     menu::{ContextMenuArea, Menu, MenuEntry, Tooltip, card_frame},
-    small::spinner,
+    small::{spinner, turning},
     theme::{radius, space},
 };
 
@@ -238,6 +238,10 @@ pub struct Rings {
     agents: Option<Refusal>,
     /// The box's Try Again under way.
     trying: Option<Task<()>>,
+    /// A card's ↻ under way (the box reading every account's limits again); `refresh_held`: shown
+    /// turning, for shots.
+    refreshing: Option<Task<()>>,
+    refresh_held: bool,
     /// Now, as a window's "resets in" counts from it (fixed for shots).
     now: Option<f64>,
     _following: Option<Task<()>>,
@@ -261,7 +265,7 @@ pub struct Rings {
 
 impl Rings {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> Rings {
-        let mut rings = Rings { client, live, accounts: None, rail: None, opened: Vec::new(), anchor: Rc::default(), confirming: None, resetting: None, reset_said: None, agents: None, trying: None, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0 };
+        let mut rings = Rings { client, live, accounts: None, rail: None, opened: Vec::new(), anchor: Rc::default(), confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0 };
         if live {
             if rings.client.streams() {
                 let follow = rings.client.follow_usage();
@@ -405,6 +409,35 @@ impl Rings {
                 .collect(),
             None => self.ringed().into_iter().map(|account| Shown { item: None, ring: account.clone(), members: vec![account.clone()] }).collect(),
         }
+    }
+
+    /// A card's ↻: the box reads every account's limits again now, once a click (another click
+    /// while it does is the same refresh), and the rings take what it read.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing.is_some() {
+            return;
+        }
+        let client = self.client.clone();
+        if !self.live {
+            let read = client.refresh_limits();
+            self.take(read, cx);
+            return;
+        }
+        self.refreshing = Some(cx.spawn(async move |this, cx| {
+            let read = cx.background_executor().spawn(async move { client.refresh_limits() }).await;
+            this.update(cx, |this, cx| {
+                this.refreshing = None;
+                this.take(read, cx);
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Shows the ↻ turning, as while the box refreshes (shots).
+    pub fn hold_refreshing(&mut self, cx: &mut Context<Self>) {
+        self.refresh_held = true;
+        cx.notify();
     }
 
     /// Asks before using one of an account's resets: its card's footer opens the confirm.
@@ -626,7 +659,7 @@ impl Render for Rings {
         // (Restarting: each card says so, in the box's words, under what was last read.)
         let updating = self.agents.as_ref().filter(|_| restarting).map(|state| state.message.clone());
         let (room, raised) = card_room(self.anchor.get(), window.viewport_size().height);
-        let state = CardState { opened: self.opened.clone(), anchor: self.anchor.clone(), room, raised, confirming: self.confirming.clone(), resetting: self.resetting.is_some(), said: self.reset_said.clone() };
+        let state = CardState { opened: self.opened.clone(), anchor: self.anchor.clone(), room, raised, confirming: self.confirming.clone(), resetting: self.resetting.is_some(), said: self.reset_said.clone(), refreshing: self.refreshing.is_some() || self.refresh_held };
         let mut rings: Vec<AnyElement> = accounts.iter().take(most).enumerate().map(|(ix, shown)| ring_button(ix, shown, now, card == Some(ix), updating.clone(), &state, cx)).collect();
         // Past the rail's room: "+N", opening the rest beside it, laid out as the rail lays them
         // out; each opens its card as a rail ring does.
@@ -1020,6 +1053,8 @@ struct CardState {
     confirming: Option<String>,
     resetting: bool,
     said: Option<(String, String)>,
+    /// The box is reading the limits again (the head's ↻ turns).
+    refreshing: bool,
 }
 
 /// A tone's colour; none for `unknown` (drawn quietly, never coloured).
@@ -1034,10 +1069,12 @@ fn tone_color(tone: CardTone, cx: &App) -> Option<Hsla> {
 }
 
 /// A word as written here: its text, then its moment in this computer's time.
-fn written(word: &CardWord, now: f64) -> String {
+pub(crate) fn written(word: &CardWord, now: f64) -> String {
     match word.at {
         Some(at) if word.written_as.as_deref() == Some("date") => format!("{}{}", word.text, time::date(at, now)),
         Some(at) if word.written_as.as_deref() == Some("in") => format!("{}{}", word.text, time::span(at, now)),
+        Some(at) if word.written_as.as_deref() == Some("ago") => format!("{}{}", word.text, time::ago_words(at, now)),
+        Some(at) if word.written_as.as_deref() == Some("day") => format!("{}{}", word.text, time::day_at(at, now)),
         Some(at) => format!("{}{}", word.text, time::moment(at, now)),
         None => word.text.clone(),
     }
@@ -1226,19 +1263,45 @@ fn ledger_row() -> gpui::Div {
     div().h(sized(ROW_HEIGHT)).px(LEDGER_PAD).flex().flex_none().items_center().gap(COLUMN_GAP).rounded(radius::NAV).text_ui(TypeSize::Small).whitespace_nowrap()
 }
 
-/// The card's head: the agent's mark and its name; where the box says its numbers aren't current,
-/// when they're from, as a bare faint time.
-fn ledger_head(service: &str, title: String, old: Option<String>, cx: &App) -> AnyElement {
+/// The card's head: the agent's mark and its name; at its right, when its numbers were read, as
+/// the box says it ("Updated 3m ago"; where they aren't current, when they're from, as a bare
+/// faint time), and its ↻, which reads them again (turning while it does).
+fn ledger_head(service: &str, title: String, old: Option<String>, updated: Option<String>, refreshing: bool, cx: &mut Context<Rings>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let mark: AnyElement = match kuvo_ui::icon::Mark::of_service(service) {
         Some(mark) => mark.in_tile(px(14.)).into_any_element(),
         None => div().into_any_element(),
     };
+    let hover = c.hover;
+    let icon: AnyElement = if refreshing {
+        turning("ring-card-refreshing", IconName::Refresh, IconSize::XSmall, c.text_muted).into_any_element()
+    } else {
+        Icon::new(IconName::Refresh).size(IconSize::XSmall).color(c.text_faint).into_any_element()
+    };
+    let refresh = div()
+        .id("ring-card-refresh")
+        .debug_selector(move || if refreshing { "ring-card-refresh-turning".into() } else { "ring-card-refresh".into() })
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(20.))
+        .rounded(radius::NAV)
+        .map(|d| if refreshing { d.bg(hover) } else { d.cursor_pointer().hover(move |s| s.bg(hover)) })
+        .child(icon)
+        .tooltip(move |_, cx| Tooltip::new(if refreshing { "Refreshing limits…" } else { "Refresh limits" }).build(cx))
+        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
     ledger_row()
         .gap(space::S2)
         .child(mark)
         .child(div().debug_selector(|| "ring-card-title".into()).flex_1().min_w_0().truncate().medium().text_color(c.text).child(title))
         .children(old.map(|old| div().debug_selector(|| "ring-card-aside".into()).flex_none().text_color(c.text_faint).child(old)))
+        .children(updated.map(|updated| {
+            // (Named for tests with its words too: "ring-card-updated-Updated 2m ago".)
+            let selector = format!("ring-card-updated-{updated}");
+            div().debug_selector(|| "ring-card-updated".into()).flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(div().debug_selector(move || selector).child(updated))
+        }))
+        .child(refresh)
         .into_any_element()
 }
 
@@ -1246,6 +1309,11 @@ fn ledger_head(service: &str, title: String, old: Option<String>, cx: &App) -> A
 /// alone, in this computer's time.
 fn bare_time(card: &Card, now: f64) -> Option<String> {
     card.as_of.iter().find_map(|word| word.at.map(|at| if word.written_as.as_deref() == Some("date") { time::date(at, now) } else { time::moment(at, now) }))
+}
+
+/// The box's words, written here in a line ("Updated 3m ago"); none where it said none.
+fn first_written(words: &[CardWord], now: f64) -> Option<String> {
+    (!words.is_empty()).then(|| words.iter().map(|word| written(word, now)).collect())
 }
 
 /// When a window resets, as the box writes it short (`resets`: "2h 10m", "Sat 08:00", "12d"), in
@@ -1399,7 +1467,7 @@ fn one_card(account: &Account, card: &Card, now: f64, updating: Option<String>, 
     div()
         .flex()
         .flex_col()
-        .child(ledger_head(&account.service, card.title.clone(), bare_time(card, now), cx))
+        .child(ledger_head(&account.service, card.title.clone(), bare_time(card, now), first_written(&card.updated, now), state.refreshing, cx))
         .children(rows)
         .children(rest)
         .children(ledger_foot(&card.insights, &[(account, card)], now, cx))
@@ -1433,7 +1501,7 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
     div()
         .flex()
         .flex_col()
-        .child(ledger_head(&service, item.title.clone(), None, cx))
+        .child(ledger_head(&service, item.title.clone(), None, first_written(&item.updated, now), state.refreshing, cx))
         .child(div().id(SharedString::from(scroll)).debug_selector(|| "ledger-rows".into()).max_h(state.room).overflow_y_scroll().flex().flex_col().children(rows))
         .children(ledger_foot(&item.insights, &accounts, now, cx))
         .children(updating_line(updating, cx))

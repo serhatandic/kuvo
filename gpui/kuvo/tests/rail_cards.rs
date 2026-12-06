@@ -391,3 +391,29 @@ fn a_rows_tooltip_and_its_resets_are_the_boxs_words(cx: &mut TestAppContext) {
     click(cx, "ledger-claude-Max");
     assert!(shown(cx, "card-claude-Max-line-five_hour-when-2h 30m"), "how long until it resets, as the box says to write it");
 }
+
+/// #5067: a card's ↻, at its head's right beside when its numbers were read (the box's words),
+/// asks the box to read every account's limits again: once a click. The rings carry none.
+#[gpui::test]
+fn a_cards_refresh_asks_the_box_once_a_click_beside_when_it_was_read(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
+    assert!(!shown(cx, "ring-card-refresh"), "none on the rings themselves");
+    rest_on(cx, "ring-1");
+    assert!(shown(cx, "ring-card-refresh"), "Codex's card has its ↻");
+    assert!(shown(cx, "ring-card-updated-Updated 2m ago"), "beside when it was read, as the box says");
+    let (refresh, title) = (bounds(cx, "ring-card-refresh").unwrap(), bounds(cx, "ring-card-title").unwrap());
+    assert!(refresh.left() > title.right() && (refresh.center().y - title.center().y).abs() < px(4.), "at the head's right");
+
+    assert_eq!(stand_in.usage_refreshes(), 0);
+    click(cx, "ring-card-refresh");
+    assert_eq!(stand_in.usage_refreshes(), 1, "one click, one refresh");
+    assert!(shown(cx, "ring-card"), "the card stays open");
+    click(cx, "ring-card-refresh");
+    assert_eq!(stand_in.usage_refreshes(), 2, "and again for the next");
+
+    // An agent's many accounts share one card, and its one ↻.
+    rest_on(cx, "ring-0");
+    assert!(shown(cx, "ring-card-refresh") && shown(cx, "ring-card-updated"));
+    click(cx, "ring-card-refresh");
+    assert_eq!(stand_in.usage_refreshes(), 3);
+}

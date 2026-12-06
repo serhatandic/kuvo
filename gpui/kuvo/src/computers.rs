@@ -42,6 +42,8 @@ mod joining;
 mod manage;
 #[path = "computers_rental.rs"]
 pub mod rental;
+#[path = "computers_backup.rs"]
+mod backup;
 use manage::Sheet;
 
 /// The widest the page's cards grow (Settings' width).
@@ -144,10 +146,13 @@ enum Item {
     /// A few quiet buttons at the foot of a computer's page.
     Foot(Vec<Quiet>),
     Note { key: String, words: String, busy: bool },
+    /// Its backups, in one row as its own box says them (`key`: the computer's), over Settings;
+    /// `busy`: Back Up Now asked.
+    Backup { key: String, row: kuvo_box::backups::BackupRow, busy: bool },
     /// Its settings, kept on it by its box: the row that opens them (`place`, the settings' key),
     /// over Details.
     Settings { place: String },
-    /// Details, folded by default: what it is, how it's reached, which computer is main.
+    /// Details, folded by default: what it is, which computer is main.
     Details { open: bool },
     /// The address field; `can`: the box adds computers.
     AddForm { can: bool },
@@ -339,6 +344,8 @@ pub struct ComputersView {
     offer_sandbox: bool,
     /// Details open on a computer's page.
     details: bool,
+    /// Each computer's backup row as its box said it (by key, the page's), and its reads.
+    backups: backup::Backups,
     /// The sandbox whose page is shown: its key then, and its id, kept across the key it joins as.
     shown_sandbox: Option<(String, String)>,
     /// Where billing opens, as the box said it, until it's opened.
@@ -410,6 +417,7 @@ impl ComputersView {
             main_key: None,
             offer_sandbox: false,
             details: false,
+            backups: backup::Backups::default(),
             shown_sandbox: None,
             portal: Default::default(),
             opened: None,
@@ -474,6 +482,7 @@ impl ComputersView {
             Item::Working { title, .. } if key == "fact-at-work" => Some((title.clone(), String::new())),
             Item::Note { key: at, words, .. } if at == key => Some((words.clone(), String::new())),
             Item::Work { key: at, title, line, .. } if at == key => Some((title.clone(), line.clone())),
+            Item::Backup { row, .. } if key == "computer-backup" => Some(self.backup_said(row)),
             Item::Head { line, .. } if key == "computer-head-line" => Some((line.clone(), String::new())),
             Item::Update { title, words, .. } if key == "setup-update" => Some((title.clone(), words.clone())),
             Item::Plan { title, words, .. } if key == "sandbox-plan" => Some((title.clone(), words.clone())),
@@ -720,6 +729,7 @@ impl ComputersView {
             }
             self.shown = shown;
             self.details = false;
+            self.backups.page_changed();
             self.confirm = None;
             self.sheet = None;
             self.sheet_problem = None;
@@ -893,7 +903,7 @@ impl ComputersView {
             Reading::Ready(computers) => computers.iter().find(|computer| computer.here).cloned(),
             _ => None,
         };
-        let mut this = listed.unwrap_or_else(|| Computer { kind: self.this_kind.clone(), here: true, via: "here".into(), ..Default::default() });
+        let mut this = listed.unwrap_or_else(|| Computer { kind: self.this_kind.clone(), here: true, ..Default::default() });
         // (Its own name, as the box says it; the window's while it isn't listed.)
         if this.name.is_empty() {
             this.name = self.this_box.clone();
@@ -920,6 +930,8 @@ impl ComputersView {
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
+        // (The shown computer's backup row, asked of its box once a page; read at once in tests.)
+        self.read_backup_shown(cx);
         let mut items = match self.shown.clone() {
             Shown::All => self.all_items(cx),
             Shown::This => self.page_items(self.this(), cx),
@@ -1226,6 +1238,7 @@ impl ComputersView {
         // Its settings, kept on it (not yet where it's a sandbox still being made), and Details.
         let key = if computer.here { String::new() } else { computer.key.clone() };
         items.push(Item::Top);
+        items.extend(self.backup_item(&computer));
         if !computer.key.starts_with("sandbox:") {
             items.push(Item::Settings { place: crate::settings::box_key(&key, "") });
         }
@@ -1331,7 +1344,7 @@ impl ComputersView {
         Some(Item::Plan { title, words, change: sandbox.subscription_id.clone().filter(|_| !sandbox.getting_ready()) })
     }
 
-    /// Details: what it is, its size and region where it's rented, how it's reached, which computer
+    /// Details: what it is, its size and region where it's rented, which computer
     /// is main.
     fn details_facts(&self, computer: &Computer, cx: &App) -> Vec<(&'static str, &'static str, String)> {
         let sandbox = computer.sandbox.as_ref();
@@ -1341,7 +1354,6 @@ impl ComputersView {
             ("fact-size", "Size", sandbox.and_then(|sandbox| crate::plans::size(sandbox.cpus, sandbox.memory_gb, sandbox.disk_gb))),
             ("fact-region", "Region", sandbox.and_then(|sandbox| sandbox.region.clone())),
             ("fact-system", "System", computer.system.clone()),
-            ("fact-reached", "Reached", reached(computer)),
             ("fact-main", "Main computer", main),
         ]
         .into_iter()
@@ -1802,7 +1814,8 @@ impl ComputersView {
                     div().debug_selector(move || key.into()).child(div().debug_selector(move || button_key).child(button))
                 }))
                 .into_any_element(),
-            Item::Settings { place } => card_row("computer-settings".into(), true, false, cx)
+            Item::Backup { key, row, busy } => self.backup_row(key, row, busy, cx),
+            Item::Settings { place } => card_row("computer-settings".into(), !matches!(self.items.get(ix.wrapping_sub(1)), Some(Item::Backup { .. })), false, cx)
                 .id("computer-settings")
                 .py(space::S4)
                 .cursor_pointer()
@@ -1812,7 +1825,7 @@ impl ComputersView {
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Select(Some(place.clone())))))
                 .into_any_element(),
             Item::Details { open } => {
-                let alone = !matches!(self.items.get(ix.wrapping_sub(1)), Some(Item::Settings { .. }));
+                let alone = !matches!(self.items.get(ix.wrapping_sub(1)), Some(Item::Settings { .. } | Item::Backup { .. }));
                 card_row("computer-details".into(), alone, !open, cx)
                     .id("computer-details")
                     .py(space::S4)
@@ -2155,15 +2168,6 @@ fn yours_alone(computers: &[Computer]) -> bool {
     !computers.iter().any(|computer| !computer.here)
 }
 
-/// How the box this window shows reaches a computer (none for the one it's on).
-fn reached(computer: &Computer) -> Option<String> {
-    match computer.via.as_str() {
-        _ if computer.here => None,
-        "relay" => Some("Through the relay, end-to-end encrypted".into()),
-        _ => None,
-    }
-}
-
 /// A computer's system, as its box says it (`systemType`): `mac`, `linux`, `windows`; from a box
 /// before it said, a Mac where it says it's one, else unknown. A rented sandbox is a Linux computer.
 pub fn system(computer: &Computer) -> &str {
@@ -2451,10 +2455,6 @@ impl Render for ComputersView {
 mod tests {
     use super::*;
 
-    fn computer(json: &str) -> Computer {
-        serde_json::from_str(json).unwrap()
-    }
-
     #[test]
     fn a_key_picks_what_the_page_shows() {
         assert_eq!(Shown::from_key(None), Shown::All);
@@ -2463,12 +2463,5 @@ mod tests {
         assert_eq!(Shown::from_key(Some("computer:key_devbox")), Shown::Computer("key_devbox".into()));
         assert_eq!(Shown::from_key(Some("plans")), Shown::Plans(None));
         assert_eq!(Shown::from_key(Some("plans:sub_1")), Shown::Plans(Some("sub_1".into())));
-    }
-
-    /// How the answering box reaches a computer.
-    #[test]
-    fn how_a_computer_is_reached_is_the_boxs_word() {
-        assert_eq!(reached(&computer(r#"{"name":"devbox","via":"relay"}"#)).as_deref(), Some("Through the relay, end-to-end encrypted"));
-        assert_eq!(reached(&computer(r#"{"name":"Studio","here":true,"via":"here"}"#)), None);
     }
 }

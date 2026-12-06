@@ -136,6 +136,10 @@ struct Card {
     note: Option<String>,
     #[serde(rename = "asOf", skip_serializing_if = "Option::is_none")]
     as_of: Option<Vec<Word>>,
+    /// When its numbers were read, where they're current: "Updated " and the moment, written as
+    /// how long ago (`ago`). None where `asOf` says it instead, or nothing was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updated: Option<Vec<Word>>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     stale: bool,
     #[serde(rename = "inUse", skip_serializing_if = "std::ops::Not::not")]
@@ -168,6 +172,11 @@ fn resets_word(at: u64, now: u64) -> Word {
         "time"
     };
     Word::time("", at, format, Some(WordTone::Muted), false)
+}
+/// When numbers were read, as a card's head says it beside its ↻: "Updated 3m ago". A client
+/// writes the moment (`ago`) as how long before now.
+fn updated_words(at: u64) -> Vec<Word> {
+    vec![Word::time("Updated ", at, "ago", Some(WordTone::Faint), false)]
 }
 /// How pressing a grouped ring's insight is, from its words as its account's card said them: used
 /// up first (said in danger), then the soonest.
@@ -842,6 +851,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
             false,
         )]
     });
+    let updated = (newest > 0 && as_of.is_none()).then(|| updated_words(newest));
     let base = base_title(row);
     let name = [
         entry.account.label.as_deref(),
@@ -909,6 +919,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
         note,
         stale: as_of.is_some(),
         as_of,
+        updated,
         in_use,
         resets: resets(row),
         insights,
@@ -1126,6 +1137,11 @@ pub(super) fn rail(rows: &[Value]) -> Vec<Value> {
         insights.truncate(INSIGHTS_MOST);
         if !insights.is_empty() {
             item["insights"] = json!(insights);
+        }
+        // (Read most lately among them, where every one is current; none where one says `asOf`.)
+        let newest = members.iter().filter_map(|m| m["card"]["updated"][0]["at"].as_u64()).max();
+        if let Some(at) = newest.filter(|_| members.iter().all(|m| m["card"].get("asOf").is_none())) {
+            item["updated"] = json!(updated_words(at));
         }
         if members.iter().any(|m| m["card"]["dot"] == "danger") {
             item["dot"] = json!("danger");
