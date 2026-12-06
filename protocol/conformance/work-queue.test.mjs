@@ -4953,9 +4953,7 @@ test("a member's Work Queue answers reads and writes while its copy of 1,200 ite
     "Lab never listed its copy of Studio's 1,200 items.", 120000, 100);
   // (Studio's own queue moves over to a file per item once, #5521, before its writes are timed.)
   await until(() => itemFilesReady(root), "Studio's queue did not move over to item files.", 60000);
-  // Studio's first edit gives every seeded item its mention index, a change to all 1,200 that
-  // Lab copies whole again (still read all along); then Lab holds all of it as Studio counts it.
-  // (A main's writes wait while it mails a member the whole queue: a separate matter.)
+  // Studio makes a first edit, and Lab holds all of it as Studio counts it.
   const first = await ask("PATCH", `kuvo/work-queue/items/${items[1].id}`, { priority: "low" }, app, 60000);
   assert.equal(first.status, 200, first.text);
   await until(() => {
@@ -4990,6 +4988,165 @@ test("a member's Work Queue answers reads and writes while its copy of 1,200 ite
   await poll;
   assert.ok(reads > 10, `Lab's list was read ${reads} times`);
   assert.deepEqual(refused, [], "Lab's Work Queue refused a read while its copy was written");
+});
+
+// A main mailing a member its whole queue (#5605). Studio, the main, keeps 1,200 items of about
+// 3 KB each (with `older`, saved as an older version saved them: with no mention indexes); Lab, its
+// member, has no copy yet. Every packet the relay gives Lab from Studio is counted: the whole queue
+// goes in parts of 40,000 bytes, a change of one item in one small packet.
+async function mainOfTwelveHundred(t, { body = () => "Work details. ".repeat(200), older = false } = {}) {
+  const { computer, relay, leases } = await bench(t);
+  const studio = await computer("Studio"), lab = await computer("Lab");
+  const { main, member } = seedPeerSetup(studio.home, relay.url);
+  seedPeerSetup(lab.home, relay.url, 2);
+  const run = path.join(studio.home, "run");
+  const setup = JSON.parse(readFileSync(path.join(run, "link.json"))).setup;
+  const lease = leases.seed(setup, { [main.key]: main.sign, [member.key]: member.sign }, 1000);
+  recordRelayLease(run, setup, { high: 1000, floor: 0, relay: lease });
+  const root = path.join(run, "work-queue");
+  const stamp = { at: Date.now(), by: { user: true } };
+  const items = Array.from({ length: 1200 }, (_, index) => ({ id: "wqi_" + String(index + 1).padStart(20, "0"),
+    owner: "usr_you", title: `Saved work ${index + 1}`, body: body(index), number: index + 1, status: "todo", order: index + 1,
+    labels: [], notes: [], files: [], links: [], sessions: [], created: stamp, updated: stamp,
+    ...older ? {} : { mentionIndex: { body: [], notes: [], targets: [] } } }));
+  write(path.join(root, "model.json"), '{"formatVersion":1,"model":2}');
+  write(path.join(root, "queues", "usr_you.json"), JSON.stringify({ formatVersion: 1, owner: "usr_you", items }));
+  const packets = [];
+  relay.intercept(Buffer.from(main.address, "base64url"), Buffer.from(member.address, "base64url"), ({ payload }) => {
+    packets.push({ at: performance.now(), bytes: payload.length });
+    return false;
+  });
+  const parts = () => packets.filter(packet => packet.bytes >= 30000);
+  // (Each request names itself if it fails.)
+  const named = (name, call) => async (method, route, ...rest) => {
+    const started = performance.now();
+    try { return await call(method, route, ...rest); }
+    catch (error) { throw new Error(`${name} ${method} ${route} after ${Math.round(performance.now() - started)} ms: ${error.message}`); }
+  };
+  const boxes = {};
+  const start = async (name, computer) => {
+    boxes[name] = computer.start();
+    return named(name, computer.connect(await boxes[name].ready()));
+  };
+  // Switched off at once, as a crash would, and started again in the same home.
+  const crash = async name => {
+    boxes[name].child.kill("SIGKILL");
+    await boxes[name].exited;
+  };
+  const ask = await start("Studio", studio);
+  // (Studio's own queue moves over to a file per item once, #5521, before anything is timed.)
+  await until(() => itemFilesReady(root), "Studio's queue did not move over to item files.", 60000);
+  const labState = () => readIf(path.join(queueRoot(lab), "copy", "state.json"));
+  // Lab holds Studio's queue as Studio counts it.
+  const caughtUp = () => {
+    const kept = labState(), counted = readIf(path.join(root, "main.json"));
+    return kept && counted && kept.term === counted.term && kept.seq === counted.seq;
+  };
+  const rows = folder => byId(queueRows(folder).map(({ queue, ...row }) => ({ queue, row })));
+  const sameQueue = () => assert.deepEqual(rows(copyQueues(lab)), rows(ownQueues(studio)), "Lab's copy is Studio's queue");
+  const app = { "x-kuvo-from": "app" };
+  const edit = async (ask, item, change) => {
+    const started = performance.now();
+    const reply = await ask("PATCH", `kuvo/work-queue/items/${item.id}`, change, app, 60000);
+    assert.equal(reply.status, 200, reply.text);
+    return { started, answered: performance.now(), took: performance.now() - started };
+  };
+  return { studio, lab, items, ask, start, crash, parts, labState, caughtUp, sameQueue, edit };
+}
+
+test("a main's Work Queue writes answer while it mails a member its whole queue of 1,200 items, and the member ends with the main's queue", { timeout: 240000 }, async t => {
+  const { lab, items, ask, start, parts, labState, caughtUp, sameQueue, edit } = await mainOfTwelveHundred(t);
+  // Lab starts with no copy: it asks for the whole queue, and Studio mails it in parts.
+  const far = await start("Lab", lab);
+  await until(() => parts().length > 0, "Studio never mailed Lab its queue.", 60000, 5);
+  // Studio's items change while the parts go.
+  const during = [];
+  while (!labState() && during.length < 400) {
+    const item = items[during.length % 50];
+    during.push({ item, title: `Changed during the copy ${during.length}`, ...await edit(ask, item, { title: `Changed during the copy ${during.length}` }) });
+  }
+  assert.ok(labState(), "Lab never took its copy of Studio's queue.");
+  // (Lab takes its copy once its last part is in.)
+  const [firstPart, lastPart] = [parts()[0], parts().at(-1)];
+  const mailing = during.filter(write => write.started < lastPart.at);
+  t.diagnostic(`Studio mailed Lab its queue in ${Math.round(lastPart.at - firstPart.at)} ms; its writes meanwhile, each in ms (started at, from the first part): `
+    + mailing.map(write => `${Math.round(write.took)} (${Math.round(write.started - firstPart.at)})`).join(", "));
+  // A write made once the queue's parts were going answered before the last of them went: it
+  // didn't wait for the mail.
+  assert.ok(mailing.some(write => write.answered < lastPart.at),
+    `no write on Studio answered while it mailed Lab its queue: ${mailing.map(write => `${Math.round(write.took)} ms`).join(", ")}`);
+  // Lab ends with Studio's queue, the changes made while it was mailed included.
+  await until(caughtUp, "Lab's copy never caught up with Studio's count.", 60000, 100);
+  sameQueue();
+  const last = new Map(during.map(write => [write.item.id, write.title]));
+  for (const [id, title] of last) {
+    const shown = await far("GET", `kuvo/work-queue/items/${id}`);
+    assert.equal(shown.json?.item?.title, title, `Lab's ${id}`);
+  }
+  // The same writes with Lab holding the queue, for comparison.
+  const held = [];
+  for (const [index, item] of items.slice(100, 120).entries()) held.push(await edit(ask, item, { title: `Changed with the copy held ${index}` }));
+  t.diagnostic(`writes on Studio with Lab's copy held, each in ms: ${held.map(write => Math.round(write.took)).join(", ")}`);
+  await until(caughtUp, "Lab's copy never caught up with Studio's later writes.", 60000, 100);
+  sameQueue();
+});
+
+test("a main or member switched off while the main mails the whole queue still ends with the main's queue on both", { timeout: 300000 }, async t => {
+  const setting = await mainOfTwelveHundred(t);
+  const { studio, lab, items, start, crash, parts, labState, caughtUp, sameQueue, edit } = setting;
+  let ask = setting.ask;
+  await start("Lab", lab);
+  // Studio is switched off part way through mailing Lab the queue, just after a change.
+  await until(() => parts().length >= 10, "Studio never mailed Lab its queue.", 60000, 5);
+  await edit(ask, items[0], { title: "Changed before Studio went off" });
+  assert.equal(labState(), undefined, "Lab took its copy before Studio went off");
+  await crash("Studio");
+  ask = await start("Studio", studio);
+  // Lab asks the restarted Studio again; part way through, Lab is switched off, just after a change.
+  const before = parts().length;
+  await until(() => parts().length >= before + 10, "Studio never mailed Lab its queue again.", 90000, 5);
+  await edit(ask, items[1], { title: "Changed before Lab went off" });
+  assert.equal(labState(), undefined, "Lab took its copy before it went off");
+  await crash("Lab");
+  await edit(ask, items[2], { title: "Changed while Lab was off" });
+  const far = await start("Lab", lab);
+  await edit(ask, items[3], { title: "Changed as Lab came back" });
+  await until(caughtUp, "Lab's copy never caught up with Studio's count.", 120000, 100);
+  sameQueue();
+  const titles = ["Changed before Studio went off", "Changed before Lab went off", "Changed while Lab was off", "Changed as Lab came back"];
+  for (const [index, title] of titles.entries()) {
+    const shown = await far("GET", `kuvo/work-queue/items/${items[index].id}`);
+    assert.equal(shown.json?.item?.title, title, `Lab's ${items[index].id}`);
+  }
+});
+
+test("the first edit of a queue saved without mention indexes writes that item alone, and its member isn't mailed the whole queue again", { timeout: 240000 }, async t => {
+  // (Item 3 mentions item 8.)
+  const { studio, lab, items, ask, start, parts, caughtUp, sameQueue, edit } = await mainOfTwelveHundred(t, {
+    body: index => index === 2 ? "Follows on from #8." : "Work details. ".repeat(200), older: true });
+  const far = await start("Lab", lab);
+  await until(caughtUp, "Lab never took its copy of Studio's queue.", 120000, 100);
+  const mentions = async ask => (await ask("GET", `kuvo/work-queue/items/${items[2].id}`)).json?.item?.bodyMentions
+    ?.map(({ number, item }) => ({ number, item }));
+  const bound = [{ number: 8, item: items[7].id }];
+  assert.deepEqual(await mentions(ask), bound, "Studio's item 3 mentions item 8");
+  const files = folderBytes(ownQueues(studio));
+  const sent = parts().length;
+  const first = await edit(ask, items[1], { priority: "low" });
+  t.diagnostic(`Studio's first edit answered in ${Math.round(first.took)} ms`);
+  await until(caughtUp, "Lab's copy never caught up with Studio's edit.", 60000, 100);
+  const after = folderBytes(ownQueues(studio));
+  const changed = Object.keys(after).filter(name => after[name] !== files[name]);
+  assert.deepEqual(changed, [path.basename(itemFile(ownQueues(studio), "usr_you", items[1].id))], "the files Studio's first edit wrote");
+  assert.equal(parts().length, sent, "Studio mailed Lab its whole queue again");
+  sameQueue();
+  // Item 3 still mentions item 8, and item 8 shows it, on both computers.
+  assert.deepEqual(await mentions(ask), bound, "Studio's item 3 after the edit");
+  assert.deepEqual(await mentions(far), bound, "Lab's item 3");
+  for (const [name, reader] of [["Studio", ask], ["Lab", far]]) {
+    const relations = (await reader("GET", `kuvo/work-queue/items/${items[7].id}`)).json?.item?.itemRelations;
+    assert.deepEqual(relations?.map(({ id, kind }) => ({ id, kind })), [{ id: items[2].id, kind: "mentioned-in" }], `${name}'s item 8`);
+  }
 });
 
 test("a lead sees delegated work, and a subagent writes in the lead's own queue", { timeout: 65000 }, async t => {
@@ -5245,7 +5402,12 @@ test("a saved mention index survives unrelated edits, and a soft-deleted manual 
   assert.deepEqual(rows().find(row=>row.id===source).mentionIndex,index);
   editItem(path.dirname(file),"usr_you",source,row=>{delete row.mentionIndex;});
   assert.deepEqual((await detail(source)).bodyMentions.map(range=>range.item),[target]);
+  // (An item saved without its index is left as it is by another item's write, #5605: the index is
+  // made as it's read, and saved with the item's own next change.)
   await patch(unrelated,{priority:"low"});
+  assert.equal(rows().find(row=>row.id===source).mentionIndex,undefined);
+  assert.deepEqual((await detail(source)).bodyMentions.map(range=>range.item),[target]);
+  await patch(source,{priority:"high"});
   assert.deepEqual(rows().find(row=>row.id===source).mentionIndex,index);
   await patch(source,{itemRelation:{item:target,kind:"blocks"}});
   const gone=await ask("DELETE",route+source,undefined,app);assert.equal(gone.status,200,gone.text);

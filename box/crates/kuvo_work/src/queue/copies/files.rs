@@ -200,13 +200,12 @@ pub fn own_rows(store: &Store) -> Result<Vec<Row>, Error> {
     Ok(rows_of(load(&own_queues(store))?))
 }
 
-/// This computer's own items as last read (the store keeps them till a file changes).
-pub fn kept_rows(store: &Store) -> Result<Vec<Row>, Error> {
-    Ok(store
-        .shared_items()?
+/// Items as rows of the queue, as saved.
+pub fn item_rows(items: &[store::Item]) -> Vec<Row> {
+    items
         .iter()
         .map(|item| Row { owner: item.owner.clone(), item: Value::Object(item.saved.clone()) })
-        .collect())
+        .collect()
 }
 
 /// The read copy, as saved.
@@ -790,23 +789,54 @@ pub fn remove_copy(store: &Store) -> Result<(), Error> {
 
 /// Rows in pages of about `bytes` each, for mail.
 pub fn pages(rows: Vec<Row>, bytes: usize) -> Vec<Vec<Row>> {
-    let mut pages = vec![Vec::new()];
-    let mut size = 0;
-    for row in rows {
-        let len = row.item.to_string().len() + row.owner.len() + 32;
-        if size + len > bytes && !pages.last().is_some_and(Vec::is_empty) {
-            pages.push(Vec::new());
-            size = 0;
+    let ends = page_ends(rows.iter().map(|row| row.item.to_string().len() + row.owner.len()), bytes);
+    let mut rows = rows.into_iter();
+    let mut start = 0;
+    ends.into_iter()
+        .map(|end| {
+            let page = rows.by_ref().take(end - start).collect();
+            start = end;
+            page
+        })
+        .collect()
+}
+
+/// Where each page of these items ends, as `pages` splits their rows.
+pub fn item_page_ends(items: &[store::Item], bytes: usize) -> Vec<usize> {
+    page_ends(items.iter().map(|item| serde_json::to_string(&item.saved).map_or(0, |text| text.len()) + item.owner.len()), bytes)
+}
+
+/// Where each page ends (one past its last row), for rows of these sizes: as many as fit in
+/// `bytes`, and at least one a page. No rows: one empty page.
+fn page_ends(sizes: impl IntoIterator<Item = usize>, bytes: usize) -> Vec<usize> {
+    let (mut ends, mut size, mut count, mut total) = (Vec::new(), 0, 0, 0);
+    for len in sizes {
+        let len = len + 32;
+        if size + len > bytes && count > 0 {
+            ends.push(total);
+            (size, count) = (0, 0);
         }
         size += len;
-        pages.last_mut().expect("a page").push(row);
+        count += 1;
+        total += 1;
     }
-    pages
+    ends.push(total);
+    ends
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_whole_queue_goes_in_pages_of_whole_rows_as_many_as_fit() {
+        let rows: Vec<_> = ["a", "b", "c"].map(|letter| row("usr_you", letter, 1, "Same length")).into();
+        let one = rows[0].item.to_string().len() + "usr_you".len() + 32;
+        let sizes = |rows: Vec<Row>, bytes| pages(rows, bytes).iter().map(Vec::len).collect::<Vec<_>>();
+        assert_eq!(sizes(rows.clone(), one * 2), [2, 1]);
+        assert_eq!(sizes(rows.clone(), 1), [1, 1, 1], "a row bigger than a page has one of its own");
+        assert_eq!(sizes(Vec::new(), one), [0], "no rows: one empty page");
+    }
 
     fn row(owner: &str, letter: &str, at: u64, title: &str) -> Row {
         let stamp = json!({"at":at,"by":{"user":true}});
