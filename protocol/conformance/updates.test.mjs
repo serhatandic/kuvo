@@ -2271,12 +2271,13 @@ test("a feed-isolated connected computer reports the keeper's warning locally an
 });
 
 async function referenceMailCodec(t) {
+  const wireFixture = releasedFixture("kuvo-link.js");
+  assert.ok(wireFixture, "Set KUVO_CONFORMANCE_BRIDGE to a stored release's bridge folder: this case reads an older box's mail.");
   const root = scratch();
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
   const isolated = { ...isolatedEnv(root), KUVO_HOME: path.join(root, "box") };
   const before = Object.fromEntries(Object.keys(isolated).map(key => [key, process.env[key]]));
   Object.assign(process.env, isolated);
-  const wireFixture = releasedFixture("kuvo-link.js");
   let wireAPI;
   try { wireAPI = await import(pathToFileURL(wireFixture).href); }
   finally {
@@ -4362,7 +4363,8 @@ for (const tag of ["v0.7.2", "v0.8.0-beta.1"]) {
     fs.mkdirSync(media);
     fs.copyFileSync(bridge.archive, path.join(media, path.basename(bridge.archive)));
     fs.copyFileSync(path.join(bridgeFolder, "boxes.json"), path.join(media, "boxes.json"));
-    fs.copyFileSync(new URL("../../box/resources/install/kuvo-install", import.meta.url), path.join(media, "kuvo-install"));
+    // (The installer that release shipped with: today's takes only Rust releases.)
+    fs.copyFileSync(new URL("./compat/fixtures/bridge-kuvo-install", import.meta.url), path.join(media, "kuvo-install"));
     const key = keypair(), runtime = typescriptRuntime(), pin = bridge.manifest.engine;
     const candidateTree = path.join(root, "native-pack"), version = "0.8.0";
     const built = spawnSync(process.execPath, [fileURLToPath(new URL("../../scripts/rust-box-files.mjs", import.meta.url)),
