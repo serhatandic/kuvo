@@ -286,7 +286,7 @@ impl MarketplaceService {
         if status == 200 && new_flow {
             value["kind"] = json!("web");
             if let Ok(kept) = self.require_app(&id) && kept.auth == "open" {
-                if let Err(e) = self.connections.enable_here(&kept) { return conn_pair(e); }
+                if let Err(e) = self.connections.enable_here(&kept).await { return conn_pair(e); }
             }
             if app.auth == "oauth" && body["signInAll"] != true && !reuse {
                 // Older clients expect a local OAuth attempt whose callback and status they
@@ -334,7 +334,7 @@ impl MarketplaceService {
             "here" => {
                 if let Err(e) = self.refresh_installations().await { return e; }
                 let app = match self.require_app(id) { Ok(app) => app, Err(e) => return e };
-                match self.connections.remove_here(&app) {
+                match self.connections.remove_here(&app).await {
                     Ok(problems) => (200, json!({"problems":problems})),
                     Err(e) => conn_pair(e),
                 }

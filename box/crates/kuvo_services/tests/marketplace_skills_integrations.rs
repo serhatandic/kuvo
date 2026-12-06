@@ -278,7 +278,7 @@ async fn skill_removal_only_archives_and_restores_kuvo_created_and_folder_skills
     assert_eq!(status, 200);
     assert_eq!(dispatch_json(&disp, Method::DELETE, &route, Some(json!({"was":detail["revision"]}))).await.0, 200);
     assert!(!own.exists());
-    mp.service.reconcile(None, &[]);
+    mp.service.reconcile(None, &[]).await;
     for root in roots { assert_eq!(fs::read_to_string(root.join(name).join("example.txt")).unwrap(), "Keep this file."); }
 
     // Created skill create -> edit -> delete -> restore
@@ -708,7 +708,7 @@ async fn interrupted_managed_skill_swap_keeps_the_previous_package_until_project
     fs::write(&retirement, b"1").unwrap();
     // Startup rolls back that interrupted replacement before inspecting desired state.
     let (_disp, mp, skills, _vault) = make_marketplace_box(tmp.path()).await;
-    assert!(mp.service.reconcile(None, &[]).is_empty());
+    assert!(mp.service.reconcile(None, &[]).await.is_empty());
     assert_eq!(fs::read(target.join("SKILL.md")).unwrap(), old);
     assert_eq!(fs::read(target.join(".kuvo-marketplace.json")).unwrap(), rev);
     assert!(!backup.exists());
@@ -748,7 +748,7 @@ async fn interrupted_archive_copy_retires_the_source_once_and_recovery_keeps_the
     fs::rename(&away, stage.join("payload")).unwrap();
     fs::write(&journal, serde_json::to_vec(&json!({"record":rec,"restore":false,"phase":"staged","stage":stage_name})).unwrap()).unwrap();
     let (disp, mp, skills, _vault) = make_marketplace_box(tmp.path()).await;
-    assert!(mp.service.reconcile(None, &[]).is_empty());
+    assert!(mp.service.reconcile(None, &[]).await.is_empty());
     assert!(!folder.exists());
     assert!(!journal.exists());
     assert!(!stage.exists());
@@ -767,12 +767,12 @@ async fn interrupted_archive_copy_retires_the_source_once_and_recovery_keeps_the
     fs::write(&record, serde_json::to_vec(&rec).unwrap()).unwrap();
     fs::write(&journal, serde_json::to_vec(&json!({"record":rec,"restore":true,"phase":"copied"})).unwrap()).unwrap();
     let (_disp, mp, skills, _vault) = make_marketplace_box(tmp.path()).await;
-    assert!(mp.service.reconcile(None, &[]).is_empty());
+    assert!(mp.service.reconcile(None, &[]).await.is_empty());
     assert!(!away.exists());
     assert!(!record.exists());
     assert!(!journal.exists());
     assert_eq!(fs::read_to_string(folder.join("example.txt")).unwrap(), "Keep this file.");
-    assert!(mp.service.reconcile(None, &[]).is_empty());
+    assert!(mp.service.reconcile(None, &[]).await.is_empty());
     skills.stop();
     mp.stop().await;
 }
@@ -814,7 +814,7 @@ New bytes.
     fs::create_dir_all(&marketplace).unwrap();
     fs::write(marketplace.join("standalone-v1.json"), serde_json::to_vec(&state).unwrap()).unwrap();
     let (_disp, mp, skills, _vault) = make_marketplace_box(tmp.path()).await;
-    assert!(mp.service.reconcile(None, &[]).is_empty());
+    assert!(mp.service.reconcile(None, &[]).await.is_empty());
     assert_eq!(fs::read(target.join("SKILL.md")).unwrap(), document);
     assert_eq!(fs::read_to_string(target.join(".kuvo-marketplace.json")).unwrap(), skill_revision(&wanted));
     assert!(!archive.exists());
@@ -848,7 +848,7 @@ async fn an_unowned_archive_stage_is_not_deleted_or_used() {
     mp.stop().await;
     fs::write(&journal, serde_json::to_vec(&json!({"record":rec,"restore":true,"phase":"moving","stage":stage_name})).unwrap()).unwrap();
     let (_disp, mp, skills, _vault) = make_marketplace_box(tmp.path()).await;
-    assert!(!mp.service.reconcile(None, &[]).is_empty());
+    assert!(!mp.service.reconcile(None, &[]).await.is_empty());
     assert_eq!(fs::read_to_string(stage.join("sentinel")).unwrap(), "Unrelated data");
     assert_eq!(fs::read_to_string(archive.join("example.txt")).unwrap(), "Keep this file.");
     assert!(!source.exists());

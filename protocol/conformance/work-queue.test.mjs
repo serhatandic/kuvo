@@ -6165,3 +6165,66 @@ test("a label removal refuses an unreadable owner before changing any of the oth
   assert.deepEqual(savedRows(ownQueues(lab), first).map(row => row.labels), [[]]);
   assert.deepEqual(savedRows(ownQueues(lab), last).map(row => row.labels), [[]]);
 });
+
+test("an item that takes the number a saved mention names binds it, though other edits leave it unbound (#5611)", { timeout: 45000 }, async t => {
+  const { computer } = await bench(t);
+  const studio = await computer("Studio"), root = path.join(studio.home, "run", "work-queue"), file = path.join(root, "queues", "usr_you.json");
+  const [source, other] = ["A", "B"].map(char => "wqi_" + char.repeat(20)), stamp = { at: Date.now() - 1000, by: { user: true } };
+  const row = (id, number, title, more = {}) => ({ id, owner: "usr_you", number, title, status: "todo", order: number, created: stamp, updated: stamp, ...more });
+  // Item 1 mentions #3, which doesn't exist yet: its saved index holds a range with no item.
+  const unbound = { body: [{ start: 4, end: 6, number: 3 }], notes: [], targets: [] };
+  write(path.join(root, "model.json"), '{"formatVersion":1,"model":2}');
+  write(file, JSON.stringify({ formatVersion: 1, owner: "usr_you", items: [
+    row(source, 1, "Mentions three", { body: "See #3", mentionIndex: unbound }), row(other, 2, "Unrelated")] }));
+  const ask = studio.connect(await studio.start().ready()), app = { "x-kuvo-from": "app" }, route = "kuvo/work-queue/items/";
+  const rows = () => savedRows(path.dirname(file), "usr_you");
+  const mentions = async id => (await ask("GET", route + id)).json.item.bodyMentions.map(({ number, item }) => ({ number, item }));
+  // An ordinary edit leaves it unbound: there's no item 3.
+  const edited = await ask("PATCH", route + other, { priority: "high" }, app);
+  assert.equal(edited.status, 200, edited.text);
+  assert.deepEqual(rows().find(saved => saved.id === source).mentionIndex, unbound);
+  assert.deepEqual(await mentions(source), [], "an unbound mention shows no item");
+  // The item that takes #3 binds it, and each item shows the other.
+  const made = await ask("POST", route, { operation: "takes-three", title: "Takes three" }, app);
+  assert.equal(made.status, 200, made.text);
+  const third = made.json.item.id;
+  assert.equal((await ask("GET", route + third)).json.item.number, 3);
+  assert.deepEqual(rows().find(saved => saved.id === source).mentionIndex.body, [{ start: 4, end: 6, number: 3, item: third }]);
+  assert.deepEqual(await mentions(source), [{ number: 3, item: third }]);
+  assert.deepEqual((await ask("GET", route + third)).json.item.itemRelations.map(({ id, kind }) => ({ id, kind })), [{ id: source, kind: "mentioned-in" }]);
+});
+
+test("an agent's added item and a restored item bind the unbound mentions of their numbers (#5611)", { timeout: 60000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const studio = await computer("Studio");
+  const session = { id: "ses_QueueBinds", title: "Author", location: { directory: studio.home }, time: { created: 1, updated: 2 } };
+  seedSessions(studio, session);
+  const root = path.join(studio.home, "run", "work-queue"), stamp = { at: Date.now() - 1000, by: { user: true } };
+  const ids = ["A", "B", "C"].map(char => "wqi_" + char.repeat(20));
+  const row = (index, title, more = {}) => ({ id: ids[index], owner: session.id, number: index + 1, title, order: index, status: "todo", created: stamp, updated: stamp, ...more });
+  // Items 1 and 2 mention #3 and #4. Item 3 is deleted; nothing is #4 yet.
+  const unbound = number => ({ body: [{ start: 4, end: 6, number }], notes: [], targets: [] });
+  write(path.join(root, "model.json"), '{"formatVersion":1,"model":2}');
+  write(path.join(root, "queues", session.id + ".json"), JSON.stringify({ formatVersion: 1, owner: session.id, items: [
+    row(0, "Mentions three", { body: "See #3", mentionIndex: unbound(3) }),
+    row(1, "Mentions four", { body: "See #4", mentionIndex: unbound(4) }),
+    row(2, "Deleted three", { removed: { at: Date.now() - 500, by: { user: true } } })] }));
+  const ask = studio.connect(await studio.start().ready()), app = { "x-kuvo-from": "app" }, route = "kuvo/work-queue/items/";
+  const mentions = async id => (await ask("GET", route + id)).json.item.bodyMentions.map(({ number, item }) => ({ number, item }));
+  assert.deepEqual(await mentions(ids[0]), []);
+  assert.deepEqual(await mentions(ids[1]), []);
+  // Restoring item 3 binds the mention of #3.
+  const restored = await ask("POST", route + ids[2] + "/restore", {}, app);
+  assert.equal(restored.status, 200, restored.text);
+  assert.deepEqual(await mentions(ids[0]), [{ number: 3, item: ids[2] }]);
+  // An agent's new item takes #4, and binds the mention of it.
+  const args = { title: "Four" };
+  await studio.agents.holdTurn(session.id, { name: "queue_add", args });
+  const added = await ask("POST", "kuvo/work-queue/tools", { name: "queue_add", arguments: args, session: session.id });
+  assert.equal(added.status, 200, added.text);
+  assert.equal(added.json.isError, false, added.text);
+  assert.match(added.json.text, /Added #4/);
+  const bound = (await mentions(ids[1]))[0];
+  assert.equal(bound.number, 4);
+  assert.equal(bound.item, (await ask("GET", route + "%234")).json.item.id);
+});

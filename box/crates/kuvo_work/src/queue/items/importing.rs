@@ -82,7 +82,9 @@ impl Writer {
         let writer = self.clone();
         let (mut book, plan, compaction, numberable) = tokio::task::spawn_blocking(move || {
             writer.admit(&owner)?;
-            let (items, compaction) = writer.changes(now)?;
+            let (items, mut compaction) = writer.changes(now)?;
+            // An import gives out numbers: mentions of them bind (to the queue as it was).
+            compaction.numbered(&items);
             let mut book = Book::new(items);
             let elsewhere = told::known_numbers(&writer.store).map_err(storage_refusal)?;
             let plan = Plan::prepare(

@@ -526,8 +526,8 @@ async fn marketplace_custom_add_does_not_sign_in_on_the_coordinator_when_another
     let (status, refused) = ask(&a, http::Method::POST, "example/connect", Some(json!({"computer":"Desk"}))).await;
     assert_eq!(status, 409, "{refused}");
     assert!(refused["message"].as_str().is_some_and(|s| s.contains("Desk")));
-    assert!(!a_vault.with_vault(|v| Ok(v.made())).unwrap());
-    assert!(!b_vault.with_vault(|v| Ok(v.made())).unwrap());
+    assert!(!a_vault.with_vault_now(|v| Ok(v.made())).unwrap());
+    assert!(!b_vault.with_vault_now(|v| Ok(v.made())).unwrap());
     let app = a.require_app("example").unwrap();
     assert_eq!(b.shared_mutation("save-app", &json!({"app":app})).await.0, 200);
     // Simulate a damaged, unmade target vault. The addressed request must fail
@@ -537,7 +537,7 @@ async fn marketplace_custom_add_does_not_sign_in_on_the_coordinator_when_another
     assert_eq!(status, 409, "{reason}");
     assert!(reason["message"].as_str().is_some_and(|s| s.contains("vault")));
     assert!(provider.issued.lock().unwrap().is_empty());
-    assert!(!a_vault.with_vault(|v| Ok(v.made())).unwrap());
+    assert!(!a_vault.with_vault_now(|v| Ok(v.made())).unwrap());
     let (_, flow) = ask(&a, http::Method::POST, "example/sign-in-all", Some(json!({"action":"start"}))).await;
     assert_eq!(flow["current"]["computer"], "Studio");
     let (_, next) = ask(&a, http::Method::POST, "example/sign-in-all", Some(json!({
@@ -579,7 +579,7 @@ async fn sign_in_on_a_computer_whose_box_has_no_safe_store_keeps_the_grant_in_a_
     assert_eq!(status, 200, "{added}");
     let app = a.require_app("example").unwrap();
     assert_eq!(b.shared_mutation("save-app", &json!({"app":app})).await.0, 200);
-    assert!(!b_vault.with_vault(|v| Ok(v.made())).unwrap());
+    assert!(!b_vault.with_vault_now(|v| Ok(v.made())).unwrap());
 
     let (status, flow) = ask(&a, http::Method::POST, "example/sign-in", Some(json!({"computer":"Desk"}))).await;
     assert_eq!(status, 200, "{flow}");
@@ -593,8 +593,8 @@ async fn sign_in_on_a_computer_whose_box_has_no_safe_store_keeps_the_grant_in_a_
     let (_, connections) = ask(&a, http::Method::GET, "example/connections", None).await;
     let desk = connections["computers"].as_array().unwrap().iter().find(|row| row["name"] == "Desk").unwrap();
     assert_eq!(desk["state"], "connected", "{connections}");
-    assert_eq!(b.connections.connection_state(&app), "ready");
-    let state = b_vault.with_vault(|v| v.state(false)).unwrap();
+    assert_eq!(b.connections.connection_state(&app).await, "ready");
+    let state = b_vault.with_vault_now(|v| v.state(false)).unwrap();
     assert!(state.made && !state.locked);
     assert_eq!(state.key_kept, "file");
     let key_file = root.path().join("Desk/box/vault/unlock.key");
@@ -897,7 +897,7 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     assert_eq!(status["computers"][2]["state"], "not-signed-in");
     let (_, detail) = ask(&b, http::Method::GET, "example", None).await;
     assert_eq!(detail["connection"], "sign-in");
-    assert!(!b_vault.with_vault(|v| Ok(v.made())).unwrap());
+    assert!(!b_vault.with_vault_now(|v| Ok(v.made())).unwrap());
     // Old local settings entry discovered after the shared installation arrived.
     let old = json!({"type":"remote","url":app.url});
     assert!(matches!(b.config.change_settings(&json!([
@@ -954,7 +954,7 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     let (code, result) = ask(&a, http::Method::POST, "example/finish", Some(body)).await;
     assert_eq!(code, 200, "{result}");
     assert_eq!(result["problems"], json!([]));
-    assert!(b_vault.with_vault(|v| Ok(v.made())).unwrap());
+    assert!(b_vault.with_vault_now(|v| Ok(v.made())).unwrap());
     // A fresh session on Desk has the shared integration and no old duplicate.
     let found = desk_relay.computer_servers(&desk).await;
     assert!(!found.servers.iter().any(|s| s.name == "Old-Example"));
@@ -1001,6 +1001,7 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     assert_eq!(
         c.connections
             .sign_in_status(&app, flow["current"]["signIn"]["attempt"].as_str().unwrap())
+            .await
             .unwrap_err()
             .status,
         404
@@ -1084,7 +1085,7 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     assert!(browse.get("reminders").is_none(), "{browse}");
     let oauth = |vault: &VaultResident| {
         vault
-            .with_vault(|v| {
+            .with_vault_now(|v| {
                 let item = v
                     .named(&crate::marketplace::connections::credentials_name(&app))?
                     .unwrap();
@@ -1202,11 +1203,11 @@ async fn marketplace_removal_and_same_name_readd_while_a_computer_is_away() {
     // the intermediate revision. No local deletion route has run on Lab.
     let latest = a.installations.read().unwrap();
     assert!(matches!(c.installations.save(|_| Ok(latest.clone())).await, SaveOutcome::Saved { .. }));
-    c.reconcile(None, &[]);
-    c.connections.clean_removed_connections();
+    c.reconcile(None, &[]).await;
+    c.connections.clean_removed_connections().await;
     network.lab_away.store(false, Ordering::SeqCst);
     assert_eq!(ask(&c, http::Method::GET, "example", None).await.1["connection"], "sign-in");
-    assert!(c_vault.with_vault(|v| v.named(&crate::marketplace::connections::credentials_name(&app))).unwrap().is_none());
+    assert!(c_vault.with_vault_now(|v| v.named(&crate::marketplace::connections::credentials_name(&app))).unwrap().is_none());
     assert_eq!(catalog(), json!({}), "the new installation must not inherit old tools");
     assert_eq!(ask(&c, http::Method::POST, "example/connect", Some(json!({"token":"new-fixture-token"}))).await.0, 200);
     assert_ne!(catalog(), old_tools, "the new installation has a new connection key");
@@ -1216,8 +1217,8 @@ async fn marketplace_removal_and_same_name_readd_while_a_computer_is_away() {
     legacy.apps[0].installation = None;
     legacy.removed_apps.clear();
     assert!(matches!(c.installations.save(|_| Ok(legacy.clone())).await, SaveOutcome::Saved { .. }));
-    c.reconcile(None, &[]);
-    c.connections.clean_removed_connections();
+    c.reconcile(None, &[]).await;
+    c.connections.clean_removed_connections().await;
     assert_eq!(ask(&c, http::Method::GET, "example", None).await.1["connection"], "ready");
     a_relay.stop().await;
     b_relay.stop().await;
@@ -1414,4 +1415,80 @@ async fn marketplace_names_custom_servers_and_removes_an_integration_only_here()
     a_relay.stop().await;
     b_relay.stop().await;
     server.abort();
+}
+
+/// #5609: the vault waits on the Keychain or Kuvo Helper for as long as it takes. Marketplace
+/// asks of the vault (a connection's state, a disconnect, a sign-in's token) wait on the vault's
+/// own thread, not on one of the box's two async workers: with more of them waiting than there
+/// are workers, an unrelated request is still answered at once, and each of them finishes when
+/// the vault does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_vault_wait_does_not_stall_an_unrelated_request() {
+    let root = tempfile::tempdir().unwrap();
+    let network = Arc::new(Network {
+        computers: Default::default(),
+        lab_away: AtomicBool::new(true),
+        legacy_lab: AtomicBool::new(false),
+        cant_keep_lab: AtomicBool::new(false),
+        keys: Default::default(),
+        removal_reply: Default::default(),
+    });
+    let (svc, vault, relay) = computer(root.path(), "Studio", network, reqwest::Client::new(), None).await;
+    let app = InstalledApp {
+        id: "example".into(), title: "Example".into(), category: "tools".into(), summary: "".into(),
+        url: "https://example.test/mcp".into(), auth: "token".into(), origin: "custom".into(), logo: None,
+        headers: Default::default(), codemode: None, installation: None,
+    };
+    let prompt = Duration::from_secs(5);
+
+    // The vault waits on the Keychain (a stand-in the test ends).
+    let (open, keychain) = std::sync::mpsc::channel::<()>();
+    let waiting = Arc::new(AtomicBool::new(false));
+    let held = tokio::spawn({
+        let (vault, waiting) = (vault.clone(), waiting.clone());
+        async move {
+            vault.with_vault(move |_| { waiting.store(true, Ordering::SeqCst); Ok(keychain.recv().is_ok()) }).await
+        }
+    });
+    let started = Instant::now();
+    while !waiting.load(Ordering::SeqCst) {
+        assert!(started.elapsed() < prompt, "the vault never began to wait");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    // More Marketplace asks than the box has async workers.
+    let connections = svc.connections.clone();
+    let asks: Vec<_> = (0..9).map(|n| {
+        let (connections, app) = (connections.clone(), app.clone());
+        tokio::spawn(async move {
+            match n % 3 {
+                0 => connections.connection_state(&app).await.to_owned(),
+                1 => format!("{:?}", connections.disconnect(&app).await.map_err(|e| e.status)),
+                // (Each takes the projection's lock in turn, and the others wait for it off the workers.)
+                _ => format!("{:?}", connections.project_apps(Some(std::slice::from_ref(&app))).await),
+            }
+        })
+    }).collect();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(asks.iter().all(|ask| !ask.is_finished()), "they wait for the vault");
+
+    // An unrelated request is answered at once: the relay's own listener answers a path that is
+    // not one of its apps' with a refusal, and a timer fires.
+    let port = connections.relay_port().expect("the relay listens");
+    let answered = tokio::time::timeout(prompt, reqwest::Client::new().get(format!("http://127.0.0.1:{port}/elsewhere")).send())
+        .await
+        .expect("the relay answers while the vault is held")
+        .unwrap();
+    assert_eq!(answered.status(), StatusCode::NOT_FOUND);
+    tokio::time::timeout(prompt, tokio::time::sleep(Duration::from_millis(10))).await.expect("timers fire");
+
+    // The Keychain answers: each of them finishes, as it would have without the wait.
+    open.send(()).unwrap();
+    assert!(tokio::time::timeout(prompt, held).await.expect("the vault wait finishes").unwrap().unwrap());
+    for (n, ask) in asks.into_iter().enumerate() {
+        let said = tokio::time::timeout(prompt, ask).await.expect("an ask finishes").unwrap();
+        // (Nothing was signed in, and the app isn't one this computer has installed.)
+        assert_eq!(said, ["sign-in", "Err(409)", "[]"][n % 3], "ask {n}");
+    }
+    relay.stop().await;
 }
