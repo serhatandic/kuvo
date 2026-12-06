@@ -1019,23 +1019,39 @@ impl SessionStore {
     }
 
     /// Whether another writer holds the conversation now (its lock taken): a change to it would
-    /// wait.
+    /// wait. Only looked at, never taken: a lock its owner left behind reads as held, and is taken
+    /// back by `until_free`. (One taken just after is waited for, as any change waits.)
     pub(crate) async fn busy(&self, id: &str) -> bool {
         if !valid_id(id) {
             return false;
         }
         let lock = self.root.join(format!(".{id}.lock"));
-        let tried = tokio::task::spawn_blocking(move || OwnedLock::acquire(&lock, Duration::ZERO)).await;
-        matches!(tried, Ok(Err(error)) if error.kind() == ErrorKind::WouldBlock)
+        // (On Windows a lock its owner is removing refuses to be looked at: held, as one is.)
+        !matches!(tokio::fs::symlink_metadata(&lock).await, Err(error) if error.kind() == ErrorKind::NotFound)
     }
 
-    /// Once no other writer holds the conversation (or a while on, if one keeps it).
-    pub(crate) async fn until_free(&self, id: &str) {
-        if !valid_id(id) {
-            return;
-        }
+    /// Once no other writer holds the conversation: true. False once one has kept it 30 seconds
+    /// (beyond a move into its database, waited for as every change waits for it), or it can't be
+    /// looked at (a moment on, so a caller doesn't ask again at once).
+    pub(crate) async fn until_free(&self, id: &str) -> bool {
+        let Some(folder) = self.folder(id) else {
+            return true;
+        };
         let lock = self.root.join(format!(".{id}.lock"));
-        let _ = tokio::task::spawn_blocking(move || OwnedLock::acquire(&lock, Duration::from_secs(30))).await;
+        let taken = tokio::task::spawn_blocking(move || loop {
+            let then = MOVING_IN.now(&folder);
+            match OwnedLock::acquire(&lock, Duration::from_secs(30)) {
+                Err(error) if error.kind() == ErrorKind::WouldBlock && MOVING_IN.waited_out(&folder, then) => {}
+                Err(error) if error.kind() == ErrorKind::WouldBlock => return false,
+                Err(_) => {
+                    std::thread::sleep(Duration::from_secs(1));
+                    return false;
+                }
+                Ok(_) => return true,
+            }
+        })
+        .await;
+        taken.unwrap_or(false)
     }
 }
 
