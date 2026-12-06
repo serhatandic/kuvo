@@ -1,11 +1,11 @@
 #!/bin/sh
-# The Rust box's five programs for a release, built on this Mac from one commit, checked, and staged
+# The Rust box's six programs for a release, built on this Mac from one commit, checked, and staged
 # where scripts/private-feed.sh build takes them. Nothing is published.
 #
 #   scripts/rust-release.sh <version> <bridge>
 #       builds kuvo-box for aarch64-apple-darwin, x86_64-apple-darwin, x86_64-unknown-linux-musl,
-#       aarch64-unknown-linux-musl and x86_64-pc-windows-gnullvm (with kuvo-starter.exe and
-#       libunwind.dll) from this checkout's HEAD, which has no changes, in one build through the box's
+#       aarch64-unknown-linux-musl, x86_64-pc-windows-gnullvm and aarch64-pc-windows-gnullvm (each
+#       with kuvo-starter.exe and libunwind.dll) from this checkout's HEAD, which has no changes, in one build through the box's
 #       lane; checks every program is the target's and carries HEAD's commit (build.rs compiles it in);
 #       self-tests the ones this Mac runs; and stages them, with the TypeScript bridge (<bridge>: a
 #       folder with its signed boxes.json and the pack it names, checked), in
@@ -14,7 +14,7 @@
 #   scripts/rust-release.sh check <programs> <commit>
 #       the check alone, on a programs folder (rust-program-<target>/…).
 #   scripts/rust-release.sh check-stamp <programs> <commit>
-#       verifies all five boxes carry that commit, before a private feed packages them.
+#       verifies all six boxes carry that commit, before a private feed packages them.
 #   scripts/rust-release.sh dry-run <bridge>
 #       the proof: a release staged in a temporary folder, its check, and the check refusing a
 #       program from another commit and one for another system. All of it goes when it ends.
@@ -24,7 +24,7 @@
 #
 #   BUILD_HOME   absolute path to developer files, outside the running box (default ~/.kuvo-code-build)
 #   OUT          where releases are staged (default ~/.kuvo-code-build/rust-release)
-#   LLVM_MINGW   existing llvm-mingw override for Windows (default ~/.kuvo-code-build/tools/llvm-mingw-20261117-ucrt-macos-universal)
+#   LLVM_MINGW   existing llvm-mingw override for both Windows targets (default ~/.kuvo-code-build/tools/llvm-mingw-20261117-ucrt-macos-universal)
 #   ZIG          existing zig override, whose cc builds the Linux programs' C (default ~/.kuvo-code-build/tools/ziglang/zig);
 #                they link with the toolchain's rust-lld
 #
@@ -35,7 +35,7 @@ set -eu
 SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
 cd "$(dirname "$SELF")/.."
 
-TARGETS="aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm"
+TARGETS="aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm aarch64-pc-windows-gnullvm"
 BUILD_HOME="${BUILD_HOME:-$HOME/.kuvo-code-build}"
 OUT="${OUT:-$BUILD_HOME/rust-release}"
 LLVM_VERSION=20261117
@@ -63,6 +63,7 @@ kind_of() {
         x86_64-unknown-linux-musl) echo "ELF 64-bit LSB*x86-64*static*" ;;
         aarch64-unknown-linux-musl) echo "ELF 64-bit LSB*ARM aarch64*static*" ;;
         x86_64-pc-windows-gnullvm) echo "PE32+ executable*x86-64*" ;;
+        aarch64-pc-windows-gnullvm) echo "PE32+ executable*Aarch64*" ;;
     esac
 }
 
@@ -95,7 +96,8 @@ check() {
         for name in $(files_of "$target"); do
             [ -s "$programs/rust-program-$target/$name" ] || { say "$target: no $name." >&2; bad=1; }
         done
-        for name in $(programs_of "$target"); do
+        # (Every file: a Windows target's runtime and starter are its CPU's too.)
+        for name in $(files_of "$target"); do
             program="$programs/rust-program-$target/$name"
             [ -s "$program" ] || continue
             kind=$(file -b "$program")
@@ -105,7 +107,7 @@ check() {
     done
     [ "$bad" = 0 ] || return 1
     check_stamp "$programs" "$commit" || return 1
-    say "All five programs are for their systems and were built from $short."
+    say "All six programs are for their systems and were built from $short."
 }
 
 # The TypeScript bridge: a signed release that isn't a Rust one, and the pack it names, beside it.
@@ -165,7 +167,7 @@ fetch_tools() {
     if [ "$ZIG" = "$ZIG_DEFAULT" ] && [ "$("$ZIG" version)" != "$ZIG_VERSION" ]; then
         die "zig at $ZIG is not $ZIG_VERSION; move its folder aside before fetching."
     fi
-    if [ ! -x "$LLVM_MINGW/bin/x86_64-w64-mingw32-clang" ]; then
+    if [ ! -x "$LLVM_MINGW/bin/x86_64-w64-mingw32-clang" ] || [ ! -x "$LLVM_MINGW/bin/aarch64-w64-mingw32-clang" ]; then
         [ "$LLVM_MINGW" = "$LLVM_DEFAULT" ] || die "no llvm-mingw at $LLVM_MINGW (LLVM_MINGW override)."
         fetch_tool "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_VERSION/$LLVM_NAME.tar.xz" \
             98d340bbb8d46b09ad6886ffba88bd9d5415e131c316de48e6bd7647377446aa \
@@ -197,9 +199,11 @@ toolchain() {
         export "CARGO_TARGET_${upper}_UNKNOWN_LINUX_MUSL_LINKER=$tools/lld/rust-lld"
         export "CARGO_TARGET_${upper}_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C linker-flavor=ld.lld"
     done
-    export CC_x86_64_pc_windows_gnullvm="$LLVM_MINGW/bin/x86_64-w64-mingw32-clang"
-    export AR_x86_64_pc_windows_gnullvm="$LLVM_MINGW/bin/llvm-ar"
-    export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER="$LLVM_MINGW/bin/x86_64-w64-mingw32-clang"
+    for arch in x86_64 aarch64; do
+        upper=$(printf '%s' "$arch" | tr a-z A-Z)
+        export "CC_${arch}_pc_windows_gnullvm=$LLVM_MINGW/bin/$arch-w64-mingw32-clang" "AR_${arch}_pc_windows_gnullvm=$LLVM_MINGW/bin/llvm-ar"
+        export "CARGO_TARGET_${upper}_PC_WINDOWS_GNULLVM_LINKER=$LLVM_MINGW/bin/$arch-w64-mingw32-clang"
+    done
     # (Each target's flags are its own, as above: none from the caller's environment.)
     unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
     # (The Macs' as the release's: from macOS 13.)
@@ -221,7 +225,7 @@ release() {
     [ ! -e "$dest" ] || die "$dest is there already: a staged release is never replaced."
     bridge_says=$(check_bridge "$bridge" "$version")
     say "Building the Rust release $version from $commit, with the ${bridge_says% *} bridge."
-    [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || die "the five programs are built on a Mac with Apple silicon."
+    [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || die "the six programs are built on a Mac with Apple silicon."
 
     mkdir -p "$BUILD_HOME"
     work=$(mktemp -d "$BUILD_HOME/.release.XXXXXXXX")
@@ -252,7 +256,7 @@ release() {
         case "$target" in
             *-windows-*)
                 cp "$built/kuvo-box.exe" "$built/kuvo-keeper.exe" "$built/kuvo-starter.exe" "$programs/rust-program-$target/"
-                cp "$LLVM_MINGW/x86_64-w64-mingw32/bin/libunwind.dll" "$programs/rust-program-$target/"
+                cp "$LLVM_MINGW/${target%%-*}-w64-mingw32/bin/libunwind.dll" "$programs/rust-program-$target/"
                 ;;
             *) cp "$built/kuvo-box" "$built/kuvo-keeper" "$programs/rust-program-$target/" ;;
         esac
@@ -268,7 +272,7 @@ release() {
     else
         say "x86_64-apple-darwin: not run here (no Rosetta)."
     fi
-    say "Linux and Windows: not run here. Before the release goes out: the Linux programs in a lokum container, the Windows one on the PC."
+    say "Linux and Windows: not run here. Before the release goes out: the Linux programs in a lokum container, the Windows x64 one on the PC (no ARM64 Windows computer runs its one yet)."
 
     # Staged whole or not at all.
     mkdir -p "$OUT"
@@ -314,7 +318,7 @@ dry_run() {
     cp "$staged/programs/rust-program-aarch64-apple-darwin/kuvo-box" "$test_dir/other-system/rust-program-x86_64-apple-darwin/kuvo-box"
     if "$SELF" check "$test_dir/other-system" "$commit" 2>"$test_dir/refused"; then die "a program for another system was taken."; fi
     grep -q "x86_64-apple-darwin: kuvo-box is for another system" "$test_dir/refused" || { cat "$test_dir/refused" >&2; die "a program for another system wasn't refused as such."; }
-    say "Dry run: the five programs built from $short, checked and staged; a staged release isn't replaced; a program from another commit and one for another system are refused."
+    say "Dry run: the six programs built from $short, checked and staged; a staged release isn't replaced; a program from another commit and one for another system are refused."
 }
 
 case "${1:-}" in
