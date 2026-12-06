@@ -647,6 +647,11 @@ impl StandIn {
                 Scenario::Running => state.settings.all_well(),
                 Scenario::Mixed => state.settings.agents_stand(&["claude-code", "codex-cli"], &["cursor"]),
                 Scenario::AllReady => state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor", "grok-cli", "opencode-agent"], &[]),
+                Scenario::FourReady => state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor"], &[]),
+                Scenario::EightReady => {
+                    state.settings.more_coding_agents(&[("qwen-code", "Qwen Code"), ("amp-cli", "Amp")]);
+                    state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor", "grok-cli", "opencode-agent", "qwen-code", "amp-cli"], &[]);
+                }
             }
         }
         stand_in

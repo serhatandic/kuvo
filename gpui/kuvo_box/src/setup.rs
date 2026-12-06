@@ -58,7 +58,7 @@ pub struct Ready {
 }
 
 /// The first run's coding agents (`kuvo/setup/ready`'s `welcome`): one row per agent, ready first,
-/// the folds' words, and the card's title, line and way on. A client draws them as sent.
+/// every ready one shown (a box before #5653 may fold them: that's not read), the install fold's words, and the card's title, line and way on. A client draws them as sent.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Welcome {
     pub title: String,
@@ -66,9 +66,6 @@ pub struct Welcome {
     pub line: Option<String>,
     #[serde(default)]
     pub agents: Vec<AgentRow>,
-    /// How many ready rows show, and the words of the fold the rest are behind.
-    #[serde(default, rename = "readyFold")]
-    pub ready_fold: Option<ReadyFold>,
     /// The fold the agents to install are behind (none: they're listed open).
     #[serde(default, rename = "installFold")]
     pub install_fold: Option<InstallFold>,
@@ -121,12 +118,6 @@ impl AgentAction {
     pub fn offered(&self, here: bool) -> bool {
         (self.id == "install" || self.id == "signIn") && (here || !self.here)
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct ReadyFold {
-    pub after: usize,
-    pub words: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

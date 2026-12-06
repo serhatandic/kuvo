@@ -1250,8 +1250,8 @@ What a client must know that the routes don't say.
 - **The first run's agents** (#5629). `kuvo/setup/ready`'s `welcome` lists one row per coding agent,
   ready first, then signed out, then not installed: `state` (`ready`, `signedOut`, `notInstalled`),
   `words`, `icon` (a mark's service), and `action` (`signIn` or `install`, with its `busy` words while
-  it goes). A client draws the first `readyFold.after` ready rows and folds the rest behind its
-  `words`; with `installFold`, it puts the rows to install behind that fold. It also draws the
+  it goes). A client draws every ready row (#5653: a box before it may send `readyFold`, which a
+  client ignores); with `installFold`, it puts the rows to install behind that fold. It also draws the
   `title`, `line` and `next` (`quiet`: a quiet button) as sent. Sign In and Install run the
   account's own sign-in and install, as Accounts does. A signed-out row's `words` say why ("Signed
   out", "Sign-in ended", "Couldn’t check"). There's no `welcome` from a box before #5629, where the

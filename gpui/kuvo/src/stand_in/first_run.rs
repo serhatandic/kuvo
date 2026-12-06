@@ -23,6 +23,10 @@ pub enum Scenario {
     Mixed,
     /// Six agents ready, every one there is.
     AllReady,
+    /// Four agents ready (Claude Code, Codex, Antigravity, Cursor), two not installed.
+    FourReady,
+    /// Eight agents ready: the six, and two more coding agents added (#5653).
+    EightReady,
 }
 
 impl Scenario {
@@ -34,6 +38,8 @@ impl Scenario {
             "running" => Some(Scenario::Running),
             "mixed" => Some(Scenario::Mixed),
             "all-ready" => Some(Scenario::AllReady),
+            "four-ready" => Some(Scenario::FourReady),
+            "eight-ready" => Some(Scenario::EightReady),
             _ => None,
         }
     }
@@ -142,9 +148,6 @@ pub fn welcome(agents: &[Value], engine_ready: Option<bool>) -> Value {
     });
     if installed == 0 {
         answer["line"] = json!("Pick any agent below—you can add more anytime.");
-    }
-    if ready.len() > 3 {
-        answer["readyFold"] = json!({ "after": 3, "words": format!("{} more ready", ready.len() - 3) });
     }
     if installed > 0 && !not_installed.is_empty() {
         answer["installFold"] = json!({ "words": format!("Install more agents ({})", not_installed.len()) });
