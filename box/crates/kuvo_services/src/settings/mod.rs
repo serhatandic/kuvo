@@ -350,10 +350,7 @@ impl Context {
                 .get_or_init(|| async {
                     let vault = self.settings.vault.clone();
                     let request = self.request.clone();
-                    tokio::task::spawn_blocking(move || vault.settings_client(&request).ok())
-                        .await
-                        .ok()
-                        .flatten()
+                    vault.settings_client(&request).await.ok()
                 })
                 .await;
             let Some(client) = client else {

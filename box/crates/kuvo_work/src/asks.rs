@@ -225,9 +225,7 @@ impl Asks {
             return false;
         };
         let request = request.clone();
-        tokio::task::spawn_blocking(move || vault.browser_client(&request))
-            .await
-            .unwrap_or(false)
+        vault.browser_client(&request).await
     }
 
     /// The conversation an ask goes to: a subagent's is the one it works for, which shows it and
@@ -317,9 +315,7 @@ impl Asks {
             {
                 row["offersToSave"] =
                     json!(row["password"] == true && self.offers_to_save(&origin));
-                if let Ok(Ok(choices)) =
-                    tokio::task::spawn_blocking(move || vault.browser_saved_choices(&origin)).await
-                {
+                if let Ok(choices) = vault.browser_saved_choices(&origin).await {
                     row["savedItems"] = json!(choices);
                 }
             }

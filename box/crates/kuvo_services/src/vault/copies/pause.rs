@@ -126,10 +126,11 @@ impl Fleet {
             paused,
         };
         let pending = PendingPause { change, activity };
-        blocking(resident, |vault| vault.keep_pending_pause(&pending)).await?;
+        let (pending, ()) =
+            lend(resident, pending, |vault, pending| vault.keep_pending_pause(pending)).await?;
         self.submit_pause(resident, &setup, &pending).await?;
         self.await_pause(&pending.change).await?;
-        blocking(resident, |vault| vault.settle_pending_pause(&pending))
+        blocking(resident, move |vault| vault.settle_pending_pause(&pending))
             .await
             .map_err(|_| accepted_pending())?;
         resident.vault_changed();
@@ -154,7 +155,8 @@ impl Fleet {
             .await
         };
         if result.as_ref().is_err_and(|error| error.status != 503) {
-            blocking(resident, |vault| vault.drop_pending_pause(&change.revision)).await?;
+            let revision = change.revision.clone();
+            blocking(resident, move |vault| vault.drop_pending_pause(&revision)).await?;
         }
         result
     }

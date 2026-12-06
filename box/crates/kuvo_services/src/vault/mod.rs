@@ -28,6 +28,8 @@ mod system_key;
 #[cfg(feature = "agent-runtime-fixture")]
 pub(crate) use system_key::isolated as isolated_fixture_home;
 mod tools;
+#[cfg(test)]
+mod pool_load_tests;
 pub(crate) use tools::VaultToolOrigin;
 
 pub use holder::Holder;
