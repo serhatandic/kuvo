@@ -817,6 +817,23 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-chat", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
     // New Bot (#5338): empty, filled in, started from a suggestion, and in a narrow window.
     Screen { slug: "bot-new", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
+    // Import Bots (#831): full 3-step flow (01–08b), Details, ZIP, and New Bot's link.
+    Screen { slug: "import-01-choose", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_page) },
+    Screen { slug: "import-02-bringing-over", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_apply_now) },
+    Screen { slug: "import-03-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_apply_now) },
+    Screen { slug: "import-04-done-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_apply_now) },
+    Screen { slug: "import-05-add-key", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_add_key) },
+    Screen { slug: "import-06a-one-bot-before", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_page) },
+    Screen { slug: "import-06b-one-bot-during", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_apply_now) },
+    Screen { slug: "import-06c-one-bot-after", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_apply_now) },
+    Screen { slug: "import-07-bot-chat", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_bot_chat) },
+    Screen { slug: "import-08-month-later", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_page) },
+    Screen { slug: "import-08b-month-later-nothing-new", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_page) },
+    Screen { slug: "import-page", width: 1280., height: 1240., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_page) },
+    Screen { slug: "import-page-details", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_page_details) },
+    Screen { slug: "import-zip", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_zip) },
+    Screen { slug: "import-new-bot-link", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "import-settings-row", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     // New Bot's model picker open: its first row, the model the box starts a bot on (#5454).
     Screen { slug: "bot-new-model-picker", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
     Screen { slug: "bot-new-filled", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_filled) },
@@ -1836,6 +1853,64 @@ fn bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
 fn bot_chat_elsewhere(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_area(Area::Bots, window, cx);
     workspace.open_bot_chat("bot_wren", "ses_wren", None, window, cx);
+}
+
+/// Bring Your Bots Over: OpenClaw's Herald and Sage (new) and Docs Keeper (brought over before,
+/// with two memories and a skill it hasn't yet), Hermes Agent's Scout and Quill (new).
+fn import_page(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "bot:bot_mira", window, cx);
+    workspace.import_bots(None, None, cx);
+}
+/// The same, with Herald's Details open.
+fn import_page_details(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    import_page(workspace, window, cx);
+    if let Some(page) = workspace.bot_import().cloned() {
+        page.update(cx, |page, cx| page.toggle_details("open-claw-herald", cx));
+    }
+}
+/// From Grok Bot or a backup: copy the skill, then drop or choose the ZIP.
+fn import_zip(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    import_page(workspace, window, cx);
+    if let Some(page) = workspace.bot_import().cloned() {
+        page.update(cx, |page, cx| page.show_zip(cx));
+    }
+}
+/// Starts bringing the selected bots over (Bringing over / Done / One-bot during & after).
+fn import_apply_now(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    import_page(workspace, window, cx);
+    if let Some(page) = workspace.bot_import().cloned() {
+        page.update(cx, |page, cx| page.apply(cx));
+    }
+    if let Some(bots) = workspace.area_view(Area::Bots).cloned() {
+        bots.update(cx, |view, cx| view.shown(cx));
+    }
+}
+/// Done screen with the inline Add Key modal open for OPENAI_API_KEY (draft 05).
+fn import_add_key(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    import_apply_now(workspace, window, cx);
+    if let Some(page) = workspace.bot_import().cloned() {
+        page.update(cx, |page, cx| {
+            let need = page
+                .run()
+                .and_then(|r| r.bots.iter().flat_map(|b| b.needs.iter()).find(|n| n.name == "OPENAI_API_KEY"))
+                .cloned();
+            if let Some(need) = need {
+                page.open_add_key(&need, cx);
+            }
+        });
+    }
+}
+/// Herald's chat right after clicking Open: quiet 1-line bar above the composer (draft 07).
+fn import_bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    import_apply_now(workspace, window, cx);
+    if let Some(page) = workspace.bot_import().cloned() {
+        page.update(cx, |_, cx| {
+            cx.emit(kuvo::bot_import::ImportEvent::OpenBot {
+                bot: "bot_herald".into(),
+                session: Some("ses_herald".into()),
+            });
+        });
+    }
 }
 
 fn bot_new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -4517,6 +4592,12 @@ fn to_where(run: &mut FirstRun, cx: &mut Context<FirstRun>) {
 const FIRST_RUN: &[FirstRunScreen] = &[
     FirstRunScreen { slug: "first-run-welcome", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
     // A model runs already and nothing needs you: Get Started goes straight to where to work.
+    // Other bot apps found here (#831): offer, choose, bringing over, and done inside the Welcome card.
+    FirstRunScreen { slug: "first-run-import-offer", scenario: Scenario::Running, size: (1280., 820.), before: |stand_in| { stand_in.bot_import(); stand_in.bot_import_bots(kuvo::stand_in::bot_import::first_run_bots()); }, then: nothing_then, after: nothing_before },
+    FirstRunScreen { slug: "first-run-09a-offer", scenario: Scenario::Running, size: (1280., 820.), before: |stand_in| { stand_in.bot_import(); stand_in.bot_import_bots(kuvo::stand_in::bot_import::first_run_bots()); }, then: nothing_then, after: nothing_before },
+    FirstRunScreen { slug: "first-run-09b-choose", scenario: Scenario::Running, size: (1280., 820.), before: |stand_in| { stand_in.bot_import(); stand_in.bot_import_bots(kuvo::stand_in::bot_import::first_run_bots()); }, then: |run, cx| run.take_offer(cx), after: nothing_before },
+    FirstRunScreen { slug: "first-run-09c-bringing-over", scenario: Scenario::Running, size: (1280., 820.), before: |stand_in| { stand_in.bot_import(); stand_in.bot_import_bots(kuvo::stand_in::bot_import::first_run_bots()); stand_in.bot_import_hold(Some(3)); }, then: |run, cx| { run.take_offer(cx); run.start_import(cx); }, after: nothing_before },
+    FirstRunScreen { slug: "first-run-09d-done", scenario: Scenario::Running, size: (1280., 820.), before: |stand_in| { stand_in.bot_import(); stand_in.bot_import_bots(kuvo::stand_in::bot_import::first_run_bots()); }, then: |run, cx| { run.take_offer(cx); run.start_import(cx); }, after: nothing_before },
     FirstRunScreen { slug: "first-run-welcome-ready", scenario: Scenario::Running, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
     // Before the box has said whether the first run's been had: being reached, and not answering.
     FirstRunScreen { slug: "first-run-starting", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
@@ -4923,6 +5004,33 @@ fn main() -> anyhow::Result<()> {
                 stand_in.share_setup_lists();
                 if screen.slug.ends_with("-away") {
                     stand_in.setup_away("key_devbox", NOW - 20.0 * 60_000., false);
+                }
+            }
+            if screen.slug.starts_with("import-") {
+                stand_in.bot_import();
+                match screen.slug {
+                    "import-02-bringing-over" => {
+                        stand_in.bot_import_hold(Some(3));
+                    }
+                    "import-04-done-failed" => {
+                        stand_in.bot_import_fails("hermes-quill", "Couldn’t read its files — its folder may have moved or is unreadable.");
+                    }
+                    "import-06a-one-bot-before" | "import-06c-one-bot-after" => {
+                        stand_in.bot_import_sources(kuvo::stand_in::bot_import::sample_sources().into_iter().take(1).collect());
+                        stand_in.bot_import_bots(kuvo::stand_in::bot_import::sample_bots().into_iter().take(1).collect());
+                    }
+                    "import-06b-one-bot-during" => {
+                        stand_in.bot_import_sources(kuvo::stand_in::bot_import::sample_sources().into_iter().take(1).collect());
+                        stand_in.bot_import_bots(kuvo::stand_in::bot_import::sample_bots().into_iter().take(1).collect());
+                        stand_in.bot_import_hold(Some(0));
+                    }
+                    "import-08-month-later" => {
+                        stand_in.bot_import_bots(kuvo::stand_in::bot_import::month_later_bots(false));
+                    }
+                    "import-08b-month-later-nothing-new" => {
+                        stand_in.bot_import_bots(kuvo::stand_in::bot_import::month_later_bots(true));
+                    }
+                    _ => {}
                 }
             }
             if screen.slug == "group-busy" {

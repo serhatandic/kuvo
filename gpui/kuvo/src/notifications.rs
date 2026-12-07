@@ -66,13 +66,18 @@ pub struct Open {
     pub session: Option<String>,
     /// A Work Queue item, by its id (`item=`): items are every computer's, so none is named.
     pub item: Option<String>,
+    /// A named page on that computer, e.g. `"bot-import"` for Bring Your Bots Over.
+    pub open: Option<String>,
 }
 
 impl Open {
     /// A notification's tag: the notice's id, then where it opens, so a click finds it after a
     /// restart too (the box's ids have no `|`).
     pub fn tag(&self, id: &str) -> String {
-        format!("{id}|{}|{}", self.computer, self.session.as_deref().unwrap_or_default())
+        match &self.open {
+            Some(target) => format!("{id}|{}|{}|{target}", self.computer, self.session.as_deref().unwrap_or_default()),
+            None => format!("{id}|{}|{}", self.computer, self.session.as_deref().unwrap_or_default()),
+        }
     }
 
     /// Where a `kuvo-code://open` link opens (Kuvo Helper's menu bar item opens one in this very
@@ -98,7 +103,7 @@ impl Open {
         let key = computer.is_empty() || (computer.len() == 43 && computer.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'));
         let id = session.as_deref().is_none_or(|id| id.len() <= 64 && id.strip_prefix("ses_").is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_alphanumeric())));
         let item_id = item.as_deref().is_none_or(|id| id.len() <= 64 && id.strip_prefix("wqi_").is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')));
-        (key && id && item_id).then_some(Open { computer, session, item })
+        (key && id && item_id).then_some(Open { computer, session, item, open: None })
     }
 
     /// The link that opens a Work Queue item in this app.
@@ -108,9 +113,10 @@ impl Open {
 
     /// Where a tag opens; none for one that isn't this app's.
     pub fn of_tag(tag: &str) -> Option<Open> {
-        let mut parts = tag.splitn(3, '|');
+        let mut parts = tag.splitn(4, '|');
         let (_, computer, session) = (parts.next()?, parts.next()?, parts.next()?);
-        Some(Open { computer: computer.to_owned(), session: (!session.is_empty()).then(|| session.to_owned()), item: None })
+        let open = parts.next().filter(|target| !target.is_empty()).map(str::to_owned);
+        Some(Open { computer: computer.to_owned(), session: (!session.is_empty()).then(|| session.to_owned()), item: None, open })
     }
 }
 
@@ -940,7 +946,12 @@ fn in_kuvo(computer: &str, told: &ToldNotice) -> InKuvo {
         Some(subtitle) => format!("{title} · {subtitle}"),
         None => title,
     };
-    let open = Open { computer: computer.to_owned(), session: notice.session().map(str::to_owned), item: None };
+    let open = Open {
+        computer: computer.to_owned(),
+        session: notice.session().map(str::to_owned),
+        item: None,
+        open: notice.open_target().map(str::to_owned),
+    };
     let body = notice.body.clone().unwrap_or_default();
     let body = match computer_named {
         Some(name) if body.is_empty() => name.to_owned(),
@@ -995,7 +1006,7 @@ fn said_in_kuvo(row: &BellRow) -> InKuvo {
     };
     InKuvo {
         id: row.id.clone(),
-        open: Open { computer: computer_key(&row.computer).to_owned(), session: row.session.clone(), item: None },
+        open: Open { computer: computer_key(&row.computer).to_owned(), session: row.session.clone(), item: None, open: row.open.clone() },
         title: row.title.clone(),
         body: row.detail.clone(),
         provider: row.provider.clone(),
@@ -1060,19 +1071,19 @@ mod tests {
 
     #[test]
     fn a_link_opens_its_computer_and_session() {
-        assert_eq!(Open::of_url(&format!("kuvo-code://open?computer={KEY}&session=ses_abc123")), Some(Open { computer: KEY.into(), session: Some("ses_abc123".into()), item: None }));
+        assert_eq!(Open::of_url(&format!("kuvo-code://open?computer={KEY}&session=ses_abc123")), Some(Open { computer: KEY.into(), session: Some("ses_abc123".into()), item: None, open: None }));
         // (Percent-encoded as a link may be.)
-        assert_eq!(Open::of_url(&format!("kuvo-code://open?computer={}&session=ses_abc123", KEY.replace('-', "%2D"))), Some(Open { computer: KEY.into(), session: Some("ses_abc123".into()), item: None }));
+        assert_eq!(Open::of_url(&format!("kuvo-code://open?computer={}&session=ses_abc123", KEY.replace('-', "%2D"))), Some(Open { computer: KEY.into(), session: Some("ses_abc123".into()), item: None, open: None }));
     }
 
     #[test]
     fn a_link_without_a_computer_opens_this_macs() {
-        assert_eq!(Open::of_url("kuvo-code://open"), Some(Open { computer: String::new(), session: None, item: None }));
+        assert_eq!(Open::of_url("kuvo-code://open"), Some(Open { computer: String::new(), session: None, item: None, open: None }));
         // An item's link opens it, whichever computer keeps it.
-        assert_eq!(Open::of_url(&Open::item_link("wqi_abc123")), Some(Open { computer: String::new(), session: None, item: Some("wqi_abc123".into()) }));
+        assert_eq!(Open::of_url(&Open::item_link("wqi_abc123")), Some(Open { computer: String::new(), session: None, item: Some("wqi_abc123".into()), open: None }));
         assert_eq!(Open::of_url("kuvo-code://open?item=../x"), None);
-        assert_eq!(Open::of_url("kuvo-code://open?session=ses_x1"), Some(Open { computer: String::new(), session: Some("ses_x1".into()), item: None }));
-        assert_eq!(Open::of_url("kuvo-code://open/?computer="), Some(Open { computer: String::new(), session: None, item: None }));
+        assert_eq!(Open::of_url("kuvo-code://open?session=ses_x1"), Some(Open { computer: String::new(), session: Some("ses_x1".into()), item: None, open: None }));
+        assert_eq!(Open::of_url("kuvo-code://open/?computer="), Some(Open { computer: String::new(), session: None, item: None, open: None }));
     }
 
     #[test]

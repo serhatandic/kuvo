@@ -41,6 +41,9 @@ pub struct BellRow {
     pub computer: String,
     #[serde(default)]
     pub session: Option<String>,
+    /// Where it opens besides a session (e.g. `"bot-import"`).
+    #[serde(default)]
+    pub open: Option<String>,
     pub title: String,
     #[serde(default)]
     pub detail: String,
@@ -271,6 +274,11 @@ impl Notice {
     /// The session it opens, where it's one's.
     pub fn session(&self) -> Option<&str> {
         self.data.get("session").map(String::as_str)
+    }
+
+    /// A non-session view it opens (e.g. `"bot-import"`).
+    pub fn open_target(&self) -> Option<&str> {
+        self.data.get("open").map(String::as_str).filter(|open| !open.is_empty())
     }
 }
 

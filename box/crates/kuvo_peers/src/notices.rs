@@ -163,7 +163,7 @@ impl Hidden {
 
     fn hides(&self, category: &str) -> bool {
         let setting = match category {
-            "update" | "usage" => return false,
+            "update" | "usage" | "bot-import" => return false,
             "permission" | "question" => "needsYou",
             "report" | "message" => "bots",
             _ => "finished",
@@ -240,6 +240,7 @@ fn bell_row(entry: &Merged) -> BellRow {
         at: entry.at.clone(),
         computer: entry.computer.id.clone(),
         session: data(entry, "session").map(str::to_owned),
+        open: data(entry, "open").map(str::to_owned),
         title,
         detail,
         seen: data(entry, "seen") == Some("1"),

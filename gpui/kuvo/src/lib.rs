@@ -15,6 +15,7 @@ pub mod ask_card;
 pub mod blocked;
 pub mod chrome;
 pub mod bot_face;
+pub mod bot_import;
 pub mod bots;
 pub mod browser_view;
 pub mod composer;

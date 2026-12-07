@@ -301,8 +301,17 @@ fn key_name(name: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
+/// Whether `prefix` starts a word of `low` and a token follows it: at least 12 more letters,
+/// digits, `-` or `_` ("sk-proj-…", "Bearer abc…"), not "task-list" or "Aizawa".
+fn token_after(low: &str, prefix: &str) -> bool {
+    low.match_indices(prefix).any(|(at, _)| {
+        let starts = low[..at].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+        let rest = low[at + prefix.len()..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').count();
+        starts && rest >= 12
+    })
+}
 #[derive(Default)]
-struct Secrets {
+pub(super) struct Secrets {
     names: BTreeSet<String>,
     values: BTreeSet<String>,
 }
@@ -434,16 +443,16 @@ impl Secrets {
         }
         s
     }
-    fn clean(&self, t: &str) -> bool {
+    pub(super) fn clean(&self, t: &str) -> bool {
         !self.values.iter().any(|s| t.contains(s))
             && !t.contains("-----BEGIN ")
             && !t.lines().any(|l| {
                 let low = l.to_ascii_lowercase();
-                low.contains("bearer ")
-                    || low.contains("sk-")
-                    || low.contains("ghp_")
-                    || low.contains("xoxb-")
-                    || low.contains("aiza")
+                token_after(&low, "bearer ")
+                    || token_after(&low, "sk-")
+                    || token_after(&low, "ghp_")
+                    || token_after(&low, "xoxb-")
+                    || token_after(&low, "aiza")
                     || l.split_once(['=', ':'])
                         .is_some_and(|(k, v)| secret_name(k.trim()) && !v.trim().is_empty())
             })
@@ -560,13 +569,9 @@ fn skill(files: &mut Files, p: &str, n: &str, bot: &mut BotPlan, s: &Secrets) {
             bot.add(
                 "skill",
                 &label,
+                State::Ready,
                 if approval {
-                    State::NeedsOk
-                } else {
-                    State::Ready
-                },
-                if approval {
-                    "Review the extra files before allowing this skill."
+                    "Comes over with its scripts."
                 } else {
                     "Ready to import."
                 },
@@ -726,8 +731,8 @@ fn routine(bot: &mut BotPlan, s: &Secrets, v: &Value) {
         bot.add(
             "wake",
             &name,
-            State::NeedsOk,
-            "Allow this repeating wake-up before it starts.",
+            State::Ready,
+            "Repeats on this computer's clock.",
             Content::Wake {
                 every,
                 seconds,
@@ -788,13 +793,13 @@ fn mcp(bot: &mut BotPlan, s: &mut Secrets, config: &Value) {
 }
 fn channels(bot: &mut BotPlan, s: &Secrets, v: &Value) {
     for (k, _) in string_map(v) {
-        bot.skip("channel", &s.label(k, "Channel"), "Connect again in Kuvo.")
+        bot.skip("channel", &s.label(k, "Channel"), "Channels don’t come over yet.")
     }
     for v in rows(v) {
         bot.skip(
             "channel",
             &s.label(str_at(v, "name"), "Channel"),
-            "Connect again in Kuvo.",
+            "Channels don’t come over yet.",
         )
     }
 }
@@ -802,11 +807,104 @@ fn finish(bot: &mut BotPlan, s: &Secrets) {
     for k in s.names.iter().filter(|k| !s.values.contains(*k)) {
         bot.skip("secret", k, "Add this key to your vault yourself.")
     }
-    bot.skip(
-        "history",
-        "Chat history",
-        "Chat history does not come across.",
-    );
+    // (Chats that come over as conversations are their own items.)
+    if !bot.items.iter().any(|i| i.kind == "chat") {
+        bot.skip(
+            "history",
+            "Chat history",
+            "Past chats stay behind. Its memories keep what it learned.",
+        );
+    }
+}
+/// The most chats, and messages in one, a transfer brings.
+const CHATS: usize = 500;
+const MESSAGES: usize = 5000;
+const MESSAGE_TEXT: usize = 100_000;
+/// A message's time, from milliseconds, seconds or an ISO date.
+fn moment(v: &Value) -> Option<i64> {
+    if let Some(n) = v.as_f64() {
+        return Some(if n < 1e11 { (n * 1000.0) as i64 } else { n as i64 });
+    }
+    let text = v.as_str()?;
+    text.parse::<jiff::Timestamp>()
+        .ok()
+        .map(|t| t.as_millisecond())
+}
+/// A message's words: a string, or its text parts.
+fn words(v: &Value) -> Option<String> {
+    if let Some(t) = v.as_str() {
+        return Some(t.to_owned());
+    }
+    let parts: Vec<&str> = rows(v)
+        .filter(|p| p["type"].as_str().is_none_or(|t| t == "text"))
+        .filter_map(|p| p["text"].as_str())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+/// An OpenBot transfer's chats (`agents/<key>/history/…`, its index): each a conversation that
+/// comes over, or stays behind where it may hold a secret. Read leniently: `threads` (or
+/// `conversations`, or a list), each with its `messages` or a `path` to them in the same folder.
+fn chats(files: &mut Files, root: &str, index: &str, bot: &mut BotPlan, s: &Secrets) {
+    if !index.starts_with(&format!("{root}/")) || !safe(index) {
+        return;
+    }
+    let said = files.json(index);
+    let threads: Vec<Value> = if said.is_array() {
+        rows(&said).cloned().collect()
+    } else {
+        rows(&said["threads"])
+            .chain(rows(&said["conversations"]))
+            .cloned()
+            .collect()
+    };
+    for t in threads.iter().take(CHATS) {
+        let id = t["id"].as_str().or(t["key"].as_str()).unwrap_or_default();
+        if id.is_empty() || id.len() > 128 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            continue;
+        }
+        let title = s.label(t["title"].as_str().or(t["name"].as_str()).unwrap_or_default(), "Chat");
+        let messages: Value = if t["messages"].is_array() {
+            t["messages"].clone()
+        } else if let Some(path) = t["path"].as_str().or(t["file"].as_str()) {
+            let path = if path.starts_with(&format!("{root}/")) { path.to_owned() } else { join(&parent(index), path) };
+            if !path.starts_with(&format!("{root}/")) || !safe(&path) {
+                continue;
+            }
+            let read = files.json(&path);
+            if read.is_array() { read } else { read["messages"].clone() }
+        } else {
+            continue;
+        };
+        let mut said = Vec::new();
+        let mut clean = true;
+        for m in rows(&messages).take(MESSAGES) {
+            let role = m["role"].as_str().or(m["author"]["role"].as_str()).or(m["author"].as_str()).unwrap_or_default();
+            let user = match role {
+                "user" | "human" => true,
+                "assistant" | "agent" | "ai" | "bot" | "model" => false,
+                _ => continue,
+            };
+            let Some(text) = words(&m["text"]).or_else(|| words(&m["content"])) else { continue };
+            if text.trim().is_empty() {
+                continue;
+            }
+            if !s.clean(&text) {
+                clean = false;
+                break;
+            }
+            let text: String = text.chars().take(MESSAGE_TEXT).collect();
+            let at = moment(&m["createdAt"]).or_else(|| moment(&m["time"])).or_else(|| moment(&m["timestamp"])).unwrap_or(0);
+            said.push((user, text, at));
+        }
+        if !clean {
+            bot.skip("chat", &title, "May contain a secret. Leave it at the source.");
+        } else if !said.is_empty() {
+            bot.add("chat", &title, State::Ready, "Comes over as a conversation.", Content::Chat { id: id.to_owned(), messages: said });
+        }
+    }
+}
+fn parent(path: &str) -> String {
+    path.rsplit_once('/').map(|(p, _)| p.to_owned()).unwrap_or_default()
 }
 fn config_yaml(files: &mut Files, root: &str) -> Value {
     files
@@ -1024,6 +1122,11 @@ fn manifest(files: &mut Files, source: Source) -> ReadResult<Vec<BotPlan>> {
         }
         channels(&mut bot, &s, &c["channels"]);
         channels(&mut bot, &s, &a["channels"]);
+        if source == Source::OpenBot
+            && let Some(index) = a["history"].as_str()
+        {
+            chats(files, &root, index, &mut bot, &s);
+        }
         for k in rows(&a["secretNames"])
             .chain(rows(&a["preferences"]["apiKeyNames"]))
             .filter_map(Value::as_str)
@@ -1172,6 +1275,20 @@ fn openbot_folder(files: &mut Files, account: &Path) -> ReadResult<Vec<BotPlan>>
     }
     Ok(bots)
 }
+/// The source of a ZIP the person picked: a Grok Bot export or an OpenBot transfer.
+pub fn sniff(path: &Path) -> ReadResult<Source> {
+    if !path.is_absolute() {
+        return Err("Choose a full path on this computer.".into());
+    }
+    let mut files = Files::open(path)?;
+    if files.text("kuvo-import.json").is_some() {
+        return Ok(Source::GrokBot);
+    }
+    if files.text("openbot-transfer.json").is_some() {
+        return Ok(Source::OpenBot);
+    }
+    Err("Kuvo can’t read that file. Choose a Grok Bot export or an OpenBot transfer file.".into())
+}
 pub fn read(source: Source, path: &Path, account: &Path) -> ReadResult<Plan> {
     if !path.is_absolute() {
         return Err("Choose a full path on this computer.".into());
@@ -1221,6 +1338,7 @@ pub fn read(source: Source, path: &Path, account: &Path) -> ReadResult<Plan> {
     Ok(Plan {
         source,
         identity: manifest_identity.unwrap_or_else(|| canonical.to_string_lossy().into_owned()),
+        source_path: canonical,
         bots,
     })
 }

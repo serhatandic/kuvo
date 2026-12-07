@@ -1,0 +1,30 @@
+{
+  "threads": [
+    {
+      "id": "t-water",
+      "title": "Watering plan",
+      "messages": [
+        {
+          "role": "user",
+          "text": "When should I water the tomatoes?",
+          "createdAt": "2026-11-17T00:00:00Z"
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Tuesdays, early in the morning."
+            }
+          ],
+          "createdAt": "2026-11-17T00:01:00Z"
+        }
+      ]
+    },
+    {
+      "id": "t-keys",
+      "title": "Shed keys",
+      "path": "agents/ob-one/history/t-keys.json"
+    }
+  ]
+}

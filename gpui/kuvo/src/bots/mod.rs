@@ -62,6 +62,8 @@ pub enum BotsEvent {
     Marketplace,
     /// Back to where the window was before (New Bot's Cancel).
     Back,
+    /// Import Bots, on a computer (its key; none: the window's).
+    ImportBots(Option<String>),
 }
 
 /// What a control asks for.
@@ -94,6 +96,8 @@ pub enum Act {
     FormRunsOn(Option<String>),
     Create,
     CancelNew,
+    /// New Bot's "Switching from another bot app? Import".
+    ImportBots,
 }
 
 /// A sheet over the page.
@@ -525,7 +529,10 @@ impl BotsView {
                 self.read_offers(cx);
             }
             // (A bot elsewhere: the looks a bot can have, for its Look sheet.)
-            Shown::New | Shown::Elsewhere(_) => self.read_offers(cx),
+            Shown::Elsewhere(_) => {
+                self.read_offers(cx);
+            }
+            Shown::New => self.read_offers(cx),
             Shown::Nothing => {}
         }
     }
@@ -1178,6 +1185,7 @@ impl BotsView {
             // (As Back: to where New Bot was opened from, never an empty page.)
             Act::CancelNew => cx.emit(BotsEvent::Back),
             Act::Marketplace => cx.emit(BotsEvent::Marketplace),
+            Act::ImportBots => cx.emit(BotsEvent::ImportBots(None)),
         }
         self.rebuild(cx);
     }

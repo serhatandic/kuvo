@@ -101,6 +101,11 @@ pub struct OpenIntegration {
     pub computer: Option<String>,
 }
 
+/// Import Bots was asked for, on the computer shown (its key; none: the window's).
+pub struct ImportBots {
+    pub computer: Option<String>,
+}
+
 /// The key of one of your own settings' sections.
 pub(crate) fn yours_key(id: &str) -> String {
     format!("yours/{id}")
@@ -401,6 +406,7 @@ impl EventEmitter<AddMachine> for SettingsView {}
 impl EventEmitter<ShowInComputers> for SettingsView {}
 impl EventEmitter<OpenMarketplace> for SettingsView {}
 impl EventEmitter<OpenIntegration> for SettingsView {}
+impl EventEmitter<ImportBots> for SettingsView {}
 impl EventEmitter<Opened> for SettingsView {}
 
 /// An address a row opened (System Settings, a web page), opened already.
@@ -1068,7 +1074,7 @@ impl SettingsView {
                         _ => true,
                     });
                     blocks
-                }).chain(Self::pointer(&entry.id)).collect()
+                }).chain(Self::pointer(&entry.id)).chain(self.import_row(&entry.id)).collect()
             }
         }
     }
@@ -1079,6 +1085,15 @@ impl SettingsView {
             let row = Row::new("row-marketplace-apps", "Servers and apps", "Programs and web services that give agents more tools, each computer's own servers among them.", Control::Buttons(vec![rows::Push::new("Open Marketplace", Act::Marketplace)]));
             Block::Group("Tools".into(), String::new(), vec![row])
         })
+    }
+
+    /// Import Bots, on the Agents tab of a computer that brings bots over (`bots.import`).
+    fn import_row(&self, tab: &str) -> Option<Block> {
+        if tab != "agents" || !self.client.as_ref().is_some_and(BoxClient::imports_bots) {
+            return None;
+        }
+        let row = Row::new("row-import-bots", "Bring Your Bots Over", "Bring your bots over from another bot app. Nothing there is changed.", Control::Buttons(vec![rows::Push::new("Bring Over…", Act::ImportBots)]));
+        Some(Block::Group("Bots".into(), String::new(), vec![row]))
     }
 
     /// The blocks of the sections drawn on a topic that are the same on all your computers.
@@ -2387,6 +2402,7 @@ impl SettingsView {
                 self.updates = Some((updates.clone(), updates.read(cx).facts().clone()));
             }
             Act::Marketplace => cx.emit(OpenMarketplace { computer: self.computer.clone() }),
+            Act::ImportBots => cx.emit(ImportBots { computer: self.computer.clone() }),
             Act::Yours(change) => crate::yours::change(change, cx),
             // The box's Try Again for its coding agents: busy until it answers (once they run,
             // or with how they stand now), then the page read again from the box.

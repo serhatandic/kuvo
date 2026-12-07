@@ -407,6 +407,11 @@ impl Home {
             let workspace = self.workspace().clone();
             workspace.update(cx, |workspace, cx| workspace.open_queue_reference(item, window, cx));
         }
+        if let (true, Some("bot-import")) = (shown, open.open.as_deref()) {
+            let computer = (!open.computer.is_empty() && self.boxes.nearest_key().as_deref() != Some(open.computer.as_str())).then(|| open.computer.clone());
+            let workspace = self.workspace().clone();
+            workspace.update(cx, |workspace, cx| workspace.import_bots(computer, None, cx));
+        }
         cx.notify();
     }
 

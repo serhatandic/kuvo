@@ -20,6 +20,7 @@ pub use crate::time::now_ms;
 pub mod activity_many;
 pub mod areas;
 mod bell;
+pub mod bot_import;
 pub mod bots;
 pub mod browser;
 pub mod cloud;
@@ -231,6 +232,8 @@ struct State {
     library: library::Library,
     /// The setup's bell, where it keeps it (`notices.retained`).
     bell: bell::Bell,
+    /// Bringing bots over from another bot app (`bots.import`).
+    bot_import: bot_import::BotImport,
     /// The Marketplace: the catalog, and what the setup added (`kuvo/marketplace`).
     marketplace: marketplace::Market,
     made: Option<f64>,
@@ -1895,6 +1898,69 @@ impl StandIn {
         self.seen().into_iter().filter(|seen| seen.method == method && seen.path.split('?').next() == Some(route)).collect()
     }
 
+    /// It brings bots over (`bots.import`): OpenClaw and Hermes Agent found, with Herald, Sage and
+    /// Docs Keeper (brought over before, with something new) in one, Scout and Quill in the other.
+    pub fn bot_import(&self) {
+        self.state().bot_import = bot_import::BotImport::sample();
+    }
+
+    /// The sources it finds (none: nothing found).
+    pub fn bot_import_sources(&self, sources: Vec<Value>) {
+        self.state().bot_import.sources = sources;
+    }
+
+    /// The bots its previews show.
+    pub fn bot_import_bots(&self, bots: Vec<bot_import::Sample>) {
+        self.state().bot_import.bots = bots;
+    }
+
+    /// The next apply finds its preview expired (past its 15 minutes); the preview after that
+    /// shows `next` (none: the same as before).
+    pub fn bot_import_expires(&self, next: Option<Vec<bot_import::Sample>>) {
+        let mut state = self.state();
+        state.bot_import.expire_next = true;
+        state.bot_import.next_bots = next;
+    }
+
+    /// Bringing the bot `key` over fails, in the box's words.
+    pub fn bot_import_fails(&self, key: &str, reason: &str) {
+        self.state().bot_import.fail.insert(key.to_owned(), reason.to_owned());
+    }
+
+    /// Clears a forced failure for `key` (so Try Again succeeds).
+    pub fn bot_import_unfail(&self, key: &str) {
+        self.state().bot_import.fail.remove(key);
+    }
+
+    /// Holds an import run mid-way (first `finished` bots done, next working, rest waiting).
+    pub fn bot_import_hold(&self, finished: Option<usize>) {
+        self.state().bot_import.hold_at = finished;
+    }
+
+    /// Finishes a held import run and adds any newly made bots to the sidebar.
+    pub fn bot_import_finish_run(&self) {
+        let mut state = self.state();
+        let made = state.bot_import.finish_held();
+        if !made.is_empty() {
+            let now = state.made.unwrap_or_else(now_ms);
+            for (id, name, look, job) in made {
+                state.bots.bots.push(bot_import::made_bot(&id, &name, look, &job, now));
+            }
+            state.sync_bots();
+        }
+    }
+
+    /// Marks the current import run unseen (as if it finished while away).
+    pub fn bot_import_unseen(&self) {
+        self.state().bot_import.set_unseen();
+    }
+
+    /// Key or channel `id` (`key:NAME`, `channel:NAME`) is done now: the key is in the Vault, or
+    /// the channel connected again.
+    pub fn bot_import_done(&self, id: &str) {
+        self.state().bot_import.set_done(id);
+    }
+
     /// It keeps the setup's bell (`notices.retained`): these notices, oldest first, as the merged
     /// feed says them ([`StandIn::bell_frame`]; it isn't followed here: tests hand the frames on).
     pub fn keep_bell(&self, rows: Vec<Value>) {
@@ -3315,6 +3381,42 @@ impl StandIn {
             let (status, value) = areas::stale(&state.areas, more, made, &|name| query(path, name).map(decoded));
             return answer(status, value);
         }
+        if (method, route) == ("POST", "kuvo/vault/items") {
+            let body = request.body.clone().unwrap_or(Value::Null);
+            let name = body["name"].as_str().unwrap_or_default().to_owned();
+            if name.is_empty() {
+                return answer(400, json!({ "message": "Give it a name." }));
+            }
+            let kind = body["kind"].as_str().unwrap_or("key").to_owned();
+            if kind == "key" {
+                state.bot_import.set_done(&format!("key:{name}"));
+            }
+            let now = state.made.unwrap_or_else(now_ms) as u64;
+            return answer(200, json!({
+                "item": {
+                    "id": format!("v_{}", name.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).take(10).collect::<String>()),
+                    "kind": kind,
+                    "name": name,
+                    "sites": [],
+                    "fields": ["value"],
+                    "created": now,
+                    "changed": now,
+                }
+            }));
+        }
+        if route.starts_with("kuvo/bot-import/") || route == "kuvo/marketplace/skills/kuvo-export" {
+            let body = request.body.clone().unwrap_or(Value::Null);
+            if let Some(((status, value), made)) = state.bot_import.answer(method, path, &body) {
+                if !made.is_empty() {
+                    let now = state.made.unwrap_or_else(now_ms);
+                    for (id, name, look, job) in made {
+                        state.bots.bots.push(bot_import::made_bot(&id, &name, look, &job, now));
+                    }
+                    state.sync_bots();
+                }
+                return answer(status, value);
+            }
+        }
         // The coding agents' bridge not running: what needs it answers with their state.
         if let Some((status, value)) = state.settings.agents_away_answer(method, route, &|name| query(path, name).map(decoded)) {
             return answer(status, value);
@@ -3803,6 +3905,7 @@ impl StandIn {
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS]); }
                 if state.names_unread_targets { features.push("sessions.unread"); }
                 if state.bell.rows.is_some() { features.push(kuvo_box::notices::RETAINED); }
+                if state.bot_import.on { features.extend([kuvo_box::bot_import::FEATURE, kuvo_box::bot_import::REMINDERS]); }
                 features.push(crate::insights::SUMMARY);
                 features.push(kuvo_box::bots::MAKE_JOB);
                 if state.settings.vault.on { features.push(kuvo_box::vault::SSH_KEY_CHECK); }
@@ -5031,6 +5134,21 @@ impl StandIn {
             return Ok(Stream { status: 200, content_type: Some("application/x-ndjson".into()), reader: Box::new(Pieces { receiver, piece: Vec::new(), at: 0, sse: false }), closer });
         }
         // The bots, followed: as they are now, then again as they change.
+        if route == "kuvo/bot-import/run/events" {
+            let (sender, receiver) = channel();
+            {
+                let mut state = self.state();
+                state.seen.push(Seen { method: request.method.clone(), path: request.path.clone(), body: None });
+                if state.bot_import.on {
+                    let _ = sender.send(state.bot_import.run_event_frame().to_string());
+                }
+            }
+            let closer = Closer::new(|| {});
+            if !hold(closer.clone()) {
+                closer.close();
+            }
+            return Ok(Stream { status: 200, content_type: Some("application/x-ndjson".into()), reader: Box::new(Pieces { receiver, piece: Vec::new(), at: 0, sse: false }), closer });
+        }
         if route == "kuvo/bots/events" {
             let (sender, receiver) = channel();
             let id = {

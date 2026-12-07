@@ -461,6 +461,13 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
+    /// Make a conversation that already holds `rows` (a past chat brought over from another
+    /// app, as the transcript stores messages), with no turn started. Its agent is handed what
+    /// it hasn't seen of it on its next turn.
+    fn create_with_history(&self, _new: NewAgentSession, _rows: Vec<Value>) -> AgentCall<'_, Map<String, Value>> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
     /// Give the conversation a message, starting its turn.
     fn prompt<'a>(&'a self, _id: &'a str, _prompt: AgentPrompt) -> AgentCall<'a, ()> {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })

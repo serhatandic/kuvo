@@ -25,12 +25,14 @@ use gpui::{
 use kuvo_box::BoxClient;
 use kuvo_box::accounts::{AccountEntry, Accounts, Side, State, said};
 use kuvo_box::areas::Computer;
+use kuvo_box::bot_import::{Asked, Choice, Preview, Run, RunBotState, RunFrame, RunState, Standing};
+use kuvo_box::follow::{Follow, Followed};
 use kuvo_box::folders::{Folder, SuggestedFolders, Unreadable};
 use kuvo_box::models::{Offered, OfferedModel, StartIn};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize,
     backdrop::backdrop,
-    small::spinner,
+    small::{Switch, spinner},
     theme::{radius, space},
 };
 
@@ -51,6 +53,8 @@ const CARD: f32 = 560.;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     Welcome,
+    /// Bringing bots over from another app inside the Welcome card (09b–09d).
+    Import,
     /// The coding agents and plans, to sign in to.
     Agents,
     /// The accounts a key is entered for, behind "Use an API Key Instead…" (part of Agents).
@@ -68,7 +72,7 @@ impl Step {
     /// Which of the dots it's at (`allow`: whether the permissions' step is among them).
     fn dot(self, allow: bool) -> usize {
         match self {
-            Step::Welcome => 0,
+            Step::Welcome | Step::Import => 0,
             Step::Agents | Step::Keys => 1,
             Step::Allow => 2,
             Step::Where | Step::Browse => 2 + usize::from(allow),
@@ -164,6 +168,18 @@ pub struct FirstRun {
     /// Whether the permissions' step has been shown: it stays one of the steps, back and forth,
     /// once what it asked is allowed.
     allow_shown: bool,
+    /// Other bot apps this computer found at their usual places (`bots.import`), offered on the
+    /// welcome until skipped.
+    found: Vec<kuvo_box::bot_import::Source>,
+    offer_skipped: bool,
+    /// In-card bot import flow (drafts 09b–09d): preview, selected keys, active/finished run.
+    import_preview: Reading<Preview>,
+    import_picked: HashSet<String>,
+    import_starting: bool,
+    import_problem: Option<String>,
+    import_run: Option<Run>,
+    _import_follow: Option<Follow<Followed<RunFrame>>>,
+    _import_follow_task: Option<Task<()>>,
     focus: FocusHandle,
     wants_focus: bool,
     scroll: ScrollHandle,
@@ -232,6 +248,15 @@ impl FirstRun {
             now: None,
             permissions: None,
             allow_shown: false,
+            found: Vec::new(),
+            offer_skipped: false,
+            import_preview: Reading::NotYet,
+            import_picked: HashSet::new(),
+            import_starting: false,
+            import_problem: None,
+            import_run: None,
+            _import_follow: None,
+            _import_follow_task: None,
             focus: cx.focus_handle(),
             wants_focus: true,
             scroll: ScrollHandle::new(),
@@ -346,6 +371,229 @@ impl FirstRun {
     fn read(&mut self, cx: &mut Context<Self>) {
         self.read_accounts(cx);
         self.read_folders(cx);
+        // (Known places only, once: nothing here looks through the disk.)
+        if self.found.is_empty() {
+            self.run(|client| client.bot_import_offer(), |this, read, _| this.found = read.unwrap_or_default(), cx);
+        }
+    }
+
+    /// Skip for Now, on the welcome's offer (or on the in-card Choose step).
+    pub fn skip_offer(&mut self, cx: &mut Context<Self>) {
+        self.offer_skipped = true;
+        if self.step == Step::Import && self.import_run.is_none() {
+            self.show(Step::Welcome, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Bring Them Over, on the welcome's offer: stays inside the Welcome card (draft 09b).
+    pub fn take_offer(&mut self, cx: &mut Context<Self>) {
+        self.close_sign_in(cx);
+        self.import_problem = None;
+        self.import_run = None;
+        self.import_starting = false;
+        self.import_preview = Reading::NotYet;
+        self.show(Step::Import, cx);
+        let asked: Vec<Asked> = self
+            .found
+            .iter()
+            .map(|s| Asked { source: s.source.clone(), path: Some(s.path.clone()) })
+            .collect();
+        self.run(
+            move |client| client.bot_import_preview(&asked),
+            |this, read, _| match read {
+                Ok(preview) => {
+                    this.import_picked = preview
+                        .bots
+                        .iter()
+                        .filter(|b| b.selected && b.state != Standing::UpToDate)
+                        .map(|b| b.key.clone())
+                        .collect();
+                    this.import_preview = Reading::Ready(preview);
+                }
+                Err(error) => {
+                    this.import_preview = Reading::Failed(said(&error));
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Toggles whether a bot is brought over on the in-card Choose step (draft 09b).
+    pub fn toggle_import_bot(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.import_picked.remove(key) {
+            self.import_picked.insert(key.to_owned());
+        }
+        cx.notify();
+    }
+
+    /// Starts bringing the picked bots over inside the Welcome card (draft 09b → 09c).
+    pub fn start_import(&mut self, cx: &mut Context<Self>) {
+        if self.import_starting || self.import_run.is_some() {
+            return;
+        }
+        let Reading::Ready(preview) = &self.import_preview else { return };
+        let choices: Vec<Choice> = preview
+            .bots
+            .iter()
+            .filter(|b| self.import_picked.contains(&b.key))
+            .map(kuvo_box::bot_import::Bot::bring)
+            .collect();
+        if choices.is_empty() {
+            return;
+        }
+        let token = preview.token.clone();
+        self.import_starting = true;
+        self.import_problem = None;
+        self.run(
+            move |client| client.bot_import_apply(&token, &choices, true),
+            |this, read, cx| {
+                this.import_starting = false;
+                match read {
+                    Ok(run) => {
+                        this.import_run = Some(run);
+                        this.follow_import_run(cx);
+                    }
+                    Err(error) => {
+                        this.import_problem = Some(said(&error));
+                    }
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Retries a single failed bot inside the First Run card.
+    pub fn retry_import_bot(&mut self, key: String, cx: &mut Context<Self>) {
+        self.import_problem = None;
+        self.run(
+            move |client| client.bot_import_retry(&key),
+            |this, read, cx| match read {
+                Ok(run) => {
+                    this.import_run = Some(run);
+                    this.follow_import_run(cx);
+                }
+                Err(error) => {
+                    this.import_problem = Some(said(&error));
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Refreshes the in-card import run (used by tests/shots when driving stand-in state).
+    pub fn refresh_import_run(&mut self, cx: &mut Context<Self>) {
+        self.run(
+            |client| client.bot_import_run(false),
+            |this, read, _| {
+                if let Ok(Some(run)) = read {
+                    this.import_run = Some(run);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// The current in-card import run, if one has started.
+    pub fn import_run(&self) -> Option<&Run> {
+        self.import_run.as_ref()
+    }
+
+    /// Continue on the in-card Done step (draft 09d): clears the run on the box and moves on.
+    pub fn finish_import(&mut self, cx: &mut Context<Self>) {
+        if self.import_run.as_ref().is_some_and(|r| r.state == RunState::Running) {
+            return;
+        }
+        self._import_follow = None;
+        self._import_follow_task = None;
+        self.import_run = None;
+        self.offer_skipped = true;
+        self.run(|client| client.bot_import_done(), |_, _, _| {}, cx);
+        self.show(Step::Agents, cx);
+    }
+
+    fn follow_import_run(&mut self, cx: &mut Context<Self>) {
+        if !self.live {
+            return;
+        }
+        if self._import_follow.is_some() {
+            return;
+        }
+        let follow = self.client.follow_bot_import_run();
+        let updates = follow.updates().clone();
+        self._import_follow = Some(follow);
+        self._import_follow_task = Some(cx.spawn(async move |this, cx| {
+            while let Ok(frame) = updates.recv().await {
+                let alive = this
+                    .update(cx, |this, cx| {
+                        if let Followed::Now(frame) = frame
+                            && let Some(run) = frame.run
+                        {
+                            this.import_run = Some(run);
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn found_names_and_here(&self) -> (String, String) {
+        let names: Vec<&str> = self.found.iter().map(|source| source.name.as_str()).collect();
+        let named = match names.as_slice() {
+            [one] => (*one).to_owned(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+            [] => String::new(),
+        };
+        let here = if self.client.here() && cfg!(target_os = "macos") { "this Mac".to_owned() } else { self.box_name.to_string() };
+        (named, here)
+    }
+
+    /// The welcome's offer to bring bots over: other bot apps found here, until skipped.
+    fn import_offer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.found.is_empty() || self.offer_skipped {
+            return None;
+        }
+        let c = cx.theme().colors.clone();
+        let (named, here) = self.found_names_and_here();
+        Some(
+            div()
+                .debug_selector(|| "first-run-import".into())
+                .flex()
+                .items_start()
+                .gap(space::S3)
+                .px(space::S4)
+                .py(space::S3)
+                .rounded(radius::POPOVER)
+                .border_1()
+                .border_color(c.border)
+                .bg(c.card)
+                .child(icon_tile(IconName::Bot, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(space::S0_5)
+                        .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(format!("We found {named} on {here}")))
+                        .child(
+                            div()
+                                .pt(space::S2)
+                                .flex()
+                                .items_center()
+                                .gap(space::S2)
+                                // (A real button: an arrow on a quiet one read as skipping it.)
+                                .child(div().debug_selector(|| "first-run-import-go".into()).child(Button::new("first-run-import-go", "Bring Them Over").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.take_offer(cx)))))
+                                .child(div().debug_selector(|| "first-run-import-skip".into()).child(Button::new("first-run-import-skip", "Skip for Now").ghost().quiet().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.skip_offer(cx))))),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The accounts, and with them the models offered (a sign-in changes both).
@@ -538,6 +786,10 @@ impl FirstRun {
             // (Once the box has said its accounts and models, or that it can't: whether the next
             // step is passed over goes by them.)
             Step::Welcome => self.box_state == BoxState::Connected && !self.settling(),
+            Step::Import => match &self.import_run {
+                Some(run) => run.state != RunState::Running,
+                None => !self.import_picked.is_empty() && !self.import_starting,
+            },
             Step::Agents | Step::Keys => true,
             // (Once nothing is asked about: else Not Now is the way on.)
             Step::Allow => !self.permissions.as_ref().is_some_and(|permissions| permissions.read(cx).asks()),
@@ -567,6 +819,11 @@ impl FirstRun {
                 self.close_sign_in(cx);
                 self.show(Step::Agents, cx)
             }
+            Step::Import => match &self.import_run {
+                Some(run) if run.state != RunState::Running => self.finish_import(cx),
+                Some(_) => {}
+                None => self.start_import(cx),
+            },
             Step::Agents => {
                 self.close_sign_in(cx);
                 let next = self.after_agents(cx);
@@ -594,6 +851,11 @@ impl FirstRun {
         }
         match self.step {
             Step::Welcome => {}
+            Step::Import => {
+                if self.import_run.is_none() {
+                    self.skip_offer(cx);
+                }
+            }
             Step::Agents => {
                 self.close_sign_in(cx);
                 self.show(Step::Welcome, cx);
@@ -1004,6 +1266,207 @@ impl FirstRun {
         div().id("first-run-body").debug_selector(|| "first-run-body".into()).min_h_0().flex().flex_col().gap(space::S4).overflow_y_scroll().track_scroll(&self.scroll).children(children).into_any_element()
     }
 
+    // MARK: In-card bot import (drafts 09b–09d)
+
+    fn import_step(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let c = cx.theme().colors.clone();
+        if let Some(run) = &self.import_run {
+            let running = run.state == RunState::Running;
+            let mut body: Vec<AnyElement> = Vec::new();
+            if let Some(why) = &self.import_problem {
+                body.push(kuvo_ui::Notice::said("first-run-import-problem", kuvo_ui::Tone::Error, why.clone()).into_any_element());
+            }
+            for group in &run.groups {
+                let rows: Vec<AnyElement> = group
+                    .bots
+                    .iter()
+                    .map(|bot| {
+                        let key = bot.key.clone();
+                        let selector = format!("first-run-import-run-{}", bot.key);
+                        let status: AnyElement = match bot.state {
+                            RunBotState::Imported | RunBotState::Updated => crate::bot_import::status_check(cx),
+                            RunBotState::Working => div()
+                                .flex()
+                                .items_center()
+                                .gap(space::S1_5)
+                                .child(spinner(SharedString::from(format!("fr-spin-{}", bot.key)), IconSize::XSmall, c.accent))
+                                .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child("Working…"))
+                                .into_any_element(),
+                            RunBotState::Waiting => div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("Waiting").into_any_element(),
+                            RunBotState::Failed | RunBotState::Other => {
+                                let retry_key = key.clone();
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::S2)
+                                    .child(crate::bot_import::status_error(cx))
+                                    .when(!running, |d| {
+                                        d.child(
+                                            Button::new(SharedString::from(format!("fr-retry-{}", retry_key)), "Try Again")
+                                                .size(ButtonSize::Small)
+                                                .on_click(cx.listener(move |this, _, _, cx| this.retry_import_bot(retry_key.clone(), cx))),
+                                        )
+                                    })
+                                    .into_any_element()
+                            }
+                        };
+                        let name_col: AnyElement = if bot.state == RunBotState::Failed
+                            && let Some(reason) = &bot.reason
+                        {
+                            two_lines(bot.name.clone(), reason.clone(), c.danger, cx).into_any_element()
+                        } else {
+                            div().flex_1().min_w_0().text_ui(TypeSize::Small).medium().text_color(c.text).truncate().child(bot.name.clone()).into_any_element()
+                        };
+                        div()
+                            .debug_selector(move || selector)
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .px(px(14.))
+                            .py(px(9.))
+                            .child(crate::bot_import::bot_face(&bot.key, bot.look.as_ref(), px(28.)))
+                            .child(name_col)
+                            .child(status)
+                            .into_any_element()
+                    })
+                    .collect();
+                body.push(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(div().text_ui(TypeSize::Caption).medium().text_color(c.text_muted).child(group.name.clone()))
+                        .child(list(rows, cx))
+                        .into_any_element(),
+                );
+            }
+            if !running
+                && let Some(note) = &run.first_run_note
+            {
+                body.push(div().debug_selector(|| "first-run-import-note".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(note.clone()).into_any_element());
+            }
+            let subtitle = run.first_run_subtitle.as_deref().unwrap_or(&run.subtitle);
+            let mut out = vec![heading(&run.title, Some(subtitle), cx), self.body(body)];
+            if !running {
+                out.push(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .pt(space::S1)
+                        .child(div().flex_1())
+                        .child(
+                            div().debug_selector(|| "first-run-import-continue".into()).child(
+                                Button::new("first-run-import-continue", "Continue")
+                                    .primary()
+                                    .shortcut("↵")
+                                    .size(ButtonSize::Medium)
+                                    .on_click(cx.listener(|this, _, _, cx| this.finish_import(cx))),
+                            ),
+                        )
+                        .into_any_element(),
+                );
+            }
+            return out;
+        }
+
+        // 09b: Choose inside Welcome card
+        let (named, here) = self.found_names_and_here();
+        let subtitle = if named.is_empty() {
+            format!("On {here}. Nothing there is changed.")
+        } else {
+            format!("From {named} on {here}. Nothing there is changed.")
+        };
+        let mut body: Vec<AnyElement> = Vec::new();
+        if let Some(why) = &self.import_problem {
+            body.push(kuvo_ui::Notice::said("first-run-import-problem", kuvo_ui::Tone::Error, why.clone()).into_any_element());
+        }
+        let mut picked_new = 0usize;
+        let mut picked_updates = 0usize;
+        match &self.import_preview {
+            Reading::NotYet => body.push(waiting("first-run-import-reading", "Looking through your bots…", cx)),
+            Reading::Failed(why) => body.push(kuvo_ui::Notice::said("first-run-import-failed", kuvo_ui::Tone::Error, why.clone()).into_any_element()),
+            Reading::Ready(preview) => {
+                for group in &preview.groups {
+                    let active: Vec<&kuvo_box::bot_import::Bot> = group.bots.iter().filter(|b| b.state != Standing::UpToDate).collect();
+                    if active.is_empty() {
+                        continue;
+                    }
+                    let rows: Vec<AnyElement> = active
+                        .iter()
+                        .map(|bot| {
+                            let on = self.import_picked.contains(&bot.key);
+                            if on {
+                                if bot.existing_bot.is_some() {
+                                    picked_updates += 1;
+                                } else {
+                                    picked_new += 1;
+                                }
+                            }
+                            let key = bot.key.clone();
+                            let selector = format!("first-run-import-pick-{}", bot.key);
+                            let summary = bot.chips.join(" · ");
+                            let this = cx.entity().downgrade();
+                            div()
+                                .debug_selector(move || selector)
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .px(px(14.))
+                                .py(px(9.))
+                                .child(crate::bot_import::bot_face(&bot.key, bot.look.as_ref(), px(28.)))
+                                .child(two_lines(bot.name.clone(), summary, c.text_muted, cx))
+                                .child(
+                                    Switch::new(SharedString::from(format!("fr-sw-{}", bot.key)), on)
+                                        .on_change(move |_, _, cx| {
+                                            let _ = this.update(cx, |this, cx| this.toggle_import_bot(&key, cx));
+                                        }),
+                                )
+                                .into_any_element()
+                        })
+                        .collect();
+                    let heading = group.choose_title.as_deref().unwrap_or(&group.title).to_owned();
+                    body.push(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(div().text_ui(TypeSize::Caption).medium().text_color(c.text_muted).child(heading))
+                            .child(list(rows, cx))
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+        let bring_label = crate::bot_import::bring_words(picked_new, picked_updates);
+        let foot = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .pt(space::S1)
+            .child(
+                div().debug_selector(|| "first-run-import-choose-skip".into()).child(
+                    Button::new("first-run-import-choose-skip", "Skip for Now")
+                        .ghost()
+                        .size(ButtonSize::Medium)
+                        .on_click(cx.listener(|this, _, _, cx| this.skip_offer(cx))),
+                ),
+            )
+            .child(div().flex_1())
+            .child(
+                div().debug_selector(|| "first-run-import-go-now".into()).child(
+                    Button::new("first-run-import-go-now", bring_label)
+                        .primary()
+                        .size(ButtonSize::Medium)
+                        .loading(self.import_starting)
+                        .disabled(picked_new + picked_updates == 0 || self.import_starting)
+                        .on_click(cx.listener(|this, _, _, cx| this.start_import(cx))),
+                ),
+            )
+            .into_any_element();
+        vec![heading("Bring Your Bots Over", Some(&subtitle), cx), self.body(body), foot]
+    }
+
     // MARK: Welcome
 
     fn welcome(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1020,6 +1483,7 @@ impl FirstRun {
                 body.extend(self.agent_rows(&welcome, cx));
             }
             let next = welcome.next.clone();
+            body.extend(self.import_offer(cx));
             return vec![heading(&welcome.title, welcome.line.as_deref(), cx), self.body(body), self.foot_as(false, next.label.into(), next.quiet, cx)];
         }
         // (A box before #5629 says no rows: what's signed in already, where that's all a session
@@ -1042,6 +1506,7 @@ impl FirstRun {
                     .into_any_element(),
             ], cx));
         }
+        body.extend(self.import_offer(cx));
         vec![heading("Welcome to Kuvo", None, cx), self.body(body), self.foot(false, "Get Started", cx)]
     }
 
@@ -1552,6 +2017,7 @@ impl Render for FirstRun {
         } else {
             match self.step {
                 Step::Welcome => self.welcome(cx),
+                Step::Import => self.import_step(cx),
                 Step::Agents => self.agents(cx),
                 Step::Keys => self.keys_step(cx),
                 Step::Allow => self.allow_step(cx),

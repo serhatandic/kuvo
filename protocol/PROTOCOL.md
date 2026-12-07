@@ -1212,6 +1212,15 @@ What a client must know that the routes don't say.
   With `bots.primary.dismiss`, `primaryOnboardingDone` is optional: true stays true, false means
   still getting started, absence means unknown or no primary. Dismiss with
   `PATCH kuvo/bots/<id>` and `{"onboardingDismissed":true}`, including ordinary held edits.
+- **Bringing bots over** (`bots.import`, [contract](../docs/architecture/bot-import.md)). Ask the
+  computer holding the source, never another. A client draws the box's groups, chips, notes, faces
+  and states as they come and sends only the person's choices; on `reason: "previewExpired"` it
+  previews again, applying at once only if the new preview is the same. `POST kuvo/bot-import/apply`
+  starts a background run kept by the box and returns immediately (`409` if one is already running);
+  follow it on `GET kuvo/bot-import/run/events`, check or resume with `GET kuvo/bot-import/run?open=1`
+  (clears an already-seen finished run), retry one failed bot with `POST kuvo/bot-import/run/retry`,
+  and finish with `POST kuvo/bot-import/run/done`. Live missing Vault keys are computed by the box
+  on every run snapshot and on `GET kuvo/bot-import/reminders` (`bots.import.reminders`).
 - **Vault.** Each box keeps its own vault, and nothing is synced. No answer an agent can get holds a
   value: the box fills an item into a page, a command's environment or a temporary file. The vault's
   files are signed and counted by generation; one that goes back pauses agents' use.

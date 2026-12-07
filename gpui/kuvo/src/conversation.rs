@@ -85,6 +85,14 @@ struct QueueMove {
     before: bool,
 }
 
+/// What an imported bot still needs, drawn as one quiet line above its chat composer until done
+/// or dismissed (draft 07).
+pub struct ImportReminderBar {
+    pub reminder: kuvo_box::bot_import::Reminder,
+    pub on_key: Rc<dyn Fn(kuvo_box::bot_import::Need, &mut Window, &mut App)>,
+    pub on_dismiss: Rc<dyn Fn(String, &mut Window, &mut App)>,
+}
+
 /// What's wrong, said over the conversation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
@@ -244,6 +252,8 @@ pub struct ConversationView {
     plan_ending: Option<String>,
     /// The list put away with its ×, while its box hears it (its id).
     plan_put_away: Option<String>,
+    /// What an imported bot still needs (one quiet line above its composer).
+    import_reminder: Option<ImportReminderBar>,
 }
 
 actions!(plan_dock, [TogglePlan]);
@@ -373,6 +383,7 @@ impl ConversationView {
             plan_collapsed: false,
             plan_ending: None,
             plan_put_away: None,
+            import_reminder: None,
             _waking: None,
         };
         view._waking = Some(cx.observe(&view.waking, |_, _, cx| cx.notify()));
@@ -607,6 +618,63 @@ impl ConversationView {
 
     pub fn refuses(&self) -> Option<&Refuses> {
         self.refuses.as_ref()
+    }
+
+    /// Sets the quiet 1-line import reminder bar shown above an imported bot's composer.
+    pub fn set_import_reminder(&mut self, bar: Option<ImportReminderBar>, cx: &mut Context<Self>) {
+        self.import_reminder = bar;
+        cx.notify();
+    }
+
+    /// The imported bot's reminder shown above the composer, if any.
+    pub fn import_reminder(&self) -> Option<&kuvo_box::bot_import::Reminder> {
+        self.import_reminder.as_ref().map(|bar| &bar.reminder)
+    }
+
+    /// Quiet 1-line bar above the bot chat composer: small need buttons + dismiss × (draft 07).
+    fn import_reminder_view(&self, cx: &App) -> Option<AnyElement> {
+        let bar = self.import_reminder.as_ref()?;
+        let open: Vec<&kuvo_box::bot_import::Need> = bar.reminder.items.iter().filter(|n| !n.done() && n.kind == "key").collect();
+        if open.is_empty() {
+            return None;
+        }
+        let buttons: Vec<AnyElement> = open
+            .into_iter()
+            .enumerate()
+            .map(|(ix, need)| {
+                let id = format!("chat-need-{ix}");
+                let label = need.button_label();
+                let on_key = bar.on_key.clone();
+                let need_owned = need.clone();
+                crate::bot_import::need_button(id, label, move |_, window, cx| on_key(need_owned.clone(), window, cx), cx)
+            })
+            .collect();
+        let on_dismiss = bar.on_dismiss.clone();
+        let bot_id = bar.reminder.bot.clone();
+        Some(
+            div()
+                .debug_selector(|| "chat-needs-line".into())
+                .w_full()
+                .pb(space::S2)
+                .px(space::S1)
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap(space::S2)
+                .children(buttons)
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .debug_selector(|| "chat-reminder-dismiss".into())
+                        .child(
+                            Button::icon_only("chat-reminder-dismiss", IconName::Close, "Dismiss")
+                                .ghost()
+                                .size(ButtonSize::Small)
+                                .on_click(move |_, window, cx| on_dismiss(bot_id.clone(), window, cx)),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// In the composer's place, for a subagent that takes no messages: why, in its box's words, and
@@ -2868,6 +2936,7 @@ impl ConversationView {
             }
             over.extend(self.plan_dock(cx));
             over.extend(self.queue_view(cx));
+            over.extend(self.import_reminder_view(cx));
             let in_place = if asking && !beside {
                 Some(self.asks.clone().into_any_element())
             } else {
