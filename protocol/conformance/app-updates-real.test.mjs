@@ -91,6 +91,9 @@ async function withApps(t, options) {
   // (The real times: two minutes to open, a minute between tries.)
   const pc = await computer(t, { version: released, ...options, env: { KUVO_TEST_APP_PROVES: "", KUVO_TEST_APP_RETRIES: "", KUVO_TEST_APP_SETTLES: "" } });
   write(path.join(pc.home, "desktop/settings.json"), JSON.stringify({ welcomed: true, quitNoteSeen: true, place: { computers: { nearest: { area: "settings", settings: "yours/updates", picked: { settings: "yours/updates" } } } } }));
+  // What says to the app that its computer's Kuvo is set up here. (Nothing runs it: the test started the box.)
+  for (const [name, bytes] of windows ? [["kuvo-box.exe", fs.readFileSync(boxBinary().file)]] : [["kuvo-start", "#!/bin/sh\nexit 1\n"]]) write(path.join(pc.home, "bin", name), bytes, { mode: 0o700 });
+  write(path.join(pc.home, "box/kind"), "machine\n");
   const user = path.dirname(pc.home);
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("KUVO_"))), HOME: user, USERPROFILE: user, XDG_CONFIG_HOME: "", XDG_DATA_HOME: "", XDG_CACHE_HOME: "", XDG_STATE_HOME: "" };
   for (const [name, value] of Object.entries(env)) if (value === "") delete env[name];
