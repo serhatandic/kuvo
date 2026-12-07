@@ -64,6 +64,11 @@ pub struct SessionHeader {
     listed_model: Option<std::sync::Arc<Value>>,
 }
 
+/// A conversation's rows as its to-do list is read from them (`SessionStore::todo_rows`): the
+/// agent's rows that may hold its to-do steps, the places its turns ended, and the places of its
+/// rows with a tool step.
+pub type TodoRows = (Vec<(i64, Value)>, Vec<i64>, Vec<i64>);
+
 impl SessionHeader {
     pub fn id(&self) -> &str {
         &self.id
@@ -647,10 +652,12 @@ impl SessionStore {
     }
 
     /// The agent's rows of a conversation that may hold its to-do steps, oldest first, each with
-    /// its place, and the places of the turns' ends (its `idle` rows) after the first of them:
+    /// its place; the places of the turns' ends (its `idle` rows) after the first of them; and the
+    /// place of each tool step of the agent's after it, once for each (which turns did any work,
+    /// and how many steps since):
     /// the list is read from these alone (`kuvo_store::todos`), not from every row. None where it
     /// isn't kept here.
-    pub async fn todo_rows(&self, id: &str) -> io::Result<Option<(Vec<(i64, Value)>, Vec<i64>)>> {
+    pub async fn todo_rows(&self, id: &str) -> io::Result<Option<TodoRows>> {
         self.prepare(id).await;
         let Some(folder) = self.folder(id) else {
             return Ok(None);
@@ -676,7 +683,16 @@ impl SessionStore {
                     .collect();
                 let first = rows.first().map_or(i64::MAX, |(at, _)| *at);
                 let ends = all.iter().enumerate().filter(|(at, row)| *at as i64 > first && row["type"] == "idle").map(|(at, _)| at as i64).collect();
-                return Ok(Some((rows, ends)));
+                let worked = all
+                    .iter()
+                    .enumerate()
+                    .filter(|(at, row)| *at as i64 > first && row["type"] == "assistant")
+                    .flat_map(|(at, row)| {
+                        let tools = row["content"].as_array().map_or(0, |parts| parts.iter().filter(|part| part["type"] == "tool").count());
+                        std::iter::repeat_n(at as i64, tools)
+                    })
+                    .collect();
+                return Ok(Some((rows, ends, worked)));
             }
             let db = sqlite::open_agent_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
             let like = kuvo_store::todos::NAMES
@@ -697,6 +713,7 @@ impl SessionStore {
                 rows.push((position, serde_json::from_str::<Value>(&body)?));
             }
             let mut ends = Vec::new();
+            let mut worked = Vec::new();
             if let Some((first, _)) = rows.first() {
                 let mut query = db
                     .prepare("SELECT position FROM message WHERE position > ?1 AND json_extract(body, '$.type') = 'idle' ORDER BY position ASC")
@@ -705,8 +722,17 @@ impl SessionStore {
                 while let Some(row) = found.next().map_err(io::Error::other)? {
                     ends.push(row.get(0).map_err(io::Error::other)?);
                 }
+                let mut query = db
+                    .prepare("SELECT position, (SELECT count(*) FROM json_each(body, '$.content') WHERE json_extract(value, '$.type') = 'tool') FROM message WHERE position > ?1 AND json_extract(body, '$.type') = 'assistant' ORDER BY position ASC")
+                    .map_err(io::Error::other)?;
+                let mut found = query.query([first]).map_err(io::Error::other)?;
+                while let Some(row) = found.next().map_err(io::Error::other)? {
+                    let position: i64 = row.get(0).map_err(io::Error::other)?;
+                    let tools: i64 = row.get(1).map_err(io::Error::other)?;
+                    worked.extend(std::iter::repeat_n(position, tools.max(0) as usize));
+                }
             }
-            Ok(Some((rows, ends)))
+            Ok(Some((rows, ends, worked)))
         })
         .await?
     }

@@ -298,10 +298,122 @@ fn created_number(state: &Value) -> Option<String> {
     (!number.is_empty()).then_some(number)
 }
 
+/// What an agent is told of its to-do list, the same for every agent: ahead of each turn's message
+/// with its open items (`open_note`), and once in a long turn that left it untouched
+/// (`STEPS_UNTOUCHED`, as one of Kuvo's own tools answers).
+pub const KEEP_UP: &str = "If anything on your to-do list has changed, bring it up to date first: tick each item as soon as it's done, and drop what no longer applies.";
+
+/// How many tool steps a turn takes with items open and its list untouched before it's told
+/// [`KEEP_UP`] once.
+pub const STEPS_UNTOUCHED: usize = 20;
+
+/// A conversation's list as its agent left it, with items still open: each open item, with when it
+/// last changed (ms; none where its row says no time), and the place of the last step that changed
+/// the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Open {
+    pub items: Vec<(Item, Option<i64>)>,
+    pub changed: i64,
+}
+
+/// The list the kept `rows` leave (the agent's, oldest first, each with its place: as a store
+/// reads them for the list), where it has items open; none where it has none.
+pub fn open(rows: &[(i64, Value)]) -> Option<Open> {
+    let mut fold = Fold::default();
+    let mut changed_at: Vec<(String, Option<i64>)> = Vec::new();
+    let mut changed = None;
+    for (position, row) in rows.iter().filter(|(_, row)| row["type"] == "assistant") {
+        let when = row["time"]["created"].as_f64().map(|at| at as i64);
+        for step in row["content"].as_array().into_iter().flatten().filter(|step| step["type"] == "tool") {
+            let before = fold.items();
+            let change = fold.take(step["name"].as_str().unwrap_or_default(), &step["state"]);
+            if change == Change::None {
+                continue;
+            }
+            if change == Change::Began {
+                changed_at.clear();
+            }
+            changed = Some(*position);
+            for item in fold.items().into_iter().filter(|item| !before.contains(item)) {
+                changed_at.retain(|(title, _)| *title != item.title);
+                changed_at.push((item.title, when));
+            }
+        }
+    }
+    let items: Vec<(Item, Option<i64>)> = fold
+        .items()
+        .into_iter()
+        .filter(|item| item.state != State::Done)
+        .map(|item| {
+            let when = changed_at.iter().find(|(title, _)| *title == item.title).and_then(|(_, when)| *when);
+            (item, when)
+        })
+        .collect();
+    (!items.is_empty()).then(|| Open { items, changed: changed.unwrap_or_default() })
+}
+
+/// What's said ahead of a turn's message where its list has items open (`now`, ms): each open item
+/// with where it stands and how long ago it last changed, then [`KEEP_UP`].
+pub fn open_note(open: &Open, now: i64) -> String {
+    let lines: Vec<String> = open
+        .items
+        .iter()
+        .map(|(item, when)| {
+            let stands = match (item.state, item.blocked) {
+                (_, true) => "Blocked",
+                (State::InProgress, _) => "In progress",
+                _ => "Not started",
+            };
+            let ago = when.map(|when| format!(" (changed {})", ago(now.saturating_sub(when)))).unwrap_or_default();
+            format!("- {stands}: {}{ago}", item.title)
+        })
+        .collect();
+    format!("<system-reminder>\nYour to-do list has these items open:\n{}\n{KEEP_UP}\n</system-reminder>", lines.join("\n"))
+}
+
+/// What's added once to one of Kuvo's tools' answers in a long turn that left the list untouched.
+pub fn untouched_note() -> String {
+    format!("<system-reminder>\n{KEEP_UP}\n</system-reminder>")
+}
+
+/// How long ago, in words: "just now", "5 minutes ago", "2 hours ago", "3 days ago".
+fn ago(ms: i64) -> String {
+    let minutes = ms / 60_000;
+    let (count, unit) = match minutes {
+        ..1 => return "just now".into(),
+        1..60 => (minutes, "minute"),
+        60..1440 => (minutes / 60, "hour"),
+        _ => (minutes / 1440, "day"),
+    };
+    format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_open_list_is_said_with_each_item_and_how_long_ago_it_changed() {
+        let row = |at: i64, todos: Value| (at, json!({"type": "assistant", "time": {"created": at * 60_000}, "content": [
+            {"type": "tool", "name": "todowrite", "state": {"status": "completed", "input": {"todos": todos}}}]}));
+        let rows = vec![
+            row(1, json!([{"content": "Check telemetry", "status": "in_progress"}, {"content": "Merge", "status": "pending"}, {"content": "Wait", "status": "blocked"}])),
+            row(30, json!([{"content": "Check telemetry", "status": "in_progress"}, {"content": "Merge", "status": "in_progress"}, {"content": "Wait", "status": "blocked"}])),
+        ];
+        let open = open(&rows).expect("items open");
+        assert_eq!(open.changed, 30);
+        assert_eq!(
+            open_note(&open, 90 * 60_000),
+            format!("<system-reminder>\nYour to-do list has these items open:\n- In progress: Check telemetry (changed 1 hour ago)\n- In progress: Merge (changed 1 hour ago)\n- Blocked: Wait (changed 1 hour ago)\n{KEEP_UP}\n</system-reminder>")
+        );
+        assert_eq!(open_note(&open, 31 * 60_000).lines().nth(3), Some("- In progress: Merge (changed 1 minute ago)"));
+        assert_eq!(open_note(&open, 30 * 60_000 + 5_000).lines().nth(2), Some("- In progress: Check telemetry (changed 29 minutes ago)"));
+        // Every item done: nothing open, nothing said.
+        let all_done = vec![row(40, json!([{"content": "Check telemetry", "status": "completed"}]))];
+        assert_eq!(super::open(&all_done), None);
+        assert_eq!(super::open(&[]), None);
+    }
 
     fn done(input: Value) -> Value {
         json!({"status": "completed", "input": input})

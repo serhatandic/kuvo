@@ -725,6 +725,14 @@ OpenCode's `todowrite`, Gemini's `write_todos`, Cursor's `todo_write`) and Kuvo'
   when one is written whose items don't go on from the open one (or that one was all done).
 - `session.plan.updated` on its events says to read the page again.
 - A client from before draws no list: these steps are no longer rows (#5627).
+- The box keeps it from going stale: a card on screen is never older than the last turn that did
+  any work. Every turn's message reaches the agent with its open items ahead of it (where it
+  stands, how long ago it changed) and one line asking it to bring the list up to date, every
+  agent alike; never kept in the transcript. A turn that takes 20 tool steps with items open and
+  the list untouched gets that line once more, in one of Kuvo's own tools' answers. A turn that
+  took a tool step and ended without changing the list folds it to `row` as it ends; one that only
+  answered in words leaves it. The agent's next update brings it back. A client reads only
+  `shows`.
 
 ### A computer that isn't answering
 

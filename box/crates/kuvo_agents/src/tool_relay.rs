@@ -257,6 +257,11 @@ struct State {
     native: Option<Arc<dyn NativeTools>>,
     native_calls: HashMap<(String, String, String), CancellationToken>,
     integrations: integrations::IntegrationSessions,
+    /// Where the conversations' to-do lists are read, for the one reminder a long turn that left
+    /// its list untouched gets (`kuvo_store::todos::untouched_note`), and the list each
+    /// conversation was last reminded of (where it last changed).
+    todos: Option<crate::session_store::SessionStore>,
+    todo_reminded: HashMap<String, i64>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -325,6 +330,33 @@ impl ToolRelay {
     /// one sequence; zero is reserved for the resident's engine.
     pub fn allocate_holder(&self) -> Holder {
         self.0.next_holder.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Reads the conversations' to-do lists from `store`: a long turn that leaves an open list
+    /// untouched is reminded once, in one of Kuvo's own tools' answers.
+    pub fn set_sessions(&self, store: crate::session_store::SessionStore) {
+        self.state().todos = Some(store);
+    }
+
+    /// What one of Kuvo's own tools adds to its answer to `session`: once, where its turn has taken
+    /// `STEPS_UNTOUCHED` tool steps with items open and its list untouched; not again until the
+    /// list changes.
+    async fn todo_reminder(&self, session: &str) -> Option<String> {
+        use kuvo_store::todos;
+        let store = self.state().todos.clone()?;
+        let (rows, ends, worked) = store.todo_rows(session).await.ok()??;
+        let open = todos::open(&rows)?;
+        // (This turn's steps since the list last changed: from its change, or its turn's start.)
+        let since = ends.iter().copied().max().unwrap_or(open.changed).max(open.changed);
+        if worked.iter().filter(|at| **at > since).count() < todos::STEPS_UNTOUCHED {
+            return None;
+        }
+        let mut state = self.state();
+        if state.todo_reminded.get(session) == Some(&open.changed) {
+            return None;
+        }
+        state.todo_reminded.insert(session.to_owned(), open.changed);
+        Some(todos::untouched_note())
     }
 
     pub fn set_timing(&self, timing: RelayTiming) {
@@ -901,7 +933,16 @@ impl ToolRelay {
                             return json!({"jsonrpc":"2.0","id":id,"result":result});
                         }
                         let initializing = message["method"] == "initialize";
+                        let call = message["method"] == "tools/call";
                         let mut answer = native.request(caller.as_deref(), session != ENGINE_SESSION, message, cancel.clone(), progress).await;
+                        if call
+                            && let Some(caller) = caller.as_deref()
+                            && answer["result"]["content"].is_array()
+                            && let Some(note) = relay.todo_reminder(caller).await
+                            && let Some(content) = answer["result"]["content"].as_array_mut()
+                        {
+                            content.push(json!({"type": "text", "text": note}));
+                        }
                         if initializing && !exclusive && answer["result"].is_object() {
                             answer["result"]["capabilities"]["tools"]["listChanged"] = json!(true);
                             let note = answer["result"]["instructions"].as_str().unwrap_or_default();

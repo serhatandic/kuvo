@@ -33,7 +33,7 @@ pub enum Shows {
     /// Over the composer, changing in place.
     Dock,
     /// Folded into one row in the transcript, after the message `at` (all done; put away; or a
-    /// later turn ended without bringing it up to date).
+    /// later turn did some work and ended without bringing it up to date).
     Row,
 }
 
@@ -89,8 +89,9 @@ pub struct Now<'a> {
 }
 
 /// The list the kept `rows` (the agent's, oldest first, each with its place) leave, with `ends`,
-/// the places its turns ended, and the lists before it; none where they hold no list.
-pub fn plan(rows: &[(i64, Value)], ends: &[i64], now: &Now<'_>) -> Option<Plan> {
+/// the places its turns ended, `worked`, the places of the agent's rows with a tool step, and the
+/// lists before it; none where they hold no list.
+pub fn plan(rows: &[(i64, Value)], ends: &[i64], worked: &[i64], now: &Now<'_>) -> Option<Plan> {
     let mut fold = Fold::default();
     let mut last: Option<(i64, &str, &str)> = None;
     let mut earlier = Vec::new();
@@ -102,7 +103,7 @@ pub fn plan(rows: &[(i64, Value)], ends: &[i64], now: &Now<'_>) -> Option<Plan> 
             // (A new list: the one before keeps its own row, where it last changed.)
             if change == Change::Began
                 && let Some(last) = last
-                && let Some(was) = list(&before, last, ends, None)
+                && let Some(was) = list(&before, last, ends, worked, None)
             {
                 earlier.push(was);
             }
@@ -111,14 +112,14 @@ pub fn plan(rows: &[(i64, Value)], ends: &[i64], now: &Now<'_>) -> Option<Plan> 
             }
         }
     }
-    let mut plan = list(&fold, last?, ends, Some(now))?;
+    let mut plan = list(&fold, last?, ends, worked, Some(now))?;
     plan.earlier = earlier;
     Some(plan)
 }
 
 /// One list as drawn: `fold`, last changed at `changed` (its place, message and step); `now`, how
 /// the conversation stands, for the list it's at (none: one before it, folded into its row).
-fn list(fold: &Fold, (changed, at, step): (i64, &str, &str), ends: &[i64], now: Option<&Now<'_>>) -> Option<Plan> {
+fn list(fold: &Fold, (changed, at, step): (i64, &str, &str), ends: &[i64], worked: &[i64], now: Option<&Now<'_>>) -> Option<Plan> {
     let working = now.is_some_and(|now| now.working);
     let items: Vec<Item> = fold
         .items()
@@ -138,9 +139,11 @@ fn list(fold: &Fold, (changed, at, step): (i64, &str, &str), ends: &[i64], now: 
     let done = items.iter().filter(|item| item.state == State::Done).count();
     let ended = done == total;
     let id = format!("{at}/{step}");
-    // A later turn that ended without bringing it up to date has left it behind: its own turn's
-    // end, then another's. (A message read while its own turn went on is no turn of its own.)
-    let left = ends.iter().filter(|end| **end > changed).count() >= 2;
+    // A later turn that did any work (a tool step) and ended without bringing it up to date has
+    // left it behind: it folds as that turn ends. One that only answered in words leaves it. (Its
+    // own turn ends first; a message read while a turn went on is no turn of its own.)
+    let after: Vec<i64> = ends.iter().copied().filter(|end| *end > changed).collect();
+    let left = after.windows(2).any(|turn| worked.iter().any(|at| *at > turn[0] && *at < turn[1]));
     let put_away = now.is_some_and(|now| now.dismissed == Some(id.as_str()));
     let shows = if now.is_none() || ended || left || put_away { Shows::Row } else { Shows::Dock };
     let under_way: Vec<&Item> = items.iter().filter(|item| item.state == State::InProgress).collect();
@@ -201,7 +204,7 @@ impl crate::Engine {
     /// by the coding agents here).
     pub async fn plan(&self, session: &str) -> Option<Plan> {
         let source = self.agent_source()?;
-        let (rows, ends) = source.todo_rows(session).await.ok()??;
+        let (rows, ends, worked) = source.todo_rows(session).await.ok()??;
         if rows.is_empty() {
             return None;
         }
@@ -209,7 +212,7 @@ impl crate::Engine {
         let asking = source.waiting().is_some_and(|waiting| waiting.borrow().iter().any(|ask| ask.session == session));
         let header = source.session(session).await.ok().flatten();
         let dismissed = header.as_ref().and_then(|header| header.get("metadata")?.get("kuvo")?.get(DISMISSED)?.as_str());
-        plan(&rows, &ends, &Now { working: running && !asking, running, dismissed })
+        plan(&rows, &ends, &worked, &Now { working: running && !asking, running, dismissed })
     }
 
     /// Puts away the list `id` (the dock's ×): it folds to its row in the transcript. Whether it was
@@ -259,22 +262,22 @@ mod tests {
 
     #[test]
     fn a_running_list_says_how_far_it_is_and_what_it_does() {
-        let plan = plan(&[turn("msg_1", vec![step("call_1", "todowrite", five(&[3], 3))])], &[], &WORKING).unwrap();
+        let plan = plan(&[turn("msg_1", vec![step("call_1", "todowrite", five(&[3], 3))])], &[], &[], &WORKING).unwrap();
         assert_eq!((plan.title.as_str(), plan.short.as_str(), plan.line.as_str(), plan.count.as_str()), ("3 of 5 · Doing step 3", "3/5", "3/5 · Doing step 3", "3 of 5"));
         assert_eq!((plan.shows, plan.stale, plan.more.as_deref()), (Shows::Dock, false, None));
         assert_eq!((plan.at.as_str(), plan.id.as_str()), ("msg_1", "msg_1/call_1"));
-        let two = super::plan(&[turn("msg_1", vec![step("call_1", "todowrite", five(&[3, 4], 3))])], &[], &WORKING).unwrap();
+        let two = super::plan(&[turn("msg_1", vec![step("call_1", "todowrite", five(&[3, 4], 3))])], &[], &[], &WORKING).unwrap();
         assert_eq!(two.title, "3 of 5 · Doing step 3 (+1)");
     }
 
     #[test]
     fn a_stopped_turn_leaves_nothing_under_way_and_offers_to_put_it_away() {
         let stopped = Now { working: false, running: false, dismissed: None };
-        let plan = plan(&[turn("msg_1", vec![step("call_1", "todowrite", five(&[3], 3))])], &[2], &stopped).unwrap();
+        let plan = plan(&[turn("msg_1", vec![step("call_1", "todowrite", five(&[3], 3))])], &[2], &[], &stopped).unwrap();
         assert!(plan.items.iter().all(|item| item.state != State::InProgress));
         assert_eq!((plan.title.as_str(), plan.shows, plan.stale), ("3 of 5 done", Shows::Dock, true));
         let asking = Now { working: false, running: true, dismissed: None };
-        let plan = super::plan(&[turn("msg_1", vec![step("call_1", "todowrite", five(&[3], 3))])], &[], &asking).unwrap();
+        let plan = super::plan(&[turn("msg_1", vec![step("call_1", "todowrite", five(&[3], 3))])], &[], &[], &asking).unwrap();
         assert!(plan.items.iter().all(|item| item.state != State::InProgress));
         assert!(!plan.stale);
     }
@@ -282,29 +285,35 @@ mod tests {
     #[test]
     fn a_list_all_done_or_left_behind_folds_to_its_row() {
         let rows = [turn("msg_1", vec![step("call_1", "todowrite", five(&[], 5))])];
-        let plan = plan(&rows, &[], &WORKING).unwrap();
+        let plan = plan(&rows, &[], &[], &WORKING).unwrap();
         assert_eq!((plan.shows, plan.title.as_str(), plan.row.as_str()), (Shows::Row, "5 of 5", "Plan · 5 of 5 done"));
         let open = [turn("msg_1", vec![step("call_1", "todowrite", five(&[], 4))])];
         let idle = Now { working: false, running: false, dismissed: None };
         // Its own turn ended (1 at 2), and a message read mid-turn made no turn of its own: docked, with ×.
-        let own = super::plan(&open, &[2], &idle).unwrap();
+        let own = super::plan(&open, &[2], &[], &idle).unwrap();
         assert_eq!((own.shows, own.stale), (Shows::Dock, true));
         // The next turn runs: still docked, nothing to put away while it might bring it up to date.
-        let next = super::plan(&open, &[2], &Now { working: true, running: true, dismissed: None }).unwrap();
+        let next = super::plan(&open, &[2], &[], &Now { working: true, running: true, dismissed: None }).unwrap();
         assert_eq!((next.shows, next.stale), (Shows::Dock, false));
-        // The next turn ended without touching it: folded.
-        let left = super::plan(&open, &[2, 5], &idle).unwrap();
+        // The next turn did some work (a tool step at 4) and ended without touching it: folded as
+        // it ended.
+        let left = super::plan(&open, &[2, 5], &[4], &idle).unwrap();
         assert_eq!((left.shows, left.row.as_str()), (Shows::Row, "Plan · 4 of 5 done"));
+        // One that only answered in words leaves it, however many there are (#5683); a tool step
+        // in the list's own turn, before its end, isn't a later turn's.
+        assert_eq!(super::plan(&open, &[2, 5, 8], &[1], &idle).unwrap().shows, Shows::Dock);
+        // Two turns of words, then one that worked: folded at that one's end.
+        assert_eq!(super::plan(&open, &[2, 5, 8], &[7], &idle).unwrap().shows, Shows::Row);
         // A turn end before the list last changed doesn't count.
-        assert_eq!(super::plan(&open, &[0, 2], &idle).unwrap().shows, Shows::Dock);
+        assert_eq!(super::plan(&open, &[0, 2], &[], &idle).unwrap().shows, Shows::Dock);
         let put_away = Now { working: false, running: false, dismissed: Some("msg_1/call_1") };
-        assert_eq!(super::plan(&open, &[2], &put_away).unwrap().shows, Shows::Row);
+        assert_eq!(super::plan(&open, &[2], &[], &put_away).unwrap().shows, Shows::Row);
     }
 
     #[test]
     fn a_long_list_draws_five_rows_from_the_first_open_and_counts_the_rest() {
         let todos: Vec<Value> = (0..7).map(|n| json!({"content": format!("Step {n}"), "status": if n == 0 { "in_progress" } else { "pending" }})).collect();
-        let plan = plan(&[turn("msg_1", vec![step("call_1", "todowrite", json!({"todos": todos}))])], &[], &WORKING).unwrap();
+        let plan = plan(&[turn("msg_1", vec![step("call_1", "todowrite", json!({"todos": todos}))])], &[], &[], &WORKING).unwrap();
         assert_eq!((plan.from, plan.to, plan.more.as_deref()), (0, 5, Some("… +2 more")));
         assert_eq!(plan.items[0].active, "Step 0");
     }
@@ -325,7 +334,7 @@ mod tests {
                 .enumerate()
                 .map(|(n, step)| json!({"type": "tool", "id": format!("call_{n}"), "name": step["name"], "state": step["state"]}))
                 .collect();
-            let plan = plan(&[turn("msg_1", steps)], &[], &WORKING).unwrap_or_else(|| panic!("{}: no list", agent["agent"]));
+            let plan = plan(&[turn("msg_1", steps)], &[], &[], &WORKING).unwrap_or_else(|| panic!("{}: no list", agent["agent"]));
             let got: Vec<Value> = plan.items.iter().map(|item| json!([item.title, item.active, item.state, item.blocked])).collect();
             assert_eq!(Value::Array(got), agent["expect"], "{}", agent["agent"]);
         }
@@ -358,9 +367,9 @@ mod tests {
         fn inventory(&self) -> crate::AgentSessionRead<'_> {
             Box::pin(async { Ok(Vec::new()) })
         }
-        fn todo_rows<'a>(&'a self, _: &'a str) -> crate::AgentCall<'a, Option<(Vec<(i64, Value)>, Vec<i64>)>> {
+        fn todo_rows<'a>(&'a self, _: &'a str) -> crate::AgentCall<'a, Option<(Vec<(i64, Value)>, Vec<i64>, Vec<i64>)>> {
             let rows = self.0.clone();
-            Box::pin(async move { Ok(Some((rows, Vec::new()))) })
+            Box::pin(async move { Ok(Some((rows, Vec::new(), Vec::new()))) })
         }
     }
 
@@ -435,7 +444,7 @@ mod tests {
             (2, json!({"type": "assistant", "id": "msg_2", "content": [list("call_2", &["Read", "Fix"], &["completed", "completed"])]})),
             (5, json!({"type": "assistant", "id": "msg_5", "content": [list("call_5", &["Write docs", "Ship"], &["in_progress", "pending"])]})),
         ];
-        let plan = plan(&rows, &[3], &WORKING).unwrap();
+        let plan = plan(&rows, &[3], &[], &WORKING).unwrap();
         assert_eq!((plan.shows, plan.title.as_str(), plan.at.as_str()), (Shows::Dock, "0 of 2 · Write docs", "msg_5"));
         assert_eq!(plan.earlier.len(), 1, "the first list is still there");
         let first = &plan.earlier[0];
@@ -444,7 +453,7 @@ mod tests {
         // The second done too: two rows, each where its list last changed.
         let mut both = rows.to_vec();
         both.push((6, json!({"type": "assistant", "id": "msg_6", "content": [list("call_6", &["Write docs", "Ship"], &["completed", "completed"])]})));
-        let plan = super::plan(&both, &[3, 7], &WORKING).unwrap();
+        let plan = super::plan(&both, &[3, 7], &[], &WORKING).unwrap();
         assert_eq!((plan.shows, plan.at.as_str()), (Shows::Row, "msg_6"));
         assert_eq!(plan.earlier.iter().map(|list| list.at.as_str()).collect::<Vec<_>>(), ["msg_2"]);
         // A list replaced while still open keeps its row too, as far as it got.
@@ -452,14 +461,14 @@ mod tests {
             (1, json!({"type": "assistant", "id": "msg_1", "content": [list("call_1", &["Read", "Fix"], &["completed", "in_progress"])]})),
             (2, json!({"type": "assistant", "id": "msg_2", "content": [list("call_2", &["Something else"], &["pending"])]})),
         ];
-        let plan = super::plan(&replaced, &[], &WORKING).unwrap();
+        let plan = super::plan(&replaced, &[], &[], &WORKING).unwrap();
         assert_eq!(plan.earlier.iter().map(|list| (list.row.as_str(), list.items[1].state)).collect::<Vec<_>>(), [("Plan · 1 of 2 done", State::Pending)]);
     }
 
     #[test]
     fn a_conversation_without_a_list_has_none() {
         let rows = [turn("msg_1", vec![step("call_1", "read", json!({"path": "/a"}))])];
-        assert_eq!(plan(&rows, &[], &WORKING), None);
+        assert_eq!(plan(&rows, &[], &[], &WORKING), None);
     }
 
     #[test]
@@ -467,7 +476,7 @@ mod tests {
         let todos: Vec<Value> = (0..7)
             .map(|n| json!({"content": format!("Step {n}"), "status": if n == 0 { "in_progress" } else { "pending" }}))
             .collect();
-        let plan = plan(&[turn("msg_1", vec![step("call_1", "todowrite", json!({"todos": todos}))])], &[], &WORKING).unwrap();
+        let plan = plan(&[turn("msg_1", vec![step("call_1", "todowrite", json!({"todos": todos}))])], &[], &[], &WORKING).unwrap();
         let value = serde_json::to_value(&plan).unwrap();
         for key in ["count", "name", "from", "to", "more"] {
             assert!(value.get(key).is_some(), "missing {key} required by beta.61");
