@@ -34,9 +34,5 @@ scp -q "${ssh_args[@]}" "$here"/setup-test/* "$host:C:/ProgramData/kuvo-setup-te
 run "account.ps1 make $folder"
 on_pc "copy /y $scripts\\codex.* $folder\\shared >nul"
 scp -q "${ssh_args[@]}" "$1" "$host:C:/ProgramData/kuvo-setup-test/shared/KuvoSetup.exe"
-arguments="-Setup $folder\\shared\\KuvoSetup.exe"
-if [[ $# -eq 2 ]]; then
-    scp -q "${ssh_args[@]}" "$2" "$host:C:/ProgramData/kuvo-setup-test/shared/KuvoSetup-newer.exe"
-    arguments+=" -Newer $folder\\shared\\KuvoSetup-newer.exe"
-fi
-run "session.ps1 $folder $scripts\\steps.ps1 \"$arguments\""
+if [[ $# -eq 2 ]]; then scp -q "${ssh_args[@]}" "$2" "$host:C:/ProgramData/kuvo-setup-test/shared/KuvoSetup-newer.exe"; fi
+run "session.ps1 $folder $scripts\\steps.ps1"

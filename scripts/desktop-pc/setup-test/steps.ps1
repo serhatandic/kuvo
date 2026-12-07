@@ -6,10 +6,13 @@
 # What an uninstall leaves is found by looking for Kuvo, in every file, registry key, sign-in task,
 # credential and Start menu entry of the account, before and after.
 #
-#   -Setup     the KuvoSetup.exe to test
-#   -Newer     another one, of a newer version: it's updated to, and the first then refuses to go back
+# Beside it are KuvoSetup.exe, the one to test, and maybe KuvoSetup-newer.exe, of a newer version: it's
+# updated to, and the first then refuses to go back.
+#
 #   -SignedIn  the account has its own desktop session, so its sign-in task starts by itself
-param([string]$Setup, [string]$Newer = '', [switch]$SignedIn)
+param([switch]$SignedIn)
+$Setup = "$PSScriptRoot\KuvoSetup.exe"
+$Newer = if (Test-Path "$PSScriptRoot\KuvoSetup-newer.exe") { "$PSScriptRoot\KuvoSetup-newer.exe" }
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8

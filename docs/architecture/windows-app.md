@@ -73,6 +73,8 @@ Installed apps runs `Kuvo.exe --uninstall`. That's Remove Kuvo's own sheet, in a
 
 The worker (`kuvo-box remove-kuvo`, `kuvo_setup::leaving`) runs from a copy outside every folder it removes. It stops Kuvo, removes its sign-in tasks, keeps or erases `.kuvo-code`, forgets Kuvo's own entries in Credential Manager, and then takes the app away (`App::remove`): its links, its Start menu entry and pins, its folder, and last its entry in Installed apps. A removal that's cut short can be asked again from there. The copy deletes itself once the worker has ended.
 
+Windows moves a folder only while nothing in it is open. So with All Data the worker first waits until `.kuvo-code` is free, before anything goes. If another program holds it (a terminal in a worktree, an editor), nothing is removed, Kuvo can start again, and the window says what to close. Whoever asks from this PC learns how it ended from `uninstall-windows ended <root> keep|all`, as Kuvo itself has stopped by then.
+
 Remove Kuvo in the app, and from another computer, is the same removal. What works without Kuvo stays, as everywhere: coding agents' programs and their sign-ins, projects, git and WSL.
 
 After Keep Data, installing again goes on with the kept sessions and settings.
