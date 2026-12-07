@@ -277,3 +277,32 @@ fn a_removal_that_fails_once_kuvo_stopped_is_never_called_done(cx: &mut TestAppC
         assert_eq!(view.ready(), Some(true), "it can be asked again");
     });
 }
+
+/// In a window of its own, what was refused is shown with the buttons still there.
+#[gpui::test]
+fn its_own_window_grows_to_show_why_it_failed(cx: &mut TestAppContext) {
+    cx.update(|cx| Theme::init(Appearance::Light, cx));
+    let asks = std::sync::Arc::new(StopsThenFails { asked: Default::default() });
+    let window = cx.add_window(move |_, cx| RemoveKuvo::new(Some(asks), "this PC".into(), true, true, cx).in_a_window());
+    let view = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(600.), px(348.)));
+    view.update(cx, |view, cx| view.read(cx));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|window, _| window.viewport_size().height), px(348.), "its choices fit");
+    view.update(cx, |view, cx| {
+        view.pick("all", false, cx);
+        view.go(cx);
+    });
+    for _ in 0..5 {
+        cx.executor().advance_clock(Follow::EVERY);
+        cx.run_until_parked();
+    }
+    assert!(shown(cx, "sheet-problem"));
+    // (The test's window only notes the size it's asked for.)
+    let asked = cx.update(|window, _| window.bounds().size);
+    cx.simulate_resize(asked);
+    let go = bounds(cx, "computers-sheet-go").expect("its button");
+    let height = cx.update(|window, _| window.viewport_size().height);
+    assert!(height > px(348.) && go.bottom() <= height, "the button ends at {:?} of {height:?}", go.bottom());
+}

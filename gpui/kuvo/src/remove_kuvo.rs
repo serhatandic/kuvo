@@ -15,6 +15,9 @@ use kuvo_ui::{
     theme::{radius, space},
 };
 
+/// How tall its own window gets.
+const TALLEST: gpui::Pixels = px(720.);
+
 /// Who says what removing Kuvo does, and does it: a computer's box, answering in its own words.
 pub trait Removes: Send + Sync {
     fn sheet(&self) -> Result<RemovalSheet, String>;
@@ -289,7 +292,7 @@ impl RemoveKuvo {
     fn card(&self, cx: &mut Context<Self>) -> gpui::Div {
         let c = cx.theme().colors.clone();
         let name = &self.name;
-        let frame = if self.window { div().size_full().p(space::S5).flex().flex_col().gap(space::S4) } else { sheet_parts::frame(560., cx) };
+        let frame = if self.window { div().w_full().min_h_full().p(space::S5).flex().flex_col().gap(space::S4) } else { sheet_parts::frame(560., cx) };
         let (choice, discard, here) = (self.choice.as_deref(), self.discard, self.here);
         let plan = match &self.plan {
             None => {
@@ -441,6 +444,16 @@ impl Render for RemoveKuvo {
         if !self.window {
             return card.into_any_element();
         }
+        // (What was refused, or uncommitted work, makes it longer: its window grows to show it all, and
+        // scrolls where the screen is too small for that.)
+        let card = card.on_children_prepainted(|children, window, cx| {
+            let gaps = space::S4 * children.len().saturating_sub(1) as f32;
+            let needed = children.iter().fold(space::S5 * 2. + gaps, |all, child| all + child.size.height);
+            let now = window.viewport_size();
+            if needed > now.height + px(1.) && now.height < TALLEST {
+                window.defer(cx, move |window, _| window.resize(gpui::size(now.width, needed.min(TALLEST))));
+            }
+        });
         let c = &cx.theme().colors;
         div()
             .id("remove-kuvo-window")
