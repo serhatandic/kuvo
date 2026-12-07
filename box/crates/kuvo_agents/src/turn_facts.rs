@@ -750,6 +750,8 @@ mod tests {
         h.analytics.flush().await;
         let captured = h.events.lock().unwrap().clone();
         let turn = captured.iter().find(|e| e["name"] == "turn_finished").unwrap();
+        assert_eq!(turn["properties"]["agent"], "opencode");
+        assert_eq!(turn["properties"]["provider"], "opencode");
         assert_eq!(turn["properties"]["model"], "claude-sonnet-4-6");
         assert_eq!(turn["properties"]["cost_usd"], 0.45);
 
