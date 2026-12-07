@@ -40,6 +40,12 @@ struct Pending {
     callback: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     state: Option<String>,
+    /// Its page on this computer itself (`original`), and the page on the web it led to, opened
+    /// instead (#5635).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    page: Option<String>,
     until: u64,
 }
 
@@ -91,10 +97,26 @@ impl Returns {
                 browser_return,
                 callback: None,
                 state: None,
+                original: None,
+                page: None,
                 until: now + KEPT.as_millis() as u64,
             };
             self.keep(&file, &pending);
         }
+    }
+
+    /// Its page is on this computer itself (`original`): `page`, the one on the web it led to, is
+    /// opened instead, and stands for it from now on (#5635).
+    pub(super) fn on_the_web(&self, owner: &str, integration: &str, attempt: &str, agents: bool, original: &str, page: &str) {
+        let file = self.file(agents, integration, attempt);
+        if let Some(started) = Self::read(&file).filter(|started| started.owner == owner) {
+            self.keep(&file, &Pending { original: Some(original.into()), page: Some(page.into()), ..started });
+        }
+    }
+
+    /// The page on the web a sign-in's page on this computer (`url`) led to, where it was opened so.
+    pub(super) fn page_on_the_web(&self, integration: &str, attempt: &str, agents: bool, url: &str) -> Option<String> {
+        Self::read(&self.file(agents, integration, attempt)).filter(|started| started.original.as_deref() == Some(url)).and_then(|started| started.page)
     }
 
     /// The sign-in ended: its return isn't waited for.
@@ -179,8 +201,9 @@ impl Returns {
         let latest = Self::read(&file);
         let going = current.as_ref().is_some_and(|current| {
             let data = &current["data"];
+            let url = data["url"].as_str().map(|url| self.page_on_the_web(&expected.integration, &expected.attempt, expected.agents, url).unwrap_or_else(|| url.to_owned()));
             data["status"] == "pending"
-                && data["url"].as_str().and_then(callback_of).is_some_and(|(current_callback, current_state)| current_callback == callback && current_state == state)
+                && url.as_deref().and_then(callback_of).is_some_and(|(current_callback, current_state)| current_callback == callback && current_state == state)
         });
         if !going || latest.is_none_or(|latest| latest.owner != owner || latest.state.as_deref() != Some(state) || latest.callback != expected.callback) {
             return Err(refused());

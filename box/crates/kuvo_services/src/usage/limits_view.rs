@@ -240,7 +240,7 @@ fn reading_status(
         {
             return Some(Status {
                 words: format!(
-                    "Sign-in expired on {computer}. Sign in again under Accounts on that computer."
+                    "Sign-in expired on {computer}. Sign in again in Settings, under {computer} › Accounts."
                 ),
                 warning: true,
             });

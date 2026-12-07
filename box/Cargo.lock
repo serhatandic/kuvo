@@ -1671,6 +1671,7 @@ name = "kuvo_services"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "aho-corasick",
  "async-stream",
  "base64 0.22.1",
  "bytes",

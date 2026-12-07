@@ -199,6 +199,16 @@ impl SettingsView {
                 None => div().debug_selector(move || letter).child(initial(&service, cx)).into_any_element(),
             }),
             Leading::Initial(name) => Some(div().debug_selector(move || letter).child(initial(&name, cx)).into_any_element()),
+            // An integration's picture, on its plate as Marketplace draws it; its first letter
+            // until it's read, or where there's none.
+            Leading::Logo { route, name } => Some(match self.logo(&route, cx) {
+                Some(image) => {
+                    let id = format!("{key}-logo");
+                    div().debug_selector(move || id).flex().flex_none().items_center().justify_center().size(tile).rounded(radius::NAV).bg(c.art.logo_plate).border_1().border_color(c.border).overflow_hidden()
+                        .child(gpui::StyledImage::object_fit(gpui::img(image).size(px(18.)), gpui::ObjectFit::Contain)).into_any_element()
+                }
+                None => div().debug_selector(move || letter).child(initial(&name, cx)).into_any_element(),
+            }),
         };
         // A card of rows, each its own item: the card's edge drawn a side at a time, a hairline
         // between rows.
@@ -834,6 +844,35 @@ fn badge_of(key: &str, words: String, tone: BadgeTone, cx: &App) -> AnyElement {
         .child(if tone == BadgeTone::Busy { spinner(SharedString::from(format!("{key}-badge-busy")), IconSize::Nav, c.text_muted).into_any_element() } else { kuvo_ui::small::status_dot(dot).into_any_element() })
         .child(words)
         .into_any_element()
+}
+
+impl SettingsView {
+    /// A row's picture by its route, read from the computer shown (none until it's read). One that
+    /// couldn't be read is tried again a while later, as the page is drawn again.
+    fn logo(&mut self, route: &str, cx: &mut Context<Self>) -> Option<std::sync::Arc<gpui::Image>> {
+        match self.logos.get(route) {
+            Some((Some(image), _)) => return Some(image.clone()),
+            Some((None, asked)) if asked.elapsed() < std::time::Duration::from_secs(30) => return None,
+            _ => {}
+        }
+        let client = self.client.clone()?;
+        self.logos.insert(route.to_owned(), (None, std::time::Instant::now()));
+        let wanted = route.to_owned();
+        let read = cx.background_executor().spawn(async move { client.marketplace_logo(&wanted).ok().and_then(|bytes| crate::pictures::small(bytes, 96)) });
+        let route = route.to_owned();
+        cx.spawn(async move |this, cx| {
+            let image = read.await;
+            this.update(cx, |this, cx| {
+                if image.is_some() {
+                    this.logos.insert(route, (image, std::time::Instant::now()));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        None
+    }
 }
 
 fn initial(name: &str, cx: &App) -> AnyElement {

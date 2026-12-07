@@ -1,15 +1,13 @@
 //! The first run's coding agents (`kuvo/setup/ready`'s `welcome`, #5629): one row per agent, the
 //! same for every agent, with how it stands in three plain states (ready, signed out, not
 //! installed), its words and the one thing it offers (Sign In, Install, with the words it says
-//! while that goes); in order, ready first; the folds' words, and the card's own title, line and
+//! while that goes); in order, ready first, every ready agent its own row (#5653); the words of
+//! the fold of agents to install, and the card's own title, line and
 //! way on. A client only draws them. Held to protocol/vectors/first-run-agents.json.
 
 use serde_json::{Value, json};
 
 use super::account_facts::PROVIDERS_AGENT_ID;
-
-/// How many ready agents show before the rest fold behind "N more ready".
-const READY_SHOWN: usize = 3;
 
 /// The card's words while no coding agent is installed.
 const NONE_TITLE: &str = "Install a coding agent to get started";
@@ -100,9 +98,6 @@ pub fn welcome(agents: &[Value], engine_ready: Option<bool>) -> Value {
     if installed == 0 {
         answer["line"] = NONE_LINE.into();
     }
-    if ready.len() > READY_SHOWN {
-        answer["readyFold"] = json!({ "after": READY_SHOWN, "words": format!("{} more ready", ready.len() - READY_SHOWN) });
-    }
     // (With none installed, those to install are the list itself, open.)
     if installed > 0 && !not_installed.is_empty() {
         answer["installFold"] = json!({ "words": format!("Install more agents ({})", not_installed.len()) });
@@ -131,14 +126,17 @@ mod tests {
         }
     }
 
+    /// Every ready agent is its own row, however many there are: nothing folds them behind
+    /// "N more ready", a row with no agent of its own (#5653).
     #[test]
-    fn ready_agents_fold_after_three() {
+    fn every_ready_agent_is_its_own_row() {
         let ready = |count: usize| -> Vec<Value> { (0..count).map(|at| json!({ "id": format!("agent-{at}"), "name": format!("Agent {at}"), "state": "signedIn", "actions": [] })).collect() };
-        assert!(welcome(&ready(3), Some(false)).get("readyFold").is_none());
-        assert_eq!(welcome(&ready(4), Some(false))["readyFold"], json!({ "after": 3, "words": "1 more ready" }));
-        assert_eq!(welcome(&ready(7), Some(false))["readyFold"], json!({ "after": 3, "words": "4 more ready" }));
-        // (Every row is still sent: the fold is the client's to open.)
-        assert_eq!(welcome(&ready(7), Some(false))["agents"].as_array().unwrap().len(), 7);
+        for count in [4, 8] {
+            let welcome = welcome(&ready(count), Some(false));
+            assert!(welcome.get("readyFold").is_none(), "{welcome}");
+            let rows: Vec<(&str, &str)> = welcome["agents"].as_array().unwrap().iter().map(|row| (row["name"].as_str().unwrap(), row["state"].as_str().unwrap())).collect();
+            assert_eq!(rows, (0..count).map(|at| (format!("Agent {at}"), "ready")).collect::<Vec<_>>().iter().map(|(name, state)| (name.as_str(), *state)).collect::<Vec<_>>());
+        }
     }
 
     #[test]

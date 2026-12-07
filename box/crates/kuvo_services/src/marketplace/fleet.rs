@@ -293,6 +293,34 @@ impl MarketplaceService {
         .await
     }
 
+    /// Each integration's credential where a computer keeps one, one per integration per computer
+    /// (#5638): what the Vault lists, managed in Integrations. This computer's first, then the
+    /// others' in the setup's order; an away computer's isn't known, so isn't listed. Only what's
+    /// kept where: no credential crosses.
+    pub(super) async fn kept_tokens(&self) -> (u16, Value) {
+        let apps: Vec<InstalledApp> = match self.read_state() {
+            Ok(state) => state.apps.into_iter().filter(|app| app.auth != "open").collect(),
+            Err(no) => return no,
+        };
+        let roster = self.peers.computers(&self.computer_name);
+        let each = futures_util::future::join_all(apps.iter().map(|app| async move { (app, self.all_connections(app).await) })).await;
+        let mut tokens = Vec::new();
+        for (app, computers) in each {
+            for row in computers {
+                // (Kept where its vault has it: `signedInAt` is said only then. A refusal with
+                // nothing kept, or a sign-in again under way over one kept, is said by its state.)
+                if row.connection.removed || row.connection.signed_in_at.is_none() { continue; }
+                let refused = row.connection.state == ConnectionState::Refused;
+                let mut token = json!({"app":app.id,"title":app.title,"auth":app.auth,"computer":row.key,"computerName":row.name,
+                    "here":roster.iter().any(|c| c.key == row.key && c.here)});
+                if refused { token["refused"] = json!(true); }
+                if let Some(logo) = self.logo_route(app) { token["logo"] = json!(logo); }
+                tokens.push(token);
+            }
+        }
+        (200, json!({"tokens": tokens}))
+    }
+
     pub(super) async fn fleet_connections(&self, app: &InstalledApp) -> (u16, Value) {
         if app.auth == "open" {
             return no(400, "This integration does not need a sign-in.");

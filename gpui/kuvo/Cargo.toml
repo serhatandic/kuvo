@@ -56,10 +56,13 @@ block2 = "0.6"
 
 # Windows: the app's device key in Credential Manager (keeper.rs); one app for each Kuvo home, a
 # second launch handing its links to the first over a named pipe (one_app.rs); `kuvo-code://`
-# links registered for your account (link_handler.rs); and a shown file opened in its default
-# app (open_shown.rs).
+# links registered for your account (link_handler.rs); a shown file opened in its default app
+# (open_shown.rs); and Windows Hello before a saved value is shown, with the screen lock that ends
+# an approval (confirm_you.rs).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.61", features = ["Foundation", "Security_Credentials_UI", "Win32_Foundation", "Win32_System_WinRT", "Win32_System_StationsAndDesktops", "Win32_UI_WindowsAndMessaging"] }
+windows-future = "0.2"
 
 # Linux desktop identity in the system's Secret Service.
 [target.'cfg(target_os = "linux")'.dependencies]

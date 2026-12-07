@@ -16,7 +16,6 @@ use super::{
     routes::{Resident, body, typed},
 };
 
-pub(super) const AGENTS_LATER: &str = "This vault can fill website sign-ins and sign with SSH keys. It does not give values to commands. Ask for a sign-in or SSH key with vault_ask.";
 pub(super) const NOT_CALLING: &str =
     "Only a conversation's own tool call can use the vault, and this one isn't running in it.";
 
@@ -56,7 +55,7 @@ impl Resident {
         session_bound: bool,
         cancel: &CancellationToken,
     ) -> Result<Value> {
-        let open = self.broker.gate.agents;
+        let open = self.broker.gate.field_fill;
         let field = text(&given, "purpose") == Some("field");
         let named = given
             .get("item")
@@ -108,7 +107,7 @@ impl Resident {
                 "This vault item is not a website sign-in.",
             ));
         }
-        if field && item.sign_in_only == Some(true) {
+        if field && item.only_for_signing_in() {
             return Err(Error::refused(
                 403,
                 format!(

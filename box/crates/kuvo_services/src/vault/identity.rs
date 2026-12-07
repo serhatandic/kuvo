@@ -63,6 +63,9 @@ struct Session {
     metadata: Option<Metadata>,
     model: Option<Value>,
     context_model: Option<Value>,
+    /// The conversation's own rules (Ask First's, an Allow it was given).
+    #[serde(default)]
+    permissions: Option<Vec<Value>>,
 }
 
 #[derive(Deserialize)]
@@ -285,6 +288,18 @@ impl Reader {
             ambiguous: false,
             ssh_shared,
         }
+    }
+
+    /// The conversation's own mode as applied now (`fullAccess`, `askFirst`, `acceptEdits`,
+    /// `auto`) and its rules; none where it can't be read.
+    pub async fn conduct(&self, id: &str) -> Option<(Option<String>, Vec<Value>)> {
+        if !session_id(id) {
+            return None;
+        }
+        let targets = self.targets().await;
+        let session = self.session(&targets, id).await?;
+        let applied = session.metadata.as_ref().and_then(|notes| notes.kuvo.get("applied")?.as_str().map(str::to_owned));
+        Some((applied, session.permissions.unwrap_or_default()))
     }
 
     pub async fn calling(&self, id: &str, tools: &[&str], args: Option<&Value>) -> Option<String> {

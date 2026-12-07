@@ -302,6 +302,7 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
             }
             Kind::Open => match (&described.section, &described.address) {
                 (Some(section), _) => Control::Opens(Act::Section(section.clone())),
+                (None, _) if let Some(integration) = &described.integration => Control::Opens(Act::Integration { id: integration.clone(), computer: described.integration_computer.clone() }),
                 (None, Some(address)) if opens(address, drawing.here) => Control::Opens(Act::Open(address.clone())),
                 _ => Control::None,
             },
@@ -330,6 +331,9 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
         drawn.aside = Some(unit.display(value));
     }
     drawn.badge = described.badge.as_ref().map(|badge| (badge.words.clone(), badge.tone));
+    if let Some(route) = &described.logo {
+        drawn = drawn.leading(super::rows::Leading::Logo { route: route.clone(), name: described.title.clone() });
+    }
     drawn.notice = described.notice.as_ref().map(|notice| (notice.words.clone(), if notice.tone == Said::Warning { Tone::Warning } else { Tone::Quiet }));
     drawn.flow = described.flow.as_ref().map(|flow| {
         let at = At::of(drawing.section, described);

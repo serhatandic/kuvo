@@ -2,7 +2,7 @@
 //! single-line row per agent, the same for every agent: its mark, its name, and at the end how it
 //! stands (a green dot and "Ready", an amber dot and "Signed out", or a muted "Not installed") with
 //! the one thing it offers, or its busy words with a spinner while that goes. Ready agents first,
-//! the box's first few, the rest behind one toggle row; then the signed-out ones, always shown;
+//! each its own row (#5653); then the signed-out ones, always shown;
 //! then those to install, behind a quiet disclosure under the list where the box folds them.
 //!
 //! Drawn by one function ([`agent_rows`]) for any view: the first run's welcome draws it, and
@@ -34,8 +34,6 @@ pub struct Shown<'a> {
     pub problems: &'a HashMap<String, String>,
     /// Whether this app runs on the box's computer (an action marked `here` is offered only there).
     pub here: bool,
-    /// The ready rows past the box's first few are shown.
-    pub ready_open: bool,
     /// The agents to install are shown.
     pub install_open: bool,
 }
@@ -47,8 +45,6 @@ pub enum Pressed {
     Act(String, AgentAction),
     /// Cancel on an agent whose sign-in is open.
     Cancel(String),
-    /// The ready rows' toggle.
-    ReadyFold,
     /// The agents to install's disclosure.
     InstallFold,
 }
@@ -64,13 +60,8 @@ pub fn agent_rows(mut shown: Shown, on: OnPress, cx: &App) -> Vec<AnyElement> {
     let to_install: Vec<&AgentRow> = welcome.agents.iter().filter(|row| row.state == AgentState::NotInstalled).collect();
 
     let mut rows: Vec<AnyElement> = Vec::new();
-    let after = welcome.ready_fold.as_ref().map_or(ready.len(), |fold| fold.after);
-    let shown_ready = if shown.ready_open { ready.len() } else { after.min(ready.len()) };
-    for row in &ready[..shown_ready] {
+    for row in &ready {
         rows.push(agent_row(row, &mut shown, &on, cx));
-    }
-    if let Some(fold) = welcome.ready_fold.as_ref().filter(|_| ready.len() > after) {
-        rows.push(fold_row(&fold.words, shown.ready_open, &on, cx));
     }
     for row in signed_out {
         rows.push(agent_row(row, &mut shown, &on, cx));
@@ -192,29 +183,6 @@ fn agent_row(row: &AgentRow, shown: &mut Shown, on: &OnPress, cx: &App) -> AnyEl
         )
         .children(under.map(|under| div().ml(indent).mr(space::S4).mb(space::S3).p(space::S3).rounded(radius::NAV).bg(c.sunken).border_1().border_color(c.border).child(under)))
         .children(problem.map(|why| div().ml(indent).mr(space::S4).mb(space::S3).child(kuvo_ui::Notice::said(format!("agent-row-{id}-problem"), kuvo_ui::Tone::Error, why))))
-        .into_any_element()
-}
-
-/// The ready rows' toggle, in the list: "4 more ready", its chevron saying whether they're shown.
-fn fold_row(words: &str, open: bool, on: &OnPress, cx: &App) -> AnyElement {
-    let c = cx.theme().colors.clone();
-    let on = on.clone();
-    div()
-        .id("agent-rows-more")
-        .debug_selector(|| "agent-rows-more".into())
-        .flex()
-        .items_center()
-        .gap(space::S1_5)
-        .pl(px(MARK) + space::S3 + space::S4)
-        .pr(space::S4)
-        .min_h(px(36.))
-        .text_ui(TypeSize::Small)
-        .text_color(c.text_muted)
-        .cursor_pointer()
-        .hover(|s| s.bg(c.hover))
-        .child(words.to_owned())
-        .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::XSmall).color(c.text_faint))
-        .on_click(move |_, window, cx| on(Pressed::ReadyFold, window, cx))
         .into_any_element()
 }
 

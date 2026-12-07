@@ -350,6 +350,25 @@ test("a token entered once is checked, then kept on two other computers, never i
   assert.equal(await connection(b),"ready");
   assert.equal(await connection(c),"ready");
   assert.equal(await connection(a),"sign-in","Studio's own isn't touched");
+  // The Vault on every computer lists each computer's token, its value hidden, managed in
+  // Integrations (#5638); Sign Out there takes its row away everywhere.
+  const vaultTokens = async box => {
+    const page = await box.call("GET","kuvo/settings/vault",undefined,header);
+    assert.equal(page.status,200,page.text);
+    const group = page.json.groups.find(g => g.id === "integration-tokens");
+    if (!group) return [];
+    assert.equal(group.title,"Integration Tokens");
+    return group.rows[0].items.map(r => {
+      assert.ok(!r.actions,"nothing to change it in the Vault");
+      return [r.title,r.line,r.kind,r.integration,r.badge?.words];
+    }).sort();
+  };
+  const row = name => ["Token example",`${name} · Token ••••••••`,"open","token-example","Managed in Integrations"];
+  for (const box of [a,b,c]) assert.deepEqual(await vaultTokens(box),[row("Desk"),row("Lab")]);
+  const lab = ready.json.signIns.find(s => s.name === "Lab").computer;
+  const out = await a.call("POST",route+"/sign-out",{computer:lab},header);
+  assert.equal(out.status,200,out.text);
+  for (const box of [a,b,c]) assert.deepEqual(await vaultTokens(box),[row("Desk")]);
   const forms = secret => [Buffer.from(secret),Buffer.from(Buffer.from(secret).toString("base64url")),Buffer.from(Buffer.from(secret).toString("base64"))];
   const plain = [...forms(tokenFixture),...forms(wrong)];
   assert.ok(boxes.relay.delivered.length > delivered,"the copies went through the relay");

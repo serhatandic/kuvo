@@ -38,7 +38,7 @@ pub use mac_wipe::clear_mac_app_link_keys;
 
 pub use mask::{Hidden, mask};
 pub use routes::Resident;
-pub(crate) use routes::VerifiedVaultClient;
+pub(crate) use routes::{VerifiedVaultClient, on_this_computer};
 pub use session_asks::{
     VaultAsk, VaultAskCaller, VaultAskReply, VaultCard, VaultDecision, VaultWaiting,
 };
@@ -136,3 +136,12 @@ pub(crate) fn check_id(id: &str) -> Result<()> {
 }
 
 pub(crate) use command::command_environment;
+
+/// A file's size as people say it: "812 bytes", "34 KB", "1.2 MB".
+pub(crate) fn size_words(bytes: u64) -> String {
+    match bytes {
+        0..1000 => format!("{bytes} bytes"),
+        1000..1_000_000 => format!("{} KB", bytes.div_ceil(1000)),
+        _ => format!("{:.1} MB", bytes as f64 / 1e6),
+    }
+}

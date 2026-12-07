@@ -219,6 +219,74 @@ pub fn check(
     .then_some(Decision::Ask)
 }
 
+/// Where a command one of Kuvo's own tools runs for a conversation (the vault's `vault_run`)
+/// stands, by the check its agent's own shell commands go through: this computer's Blocks with
+/// the project's, the agent's rules and the conversation's own (`session_rules`, as kept with it).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Standing {
+    /// A Block or rule refuses it, in every mode.
+    Refused,
+    /// A rule asks before it, whatever the mode.
+    Asks,
+    /// Rules allow every part of it: the mode doesn't ask.
+    Allowed,
+    /// No rule says: the conversation's mode decides.
+    ByMode,
+}
+
+pub async fn command_standing(
+    home: &Path,
+    location: ConfigLocation,
+    folder: &Path,
+    session_rules: &[serde_json::Value],
+    command: &str,
+) -> std::io::Result<Standing> {
+    let layers = {
+        let folder = folder.to_owned();
+        tokio::task::spawn_blocking(move || turn::project_layers(&folder)).await?
+    };
+    let blocks = read_blocks(home, location, layers).await?;
+    let mut policy = Policy::new(folder.to_owned(), Some(blocks));
+    policy.session_rules = session_rules
+        .iter()
+        .filter_map(|rule| serde_json::from_value::<Rule>(rule.clone()).ok())
+        .collect();
+    let ask = PermissionAsk {
+        id: String::new(),
+        tool_call_id: None,
+        action: "shell".into(),
+        resources: vec![command.to_owned()],
+        save: Vec::new(),
+        message: None,
+        metadata: Default::default(),
+        already_weighed: false,
+        unclassified: false,
+    };
+    tokio::task::spawn_blocking(move || {
+        policy.observe_paths(&ask);
+        match check(&policy, &ask, false, |_| false) {
+            Some(Decision::Deny) => Standing::Refused,
+            Some(Decision::Ask) => Standing::Asks,
+            None => {
+                let run = shell::split(command_of(&ask));
+                let rules = policy.agent_rules.iter().chain(&policy.session_rules);
+                let parts: Vec<&str> = run.parts().iter().map(String::as_str).collect();
+                if !parts.is_empty() && run.known && parts.iter().all(|part| strictest(rules.clone(), "shell", &[part]) == Some(Effect::Allow)) {
+                    Standing::Allowed
+                } else {
+                    Standing::ByMode
+                }
+            }
+        }
+    })
+    .await
+    .map_err(Into::into)
+}
+
+fn command_of(ask: &PermissionAsk) -> &str {
+    ask.resources.first().map_or("", String::as_str)
+}
+
 /// The card for an ask about paths outside the project, where your rules for
 /// working there ask and the action itself wouldn't: asked as that
 /// (`external_directory`, its paths, their folders to save). None leaves the

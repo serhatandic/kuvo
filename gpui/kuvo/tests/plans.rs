@@ -601,3 +601,17 @@ fn files_and_terminals_on_a_waking_sandbox_say_it_wakes(cx: &mut TestAppContext)
     assert!(!said(cx), "nothing once it's live");
     assert_eq!(terminal.read_with(cx, |terminal, _| terminal.state()), TerminalState::Running, "its terminal starts once it's live");
 }
+
+/// Adding a computer, the offer of a sandbox says what one does: it rests when idle and wakes by
+/// itself when there's work. It never says a sandbox never sleeps (#5647).
+#[gpui::test]
+fn the_sandbox_offer_says_it_wakes_for_work_not_that_it_never_sleeps(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_out());
+    let (_workspace, page, cx) = open(cx, stand_in);
+    click(cx, "rail-computers");
+    click(cx, "computers-add-row");
+    assert!(shown(cx, "sandbox-offer"));
+    let words = page.read_with(cx, |page, _| page.said("sandbox-offer")).map(|(words, _)| words);
+    assert_eq!(words.as_deref(), Some("Or rent a sandbox: a Linux computer Kuvo runs for you. It rests when idle and wakes by itself when there’s work."));
+}

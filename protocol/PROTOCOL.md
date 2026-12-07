@@ -644,7 +644,9 @@ says where it is (`of`, "2 of 3"), and so does each of a question's several ques
 Permission and form replies go over a live connection to the current owner, never queued in peer
 mail. The box where the work runs enforces Full Access confirmation, starts from other computers,
 Permissions and vault consent. OS access and vault unlock are granted per computer,
-never by a pairing or a setup save. A browsing ask listed by two boxes has one id: the first answer
+never by a pairing or a setup save. A saved value is answered only to the app on its own computer
+(`kuvo/vault/items/:id/values` refuses the relay and SSH): a secret field whose `shows` says
+`local: true` is read from the box on the client's own computer, never the page's. A browsing ask listed by two boxes has one id: the first answer
 counts.
 
 ### Words are the box's
@@ -1181,7 +1183,9 @@ What a client must know that the routes don't say.
   name. Changes are checked against the revision read, and go through the box's own routes.
   A search is asked of each computer's box (`kuvo/settings?q=`), which finds on its own pages; a
   client keeps no index of them. A box answering no `found` doesn't search: its sections' own words
-  are all a client finds it by.
+  are all a client finds it by. An `open` row with `integration` opens that integration's sheet in
+  Integrations (the same on every computer); a row's `logo` is a picture route of the same box,
+  drawn before its title.
 - **Your time zone.** One pick for all your computers, carried in the agents mail. A pick is counted
   past what the box had, and is at least its time in ms. The higher count wins, then the name that
   sorts later, so every box keeps the same one. Until you pick one, each box goes by its own clock.
@@ -1232,6 +1236,9 @@ What a client must know that the routes don't say.
   that attempt's checked `kuvo/sign-in/return` route. Stop on completion, cancellation or after five
   minutes; keep paste available. Settings' MCP action response names `startedFlow` only for a flow
   that action started, and accepts its checked return with that `flowId` and the initiating identity.
+  A sign-in page on the box's own computer (a program's `127.0.0.1` start page) is never sent to a
+  client elsewhere: the box follows it to the web page it leads to and names that page instead,
+  whose return comes back as any other; one that leads to no web page is refused in words.
   A current provider key whose maker refused its subscription entitlement has state `ended` and
   line "Subscription ended"; the account stays listed and its actions stay available. An ended
   subscription has no rail circle. A missing or different key never inherits that refusal.
@@ -1245,8 +1252,8 @@ What a client must know that the routes don't say.
 - **The first run's agents** (#5629). `kuvo/setup/ready`'s `welcome` lists one row per coding agent,
   ready first, then signed out, then not installed: `state` (`ready`, `signedOut`, `notInstalled`),
   `words`, `icon` (a mark's service), and `action` (`signIn` or `install`, with its `busy` words while
-  it goes). A client draws the first `readyFold.after` ready rows and folds the rest behind its
-  `words`; with `installFold`, it puts the rows to install behind that fold. It also draws the
+  it goes). A client draws every ready row (#5653: a box before it may send `readyFold`, which a
+  client ignores); with `installFold`, it puts the rows to install behind that fold. It also draws the
   `title`, `line` and `next` (`quiet`: a quiet button) as sent. Sign In and Install run the
   account's own sign-in and install, as Accounts does. A signed-out row's `words` say why ("Signed
   out", "Sign-in ended", "Couldn’t check"). There's no `welcome` from a box before #5629, where the

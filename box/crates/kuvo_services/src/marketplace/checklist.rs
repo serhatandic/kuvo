@@ -164,7 +164,9 @@ fn tick(seat: &Seat) -> Value {
 }
 
 impl MarketplaceService {
-    pub(super) async fn checklist_card(&self, app: &InstalledApp, card: &mut Value) {
+    /// `focus`: the sheet opened for one computer's sign-in (its row in the Vault, #5638): that
+    /// row says so (`focus`), and nothing is picked or walked, so each row offers its own actions.
+    pub(super) async fn checklist_card(&self, app: &InstalledApp, card: &mut Value, focus: Option<&str>) {
         if app.auth == "open" { return; }
         let rows = self.all_connections(app).await;
         let roster = self.peers.computers(&self.computer_name);
@@ -178,17 +180,20 @@ impl MarketplaceService {
             can_start: value["actions"].as_array().is_some_and(|actions| actions.iter().any(|action|
                 matches!(action["id"].as_str(), Some("sign-in" | "try-again")) && action["enabled"] != false)),
         }).collect();
-        let (signed, status, pick) = summary(&seats, token);
+        let (signed, status, mut pick) = summary(&seats, token);
+        let focused = focus.and_then(|key| rows.iter().position(|row| row.key == key));
+        if focused.is_some() { pick = None; }
         if pick.is_some() {
             let ticks: Vec<Value> = seats.iter().map(tick).collect();
             for (value, tick) in sign_ins.iter_mut().zip(ticks) { value["pick"] = tick; }
         }
+        let focused = focused.map(|ix| sign_ins[ix]["focus"] = json!(true)).is_some();
         let offered = signed["action"]["count"].as_u64().unwrap_or(0);
         card["signIns"] = json!(sign_ins);
         card["signedIn"] = signed;
         card["status"] = status;
         if let Some(pick) = pick { card["pick"] = pick; }
-        if offered > 0 {
+        if offered > 0 && !focused {
             if let Some(actions) = card["checklistActions"].as_array_mut() {
                 let title = if offered == 1 { "Sign In on 1 Computer".into() } else { format!("Sign In on All {offered}") };
                 actions.push(json!({"id":"sign-in-all","title":title,"count":offered}));

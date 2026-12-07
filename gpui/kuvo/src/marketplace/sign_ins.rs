@@ -48,6 +48,8 @@ pub(super) struct Checklist {
     /// Connected on a box that keeps sign-ins per computer: stays open for the checklist, unless the
     /// integration turns out to have none (it asks for no sign-in).
     pub close_if_plain: bool,
+    /// The row it was opened for (#5638) is still to be scrolled into view, as it's first drawn.
+    pub reveal: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -118,6 +120,8 @@ pub struct RowWords {
     pub words: String,
     pub line: Option<String>,
     pub actions: Vec<String>,
+    /// The sheet was opened for this computer's sign-in (its row in the Vault).
+    pub focus: bool,
 }
 
 fn nonempty(words: &Option<String>) -> Option<String> {
@@ -154,7 +158,7 @@ impl MarketplaceView {
             rows: item
                 .sign_ins
                 .iter()
-                .map(|row| RowWords { computer: row.computer.clone(), name: row.name.clone(), words: row.words.clone(), line: row.line.clone(), actions: row.actions.iter().map(|action| action.title.clone()).collect() })
+                .map(|row| RowWords { computer: row.computer.clone(), name: row.name.clone(), words: row.words.clone(), line: row.line.clone(), actions: row.actions.iter().map(|action| action.title.clone()).collect(), focus: row.focus })
                 .collect(),
             // (As its button says it: the computers ticked, where the box has the sheet pick them.)
             sign_in_all: match &item.pick {
@@ -171,6 +175,11 @@ impl MarketplaceView {
         let signed = item.signed_in.as_ref()?;
         let dots = signed.dots.iter().map(|dot| (dot.computer.clone(), dot.state.clone(), dot.label.clone())).collect();
         Some((dots, signed.action.as_ref().map(|action| action.title.clone()), signed.short.clone()))
+    }
+
+    /// The ids of the actions the box offers on one computer's row of the open sheet.
+    pub fn sheet_row_action_ids(&self, computer: &str) -> Vec<String> {
+        self.row_of(computer).map(|row| row.actions.iter().map(|action| action.id.clone()).collect()).unwrap_or_default()
     }
 
     /// The open sheet's checkboxes: each computer, whether it's ticked and whether it can be changed.
@@ -515,9 +524,9 @@ impl MarketplaceView {
     /// Only the sheet's integration (what a poll needs: the list is read as the run ends).
     fn reread_details(&mut self, cx: &mut Context<Self>) {
         let Some(Sheet::App(sheet)) = &self.sheet else { return };
-        let (client, id) = (self.client.clone(), sheet.id.clone());
+        let (client, id, focus) = (self.client.clone(), sheet.id.clone(), sheet.focus.clone());
         let wanted = id.clone();
-        let read = cx.background_executor().spawn(async move { client.marketplace_app(&wanted) });
+        let read = cx.background_executor().spawn(async move { client.marketplace_app_on(&wanted, focus.as_deref()) });
         cx.spawn(async move |this, cx| {
             let read = read.await;
             this.update(cx, |this, cx| {
@@ -1249,6 +1258,22 @@ impl MarketplaceView {
             Some(Button::new(SharedString::from(format!("market-signin-skip-{key}")), "Skip").ghost().size(ButtonSize::Small).disabled(self.working).on_click(cx.listener(|this, _, window, cx| this.skip_current(window, cx))).into_any_element())
         } else if single {
             Some(Button::new(SharedString::from(format!("market-signin-cancel-{key}")), "Cancel").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.cancel_row(cx))).into_any_element())
+        } else if row.focus && !row.actions.is_empty() && !running && !page_open {
+            // (Opened for this computer's sign-in, from its row in the Vault: what can be done
+            // there, each its own button, Sign Out quiet beside the others.)
+            let buttons: Vec<AnyElement> = row
+                .actions
+                .iter()
+                .map(|action| {
+                    let (row, action) = (row.clone(), action.clone());
+                    let mut button = Button::new(SharedString::from(format!("market-signin-{}-{}", row.computer, action.id)), action.title.clone()).size(ButtonSize::Small).disabled(!action.enabled || busy);
+                    if action.id == "sign-out" {
+                        button = button.ghost();
+                    }
+                    button.on_click(cx.listener(move |this, _, window, cx| this.row_action(&row, &action, window, cx))).into_any_element()
+                })
+                .collect();
+            Some(div().flex_none().flex().items_center().gap(space::S2).children(buttons).into_any_element())
         } else if row.removed_here || (picking && row.pick.is_some_and(|tick| tick.enabled)) {
             // (Ticked to go, it has no button of its own: the sheet's one signs in on all ticked.)
             None
@@ -1307,6 +1332,9 @@ impl MarketplaceView {
                 .min_h(px(52.))
                 .py(space::S2)
                 .when(!last, |d| d.border_b_1().border_color(c.border))
+                // (The computer it was opened for, from its row in the Vault: marked, as a picked
+                // row is, its edge where the others' are.)
+                .when(row.focus, |d| d.mx(-space::S2).px(space::S2).rounded(radius::NAV).bg(c.selected))
                 .flex()
                 .items_center()
                 .gap(space::S3)
@@ -1492,9 +1520,14 @@ impl MarketplaceView {
         }
         let rows: Vec<SignInRow> = item.sign_ins.clone();
         let mut list = Vec::new();
+        let mut focused = None;
         for (ix, row) in rows.iter().enumerate() {
+            if row.focus {
+                focused = Some(list.len());
+            }
             list.extend(self.computer_row(row, ix + 1 == rows.len(), cx));
         }
+        let reveal = self.checklist_state().map(|state| state.reveal.clone()).filter(|reveal| reveal.get());
         // Over the computers: the walk's step and what's next (with the page again, if it was
         // closed), or how the last walk ended, or what picking does; else how many are signed in.
         let over: Option<AnyElement> = if let Some((step, next, page)) = step {
@@ -1566,7 +1599,7 @@ impl MarketplaceView {
                 .flex_col()
                 .gap(space::S2)
                 .children(over)
-                .child(div().debug_selector(|| "market-signins".into()).flex().flex_col().children(list))
+                .child(reveal_row(div().debug_selector(|| "market-signins".into()).flex().flex_col().children(list), focused.zip(reveal), self.sheet_scroll.clone()))
                 .children(later.map(|later| div().debug_selector(|| "market-pick-later".into()).text_ui(TypeSize::Caption).text_color(c.text_faint).child(later)))
                 .into_any_element(),
         );
@@ -1611,6 +1644,24 @@ impl MarketplaceView {
         }
         Some(self.frame_parts("market-app-sheet", 600., head, body, left, buttons, None, cx))
     }
+}
+
+/// The sheet's computers, scrolled once so the row it was opened for (`focused`: its place among
+/// them) is in view, as they're first drawn.
+fn reveal_row(list: gpui::Div, focused: Option<(usize, std::rc::Rc<std::cell::Cell<bool>>)>, scroll: gpui::ScrollHandle) -> gpui::Div {
+    let Some((ix, reveal)) = focused else { return list };
+    list.on_children_prepainted(move |children, window, _| {
+        let view = scroll.bounds();
+        let Some(row) = children.get(ix).filter(|_| reveal.get() && view.size.height > px(0.)) else { return };
+        reveal.set(false);
+        // (Wholly in view already: it stays where it is. Else its top, a little under the edge.)
+        if row.top() >= view.top() && row.bottom() <= view.bottom() {
+            return;
+        }
+        let offset = scroll.offset();
+        scroll.set_offset(gpui::point(offset.x, offset.y - (row.top() - view.top()) + space::S2));
+        window.refresh();
+    })
 }
 
 /// One of the pick's words, from the integration's card.

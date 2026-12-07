@@ -29,7 +29,7 @@
       }
     },
     {
-      "about": "Six ready: three show, the rest behind one fold that says how many.",
+      "about": "Six ready: every one its own row, none folded (#5653).",
       "agents": [
         { "id": "claude-code", "name": "Claude Code", "service": "claude", "state": "signedIn", "actions": [] },
         { "id": "codex-cli", "name": "Codex", "service": "codex", "state": "signedIn", "actions": [] },
@@ -49,12 +49,11 @@
           { "id": "grok-cli", "name": "Grok", "icon": "grok", "state": "ready", "words": "Ready" },
           { "id": "opencode-agent", "name": "OpenCode", "icon": "opencode", "state": "ready", "words": "Ready" }
         ],
-        "readyFold": { "after": 3, "words": "3 more ready" },
         "next": { "label": "Continue", "quiet": false }
       }
     },
     {
-      "about": "Exactly three ready: no fold.",
+      "about": "Exactly three ready.",
       "agents": [
         { "id": "claude-code", "name": "Claude Code", "service": "claude", "state": "signedIn", "actions": [] },
         { "id": "codex-cli", "name": "Codex", "service": "codex", "state": "signedIn", "actions": [] },

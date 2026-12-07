@@ -268,6 +268,14 @@ pub struct PairWords {
 pub struct Shows {
     pub route: String,
     pub field: String,
+    /// What the system's check (Touch ID, Windows Hello) says it's for: "show the password for
+    /// Stripe". An older box's: none.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// Read from the box on this computer (its copy here), not the box the page came from: a box
+    /// sends values only to the app on its own computer (#5588).
+    #[serde(default)]
+    pub local: bool,
 }
 
 /// A `file` field's words: its button's, and what it says before one is chosen.
@@ -605,6 +613,16 @@ pub struct Row {
     pub section: Option<String>,
     #[serde(default)]
     pub address: Option<String>,
+    /// An `open` row's integration, by its id: its sheet in Marketplace › Integrations, which this
+    /// client opens itself (the Vault's Integration Tokens, #5638).
+    #[serde(default)]
+    pub integration: Option<String>,
+    /// The computer whose sign-in an `integration` row is, by its key: the sheet opens at its row.
+    #[serde(default, rename = "integrationComputer")]
+    pub integration_computer: Option<String>,
+    /// A picture drawn before its title (an integration's), read from this route of the same box.
+    #[serde(default)]
+    pub logo: Option<String>,
     #[serde(default)]
     pub start: Option<Action>,
     #[serde(default)]
@@ -1017,7 +1035,7 @@ mod form_field_tests {
         let kinds: Vec<FieldKind> = form.fields.iter().map(|field| field.kind).collect();
         assert_eq!(kinds, [FieldKind::Secret, FieldKind::Secret, FieldKind::Pairs, FieldKind::Pairs, FieldKind::File, FieldKind::Text, FieldKind::Unknown, FieldKind::Choice]);
         assert!(form.fields[7].verified && !form.fields[0].verified);
-        assert_eq!(form.fields[0].shows, Some(Shows { route: "/kuvo/things/1/shown".into(), field: "password".into() }));
+        assert_eq!(form.fields[0].shows, Some(Shows { route: "/kuvo/things/1/shown".into(), field: "password".into(), reason: None, local: false }));
         assert!(!form.fields[0].multi && form.fields[1].multi);
         assert!(form.fields[2].secret && !form.fields[3].secret);
         assert_eq!(form.fields[4].file, Some(FileWords { choose: "Choose…".into(), none: "No file".into() }));

@@ -118,6 +118,8 @@ struct AppSheet {
     then: Option<Box<Sheet>>,
     /// Each computer's sign-in, where the box keeps them per computer (#5457).
     checklist: sign_ins::Checklist,
+    /// Opened for one computer's sign-in (its key; from its row in the Vault, #5638): read so.
+    focus: Option<String>,
 }
 
 struct AgentSheet {
@@ -244,6 +246,9 @@ const FIRST: usize = 6;
 
 pub struct MarketplaceView {
     client: BoxClient,
+    /// An integration's sheet's body, as it scrolls (to the row it was opened for, #5638): each
+    /// one starts at its top; other sheets keep their own.
+    sheet_scroll: gpui::ScrollHandle,
     /// The agent sheet's model picker, open or not.
     model_menu: kuvo_ui::menu::PopoverMenuHandle,
     visible: bool,
@@ -347,6 +352,7 @@ impl MarketplaceView {
             editor_title: None,
             stale: HashMap::new(),
             stale_retrying: None,
+            sheet_scroll: gpui::ScrollHandle::new(),
         }
     }
 
@@ -535,6 +541,14 @@ impl MarketplaceView {
     /// Opens an area (Agents, from New Bot), from the top.
     pub fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
         self.pick_section(section, cx);
+    }
+
+    /// Integrations, with one integration's sheet open, by its id (from its token's row in the
+    /// Vault, which is managed here: #5638). With `computer`, the sheet is for that computer's
+    /// sign-in: its row is shown and marked, with its actions, and nothing is ticked.
+    pub fn open_integration(&mut self, id: &str, computer: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_section(Section::Apps, cx);
+        self.open_app_on(id, None, computer.map(str::to_owned), window, cx);
     }
 
     fn query(&self) -> MarketQuery {
@@ -1048,12 +1062,19 @@ impl MarketplaceView {
     // ---- Apps ----
 
     fn open_app(&mut self, id: &str, then: Option<Box<Sheet>>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_app_on(id, then, None, window, cx);
+    }
+
+    fn open_app_on(&mut self, id: &str, then: Option<Box<Sheet>>, focus: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let callback = cx.new(|cx| TextField::new(cx).bare().placeholder("http://localhost:…"));
-        self.sheet = Some(Sheet::App(AppSheet { id: id.to_owned(), details: Reading::NotYet, fields: Vec::new(), sign_in: None, callback, then, checklist: sign_ins::Checklist::default() }));
+        // (A new sheet starts at its top.)
+        self.sheet_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        let checklist = sign_ins::Checklist { reveal: std::rc::Rc::new(std::cell::Cell::new(focus.is_some())), ..Default::default() };
+        self.sheet = Some(Sheet::App(AppSheet { id: id.to_owned(), details: Reading::NotYet, fields: Vec::new(), sign_in: None, callback, then, checklist, focus: focus.clone() }));
         self.sheet_problem = None;
         let wanted = id.to_owned();
         self.run(
-            move |client| client.marketplace_app(&wanted),
+            move |client| client.marketplace_app_on(&wanted, focus.as_deref()),
             |this, read, window, cx| {
                 let fields = match &read {
                     Ok(details) => details.form.as_ref().map(|form| this.fields_of(form, cx)).unwrap_or_default(),
@@ -1134,14 +1155,14 @@ impl MarketplaceView {
     }
 
     fn reopen_app(&mut self, id: &str, then: Option<Box<Sheet>>, window: &mut Window, cx: &mut Context<Self>) {
-        let then = then.or_else(|| match self.sheet.take() {
-            Some(Sheet::App(sheet)) => sheet.then,
+        let (then, focus) = match self.sheet.take() {
+            Some(Sheet::App(sheet)) => (then.or(sheet.then), sheet.focus),
             other => {
                 self.sheet = other;
-                None
+                (then, None)
             }
-        });
-        self.open_app(id, then, window, cx);
+        };
+        self.open_app_on(id, then, focus, window, cx);
     }
 
     fn after_app(&mut self, done: kuvo_box::Result<serde_json::Value>, window: &mut Window, cx: &mut Context<Self>) {
@@ -2244,7 +2265,7 @@ impl MarketplaceView {
             .flex()
             .flex_col()
             .child(head)
-            .child(div().id("market-sheet-body").flex_1().min_h_0().overflow_y_scroll().px(space::S5).py(space::S4).flex().flex_col().gap(space::S4).children(body))
+            .child(div().id("market-sheet-body").debug_selector(|| "market-sheet-body".into()).flex_1().min_h_0().overflow_y_scroll().when(matches!(self.sheet, Some(Sheet::App(_))), |d| d.track_scroll(&self.sheet_scroll)).px(space::S5).py(space::S4).flex().flex_col().gap(space::S4).children(body))
             .child(
                 div()
                     .flex_none()

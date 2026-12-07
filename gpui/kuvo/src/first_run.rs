@@ -121,8 +121,7 @@ pub struct FirstRun {
     /// The welcome's coding agents as the box words them (`kuvo/setup/ready`'s `welcome`): the
     /// last it sent (none from an older box).
     welcome: Option<kuvo_box::setup::Welcome>,
-    /// The welcome's ready agents past its first few are shown, and the agents to install.
-    ready_open: bool,
+    /// The welcome's agents to install are shown.
     install_open: bool,
     /// The agents just signed in to from the welcome, until the box has said how they stand now.
     confirming: HashSet<String>,
@@ -210,7 +209,6 @@ impl FirstRun {
             offered: Reading::NotYet,
             ready: Reading::NotYet,
             welcome: None,
-            ready_open: false,
             install_open: false,
             confirming: HashSet::new(),
             ready_asked: 0,
@@ -773,7 +771,6 @@ impl FirstRun {
                 }
             }
             Pressed::Cancel(_) => self.close_sign_in(cx),
-            Pressed::ReadyFold => self.ready_open = !self.ready_open,
             Pressed::InstallFold => self.install_open = !self.install_open,
         }
         cx.notify();
@@ -1098,7 +1095,7 @@ impl FirstRun {
         let on: agent_rows::OnPress = std::rc::Rc::new(move |pressed, _, cx| {
             this.update(cx, |this, cx| this.press(pressed, cx)).ok();
         });
-        let shown = agent_rows::Shown { welcome, busy: &busy, under, problems: &problems, here: self.client.here(), ready_open: self.ready_open, install_open: self.install_open };
+        let shown = agent_rows::Shown { welcome, busy: &busy, under, problems: &problems, here: self.client.here(), install_open: self.install_open };
         agent_rows::agent_rows(shown, on, cx)
     }
 

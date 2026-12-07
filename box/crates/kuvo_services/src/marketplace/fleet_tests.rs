@@ -444,11 +444,20 @@ async fn ask(
     tail: &str,
     body: Option<Value>,
 ) -> (u16, Value) {
+    ask_at(svc, method, &format!("kuvo/marketplace/apps/{tail}"), body).await
+}
+
+async fn ask_at(
+    svc: &Arc<MarketplaceService>,
+    method: http::Method,
+    path: &str,
+    body: Option<Value>,
+) -> (u16, Value) {
     use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Registry, Transport};
     let mut routes = Registry::new();
     register(&mut routes, svc.clone());
     let dispatch = routes.build(LineTiming::default());
-    let path = format!("kuvo/marketplace/apps/{tail}");
+    let path = path.to_owned();
     let req = DispatchRequest {
         method: method.clone(),
         path: path.clone(),
@@ -1093,6 +1102,18 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     let ticks: Vec<&Value> = card["signIns"].as_array().unwrap().iter().map(|row| &row["pick"]).collect();
     assert_eq!(ticks, [&json!({"ticked":true,"enabled":false}), &json!({"ticked":true,"enabled":false}), &json!({"ticked":true,"enabled":true})]);
     assert_eq!(card["pick"]["go"], "Sign In on {count} Computers");
+    // Opened for one computer's sign-in (its row in the Vault, #5638): that row says so, nothing
+    // is ticked or walked, and each row offers its own actions.
+    let (_, for_lab) = ask(&a, http::Method::GET, "example?computer=Lab", None).await;
+    let rows = for_lab["signIns"].as_array().unwrap();
+    let focused: Vec<&Value> = rows.iter().filter(|row| row["focus"] == true).map(|row| &row["computer"]).collect();
+    assert_eq!(focused, [&json!("Lab")]);
+    assert!(rows.iter().all(|row| row.get("pick").is_none()) && for_lab.get("pick").is_none(), "{for_lab}");
+    assert_eq!(rows[2]["actions"], json!([{"id":"sign-in","title":"Sign In"}]));
+    assert!(!for_lab["checklistActions"].as_array().unwrap().iter().any(|action| action["id"] == "sign-in-all"), "{for_lab}");
+    let (_, for_studio) = ask(&a, http::Method::GET, "example?computer=Studio", None).await;
+    assert_eq!(for_studio["signIns"][0]["actions"], json!([{"id":"sign-out","title":"Sign Out"},{"id":"sign-in-again","title":"Sign In Again"}]));
+    assert_eq!(for_studio["signIns"][0]["focus"], true);
     assert_eq!(apps["filters"][1], json!({"id":"not-signed-in","title":"Not Signed In","count":1}));
     let (_, missing) = a.catalog_view(&HashMap::from([("missing".to_owned(), "true".to_owned())])).await;
     let shown: Vec<&Value> = missing["areas"][0]["items"].as_array().unwrap().iter().map(|item| &item["id"]).collect();
@@ -1636,6 +1657,76 @@ async fn a_token_pasted_once_is_kept_on_each_computer_picked() {
         let bytes = std::fs::read(&entry).unwrap_or_default();
         assert!(!bytes.windows(secret.len()).any(|window| window == secret.as_bytes()), "{} has the token in plain text", entry.display());
     }
+    a_relay.stop().await;
+    b_relay.stop().await;
+    c_relay.stop().await;
+    server.abort();
+}
+
+/// A token saved through Integrations is listed for the Vault on every computer that keeps it, one
+/// entry per computer, named for it, never with the token itself; Sign Out takes its entry away, and
+/// each computer's Vault page is told its vault changed (#5638).
+#[tokio::test]
+async fn a_token_saved_through_integrations_is_listed_where_each_computer_keeps_it() {
+    let root = tempfile::tempdir().unwrap();
+    let network = Arc::new(Network {
+        computers: Default::default(),
+        lab_away: AtomicBool::new(false),
+        legacy_lab: AtomicBool::new(false),
+        cant_keep_lab: AtomicBool::new(false),
+        keys: Default::default(),
+        removal_reply: Default::default(),
+        tokens_sent: Default::default(),
+    });
+    let (provider, client, server) = provider().await;
+    let (a, a_vault, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (b, b_vault, b_relay) = computer(root.path(), "Desk", network.clone(), client.clone(), None).await;
+    let (c, _c_vault, c_relay) = computer(root.path(), "Lab", network.clone(), client, None).await;
+    let (status, added) = ask(&a, http::Method::POST, "custom", Some(json!({"title":"Token example","url":format!("{}/mcp", provider.origin),"auth":"token"}))).await;
+    assert_eq!(status, 200, "{added}");
+    let app = a.require_app("token-example").unwrap();
+    for svc in [&b, &c] {
+        assert_eq!(svc.shared_mutation("save-app", &json!({"app":app})).await.0, 200);
+    }
+    let listed = |svc: Arc<MarketplaceService>| async move {
+        let (status, answer) = ask_at(&svc, http::Method::GET, "kuvo/marketplace/tokens", None).await;
+        assert_eq!(status, 200, "{answer}");
+        answer
+    };
+    let rows = |answer: &Value| answer["tokens"].as_array().unwrap().iter()
+        .map(|row| (row["title"].as_str().unwrap().to_owned(), row["computerName"].as_str().unwrap().to_owned(), row["here"] == true))
+        .collect::<Vec<_>>();
+    // None kept yet: nothing to list.
+    assert_eq!(listed(a.clone()).await, json!({"tokens":[]}));
+    let secret = "fixture-token-for-this-test-only-5638";
+    provider.issued.lock().unwrap().push(secret.to_owned());
+    let (mut studio_page, mut desk_page) = (a_vault.changes(), b_vault.changes());
+    studio_page.borrow_and_update();
+    desk_page.borrow_and_update();
+    let (status, saved) = ask(&a, http::Method::POST, "token-example/save-token", Some(json!({"token":secret,"computers":["Studio","Desk"]}))).await;
+    assert_eq!(status, 200, "{saved}");
+    assert!(studio_page.has_changed().unwrap() && desk_page.has_changed().unwrap(), "each Vault page reads again");
+    // Listed on every computer that keeps it, and on the others: this computer's first.
+    let entry = json!({"app":"token-example","title":"Token example","auth":"token","computer":"Studio","computerName":"Studio","here":true});
+    let on_studio = listed(a.clone()).await;
+    assert_eq!(on_studio["tokens"][0], entry);
+    assert_eq!(rows(&on_studio), [("Token example".into(), "Studio".into(), true), ("Token example".into(), "Desk".into(), false)]);
+    assert_eq!(rows(&listed(b.clone()).await), [("Token example".into(), "Desk".into(), true), ("Token example".into(), "Studio".into(), false)]);
+    assert_eq!(rows(&listed(c.clone()).await), [("Token example".into(), "Studio".into(), false), ("Token example".into(), "Desk".into(), false)]);
+    assert!(!on_studio.to_string().contains(secret), "never the token itself");
+    // Sign Out in Integrations, for Desk from Studio: its entry goes, everywhere.
+    desk_page.borrow_and_update();
+    let (status, out) = ask(&a, http::Method::POST, "token-example/sign-out", Some(json!({"computer":"Desk"}))).await;
+    assert_eq!(status, 200, "{out}");
+    assert!(desk_page.has_changed().unwrap(), "Desk's Vault page reads again");
+    for svc in [&a, &b, &c] {
+        assert_eq!(rows(&listed(svc.clone()).await).into_iter().map(|(_, name, _)| name).collect::<Vec<_>>(), ["Studio"]);
+    }
+    // A sign-in refused on Lab, with nothing kept there: nothing to list for Lab.
+    c.connections.record_refusal(&app, "The service refused the sign-in.");
+    let (_, lab) = ask(&c, http::Method::GET, "token-example/connections", None).await;
+    assert_eq!(lab["computers"].as_array().unwrap().iter().find(|row| row["name"] == "Lab").unwrap()["state"], "refused", "{lab}");
+    assert_eq!(rows(&listed(a.clone()).await).into_iter().map(|(_, name, _)| name).collect::<Vec<_>>(), ["Studio"]);
     a_relay.stop().await;
     b_relay.stop().await;
     c_relay.stop().await;

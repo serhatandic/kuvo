@@ -152,6 +152,8 @@ struct Settings {
     mcp_sign_ins: mcp_sign_in::SignIns,
     /// Removing Kuvo from this computer, where it was asked (`removal.rs`).
     removal: removal::Standing,
+    /// Your computers' integration tokens as last heard, for the Vault (#5638).
+    integration_tokens: std::sync::Mutex<Option<Value>>,
 }
 
 impl Settings {
@@ -359,7 +361,7 @@ impl Context {
             let Some(client) = client else {
                 return Err(refused(
                     StatusCode::FORBIDDEN,
-                    "Only Kuvo Code on your Mac or iPhone can do this.",
+                    "Only the Kuvo app can do this.",
                 ));
             };
             extensions.insert(client.clone());
@@ -724,6 +726,7 @@ pub fn register(
         measurement: Arc::new(sizes::Measurement::default()),
         mcp_sign_ins: Default::default(),
         removal: Default::default(),
+        integration_tokens: Default::default(),
     });
     // Old clients may still request the removed model-list API.
     routes.retire(

@@ -2549,6 +2549,20 @@ fn confirming(cx: &mut TestAppContext, it_is_you: bool) -> std::sync::Arc<std::s
     asked
 }
 
+/// The check before a saved value is shown (a stand-in, never a real prompt), answering
+/// `answer`: each ask's reason, kept.
+fn seeing(cx: &mut TestAppContext, answer: kuvo::confirm_you::Answer) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept = asked.clone();
+    cx.update(|cx| {
+        cx.set_global(kuvo::confirm_you::SeeValues::new(move |reason: &str| {
+            kept.lock().unwrap().push(reason.to_owned());
+            answer
+        }, std::time::Instant::now))
+    });
+    asked
+}
+
 /// The actions sent to the stand-in's vault, in order.
 fn vault_sent(stand_in: &StandIn) -> Vec<String> {
     stand_in.with_vault(|vault| vault.sent.iter().map(|(_, action, _)| action.clone()).collect())
@@ -2579,6 +2593,75 @@ fn a_computers_vault_lists_what_waits_its_items_and_activity_in_the_boxs_words(c
     assert!(!shown(cx, &format!("row-{github}-badge")) && shown(cx, &format!("row-{github}-menu")));
     assert!(shown(cx, "row-item-v_vercel0001-badge"), "Paused is set apart");
     assert!(shown(cx, "row-pause-switch") && shown(cx, "row-paused-bot_ranger-let-go-on"));
+}
+
+/// The Vault lists each integration's token on each computer that keeps it, in the box's words: the
+/// integration's name and picture, the computer's name, the value hidden, and nothing to change or
+/// delete it there. Its row opens that integration's sheet in Integrations, where it's managed (#5638).
+#[gpui::test]
+fn the_vault_lists_integration_tokens_and_each_opens_its_integration(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_vault();
+    // (GitHub is added in Integrations, across This Mac, Studio Mini and hetzner.)
+    stand_in.marketplace_sample(kuvo::stand_in::marketplace::Sample::InUse);
+    stand_in.marketplace_fleet(kuvo::stand_in::marketplace::Layout::Three);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    // (Tall enough that the whole page is drawn: it's below the sign-ins and keys.)
+    cx.simulate_resize(size(px(1280.), px(4000.)));
+    let view = section(&workspace, cx, "vault");
+    let rows = view.read_with(cx, |view, _| view.page_rows().into_iter().filter(|key| key.starts_with("row-integration-")).collect::<Vec<_>>());
+    assert_eq!(rows, ["row-integration-github-here-key", "row-integration-github-hetzner-key", "row-integration-linear-here-key", "row-integration-sentry-lokum-key"]);
+    let on_hetzner = "row-integration-github-hetzner-key";
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail(on_hetzner)).as_deref(), Some("hetzner · Token ••••••••"));
+    assert!(shown(cx, &format!("{on_hetzner}-badge")));
+    assert!(!shown(cx, &format!("{on_hetzner}-menu")), "nothing to change or delete it in the Vault");
+    cx.run_until_parked();
+    assert!(shown(cx, &format!("{on_hetzner}-logo")), "GitHub's picture, as Integrations draws it");
+    // (Pressed whole, as a row that opens a page is.)
+    click(cx, on_hetzner);
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Marketplace);
+    let sheet = workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).sheet_words()).expect("its sheet in Integrations");
+    assert_eq!(sheet.name, "GitHub");
+    // The sheet is for hetzner's token: its row is marked, with every one of its actions on it,
+    // and nothing is ticked (#5638).
+    let focused: Vec<&str> = sheet.rows.iter().filter(|row| row.focus).map(|row| row.computer.as_str()).collect();
+    assert_eq!(focused, ["hetzner-key"]);
+    assert!(workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).sheet_ticks()).is_empty(), "nothing ticked");
+    assert!(!shown(cx, "market-token-field"), "no token pasted for computers picked");
+    let hetzner = sheet.rows.iter().find(|row| row.focus).unwrap();
+    assert!(!hetzner.actions.is_empty());
+    let ids = workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).sheet_row_action_ids("hetzner-key"));
+    for id in ids {
+        assert!(shown(cx, &format!("market-signin-hetzner-key-{id}")), "{id} on hetzner's row");
+    }
+    assert!(vault_sent(&stand_in).is_empty(), "nothing sent to the vault");
+}
+
+/// Opened from a Vault row whose computer is low in a long sheet (eight computers: more rows than
+/// the sheet shows), the sheet scrolls so that computer's row is in view, its action on it (#5638).
+#[gpui::test]
+fn the_sheet_opened_from_a_vault_row_scrolls_to_its_computer(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_vault();
+    stand_in.marketplace_sample(kuvo::stand_in::marketplace::Sample::InUse);
+    stand_in.marketplace_fleet(kuvo::stand_in::marketplace::Layout::Eight);
+    // (Refused, each row says why on a second line: more than the sheet shows.)
+    for computer in ["mini-local-key", "lokum-tailscale-key", "hetzner-key", "studio-key", "build-1-key", "build-2-key", "air-key"] {
+        stand_in.marketplace_sign_in_refused("sentry", computer);
+    }
+    let (workspace, cx) = open(cx, stand_in.clone());
+    // (As its row in the Vault opens it: the first test clicks one.)
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.marketplace().update(cx, |view, cx| view.open_integration("sentry", Some("air-key"), window, cx));
+        workspace.show_area(Area::Marketplace, window, cx);
+    });
+    cx.run_until_parked();
+    let body = bounds(cx, "market-sheet-body").expect("Sentry's sheet");
+    let first = bounds(cx, "market-signins-row-here-key").expect("this computer's row");
+    let row = bounds(cx, "market-signins-row-air-key").expect("air's row");
+    assert!(first.top() < body.top(), "the sheet is scrolled: its first row {first:?} is above its view {body:?}");
+    assert!(row.top() >= body.top() && row.bottom() <= body.bottom(), "air's row {row:?} in the sheet's view {body:?}");
+    assert!(shown(cx, "market-signin-air-key-try-again"), "its Try Again on it");
 }
 
 /// On a Mac, Always Allow asks Touch ID or the Mac's password after its confirmation, and goes only
@@ -2620,7 +2703,7 @@ fn add_item_checks_what_is_typed_without_the_value_and_sends_it_only_to_add_it(c
     cx.simulate_input("linear.app");
     click(cx, "settings-form-password-field");
     cx.simulate_input("abc");
-    assert!(form_words(&view, cx).contains(&("password".into(), "A value needs at least 4 characters, so it can be hidden from agents.".into())));
+    assert!(form_words(&view, cx).contains(&("password".into(), "A value needs at least 4 characters, so Kuvo can hide it in what commands print.".into())));
     cx.simulate_input("-much-longer");
     // Every check was sent the password as dots, never the password.
     let checked = stand_in.with_vault(|vault| vault.checked.clone());
@@ -2638,26 +2721,21 @@ fn add_item_checks_what_is_typed_without_the_value_and_sends_it_only_to_add_it(c
     assert!(!shown(cx, "settings-form"), "done: the sheet closes");
 }
 
-/// Where this app can't ask (no Touch ID here), what a secret keeps isn't read: its eye shows only
-/// what's typed, and the sheet says why.
+/// Where this computer has no check of its own (Linux, a Windows PC without Windows Hello), Show
+/// reads what a secret keeps, asking nothing; what's typed shows as typed.
 #[gpui::test]
-fn a_kept_value_isnt_read_where_this_app_cant_make_sure_its_you(cx: &mut TestAppContext) {
+fn a_kept_value_shows_where_this_computer_has_no_check(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.show_vault();
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "vault");
     let github = vault_item("GitHub");
+    let id = github.trim_start_matches("item-").to_owned();
     click(cx, &format!("row-{github}-menu"));
     click(cx, "menu-item-Edit…");
     click(cx, "settings-form-password-show");
-    assert!(stand_in.with_vault(|vault| vault.shown.is_empty()), "nothing read from the vault");
-    assert_eq!(form_text(&view, cx, "password").as_deref(), Some(""));
-    // What's typed shows.
-    click(cx, "settings-form-password-field");
-    cx.simulate_input("a-new-password");
-    assert!(view.read_with(cx, |view, cx| view.form().unwrap().read(cx).reveals("password")));
-    assert_eq!(form_text(&view, cx, "password").as_deref(), Some("a-new-password"));
-    assert!(stand_in.with_vault(|vault| vault.shown.is_empty()));
+    assert_eq!(stand_in.with_vault(|vault| vault.shown.clone()), vec![id.clone()]);
+    assert_eq!(form_text(&view, cx, "password"), Some(kuvo::stand_in::settings::vault::made_up(&id, "password")));
 }
 
 /// On a Mac, Show asks Touch ID or the Mac's password, then reads what's kept through the vault's
@@ -2666,7 +2744,7 @@ fn a_kept_value_isnt_read_where_this_app_cant_make_sure_its_you(cx: &mut TestApp
 fn a_kept_value_shows_after_its_you_and_goes_with_the_sheet(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.show_vault();
-    let asked = confirming(cx, true);
+    let asked = seeing(cx, kuvo::confirm_you::Answer::Yes);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "vault");
     let github = vault_item("GitHub");

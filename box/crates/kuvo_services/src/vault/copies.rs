@@ -26,6 +26,14 @@ use super::{
 };
 
 pub const FEATURE: &str = "vault.copies";
+/// A main that gives a new item to whom its Add chose (`Proposal::chosen`).
+const CHOSEN: &str = "vault.run";
+/// A computer that changes or deletes an item it alone keeps when another computer asks it to
+/// (#5646): the item's value never leaves it to do so.
+pub const HOLDER_CHANGES: &str = "vault.holder-changes";
+/// How long a change asked of the computer that keeps an item waits for its answer: that computer
+/// has the main accept it first.
+const HOLDER_WAIT: Duration = Duration::from_secs(45);
 const WAIT: Duration = Duration::from_secs(20);
 const RETRY: Duration = Duration::from_secs(5);
 const PART_BYTES: usize = 24_000;
@@ -94,6 +102,10 @@ pub(super) struct Proposal {
     pub migrated_name: Option<String>,
     #[serde(default)]
     pub grants: Vec<Grant>,
+    /// Who may use a new item, chosen as it was added (each on its own); none: its default. Sent
+    /// only to a main that advertises `vault.run` (an older one would give its default instead).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<Vec<Who>>,
     pub by: String,
 }
 
@@ -137,7 +149,7 @@ impl Proposal {
             Ok(json!({"setup":self.setup,"sender":self.sender,"id":self.id,
                 "revision":self.revision,"before":self.before,"item":self.item,
                 "migratedFrom":self.migrated_from,"migratedName":self.migrated_name,
-                "grants":self.grants,"by":self.by}))
+                "grants":self.grants,"chosen":self.chosen,"by":self.by}))
         } else {
             serde_json::to_value(self).map_err(|_| invalid())
         }
@@ -248,6 +260,16 @@ enum Message {
         name: String,
         token: Zeroizing<String>,
     },
+    /// A change to an item only the receiving computer keeps (#5646), asked from another computer:
+    /// the receiver makes it as its own edit (`given`; none: a removal), and answers with
+    /// `request`. New values come sealed in this mail; nothing of the item's goes back.
+    Change {
+        request: String,
+        id: String,
+        #[serde(default)]
+        given: Option<Map<String, Value>>,
+        by: String,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -341,7 +363,8 @@ fn token() -> Result<String> {
 }
 
 pub(super) enum Edit {
-    Add(Map<String, Value>),
+    /// A new item, and who may use it where that was chosen as it was added.
+    Add(Map<String, Value>, Option<Vec<Who>>),
     Change(String, Map<String, Value>),
     Remove(String),
 }
@@ -497,6 +520,93 @@ impl Fleet {
         self.request_from(host, &request, &message).await
     }
 
+    /// Whether computer `key` (an item's holder) is still one of the setup's.
+    pub fn in_setup(&self, key: &str) -> bool {
+        decode_exact::<32>(key).is_some_and(|key| self.peers.view().roster.member(&key).is_some())
+    }
+
+    /// The computer that alone keeps item `id`, where that's another one (its key).
+    pub fn holder_elsewhere(&self, id: &str) -> Option<String> {
+        let setup = self.setup.vault_setup()?;
+        let owner = Catalogue::of(&setup).ok()?.item(id)?.only_on_computer.clone()?;
+        (owner != "here" && Some(&owner) != self.here().ok().as_ref()).then_some(owner)
+    }
+
+    /// Item `id`, kept only on computer `holder`, changed there (`given`; none: removed) as that
+    /// computer's own edit, asked over this encrypted lane; once it's done, this computer's copy
+    /// of the list says so. A computer that isn't answering changes nothing, and says so.
+    pub async fn change_on_holder(&self, holder: &str, id: &str, given: Option<Map<String, Value>>, by: String) -> Result<Value> {
+        let key = decode_exact::<32>(holder).ok_or_else(offline)?;
+        let view = self.peers.view();
+        let name = view.roster.member(&key).map(|member| member.name.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| "The computer that keeps it".into());
+        // (Where it's kept stays as it is: a change from here never has the holder share its value.)
+        if given.as_ref().is_some_and(|given| given.contains_key("onlyHere")) {
+            return Err(Error::refused(400, format!("Where it’s kept can’t be changed from here: its value stays on {name}.")));
+        }
+        let away = || Error::refused(503, format!("{name} isn’t answering, so nothing was changed. Try again once it’s back."));
+        if view.lacks(&key, HOLDER_CHANGES) {
+            return Err(Error::refused(409, format!("{name} can take this change once its Kuvo Code updates, which it does by itself.")));
+        }
+        let host = self.host(&key).ok_or_else(away)?;
+        let before = self.setup.vault_setup().and_then(|setup| Catalogue::of(&setup).ok()).and_then(|catalogue| catalogue.item(id).map(|item| item.revision.clone()));
+        let request = token()?;
+        let message = json!({"kind":"change","request":request,"id":id,"given":given,"by":by});
+        // (Only where it was never reached is nothing changed for sure: once it has the change,
+        // it may still save it after this stops waiting.)
+        let (tx, rx) = oneshot::channel();
+        self.replies.lock().map_err(|_| offline())?.insert(request.clone(), (key, tx));
+        let answer = async {
+            self.send(host, &message).await.map_err(|_| away())?;
+            match tokio::time::timeout(HOLDER_WAIT, rx).await {
+                Ok(Ok((200, _))) => Ok(()),
+                Ok(Ok((status, words))) => Err(Error::refused(status, format!("{name} couldn’t save it. {words}"))),
+                _ => Err(Error::refused(504, format!("{name} has the change but hasn’t said it’s saved yet. Check again in a moment."))),
+            }
+        }
+        .await;
+        if let Ok(mut pending) = self.replies.lock() {
+            pending.remove(&request);
+        }
+        answer?;
+        // (Its answer comes once the main has the change; this computer's copy follows.)
+        let mut changes = self.setup.vault_catalog_changes();
+        let _ = tokio::time::timeout(WAIT, async {
+            loop {
+                let now = self.setup.vault_setup().and_then(|setup| Catalogue::of(&setup).ok()).map(|catalogue| catalogue.item(id).map(|item| item.revision.clone()));
+                if now.is_none_or(|now| now != before) || !changes.changed().await {
+                    return;
+                }
+            }
+        })
+        .await;
+        // (An edit answers with the item as this computer's list now has it; its value isn't here.)
+        let item = self.setup.vault_setup().and_then(|setup| Catalogue::of(&setup).ok()).and_then(|catalogue| catalogue.item(id).map(Item::public));
+        Ok(match item {
+            Some(mut item) => {
+                item["availableHere"] = json!(false);
+                json!({"item":item})
+            }
+            None => json!({}),
+        })
+    }
+
+    /// Another computer asks for a change to an item only this one keeps: made here, as this
+    /// computer's own edit.
+    async fn change_held(&self, resident: &Arc<Resident>, id: String, given: Option<Map<String, Value>>, by: String) -> Result<()> {
+        if given.as_ref().is_some_and(|given| given.contains_key("onlyHere")) {
+            return Err(Error::refused(400, "Where it’s kept is changed only here."));
+        }
+        let held = self.setup.vault_setup().and_then(|setup| Catalogue::of(&setup).ok()).and_then(|catalogue| catalogue.item(&id).and_then(|item| item.only_on_computer.clone()));
+        if held.is_none() || held != self.here().ok() {
+            return Err(Error::refused(409, "This computer doesn’t keep that item on its own."));
+        }
+        let edit = match given {
+            Some(given) => Edit::Change(id, given),
+            None => Edit::Remove(id),
+        };
+        self.edit(resident, by, edit).await.map(|_| ())
+    }
+
     async fn ask(&self, setup: &VaultSetup, proposal: &Proposal) -> Result<()> {
         self.request(
             setup,
@@ -512,6 +622,10 @@ impl Fleet {
     }
 
     async fn request_from(&self, host: Host, revision: &str, message: &Value) -> Result<()> {
+        self.request_within(host, revision, message, WAIT).await
+    }
+
+    async fn request_within(&self, host: Host, revision: &str, message: &Value, wait: Duration) -> Result<()> {
         let key = host.key;
         let (tx, rx) = oneshot::channel();
         self.replies
@@ -520,7 +634,7 @@ impl Fleet {
             .insert(revision.into(), (key, tx));
         let result = async {
             self.send(host, message).await?;
-            let (status, message) = tokio::time::timeout(WAIT, rx)
+            let (status, message) = tokio::time::timeout(wait, rx)
                 .await
                 .map_err(|_| offline())?
                 .map_err(|_| offline())?;
@@ -780,9 +894,7 @@ impl Fleet {
                         .cloned(),
                 );
             } else if proposal.before.is_none() {
-                if let Some(grant) = Grant::default_for(item, item.created) {
-                    catalogue.grants.push(grant);
-                }
+                catalogue.grants.extend(Grant::chosen_for(item, proposal.chosen.as_deref(), item.created));
             }
         } else {
             catalogue.items.retain(|item| item.id != proposal.id);
@@ -978,6 +1090,14 @@ impl Fleet {
         let setup = self.setup.vault_setup().ok_or_else(offline)?;
         self.capable_setup(&setup)?;
         self.catalogue_available(resident, &setup).await?;
+        if matches!(&edit, Edit::Add(_, Some(_))) && !setup.main_here {
+            let main = decode_exact::<32>(&setup.primary).ok_or_else(offline)?;
+            let view = self.peers.view();
+            if !view.advertises(&main, CHOSEN) {
+                let name = view.roster.member(&main).map(|member| member.name.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| "Your main computer".into());
+                return Err(Error::refused(409, format!("{name} can take who may use it as it’s added once its Kuvo Code updates, which it does by itself. Add it now without choosing, then choose who may use it.")));
+            }
+        }
         let catalogue = Catalogue::of(&setup)?;
         let here = self.here()?;
         let setup_id = setup.id.clone();
@@ -1129,6 +1249,13 @@ impl Fleet {
                     }
                     resident.vault_changed();
                 }
+            }
+            Message::Change { request, id, given, by } => {
+                let (status, message) = match self.change_held(resident, id, given, by).await {
+                    Ok(()) => (200, String::new()),
+                    Err(error) => (error.status, error.to_string()),
+                };
+                let _ = self.send(host, &json!({"kind":"answer","revision":request,"status":status,"message":message})).await;
             }
             Message::Token { request, app, name, token } => {
                 let (status, message) = resident.keep_token(app, name, token).await;

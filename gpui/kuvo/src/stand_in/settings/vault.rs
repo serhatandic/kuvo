@@ -35,11 +35,14 @@ pub struct Vault {
     pub rehome: Option<Value>,
     /// What `POST kuvo/box/rehome` was sent, in order.
     pub rehome_sent: Vec<Value>,
+    /// An item only another computer holds that isn't answering: its row, and the box's words
+    /// refusing a change to it (#5646).
+    pub unanswering: Option<(String, String)>,
 }
 
 impl Default for Vault {
     fn default() -> Vault {
-        Vault { on: false, locked: false, page: fixture()["page"].clone(), sent: Vec::new(), shown: Vec::new(), checked: Vec::new(), keys_checked: Vec::new(), rehome: None, rehome_sent: Vec::new() }
+        Vault { on: false, locked: false, page: fixture()["page"].clone(), sent: Vec::new(), shown: Vec::new(), checked: Vec::new(), keys_checked: Vec::new(), rehome: None, rehome_sent: Vec::new(), unanswering: None }
     }
 }
 
@@ -97,6 +100,47 @@ impl Vault {
         }
         list["search"] = json!({ "placeholder": "Search the vault", "empty": "Nothing in the vault matches “{query}”." });
         changed(list);
+    }
+
+    /// Stripe's sign-in kept only on `holder`, as the box says an item another computer holds
+    /// (#5646): edited and deleted from here, nothing of its value shown or compared, and who can
+    /// use it set where it's held; `away`, as it is while that computer is away; `answering`
+    /// false, a change to it refused in the box's words, the item as it was.
+    pub fn held_elsewhere(&mut self, holder: &str, away: bool, answering: bool) {
+        let id = "item-v_stripe0001";
+        let note = if away { format!("{holder} is away. It holds this item.") } else { format!("{holder} holds this item.") };
+        rows_mut(&mut self.page, &mut |row| {
+            if row["id"] != json!(id) {
+                return;
+            }
+            row["line"] = json!(if away { "Sign-in · sam@acme.dev · dashboard.stripe.com · My bots".to_owned() } else { format!("Sign-in · sam@acme.dev · dashboard.stripe.com · My bots · {note}") });
+            row["badge"] = json!({ "words": format!("Only on {holder}"), "tone": "quiet" });
+            for action in row["actions"].as_array_mut().into_iter().flatten() {
+                match action["id"].as_str() {
+                    Some("edit") => {
+                        if let Some(fields) = action["form"]["fields"].as_array_mut() {
+                            fields.retain(|field| field["id"] != json!("onlyHere"));
+                            for field in fields.iter_mut().filter_map(Value::as_object_mut) {
+                                if field.remove("shows").is_some() {
+                                    field.insert("line".into(), json!(format!("Kept only on {holder}, so it can’t be shown here.")));
+                                }
+                                field.remove("checkSecret");
+                            }
+                        }
+                        action["form"]["note"] = json!(format!("{holder} saves the change. A value left empty stays as it is."));
+                        if away {
+                            action["can"] = json!({ "why": format!("{holder} is away. It can be changed once it’s back.") });
+                        }
+                    }
+                    Some("delete") if away => action["can"] = json!({ "why": format!("{holder} is away. It can be deleted once it’s back.") }),
+                    Some("delete") => {}
+                    _ if action["copies"].is_null() => action["can"] = json!({ "why": note }),
+                    _ => {}
+                }
+            }
+            changed(row);
+        });
+        self.unanswering = (!answering).then(|| (id.to_owned(), format!("{holder} isn’t answering, so nothing was changed. Try again once it’s back.")));
     }
 
     /// The vault holds nothing yet, as a new one reads.
@@ -217,6 +261,9 @@ impl Settings {
                     // (The real box's words for what's typed: nothing yet, a value too short, or ready.)
                     let key = if values["name"].as_str().is_none_or(str::is_empty) { "items/add" } else if values["password"].as_str().is_some_and(|typed| typed.chars().count() < 4) { "items/add/short" } else { "items/add/ready" };
                     return Some((200, if *row == "items" { checks[key].clone() } else { json!({ "fields": [], "ready": true }) }));
+                }
+                if let Some((_, words)) = self.vault.unanswering.as_ref().filter(|(held, _)| held == row && matches!(*action, "edit" | "delete")) {
+                    return Some(refused(503, words));
                 }
                 self.vault.sent.push((row.to_string(), action.to_string(), body["values"].clone()));
                 let row = row.to_string();

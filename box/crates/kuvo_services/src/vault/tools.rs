@@ -11,7 +11,7 @@ use super::{
     activity::{Action, Entry},
     asks::{AskKind, Decision},
     broker::Where,
-    fill::{AGENTS_LATER, NOT_CALLING, text},
+    fill::{NOT_CALLING, text},
     helper::millis,
     identity::Identity,
     items::one_line,
@@ -47,8 +47,11 @@ pub(crate) struct VaultToolOrigin {
     pub session_bound: bool,
 }
 
-pub(super) fn supported(item: &Item) -> bool {
-    item.kind == Kind::Login || (item.kind == Kind::Key && item.fields.iter().any(|field| field == "private_key"))
+pub(super) const NOT_FOR_AGENTS: &str = "That item is an integration's own sign-in: it isn't given to agents.";
+
+/// An SSH key: Kuvo's SSH agent signs with it, and it's never handed to a command.
+pub(super) fn ssh(item: &Item) -> bool {
+    item.kind == Kind::Key && (item.ssh_public_key.is_some() || item.fields.iter().any(|field| field == "private_key"))
 }
 
 pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
@@ -147,9 +150,6 @@ impl Resident {
         bound: bool,
         cancel: &CancellationToken,
     ) -> Result<Answer> {
-        if name == "vault_run" && !self.broker.gate.agents {
-            return Ok(Answer::failure(AGENTS_LATER));
-        }
         let args = given
             .get("arguments")
             .filter(|value| value.is_object())
@@ -157,7 +157,9 @@ impl Resident {
             .unwrap_or_else(|| json!({}));
         let session = text(given, "session").unwrap_or_default();
         let proved = self.broker.reader.calling(session, &[name], Some(&args)).await.is_some();
-        if name.is_empty() || (!proved && !(bound && name != "vault_run" && self.broker.reader.native_running(session).await)) {
+        // A native agent's own connection (`bound`) is its conversation's, and some show their
+        // tool call only once it has returned: every agent's call is proved one of these ways.
+        if name.is_empty() || (!proved && !(bound && self.broker.reader.native_running(session).await)) {
             return Ok(Answer::failure(NOT_CALLING));
         }
         let caller = self.broker.reader.caller(session).await;
@@ -176,52 +178,58 @@ impl Resident {
     }
 
     async fn list_tool(&self, caller: &Identity) -> Result<Answer> {
-        let (agents, caller) = (self.broker.gate.agents, caller.clone());
-        self.block(move |local| {
-            let items: Vec<_> = local.vault.items()?.into_iter().filter(|item| agents || supported(item)).collect();
-            if let Some(why) = local.vault.paused_for(caller.bot.as_ref().map(|bot| bot.id.as_str()), Some(&caller.root))? { return Ok(Answer::spoken(why)); }
-            let grants = local.vault.grants()?;
-            let mut usable = 0;
-            let mut lines = Vec::new();
-            for item in &items {
-                if local.vault.item_paused(&item.id)?.is_some() { continue; }
-                let ssh = item.kind == Kind::Key && supported(item);
-                let shared = Identity { holder: Some("shared".into()), ambiguous: true, ..Identity::default() };
-                let Some(how) = caller.grant(item, &grants, false).or_else(|| ssh.then(|| shared.grant(item, &grants, false)).flatten().filter(|how| *how == How::Own)) else { continue };
-                usable += 1;
-                if ssh && caller.ssh_shared && shared.grant(item, &grants, false) != Some(How::Own) {
-                    lines.push(format!("- “{}”: {}", item.name, Identity::ambiguous_ssh_reason(item, &grants)));
-                    continue;
+        let caller = caller.clone();
+        self.on_lane(move |resident| {
+            // (Items another computer keeps are in the setup's list, not this vault.)
+            let listed = resident.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten().map(|catalogue| catalogue.items).unwrap_or_default();
+            resident.with(|local| {
+                let items: Vec<_> = local.vault.items()?.into_iter().filter(Item::for_agents).collect();
+                let elsewhere: Vec<_> = listed.into_iter().filter(|item| item.for_agents() && !items.iter().any(|here| here.id == item.id)).collect();
+                if let Some(why) = local.vault.paused_for(caller.bot.as_ref().map(|bot| bot.id.as_str()), Some(&caller.root))? { return Ok(Answer::spoken(why)); }
+                let grants = local.vault.grants()?;
+                let mut usable = 0;
+                let mut lines = Vec::new();
+                for item in &items {
+                    if local.vault.item_paused(&item.id)?.is_some() { continue; }
+                    let ssh = ssh(item);
+                    let shared = Identity { holder: Some("shared".into()), ambiguous: true, ..Identity::default() };
+                    let Some(how) = caller.grant(item, &grants, false).or_else(|| ssh.then(|| shared.grant(item, &grants, false)).flatten().filter(|how| *how == How::Own)) else { continue };
+                    usable += 1;
+                    if ssh && caller.ssh_shared && shared.grant(item, &grants, false) != Some(How::Own) {
+                        lines.push(format!("- “{}”: {}", item.name, Identity::ambiguous_ssh_reason(item, &grants)));
+                        continue;
+                    }
+                    let grant = if ssh && !cfg!(unix) { "SSH-agent use is not available on native Windows yet" } else if how == How::Own { "yours to use" } else { "the user is asked each time" };
+                    lines.push(format!("- “{}”: {}; {grant}.", item.name, described(item)));
+                    if item.kind == Kind::Note && item.readable == Some(true) && how == How::Own
+                        && let Ok(values) = local.vault.values(&item.id)
+                        && let Some(text) = values.get("text").filter(|text| !text.expose().is_empty())
+                    {
+                        lines.push(format!("  It reads: {}", cut(text.expose(), 4000)));
+                    }
                 }
-                let site = if item.sites.is_empty() { String::new() } else { format!(" on {}", item.sites.join(", ")) };
-                let fields = if item.kind == Kind::Key && item.fields.len() > 1 { format!(" (fields: {})", item.fields.join(", ")) } else { String::new() };
-                let username = if item.kind == Kind::Login {
-                    item.username.as_ref().filter(|name| !name.is_empty()).map_or_else(String::new, |name| format!(", username {name}"))
-                } else { String::new() };
-                let only = if item.sign_in_only == Some(true) { ", only for signing in with browser_sign_in" } else { "" };
-                let grant = if item.kind == Kind::Key && supported(item) && !cfg!(unix) { "SSH-agent use is not available on native Windows yet" } else if how == How::Own { "yours to use" } else { "the user is asked each time" };
-                lines.push(format!("- “{}”: a {}{site}{username}{fields}{only}; {grant}.", item.name, kind(item.kind)));
-                if item.kind == Kind::Note && item.readable == Some(true) && how == How::Own
-                    && let Ok(values) = local.vault.values(&item.id)
-                    && let Some(text) = values.get("text").filter(|text| !text.expose().is_empty())
-                {
-                    lines.push(format!("  It reads: {}", cut(text.expose(), 4000)));
+                let mut away = 0;
+                for item in &elsewhere {
+                    if caller.grant(item, &grants, false).is_none() { continue; }
+                    away += 1;
+                    let kept = resident.kept_elsewhere(&item.id).map_or_else(|| "isn't on this computer yet".into(), |computer| format!("is kept only on {computer}"));
+                    lines.push(format!("- “{}”: {}; it {kept}, so it can't be used here.", item.name, kind_words(item)));
                 }
-            }
-            let more = match items.len() - usable {
-                0 => String::new(),
-                1 => "The vault has one more item you may not use. If you need one, ask with vault_ask.".into(),
-                count => format!("The vault has {count} more items you may not use. If you need one, ask with vault_ask."),
-            };
-            if lines.is_empty() {
-                let rest = if more.is_empty() { "If you need a sign-in or a key, ask with vault_ask." } else { &more };
-                return Ok(Answer::spoken(format!("You may use nothing in the vault yet. {rest}")));
-            }
-            let more = if more.is_empty() { more } else { format!("\n\n{more}") };
-            Ok(Answer::spoken(format!(
-                "What you may use, by name:\n{}{more}\n\n{}",
-                lines.join("\n"), if agents { "Sign in with browser_sign_in, fill one field with browser_fill, or use vault_run in this fixture." } else { "Sign in with browser_sign_in on the item's own site. SSH and Git use Kuvo's SSH agent where available." }
-            )))
+                let more = match items.len() + elsewhere.len() - usable - away {
+                    0 => String::new(),
+                    1 => "The vault has one more item you may not use. If you need one, ask with vault_ask.".into(),
+                    count => format!("The vault has {count} more items you may not use. If you need one, ask with vault_ask."),
+                };
+                if lines.is_empty() {
+                    let rest = if more.is_empty() { "If you need a sign-in, a key, a file or a note, ask with vault_ask." } else { &more };
+                    return Ok(Answer::spoken(format!("You may use nothing in the vault yet. {rest}")));
+                }
+                let more = if more.is_empty() { more } else { format!("\n\n{more}") };
+                Ok(Answer::spoken(format!(
+                    "What you may use, by name:\n{}{more}\n\n{USE}",
+                    lines.join("\n")
+                )))
+            })
         }).await
     }
 
@@ -252,7 +260,7 @@ impl Resident {
         let given = self.broker.wait(question, cancel).await?;
         let chosen = given.item.clone();
         let item = self.block(move |local| chosen.as_deref().map(|id| local.vault.item(id)).transpose().map(Option::flatten)).await?;
-        let Some(item) = item.filter(|item| given.decision != Decision::No && (self.broker.gate.agents || supported(item))) else {
+        let Some(item) = item.filter(|item| given.decision != Decision::No && item.for_agents()) else {
             return Ok(Answer::spoken("The user didn't give you anything for this. Go on without it, or say what's missing in your report."));
         };
         let who = (given.decision == Decision::Always).then(|| caller.always_for(&self.broker.account)).flatten();
@@ -272,34 +280,61 @@ impl Resident {
     }
 }
 
+/// How agents use what the vault lets them, said once under `vault_items`'s list.
+const USE: &str = "Use an item by its name: browser_sign_in fills a sign-in on its own site, Git and SSH sign with an SSH key through Kuvo's SSH agent, and vault_run puts an API key, a file or a note in one command's environment. A key, file, note or password you may use in a command, you can read, so keep values out of what you write: Kuvo hides them in vault_run's output only so they don't land in the conversation by accident.";
+
 fn gave_item(item: &Item, once: bool) -> String {
-    let site = if item.sites.is_empty() {
-        String::new()
-    } else {
-        format!(" for {}", item.sites.join(", "))
-    };
     let once = if once { ", for this once" } else { "" };
-    let tool = if item.kind == Kind::Login {
+    let how = if item.only_for_signing_in() {
         "browser_sign_in"
-    } else if supported(item) {
+    } else if item.kind == Kind::Login {
+        "browser_sign_in, or vault_run for its password"
+    } else if ssh(item) {
         if cfg!(unix) { "SSH or Git through Kuvo's SSH agent" } else { "SSH-agent use is not available on native Windows yet" }
     } else {
-        "vault_run or browser_fill"
+        "vault_run"
     };
-    format!(
-        "The user gave you “{}” (a {}{site}){once}. Use it by that name with {tool}.",
-        item.name,
-        kind(item.kind)
-    )
+    format!("The user gave you “{}” ({}){once}. Use it by that name with {how}.", item.name, described(item))
 }
 
-fn kind(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Login => "sign-in",
-        Kind::Key => "key",
-        Kind::File => "file",
-        Kind::Note => "note",
+/// A word or two for its kind: "a sign-in", "an SSH key", "an API key", "a file", "a note".
+fn kind_words(item: &Item) -> &'static str {
+    match item.kind {
+        Kind::Login => "a sign-in",
+        Kind::Key if ssh(item) => "an SSH key",
+        Kind::Key => "an API key",
+        Kind::File => "a file",
+        Kind::Note => "a note",
     }
+}
+
+/// Its kind and what an agent needs to use it: sites, username, fields, a file's name and size.
+fn described(item: &Item) -> String {
+    let mut words = kind_words(item).to_owned();
+    if !item.sites.is_empty() {
+        words += &format!(" for {}", item.sites.join(", "));
+    }
+    match item.kind {
+        Kind::Login => {
+            if let Some(name) = item.username.as_ref().filter(|name| !name.is_empty()) {
+                words += &format!(", username {name}");
+            }
+            words += if item.only_for_signing_in() { ", only for signing in with browser_sign_in" } else { ", for browser_sign_in or its password in vault_run" };
+        }
+        Kind::Key if ssh(item) => {}
+        Kind::Key if item.fields.len() > 1 => words += &format!(" (fields: {}; name one as `{}.<field>`)", item.fields.join(", "), item.name),
+        Kind::File => {
+            let size = item.file_size.map(|size| format!(", {}", super::size_words(size))).unwrap_or_default();
+            if let Some(name) = &item.file_name {
+                words += &format!(", {name}{size}");
+            } else {
+                words += &size;
+            }
+            words += ": its variable gets the path of a private copy";
+        }
+        Kind::Key | Kind::Note => {}
+    }
+    words
 }
 
 fn cut(text: &str, maximum: usize) -> String {
@@ -322,17 +357,28 @@ fn definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "vault_items", "title": "List vault items",
-            "description": "List the website sign-ins and SSH keys you may use, their sites, and whether the user is asked each time; it also says why SSH refused a key.",
+            "description": "List the sign-ins, SSH keys, API keys, files and notes you may use, how to use each, and whether the user is asked first; it also says why SSH refused a key.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
         json!({
             "name": "vault_ask", "title": "Ask for a vault item",
-            "description": "Ask the user for a sign-in or SSH key that vault_items doesn't list. They pick one or say no; you get its name, never its value.",
+            "description": "Ask the user for something vault_items doesn't list: a sign-in, an SSH key, an API key, a file or a note. They pick one or say no; you get its name.",
             "inputSchema": { "type": "object", "properties": {
-              "need": { "type": "string", "description": "What you need, in a few words, like “a sign-in for play.google.com”." },
+              "need": { "type": "string", "description": "What you need, in a few words, like “a sign-in for play.google.com” or “an OpenAI API key”." },
               "why": { "type": "string", "description": "Why you need it, in one sentence the user reads." },
               "site": { "type": "string", "description": "The site or host it's for, if any." }
             }, "required": ["need", "why"], "additionalProperties": false }
+        }),
+        json!({
+            "name": "vault_run", "title": "Run with vault items",
+            "description": "Run one command in the user's shell (Git Bash on Windows) in your project's folder with vault items in its environment, never on its command line. In `variables`, each variable gets an item by name (or `Item.field`): an API key's or note's text, or for a file the path of a private copy with the file's own name, removed when the command ends. In `files`, a key's or note's text comes as a file (`<variable>.txt`) instead. The command can read these values; Kuvo hides them in its output so they don't land in the conversation by accident, so don't print them. The user may be asked first.",
+            "inputSchema": { "type": "object", "properties": {
+              "command": { "type": "string", "description": "Shell source, using the variables (`curl -H \"Authorization: Bearer $OPENAI_API_KEY\" …`)." },
+              "variables": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Each variable, and the item (or `Item.field`) it gets." },
+              "files": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Each variable that gets the path of a file holding a key's or note's text, and its item." },
+              "why": { "type": "string", "description": "Why you need these, in one sentence the user reads." },
+              "timeout": { "type": "number", "description": "In seconds: 300 by default, 600 at most." }
+            }, "required": ["command", "why"], "additionalProperties": false }
         }),
     ]
 }

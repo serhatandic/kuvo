@@ -19,24 +19,35 @@ use zeroize::{Zeroize, Zeroizing};
 use super::{
     Error, Hidden, Item, Kind, Result, Secret,
     activity::{Action, Entry},
-    broker::{UseDenied, Where},
+    asks::{AskKind, Decision},
+    broker::{Allowed, UseDenied, Weighed, Where},
     fill::text,
     helper::millis,
     identity::Identity,
     items::one_line,
     mask,
-    routes::Resident,
+    routes::{Local, Resident},
     tools::Answer,
 };
 
 const MOST_KEPT: usize = 4 * 1024 * 1024;
 const MOST_OUTPUT: usize = 64 * 1024;
 const CALL_BUDGET: Duration = Duration::from_secs(15 * 60 + 30);
+/// The longest value a variable takes (one environment string on Linux is at most 128 KB; all of
+/// Windows' together at most 32,767 characters): a longer one goes in `files`.
+const MOST_VARIABLE: usize = if cfg!(windows) { 30_000 } else { 120_000 };
+/// How long a command's output is still read once it has ended (a program it left running may
+/// keep its output open).
+const OUTPUT_AFTER: Duration = Duration::from_secs(2);
+/// The longest line of a command the app's card shows whole.
+const LINE_SHOWN: usize = 400;
 
 struct Wanted {
     variable: String,
     item: Item,
     field: String,
+    /// Its value comes as the path of a private copy (a file always does).
+    as_file: bool,
 }
 
 impl Resident {
@@ -54,60 +65,110 @@ impl Resident {
         if why.trim().is_empty() {
             return Ok(Answer::failure("Say why you need these values."));
         }
-        let Some(variables) = args
-            .get("variables")
-            .and_then(Value::as_object)
-            .filter(|variables| !variables.is_empty())
-        else {
-            return Ok(Answer::failure(
-                "Name at least one variable and the item it gets.",
-            ));
-        };
+        let mut named = Vec::new();
+        for (key, as_file) in [("variables", false), ("files", true)] {
+            match args.get(key) {
+                None | Some(Value::Null) => {}
+                Some(Value::Object(each)) => named.extend(each.iter().map(|(variable, item)| (variable.clone(), item.clone(), as_file))),
+                Some(_) => return Ok(Answer::failure(format!("Give `{key}` as {{\"VARIABLE\": \"item name\"}}."))),
+            }
+        }
+        if named.is_empty() {
+            return Ok(Answer::failure("Name at least one variable and the item it gets."));
+        }
 
         let started = Instant::now();
-        let program = Path::new(command.split_whitespace().next().unwrap_or_default())
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default()
-            .to_owned();
+        let program = program_of(command);
         let place = Where {
             program: Some(program),
             why: Some(why.trim().into()),
             site: None,
         };
-        let named = variables.clone();
-        let wanted = self.block(move |local| named.iter().map(|(variable, value)| {
-            if !valid_variable(variable) {
-                return Err(Error::refused(400, format!("“{}” isn't a variable's name.", one_line(variable, 40))));
-            }
-            let name = value.as_str().ok_or_else(|| Error::refused(400, format!("Name the item {variable} gets.")))?;
-            let (item, field) = if let Some(item) = local.vault.named(name)? {
-                (Some(item), None)
-            } else if let Some((item, field)) = name.rsplit_once('.').filter(|(item, _)| !item.is_empty()) {
-                (local.vault.named(item)?, Some(field.trim().to_lowercase()))
-            } else {
-                (None, None)
-            };
-            let item = item.ok_or_else(|| Error::refused(404, format!("There's no item “{}” in the vault. See what you may use with vault_items.", one_line(name, 80))))?;
-            if item.sign_in_only == Some(true) {
-                return Err(Error::refused(403, format!("“{}” is only for signing in, in the browser: use browser_sign_in. It's never handed to a command.", item.name)));
-            }
-            let field = field_of(&item, field.as_deref())?.into();
-            if item.fields.iter().any(|field| field == "private_key") { return Err(Error::refused(403, "Use SSH keys through Kuvo’s SSH agent, not through a command.")); }
-            Ok(Wanted { variable: variable.clone(), item, field })
-        }).collect::<Result<Vec<_>>>()).await?;
+        let wanted = self.on_lane(move |resident| {
+            // (An item another computer keeps is in the setup's list, not this vault.)
+            let listed = resident.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten().map(|catalogue| catalogue.items).unwrap_or_default();
+            resident.with(|local| {
+                let mut seen = HashSet::new();
+                named.iter().map(|(variable, value, as_file)| {
+                    if !valid_variable(variable) {
+                        return Err(Error::refused(400, format!("“{}” isn't a variable's name.", one_line(variable, 40))));
+                    }
+                    if !seen.insert(variable.to_ascii_uppercase()) {
+                        return Err(Error::refused(400, format!("{variable} is named twice: give it one item.")));
+                    }
+                    let name = value.as_str().ok_or_else(|| Error::refused(400, format!("Name the item {variable} gets.")))?;
+                    let (item, field) = if let Some(item) = local.vault.named(name)? {
+                        (Some(item), None)
+                    } else if let Some((item, field)) = name.rsplit_once('.').filter(|(item, _)| !item.is_empty()) {
+                        (local.vault.named(item)?, Some(field.trim().to_lowercase()))
+                    } else {
+                        (None, None)
+                    };
+                    let Some(item) = item.filter(Item::for_agents) else {
+                        return Err(missing_here(resident, &listed, name));
+                    };
+                    if item.only_for_signing_in() {
+                        return Err(Error::refused(403, format!("“{}” is only for signing in, in the browser: use browser_sign_in. It's never handed to a command.", item.name)));
+                    }
+                    if !item.for_commands() {
+                        return Err(Error::refused(403, "Use SSH keys through Kuvo’s SSH agent, not through a command."));
+                    }
+                    let field: String = field_of(&item, field.as_deref())?.into();
+                    let as_file = *as_file || item.kind == Kind::File && field == "file";
+                    // (Before anyone is asked: a value no variable can hold goes in `files`.)
+                    if !as_file && local.vault.values(&item.id)?.get(&field).is_some_and(|value| !fits_variable(value.expose())) {
+                        return Err(Error::refused(400, format!("“{}” is too long for a variable, or holds a character one can't: name it in `files` instead.", item.name)));
+                    }
+                    Ok(Wanted { variable: variable.clone(), item, field, as_file })
+                }).collect::<Result<Vec<_>>>()
+            })
+        }).await?;
+        // Each item as its own rules say, then the command as the conversation's mode and rules
+        // say: one card for all of it, never two.
         let mut unique = HashSet::new();
-        let mut allowed = Vec::new();
+        let (mut allowed, mut asking) = (Vec::new(), Vec::new());
         for wanted in &wanted {
             if !unique.insert(&wanted.item.id) {
                 continue;
             }
-            match self
-                .authorize(&wanted.item, caller, &place, true, cancel)
-                .await?
-            {
-                Ok(how) => allowed.push((wanted.item.clone(), how)),
+            match self.weigh(&wanted.item, caller, &place, true).await? {
+                Weighed::Allowed(how) => allowed.push((wanted.item.clone(), how)),
+                Weighed::Refused(message) => return Ok(Answer::failure(message)),
+                Weighed::Ask => asking.push(wanted.item.clone()),
+            }
+        }
+        let items: Vec<Item> = allowed.iter().map(|(item, _)| item.clone()).chain(asking.iter().cloned()).collect();
+        let mode_asks = match self.command_standing(caller, &items, &place, command).await? {
+            Err(refused) => return Ok(Answer::failure(refused)),
+            Ok(asks) => asks,
+        };
+        if mode_asks || !asking.is_empty() {
+            // (The card shows the command as it runs: nothing hidden on it, no line cut short.)
+            if let Some(why) = unshowable(command) {
+                return Ok(Answer::failure(why));
+            }
+            let mut question = self.broker.question(AskKind::Use, caller);
+            question.asking_names = asking.iter().map(|item| item.name.clone()).collect();
+            question.always &= !asking.is_empty();
+            let named = asking.first().or(items.first());
+            question.item = named.map(|item| item.id.clone());
+            question.item_name = named.map(|item| item.name.clone());
+            question.item_names = items.iter().map(|item| item.name.clone()).collect();
+            question.command = Some(command.to_owned());
+            question.why = place.why.clone();
+            let answer = self.broker.wait(question, cancel).await?;
+            if answer.decision == Decision::No && asking.is_empty() {
+                let (items, user, place, by) = (items.clone(), caller.clone(), place.clone(), answer.by.clone());
+                self.block(move |local| items.iter().try_for_each(|item| local.note_agent(Action::Declined, Some(item), &user, &place, None, by.as_deref()))).await?;
+                return Ok(Answer::failure("The user didn't let this command run."));
+            }
+            match self.settle(&asking, caller, &place, answer).await? {
+                Ok(how) => allowed.extend(asking.iter().cloned().zip(how)),
                 Err(UseDenied::Refused(message)) => return Ok(Answer::failure(message)),
+            }
+            // (The mode as it is now counts; a Block that came meanwhile still refuses.)
+            if let Err(refused) = self.command_standing(caller, &items, &place, command).await? {
+                return Ok(Answer::failure(refused));
             }
         }
         let folder = caller
@@ -127,8 +188,9 @@ impl Resident {
             .unwrap_or(300.0);
         let left = CALL_BUDGET.saturating_sub(started.elapsed()).as_secs() as f64;
         let seconds = timeout.min(600.0).min(left).max(1.0);
-        let (scratch_root, caller, command) =
+        let (scratch_root, user, command) =
             (self.broker.home.join("run/vault-run"), caller.clone(), command.to_owned());
+        let (used, used_place) = (allowed.clone(), place.clone());
         let (spawn, scratch, hidden, variables) = self.block(move |local| {
             kuvo_store::files::create_private_dirs(&scratch_root).map_err(|error| {
                 Error::disk("Couldn't prepare the vault's temporary folder.", error)
@@ -149,23 +211,32 @@ impl Resident {
                         format!("“{}” has no {} kept.", wanted.item.name, wanted.field),
                     )
                 })?;
-                let env_value = if wanted.item.kind == Kind::File && wanted.field == "file" {
-                    let file = prepare_file(scratch.path(), wanted, value, &mut hidden)?;
-                    file.into_os_string()
+                let env_value = if wanted.as_file {
+                    let bytes = if wanted.item.kind == Kind::File && wanted.field == "file" {
+                        Zeroizing::new(super::crypto::decode_base64(value.expose()))
+                    } else {
+                        Zeroizing::new(value.expose().as_bytes().to_vec())
+                    };
+                    prepare_file(scratch.path(), wanted, &bytes, &mut hidden)?.into_os_string()
                 } else {
                     let env_value = OsString::from(value.expose());
-                    hidden.push(Hidden {
-                        item: wanted.item.name.clone(),
-                        value,
-                    });
+                    if !fits_variable(value.expose()) {
+                        return Err(Error::refused(400, format!("“{}” is too long for a variable, or holds a character one can't: name it in `files` instead.", wanted.item.name)));
+                    }
+                    hidden.push(Hidden::new(wanted.item.name.clone(), value));
                     credentials.push(OsString::from(&wanted.variable));
                     env_value
                 };
                 environment.insert(wanted.variable.clone().into(), env_value);
             }
-            for (item, how) in &allowed {
+            // (Paused since it was allowed: nothing is handed over.)
+            if let Some((item, why)) = paused_use(local, &used, &user)? {
+                local.note_agent(Action::Refused, Some(&item), &user, &used_place, Some("paused"), None)?;
+                return Err(Error::refused(403, why));
+            }
+            for (item, how) in &used {
                 let now = millis();
-                let entry = Entry::agent(Action::Used, Some(item), &caller, &place, Some(how.as_str()), None, now)?;
+                let entry = Entry::agent(Action::Used, Some(item), &user, &used_place, Some(how.as_str()), None, now)?;
                 local.vault.note_used(&item.id, now, entry)?;
             }
             let mut spawn = shell(environment, &folder, &command)?;
@@ -173,19 +244,153 @@ impl Resident {
             spawn.stderr = Stdio::Pipe;
             Ok((spawn, scratch, hidden, credentials))
         }).await?;
-        let cancel = cancel.clone();
+        // Paused, or its conversation stopped, while it runs: it's stopped, and the answer says why.
+        let stop = cancel.child_token();
+        let why_stopped = Arc::new(Mutex::new(None::<String>));
+        let running = self.broker.reader.native_running(&caller.session).await;
+        let watch = tokio::spawn(self.clone().stop_when_paused(
+            caller.clone(),
+            allowed.clone(),
+            place.clone(),
+            running,
+            stop.clone(),
+            why_stopped.clone(),
+        ));
         // A thread of its own, not the capped blocking pool: a command can run for ten minutes.
         let output = kuvo_os::threads::own_thread("kuvo-vault-command", move || {
             let _scratch = scratch;
-            let outcome = run(spawn, &variables, Duration::from_secs_f64(seconds), &cancel);
+            let outcome = run(spawn, &variables, Duration::from_secs_f64(seconds), &stop);
             match outcome {
-                Ok(ended) => ended.answer(&hidden, seconds),
+                Ok(ended) => {
+                    // (Only where the watch stopped it: a command that ended by itself says so.)
+                    let why = ended.stopped.then(|| why_stopped.lock().ok().and_then(|why| why.clone())).flatten();
+                    ended.answer(&hidden, seconds, why.as_deref())
+                }
                 Err(_) => Answer::failure("The vault command couldn't be started or read."),
             }
         })
         .await
-        .map_err(|_| Error::refused(503, "The vault's command worker stopped."))?;
-        Ok(output)
+        .map_err(|_| Error::refused(503, "The vault's command worker stopped."));
+        watch.abort();
+        output
+    }
+
+    /// Whether the conversation's mode asks before `command` (Ask First, Accept Edits, Auto, or a
+    /// mode that can't be read: yes; Full Access: no), after Settings › Permissions and the
+    /// conversation's rules have their say by the check its agent's own commands go through: a
+    /// Block refuses (`Err`, noted for each item), an Allow rule for it skips the mode's ask.
+    async fn command_standing(&self, caller: &Identity, items: &[Item], place: &Where, command: &str) -> Result<std::result::Result<bool, String>> {
+        use kuvo_agents::permissions::{ConfigLocation, Standing, command_standing};
+        // (A subagent works under its conversation's mode and rules.)
+        let (applied, rules) = self.broker.reader.conduct(&caller.root).await.unwrap_or_default();
+        let location = if self.broker.desktop { ConfigLocation::Desktop } else { ConfigLocation::Machine };
+        let folder = caller.folder.as_ref().filter(|folder| folder.is_dir()).unwrap_or(&self.broker.account);
+        let standing = command_standing(&self.broker.home, location, folder, &rules, command).await;
+        let refused = match standing {
+            Ok(Standing::Refused) => "Settings › Permissions don't let this command run.",
+            Err(_) => "Kuvo couldn’t check this computer’s permissions for this command, so it didn’t run.",
+            Ok(Standing::Asks) => return Ok(Ok(true)),
+            Ok(Standing::Allowed) => return Ok(Ok(false)),
+            Ok(Standing::ByMode) => return Ok(Ok(applied.as_deref() != Some("fullAccess"))),
+        };
+        let (items, caller, place) = (items.to_vec(), caller.clone(), place.clone());
+        self.block(move |local| items.iter().try_for_each(|item| local.note_agent(Action::Refused, Some(item), &caller, &place, Some("blocked"), None))).await?;
+        Ok(Err(refused.into()))
+    }
+
+    /// Watches a running command: once an item it uses, its bot or its conversation is paused, or
+    /// the conversation that was running stops, the command is stopped (`stop`) and `why` says so.
+    async fn stop_when_paused(
+        self: Arc<Self>,
+        caller: Identity,
+        used: Vec<(Item, Allowed)>,
+        place: Where,
+        was_running: bool,
+        stop: CancellationToken,
+        why: Arc<Mutex<Option<String>>>,
+    ) {
+        let mut changes = self.changes.subscribe();
+        loop {
+            let (user, used_, place_) = (caller.clone(), used.clone(), place.clone());
+            let paused = self.block(move |local| {
+                let paused = paused_use(local, &used_, &user)?;
+                if let Some((item, _)) = &paused {
+                    local.note_agent(Action::Refused, Some(item), &user, &place_, Some("paused"), None)?;
+                }
+                Ok(paused.map(|(_, why)| why))
+            }).await.ok().flatten();
+            let ended = (was_running && !self.broker.reader.native_running(&caller.session).await)
+                .then(|| "its conversation stopped.".to_owned());
+            if let Some(reason) = paused.or(ended) {
+                if let Ok(mut why) = why.lock() {
+                    *why = Some(reason);
+                }
+                stop.cancel();
+                return;
+            }
+            tokio::select! {
+                () = stop.cancelled() => return,
+                _ = changes.changed() => {}
+                () = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+        }
+    }
+}
+
+/// The first of `used` that's paused now (by itself, for its bot or conversation, or all), and why.
+fn paused_use(local: &mut Local, used: &[(Item, Allowed)], caller: &Identity) -> Result<Option<(Item, String)>> {
+    let everyone = local.vault.paused_for(caller.bot.as_ref().map(|bot| bot.id.as_str()), Some(&caller.root))?;
+    for (item, _) in used {
+        if let Some(why) = local.vault.item_paused(&item.id)?.or_else(|| everyone.clone()) {
+            return Ok(Some((item.clone(), why)));
+        }
+    }
+    Ok(None)
+}
+
+/// The program a command runs, for the activity: the name of its first word past any
+/// `NAME=value`, none where that word holds a quote, `$` or backtick. Never the command's text.
+fn program_of(command: &str) -> String {
+    command
+        .split_whitespace()
+        .find(|word| !word.contains('='))
+        .filter(|word| !word.contains(['$', '`', '"', '\'']))
+        .and_then(|word| Path::new(word).file_name()?.to_str())
+        .map(|name| one_line(name, 60))
+        .unwrap_or_default()
+}
+
+/// Whether one variable can hold `value` on this system.
+fn fits_variable(value: &str) -> bool {
+    !value.contains('\0') && value.len() <= MOST_VARIABLE
+}
+
+/// Why a command can't be put to the person as it is: a character that would hide part of it
+/// on the card (a carriage return, a terminal code, a direction mark), or a line too long to show
+/// whole.
+fn unshowable(command: &str) -> Option<String> {
+    let hides = |c: char| (c.is_control() && c != '\n' && c != '\t')
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}');
+    if command.contains(hides) {
+        return Some("The command has a character that would hide part of it when the user is asked (a carriage return, a terminal code or a direction mark). Write it without one.".into());
+    }
+    command.lines().any(|line| line.chars().count() > LINE_SHOWN).then(|| {
+        format!("A line of the command is longer than the {LINE_SHOWN} characters the user is shown. Break it over lines, or put it in a script file first.")
+    })
+}
+
+/// Why `name` can't be used on this computer: kept only on another one, not here yet, or not in
+/// the vault at all.
+fn missing_here(resident: &Resident, listed: &[Item], name: &str) -> Error {
+    let lower = name.to_lowercase();
+    let find = |name: &str| listed.iter().find(|item| item.for_agents() && (item.id == name || item.name.to_lowercase() == name));
+    let item = find(&lower).or_else(|| lower.rsplit_once('.').and_then(|(item, _)| find(item)));
+    match item {
+        Some(item) => match resident.kept_elsewhere(&item.id) {
+            Some(computer) => Error::refused(409, format!("“{}” is kept only on {computer}, so a command on this computer can't use it.", item.name)),
+            None => Error::refused(409, format!("“{}” hasn't reached this computer yet. Try again in a moment.", item.name)),
+        },
+        None => Error::refused(404, format!("There's no item “{}” in the vault. See what you may use with vault_items.", one_line(name, 80))),
     }
 }
 
@@ -243,47 +448,46 @@ fn field_of<'a>(item: &'a Item, requested: Option<&'a str>) -> Result<&'a str> {
     ))
 }
 
+/// A private copy of `bytes` for one variable: a file keeps its own name where every system
+/// takes it (tools look at its ending); a key's or note's text is `<variable>.txt`. It goes with
+/// the command's folder.
 fn prepare_file(
     scratch: &Path,
     wanted: &Wanted,
-    value: Secret,
+    bytes: &[u8],
     hidden: &mut Vec<Hidden>,
 ) -> Result<PathBuf> {
-    let basename = wanted
-        .item
-        .file_name
-        .as_deref()
-        .and_then(|name| Path::new(name).file_name())
-        .and_then(|name| name.to_str());
-    let filename = basename
-        .filter(|name| !name.is_empty() && *name != "." && *name != "..")
-        .map_or_else(|| wanted.variable.to_lowercase(), str::to_owned);
-    let file = scratch.join(&wanted.variable).join(filename);
-    let bytes = Zeroizing::new(super::crypto::decode_base64(value.expose()));
-    kuvo_store::files::write_secret(&file, &bytes)
+    let own = (wanted.item.kind == Kind::File).then_some(wanted.item.file_name.as_deref()).flatten();
+    let filename = own
+        .and_then(safe_file_name)
+        .or_else(|| safe_file_name(&format!("{}.txt", wanted.variable.to_lowercase())))
+        .unwrap_or_else(|| "value.txt".into());
+    // (`_` first: a variable called AUX or CON is no device's name on Windows.)
+    let file = scratch.join(format!("_{}", wanted.variable)).join(filename);
+    kuvo_store::files::write_secret(&file, bytes)
         .map_err(|error| Error::disk("Couldn't prepare the vault's file.", error))?;
-    let encoded = Zeroizing::new(STANDARD.encode(&bytes));
-    let wrap = |size| {
-        encoded
-            .as_bytes()
-            .chunks(size)
-            .map(|chunk| std::str::from_utf8(chunk).expect("base64 is ASCII"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    for value in [
-        String::from_utf8_lossy(&bytes).into_owned(),
-        encoded.to_string(),
-        wrap(76),
-        wrap(64),
-        hex::encode(&bytes),
-    ] {
-        hidden.push(Hidden {
-            item: wanted.item.name.clone(),
-            value: Secret::new(value),
-        });
+    let item = &wanted.item.name;
+    // (A file that isn't text is hidden only as its bytes read, not made into text's forms.)
+    let text = std::str::from_utf8(bytes).is_ok();
+    hidden.push(Hidden { item: item.clone(), value: Secret::new(String::from_utf8_lossy(bytes).into_owned()), exact: !text });
+    // (A file's own bytes, as base64 or hex: forms of the text above don't cover a binary file.)
+    let encoded = Zeroizing::new(STANDARD.encode(bytes));
+    for value in [encoded.to_string(), mask::wrapped(&encoded, 76), mask::wrapped(&encoded, 64), hex::encode(bytes)] {
+        hidden.push(Hidden { item: item.clone(), value: Secret::new(value), exact: true });
     }
     Ok(file)
+}
+
+/// `name` as one file's name on every system, where it is one: no folders, nothing Windows
+/// refuses (its devices' names among them).
+fn safe_file_name(name: &str) -> Option<String> {
+    let name = Path::new(name.trim()).file_name()?.to_str()?.trim();
+    let refused = |c: char| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || ["COM", "LPT"].iter().any(|kind| stem.strip_prefix(kind).is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit() || matches!(n, "¹" | "²" | "³")));
+    (!name.is_empty() && name != "." && name != ".." && name.len() <= 200 && !name.ends_with(['.', ' ']) && !name.contains(refused) && !device)
+        .then(|| name.to_owned())
 }
 
 pub(crate) fn command_environment() -> kuvo_os::platform::Environment {
@@ -321,10 +525,12 @@ struct Ended {
     output: Zeroizing<Tail>,
     code: Option<i32>,
     timed_out: bool,
+    /// Stopped by `cancel` (a Pause, its conversation stopping, or the call cancelled).
+    stopped: bool,
 }
 
 impl Ended {
-    fn answer(mut self, hidden: &[Hidden], seconds: f64) -> Answer {
+    fn answer(mut self, hidden: &[Hidden], seconds: f64, stopped: Option<&str>) -> Answer {
         let text = String::from_utf8_lossy(self.output.0.make_contiguous()).into_owned();
         let masked = mask(text, hidden);
         let tail = utf16_tail(&masked, MOST_OUTPUT);
@@ -334,7 +540,9 @@ impl Ended {
         } else {
             masked
         };
-        let ended = if self.timed_out {
+        let ended = if let Some(why) = stopped {
+            format!("It was stopped: {why}")
+        } else if self.timed_out {
             format!("It was stopped after {seconds} seconds.")
         } else {
             format!(
@@ -352,7 +560,7 @@ impl Ended {
             text: format!(
                 "{head}\n\n{ended} (Values from the vault are shown as [vault: <item>].)"
             ),
-            is_error: self.timed_out || self.code != Some(0),
+            is_error: stopped.is_some() || self.timed_out || self.code != Some(0),
         }
     }
 }
@@ -390,28 +598,32 @@ fn run(
     let stdout = read(child.stdout.take().expect("vault command stdout"));
     let stderr = read(child.stderr.take().expect("vault command stderr"));
     let deadline = Instant::now() + timeout;
-    let (status, timed_out) = loop {
+    let (status, timed_out, stopped) = loop {
         if child.has_exited()? {
-            break (child.wait()?, false);
+            break (child.wait()?, false, false);
         }
         let timed_out = Instant::now() >= deadline;
         if timed_out || cancel.is_cancelled() {
             let status = child.stop(Duration::from_secs(3), |_| {})?;
-            break (status, timed_out);
+            break (status, timed_out, !timed_out);
         }
         thread::sleep(Duration::from_millis(10));
     };
-    for handle in [stdout, stderr] {
-        let _ = handle.join();
+    // (A program it started and left running may hold its output open: what came is kept, and
+    // the readers are left to end with it.)
+    let read_until = Instant::now() + OUTPUT_AFTER;
+    while [&stdout, &stderr].iter().any(|reader| !reader.is_finished()) && Instant::now() < read_until {
+        thread::sleep(Duration::from_millis(10));
     }
-    let output = Arc::try_unwrap(joined)
-        .map_err(|_| io::Error::other("command output still in use"))?
-        .into_inner()
-        .map_err(|_| io::Error::other("command output is unavailable"))?;
+    let output = {
+        let mut kept = joined.lock().map_err(|_| io::Error::other("command output is unavailable"))?;
+        Zeroizing::new(Tail(std::mem::take(&mut kept.0)))
+    };
     Ok(Ended {
         output,
         code: status.code(),
         timed_out,
+        stopped,
     })
 }
 
@@ -439,5 +651,22 @@ impl Zeroize for Tail {
         let (start, end) = self.0.as_mut_slices();
         start.zeroize();
         end.zeroize();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #5655: a copy keeps its file's own name where every system takes it, else a plain one.
+    #[test]
+    fn a_copy_keeps_its_own_name_where_every_system_takes_it() {
+        assert_eq!(safe_file_name("service-account.json").as_deref(), Some("service-account.json"));
+        assert_eq!(safe_file_name("Deploy notes").as_deref(), Some("Deploy notes"));
+        assert_eq!(safe_file_name("console.log").as_deref(), Some("console.log"));
+        assert_eq!(safe_file_name("../../etc/passwd").as_deref(), Some("passwd"));
+        for refused in ["", ".", "..", "a:b", "what?", "name.", "line\nbreak", "CON", "nul.json", "Aux.txt", "com1", "LPT9.log"] {
+            assert_eq!(safe_file_name(refused), None, "{refused:?}");
+        }
     }
 }

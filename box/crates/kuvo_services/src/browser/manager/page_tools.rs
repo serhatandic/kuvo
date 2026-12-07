@@ -11,12 +11,12 @@ pub(super) async fn perform(
 ) -> io::Result<Value> {
     let name = words(&params["name"]);
     let args = &params["arguments"];
-    let rights = Access::for_session(&live.engine, caller).await;
+    let rights = Access::for_session(&live.engine, &live.secret_places, caller).await;
     if matches!(name, "browser_navigate" | "browser_new_tab")
         && let Some(target) = live.destination(words(&args["url"]))
         && let Some(file) = rights.outside(&target)
     {
-        return Ok(text(outside_note(&file), true));
+        return Ok(text(rights.refusal(&file), true));
     }
     let mut permit = Some(
         live.turn
@@ -46,11 +46,15 @@ pub(super) async fn perform(
                 false,
             ));
         };
-        if rights.outside(&chosen.url).is_some() {
+        if let Some(file) = rights.outside(&chosen.url) {
             return Ok(text(
-                format!(
-                    "Tab [{number}] shows a file outside this conversation's folder, which this session asks about before reading. Pick another, or open one with browser_new_tab."
-                ),
+                if rights.is_secret(&file) {
+                    format!("Tab [{number}] shows one of Kuvo’s own private files, which Kuvo’s browser never opens. Pick another, or open one with browser_new_tab.")
+                } else {
+                    format!(
+                        "Tab [{number}] shows a file outside this conversation's folder, which this session asks about before reading. Pick another, or open one with browser_new_tab."
+                    )
+                },
                 false,
             ));
         }
@@ -125,14 +129,18 @@ pub(super) async fn perform(
             .call("Page.getResourceTree", json!({}), Some(&context.p.session))
             .await;
         match tree {
-            Ok(tree) => access::outside_in_tree(&tree["frameTree"], &context.rights).is_some(),
-            Err(_) => true,
+            Ok(tree) => access::outside_in_tree(&tree["frameTree"], &context.rights).map(Some),
+            Err(_) => Some(None),
         }
     } else {
-        false
+        None
     };
     context.disengage().await;
-    if held_back {
+    if let Some(file) = held_back {
+        // (One of Kuvo's own files is never opened: taking the step again wouldn't help.)
+        if let Some(file) = file.filter(|file| context.rights.is_secret(file)) {
+            return Ok(text(context.rights.refusal(&file), true));
+        }
         return Ok(text(
             "The page had files from outside this conversation's folder in it, which this session asks about before reading, so this step's result was held back. Take the step again.",
             true,
@@ -328,7 +336,7 @@ pub(super) async fn run_tool(
                 .as_str()
                 .and_then(|url| ctx.rights.outside(url))
             {
-                return Ok(text(outside_note(&file), true));
+                return Ok(text(ctx.rights.refusal(&file), true));
             }
             ctx.live
                 .pipe
@@ -408,6 +416,9 @@ pub(super) async fn run_tool(
             let file = expand(given);
             if !file.is_absolute() || !given.to_lowercase().ends_with(".pdf") {
                 return Ok(text("Give a full path ending in .pdf.", true));
+            }
+            if ctx.rights.is_secret(&file.to_string_lossy()) {
+                return Ok(text(format!("Not saved: {} is in one of Kuvo’s own private folders, which Kuvo’s browser never writes in. Save it in the conversation's folder.", file.display()), true));
             }
             if !ctx.rights.allows(&file) {
                 return Ok(text(

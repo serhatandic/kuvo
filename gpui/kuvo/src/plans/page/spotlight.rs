@@ -22,8 +22,8 @@ use kuvo_ui::{
 use super::{Choice, PlansView};
 use crate::plans::{Held, capitalised, money, per, size};
 
-const HEADLINE: &str = "Give your agents a computer that never sleeps.";
-const SUBLINE: &str = "Add an always-on computer to Kuvo.";
+const HEADLINE: &str = "Give your agents a computer that’s ready whenever you are.";
+const SUBLINE: &str = "It keeps working while your laptop sleeps, and wakes by itself when there’s work.";
 const LICENCE_LINE: &str = "Use Kuvo at work on your own computers.";
 const KEEP: &str = "Keep your launch price as long as you stay subscribed.";
 const TRUST: [&str; 3] = ["Free on your own computers", "Use your own agent plans", "Cancel anytime"];
@@ -567,8 +567,8 @@ impl PlansView {
         let line = match (&act, id.is_some()) {
             (Act::Notify { .. }, _) if !open => div().debug_selector(|| "plans-not-on-sale".into()).child(if launch { "Launch price, opening soon" } else { "Opening soon" }),
             (Act::Notify { .. }, _) => div().child("Sold out for now"),
-            (_, true) if includes_licence => div().child("One always-on sandbox · work licence included"),
-            (_, true) => div().child("One always-on sandbox"),
+            (_, true) if includes_licence => div().child("One sandbox of your own · work licence included"),
+            (_, true) => div().child("One sandbox of your own"),
             _ => div().child(LICENCE_LINE),
         };
         let ends = (includes_licence && own_licence && !changing && matches!(act, Act::Pay)).then_some("Your separate work licence then ends, so you don’t pay for it twice.");

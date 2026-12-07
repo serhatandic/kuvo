@@ -152,8 +152,64 @@ fn label(s: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+/// How long a page read waits on your other computers for their integration tokens.
+const TOKENS_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Every computer's integration tokens (`kuvo/marketplace/tokens`), within [`TOKENS_WAIT`]; else
+/// what was last heard.
+async fn integration_tokens(ctx: &Context) -> Option<Value> {
+    let asked = tokio::time::timeout(TOKENS_WAIT, ctx.ask(Method::GET, "kuvo/marketplace/tokens", None)).await;
+    let mut last = ctx.settings.integration_tokens.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Ok(Ok(kept)) = asked {
+        *last = Some(kept);
+    }
+    last.clone()
+}
+/// One integration's token (or sign-in) on one computer (`kuvo/marketplace/tokens`): named for the
+/// integration and the computer, its value hidden, opening the integration's sheet at that
+/// computer's row (`integrationComputer`). Nothing here
+/// changes or deletes it: that's Integrations'.
+fn integration_row(kept: &Value) -> Value {
+    let (app, computer) = (text(&kept["app"]), text(&kept["computer"]));
+    let what = if kept["auth"] == "oauth" { "Sign-in" } else { "Token" };
+    let mut line = format!("{} · {what} ••••••••", text(&kept["computerName"]));
+    if kept["refused"] == true {
+        line.push_str(&format!(" · {} refused it", text(&kept["title"])));
+    }
+    let mut row = json!({"id":format!("integration-{app}-{computer}"),"title":kept["title"],"line":line,"kind":"open","integration":app,"integrationComputer":computer,
+        "badge":{"words":"Managed in Integrations","tone":"quiet"}});
+    if kept["refused"] == true { row["tone"] = json!("warning"); }
+    if let Some(logo) = kept["logo"].as_str() { row["logo"] = json!(logo); }
+    row
+}
+/// Where a secret's kept value is read when you ask to see it, and what the system's check (Touch
+/// ID, Windows Hello) says it's for: "show the password for Stripe".
 fn show(item: &Item, field: &str) -> Value {
-    json!({"route":format!("kuvo/vault/items/{}/values",item.id),"field":field})
+    let what = match field {
+        "text" => "note".to_owned(),
+        "private_key" => "private key".to_owned(),
+        _ => label(field).to_lowercase(),
+    };
+    json!({"route":format!("kuvo/vault/items/{}/values",item.id),"field":field,"reason":format!("show the {what} for {}",item.name)})
+}
+
+/// A value is shown only by the app on the computer that keeps it (vault-08.md): from another
+/// computer's app, a shared item's is read from that app's own computer, where its copy is
+/// (`local`), and one this computer alone keeps isn't shown there, said under the field. One
+/// another computer alone keeps isn't shown here either.
+fn where_shown(form: &mut Value, item: &Item, local_caller: bool, holder: Option<&str>, computer: &str) {
+    let Some(fields) = form["fields"].as_array_mut() else { return };
+    for field in fields.iter_mut().filter(|field| field.get("shows").is_some()) {
+        if let Some(holder) = holder {
+            field.as_object_mut().map(|f| f.remove("shows"));
+            field["line"] = json!(format!("Kept only on {holder}, so it can’t be shown here."));
+        } else if !local_caller && item.only_on_computer.is_some() {
+            field.as_object_mut().map(|f| f.remove("shows"));
+            field["line"] = json!(format!("Its value is shown only in Kuvo on {computer}."));
+        } else if !local_caller {
+            field["shows"]["local"] = json!(true);
+        }
+    }
 }
 fn form_fields(item: Option<&Item>, computer: &str, ssh: bool) -> Vec<Value> {
     let mut fields = Vec::new();
@@ -195,7 +251,7 @@ fn form_fields(item: Option<&Item>, computer: &str, ssh: bool) -> Vec<Value> {
             json!({"id":"site","title":"Site","kind":"text","value":sites,"placeholder":"github.com","line":"It’s filled in only on this site and those under it."}),
             json!({"id":"username","title":"Username","kind":"text","value":item.and_then(|i|i.username.as_deref()).unwrap_or_default(),"placeholder":"Email or username"}),
             password,
-            json!({"id":"signInOnly","title":"Only for Signing In","kind":"switch","value":item.is_none_or(|i|i.sign_in_only==Some(true)),"line":"Agents sign in with it in the browser, and can’t hand it to a command."}),
+            json!({"id":"signInOnly","title":"Only for Signing In","kind":"switch","value":item.is_none_or(|i|i.only_for_signing_in()),"line":"Agents sign in with it in the browser, and can’t hand it to a command."}),
         ],
     );
     if ssh {
@@ -255,7 +311,7 @@ fn kept_words(state: &State, computer: &str) -> String {
         (Some(_), _) => format!("Your vault’s key is kept in {computer}’s own safe store."),
         (None, _) => "Your vault’s key is kept in each computer’s own safe store (the Keychain on a Mac).".into(),
     };
-    format!("{kept} Bots never see website passwords or SSH private keys: Kuvo fills them in or signs for them. Programs running as you on a computer may reach what you can.")
+    format!("{kept} Bots never see SSH private keys or passwords kept for signing in only: Kuvo signs for them or fills them in. A key, file or note a bot may use in a command, it can read. Programs running as you on a computer may reach what you can.")
 }
 fn confirms(ctx: &Context) -> bool {
     ctx.request
@@ -426,15 +482,20 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
         fields.push(field);
     }
     fields.push(json!({"id":"paused","title":"Pause","kind":"switch","value":known.state.paused_items.contains_key(&item.id),"line":"Stops bots from using this item. Computers that are away stop when they reconnect."}));
-    let note = if item.kind == Kind::Login {
+    let note = if item.only_for_signing_in() {
         format!(
             "Only on {}. Agents never see the password: Kuvo fills it in.",
+            item.sites.join(", ")
+        )
+    } else if item.kind == Kind::Login {
+        format!(
+            "Signs in only on {}. An agent that may use it can also put it in a command, and read it there.",
             item.sites.join(", ")
         )
     } else if item.ssh_public_key.is_some() {
         "Bots never see the private key: Kuvo signs for them.".into()
     } else {
-        "Only allow the bots and projects that need this item.".into()
+        "An agent that may use it can read it. Only allow the bots and projects that need it.".into()
     };
     let note = format!("{note} To allow only particular bots or projects, turn off both My bots and Every agent, then set the separate rules you want. No Separate Rule removes a rule; the broader permissions still apply.");
     json!({"title":format!("Who Can Use “{}”",item.name),"submit":"Save","fields":fields,"note":note})
@@ -703,6 +764,7 @@ pub async fn read(ctx: &Context) -> Value {
         notes.push(json!({"words":format!("Bots can’t use {computer}’s vault yet."),"tone":"quiet"}));
     }
     let confirms = confirms(ctx);
+    let local_caller = crate::vault::on_this_computer(&ctx.request);
     if !known.asks.is_empty() {
         let mut card = group(
             "asks",
@@ -733,19 +795,44 @@ pub async fn read(ctx: &Context) -> Value {
             row["actions"].as_array_mut().unwrap().push(json!({"id":"copy-public-key","title":"Copy Public Key","copies":public}));
             row["actions"][0]["form"]["fields"].as_array_mut().unwrap().push(json!({"id":"publicKey","title":"Public Key","kind":"text","value":public,"can":{"why":"Safe to share. This is the public key."},"mono":true}));
         }
+        let held_elsewhere = item.only_on_computer.is_some() && (details["availableHere"] == false || item.only_on_computer.as_deref().is_some_and(|key| key != "here" && Some(key) != known.computer_key.as_deref()));
+        let holder = held_elsewhere.then(|| details["onlyOnComputerName"].as_str().unwrap_or("another computer"));
+        where_shown(&mut row["actions"][0]["form"], item, local_caller, holder, &computer);
         if item.only_on_computer.is_some() {
             let held = details["onlyOnComputerName"].as_str();
             let elsewhere = details["availableHere"] == false || item.only_on_computer.as_deref().is_some_and(|key| key != "here" && Some(key) != known.computer_key.as_deref());
             let holding = held.unwrap_or("another computer");
+            let away = details["onlyOnComputerAway"] == true;
             let note = if elsewhere {
-                if details["onlyOnComputerAway"] == true { format!("{holding} is away. It holds this item.") }
-                else { format!("{holding} holds this item. Change it there.") }
+                if away { format!("{holding} is away. It holds this item.") }
+                else { format!("{holding} holds this item.") }
             } else { format!("Only on {}",capitalized(&computer)) };
-            if !elsewhere || details["onlyOnComputerAway"] != true { row["line"] = json!(format!("{item_line} · {note}")); }
+            if !elsewhere || !away { row["line"] = json!(format!("{item_line} · {note}")); }
             row["badge"] = json!({"words":if elsewhere {format!("Only on {holding}")}else{format!("Only on {}",capitalized(&computer))},"tone":"quiet"});
             if elsewhere {
+                // Edited and deleted from here, by the computer that holds it (#5646): new values go
+                // to it sealed, and nothing of its value comes here, so nothing here shows or
+                // compares one, and where it's kept stays as it is. Who can use it is still set
+                // where it's held.
                 for action in row["actions"].as_array_mut().unwrap() {
-                    if action["copies"].is_null() { action["can"] = json!({"why":note}); }
+                    match action["id"].as_str() {
+                        Some("edit") => {
+                            if let Some(fields) = action["form"]["fields"].as_array_mut() {
+                                fields.retain(|field| field["id"] != "onlyHere");
+                                for field in fields.iter_mut().filter_map(Value::as_object_mut) {
+                                    field.remove("shows");
+                                    field.remove("checkSecret");
+                                }
+                            }
+                            action["form"]["note"] = json!(format!("{holding} saves the change. A value left empty stays as it is."));
+                            if away { action["can"] = json!({"why":format!("{holding} is away. It can be changed once it’s back.")}); }
+                        }
+                        Some("delete") => {
+                            if away { action["can"] = json!({"why":format!("{holding} is away. It can be deleted once it’s back.")}); }
+                        }
+                        _ if action["copies"].is_null() => action["can"] = json!({"why":note}),
+                        _ => {}
+                    }
                 }
             }
         }
@@ -772,6 +859,24 @@ pub async fn read(ctx: &Context) -> Value {
         let mut card = group(id,vec![list]);
         card["title"] = json!(title);
         groups.push(card);
+    }
+    // Integrations' tokens and sign-ins, each computer's own (#5638): listed so you can see where
+    // each is kept, and changed only in Integrations. It asks every computer, so it isn't read for a
+    // search or a form's check, and a page never waits long on it: past a moment, what was last
+    // heard is shown.
+    if !ctx.searching && !ctx.quiet && let Some(kept) = integration_tokens(ctx).await {
+        let items = kept["tokens"].as_array().into_iter().flatten().map(integration_row).collect::<Vec<_>>();
+        if !items.is_empty() {
+            let title = "Integration Tokens";
+            let mut list = json!({"id":"integration-tokens","title":title,"kind":"list","items":items,"empty":"No integration tokens."});
+            if list["items"].as_array().is_some_and(|items| items.len() > 6) {
+                list["search"] = json!({"placeholder":"Search integration tokens","empty":"No integration token matches “{query}”."});
+            }
+            let mut card = group("integration-tokens", vec![list]);
+            card["title"] = json!(title);
+            card["note"] = json!("Each computer keeps its own, in its own vault. Sign in, sign out or change one in Integrations.");
+            groups.push(card);
+        }
     }
     notes.push(json!({"words":kept_words(state,&computer),"tone":"quiet"}));
     if state.made {
@@ -864,7 +969,7 @@ impl Check {
         if secret.chars().count() < 4 {
             self.say(
                 id,
-                "A value needs at least 4 characters, so it can be hidden from agents.",
+                "A value needs at least 4 characters, so Kuvo can hide it in what commands print.",
                 "warning",
             );
             return None;
@@ -949,7 +1054,7 @@ fn checked(known: &Facts, item: Option<&Item>, values: &Value, submit: bool) -> 
         return Checked { answer: check.answer(), given: check.ready.then_some(given) };
     }
     if kind == Kind::Login {
-        given["signInOnly"] = json!(values["signInOnly"].as_bool().unwrap_or_else(||item.is_none_or(|i|i.sign_in_only==Some(true))));
+        given["signInOnly"] = json!(values["signInOnly"].as_bool().unwrap_or_else(||item.is_none_or(|i|i.only_for_signing_in())));
     }
     if kind == Kind::Note {
         given["readable"] = json!(values["readable"] == true);
@@ -1025,7 +1130,7 @@ fn checked(known: &Facts, item: Option<&Item>, values: &Value, submit: bool) -> 
             } else if typed.chars().count() < 4 {
                 check.say(
                     "more",
-                    "A value needs at least 4 characters, so it can be hidden from agents.",
+                    "A value needs at least 4 characters, so Kuvo can hide it in what commands print.",
                     "warning",
                 );
             } else {
@@ -1235,8 +1340,11 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
     let Some(item) = known.items.iter().find(|i| i.id == id) else {
         return Err(stale(read(ctx).await));
     };
-    if item.only_on_computer.as_deref().is_some_and(|key| key != "here" && Some(key) != known.computer_key.as_deref()) {
-        return Err(refused(StatusCode::FORBIDDEN,"Change this item on the computer that keeps it."));
+    // Only another computer keeps it (#5646): its edit and delete go there, through the vault's
+    // route; who can use it is set where it's held.
+    let elsewhere = item.only_on_computer.as_deref().is_some_and(|key| key != "here" && Some(key) != known.computer_key.as_deref());
+    if elsewhere && !matches!(action, "edit" | "delete") {
+        return Err(refused(StatusCode::FORBIDDEN, "Who can use it can’t be changed from here yet."));
     }
     let route = format!("kuvo/vault/items/{}", encoded(id));
     match action {
@@ -1246,6 +1354,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
             let mut changes = Map::new();
             for (field, value) in given["values"].as_object().into_iter().flatten() {
                 if value.is_string()
+                    && !elsewhere
                     && item.fields.contains(field)
                     && let Ok(same) = ctx
                         .ask(
@@ -1261,7 +1370,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
                 changes.insert(field.clone(), value.clone());
             }
             let mut body = json!({});
-            if given["onlyHere"].is_boolean() && given["onlyHere"] != item.only_on_computer.is_some() { body["onlyHere"] = given["onlyHere"].clone(); }
+            if !elsewhere && given["onlyHere"].is_boolean() && given["onlyHere"] != item.only_on_computer.is_some() { body["onlyHere"] = given["onlyHere"].clone(); }
             if given["name"] != item.name {
                 body["name"] = given["name"].clone();
             }
@@ -1272,7 +1381,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
                 if given["username"] != item.username.as_deref().unwrap_or_default() {
                     body["username"] = given["username"].clone();
                 }
-                if given["signInOnly"] != (item.sign_in_only == Some(true)) {
+                if given["signInOnly"] != item.only_for_signing_in() {
                     body["signInOnly"] = given["signInOnly"].clone();
                 }
             }
@@ -1362,6 +1471,8 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
             Ok(())
         }
         "delete" => {
+            // (Removed where it's held, by that computer; one that isn't answering keeps it.)
+            let route = if elsewhere { format!("{route}?holder=1") } else { route };
             ctx.ask(Method::DELETE, &route, None).await?;
             Ok(())
         }
@@ -1420,6 +1531,18 @@ mod tests {
         let mut state = json!({"made":true,"locked":false,"paused":false,"pausedBots":{},"agents":true});
         state.as_object_mut().unwrap().extend(kept.as_object().unwrap().clone());
         serde_json::from_value(state).unwrap()
+    }
+
+    /// An integration's token is listed by the integration and the computer keeping it, its value
+    /// hidden; it opens the integration's sheet and offers nothing to change it here (#5638).
+    #[test]
+    fn an_integration_token_row_names_its_computer_hides_its_value_and_opens_integrations() {
+        let row = integration_row(&json!({"app":"github","title":"GitHub","auth":"token","computer":"k1","computerName":"Desk","here":false,"logo":"kuvo/marketplace/apps/github/logo"}));
+        assert_eq!(row, json!({"id":"integration-github-k1","title":"GitHub","line":"Desk · Token ••••••••","kind":"open","integration":"github","integrationComputer":"k1",
+            "badge":{"words":"Managed in Integrations","tone":"quiet"},"logo":"kuvo/marketplace/apps/github/logo"}));
+        let refused = integration_row(&json!({"app":"notion","title":"Notion","auth":"oauth","computer":"k2","computerName":"hetzner","here":true,"refused":true}));
+        assert_eq!((refused["line"].as_str(), refused["tone"].as_str()), (Some("hetzner · Sign-in •••••••• · Notion refused it"), Some("warning")));
+        assert!(refused.get("actions").is_none() && refused.get("logo").is_none());
     }
 
     #[test]

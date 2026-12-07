@@ -576,22 +576,38 @@ fn the_welcome_lists_each_agent_on_a_row_of_its_own(cx: &mut TestAppContext) {
     assert_eq!(step(&workspace, cx), Step::Agents);
 }
 
+/// Every ready agent is its own row, with its name and Ready: nothing folds them behind "N more
+/// ready", a row that names no agent (#5653).
 #[gpui::test]
-fn six_ready_agents_show_three_and_fold_the_rest(cx: &mut TestAppContext) {
+fn every_ready_agent_has_its_own_row(cx: &mut TestAppContext) {
     let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::AllReady);
     let (workspace, cx) = open(cx, stand_in);
     let rows = states(&workspace, cx);
     assert_eq!(rows.len(), 6);
     assert!(rows.iter().all(|(_, state, _)| *state == AgentState::Ready), "{rows:?}");
-    let welcome = run(&workspace, cx).read_with(cx, |run, _| run.welcome_agents().cloned()).unwrap();
-    assert_eq!(welcome.ready_fold.as_ref().map(|fold| (fold.after, fold.words.as_str())), Some((3, "3 more ready")));
-    let shown_rows = |cx: &mut VisualTestContext| rows.iter().filter(|(id, _, _)| shown(cx, &format!("agent-row-{id}"))).count();
-    assert_eq!(shown_rows(cx), 3);
-    assert!(shown(cx, "agent-rows-more") && !shown(cx, "agent-rows-install-fold"));
-    click(cx, "agent-rows-more");
-    assert_eq!(shown_rows(cx), 6);
-    click(cx, "agent-rows-more");
-    assert_eq!(shown_rows(cx), 3);
+    for (id, _, _) in &rows {
+        assert!(shown(cx, &format!("agent-row-{id}")), "{id} has its own row");
+    }
+    assert!(!shown(cx, "agent-rows-more") && !shown(cx, "agent-rows-install-fold"));
+}
+
+/// Eight ready agents in a small window: the card's list scrolls inside it, every agent still its
+/// own row, and Continue stays in view under it (#5653).
+#[gpui::test]
+fn eight_ready_agents_scroll_inside_the_card_with_continue_in_view(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::EightReady);
+    let (workspace, cx) = open(cx, stand_in);
+    cx.simulate_resize(size(px(720.), px(480.)));
+    cx.run_until_parked();
+    let rows = states(&workspace, cx);
+    assert_eq!(rows.len(), 8, "{rows:?}");
+    assert!(rows.iter().all(|(_, state, _)| *state == AgentState::Ready), "{rows:?}");
+    assert!(!shown(cx, "agent-rows-more"));
+    let window = cx.update(|window, _| window.bounds());
+    let (body, next) = (bounds(cx, "first-run-body").unwrap(), bounds(cx, "first-run-next-primary").unwrap());
+    assert!(next.bottom() <= window.size.height && next.top() >= body.bottom(), "Continue {next:?} under the list {body:?}, in the window {window:?}");
+    let last = bounds(cx, &format!("agent-row-{}", rows[7].0)).unwrap();
+    assert!(last.bottom() > body.bottom(), "the list runs past what shows, and scrolls: {last:?} {body:?}");
 }
 
 #[gpui::test]
@@ -602,7 +618,7 @@ fn with_no_agent_installed_the_card_asks_for_one_with_every_agent_open(cx: &mut 
     assert_eq!(welcome.title, "Install a coding agent to get started");
     assert_eq!(welcome.line.as_deref(), Some("Pick any agent below—you can add more anytime."));
     assert_eq!((welcome.next.label.as_str(), welcome.next.quiet), ("Skip for now", true));
-    assert!(welcome.install_fold.is_none() && welcome.ready_fold.is_none());
+    assert!(welcome.install_fold.is_none());
     // Every agent listed open, each with Install: never an empty box.
     assert!(!welcome.agents.is_empty() && welcome.agents.iter().all(|row| row.state == AgentState::NotInstalled));
     for row in &welcome.agents {
