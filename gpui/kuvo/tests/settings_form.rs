@@ -8,8 +8,10 @@
 //! the fields are made up, as a box could describe them.)
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use gpui::{Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size};
+use kuvo::confirm_you::{Answer, SeeValues};
 use kuvo::settings::form::{FormSheet, Target};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo_box::BoxClient;
@@ -31,6 +33,8 @@ struct ThingsBox {
     seen: Arc<Mutex<Vec<Request>>>,
     /// The form's row changed meanwhile: its action answers `409` with the page.
     stale: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether it's the box on the computer this app runs on (another computer's, false).
+    elsewhere: bool,
 }
 
 fn answer(status: u16, body: Value) -> kuvo_box::Result<Response> {
@@ -72,6 +76,10 @@ impl Transport for ThingsBox {
     fn describe(&self) -> String {
         "this Mac".into()
     }
+
+    fn here(&self) -> bool {
+        !self.elsewhere
+    }
 }
 
 impl ThingsBox {
@@ -82,7 +90,7 @@ impl ThingsBox {
 
 fn form() -> Form {
     serde_json::from_value(json!({ "title": "Edit Thing", "submit": "Save", "fields": [
-        { "id": "password", "title": "Password", "kind": "secret", "placeholder": "Unchanged", "shows": { "route": SHOWN, "field": "password" } },
+        { "id": "password", "title": "Password", "kind": "secret", "placeholder": "Unchanged", "shows": { "route": SHOWN, "field": "password", "reason": "show the password for Stripe" } },
         { "id": "pin", "title": "PIN", "kind": "secret", "placeholder": "Unchanged", "shows": { "route": GONE, "field": "pin" } },
         { "id": "note", "title": "Note", "kind": "secret", "multi": true, "placeholder": "Unchanged" },
         { "id": "env", "title": "Values", "kind": "pairs", "secret": true, "pairs": { "key": "NAME", "value": "value" } },
@@ -97,12 +105,54 @@ fn form() -> Form {
 }
 
 fn open(cx: &mut TestAppContext) -> (ThingsBox, Entity<FormSheet>, &mut VisualTestContext) {
-    open_where(cx, None)
+    open_with(cx, None, None, None)
 }
 
-/// Opened where the app asks Touch ID or the computer's password (`it_is_you`: how a test answers
-/// it), its asks kept; none: where it can't ask.
+/// Opened where the app asks Touch ID or the computer's password before what lets something use
+/// what's yours more (`it_is_you`: how a test answers it), its asks kept; none: where it can't ask.
 fn open_where(cx: &mut TestAppContext, it_is_you: Option<(bool, Arc<Mutex<Vec<String>>>)>) -> (ThingsBox, Entity<FormSheet>, &mut VisualTestContext) {
+    open_with(cx, it_is_you, None, None)
+}
+
+/// A stand-in for the system's check before a value is shown (never a real prompt), answering
+/// as it's told, on a clock the test moves.
+#[derive(Clone)]
+struct Check {
+    seeing: SeeValues,
+    asked: Arc<Mutex<Vec<String>>>,
+    clock: Arc<Mutex<Instant>>,
+}
+
+impl Check {
+    fn answering(answer: Answer) -> Check {
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let clock = Arc::new(Mutex::new(Instant::now()));
+        let (heard, now) = (asked.clone(), clock.clone());
+        let seeing = SeeValues::new(move |reason: &str| {
+            heard.lock().unwrap().push(reason.to_owned());
+            answer
+        }, move || *now.lock().unwrap());
+        Check { seeing, asked, clock }
+    }
+
+    fn seeing(&self) -> SeeValues {
+        self.seeing.clone()
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    fn later(&self, by: Duration) {
+        *self.clock.lock().unwrap() += by;
+    }
+}
+
+/// Opened with what makes sure it's you (`it_is_you`, before what lets something use what's yours
+/// more; `seeing`, before a value is shown), and, for `own`, as another computer's page whose
+/// values are read from this computer's box (`shows.local`): the box this window reaches here, or
+/// none.
+fn open_with(cx: &mut TestAppContext, it_is_you: Option<(bool, Arc<Mutex<Vec<String>>>)>, seeing: Option<SeeValues>, own: Option<Option<ThingsBox>>) -> (ThingsBox, Entity<FormSheet>, &mut VisualTestContext) {
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
@@ -112,11 +162,45 @@ fn open_where(cx: &mut TestAppContext, it_is_you: Option<(bool, Arc<Mutex<Vec<St
                 answer
             })));
         }
+        if let Some(seeing) = seeing {
+            cx.set_global(seeing);
+        }
     });
-    let the_box = ThingsBox { stand_in: StandIn::at(Replies::Never, NOW), seen: Arc::default(), stale: Arc::default() };
+    let the_box = ThingsBox { stand_in: StandIn::at(Replies::Never, NOW), seen: Arc::default(), stale: Arc::default(), elsewhere: false };
     let client = BoxClient::new(the_box.clone());
     let target = Target { section: "things".into(), row: "one".into(), was: "r1".into(), action: "edit".into() };
-    let window = cx.add_window(move |_, cx| FormSheet::new(client, false, target, form(), cx));
+    let mut form = form();
+    if own.is_some() {
+        for field in &mut form.fields {
+            if let Some(shows) = field.shows.as_mut() {
+                shows.local = true;
+            }
+        }
+    }
+    let own = own.flatten().map(BoxClient::new);
+    let window = cx.add_window(move |_, cx| FormSheet::new(client, false, target, form, cx).with_own(own));
+    let sheet = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(800.), px(1000.)));
+    sheet.update(cx, |sheet, cx| sheet.start(cx));
+    cx.run_until_parked();
+    (the_box, sheet, cx)
+}
+
+/// Opened as an older box on another computer's page (no `local`), with this computer's box `own`.
+fn open_with_box(cx: &mut TestAppContext, seeing: Option<SeeValues>, elsewhere: bool, own: ThingsBox) -> (ThingsBox, Entity<FormSheet>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+        if let Some(seeing) = seeing {
+            cx.set_global(seeing);
+        }
+    });
+    let the_box = ThingsBox { stand_in: StandIn::at(Replies::Never, NOW), seen: Arc::default(), stale: Arc::default(), elsewhere };
+    let client = BoxClient::new(the_box.clone());
+    let target = Target { section: "things".into(), row: "one".into(), was: "r1".into(), action: "edit".into() };
+    let own = Some(BoxClient::new(own));
+    let window = cx.add_window(move |_, cx| FormSheet::new(client, false, target, form(), cx).with_own(own));
     let sheet = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.simulate_resize(size(px(800.), px(1000.)));
@@ -152,7 +236,7 @@ fn a_forms_picker_refreshes_choices_and_sends_the_new_choices_id(cx: &mut TestAp
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
     });
-    let the_box = ThingsBox { stand_in: StandIn::at(Replies::Never, NOW), seen: Arc::default(), stale: Arc::default() };
+    let the_box = ThingsBox { stand_in: StandIn::at(Replies::Never, NOW), seen: Arc::default(), stale: Arc::default(), elsewhere: false };
     let client = BoxClient::new(the_box.clone());
     let target = Target { section: "things".into(), row: "one".into(), was: "r1".into(), action: "edit".into() };
     let form: Form = serde_json::from_value(json!({ "title": "Edit", "submit": "Save", "fields": [{
@@ -232,49 +316,181 @@ fn a_file_not_chosen_goes_as_it_opened_and_one_too_big_by_its_name_and_size(cx: 
     assert_eq!(value(&sheet, cx, "key"), json!({ "name": "huge.bin", "size": 1_000_001 }));
 }
 
-/// Where the app can't make sure it's you, what a secret keeps isn't read: its eye shows only
-/// what's typed, and the sheet says why.
+/// Where this computer has no check of its own (Linux, a Windows PC without Windows Hello): Show
+/// reads the kept value as it is, asking nothing. What's typed shows as typed, reading nothing.
 #[gpui::test]
-fn show_reads_nothing_kept_where_the_app_cant_make_sure_its_you(cx: &mut TestAppContext) {
+fn show_reads_the_kept_value_where_this_computer_has_no_check(cx: &mut TestAppContext) {
     let (the_box, sheet, cx) = open(cx);
     click(cx, "settings-form-password-show");
-    assert!(the_box.seen.lock().unwrap().iter().all(|seen| seen.route() != SHOWN), "nothing read");
-    assert_eq!(value(&sheet, cx, "password"), json!(""));
+    assert_eq!(value(&sheet, cx, "password"), json!("kept pass"));
+    assert_eq!(the_box.seen.lock().unwrap().iter().filter(|seen| seen.route() == SHOWN).count(), 1);
     click(cx, "settings-form-pin-field");
     cx.simulate_input("1234");
     click(cx, "settings-form-pin-show");
     assert!(sheet.read_with(cx, |sheet, _| sheet.reveals("pin")));
-    assert!(the_box.seen.lock().unwrap().iter().all(|seen| seen.route() != SHOWN && seen.route() != GONE));
+    assert!(the_box.seen.lock().unwrap().iter().all(|seen| seen.route() != GONE));
 }
 
-/// Where it can: Show asks first, then reads the kept value through the vault's own route and
-/// keeps only its field's; not you, nothing's read.
+/// Where it can: Show asks first, naming what it's for, then reads the kept value through the
+/// vault's own route and keeps only its field's. One approval is good for five minutes in this
+/// app; after that, or once the screen has locked, the next Show asks again.
 #[gpui::test]
-fn show_asks_its_you_then_reads_only_its_own_kept_value(cx: &mut TestAppContext) {
-    let asked = Arc::new(Mutex::new(Vec::new()));
-    let (the_box, sheet, cx) = open_where(cx, Some((true, asked.clone())));
+fn show_asks_its_you_once_for_five_minutes_then_reads_only_its_own_kept_value(cx: &mut TestAppContext) {
+    let check = Check::answering(Answer::Yes);
+    let (the_box, sheet, cx) = open_with(cx, None, Some(check.seeing()), None);
+    let reads = || the_box.seen.lock().unwrap().iter().filter(|seen| seen.route() == SHOWN).count();
     click(cx, "settings-form-password-show");
-    assert_eq!(asked.lock().unwrap().as_slice(), ["show what “Password” keeps".to_owned()]);
-    assert_eq!(the_box.seen.lock().unwrap().iter().filter(|seen| seen.route() == SHOWN).count(), 1);
+    assert_eq!(check.asked(), ["show the password for Stripe"]);
+    assert_eq!(reads(), 1);
     assert_eq!(value(&sheet, cx, "password"), json!("kept pass"), "the kept value, and only its own");
     // What's shown is still checked as dots.
     let checks = the_box.bodies("POST", &format!("{FORM}/check"));
     assert!(!serde_json::to_string(&checks).unwrap().contains("kept pass") && !serde_json::to_string(&checks).unwrap().contains("never shown"));
-    // Hide: dots again, nothing asked again.
+    // Hide, and Show again a while later: read again, not asked.
     click(cx, "settings-form-password-show");
     assert!(!sheet.read_with(cx, |sheet, _| sheet.reveals("password")));
-    assert_eq!(asked.lock().unwrap().len(), 1);
+    // Hidden, what was read is gone from the field: shown again, it's read again.
+    assert_eq!(value(&sheet, cx, "password"), json!(""));
+    let show_again = |cx: &mut VisualTestContext| {
+        if sheet.read_with(cx, |sheet, _| sheet.reveals("password")) {
+            click(cx, "settings-form-password-show");
+        }
+        click(cx, "settings-form-password-show");
+        assert_eq!(value(&sheet, cx, "password"), json!("kept pass"));
+    };
+    check.later(Duration::from_secs(4 * 60 + 59));
+    show_again(cx);
+    assert_eq!(check.asked().len(), 1);
+    assert_eq!(reads(), 2);
+    // Five minutes after it was approved: asked again.
+    check.later(Duration::from_secs(1));
+    show_again(cx);
+    assert_eq!(check.asked().len(), 2);
+    // The screen locked: asked again at once.
+    check.seeing().forget();
+    show_again(cx);
+    assert_eq!(check.asked().len(), 3);
+    assert_eq!(reads(), 4);
+}
+
+/// A value Show read is never sent back: Save sends it as unchanged (empty), and what's typed over
+/// it goes as typed.
+#[gpui::test]
+fn a_shown_value_is_never_sent_back_with_save(cx: &mut TestAppContext) {
+    let check = Check::answering(Answer::Yes);
+    let (the_box, sheet, cx) = open_with(cx, None, Some(check.seeing()), None);
+    click(cx, "settings-form-password-show");
+    assert_eq!(value(&sheet, cx, "password"), json!("kept pass"));
+    click(cx, "settings-form-submit");
+    let sent = the_box.bodies("POST", FORM);
+    assert_eq!(sent[0]["values"]["password"], json!(""));
+    assert!(!serde_json::to_string(&sent).unwrap().contains("kept pass"));
+}
+
+/// A secret whose value is kept on another computer has nothing to show here: no eye, and the
+/// box's line under it says why. What's typed over it can be shown.
+#[gpui::test]
+fn a_value_kept_on_another_computer_has_no_eye_until_something_is_typed(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let the_box = ThingsBox { stand_in: StandIn::at(Replies::Never, NOW), seen: Arc::default(), stale: Arc::default(), elsewhere: false };
+    let client = BoxClient::new(the_box.clone());
+    let target = Target { section: "things".into(), row: "one".into(), was: "r1".into(), action: "edit".into() };
+    let form: Form = serde_json::from_value(json!({ "title": "Stripe", "submit": "Save", "fields": [
+        { "id": "password", "title": "Password", "kind": "secret", "placeholder": "Unchanged", "line": "Kept only on hetzner, so it can’t be shown here." }
+    ] })).unwrap();
+    let window = cx.add_window(move |_, cx| FormSheet::new(client, false, target, form, cx));
+    let sheet = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(800.), px(700.)));
+    sheet.update(cx, |sheet, cx| sheet.start(cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "settings-form-password-show"));
+    click(cx, "settings-form-password-field");
+    cx.simulate_input("new-pass");
+    assert!(shown(cx, "settings-form-password-show"));
+    assert!(the_box.seen.lock().unwrap().iter().all(|seen| !seen.route().ends_with("/values")));
+}
+
+/// Cancelled, or not you: nothing's read, nothing shows, and nothing's said (no error).
+#[gpui::test]
+fn show_cancelled_reads_nothing_and_says_nothing(cx: &mut TestAppContext) {
+    let check = Check::answering(Answer::No);
+    let (the_box, sheet, cx) = open_with(cx, None, Some(check.seeing()), None);
+    click(cx, "settings-form-password-show");
+    assert_eq!(check.asked().len(), 1);
+    assert!(the_box.seen.lock().unwrap().iter().all(|seen| seen.route() != SHOWN), "nothing read");
+    assert_eq!(value(&sheet, cx, "password"), json!(""));
+    assert!(!sheet.read_with(cx, |sheet, _| sheet.reveals("password")));
+    assert_eq!(sheet.read_with(cx, |sheet, _| (sheet.refused().map(str::to_owned), sheet.quiet().is_some())), (None, false));
+    // (And it isn't approved for later.)
+    click(cx, "settings-form-password-show");
+    assert_eq!(check.asked().len(), 2);
+}
+
+/// The check couldn't ask at all: nothing's read, and one quiet line says so.
+#[gpui::test]
+fn show_says_quietly_when_the_check_cant_ask(cx: &mut TestAppContext) {
+    let check = Check::answering(Answer::CantAsk);
+    let (the_box, sheet, cx) = open_with(cx, None, Some(check.seeing()), None);
+    click(cx, "settings-form-password-show");
+    assert!(the_box.seen.lock().unwrap().iter().all(|seen| seen.route() != SHOWN), "nothing read");
+    assert_eq!(value(&sheet, cx, "password"), json!(""));
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.refused().map(str::to_owned)), None);
+    // Under the field whose eye was pressed, not in the footer; gone once something's typed.
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.quiet().map(|(at, words)| (at.to_owned(), words.to_owned()))), Some(("password".to_owned(), "Couldn’t check that it’s you, so it isn’t shown.".to_owned())));
+    assert!(shown(cx, "settings-form-quiet"));
+    click(cx, "settings-form-password-field");
+    cx.simulate_input("x");
+    assert!(sheet.read_with(cx, |sheet, _| sheet.quiet().is_none()) && !shown(cx, "settings-form-quiet"));
+}
+
+/// A Mac without a password has nothing to ask with: the value shows as it would without one.
+#[gpui::test]
+fn show_reads_the_kept_value_on_a_mac_without_a_password(cx: &mut TestAppContext) {
+    let check = Check::answering(Answer::NoCheck);
+    let (_, sheet, cx) = open_with(cx, None, Some(check.seeing()), None);
+    click(cx, "settings-form-password-show");
+    assert_eq!(value(&sheet, cx, "password"), json!("kept pass"));
+}
+
+/// A shared value on another computer's page is read from this computer's own copy, never from
+/// that computer (it sends values only to the app on itself); where this window doesn't reach
+/// Kuvo on this computer, nothing's read and one quiet line says why.
+#[gpui::test]
+fn a_shared_value_on_another_computers_page_is_read_from_this_computers_copy(cx: &mut TestAppContext) {
+    let own = ThingsBox { stand_in: StandIn::at(Replies::Never, NOW), seen: Arc::default(), stale: Arc::default(), elsewhere: false };
+    let check = Check::answering(Answer::Yes);
+    let (there, sheet, cx) = open_with(cx, None, Some(check.seeing()), Some(Some(own.clone())));
+    click(cx, "settings-form-password-show");
+    assert_eq!(value(&sheet, cx, "password"), json!("kept pass"));
+    assert_eq!(own.seen.lock().unwrap().iter().filter(|seen| seen.route() == SHOWN).count(), 1, "read here");
+    assert!(there.seen.lock().unwrap().iter().all(|seen| seen.route() != SHOWN), "never from the other computer");
+}
+
+/// An older box on another computer (one that doesn't say `local`) isn't asked for a value over
+/// the relay either: it's read from this computer's copy.
+#[gpui::test]
+fn an_older_box_elsewhere_isnt_asked_for_a_value(cx: &mut TestAppContext) {
+    let own = ThingsBox { stand_in: StandIn::at(Replies::Never, NOW), seen: Arc::default(), stale: Arc::default(), elsewhere: false };
+    let check = Check::answering(Answer::Yes);
+    let (there, sheet, cx) = open_with_box(cx, Some(check.seeing()), true, own.clone());
+    click(cx, "settings-form-password-show");
+    assert_eq!(value(&sheet, cx, "password"), json!("kept pass"));
+    assert_eq!(own.seen.lock().unwrap().iter().filter(|seen| seen.route() == SHOWN).count(), 1, "read here");
+    assert!(there.seen.lock().unwrap().iter().all(|seen| seen.route() != SHOWN), "never from the other computer");
 }
 
 #[gpui::test]
-fn show_reads_nothing_when_it_isnt_you(cx: &mut TestAppContext) {
-    let asked = Arc::new(Mutex::new(Vec::new()));
-    let (the_box, sheet, cx) = open_where(cx, Some((false, asked.clone())));
+fn a_shared_value_isnt_read_where_this_window_doesnt_reach_this_computer(cx: &mut TestAppContext) {
+    let check = Check::answering(Answer::Yes);
+    let (there, sheet, cx) = open_with(cx, None, Some(check.seeing()), Some(None));
     click(cx, "settings-form-password-show");
-    assert_eq!(asked.lock().unwrap().len(), 1);
-    assert!(the_box.seen.lock().unwrap().iter().all(|seen| seen.route() != SHOWN), "nothing read");
     assert_eq!(value(&sheet, cx, "password"), json!(""));
-    assert!(sheet.read_with(cx, |sheet, _| sheet.refused().is_some_and(|said| said.contains("wasn’t confirmed"))));
+    assert!(check.asked().is_empty() && there.seen.lock().unwrap().iter().all(|seen| seen.route() != SHOWN));
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.quiet().map(|(_, words)| words.to_owned())).as_deref(), Some("This value is shown from Kuvo on this computer, which this window doesn’t reach."));
 }
 
 #[gpui::test]

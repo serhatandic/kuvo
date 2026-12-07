@@ -480,6 +480,59 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
   }
 });
 
+// Kuvo's own secret files (#5588): the vault, `run/` (the app's line password, the link's keys),
+// the desktop's pairing identity, the agents' and the engine's sign-ins. Kuvo's browser never opens
+// them, asked straight or through a shortcut, a link or a redirect, in Full Access too; what
+// people and bots open in Kuvo's folder still opens. Real Chrome, a real resident.
+test("Kuvo's browser never opens Kuvo's own secret files, by a shortcut, a link or a redirect, even in Full Access",{timeout:120000,skip:!chromeBuild},async t=>{
+  const {computer}=await bench(t),fs=await import("node:fs");
+  const {pathToFileURL}=await import("node:url");
+  const {write,until}=await import("./adapter.mjs");
+  const box=await computer("Secrets",undefined,()=>({KUVO_BROWSER_IDLE:"15"}));
+  const work=path.join(box.home,"work");write(path.join(work,"fixture.txt"),"fixture");
+  conversation(box,{id:"ses_browser",title:"Browser",directory:work});
+  fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});
+  fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
+  const record=await box.start().ready(),ask=box.connect(record);
+  await ask("GET","kuvo/info");
+  // The app's line password, and a made-up vault value on disk.
+  const line=path.join(box.home,"run","serve.json");
+  const password=JSON.parse(fs.readFileSync(line,"utf8")).password;assert.ok(password);
+  const vaulted=path.join(box.home,"box","vault","made-up.txt");write(vaulted,"made-up-vault-value");
+  const report=path.join(box.home,"bots","bot_scout","report.html");write(report,"<title>Report</title><p>A bot's report</p>");
+  write(path.join(work,"link.html"),`<title>Links</title><a href="${pathToFileURL(line).href}">Kuvo's line</a>`);
+  write(path.join(work,"redirect.html"),`<title>Redirect</title><script>location.replace(${JSON.stringify(pathToFileURL(vaulted).href)})</script>`);
+  fs.symlinkSync(line,path.join(work,"shortcut.json"));
+  const mcp=await browserMcp(box);
+  const words=result=>result.content.filter(c=>c.type==="text").map(c=>c.text).join("\n");
+  const refused=/is one of Kuvo’s own private files \(what keeps your vault, your sign-ins and your computers’ connections safe\), which Kuvo’s browser never opens/;
+  try{
+    // What a bot made in Kuvo's folder opens as ever.
+    assert.match(said(await mcp.call("browser_navigate",{url:pathToFileURL(report).href})),/A bot's report/);
+    // Asked straight, or through a shortcut in the project: not opened, and said why.
+    for(const file of [line,path.join(work,"shortcut.json")]){
+      const answer=await mcp.call("browser_navigate",{url:pathToFileURL(file).href});
+      assert.equal(answer.isError,true,words(answer));
+      assert.match(words(answer),refused);
+    }
+    // Through a page's link, or a page that sends the browser on: the page put in its place
+    // says why, and nothing of the file reaches the agent.
+    let page=said(await mcp.call("browser_navigate",{url:pathToFileURL(path.join(work,"link.html")).href}));
+    const clicked=await mcp.call("browser_click",{index:indexOf(page,/Kuvo's line/)});
+    assert.match(words(clicked),refused);
+    assert.ok(!words(clicked).includes(password));
+    const sent=await mcp.call("browser_navigate",{url:pathToFileURL(path.join(work,"redirect.html")).href});
+    assert.match(words(sent),refused);
+    assert.doesNotMatch(words(sent),/made-up-vault-value/);
+    const tabs=words(await mcp.call("browser_tabs"));
+    assert.match(tabs,/One of Kuvo’s own private files, not opened/);
+    assert.doesNotMatch(tabs,/made-up-vault-value/);
+  }finally{
+    await mcp.close();
+    await until(()=>!fs.existsSync(path.join(box.home,"run","browser.pid")),"The fixture browser did not idle",45000);
+  }
+});
+
 test("a site asking for a passkey is reported to tools, viewers and asks until the page leaves",{timeout:90000,skip:!chromeBuild},async t=>{
   const {computer}=await bench(t),fs=await import("node:fs");
   const {write,until}=await import("./adapter.mjs");

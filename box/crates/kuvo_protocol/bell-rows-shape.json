@@ -5,6 +5,7 @@
       "at": "number",
       "computer": "string",
       "session?": "string",
+      "open?": "string",
       "title": "string",
       "detail": "string",
       "seen": "bool",

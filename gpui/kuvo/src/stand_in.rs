@@ -20,6 +20,7 @@ pub use crate::time::now_ms;
 pub mod activity_many;
 pub mod areas;
 mod bell;
+pub mod bot_import;
 pub mod bots;
 pub mod browser;
 pub mod cloud;
@@ -126,6 +127,9 @@ struct State {
     lacks: Vec<String>,
     /// It answers a bot's job fields with a bare 404 though it says it has them.
     job_edits_unanswered: bool,
+    /// Its main computer is older than `vault.run`: a Vault Add that says who may use it is
+    /// refused, as the box refuses it then.
+    vault_main_older: bool,
     /// Why Remove Project can't delete a project's folder now, where it can't (`deleteFolder.can`).
     folders_kept: Option<String>,
     /// Why it can't mark conversations read now, where it can't (Mark All as Read refused).
@@ -231,6 +235,8 @@ struct State {
     library: library::Library,
     /// The setup's bell, where it keeps it (`notices.retained`).
     bell: bell::Bell,
+    /// Bringing bots over from another bot app (`bots.import`).
+    bot_import: bot_import::BotImport,
     /// The Marketplace: the catalog, and what the setup added (`kuvo/marketplace`).
     marketplace: marketplace::Market,
     made: Option<f64>,
@@ -647,6 +653,11 @@ impl StandIn {
                 Scenario::Running => state.settings.all_well(),
                 Scenario::Mixed => state.settings.agents_stand(&["claude-code", "codex-cli"], &["cursor"]),
                 Scenario::AllReady => state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor", "grok-cli", "opencode-agent"], &[]),
+                Scenario::FourReady => state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor"], &[]),
+                Scenario::EightReady => {
+                    state.settings.more_coding_agents(&[("qwen-code", "Qwen Code"), ("amp-cli", "Amp")]);
+                    state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor", "grok-cli", "opencode-agent", "qwen-code", "amp-cli"], &[]);
+                }
             }
         }
         stand_in
@@ -744,6 +755,11 @@ impl StandIn {
 
     /// It answers a bot's job fields with a bare 404 (as a way there that doesn't know the route
     /// would), though its `kuvo/info` says it has them: or answers them again.
+    /// Its main computer is older than `vault.run` (see `vault_main_older`).
+    pub fn vault_main_older(&self, older: bool) {
+        self.state().vault_main_older = older;
+    }
+
     pub fn leave_job_edits_unanswered(&self, unanswered: bool) {
         self.state().job_edits_unanswered = unanswered;
     }
@@ -1890,6 +1906,69 @@ impl StandIn {
         self.seen().into_iter().filter(|seen| seen.method == method && seen.path.split('?').next() == Some(route)).collect()
     }
 
+    /// It brings bots over (`bots.import`): OpenClaw and Hermes Agent found, with Herald, Sage and
+    /// Docs Keeper (brought over before, with something new) in one, Scout and Quill in the other.
+    pub fn bot_import(&self) {
+        self.state().bot_import = bot_import::BotImport::sample();
+    }
+
+    /// The sources it finds (none: nothing found).
+    pub fn bot_import_sources(&self, sources: Vec<Value>) {
+        self.state().bot_import.sources = sources;
+    }
+
+    /// The bots its previews show.
+    pub fn bot_import_bots(&self, bots: Vec<bot_import::Sample>) {
+        self.state().bot_import.bots = bots;
+    }
+
+    /// The next apply finds its preview expired (past its 15 minutes); the preview after that
+    /// shows `next` (none: the same as before).
+    pub fn bot_import_expires(&self, next: Option<Vec<bot_import::Sample>>) {
+        let mut state = self.state();
+        state.bot_import.expire_next = true;
+        state.bot_import.next_bots = next;
+    }
+
+    /// Bringing the bot `key` over fails, in the box's words.
+    pub fn bot_import_fails(&self, key: &str, reason: &str) {
+        self.state().bot_import.fail.insert(key.to_owned(), reason.to_owned());
+    }
+
+    /// Clears a forced failure for `key` (so Try Again succeeds).
+    pub fn bot_import_unfail(&self, key: &str) {
+        self.state().bot_import.fail.remove(key);
+    }
+
+    /// Holds an import run mid-way (first `finished` bots done, next working, rest waiting).
+    pub fn bot_import_hold(&self, finished: Option<usize>) {
+        self.state().bot_import.hold_at = finished;
+    }
+
+    /// Finishes a held import run and adds any newly made bots to the sidebar.
+    pub fn bot_import_finish_run(&self) {
+        let mut state = self.state();
+        let made = state.bot_import.finish_held();
+        if !made.is_empty() {
+            let now = state.made.unwrap_or_else(now_ms);
+            for (id, name, look, job) in made {
+                state.bots.bots.push(bot_import::made_bot(&id, &name, look, &job, now));
+            }
+            state.sync_bots();
+        }
+    }
+
+    /// Marks the current import run unseen (as if it finished while away).
+    pub fn bot_import_unseen(&self) {
+        self.state().bot_import.set_unseen();
+    }
+
+    /// Key or channel `id` (`key:NAME`, `channel:NAME`) is done now: the key is in the Vault, or
+    /// the channel connected again.
+    pub fn bot_import_done(&self, id: &str) {
+        self.state().bot_import.set_done(id);
+    }
+
     /// It keeps the setup's bell (`notices.retained`): these notices, oldest first, as the merged
     /// feed says them ([`StandIn::bell_frame`]; it isn't followed here: tests hand the frames on).
     pub fn keep_bell(&self, rows: Vec<Value>) {
@@ -2490,6 +2569,33 @@ pub fn vault_ask() -> Value {
             { "answer": "always", "title": "Always Give", "named": "Redis Cloud", "placeholder": null, "help": null, "spoken": null, "item": "itm_cloud", "confirm": true },
             { "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": "It goes on without it", "spoken": null }
         ]
+    })
+}
+
+/// A command a bot runs with vault items (`vault_run`, #5655): one card for the command and every
+/// item it gets, the command drawn whole (`long`: one long enough to fold). With `asks`, an item
+/// asks first, so Always Allow is offered for it; without, only the conversation's mode asks.
+pub fn vault_run_ask(long: bool, asks: bool) -> Value {
+    let request = "curl -sf https://api.openai.com/v1/embeddings -H \"Authorization: Bearer $OPENAI_API_KEY\" -H \"Content-Type: application/json\" -d '{\"model\": \"text-embedding-3-small\", \"input\": \"rate limits per API key: 100 requests a minute\"}' | jq '.data[0].embedding | length'";
+    let command = if long {
+        format!("set -euo pipefail\ncd services/api\nnode --version\nnpm --version\nnpm ci\nnpm run lint\nnpm run build\nnpm test -- --runInBand\nexport OPENAI_API_KEY\nnode scripts/seed-embeddings.js --source docs/ --batch 64 --model text-embedding-3-small\nnode scripts/check-embeddings.js --sample 20\n{request}\ngcloud auth activate-service-account --key-file \"$GCP_KEY\"\ngsutil cp out/embeddings.parquet gs://acme-staging/embeddings/\ngsutil ls -l gs://acme-staging/embeddings/\nrm -rf out\necho done")
+    } else {
+        request.to_owned()
+    };
+    let (title, once, always) = if asks {
+        ("Scout wants to run a command with “OPENAI_API_KEY” and “GCP service account”", "Runs this command with “OPENAI_API_KEY” and “GCP service account”, this once", true)
+    } else {
+        ("Scout wants to run a command with “OPENAI_API_KEY”", "Runs this command with “OPENAI_API_KEY”, this once", false)
+    };
+    let mut choices = vec![json!({ "answer": "once", "title": "Allow Once", "named": null, "placeholder": null, "help": once, "spoken": "Allow once: run it" })];
+    if always {
+        choices.push(json!({ "answer": "always", "title": "Always Allow", "named": null, "placeholder": null, "help": "Runs it, and lets Scout use “GCP service account” from now on without asking for it. Commands are still asked about.", "spoken": "Always allow Scout to use “GCP service account”", "confirm": true }));
+    }
+    choices.push(json!({ "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": "It goes on without it", "spoken": null }));
+    json!({
+        "id": "q_run", "kind": "vault", "session": "ses_limits", "need": "use", "title": title,
+        "message": "To seed the staging search index before the load test.", "site": null, "note": null,
+        "command": command, "choices": choices
     })
 }
 
@@ -3283,6 +3389,45 @@ impl StandIn {
             let (status, value) = areas::stale(&state.areas, more, made, &|name| query(path, name).map(decoded));
             return answer(status, value);
         }
+        if (method, route) == ("POST", "kuvo/vault/items") {
+            let body = request.body.clone().unwrap_or(Value::Null);
+            let name = body["name"].as_str().unwrap_or_default().to_owned();
+            if name.is_empty() {
+                return answer(400, json!({ "message": "Give it a name." }));
+            }
+            if state.vault_main_older && body.get("who").is_some() {
+                return answer(409, json!({ "message": "Desk can take who may use it as it’s added once its Kuvo Code updates, which it does by itself. Add it now without choosing, then choose who may use it." }));
+            }
+            let kind = body["kind"].as_str().unwrap_or("key").to_owned();
+            if kind == "key" {
+                state.bot_import.set_done(&format!("key:{name}"));
+            }
+            let now = state.made.unwrap_or_else(now_ms) as u64;
+            return answer(200, json!({
+                "item": {
+                    "id": format!("v_{}", name.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).take(10).collect::<String>()),
+                    "kind": kind,
+                    "name": name,
+                    "sites": [],
+                    "fields": ["value"],
+                    "created": now,
+                    "changed": now,
+                }
+            }));
+        }
+        if route.starts_with("kuvo/bot-import/") || route == "kuvo/marketplace/skills/kuvo-export" {
+            let body = request.body.clone().unwrap_or(Value::Null);
+            if let Some(((status, value), made)) = state.bot_import.answer(method, path, &body) {
+                if !made.is_empty() {
+                    let now = state.made.unwrap_or_else(now_ms);
+                    for (id, name, look, job) in made {
+                        state.bots.bots.push(bot_import::made_bot(&id, &name, look, &job, now));
+                    }
+                    state.sync_bots();
+                }
+                return answer(status, value);
+            }
+        }
         // The coding agents' bridge not running: what needs it answers with their state.
         if let Some((status, value)) = state.settings.agents_away_answer(method, route, &|name| query(path, name).map(decoded)) {
             return answer(status, value);
@@ -3771,8 +3916,10 @@ impl StandIn {
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS]); }
                 if state.names_unread_targets { features.push("sessions.unread"); }
                 if state.bell.rows.is_some() { features.push(kuvo_box::notices::RETAINED); }
+                if state.bot_import.on { features.extend([kuvo_box::bot_import::FEATURE, kuvo_box::bot_import::REMINDERS]); }
                 features.push(crate::insights::SUMMARY);
                 features.push(kuvo_box::bots::MAKE_JOB);
+                features.push(kuvo_box::vault::RUN);
                 if state.settings.vault.on { features.push(kuvo_box::vault::SSH_KEY_CHECK); }
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));
                 if state.older { features.clear(); }
@@ -4999,6 +5146,21 @@ impl StandIn {
             return Ok(Stream { status: 200, content_type: Some("application/x-ndjson".into()), reader: Box::new(Pieces { receiver, piece: Vec::new(), at: 0, sse: false }), closer });
         }
         // The bots, followed: as they are now, then again as they change.
+        if route == "kuvo/bot-import/run/events" {
+            let (sender, receiver) = channel();
+            {
+                let mut state = self.state();
+                state.seen.push(Seen { method: request.method.clone(), path: request.path.clone(), body: None });
+                if state.bot_import.on {
+                    let _ = sender.send(state.bot_import.run_event_frame().to_string());
+                }
+            }
+            let closer = Closer::new(|| {});
+            if !hold(closer.clone()) {
+                closer.close();
+            }
+            return Ok(Stream { status: 200, content_type: Some("application/x-ndjson".into()), reader: Box::new(Pieces { receiver, piece: Vec::new(), at: 0, sse: false }), closer });
+        }
         if route == "kuvo/bots/events" {
             let (sender, receiver) = channel();
             let id = {

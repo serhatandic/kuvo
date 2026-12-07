@@ -26,12 +26,18 @@ use serde_json::{Map, Value, json};
 
 use kuvo_box::accounts::said;
 
+use crate::confirm_you::Answer;
+
 /// The most choices a `choice` field shows side by side; more are a menu.
 const MOST_SEGMENTS: usize = 4;
 
-/// Why what a secret keeps isn't shown here: showing it makes sure it's you first (Touch ID, or
-/// the computer's password, as the old Mac app did), which this app can't ask for on this computer.
-const KEPT_ELSEWHERE: &str = if cfg!(target_os = "macos") { "Seeing what’s kept needs Touch ID or your computer’s password, which this app can’t ask for here yet." } else { "Seeing what’s kept needs your computer’s password, which this app can’t ask for here yet." };
+/// Said, quietly, under the field, when the system's check (Touch ID, Windows Hello) couldn't ask
+/// at all.
+const CANT_ASK: &str = "Couldn’t check that it’s you, so it isn’t shown.";
+
+/// Said, quietly, when a value is read from this computer's own copy but this app doesn't reach
+/// Kuvo on this computer.
+const NOT_HERE: &str = "This value is shown from Kuvo on this computer, which this window doesn’t reach.";
 
 /// What's said when a form changed since it opened: sent again, it would put back what changed.
 const OPEN_AGAIN: &str = "It changed since you opened it. Close this and open it again to see it as it is now.";
@@ -87,6 +93,15 @@ pub struct FormSheet {
     stale: bool,
     /// A secret's kept value being read (Show), or a file being chosen and read.
     showing: Option<Task<()>>,
+    /// This computer's own box, where a shared value's copy is read (`shows.local`); none where
+    /// this window doesn't reach it.
+    own: Option<BoxClient>,
+    /// One quiet line about Show (the check couldn't ask), under the field whose eye was pressed:
+    /// never an error. It goes when Show is pressed again or something's typed.
+    quiet: Option<(String, String)>,
+    /// What Show read into each field, as it read it: never sent back (Save leaves a field still
+    /// holding it empty, "unchanged"), and gone again on Hide, so the next Show asks again.
+    read: HashMap<String, String>,
     picking: Option<Task<()>>,
     focus: FocusHandle,
     wants_focus: bool,
@@ -178,6 +193,9 @@ impl FormSheet {
             checking: None,
             work: None,
             showing: None,
+            own: None,
+            quiet: None,
+            read: HashMap::new(),
             picking: None,
             focus: cx.focus_handle(),
             wants_focus: true,
@@ -248,6 +266,17 @@ impl FormSheet {
         (self.text_field(key_words, false, false, key, disabled, cx), self.text_field(value_words, false, field.secret, value, disabled, cx))
     }
 
+    /// This computer's own box, where a shared value is read from (`shows.local`).
+    pub fn with_own(mut self, own: Option<BoxClient>) -> Self {
+        self.own = own;
+        self
+    }
+
+    /// The quiet line about Show, if any: the field it's under, and its words.
+    pub fn quiet(&self) -> Option<(&str, &str)> {
+        self.quiet.as_ref().map(|(field, words)| (field.as_str(), words.as_str()))
+    }
+
     /// Checks the values as they are now, at once (as it opens; and in tests and shots).
     pub fn start(&mut self, cx: &mut Context<Self>) {
         self.check_now(cx);
@@ -299,14 +328,25 @@ impl FormSheet {
     /// A secret's eye: hides what shows; else shows what's typed, or, with nothing typed, reads
     /// the value it keeps from the box (`shows`) and shows that. (A note's lines always show: its
     /// eye only reads.)
-    pub(crate) fn show_or_hide(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn show_or_hide(&mut self, id: &str, cx: &mut Context<Self>) {
         let (Some(entity), Some(field)) = (self.texts.get(id).cloned(), self.form.fields.iter().find(|field| field.id == id).cloned()) else { return };
         if self.revealed.remove(id) {
-            entity.update(cx, |text, cx| text.set_masked(!field.multi, cx));
+            // A value Show read goes with Hide: shown again, it's asked for again.
+            let read = self.read.remove(id).is_some_and(|read| entity.read(cx).text() == read);
+            entity.update(cx, |text, cx| {
+                if read {
+                    text.set_text(String::new(), cx);
+                }
+                text.set_masked(!field.multi, cx);
+            });
             cx.notify();
             return;
         }
-        let Some(shows) = field.shows.clone().filter(|_| self.confirm.is_some() && entity.read(cx).text().is_empty()) else {
+        // (One read at a time: a second Show waits for the first's answer.)
+        if self.showing.is_some() && field.shows.is_some() && entity.read(cx).text().is_empty() {
+            return;
+        }
+        let Some(shows) = field.shows.clone().filter(|_| entity.read(cx).text().is_empty()) else {
             if !field.multi {
                 entity.update(cx, |text, cx| text.set_masked(false, cx));
                 self.revealed.insert(id.to_owned());
@@ -314,19 +354,36 @@ impl FormSheet {
             }
             return;
         };
-        // Touch ID, or the computer's password, first: not it, nothing's read.
-        let (client, confirm, reason) = (self.client.clone(), self.confirm.clone(), format!("show what “{}” keeps", field.title));
-        let work = move || {
-            if !confirm.as_ref().is_some_and(|confirm| (confirm.0)(&reason)) {
-                return Err(crate::settings::not_confirmed());
+        self.quiet = None;
+        // A shared value from another computer's page: read from this computer's copy (a box
+        // sends values only to the app on its own computer).
+        // (So is any value on a page from another computer's box, an older one's too: no value is
+        // read over the relay.)
+        let client = if shows.local || !self.client.here() { self.own.clone() } else { Some(self.client.clone()) };
+        let Some(client) = client else {
+            self.quiet = Some((id.to_owned(), NOT_HERE.into()));
+            cx.notify();
+            return;
+        };
+        // The system's check first (Touch ID, Windows Hello), once for five minutes: cancelled or
+        // not you, nothing's read and nothing's said; none on this computer, it's read as it is.
+        let seeing = crate::confirm_you::SeeValues::of(cx);
+        let reason = shows.reason.clone().unwrap_or_else(|| format!("show what “{}” keeps", field.title));
+        let work = move || -> kuvo_box::Result<Option<Result<String, &'static str>>> {
+            match seeing.as_ref().map_or(Answer::NoCheck, |seeing| seeing.check(&reason)) {
+                Answer::Yes | Answer::NoCheck => {}
+                Answer::No => return Ok(None),
+                Answer::CantAsk => return Ok(Some(Err(CANT_ASK))),
             }
-            client.shown_secret(&shows)
+            client.shown_secret(&shows).map(|text| Some(Ok(text)))
         };
         let id = id.to_owned();
-        let then = move |this: &mut FormSheet, done: kuvo_box::Result<String>, cx: &mut Context<FormSheet>| {
+        let then = move |this: &mut FormSheet, done: kuvo_box::Result<Option<Result<String, &'static str>>>, cx: &mut Context<FormSheet>| {
+            this.showing = None;
             match done {
-                Ok(text) => {
+                Ok(Some(Ok(text))) => {
                     if let Some(entity) = this.texts.get(&id).cloned() {
+                        this.read.insert(id.clone(), text.clone());
                         entity.update(cx, |field, cx| {
                             field.set_text(text, cx);
                             field.set_masked(false, cx);
@@ -334,6 +391,8 @@ impl FormSheet {
                         this.revealed.insert(id.clone());
                     }
                 }
+                Ok(Some(Err(quiet))) => this.quiet = Some((id.clone(), quiet.into())),
+                Ok(None) => {}
                 Err(error) => this.refused = Some(said(&error)),
             }
             cx.notify();
@@ -472,6 +531,7 @@ impl FormSheet {
     /// Something typed: checked a moment after the last key (at once, where there's no waiting).
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.submit_when_checked = false;
+        self.quiet = None;
         // (One that changed since it opened keeps saying so: it isn't sent again.)
         if !self.stale {
             self.refused = None;
@@ -547,7 +607,13 @@ impl FormSheet {
             return;
         }
         self.sending = true;
-        let values = self.values(cx);
+        let mut values = self.values(cx);
+        // A value Show read and left as it was is sent as "unchanged" (empty), never back to a box.
+        for (id, read) in &self.read {
+            if values.get(id).and_then(Value::as_str) == Some(read.as_str()) {
+                values.insert(id.clone(), Value::String(String::new()));
+            }
+        }
         // A `verified` field changed (more let use what's yours): Touch ID, or the computer's
         // password, first; not it, nothing's sent.
         let picked = |field: &Field| values.get(&field.id).and_then(Value::as_str).filter(|now| Some(*now) != field.value.as_ref().and_then(Value::as_str));
@@ -669,8 +735,7 @@ impl Render for FormSheet {
         let ready = self.is_ready();
         // (Nothing here can be changed from this app: its one reason, once, and nothing to send.)
         let all_locked = self.all_locked();
-        let kept_elsewhere = (self.confirm.is_none() && self.form.fields.iter().any(|field| field.shows.is_some())).then_some(KEPT_ELSEWHERE);
-        let footer_note = if all_locked { self.form.fields.first().and_then(why_of) } else { [self.form.note.as_deref(), kept_elsewhere].into_iter().flatten().collect::<Vec<_>>().join(" ").into() };
+        let footer_note = if all_locked { self.form.fields.first().and_then(why_of) } else { self.form.note.clone() };
         let footer_note = footer_note.filter(|note| !note.is_empty());
         div()
             .id("settings-form")
@@ -1008,7 +1073,10 @@ impl FormSheet {
                 Some(entity) => {
                     let revealed = self.revealed.contains(&id);
                     // (A note's lines show as they are: its eye is there only to read what's kept.)
-                    let eye = !disabled && (!field.multi || (self.confirm.is_some() && field.shows.is_some() && entity.read(cx).text().is_empty()));
+                    // (Only where there's something to show: a kept value, or what's typed. A field
+                    // whose value is kept on another computer has nothing until something's typed.)
+                    let typed = !entity.read(cx).text().is_empty();
+                    let eye = !disabled && if field.multi { field.shows.is_some() && !typed } else { field.shows.is_some() || typed };
                     let (icon, label) = if revealed { (IconName::EyeOff, "Hide") } else { (IconName::Eye, "Show") };
                     let id = id.clone();
                     div()
@@ -1066,6 +1134,7 @@ impl FormSheet {
             .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(field.title.clone()))
             .child(control)
             .children(field.line.clone().map(|line| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(line)))
+            .children(self.quiet.as_ref().filter(|(at, _)| *at == field.id).map(|(_, words)| div().debug_selector(|| "settings-form-quiet".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(words.clone())))
             .children(why.map(|why| div().text_ui(TypeSize::Small).text_color(c.text_faint).child(why)))
             .children(self.words_under(&field.id, cx))
             .into_any_element()

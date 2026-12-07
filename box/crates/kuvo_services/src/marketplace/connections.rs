@@ -436,7 +436,7 @@ impl Connections {
         (identity == connection_revision(app)).then(|| refusal_reason(reason))
     }
 
-    fn record_refusal(&self, app: &InstalledApp, reason: &str) {
+    pub(super) fn record_refusal(&self, app: &InstalledApp, reason: &str) {
         let value = format!("{}\n{}", connection_revision(app), refusal_reason(reason));
         let _ = kuvo_store::files::write_atomic(&self.refusal_path(app), value.as_bytes());
     }
@@ -476,7 +476,7 @@ impl Connections {
             v.change(&item.id, Map::from_iter([("values".into(),json!({"refused": if refused { json!("true") } else { Value::Null },"signed_in_at":signed_in_at}))]), now_ms())?;
             Ok(true)
         }).await.unwrap_or(false);
-        if changed { let _ = self.project_apps(None).await; }
+        if changed { self.vault.note_changed(); let _ = self.project_apps(None).await; }
     }
 
     async fn keep_credential(&self, app: &InstalledApp, record: BTreeMap<String, String>) -> Result<(), ConnectionError> {
@@ -486,7 +486,10 @@ impl Connections {
     async fn keep_credential_if(&self, app: &InstalledApp, record: BTreeMap<String, String>, expected_oauth: Option<&str>) -> Result<(), ConnectionError> {
         let (installations, app, expected_oauth) = (self.installations.clone(), app.clone(), expected_oauth.map(str::to_owned));
         self.vault.with_vault(move |v| keep_in_vault(&installations, v, &app, record, expected_oauth.as_deref()))
-            .await.map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))
+            .await.map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))?;
+        // (The Vault lists it, #5638.)
+        self.vault.note_changed();
+        Ok(())
     }
 
     /// The token tried once against the service before it's kept anywhere (#5571): MCP
@@ -570,6 +573,7 @@ impl Connections {
             if let Some(item) = v.named(&name)? { v.remove(&item.id)?; }
             Ok(())
         }).await.map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))?;
+        self.vault.note_changed();
         self.flows.lock().map_err(|_| ConnectionError::new(500, "The sign-in state couldn’t be read."))?
             .retain(|_, f| !same_installation(&f.app, app));
         self.forget_refusal(app)?;
@@ -611,6 +615,7 @@ impl Connections {
                     .map_err(|e| crate::vault::Error::refused(503, e))?;
                 Ok(())
             }).await.map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))?;
+            self.vault.note_changed();
             self.flows.lock().map_err(|_| ConnectionError::new(500, "The sign-in state couldn’t be read."))?
                 .retain(|_, f| !same_installation(&f.app, app));
         }
@@ -619,11 +624,12 @@ impl Connections {
 
     pub async fn clean_removed_connections(&self) {
         let installations = self.installations.clone();
-        let _ = self.vault.with_vault(move |v| {
-            if !v.made() || v.locked() { return Ok(()); }
+        let cleaned = self.vault.with_vault(move |v| {
+            if !v.made() || v.locked() { return Ok(false); }
             // Read the accepted state while holding the vault lock, so a concurrent
             // sign-in cannot be deleted by a cleaner using an older keep-set.
-            let Ok(state) = installations.read() else { return Ok(()) };
+            let Ok(state) = installations.read() else { return Ok(false) };
+            let mut cleaned = false;
             let keep: HashMap<_, _> = state.apps.iter().map(|app| (credentials_name(app), app)).collect();
             for item in v.items()? {
                 if !is_cred_name(&item.name) || !item.fields.iter().any(|f| f == "token" || f == "oauth") { continue; }
@@ -631,10 +637,12 @@ impl Connections {
                     None => true,
                     Some(app) => installations.removed_here(app) || app.installation.is_some() && !matches_installation(app, &v.values(&item.id)?),
                 };
-                if stale { let _ = v.remove(&item.id); }
+                if stale { cleaned |= v.remove(&item.id).is_ok(); }
             }
-            Ok(())
+            Ok(cleaned)
         }).await;
+        // (The Vault lists them, #5638.)
+        if cleaned.unwrap_or(false) { self.vault.note_changed(); }
     }
 
     async fn https_fetch(&self, req: reqwest::RequestBuilder, url: &str) -> Result<reqwest::Response, ConnectionError> {

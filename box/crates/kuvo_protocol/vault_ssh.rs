@@ -12,7 +12,9 @@ fn descend<'a>(shape: &'a mut Shape, field: &str) -> Option<&'a mut Shape> {
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let mismatch = || "The exported vault item shape has changed";
     let metadata: Fields = serde_json::from_value(serde_json::json!({
-        "sshKeyType?": "string", "sshKeyBits?": "number", "sshFingerprint?": "string"
+        "sshKeyType?": "string", "sshKeyBits?": "number", "sshFingerprint?": "string",
+        // (A file's size in bytes, #5655: not SSH, but the same item shape.)
+        "fileSize?": "number"
     }))?;
     for name in ["GET kuvo/vault", "POST kuvo/vault/items", "PATCH kuvo/vault/items/:id"] {
         let route = answers.routes.iter_mut().find(|route| route.route == name).ok_or_else(mismatch)?;

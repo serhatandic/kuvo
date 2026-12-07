@@ -300,6 +300,26 @@ impl BotEngine {
             .map_err(|error| Unreachable(error.to_string()))
     }
 
+    /// A coding agent's conversation made, `body` as `POST api/session` takes it, already holding
+    /// `rows` (a past chat brought over), with no turn started: as made.
+    pub async fn agent_create_with_history(&self, body: Value, rows: Vec<Value>) -> Result<Value, Unreachable> {
+        let _rental = kuvo_os::rental::enter().map_err(|_| Unreachable("The rented computer cannot take work right now.".into()))?;
+        let source = self.engine.agent_sessions.get().cloned()
+            .ok_or_else(|| Unreachable("The coding agents aren’t on this computer.".into()))?;
+        let id = crate::send::new_id_with(&self.engine, "ses").map_err(|_| Unreachable("No session ID could be made.".into()))?;
+        let new = crate::NewAgentSession {
+            id,
+            directory: body["location"]["directory"].as_str().unwrap_or_default().into(),
+            agent: None,
+            model: body["model"].clone(),
+            title: body["title"].as_str().map(str::to_owned),
+            permissions: body.get("permissions").cloned(),
+            metadata: body["metadata"].as_object().cloned().unwrap_or_default(),
+        };
+        source.create_with_history(new, rows).await.map(Value::Object)
+            .map_err(|error| Unreachable(error.to_string()))
+    }
+
     /// Make a guide conversation without inference, with its first assistant message.
     pub async fn agent_create_primary(
         &self, id: &str, body: Value, greeting: &str,

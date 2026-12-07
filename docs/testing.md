@@ -226,6 +226,10 @@ not travel to the test machine. Set `KUVO_HEAVY_SH` to the shared checkout's
 `scripts/heavy.sh` when running from a linked worktree.
 For an exact rerun, place Node's `--test-name-pattern=…` before the area name.
 
+### The Windows setup
+
+`scripts/desktop-pc/test-windows-setup.sh KuvoSetup-x64.exe [newer]` runs a built setup for real on the Windows build host, in an account made for the run: install, a turn, links, repair, update and both uninstalls, comparing everything of the account's that names Kuvo before and after. The steps (`setup-test/steps.ps1`) don't know whose desktop they run on; `setup-test/session.ps1` does.
+
 ### The thin client
 
 `protocol/conformance/thin-client.mjs` is a client with no rules of its own: it reaches one box as

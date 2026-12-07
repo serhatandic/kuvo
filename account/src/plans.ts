@@ -31,7 +31,7 @@ export interface Plan {
 export const PLANS: Record<PlanId, Plan> = {
   starter: {
     id: "starter", name: "Starter", units: 1, cents: { monthly: 1900, yearly: 19000 }, boatSize: "small", includesLicence: false, launchPrice: true,
-    pitch: "One always-on sandbox for overnight jobs and personal builds.",
+    pitch: "One sandbox of your own, ready whenever you are, for overnight jobs and personal builds.",
     points: ["Works while your laptop sleeps", "Joins your Computers list"],
     note: "Personal projects only",
     recommended: false,

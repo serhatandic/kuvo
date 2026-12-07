@@ -111,7 +111,7 @@ fn size(plan: &str) -> (u32, u32, u32) {
 /// Each plan's words, as the account service says them (`account/src/plans.ts`).
 fn words(plan: &str) -> (&'static str, &'static [&'static str]) {
     match plan {
-        "starter" => ("One always-on sandbox for overnight jobs and personal builds.", &["Works while your laptop sleeps", "Joins your Computers list"]),
+        "starter" => ("One sandbox of your own, ready whenever you are, for overnight jobs and personal builds.", &["Works while your laptop sleeps", "Joins your Computers list"]),
         "pro" => ("A faster sandbox and the work licence, for commercial work and parallel agents.", &["Everything in Starter", "Twice the CPUs and memory", "Work licence included"]),
         _ => ("A heavy sandbox for big repos, long builds and full bot teams.", &["Everything in Pro", "Twice Pro's CPUs and memory", "Room for big repos and builds"]),
     }

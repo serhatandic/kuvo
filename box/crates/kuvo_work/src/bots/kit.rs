@@ -228,7 +228,7 @@ fn words_here(instructions: &[Value], here: &Map<String, Value>, place: &Place<'
 impl Kit {
     /// What this box makes bots with, from the words in its `bin/`; none without them.
     pub fn read(home: &Path, place: &Place<'_>) -> Option<Self> {
-        let words = read_words(&home.join("bin/bot-words.json"))?;
+        let words = read_words(&kuvo_store::home::carried(home, "bot-words.json"))?;
         let mut here = if place.is_mac {
             words["here"]["mac"].as_object()?.clone()
         } else {

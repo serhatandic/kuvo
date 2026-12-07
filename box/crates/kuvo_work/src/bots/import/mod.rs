@@ -1,5 +1,8 @@
-//! A deliberate import: one in-memory preview, then a single-use apply.
+//! A deliberate import: one in-memory preview, then a background run kept by the box.
 mod read;
+mod reminders;
+mod run;
+mod words;
 use super::{
     Bots,
     here::BotHere,
@@ -33,13 +36,13 @@ use tokio::sync::Mutex;
 const LINK: &str = "import-link.json";
 const MEMORY: &str = "memory/kuvo-import.md";
 const MEMORY_LINK: &str = "\nImported notes: read memory/kuvo-import.md for the memories brought over from your previous bot.\n";
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 enum State {
     Ready,
-    NeedsOk,
     Skipped,
 }
+#[derive(Clone)]
 enum Content {
     Persona(String),
     Memory(String),
@@ -50,8 +53,15 @@ enum Content {
         note: String,
     },
     Mcp(Value),
+    /// A past chat that comes over as a conversation: its id at the source, and each message
+    /// (whether it's the person's, its words, when).
+    Chat {
+        id: String,
+        messages: Vec<(bool, String, i64)>,
+    },
     None,
 }
+#[derive(Clone)]
 struct Item {
     id: String,
     kind: String,
@@ -59,16 +69,24 @@ struct Item {
     state: State,
     reason: String,
     content: Content,
+    /// The bot it was brought over as has it already.
+    have: bool,
 }
+#[derive(Clone)]
 struct BotPlan {
     key: String,
     name: String,
     items: Vec<Item>,
     existing: Option<String>,
+    /// Its key on the wire: unique across the sources of one preview.
+    wire: String,
+    /// Its face/color/shape, decided at preview and used when made so the face never changes.
+    look: Value,
 }
 struct Plan {
     source: Source,
     identity: String,
+    source_path: PathBuf,
     bots: Vec<BotPlan>,
 }
 impl BotPlan {
@@ -78,6 +96,8 @@ impl BotPlan {
             name: name.into(),
             items: vec![],
             existing: None,
+            wire: String::new(),
+            look: Value::Null,
         }
     }
     fn add(&mut self, kind: &str, name: &str, state: State, reason: &str, content: Content) {
@@ -88,15 +108,47 @@ impl BotPlan {
             state,
             reason: reason.into(),
             content,
+            have: false,
         })
     }
     fn skip(&mut self, kind: &str, name: &str, reason: &str) {
         self.add(kind, name, State::Skipped, reason, Content::None)
     }
+    /// What comes over that the bot hasn't: all of a new bot's ready items.
+    fn missing(&self) -> impl Iterator<Item = &Item> {
+        self.items
+            .iter()
+            .filter(|i| i.state == State::Ready && !i.have)
+    }
+    fn standing(&self) -> words::Standing {
+        match (&self.existing, self.missing().next()) {
+            (None, _) => words::Standing::New,
+            (Some(_), Some(_)) => words::Standing::Update,
+            (Some(_), None) => words::Standing::UpToDate,
+        }
+    }
     fn said(&self) -> Value {
-        let mut v = json!({"key":self.key,"name":self.name,"items":self.items.iter().map(|i|json!({"id":i.id,"kind":i.kind,"name":i.name,"state":i.state,"reason":i.reason})).collect::<Vec<_>>()});
+        let standing = self.standing();
+        let mut v = json!({
+            "key": self.wire,
+            "name": self.name,
+            "items": self.items.iter().map(words::item).collect::<Vec<_>>(),
+            "state": standing,
+            "selected": standing != words::Standing::UpToDate,
+            "chips": words::chips(self, standing),
+        });
+        if self.look.is_object() {
+            v["look"] = self.look.clone();
+        }
+        if let Some(note) = words::note(self, standing) {
+            v["note"] = json!(note);
+        }
         if let Some(id) = &self.existing {
             v["existingBot"] = json!(id);
+            v["badge"] = json!(words::ALREADY);
+        }
+        if standing == words::Standing::UpToDate {
+            v["status"] = json!(words::UP_TO_DATE);
         }
         v
     }
@@ -107,6 +159,22 @@ struct Link {
     skills: Vec<String>,
     wakes: Vec<String>,
     integrations: BTreeMap<String, String>,
+    /// The past chats brought over as conversations, by their id at the source.
+    #[serde(default)]
+    chats: Vec<String>,
+    /// The digests of the persona brought over, as the source had it: one changed in Kuvo since
+    /// is the person's, not something new from the source.
+    #[serde(default)]
+    personas: Vec<String>,
+}
+fn text_digest(t: &str) -> String {
+    format!("{:x}", Sha256::digest(t.trim().as_bytes()))
+}
+/// A bot's key in a preview: its source and the start of its key at the source (by characters:
+/// a key can be in any script).
+fn wire(source: Source, key: &str) -> String {
+    let source = serde_json::to_value(source).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+    format!("{source}-{}", key.chars().take(16).collect::<String>())
 }
 fn identity(source: Source, path: &str, key: &str) -> String {
     format!(
@@ -129,6 +197,12 @@ fn link(folder: &Path) -> Option<Link> {
         && l.wakes
             .iter()
             .all(|n| n.len() <= 32 && crate::wakes::folder::letters(n))
+        && l.chats.iter().all(|n| {
+            !n.is_empty()
+                && n.len() <= 128
+                && n.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
         && l.integrations.iter().all(|(n, digest)| {
             digest.len() == 64
                 && digest.bytes().all(|b| b.is_ascii_hexdigit())
@@ -146,24 +220,83 @@ fn find(bots: &Bots, id: &str) -> Option<String> {
                 && link(&bots.bots_folder().join(bot)).is_some_and(|l| l.identity == id)
         })
 }
+/// An integration's name in the settings, as this import writes it.
+fn integration_name(id: &str, item: &Item) -> String {
+    let title: String = item
+        .name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(50)
+        .collect();
+    let suffix = format!("{:x}", Sha256::digest(item.name.as_bytes()));
+    format!(
+        "import-{}-{}-{}",
+        &id[..16],
+        if title.is_empty() { &item.id } else { &title },
+        &suffix[..8]
+    )
+}
+/// Marks what the bot it was brought over as (`existing`) has already: the same persona and
+/// memories, its skills, wake-ups, integrations and chats from that source.
+fn mark_have(bots: &Bots, bot: &mut BotPlan, existing: &str, id: &str) {
+    let Some(here) = BotHere::read(bots.bots_folder(), existing) else {
+        return;
+    };
+    let Some(linked) = link(&here.folder) else {
+        return;
+    };
+    let details = job_of(&here, false).details;
+    let memory = fs::read_to_string(here.folder.join(MEMORY)).unwrap_or_default();
+    let wakes: Vec<String> = crate::wakes::folder::names(&here.folder.join("wakes"))
+        .into_iter()
+        .filter(|n| {
+            n.split('-')
+                .nth(1)
+                .is_some_and(|l| linked.wakes.iter().any(|w| w == l))
+        })
+        .filter_map(|n| fs::read_to_string(here.folder.join("wakes").join(n)).ok())
+        .collect();
+    for i in &mut bot.items {
+        i.have = match &i.content {
+            Content::Persona(t) => details.contains(t.trim()) || linked.personas.contains(&text_digest(t)),
+            Content::Memory(t) => memory.contains(&format!("## {}\n\n{}", i.name, t)),
+            Content::Skill(p) => linked.skills.contains(&p.name),
+            Content::Wake { note, .. } => wakes.iter().any(|w| w.contains(note.trim())),
+            Content::Mcp(_) => linked.integrations.contains_key(&integration_name(id, i)),
+            Content::Chat { id, .. } => linked.chats.contains(id),
+            Content::None => false,
+        };
+    }
+}
 #[derive(Deserialize)]
-struct Preview {
-    source: Source,
+struct Asked {
+    /// A known source, or `file`: a ZIP the person picked, whose source the box recognises.
+    source: String,
     path: Option<PathBuf>,
 }
 #[derive(Deserialize)]
+struct Preview {
+    /// One source, as before; or several, each a group of the answer.
+    source: Option<String>,
+    path: Option<PathBuf>,
+    sources: Option<Vec<Asked>>,
+}
+/// What the apply refusal for a preview that expired or was replaced says, for a client to
+/// preview again.
+const EXPIRED: &str = "previewExpired";
+#[derive(Deserialize)]
 struct Apply {
     token: String,
+    #[serde(default, rename = "firstRun")]
+    first_run: bool,
     bots: Vec<Choice>,
 }
 #[derive(Deserialize)]
 struct Choice {
     key: String,
-    #[serde(default)]
-    allow: BTreeSet<String>,
     decision: Decision,
 }
-#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 enum Decision {
     Import,
@@ -173,7 +306,7 @@ enum Decision {
 struct Stage {
     token: String,
     at: Instant,
-    plan: Plan,
+    plans: Vec<Plan>,
 }
 type Staging = Arc<Mutex<Option<Stage>>>;
 fn refusal(message: impl Into<String>) -> Refusal {
@@ -185,7 +318,99 @@ fn typed<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Refusal> {
 fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
     serde_json::from_slice(bytes).map_err(|_| refusal("Choose a source and the items to import."))
 }
+/// One source read for a preview: its plan, or why it couldn't be.
+fn read_one(bots: &Bots, asked: Asked) -> Result<Plan, (Option<Source>, String)> {
+    let known = if asked.source == "file" {
+        None
+    } else {
+        Some(
+            serde_json::from_value::<Source>(json!(asked.source))
+                .map_err(|_| (None, "Choose a source and the items to import.".to_owned()))?,
+        )
+    };
+    let path = match (asked.path, known) {
+        (Some(path), _) => path,
+        (None, Some(source)) => Source::known(&bots.inner.account)
+            .into_iter()
+            .find(|(s, _)| *s == source)
+            .map(|(_, p)| p)
+            .ok_or((known, "Choose the source folder or ZIP.".to_owned()))?,
+        (None, None) => return Err((None, "Choose the ZIP file to import.".into())),
+    };
+    let source = match known {
+        Some(source) => source,
+        None => read::sniff(&path).map_err(|e| (None, e))?,
+    };
+    read::read(source, &path, &bots.inner.account).map_err(|e| (Some(source), e))
+}
+/// Picks a bot's face/look deterministically at preview: its own stored look when already in
+/// Kuvo, else a stable pick from this computer's kit seeded by its identity so the face is
+/// identical at preview, in the sidebar, and after import.
+fn pick_look(bots: &Bots, existing: Option<&str>, id: &str) -> Value {
+    if let Some(existing) = existing
+        && let Some(here) = BotHere::read(bots.bots_folder(), existing)
+        && let Some(look) = here.described.get("look")
+        && look.get("color").and_then(Value::as_str).is_some()
+        && look.get("shape").and_then(Value::as_str).is_some()
+        && look.get("face").and_then(Value::as_str).is_some()
+    {
+        return super::make::bot_look(look);
+    }
+    const DEFAULT_COLORS: &[&str] = &[
+        "mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime",
+    ];
+    const DEFAULT_SHAPES: &[&str] = &["round", "squircle", "pebble", "gem", "bloom"];
+    let kit = bots.kit();
+    let colors: Vec<&str> = match &kit {
+        Some(kit) if !kit.looks.colors.is_empty() => {
+            let bright: Vec<&str> = kit
+                .looks
+                .colors
+                .iter()
+                .map(String::as_str)
+                .filter(|c| *c != "graphite")
+                .collect();
+            if bright.is_empty() {
+                kit.looks.colors.iter().map(String::as_str).collect()
+            } else {
+                bright
+            }
+        }
+        _ => DEFAULT_COLORS.to_vec(),
+    };
+    let shapes: Vec<&str> = match &kit {
+        Some(kit) if !kit.looks.shapes.is_empty() => {
+            let primary: Vec<&str> = DEFAULT_SHAPES
+                .iter()
+                .copied()
+                .filter(|s| kit.looks.shapes.iter().any(|k| k == s))
+                .collect();
+            if primary.is_empty() {
+                kit.looks.shapes.iter().map(String::as_str).collect()
+            } else {
+                primary
+            }
+        }
+        _ => DEFAULT_SHAPES.to_vec(),
+    };
+    let face = match &kit {
+        Some(kit) if kit.looks.faces.iter().any(|f| f == "calm") => "calm",
+        Some(kit) if !kit.looks.faces.is_empty() => kit.looks.faces[0].as_str(),
+        _ => "calm",
+    };
+    let a = u32::from_str_radix(id.get(0..8).unwrap_or("0"), 16).unwrap_or(0) as usize;
+    let b = u32::from_str_radix(id.get(8..16).unwrap_or("0"), 16).unwrap_or(0) as usize;
+    json!({
+        "color": colors[a % colors.len()],
+        "shape": shapes[b % shapes.len()],
+        "face": face,
+    })
+}
+
 pub(super) fn register(bots: &Bots, routes: &mut Registry) {
+    reminders::register(bots, routes);
+    let runs = run::RunManager::load(bots.clone());
+    runs.register(routes);
     let staging: Staging = Default::default();
     let here = bots.clone();
     routes.register::<sources::Spec, _, _>(Access::Desktop, move |_| {
@@ -200,116 +425,210 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
     });
     let here = bots.clone();
     let kept = staging.clone();
-    routes.register::<preview::Spec,_,_>(Access::Desktop,move |call|{
-        let bots=here.clone();let staging=kept.clone();async move{
-            let request:Preview=parse(&call.request.body)?;
-            let path=request.path.or_else(||Source::known(&bots.inner.account).into_iter().find(|(s,_)|*s==request.source).map(|(_,p)|p)).ok_or_else(||refusal("Choose the source folder or ZIP."))?;
-            let mut stage=staging.lock().await;
-            *stage=None;
-            let account=bots.inner.account.clone();
-            let mut plan=tokio::task::spawn_blocking(move||read::read(request.source,&path,&account)).await.map_err(|_|refusal("The source could not be read."))?.map_err(refusal)?;
-            let mut keys=BTreeSet::new();
-            for bot in &mut plan.bots{
-                if !keys.insert(bot.key.clone()){return Err(refusal("The source contains repeated bot identifiers."))}
-                bot.existing=find(&bots,&identity(plan.source,&plan.identity,&bot.key));
+    routes.register::<preview::Spec, _, _>(Access::Desktop, move |call| {
+        let bots = here.clone();
+        let staging = kept.clone();
+        async move {
+            let request: Preview = parse(&call.request.body)?;
+            let several = request.sources.is_some();
+            let asked = match (request.sources, request.source) {
+                (Some(sources), _) if !sources.is_empty() && sources.len() <= 8 => sources,
+                (None, Some(source)) => vec![Asked { source, path: request.path }],
+                _ => return Err(refusal("Choose a source and the items to import.")),
+            };
+            let mut stage = staging.lock().await;
+            *stage = None;
+            let reader = bots.clone();
+            let read = tokio::task::spawn_blocking(move || {
+                asked
+                    .into_iter()
+                    .map(|one| read_one(&reader, one))
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .map_err(|_| refusal("The source could not be read."))?;
+            let mut plans = Vec::new();
+            let mut groups = Vec::new();
+            let mut wires = BTreeSet::new();
+            let mut has_problems = false;
+            for one in read {
+                let mut plan = match one {
+                    Ok(plan) => plan,
+                    // One source alone, as before: its refusal. Several: said in its group.
+                    Err((_, problem)) if !several => return Err(refusal(problem)),
+                    Err((source, problem)) => {
+                        has_problems = true;
+                        let name = source.map_or("A file", Source::name);
+                        groups.push(json!({"source": source, "name": name, "title": name, "problem": problem, "bots": []}));
+                        continue;
+                    }
+                };
+                let mut keys = BTreeSet::new();
+                for bot in &mut plan.bots {
+                    if !keys.insert(bot.key.clone()) {
+                        return Err(refusal("The source contains repeated bot identifiers."));
+                    }
+                    let id = identity(plan.source, &plan.identity, &bot.key);
+                    bot.existing = find(&bots, &id);
+                    if let Some(existing) = bot.existing.clone() {
+                        mark_have(&bots, bot, &existing, &id);
+                    }
+                    bot.wire = wire(plan.source, &bot.key);
+                    if !wires.insert(bot.wire.clone()) {
+                        bot.wire = format!("{}-{}", bot.wire, wires.len());
+                        wires.insert(bot.wire.clone());
+                    }
+                    bot.look = pick_look(&bots, bot.existing.as_deref(), &id);
+                }
+                // New bots first, then those to update, then those up to date.
+                plan.bots.sort_by_key(|bot| bot.standing());
+                groups.push(words::group(&plan));
+                plans.push(plan);
             }
-            let token=new_id();
-            let answer=json!({"token":token,"source":plan.source,"bots":plan.bots.iter().map(BotPlan::said).collect::<Vec<_>>()});
-            *stage=Some(Stage{token,at:Instant::now(),plan});
+            let token = new_id();
+            let mut answer = json!({
+                "token": token,
+                "groups": groups,
+                "bots": plans.iter().flat_map(|p| p.bots.iter().map(BotPlan::said)).collect::<Vec<_>>(),
+            });
+            if let Some(folded) = words::up_to_date(&plans) {
+                answer["upToDate"] = folded;
+            }
+            let place = if bots.inner.is_mac {
+                "this Mac"
+            } else {
+                bots.inner.computer.as_str()
+            };
+            if let Some(nothing) = words::nothing_new(&plans, has_problems, place) {
+                answer["nothingNew"] = json!(nothing);
+            }
+            if let [plan] = plans.as_slice() {
+                answer["source"] = json!(plan.source);
+                answer["sourceName"] = json!(plan.source.name());
+            }
+            *stage = Some(Stage { token, at: Instant::now(), plans });
             Ok(RouteReply::json::<200>(typed(answer)?))
         }
     });
-    let here = bots.clone();
     routes.register::<apply::Spec, _, _>(Access::Desktop, move |call| {
-        let bots = here.clone();
         let staging = staging.clone();
+        let runs = runs.clone();
         async move {
             let request: Apply = parse(&call.request.body)?;
-            // The full transaction survives a disconnected client, and previews and applies are serialized.
-            let answer = tokio::spawn(async move {
-                let mut slot = staging.lock().await;
-                if !slot.as_ref().is_some_and(|s| {
-                    s.token == request.token && s.at.elapsed() < Duration::from_secs(900)
-                }) {
-                    return Err(refusal("Preview the source again before importing."));
+            if runs.is_running().await {
+                return Err(Refusal::new(
+                    StatusCode::CONFLICT,
+                    "An import is already running.",
+                ));
+            }
+            let mut slot = staging.lock().await;
+            if !slot.as_ref().is_some_and(|s| {
+                s.token == request.token && s.at.elapsed() < Duration::from_secs(900)
+            }) {
+                return Err(Refusal::json(
+                    StatusCode::BAD_REQUEST,
+                    json!({"message":"Preview the source again before importing.","reason":EXPIRED}),
+                ));
+            }
+            let mut choices = BTreeMap::new();
+            for c in request.bots {
+                if choices.insert(c.key.clone(), c).is_some() {
+                    return Err(refusal("Choose each bot only once."));
                 }
-                let stage = slot.take().expect("checked");
-                let mut choices = BTreeMap::new();
-                for c in request.bots {
-                    if choices.insert(c.key.clone(), c).is_some() {
-                        return Err(refusal("Choose each bot only once."));
-                    }
-                }
-                if choices
-                    .keys()
-                    .any(|k| !stage.plan.bots.iter().any(|b| &b.key == k))
-                {
-                    return Err(refusal("That bot was not in the preview."));
-                }
-                let mut results = Vec::new();
-                for bot in stage.plan.bots {
-                    let id = identity(stage.plan.source, &stage.plan.identity, &bot.key);
-                    let c = choices.remove(&bot.key);
-                    let result = match c {
-                        None => Ok(("left", None)),
-                        Some(c) if c.decision == Decision::Leave => {
-                            Ok(("left", bot.existing.clone()))
-                        }
-                        Some(c)
-                            if c.allow.iter().any(|id| {
-                                !bot.items
-                                    .iter()
-                                    .any(|i| &i.id == id && matches!(i.state, State::NeedsOk))
-                            }) =>
-                        {
-                            Err("An approval did not match the preview.".into())
-                        }
-                        Some(c) => match (find(&bots, &id), c.decision) {
-                            (None, Decision::Import) if bot.existing.is_none() => {
-                                make(&bots, &bot, &c, id)
-                                    .await
-                                    .map(|id| ("imported", Some(id)))
-                            }
-                            (Some(existing), Decision::Update)
-                                if bot.existing.as_ref() == Some(&existing) =>
-                            {
-                                update(&bots, &bot, &c, id, &existing)
-                                    .await
-                                    .map(|()| ("updated", Some(existing)))
-                            }
-                            _ => Err("The bot changed since the preview. Preview it again.".into()),
-                        },
-                    };
-                    let mut v = match result {
-                        Ok((state, id)) => {
-                            let mut v = json!({"key":bot.key,"state":state});
-                            if let Some(id) = id {
-                                v["botId"] = json!(id)
-                            }
-                            v
-                        }
-                        Err(reason) => json!({"key":bot.key,"state":"failed","reason":reason}),
-                    };
-                    v["name"] = json!(bot.name);
-                    results.push(v);
-                }
-                Ok(json!({"bots":results}))
-            })
-            .await
-            .map_err(|_| refusal("The import could not finish."))??;
-            Ok(RouteReply::json::<200>(typed(answer)?))
+            }
+            let Some(current) = slot.as_ref() else {
+                unreachable!("checked");
+            };
+            if choices.keys().any(|k| {
+                !current
+                    .plans
+                    .iter()
+                    .any(|p| p.bots.iter().any(|b| &b.wire == k))
+            }) {
+                return Err(refusal("That bot was not in the preview."));
+            }
+            let stage = slot.take().expect("checked");
+            drop(slot);
+            let run = runs.start(stage, choices, request.first_run).await?;
+            let bots = run["bots"].clone();
+            Ok(RouteReply::json::<200>(typed(json!({ "run": run, "bots": bots }))?))
         }
     });
 }
 
+/// The chats of `bot`, now the bot `made` here, that it hasn't yet: each made a conversation of
+/// its work, holding the past chat (its agent is handed it on its next turn), and noted in its
+/// link so a re-import brings only new ones. One that can't be made stays to come next time.
+/// Brings the bot's ready chats over as its conversations, each once; how many couldn't come.
+async fn bring_chats(bots: &Bots, bot: &BotPlan, made: &str, source: Source) -> usize {
+    let ready = || {
+        bot.items
+            .iter()
+            .filter(|i| i.state == State::Ready && matches!(i.content, Content::Chat { .. }))
+            .count()
+    };
+    let Some(here) = BotHere::read(bots.bots_folder(), made) else {
+        return ready();
+    };
+    let Some(mut linked) = link(&here.folder) else {
+        return ready();
+    };
+    let Some(engine) = bots.inner.engine.bot_engine() else {
+        return bot.items.iter().filter(|i| matches!(&i.content, Content::Chat { id, .. } if i.state == State::Ready && !linked.chats.contains(id))).count();
+    };
+    let mut missed = 0;
+    let model = here.described.get("model").cloned().unwrap_or(Value::Null);
+    let name = here.described.get("name").cloned().unwrap_or_else(|| json!(bot.name));
+    let mut brought = false;
+    for item in &bot.items {
+        let Content::Chat { id, messages } = &item.content else {
+            continue;
+        };
+        if item.state != State::Ready || linked.chats.contains(id) {
+            continue;
+        }
+        let stem = format!("{:x}", Sha256::digest(format!("{made}/{id}").as_bytes()));
+        let rows: Vec<Value> = messages
+            .iter()
+            .enumerate()
+            .map(|(n, (user, text, at))| {
+                let id = format!("msg_imp{}_{n:05}", &stem[..12]);
+                if *user {
+                    json!({"type":"user","id":id,"text":text,"time":{"created":at}})
+                } else {
+                    json!({"type":"assistant","id":id,"agent":"build","time":{"created":at,"completed":at},"content":[{"type":"text","text":text}],"finish":"stop"})
+                }
+            })
+            .collect();
+        let body = json!({
+            "title": item.name,
+            "location": {"directory": here.folder.join("workspace")},
+            "model": model,
+            "metadata": {"kuvo": {"startedBy": here.session, "by": {"bot": made, "name": name}, "importedFrom": source.name()}},
+        });
+        if engine.agent_create_with_history(body, rows).await.is_ok() {
+            linked.chats.push(id.clone());
+            brought = true;
+        } else {
+            missed += 1;
+        }
+    }
+    if brought && let Ok(bytes) = serde_json::to_vec(&linked) {
+        let _ = atomic(&here.folder.join(LINK), &bytes);
+    }
+    missed
+}
+
 struct Material {
     job: Job,
+    /// The persona's digests, for the link.
+    personas: Vec<String>,
     memory: String,
     skills: Vec<SkillPackage>,
     wakes: Vec<(String, i64, String)>,
     mcp: BTreeMap<String, Value>,
 }
-fn material(bot: &BotPlan, c: &Choice, id: &str) -> Material {
+fn material(bot: &BotPlan, _: &Choice, id: &str) -> Material {
     let mut m = Material {
         job: Job {
             line: format!("Imported: {}", bot.name)
@@ -318,19 +637,19 @@ fn material(bot: &BotPlan, c: &Choice, id: &str) -> Material {
                 .collect(),
             details: String::new(),
         },
+        personas: vec![],
         memory: String::new(),
         skills: vec![],
         wakes: vec![],
         mcp: BTreeMap::new(),
     };
     for i in &bot.items {
-        if matches!(i.state, State::Skipped)
-            || matches!(i.state, State::NeedsOk) && !c.allow.contains(&i.id)
-        {
+        if i.state == State::Skipped {
             continue;
         }
         match &i.content {
             Content::Persona(t) => {
+                m.personas.push(text_digest(t));
                 m.job.details.push_str(t);
                 m.job.details.push_str("\n\n")
             }
@@ -346,21 +665,9 @@ fn material(bot: &BotPlan, c: &Choice, id: &str) -> Material {
                 note,
             } => m.wakes.push((every.clone(), *seconds, note.clone())),
             Content::Mcp(v) => {
-                let title: String = i
-                    .name
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                    .take(50)
-                    .collect();
-                let suffix = format!("{:x}", Sha256::digest(i.name.as_bytes()));
-                let name = format!(
-                    "import-{}-{}-{}",
-                    &id[..16],
-                    if title.is_empty() { &i.id } else { &title },
-                    &suffix[..8]
-                );
-                m.mcp.insert(name, v.clone());
+                m.mcp.insert(integration_name(id, i), v.clone());
             }
+            Content::Chat { .. } => {}
             Content::None => {}
         }
     }
@@ -402,6 +709,7 @@ fn prepare(
 ) -> io::Result<Link> {
     let mut linked = Link {
         identity: id.into(),
+        personas: m.personas.clone(),
         integrations: m
             .mcp
             .iter()
@@ -588,9 +896,13 @@ async fn make(bots: &Bots, bot: &BotPlan, c: &Choice, id: String) -> Result<Stri
     let home = bots.inner.home.clone();
     let account = bots.inner.account.clone();
     let job = m.job.clone();
+    let mut given = json!({"name":bot.name});
+    if bot.look.is_object() {
+        given["look"] = bot.look.clone();
+    }
     let made = bots
         .make_with(
-            json!({"name":bot.name}),
+            given,
             Some(Setup {
                 job,
                 prepare: Box::new(move |folder, workspace| {
@@ -611,7 +923,7 @@ async fn make(bots: &Bots, bot: &BotPlan, c: &Choice, id: String) -> Result<Stri
         Err((_, _)) => {
             undo_integrations(bots, undo)?;
             let _ = fs::remove_file(&receipt);
-            Err("The bot could not be made. Its import was rolled back.".into())
+            Err("Couldn’t create this bot. Nothing was changed.".into())
         }
     }
 }
@@ -736,7 +1048,7 @@ async fn update(
         memory.replace(MEMORY_LINK, "").as_bytes(),
     )
     .map_err(|_| "Could not prepare the memory.")?;
-    let linked = prepare(
+    let mut linked = prepare(
         &root,
         &workspace,
         &bots.inner.home,
@@ -745,6 +1057,14 @@ async fn update(
         &id,
     )
     .map_err(|_| "Could not prepare the imported files.")?;
+    // The chats it brought over are conversations of the bot now: kept, never brought twice.
+    if !old.chats.is_empty() {
+        linked.chats = old.chats.clone();
+        serde_json::to_vec(&linked)
+            .map_err(io::Error::from)
+            .and_then(|bytes| atomic(&root.join(LINK), &bytes))
+            .map_err(|_| "Could not prepare the imported files.")?;
+    }
     // A user skill with the same name is not ours to replace.
     for name in &linked.skills {
         if !old.skills.contains(name)
@@ -809,11 +1129,17 @@ async fn update(
             stage.path().join(format!("backup-{i}")),
         )
     });
+    // A persona the source still has as it was brought over stays as the person has it now.
+    let job = if bot.items.iter().filter(|i| matches!(i.content, Content::Persona(_))).all(|i| i.have) {
+        json!({"job":{"line":before_job.line,"details":before_job.details}})
+    } else {
+        json!({"job":{"line":m.job.line,"details":m.job.details}})
+    };
     if replaced.is_ok()
         && bots
             .change_locked(
                 existing,
-                json!({"job":{"line":m.job.line,"details":m.job.details}}),
+                job,
                 None,
             )
             .await

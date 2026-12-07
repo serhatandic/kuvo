@@ -29,7 +29,10 @@ rely on:
 - Linux, and a Mac without Kuvo Helper: a new vault's key goes in
   `box/vault/unlock.key`, 0600 in the 0700 vault folder, owned by the box's
   account. The box refuses the file, and says why, if its owner or permissions
-  change or it's a link. Such a box is started at boot (cron), outside any
+  change, it's a link, or it has a second name (a hard link, readable wherever
+  that name is): the vault stays locked and unchanged until that link is
+  deleted. Kuvo never makes one itself: the key file is moved into place, never
+  linked, and a draft an earlier version left linked to it is cleared. Such a box is started at boot (cron), outside any
   login session: it has no Secret Service or session bus, and on a Mac its
   default keychain is the System keychain. `kuvo-box` is ad-hoc signed and
   changes with each update, so a Keychain item it made would ask the user
@@ -56,11 +59,15 @@ key authenticates the archive. Uninstall that retains the computer's home
 must keep its vault readable. Full removal of the external system-store entry
 needs to follow the explicit home-removal path.
 
-Kuvo treats the computer's user account as the trust boundary. Kuvo never
-hands vault plaintext to agents, their models, their environments or their
-working files. Processes running under the same user account are not isolated
-from one another, so Kuvo cannot protect against a deliberately misbehaving
-same-user process accessing that account's data or other processes.
+Kuvo treats the computer's user account as the trust boundary. A website
+sign-in kept for signing in only and an SSH private key never reach an agent,
+its model, its environment or its working files: Kuvo fills the one and signs
+with the other. An API key, a file, a note, or a sign-in the person didn't
+keep for signing in only, reaches the one command an allowed agent runs with
+`vault_run` (below), and that agent can read it. Processes running under the
+same user account are not isolated from one another, so Kuvo cannot protect
+against a deliberately misbehaving same-user process accessing that account's
+data or other processes.
 
 ## Bring 0.7's saved website sign-ins over
 
@@ -111,6 +118,52 @@ the accepted copies. Shared values are received over authenticated encrypted
 peer mail and sealed with the receiver's vault key; the signed setup
 catalogue carries metadata and permissions only.
 
+### What a value travels in between computers (#5588)
+
+A saved value goes between your computers only as a vault copy, sealed twice:
+
+- **On the way.** The computer that has the value sends it as peer mail to one other computer
+  (`Fleet::send`, `box/crates/kuvo_services/src/vault/copies.rs`: a `copy` message in 24 KB parts,
+  answering a `want` that only a setup member the signed catalogue shares the item with can make).
+  Each part is sealed by `Envelope::seal` (`box/crates/kuvo_wire/src/mail.rs`) with
+  `Noise_K_25519_AESGCM_SHA256` (`box/crates/kuvo_wire/src/noise.rs`, prologue
+  `kuvo-link mail v1`): from the sender's computer key to the receiver's, so only that computer
+  opens it and it knows who sent it (`box/crates/kuvo_peers/src/relay.rs`, `Command::Mail`). The
+  relay carries the sealed bytes and can't read them. A change made from another computer to an
+  item one computer alone keeps (`change_on_holder`) and an integration token sent to one computer
+  (`send_token`) ride the same lane.
+- **At rest.** The receiver seals the value in its own vault with its own vault key
+  (`install_fleet_copy`, `store_copies.rs`; AES-256-GCM, `crypto.rs`). The signed setup catalogue
+  carries names, sites and permissions, never values.
+
+The app reaches another computer's box through the relay over a Noise IK session
+(`Noise_IK_25519_AESGCM_SHA256`, `box/crates/kuvo_peers/src/session.rs`), paired to that computer.
+Until #5588 a value shown from another computer's Vault page came back inside that session:
+encrypted on the way, but in the clear at the other end. Now `GET kuvo/vault/items/:id/values`
+answers only the app on its own computer (`Caller::Local` over its loopback line, or its vault
+socket) and refuses a caller over the relay or SSH with a 403 and a plain reason; no other route
+returns a value to another computer. A box serving its Vault page to another computer's app marks
+a shared item's `shows` with `local: true`: the app reads it from the box on its own computer,
+which keeps its own copy. An item kept only on the computer serving the page has no `shows` there
+and its field's `line` says it's shown only in Kuvo on that computer; one kept only on another
+computer has none anywhere else, and its `line` says so. The app reads any value on a page from another
+computer's box from its own computer, whether or not that box says `local`, so an older box on the
+other side (beta.60, beta.61) isn't asked for one either; an older app reading a newer box gets the
+refusal. A value Show read is never sent back with Save (it goes as unchanged). Copies between
+versions are unchanged.
+
+### Showing a value in the app (#5588)
+
+`shows.reason` is what the system's check says it's for ("show the password for Stripe"). Before
+the app reads a kept value it asks that check: Touch ID, an Apple Watch or the Mac's password
+(LocalAuthentication), or Windows Hello where it's set up. One approval is good for five minutes
+in that app and ends when the screen locks or the app quits. Cancelled or failed, nothing is
+read or shown and nothing is said; a check that can't ask at all says one quiet line. Where the
+computer has no such check (Linux, a Windows PC without Hello, a Mac without a password), the
+value is read as it would be without one. Adding or changing an item without showing its old
+value, a bot's use of an item, and a sign-in filled in the browser ask nothing. The check is the
+app's (`gpui/kuvo/src/confirm_you.rs`, `SeeValues`); tests stand in for it.
+
 A computer can use its last received copy while offline. Setup-wide edits
 need the current main and supported setup members; show the route's
 explanation rather than silently saving a divergent list. If a change was
@@ -130,7 +183,11 @@ items to replicate). One exception rides the same encrypted peer mail without
 entering the catalogue: a Marketplace token pasted on one computer for another
 (`marketplace.token-copies`, [the sign-in doc](marketplace-sign-in.md)). Its
 `token` message goes to that one computer, which checks it with the service, seals
-it as its own credential and answers; it is never kept by the sender or listed.
+it as its own credential and answers; it is never kept by the sender. The Vault page
+lists every integration credential each computer keeps (`GET kuvo/marketplace/tokens`,
+#5638) in its own Integration Tokens card, one row per integration per computer, value
+hidden, opening the integration in Integrations: the Vault neither changes nor deletes
+them, so Integrations stays the one place to manage them.
 
 ## Vault settings page
 
@@ -223,12 +280,11 @@ the plain reason for scoped keys.
 ## Permissions, Pause and activity
 
 `vault.grants-default` means a newly added website sign-in or SSH key has
-`{who:{bots:true}, how:"own"}` (My bots may use it). Older imported items
-keep their existing permissions; backup restores still require approval.
-`state.agents: true` means supported browser/SSH use is available, not
-that general API key, file or command injection is available. Agents have
-`vault_items` and `vault_ask`; the older command tool is
-not offered in 0.8.
+`{who:{bots:true}, how:"own"}` (My bots may use it); with `vault.run` an API
+key, file or note added from then on has it too, unless Add says `who`. Older
+imported items keep their existing permissions; backup restores still require
+approval. `state.agents` stays true. Agents have `vault_items`, `vault_ask`
+and, with `vault.run`, `vault_run`.
 
 The `POST kuvo/vault/grants` body accepts `{item, who, how}` with `who`
 one of `{bots:true}`, `{bot:<id>}`, `{project:<absolute folder>}` or the
@@ -291,3 +347,150 @@ The SSH `private_key` field alone has `checkSecret: true`: send its actual text 
 The local app's `kuvo/box/rehome` replies optionally carry `signInsCard` with `state`, `group`, `title`, `line`, optional `busy`, `badge`, and `actions` (id, title, optional confirmation or details with title, line and button). Absence means no offer. The existing start and dismissal requests apply; the why action reads the skipped receipt.
 
 A password-save offer can include `neverTitle`. Answer with `Kuvo.passwordDismiss`, the same `targetId,promptId` as a save, and `never:true`. The resident consumes the offer and remembers its original site in browser settings, without saving the password. Other sites are unaffected.
+
+## API keys, files and notes in commands (#5655)
+
+`vault.run` means agents on that computer use API keys, files and notes (and
+sign-ins whose "Only for Signing In" the person turned off) in commands, on
+every system and with every coding agent: Mac, Linux, Windows and WSL; bots,
+conversations and chats.
+
+**The tool.** `vault_run` takes `command`, `why`, an optional `timeout`, and
+`variables` and/or `files`, each `{VARIABLE: "item name"}` (or `"Item.field"`
+for a key with several fields). The command runs in the user's shell (`$SHELL`
+as a login shell; Git Bash on Windows) in the conversation's folder. A variable
+in `variables` gets an API key's, note's or password's text (at most 120,000
+bytes, 30,000 on Windows: a longer one goes in `files`); a file item's variable
+gets the path of a private copy (0600 in a 0700 folder under the box's
+`run/vault-run`) with the file's own name where every system takes it, so tools
+that look at its ending work. A variable in `files` gets such a path for a
+key's or note's text, as `<variable>.txt`. The copies go when the command ends,
+fails, times out or is stopped, and the folder is emptied when the box starts,
+after a restart in the middle. Two items, or one item under two variables, work;
+an SSH key, a sign-in kept for signing in only (one whose switch isn't stored as
+off counts as on: earlier versions stored "off" as unset, so such a sign-in shows
+on again until the person turns it off; until now it changed nothing in a real
+home) and an integration's own token are
+refused, each with its reason. An item kept only on another computer is refused
+with that computer's name ("kept only on Desk, so a command on this computer
+can't use it"), one that hasn't arrived yet with "try again in a moment"; neither
+tells the person to do anything over there.
+
+**Who may use it.** Each item as sign-ins are (`authorize`, split into `weigh`
+and `settle`): its grants (My Bots, a bot, a project, everyone; on its own or
+asking first), an Allow Once (one use within 30 minutes), Pause for an item, a
+bot or everything, and an activity entry for each use, refusal and answer. An
+agent without access asks with `vault_ask`; its card offers every item an agent
+may be given, and the answer names the item's kind and how to use it.
+
+**The conversation's mode and rules.** The command is weighed by the check the
+agent's own shell commands go through (`kuvo_agents::permissions::command_standing`,
+which runs `check` on the command text): Settings › Permissions' Blocks and the
+project's, the agent's and the conversation's own rules. A Block or deny rule
+refuses it in every mode ("Settings › Permissions don't let this command run.",
+noted as refused, `blocked`); an Allow rule for every part of it skips the mode's
+ask; a rule of the conversation's that asks, asks (in Full Access, Settings' own
+Asks First rules are kept as allows, as for the agent's commands). A subagent's
+command goes by the mode and rules of the conversation it works for (its role's
+own rules aren't read). Otherwise the conversation's mode as applied
+(`metadata.kuvo.applied`) decides: Full Access runs it as the items' own rules
+say; Ask First, Accept Edits, Auto, or a mode that can't be read ask the person
+every time. Before a card, a command with a character that would hide part of it
+(a carriage return, a terminal code, a direction mark) or a line over 400
+characters is refused, so the card shows all of it. There is one card per
+command, never two: the vault's use card,
+titled with the agent and every item, with `why` as its message and the whole
+command as its `command` (the app wraps its long lines, each wrapped row hanging
+a little, and folds it by the rows it draws, with a button that shows it whole).
+One yes covers running the command and using those items for it; Always Allow is
+offered only where an item itself asks, and is about those items, never about
+asking for commands. The app sends Always Allow (on this card and the vault's
+other cards) only after the same check that showing a value asks (Touch ID,
+Windows Hello), or at once where the computer has none; the box takes it only
+from the app on this computer or one paired with it, never from an agent. An app older than this card shows its title and why,
+not the command. No refuses all of it. The mode and Blocks as they are
+when it runs count: a Block that comes while the card is open still refuses.
+Plan mode no longer exists in the box (a conversation stored as Plan runs as
+Build), so nothing refuses for it.
+
+**While it runs.** A command is stopped once something it uses is paused (the
+item, its bot or conversation, or everything), or once its conversation, running
+when it started, stops; the answer says why ("It was stopped: …"). Pause is
+checked again as the use is recorded, so a Pause between the yes and the start
+hands nothing over. Output still open after the command ends (a program it left
+running) is read for two more seconds, then the answer goes.
+
+**What agents are told.** `vault_items` lists each item an agent may use with
+its kind, file name and size, and whether the user is asked first; items kept on
+another computer are named with where they are. The tool descriptions say a key,
+file, note or password an agent may use in a command, it can read. Hiding values
+in `vault_run`'s output (as `[vault: <item>]`) keeps them out of the conversation
+by accident; it is not a wall.
+
+**Adding one for named bots.** `POST kuvo/vault/items` accepts `who`: a list of
+`{bot}`, `{project}`, `{bots:true}` or `{everyone:true}`, each of which may use
+the new item on its own; `[]` is only the person. Without `who` the item gets the
+default above, given by the main computer (a main older than `vault.run` gives an
+API key, file or note none). On one computer the grants are written with the
+item; in a setup they travel with the add to the main (`Proposal.chosen`, also
+for an only-here item) and are written with it there. A main older than
+`vault.run` would give its default instead, so an Add with `who` is refused
+plainly until it updates ("…add it now without choosing, then choose who may use
+it"); nothing is ever narrowed afterwards. An integration's own token gets no
+grant either way. A file over 700 KB, or an empty one, is refused with the box's
+words. Items carry `fileSize` (bytes) beside `fileName`.
+
+**Older computers.** beta.60 and beta.61 refuse `vault_run` with their own words
+and list sign-ins and SSH keys only; their copies of items, grants and pauses
+work as before. A page offering a key, file or note to a bot should offer it only
+for bots on computers that advertise `vault.run`.
+
+### Security pass
+
+- **Who can call it.** A call is taken when the box finds the running
+  `vault_run` call with the same arguments in that conversation, or when it comes
+  on a native agent's own per-conversation connection (only the in-process tool
+  server sets that) while that conversation is running: the same rule as
+  `vault_items`, `vault_ask` and `browser_sign_in` (some agents show the call
+  only after it returns). The shared OpenCode connection always needs the
+  matching call. The proof isn't used up: while the call runs, the same
+  arguments sent again with another operation run again, and a recorded answer
+  is returned to whoever repeats its session, operation and arguments. Both are
+  inside the trust boundary above (a process running as the user, or the
+  person's own paired app); neither gets more than the masked answer, and each
+  run is weighed and recorded as its own use.
+- **What's logged.** The activity journal keeps the item, the conversation, bot
+  and computer, the program's name (the command's first word past any
+  `NAME=value`, left out where it holds a quote, `$` or backtick), `why`, and how
+  it was allowed; never a value, the command's text or its output. The box's log
+  and the replay ledger (`run/owned-data/mutations`) hold only the masked answer.
+- **Hiding in output.** The whole output (stdout and stderr, at most 4 MB kept)
+  is masked once it ends, every form of every value found in one pass (the
+  leftmost match, the longest where several start there), so a value split across
+  chunks is still found. A form longer than the output isn't looked for; a value
+  over 64 KB (a big file's text) is hidden as written and as base64 only, and a
+  file that isn't text as its bytes read. Each value is hidden as
+  written, in standard, unpadded and URL-safe base64 (also of the value with a
+  line break, and wrapped at 64 and 76 columns as `base64` and `openssl base64`
+  print it), hex, URL and JSON escapes, and line by line for values of several
+  lines; a file also as its own bytes' base64 (whole and wrapped) and hex. A
+  program that prints a value transformed any other way shows it: an agent that
+  may use it could read it anyway.
+- **A bot on another computer.** Values never leave a computer for a command:
+  a command runs where its bot runs, with that computer's own sealed copy. An
+  item kept only on another computer can't be used, and is said so.
+- **Relay callers.** As in Vault 2, `GET kuvo/vault/items/:id/values` answers
+  only the app on its own computer; `vault_run` answers with masked output
+  only, and an app reaching this box over the relay gets no value from it.
+- **Limits left.** Nothing caps how many commands run at once (each keeps up to
+  4 MB of output), and a program a command left running keeps its output's two
+  reader threads until it ends; `integration_credential` knows an integration's token by its
+  name, as before.
+
+## Import from a password manager's export
+
+`vault.import` adds three local-only routes for picking website sign-ins out of an unencrypted export file on the computer where the file lives. Like `GET kuvo/vault/items/:id/values`, all three answer only the authenticated app on the same computer (`on_this_computer`) and refuse relay or SSH callers with 403 (`code: "local_only"`). No password ever leaves the box in an answer, log, activity entry, disk file, or telemetry.
+
+- `POST kuvo/vault/import/read` with `{path}` reads the file on this computer (50 MiB file limit, 100 MiB uncompressed ZIP limit, path-traversal and zip-bomb checks, up to 50,000 logins). Format detection is by content, not only extension: Bitwarden/Vaultwarden (`.json`, `.csv`), 1Password (`.1pux`, `.csv`), and Proton Pass (`.zip`, `.json`, `.csv`). Archived and trashed items are left out. Returns `{token, source, sourceName, format, items:[{id, name, site?, sites, username?, alreadyInVault, duplicateInFile}], skipped:{cards, identities, notes, other, archivedOrTrashed, total}, leftOutFields:{totp, notes, customFields}}`. Encrypted exports return 400 with `code: "encrypted_export"` and `source` (`"bitwarden"` or `"proton-pass"`) so the app can show format-specific export help.
+- `POST kuvo/vault/import/add` with `{token, ids, who?, askFirst?, onlyHere?}` adds the chosen sign-ins through the vault's normal setup-wide add path, defaulting `who` to `[{bots:true}]` and `askFirst` to `false` (`how: "own"`). Multiple usable web URLs on a login are kept in `sites`; non-web URIs such as `androidapp://` are skipped. Returns `{added:[{sourceId, id, name, site, username?}], failed:[{sourceId, name, reason}]}`; one bad item never stops the rest. A successful add immediately wipes and drops the staged preview.
+- `POST kuvo/vault/import/forget` with `{token}` immediately wipes and drops the staged preview (`200 {}`). Staged logins live only in zeroized memory (`Zeroizing<String>`) and expire automatically after 10 minutes or when the box stops.

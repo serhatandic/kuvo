@@ -336,7 +336,7 @@ fn a_keeper_that_waits_doesnt_stop_a_removal() {
 fn a_removal_given_up_on_says_why_and_is_over() {
     let scratch = Scratch::new();
     let home = scratch.home();
-    let job = leaving::Job { choice: Choice::All, after: 1, backup: None, format_version: 1 };
+    let job = leaving::Job { choice: Choice::All, after: 1, backup: None, left_setup: false, format_version: 1 };
     job.write(&home).unwrap();
     leaving::note_asked(&home, Some(Choice::All)).unwrap();
     write(&home.join("run/off"), "");

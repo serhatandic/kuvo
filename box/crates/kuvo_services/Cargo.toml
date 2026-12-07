@@ -12,6 +12,8 @@ workspace = true
 agent-runtime-fixture = []
 
 [dependencies]
+hostname = "0.4"
+aho-corasick = "1"
 aes-gcm = { version = "0.10", features = ["zeroize"] }
 async-stream = "0.3"
 base64 = "0.22"

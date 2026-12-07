@@ -5,13 +5,13 @@ use super::{Answers, Route, shape::{Child, Compound, Field, Fields, Shape}};
 use std::error::Error;
 
 /// An optional field, as the schema writes it.
-fn field(name: &str, shape: serde_json::Value) -> Result<Field, Box<dyn Error>> {
+pub(super) fn field(name: &str, shape: serde_json::Value) -> Result<Field, Box<dyn Error>> {
     let fields: Fields = serde_json::from_value(serde_json::json!({ format!("{name}?"): shape }))?;
     Ok(fields.0[0].clone())
 }
 
 /// Adds `extra` to every object in `shape` that has an optional field `beside`; how many.
-fn add_beside(shape: &mut Shape, beside: &str, extra: &Field) -> usize {
+pub(super) fn add_beside(shape: &mut Shape, beside: &str, extra: &Field) -> usize {
     let Shape::Compound(compound) = shape else { return 0 };
     let mut found = 0;
     let deeper = |child: &mut Child| child.owned_mut().map_or(0, |shape| add_beside(shape, beside, extra));

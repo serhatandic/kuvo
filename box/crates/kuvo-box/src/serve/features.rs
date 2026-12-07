@@ -246,8 +246,11 @@ pub(super) fn advertised(
     features.extend(["moves", "moves.check", "moves.two-computers"]);
     // vault routes and service (kuvo_services/vault).
     features.extend(["vault", "vault.same", "vault.system-key", "vault.copies", "vault.browser-fill", "vault.browser-asks", "vault.browser-password-prompts", "vault.ssh-keys"]);
-    features.extend(["vault.activity-merged", "vault.pause-setup", "vault.grants-default"]);
+    features.extend(["vault.activity-merged", "vault.pause-setup", "vault.grants-default", "vault.holder-changes"]);
+    features.push("vault.import");
     features.push("vault.ssh-key-check");
+    // Agents use API keys, files and notes in commands (vault_run); Add takes `who` (#5655).
+    features.push("vault.run");
     #[cfg(unix)]
     features.push("vault.ssh-agent");
     // live terminal sockets (kuvo_services/terminals.rs).

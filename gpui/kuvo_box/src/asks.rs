@@ -165,6 +165,9 @@ pub struct Vault {
     pub site: Option<String>,
     pub note: Option<String>,
     pub choices: Vec<Choice>,
+    /// The command it would run with them (`vault_run`), whole.
+    #[serde(default)]
+    pub command: Option<String>,
     #[serde(default)]
     pub keys: Option<Keys>,
     #[serde(default)]

@@ -644,7 +644,9 @@ says where it is (`of`, "2 of 3"), and so does each of a question's several ques
 Permission and form replies go over a live connection to the current owner, never queued in peer
 mail. The box where the work runs enforces Full Access confirmation, starts from other computers,
 Permissions and vault consent. OS access and vault unlock are granted per computer,
-never by a pairing or a setup save. A browsing ask listed by two boxes has one id: the first answer
+never by a pairing or a setup save. A saved value is answered only to the app on its own computer
+(`kuvo/vault/items/:id/values` refuses the relay and SSH): a secret field whose `shows` says
+`local: true` is read from the box on the client's own computer, never the page's. A browsing ask listed by two boxes has one id: the first answer
 counts.
 
 ### Words are the box's
@@ -1158,7 +1160,9 @@ to the box on loopback ([one client process](../docs/architecture/one-client-pro
 - `kuvo-install status|new|move|update`, which a release carries, is how the app learns what a
   computer holds and puts a box there. It decides nothing itself. Windows has no shell for it: the
   app runs the carried `kuvo-box.exe install-windows status|new|move <release> <root>`, which
-  answers in the same lines and starts the box by its sign-in task.
+  answers in the same lines and starts the box by its sign-in task. Uninstalling from Windows asks
+  the box (`kuvo/removal`), or where it isn't running `kuvo-box.exe uninstall-windows describe|keep|all
+  <root>`, whose `describe` is the same sheet, or `{"running": true}`.
 - A server that hangs (it doesn't answer, sleeps and uses under 2% of a CPU, at every look for ten
   minutes) is stopped and started again by whatever keeps it, at most three times in six hours.
 - The engine writes a session's metadata whole. So every writer reads it, changes only its own keys
@@ -1181,7 +1185,9 @@ What a client must know that the routes don't say.
   name. Changes are checked against the revision read, and go through the box's own routes.
   A search is asked of each computer's box (`kuvo/settings?q=`), which finds on its own pages; a
   client keeps no index of them. A box answering no `found` doesn't search: its sections' own words
-  are all a client finds it by.
+  are all a client finds it by. An `open` row with `integration` opens that integration's sheet in
+  Integrations (the same on every computer); a row's `logo` is a picture route of the same box,
+  drawn before its title.
 - **Your time zone.** One pick for all your computers, carried in the agents mail. A pick is counted
   past what the box had, and is at least its time in ms. The higher count wins, then the name that
   sorts later, so every box keeps the same one. Until you pick one, each box goes by its own clock.
@@ -1208,6 +1214,15 @@ What a client must know that the routes don't say.
   With `bots.primary.dismiss`, `primaryOnboardingDone` is optional: true stays true, false means
   still getting started, absence means unknown or no primary. Dismiss with
   `PATCH kuvo/bots/<id>` and `{"onboardingDismissed":true}`, including ordinary held edits.
+- **Bringing bots over** (`bots.import`, [contract](../docs/architecture/bot-import.md)). Ask the
+  computer holding the source, never another. A client draws the box's groups, chips, notes, faces
+  and states as they come and sends only the person's choices; on `reason: "previewExpired"` it
+  previews again, applying at once only if the new preview is the same. `POST kuvo/bot-import/apply`
+  starts a background run kept by the box and returns immediately (`409` if one is already running);
+  follow it on `GET kuvo/bot-import/run/events`, check or resume with `GET kuvo/bot-import/run?open=1`
+  (clears an already-seen finished run), retry one failed bot with `POST kuvo/bot-import/run/retry`,
+  and finish with `POST kuvo/bot-import/run/done`. Live missing Vault keys are computed by the box
+  on every run snapshot and on `GET kuvo/bot-import/reminders` (`bots.import.reminders`).
 - **Vault.** Each box keeps its own vault, and nothing is synced. No answer an agent can get holds a
   value: the box fills an item into a page, a command's environment or a temporary file. The vault's
   files are signed and counted by generation; one that goes back pauses agents' use.
@@ -1232,6 +1247,9 @@ What a client must know that the routes don't say.
   that attempt's checked `kuvo/sign-in/return` route. Stop on completion, cancellation or after five
   minutes; keep paste available. Settings' MCP action response names `startedFlow` only for a flow
   that action started, and accepts its checked return with that `flowId` and the initiating identity.
+  A sign-in page on the box's own computer (a program's `127.0.0.1` start page) is never sent to a
+  client elsewhere: the box follows it to the web page it leads to and names that page instead,
+  whose return comes back as any other; one that leads to no web page is refused in words.
   A current provider key whose maker refused its subscription entitlement has state `ended` and
   line "Subscription ended"; the account stays listed and its actions stay available. An ended
   subscription has no rail circle. A missing or different key never inherits that refusal.
@@ -1245,8 +1263,8 @@ What a client must know that the routes don't say.
 - **The first run's agents** (#5629). `kuvo/setup/ready`'s `welcome` lists one row per coding agent,
   ready first, then signed out, then not installed: `state` (`ready`, `signedOut`, `notInstalled`),
   `words`, `icon` (a mark's service), and `action` (`signIn` or `install`, with its `busy` words while
-  it goes). A client draws the first `readyFold.after` ready rows and folds the rest behind its
-  `words`; with `installFold`, it puts the rows to install behind that fold. It also draws the
+  it goes). A client draws every ready row (#5653: a box before it may send `readyFold`, which a
+  client ignores); with `installFold`, it puts the rows to install behind that fold. It also draws the
   `title`, `line` and `next` (`quiet`: a quiet button) as sent. Sign In and Install run the
   account's own sign-in and install, as Accounts does. A signed-out row's `words` say why ("Signed
   out", "Sign-in ended", "Couldn’t check"). There's no `welcome` from a box before #5629, where the

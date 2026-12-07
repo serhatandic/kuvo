@@ -1,6 +1,8 @@
 //! File permission checks for a conversation's browser steps. These checks
-//! follow links, and are also used for requests the page makes itself.
+//! follow links, and are also used for requests the page makes itself. Kuvo's
+//! own secret places are refused to every conversation, Full Access too.
 use kuvo_engine::Engine;
+use kuvo_store::secret_places::SecretPlaces;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use url::Url;
@@ -9,9 +11,10 @@ use url::Url;
 pub(super) struct Access {
     anywhere: bool,
     places: Vec<PathBuf>,
+    secret: SecretPlaces,
 }
 impl Access {
-    pub async fn for_session(engine: &Engine, session: Option<&str>) -> Self {
+    pub async fn for_session(engine: &Engine, secret: &SecretPlaces, session: Option<&str>) -> Self {
         let finder = engine.work_engine();
         let mut id = session.map(str::to_owned);
         let mut found = None;
@@ -66,19 +69,19 @@ impl Access {
             .into_iter()
             .filter_map(|p| p.canonicalize().ok())
             .collect();
-        Self { anywhere, places }
+        Self { anywhere, places, secret: secret.clone() }
     }
     pub fn anywhere(&self) -> bool {
         self.anywhere
     }
     pub fn allows(&self, path: &Path) -> bool {
-        self.anywhere
-            || real_target(path).is_some_and(|path| self.places.iter().any(|p| path.starts_with(p)))
+        !self.secret.holds(path)
+            && (self.anywhere
+                || real_target(path).is_some_and(|path| self.places.iter().any(|p| path.starts_with(p))))
     }
+    /// The file `address` names that this conversation may not open: one of Kuvo's own secret
+    /// files (for every conversation), or one outside its folder (for one that asks first).
     pub fn outside(&self, address: &str) -> Option<String> {
-        if self.anywhere {
-            return None;
-        }
         let Ok(url) = Url::parse(address) else {
             return None;
         };
@@ -88,9 +91,52 @@ impl Access {
         match url.to_file_path() {
             Ok(path) if self.allows(&path) => None,
             Ok(path) => Some(path.to_string_lossy().into_owned()),
-            Err(_) => Some(url.path().into()),
+            // (A host Chrome takes as this computer, `file://127.0.0.1/…`: its path is still looked at.)
+            Err(_) => match file_path_of(&url) {
+                Some(path) if self.secret.holds(&path) => Some(path.to_string_lossy().into_owned()),
+                _ if self.anywhere => None,
+                _ => Some(url.path().into()),
+            },
         }
     }
+    /// Why `file` (from [`Self::outside`]) isn't opened, for the agent.
+    pub fn refusal(&self, file: &str) -> String {
+        if self.secret.holds(Path::new(file)) {
+            secret_note(file)
+        } else {
+            super::page::outside_note(file)
+        }
+    }
+    /// Whether `file` is one of Kuvo's own secret files.
+    pub fn is_secret(&self, file: &str) -> bool {
+        self.secret.holds(Path::new(file))
+    }
+}
+
+/// The file a `file:` address names, whatever host it's written with (Chrome opens
+/// `file://127.0.0.1/…` and `file://localhost/…` as this computer's files).
+pub(super) fn file_path_of(url: &Url) -> Option<PathBuf> {
+    if url.scheme() != "file" {
+        return None;
+    }
+    url.to_file_path().ok().or_else(|| {
+        let path = percent_encoding::percent_decode_str(url.path()).decode_utf8().ok()?;
+        Some(PathBuf::from(path.into_owned()))
+    })
+}
+
+/// Why one of Kuvo's own secret files isn't opened, in words for the agent and the person.
+pub(super) fn secret_note(file: &str) -> String {
+    format!("Not opened: {file} is one of Kuvo’s own private files (what keeps your vault, your sign-ins and your computers’ connections safe), which Kuvo’s browser never opens. Nothing else is affected.")
+}
+
+/// The page shown in its place: the same words, plainly.
+pub(super) fn secret_page(file: &str) -> String {
+    let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"light dark\"><title>Can’t open this file</title><style>body{{font:15px/1.5 -apple-system,system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 24px;color:CanvasText;background:Canvas}}h1{{font-size:20px;font-weight:600;margin:0 0 8px}}p{{margin:0 0 12px;opacity:.85}}code{{font:13px ui-monospace,monospace;word-break:break-all}}</style></head><body><h1>Kuvo’s browser can’t open this file</h1><p>It’s one of the private files Kuvo keeps for your Vault, sign-ins and computers.</p><p><code>{}</code></p></body></html>",
+        escape(file)
+    )
 }
 pub(super) fn real_target(path: &Path) -> Option<PathBuf> {
     let mut place = path;

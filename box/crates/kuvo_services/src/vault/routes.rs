@@ -18,7 +18,16 @@ use super::{
     store::missing,
 };
 
-pub(super) const CLIENTS_ONLY: &str = "Only Kuvo Code on your Mac or iPhone can do this.";
+pub(super) const CLIENTS_ONLY: &str = "Only the Kuvo app can do this.";
+
+/// Why another computer, or an app reaching this one through it, isn't sent a saved value.
+const VALUES_HERE_ONLY: &str = "Saved values are shown only in Kuvo on the computer that keeps them, never sent to another computer. Open it on that computer, or show it from Kuvo on your own computer if it’s shared there.";
+
+/// Whether the request came straight from this computer itself (its app's line, or its vault
+/// socket), not over the relay or SSH from another computer, nor read on one's behalf.
+pub(crate) fn on_this_computer(request: &DispatchRequest) -> bool {
+    matches!(request.caller, kuvo_server::Caller::Local(kuvo_server::Transport::Http { internal: false, .. }))
+}
 
 /// A vault client proved by the original authenticated request. It can only
 /// be constructed inside the vault, never from a transport field.
@@ -31,13 +40,14 @@ pub struct Resident {
     /// The vault's own thread (see `block`).
     pub(super) lane: kuvo_os::threads::Lane,
     local: Mutex<Local>,
-    changes: tokio::sync::watch::Sender<u64>,
+    pub(super) changes: tokio::sync::watch::Sender<u64>,
     pub(super) broker: super::broker::Broker,
-    fleet: OnceLock<Arc<super::copies::Fleet>>,
+    pub(super) fleet: OnceLock<Arc<super::copies::Fleet>>,
     peers: OnceLock<kuvo_peers::setup_lists::Reader>,
     /// Who keeps an integration's token that another computer sent here (#5571): this computer's
     /// Marketplace, which seals it in this vault as if it had been entered here.
     token_keeper: OnceLock<TokenKeeper>,
+    pub(super) imports: Arc<super::import::Imports>,
 }
 
 /// Keeps a token another computer sent for integration `app` (its credential `name`), answering
@@ -92,6 +102,14 @@ impl Resident {
         }
     }
 
+    /// The name of the one other computer that keeps item `id`, where another one does.
+    pub(super) fn kept_elsewhere(&self, id: &str) -> Option<String> {
+        let holder = self.fleet.get()?.holder_elsewhere(id)?;
+        let key = kuvo_wire::keys::decode_exact::<32>(&holder)?;
+        let name = self.peers.get().and_then(|peers| peers.view().roster.member(&key).map(|member| member.name.clone()));
+        Some(name.filter(|name| !name.is_empty()).unwrap_or_else(|| "another of your computers".into()))
+    }
+
     pub(super) fn label_items(&self, value: &mut Value) {
         let Some(peers) = self.peers.get() else { return };
         let view = peers.view();
@@ -119,11 +137,11 @@ impl Resident {
         os_account: &Path,
         machine: Option<String>,
     ) -> Arc<Self> {
-        Self::with_store(home, account, os_account, machine, Vault::open(home, mac, launch))
+        Self::with_store(home, mac, account, os_account, machine, Vault::open(home, mac, launch))
     }
 
     pub fn new_fixture(home: &Path, account: PathBuf, os_account: &Path, machine: Option<String>) -> Arc<Self> {
-        Self::with_store(home, account, os_account, machine, Vault::open_fixture(home))
+        Self::with_store(home, false, account, os_account, machine, Vault::open_fixture(home))
     }
 
     /// A resident on a computer whose box can't reach a safe store (Linux
@@ -131,14 +149,14 @@ impl Resident {
     #[cfg(test)]
     pub(crate) fn new_without_safe_store(home: &Path, account: PathBuf, os_account: &Path, machine: Option<String>) -> Arc<Self> {
         let vault = Vault::open_with_key(home, |folder| super::system_key::Store::with_file(folder, super::system_key::Missing));
-        Self::with_store(home, account, os_account, machine, vault)
+        Self::with_store(home, false, account, os_account, machine, vault)
     }
 
-    fn with_store(home: &Path, account: PathBuf, os_account: &Path, machine: Option<String>, vault: Vault) -> Arc<Self> {
+    fn with_store(home: &Path, desktop: bool, account: PathBuf, os_account: &Path, machine: Option<String>, vault: Vault) -> Arc<Self> {
         let bots = std::env::var_os("KUVO_BOTS")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join("bots"));
-        let broker = super::broker::Broker::new(home, &bots, account, os_account, machine);
+        let broker = super::broker::Broker::new(home, &bots, account, os_account, machine, desktop);
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
             lane: kuvo_os::threads::Lane::new("kuvo-vault"),
@@ -153,6 +171,7 @@ impl Resident {
             fleet: OnceLock::new(),
             peers: OnceLock::new(),
             token_keeper: OnceLock::new(),
+            imports: super::import::Imports::new(),
         })
     }
 
@@ -163,6 +182,10 @@ impl Resident {
     }
 
     pub(super) fn vault_changed(&self) { self.changes.send_modify(|revision| *revision += 1); }
+
+    /// Its items changed outside its own routes (an integration's credential kept or taken away,
+    /// #5638): the Vault page that follows it reads again.
+    pub(crate) fn note_changed(&self) { self.vault_changed(); }
 
     /// Who keeps an integration token sent here from another computer.
     pub fn keep_tokens_with(&self, keeper: TokenKeeper) {
@@ -191,9 +214,10 @@ impl Resident {
         self.add_item(by, given).await
     }
 
-    async fn add_item(self: &Arc<Self>, by: String, given: Map<String, Value>) -> Result<Value> {
+    pub(super) async fn add_item(self: &Arc<Self>, by: String, mut given: Map<String, Value>) -> Result<Value> {
+        let who = chosen_who(given.remove("who"))?;
         if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed()) {
-            return fleet.edit(self, by, super::copies::Edit::Add(given)).await;
+            return fleet.edit(self, by, super::copies::Edit::Add(given, who)).await;
         }
         let value = self.block(move |local| {
             if !local.vault.made() {
@@ -201,7 +225,7 @@ impl Resident {
                 local.vault.make()?;
             }
             local.require_unlocked()?;
-            let item = local.vault.add_logged(given, millis(), Some(by))?;
+            let item = local.vault.add_for(given, millis(), Some(by), who.as_deref())?;
             Ok(json!({"item":item.public()}))
         }).await?;
         self.vault_changed();
@@ -212,7 +236,7 @@ impl Resident {
         self.keep_grant_with_scope(id, who, how, now, activity, false).await
     }
 
-    async fn keep_grant_with_scope(self: &Arc<Self>, id: &str, who: Who, how: Option<How>, now: u64, activity: Vec<Entry>, replace_scope: bool) -> Result<Vec<Grant>> {
+    pub(super) async fn keep_grant_with_scope(self: &Arc<Self>, id: &str, who: Who, how: Option<How>, now: u64, activity: Vec<Entry>, replace_scope: bool) -> Result<Vec<Grant>> {
         if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed())
             && let Some(catalogue) = fleet.catalogue()?
             && catalogue.items.iter().any(|item| item.id == id) {
@@ -361,6 +385,7 @@ impl Resident {
     pub fn register(self: &Arc<Self>, routes: &mut Registry) {
         super::ask_routes::register(self, routes);
         super::fill::register(self, routes);
+        super::import::register(self, routes);
         super::tools::register(self, routes);
         self.route::<get_kuvo_vault::Spec>(routes, |local, request, _, verified| {
             local.client_as(request, verified)?;
@@ -444,6 +469,11 @@ impl Resident {
             Ok(json!({}))
         });
         self.route::<get_kuvo_vault_items_id_values::Spec>(routes, |local, request, id, verified| {
+            // Values are shown only by the app on this computer: they never go to another
+            // computer this way, only as a sealed copy in its own vault (vault-08.md).
+            if !on_this_computer(request) {
+                return Err(Error::refused(403, VALUES_HERE_ONLY));
+            }
             let by = local.client_as(request,verified)?;
             local.require_unlocked()?;
             let item = local.vault.item(id)?.ok_or_else(missing)?;
@@ -559,6 +589,27 @@ impl Resident {
                     if let Some(change) = change {
                         let (request, verified) = (call.request.clone(), call.extension::<VerifiedVaultClient>().cloned());
                         let by = resident.block(move |local| local.client_as(&request, verified.as_ref())).await?;
+                        // An item only another computer keeps is changed there, as that computer's
+                        // own edit (#5646): always for an edit; a removal where it's asked to
+                        // (`holder=1`; else it leaves the list, and that computer lets go of it
+                        // when it's back).
+                        let on_holder = matches!(change, super::copies::Edit::Change(..)) || call.request.path.split_once('?').is_some_and(|(_, query)| query.split('&').any(|pair| pair == "holder=1"));
+                        // (A holder that's no longer one of your computers took the value with it:
+                        // the item can only leave the list.)
+                        let holder = fleet.holder_elsewhere(&id);
+                        if on_holder && holder.as_ref().is_some_and(|holder| !fleet.in_setup(holder)) {
+                            if matches!(change, super::copies::Edit::Change(..)) {
+                                Err(Error::refused(409, "The computer that kept it is no longer one of yours, and its value went with it. Delete it, or add it again."))?;
+                            }
+                            return typed::<R, 200>(fleet.edit(&resident, by, change).await?);
+                        }
+                        if on_holder && let Some(holder) = holder {
+                            let given = match change {
+                                super::copies::Edit::Change(_, given) => Some(given),
+                                _ => None,
+                            };
+                            return typed::<R, 200>(fleet.change_on_holder(&holder, &id, given, by).await?);
+                        }
                         return typed::<R, 200>(fleet.edit(&resident, by, change).await?);
                     }
                 }
@@ -632,7 +683,22 @@ pub(super) fn body(request: &DispatchRequest) -> Map<String, Value> {
     serde_json::from_slice(&request.body).unwrap_or_default()
 }
 
-fn who(value: &Value) -> Option<Who> {
+/// Add's `who`: a list of `{bot}`, `{project}`, `{bots: true}` or `{everyone: true}`, each of
+/// which may then use the new item on its own (`[]`: only you). Absent: My Bots.
+fn chosen_who(given: Option<Value>) -> Result<Option<Vec<Who>>> {
+    let Some(given) = given.filter(|given| !given.is_null()) else { return Ok(None) };
+    let refused = || Error::refused(400, "Say who may use it as a list, like [{\"bot\": \"bot_…\"}] ([] for only you).");
+    let mut chosen = Vec::new();
+    for each in given.as_array().ok_or_else(refused)? {
+        let each = who(each).ok_or_else(refused)?;
+        if !chosen.contains(&each) {
+            chosen.push(each);
+        }
+    }
+    Ok(Some(chosen))
+}
+
+pub(super) fn who(value: &Value) -> Option<Who> {
     if let Some(bot) = value.get("bot").and_then(Value::as_str).filter(|bot| {
         bot.strip_prefix("bot_")
             .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric()))
@@ -671,7 +737,7 @@ impl Local {
         }
     }
 
-    fn require_unlocked(&self) -> Result<()> {
+    pub(super) fn require_unlocked(&self) -> Result<()> {
         if self.vault.locked() {
             Err(self.vault.locked_error())
         } else {

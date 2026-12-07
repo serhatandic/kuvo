@@ -948,24 +948,88 @@ fn what_the_box_asks_itself_holds_the_conversation_up_and_return_answers_nothing
 }
 
 #[gpui::test]
-fn an_item_the_vault_is_asked_for_is_given_by_name_and_a_grant_is_left_to_a_device_that_checks_its_you(cx: &mut TestAppContext) {
+fn an_item_the_vault_is_asked_for_is_given_by_name_and_always_given_once_its_you(cx: &mut TestAppContext) {
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let answer = std::sync::Arc::new(std::sync::Mutex::new(kuvo::confirm_you::Answer::No));
+    let (kept, said) = (asked.clone(), answer.clone());
+    cx.update(|cx| {
+        cx.set_global(kuvo::confirm_you::SeeValues::new(move |reason: &str| {
+            kept.lock().unwrap().push(reason.to_owned());
+            *said.lock().unwrap()
+        }, std::time::Instant::now))
+    });
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask()]);
     let (workspace, cx) = open(cx, stand_in.clone());
     let _ = open_asking(&workspace, "ses_limits", cx);
 
-    // Give for each item; Always Give, a grant, isn't offered here, and the card says where it is.
+    // Give and Always Give for each item, and no word of another device.
     assert!(bounds(cx, "ask-choice-once-itm_redis").is_some());
     assert!(bounds(cx, "ask-choice-once-itm_cloud").is_some());
-    assert!(bounds(cx, "ask-choice-always-itm_redis").is_none());
-    assert!(bounds(cx, "ask-grants-elsewhere").is_some());
+    assert!(bounds(cx, "ask-choice-always-itm_redis").is_some());
+    assert!(bounds(cx, "ask-grants-elsewhere").is_none());
+    let sent = |stand_in: &StandIn| stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_redis").last().and_then(|seen| seen.body.clone());
 
-    // The second item, by its number among those shown: given with its item.
+    // Always Give makes sure it's you first: not you, nothing is sent.
     quiet(cx);
     cx.simulate_keystrokes("2");
     cx.run_until_parked();
+    assert_eq!(asked.lock().unwrap().clone(), vec!["always give Staging Redis".to_owned()]);
+    assert_eq!(sent(&stand_in), None);
+
+    // It's you: the grant is sent with its item.
+    *answer.lock().unwrap() = kuvo::confirm_you::Answer::Yes;
+    cx.simulate_keystrokes("2");
+    cx.run_until_parked();
+    assert_eq!(sent(&stand_in), Some(json!({ "answer": "always", "item": "itm_redis" })));
+}
+
+#[gpui::test]
+fn an_item_given_once_is_given_without_making_sure_its_you(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask()]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let _ = open_asking(&workspace, "ses_limits", cx);
+
+    // The second item, by its number among those shown: given with its item.
+    quiet(cx);
+    cx.simulate_keystrokes("3");
+    cx.run_until_parked();
     let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_redis");
     assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "once", "item": "itm_cloud" })));
+}
+
+/// #5655: where only the conversation's mode asks about a command, its card has no Always Allow
+/// and no note.
+#[gpui::test]
+fn a_command_only_the_mode_asks_about_has_no_always_allow(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_run_ask(false, false)]);
+    let (workspace, cx) = open(cx, stand_in);
+    let _ = open_asking(&workspace, "ses_limits", cx);
+    assert!(bounds(cx, "ask-choice-once").is_some());
+    assert!(bounds(cx, "ask-choice-always").is_none());
+    assert!(bounds(cx, "ask-grants-elsewhere").is_none());
+    // One long line wraps rather than fold: nothing to show all of.
+    assert!(bounds(cx, "ask-command-q_run-fold").is_none());
+}
+
+/// #5655: a command a bot would run with vault items shows on its card, folded to its first lines
+/// with a button that shows it whole, and back.
+#[gpui::test]
+fn a_vault_card_for_a_command_shows_the_command_and_unfolds_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_run_ask(true, true)]);
+    let (workspace, cx) = open(cx, stand_in);
+    let _ = open_asking(&workspace, "ses_limits", cx);
+    let folded = bounds(cx, "ask-command-q_run").expect("the command, on the card");
+    click(cx, "ask-command-q_run-fold");
+    cx.run_until_parked();
+    let whole = bounds(cx, "ask-command-q_run").expect("the command, whole");
+    assert!(whole.size.height > folded.size.height, "{whole:?} vs {folded:?}");
+    click(cx, "ask-command-q_run-fold");
+    cx.run_until_parked();
+    assert_eq!(bounds(cx, "ask-command-q_run").map(|at| at.size.height), Some(folded.size.height));
 }
 
 #[gpui::test]
@@ -973,7 +1037,7 @@ fn a_vault_this_app_cant_answer_says_where_to_and_leaves_the_composer(cx: &mut T
     let stand_in = StandIn::at(Replies::Never, NOW);
     let mut vault = kuvo::stand_in::vault_ask();
     vault["choices"] = json!([]);
-    vault["note"] = json!("Answer it on your iPhone: only a device this computer’s vault knows can answer it.");
+    vault["note"] = json!("Answer it in the Kuvo app: only the app on this computer, or on a computer paired with it, can answer it.");
     stand_in.set_asks("ses_limits", vec![vault]);
     let (workspace, cx) = open(cx, stand_in.clone());
     let (_, card) = open_asking(&workspace, "ses_limits", cx);

@@ -71,6 +71,9 @@ impl Context<'_> {
                 false,
             ));
         }
+        if let Some(file) = paths.iter().find(|p| self.rights.is_secret(&p.to_string_lossy())) {
+            return Ok(text(format!("Not attached: {} is one of Kuvo’s own private files, which Kuvo’s browser never uploads.", file.display()), true));
+        }
         if let Some(file) = paths.iter().find(|p| !self.rights.allows(p)) {
             return Ok(text(
                 format!(

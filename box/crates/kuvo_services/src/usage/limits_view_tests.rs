@@ -219,7 +219,7 @@ pub(super) fn display_status_hides_private_maker_errors_and_handles_ended_or_abs
         ),
         (
             ProblemKind::Expired,
-            "Sign-in expired on Build. Sign in again under Accounts on that computer.",
+            "Sign-in expired on Build. Sign in again in Settings, under Build › Accounts.",
         ),
         (
             ProblemKind::Unreadable,
@@ -298,7 +298,7 @@ fn an_unread_duplicate_cannot_hide_a_failed_sign_in() {
     assert_eq!(view["problemOn"]["name"], "Build");
     assert_eq!(
         view["status"]["words"],
-        "Sign-in expired on Build. Sign in again under Accounts on that computer."
+        "Sign-in expired on Build. Sign in again in Settings, under Build › Accounts."
     );
     for (reason, words) in [
         (

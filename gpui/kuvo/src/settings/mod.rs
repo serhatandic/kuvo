@@ -93,6 +93,19 @@ pub struct OpenMarketplace {
     pub computer: Option<String>,
 }
 
+/// An integration's sheet in Marketplace › Integrations was asked for (a token's row in the Vault,
+/// #5638), by its id: integrations are the same on all your computers.
+pub struct OpenIntegration {
+    pub id: String,
+    /// The computer whose sign-in it was asked for (its key): the sheet opens at its row.
+    pub computer: Option<String>,
+}
+
+/// Import Bots was asked for, on the computer shown (its key; none: the window's).
+pub struct ImportBots {
+    pub computer: Option<String>,
+}
+
 /// The key of one of your own settings' sections.
 pub(crate) fn yours_key(id: &str) -> String {
     format!("yours/{id}")
@@ -289,6 +302,9 @@ pub struct SettingsView {
     /// Described lists' rows as built, for their search; and which reading of the pages it is.
     lists: std::cell::RefCell<described::ListCache>,
     page_stamp: u64,
+    /// Pictures rows are drawn with (an integration's), by their route, and when each was asked
+    /// for: none while one is read, or where it couldn't be.
+    logos: HashMap<String, (Option<std::sync::Arc<gpui::Image>>, std::time::Instant)>,
     /// Kuvo 0.7's saved sign-ins on this Mac, as the box says they stand; and Why some stayed open.
     old_sign_ins: Option<kuvo_box::vault::SignIns>,
     why_skipped: bool,
@@ -389,6 +405,8 @@ impl EventEmitter<Pick> for SettingsView {}
 impl EventEmitter<AddMachine> for SettingsView {}
 impl EventEmitter<ShowInComputers> for SettingsView {}
 impl EventEmitter<OpenMarketplace> for SettingsView {}
+impl EventEmitter<OpenIntegration> for SettingsView {}
+impl EventEmitter<ImportBots> for SettingsView {}
 impl EventEmitter<Opened> for SettingsView {}
 
 /// An address a row opened (System Settings, a web page), opened already.
@@ -485,6 +503,7 @@ impl SettingsView {
             list_filters: HashMap::new(),
             lists: Default::default(),
             page_stamp: 0,
+            logos: HashMap::new(),
             old_sign_ins: None,
             why_skipped: false,
             scrolled: HashMap::new(),
@@ -1055,7 +1074,7 @@ impl SettingsView {
                         _ => true,
                     });
                     blocks
-                }).chain(Self::pointer(&entry.id)).collect()
+                }).chain(Self::pointer(&entry.id)).chain(self.import_row(&entry.id)).collect()
             }
         }
     }
@@ -1066,6 +1085,15 @@ impl SettingsView {
             let row = Row::new("row-marketplace-apps", "Servers and apps", "Programs and web services that give agents more tools, each computer's own servers among them.", Control::Buttons(vec![rows::Push::new("Open Marketplace", Act::Marketplace)]));
             Block::Group("Tools".into(), String::new(), vec![row])
         })
+    }
+
+    /// Import Bots, on the Agents tab of a computer that brings bots over (`bots.import`).
+    fn import_row(&self, tab: &str) -> Option<Block> {
+        if tab != "agents" || !self.client.as_ref().is_some_and(BoxClient::imports_bots) {
+            return None;
+        }
+        let row = Row::new("row-import-bots", "Bring Your Bots Over", "Bring your bots over from another bot app. Nothing there is changed.", Control::Buttons(vec![rows::Push::new("Bring Over…", Act::ImportBots)]));
+        Some(Block::Group("Bots".into(), String::new(), vec![row]))
     }
 
     /// The blocks of the sections drawn on a topic that are the same on all your computers.
@@ -2205,6 +2233,7 @@ impl SettingsView {
                 }, cx);
             }
             Act::Section(id) => cx.emit(Pick { place: box_key(self.computer.as_deref().unwrap_or_default(), &id), record: true }),
+            Act::Integration { id, computer } => cx.emit(OpenIntegration { id, computer }),
             Act::OldSignIns(act) => self.old_sign_ins_act(act, cx),
             Act::Go(place) => {
                 self.search.update(cx, |field, cx| field.set_text("", cx));
@@ -2373,6 +2402,7 @@ impl SettingsView {
                 self.updates = Some((updates.clone(), updates.read(cx).facts().clone()));
             }
             Act::Marketplace => cx.emit(OpenMarketplace { computer: self.computer.clone() }),
+            Act::ImportBots => cx.emit(ImportBots { computer: self.computer.clone() }),
             Act::Yours(change) => crate::yours::change(change, cx),
             // The box's Try Again for its coding agents: busy until it answers (once they run,
             // or with how they stand now), then the page read again from the box.
@@ -2557,7 +2587,10 @@ impl SettingsView {
         let Some(client) = self.client.clone() else { return };
         let was = form.revision.clone().unwrap_or_else(|| at.revision.clone());
         let target = form::Target { section: at.section.clone(), row: at.row.clone(), was, action };
-        let sheet = cx.new(|cx| FormSheet::new(client, self.live, target, form, cx));
+        // (This computer's own box, where a shared value shown from another computer's page is
+        // read: the window's, when it's this computer's.)
+        let own = self.home.here().then(|| self.home.clone());
+        let sheet = cx.new(|cx| FormSheet::new(client, self.live, target, form, cx).with_own(own));
         let rows_before = self.rows_of(&at.section);
         self.form_events = Some(cx.subscribe(&sheet, move |this: &mut SettingsView, _, event: &FormEvent, cx| {
             match event {

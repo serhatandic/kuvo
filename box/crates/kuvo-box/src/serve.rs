@@ -768,6 +768,7 @@ pub async fn run(
         engine.clone(),
         Arc::new(super::bot_setup::BotSetup(setup.handle())),
     );
+    bots.set_vault(vault.clone());
     bots.register(&mut routes);
     // (Add Agent in the Marketplace makes its bots here.)
     resident_marketplace
@@ -828,6 +829,7 @@ pub async fn run(
     .with_reset_asks(reset_asks)
     .with_resets(resets.clone());
     work.attach_start_link(work_queue.start_link());
+    bots.set_notices(work.notices.clone());
     if let Some(native) = browser_tools.as_ref() {
         native.set_bots(Arc::new(work.clone()));
     }

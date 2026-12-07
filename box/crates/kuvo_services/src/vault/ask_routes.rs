@@ -63,10 +63,10 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
                 .filter(|item| !item.is_empty())
                 .map(str::to_owned);
             if let Some(item) = &item {
-                let (item, agents) = (item.clone(), resident.broker.gate.agents);
+                let item = item.clone();
                 resident.block(move |local| {
                     let item = local.vault.item(&item)?.ok_or_else(missing)?;
-                    if !agents && !super::tools::supported(&item) { return Err(Error::refused(400, "Only a website sign-in or SSH key can be given to an agent.")); }
+                    if !item.for_agents() { return Err(Error::refused(400, super::tools::NOT_FOR_AGENTS)); }
                     Ok(())
                 }).await?;
             }

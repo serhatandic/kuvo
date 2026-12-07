@@ -685,6 +685,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "asking", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // What the box asks itself: an item from the vault.
     Screen { slug: "asking-vault", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // A command a bot runs with vault items: one card for the command and its items (#5655).
+    Screen { slug: "asking-vault-run", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-vault-run-long", width: 1280., height: 900., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-vault-run-mode", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "question", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "narrow", width: 860., height: 760., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "steps", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[("msg_s2", 2), ("msg_s5", 2), ("msg_s5", 4)], search: None, walks: 0, attach: &[], panel: None },
@@ -813,6 +817,23 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-chat", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
     // New Bot (#5338): empty, filled in, started from a suggestion, and in a narrow window.
     Screen { slug: "bot-new", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
+    // Import Bots (#831): full 3-step flow (01–08b), Details, ZIP, and New Bot's link.
+    Screen { slug: "import-01-choose", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_page) },
+    Screen { slug: "import-02-bringing-over", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_apply_now) },
+    Screen { slug: "import-03-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_apply_now) },
+    Screen { slug: "import-04-done-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_apply_now) },
+    Screen { slug: "import-05-add-key", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_add_key) },
+    Screen { slug: "import-06a-one-bot-before", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_page) },
+    Screen { slug: "import-06b-one-bot-during", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_apply_now) },
+    Screen { slug: "import-06c-one-bot-after", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_apply_now) },
+    Screen { slug: "import-07-bot-chat", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_bot_chat) },
+    Screen { slug: "import-08-month-later", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_page) },
+    Screen { slug: "import-08b-month-later-nothing-new", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_page) },
+    Screen { slug: "import-page", width: 1280., height: 1240., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_page) },
+    Screen { slug: "import-page-details", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_page_details) },
+    Screen { slug: "import-zip", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_zip) },
+    Screen { slug: "import-new-bot-link", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "import-settings-row", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     // New Bot's model picker open: its first row, the model the box starts a bot on (#5454).
     Screen { slug: "bot-new-model-picker", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
     Screen { slug: "bot-new-filled", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_filled) },
@@ -1134,6 +1155,28 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-vault-add", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_add) },
     Screen { slug: "settings-vault-locked", width: 1280., height: 800., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault-search", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_search) },
+    // Integration Tokens (#5638): each integration's token on each computer that keeps it,
+    // managed in Integrations.
+    Screen { slug: "settings-vault-integration-tokens", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_tokens) },
+    // What its rows open (pressed as a click does: the row's act), and the pointer on a row.
+    Screen { slug: "settings-vault-integration-tokens-open-github", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_tokens_open_github) },
+    Screen { slug: "settings-vault-integration-tokens-open-sentry", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_tokens_open_sentry) },
+    Screen { slug: "settings-vault-integration-tokens-open-integrations", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_tokens_open_from_integrations) },
+    // From a Vault row in a short window: the sheet scrolled to that computer's row.
+    Screen { slug: "settings-vault-integration-tokens-open-sentry-short", width: 1280., height: 420., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_tokens_open_sentry) },
+    Screen { slug: "settings-vault-integration-tokens-open-hover", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_tokens) },
+    // An item only another computer holds (#5646): edited from here; refused while that computer
+    // isn't answering; and its row while it's away.
+    // Show on a saved value (#5588): before the check, after it's cancelled (nothing shown, nothing
+    // said), where it can't ask (one quiet line), and shown; and one kept only on another computer.
+    Screen { slug: "settings-vault-show-before", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault2_show_before) },
+    Screen { slug: "settings-vault-show-cancelled", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault2_show_cancelled) },
+    Screen { slug: "settings-vault-show-cant-ask", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault2_show_cant_ask) },
+    Screen { slug: "settings-vault-show-shown", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault2_show_shown) },
+    Screen { slug: "settings-vault-only-elsewhere", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_held_edit) },
+    Screen { slug: "settings-vault-held-edit", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_held_edit) },
+    Screen { slug: "settings-vault-held-unanswered", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_held_unanswered) },
+    Screen { slug: "settings-vault-held-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_held_row) },
     Screen { slug: "settings-vault-empty", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault-public-key", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_public_key) },
     Screen { slug: "settings-vault-ssh-refused", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_ssh_refused) },
@@ -1810,6 +1853,64 @@ fn bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
 fn bot_chat_elsewhere(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_area(Area::Bots, window, cx);
     workspace.open_bot_chat("bot_wren", "ses_wren", None, window, cx);
+}
+
+/// Bring Your Bots Over: OpenClaw's Herald and Sage (new) and Docs Keeper (brought over before,
+/// with two memories and a skill it hasn't yet), Hermes Agent's Scout and Quill (new).
+fn import_page(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "bot:bot_mira", window, cx);
+    workspace.import_bots(None, None, cx);
+}
+/// The same, with Herald's Details open.
+fn import_page_details(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    import_page(workspace, window, cx);
+    if let Some(page) = workspace.bot_import().cloned() {
+        page.update(cx, |page, cx| page.toggle_details("open-claw-herald", cx));
+    }
+}
+/// From Grok Bot or a backup: copy the skill, then drop or choose the ZIP.
+fn import_zip(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    import_page(workspace, window, cx);
+    if let Some(page) = workspace.bot_import().cloned() {
+        page.update(cx, |page, cx| page.show_zip(cx));
+    }
+}
+/// Starts bringing the selected bots over (Bringing over / Done / One-bot during & after).
+fn import_apply_now(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    import_page(workspace, window, cx);
+    if let Some(page) = workspace.bot_import().cloned() {
+        page.update(cx, |page, cx| page.apply(cx));
+    }
+    if let Some(bots) = workspace.area_view(Area::Bots).cloned() {
+        bots.update(cx, |view, cx| view.shown(cx));
+    }
+}
+/// Done screen with the inline Add Key modal open for OPENAI_API_KEY (draft 05).
+fn import_add_key(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    import_apply_now(workspace, window, cx);
+    if let Some(page) = workspace.bot_import().cloned() {
+        page.update(cx, |page, cx| {
+            let need = page
+                .run()
+                .and_then(|r| r.bots.iter().flat_map(|b| b.needs.iter()).find(|n| n.name == "OPENAI_API_KEY"))
+                .cloned();
+            if let Some(need) = need {
+                page.open_add_key(&need, cx);
+            }
+        });
+    }
+}
+/// Herald's chat right after clicking Open: quiet 1-line bar above the composer (draft 07).
+fn import_bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    import_apply_now(workspace, window, cx);
+    if let Some(page) = workspace.bot_import().cloned() {
+        page.update(cx, |_, cx| {
+            cx.emit(kuvo::bot_import::ImportEvent::OpenBot {
+                bot: "bot_herald".into(),
+                session: Some("ses_herald".into()),
+            });
+        });
+    }
 }
 
 fn bot_new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -2783,8 +2884,52 @@ fn vault_sheet(w: &mut Workspace, title: &str, action: &str, window: &mut Window
     view.read(cx).form().cloned()
 }
 fn vault_item(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_sheet(w, "GitHub", "edit", window, cx); }
+/// GitHub's sheet with its password's Show pressed, the system's check answering `answer` (a
+/// stand-in: no prompt here).
+fn vault2_show(w: &mut Workspace, answer: kuvo::confirm_you::Answer, window: &mut Window, cx: &mut Context<Workspace>) {
+    cx.set_global(kuvo::confirm_you::SeeValues::new(move |_: &str| answer, std::time::Instant::now));
+    if let Some(form) = vault_sheet(w, "GitHub", "edit", window, cx) {
+        form.update(cx, |form, cx| form.show_or_hide("password", cx));
+    }
+}
+fn vault2_show_before(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_sheet(w, "GitHub", "edit", window, cx); }
+fn vault2_show_cancelled(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault2_show(w, kuvo::confirm_you::Answer::No, window, cx); }
+fn vault2_show_cant_ask(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault2_show(w, kuvo::confirm_you::Answer::CantAsk, window, cx); }
+fn vault2_show_shown(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault2_show(w, kuvo::confirm_you::Answer::Yes, window, cx); }
+/// Stripe's sign-in, held only on hetzner, being edited from here (#5646).
+fn vault_held_edit(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_sheet(w, "Stripe", "edit", window, cx); }
+/// The same, saved while hetzner isn't answering: refused in the box's words, nothing changed.
+fn vault_held_unanswered(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(form) = vault_sheet(w, "Stripe", "edit", window, cx) {
+        form.update(cx, |form, cx| form.submit(cx));
+    }
+}
+/// Stripe's row while hetzner, which holds it, is away.
+fn vault_held_row(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "vault", window, cx);
+    let place = view.read(cx).place();
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Found { place, row: Some("row-item-v_stripe0001".into()) }, cx));
+}
 /// An SSH key's sheet: its public key in type, with Copy.
 fn vault_public_key(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_sheet(w, "GitHub Deploy Key", "edit", window, cx); }
+/// Integration Tokens, scrolled to.
+fn vault_tokens(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "vault", window, cx);
+    let place = view.read(cx).place();
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Found { place, row: Some("row-integration-github-here-key".into()) }, cx));
+}
+/// A token's row in the Vault pressed: its integration's sheet in Integrations.
+fn vault_tokens_open(w: &mut Workspace, app: &str, computer: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "vault", window, cx);
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Integration { id: app.into(), computer: Some(computer.into()) }, cx));
+}
+fn vault_tokens_open_github(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_tokens_open(w, "github", "hetzner-key", window, cx); }
+fn vault_tokens_open_sentry(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_tokens_open(w, "sentry", "lokum-key", window, cx); }
+/// The same integration's sheet opened from Integrations (its row's button), as it always was.
+fn vault_tokens_open_from_integrations(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    w.marketplace().update(cx, |view, cx| view.open_integration("github", None, window, cx));
+    w.show_area(kuvo::area::Area::Marketplace, window, cx);
+}
 /// A thousand sign-ins, searched by a username.
 fn vault_search(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let view = settings(w, "vault", window, cx);
@@ -4447,6 +4592,12 @@ fn to_where(run: &mut FirstRun, cx: &mut Context<FirstRun>) {
 const FIRST_RUN: &[FirstRunScreen] = &[
     FirstRunScreen { slug: "first-run-welcome", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
     // A model runs already and nothing needs you: Get Started goes straight to where to work.
+    // Other bot apps found here (#831): offer, choose, bringing over, and done inside the Welcome card.
+    FirstRunScreen { slug: "first-run-import-offer", scenario: Scenario::Running, size: (1280., 820.), before: |stand_in| { stand_in.bot_import(); stand_in.bot_import_bots(kuvo::stand_in::bot_import::first_run_bots()); }, then: nothing_then, after: nothing_before },
+    FirstRunScreen { slug: "first-run-09a-offer", scenario: Scenario::Running, size: (1280., 820.), before: |stand_in| { stand_in.bot_import(); stand_in.bot_import_bots(kuvo::stand_in::bot_import::first_run_bots()); }, then: nothing_then, after: nothing_before },
+    FirstRunScreen { slug: "first-run-09b-choose", scenario: Scenario::Running, size: (1280., 820.), before: |stand_in| { stand_in.bot_import(); stand_in.bot_import_bots(kuvo::stand_in::bot_import::first_run_bots()); }, then: |run, cx| run.take_offer(cx), after: nothing_before },
+    FirstRunScreen { slug: "first-run-09c-bringing-over", scenario: Scenario::Running, size: (1280., 820.), before: |stand_in| { stand_in.bot_import(); stand_in.bot_import_bots(kuvo::stand_in::bot_import::first_run_bots()); stand_in.bot_import_hold(Some(3)); }, then: |run, cx| { run.take_offer(cx); run.start_import(cx); }, after: nothing_before },
+    FirstRunScreen { slug: "first-run-09d-done", scenario: Scenario::Running, size: (1280., 820.), before: |stand_in| { stand_in.bot_import(); stand_in.bot_import_bots(kuvo::stand_in::bot_import::first_run_bots()); }, then: |run, cx| { run.take_offer(cx); run.start_import(cx); }, after: nothing_before },
     FirstRunScreen { slug: "first-run-welcome-ready", scenario: Scenario::Running, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
     // Before the box has said whether the first run's been had: being reached, and not answering.
     FirstRunScreen { slug: "first-run-starting", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
@@ -4489,12 +4640,18 @@ const FIRST_RUN: &[FirstRunScreen] = &[
         }
     }, after: nothing_before },
     // The welcome's coding agents, one row each (#5629): two ready, one signed out, three to
-    // install behind their fold; six ready, three shown; none installed; one signing in.
+    // install behind their fold; six ready, each its own row; none installed; one signing in.
     FirstRunScreen { slug: "firstrun5629-mixed", scenario: Scenario::Mixed, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
     FirstRunScreen { slug: "firstrun5629-mixed-open", scenario: Scenario::Mixed, size: (1280., 900.), before: nothing_before, then: |run, cx| run.press(Pressed::InstallFold, cx), after: nothing_before },
     // The same while its Kuvo starts again (its row, in the box's words, until it's ready).
     FirstRunScreen { slug: "firstrun5629-starting", scenario: Scenario::Mixed, size: (1280., 820.), before: nothing_before, then: |run, cx| run.set_box(BoxState::Connecting, "This Mac".into(), None, cx), after: nothing_before },
     FirstRunScreen { slug: "firstrun5629-folded", scenario: Scenario::AllReady, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
+    // Every ready agent its own row (#5653): four and eight, in a normal and a small window (the
+    // list scrolls inside the card, Continue in view under it).
+    FirstRunScreen { slug: "firstrun5653-4", scenario: Scenario::FourReady, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
+    FirstRunScreen { slug: "firstrun5653-4-small", scenario: Scenario::FourReady, size: (720., 480.), before: nothing_before, then: nothing_then, after: nothing_before },
+    FirstRunScreen { slug: "firstrun5653-8", scenario: Scenario::EightReady, size: (1280., 820.), before: nothing_before, then: nothing_then, after: nothing_before },
+    FirstRunScreen { slug: "firstrun5653-8-small", scenario: Scenario::EightReady, size: (720., 480.), before: nothing_before, then: nothing_then, after: nothing_before },
     FirstRunScreen { slug: "firstrun5629-none", scenario: Scenario::Nothing, size: (1280., 900.), before: nothing_before, then: nothing_then, after: nothing_before },
     FirstRunScreen { slug: "firstrun5629-signing-in", scenario: Scenario::Mixed, size: (1280., 900.), before: nothing_before, then: |run, cx| {
         if let Some(row) = run.welcome_agents().and_then(|welcome| welcome.agents.iter().find(|row| row.id == "cursor").cloned()) {
@@ -4849,6 +5006,33 @@ fn main() -> anyhow::Result<()> {
                     stand_in.setup_away("key_devbox", NOW - 20.0 * 60_000., false);
                 }
             }
+            if screen.slug.starts_with("import-") {
+                stand_in.bot_import();
+                match screen.slug {
+                    "import-02-bringing-over" => {
+                        stand_in.bot_import_hold(Some(3));
+                    }
+                    "import-04-done-failed" => {
+                        stand_in.bot_import_fails("hermes-quill", "Couldn’t read its files — its folder may have moved or is unreadable.");
+                    }
+                    "import-06a-one-bot-before" | "import-06c-one-bot-after" => {
+                        stand_in.bot_import_sources(kuvo::stand_in::bot_import::sample_sources().into_iter().take(1).collect());
+                        stand_in.bot_import_bots(kuvo::stand_in::bot_import::sample_bots().into_iter().take(1).collect());
+                    }
+                    "import-06b-one-bot-during" => {
+                        stand_in.bot_import_sources(kuvo::stand_in::bot_import::sample_sources().into_iter().take(1).collect());
+                        stand_in.bot_import_bots(kuvo::stand_in::bot_import::sample_bots().into_iter().take(1).collect());
+                        stand_in.bot_import_hold(Some(0));
+                    }
+                    "import-08-month-later" => {
+                        stand_in.bot_import_bots(kuvo::stand_in::bot_import::month_later_bots(false));
+                    }
+                    "import-08b-month-later-nothing-new" => {
+                        stand_in.bot_import_bots(kuvo::stand_in::bot_import::month_later_bots(true));
+                    }
+                    _ => {}
+                }
+            }
             if screen.slug == "group-busy" {
                 stand_in.group_busy("grp_launch", "bot_docs", false);
             }
@@ -5104,6 +5288,24 @@ fn main() -> anyhow::Result<()> {
             if screen.slug.starts_with("settings-vault") {
                 use serde_json::json;
                 stand_in.show_vault();
+                // What the Integration Tokens rows open (#5638): Integrations across This Mac,
+                // hetzner, lokum and two more; GitHub's token on This Mac and hetzner, Sentry's
+                // refused on lokum, as the Vault's rows say.
+                if screen.slug.starts_with("settings-vault-integration-tokens-open") {
+                    use kuvo::stand_in::marketplace::{Layout, Sample};
+                    stand_in.marketplace_sample(Sample::InUse);
+                    stand_in.marketplace_fleet(Layout::Five);
+                    for (app, computer) in [("github", "here-key"), ("github", "hetzner-key"), ("linear", "here-key")] {
+                        stand_in.marketplace_sign_in_done(app, computer);
+                    }
+                    stand_in.marketplace_sign_in_refused("sentry", "lokum-key");
+                }
+                match screen.slug {
+                    "settings-vault-held-edit" | "settings-vault-only-elsewhere" => stand_in.with_vault(|vault| vault.held_elsewhere("hetzner", false, true)),
+                    "settings-vault-held-unanswered" => stand_in.with_vault(|vault| vault.held_elsewhere("hetzner", false, false)),
+                    "settings-vault-held-away" => stand_in.with_vault(|vault| vault.held_elsewhere("hetzner", true, true)),
+                    _ => {}
+                }
                 if screen.slug == "settings-vault-locked" {
                     stand_in.with_vault(|vault| vault.locked = true);
                 }
@@ -5177,6 +5379,9 @@ fn main() -> anyhow::Result<()> {
             stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission(), second]);
             if screen.slug == "asking-vault" {
                 stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask()]);
+            }
+            if screen.slug.starts_with("asking-vault-run") {
+                stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_run_ask(screen.slug.ends_with("-long"), !screen.slug.ends_with("-mode"))]);
             }
             // One computer turned down a change held for it, in its words.
             // A queue with many more labels than a menu shows at once.
@@ -6382,6 +6587,17 @@ fn main() -> anyhow::Result<()> {
                         queue_page(workspace.read(cx), cx).read(cx).priority_mark_for_shot("wqi_232").expect("an urgent item")
                     };
                     mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+                cx.advance_clock(std::time::Duration::from_millis(550));
+                cx.run_until_parked();
+            }
+            // The pointer on GitHub's row on hetzner, in the Vault's Integration Tokens.
+            if screen.slug == "settings-vault-integration-tokens-open-hover" {
+                use gpui::{Modifiers, MouseMoveEvent, PlatformInput};
+                cx.update_window(any, |_, window, cx| {
+                    mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position: gpui::point(px(900.), px(335.)), pressed_button: None, modifiers: Modifiers::default() }));
                     window.refresh();
                 })?;
                 cx.run_until_parked();

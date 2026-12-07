@@ -320,6 +320,16 @@ impl Spawn {
         self.launch_named(recovery_name, false)
     }
 
+    /// The same, for a worker that outlives what started it: on Windows it leaves the job this one is
+    /// in, where that lets it, so it isn't ended with it.
+    pub fn spawn_outliving(&self, recovery_name: &str) -> io::Result<ChildGroup> {
+        #[cfg(windows)]
+        if let Ok(worker) = sys::spawn_leaving(self, recovery_name) {
+            return Ok(worker);
+        }
+        self.spawn_recoverable(recovery_name)
+    }
+
     fn launch_named(&self, recovery_name: &str, resident: bool) -> io::Result<ChildGroup> {
         if recovery_name.is_empty()
             || !recovery_name

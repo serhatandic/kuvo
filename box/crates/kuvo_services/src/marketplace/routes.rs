@@ -242,10 +242,15 @@ impl MarketplaceService {
         })
     }
 
+    /// Where an integration's picture is read, where it has one.
+    pub(super) fn logo_route(&self, app: &InstalledApp) -> Option<String> {
+        (app.logo.is_some() || (app.origin == "catalog" && self.catalog.offered_apps().iter().any(|a| a.id == app.id)))
+            .then(|| format!("{ROOT}/apps/{}/logo", app.id))
+    }
+
     async fn app_card(&self, app: &InstalledApp, installed: bool, details: bool) -> Value {
         let conn = if installed { Some(self.connections.connection_state(app).await) } else { None };
-        let logo = (app.logo.is_some() || (app.origin == "catalog" && self.catalog.offered_apps().iter().any(|a| a.id == app.id)))
-            .then(|| format!("{ROOT}/apps/{}/logo", app.id));
+        let logo = self.logo_route(app);
         let status = match (installed, conn) {
             (true, _) if self.installations.removed_here(app) => Some(json!({"words":"Removed from this computer","tone":"quiet"})),
             (true, Some("ready")) => Some(json!({ "words": if app.auth == "open" { "Added" } else { "Connected" }, "tone": "good" })),
@@ -374,7 +379,7 @@ impl MarketplaceService {
             let installed = confirmed_apps.iter().any(|x| x.id == app.id);
             async move {
                 let mut card = self.app_card(&app, installed, false).await;
-                if installed { self.checklist_card(&app, &mut card).await; }
+                if installed { self.checklist_card(&app, &mut card, None).await; }
                 card
             }
         })).buffered(4).collect().await;
@@ -1251,7 +1256,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
     {
         let s = svc.clone();
         routes.register::<get_kuvo_marketplace_apps_id::Spec, _, _>(Access::DesktopOrPaired, move |call| {
-            let (s, raw) = (s.clone(), call.param("id").map(str::to_owned));
+            let (s, raw, query) = (s.clone(), call.param("id").map(str::to_owned), parse_query(&call.request.path));
             async move {
                 let id = decode_uri_component(raw.as_deref().unwrap_or("")).ok_or_else(|| pair_refusal(no(400, "That item name isn’t valid.")))?;
                 if custom::local_id(&id).is_some() {
@@ -1266,7 +1271,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                     return reply(no(404, "This integration is no longer installed. Refresh Marketplace."));
                 };
                 let mut card = s.app_card(&a, inst.is_some(), true).await;
-                if inst.is_some() { s.checklist_card(&a, &mut card).await; }
+                if inst.is_some() { s.checklist_card(&a, &mut card, query.get("computer").map(String::as_str)).await; }
                 reply((200, card))
             }
         });
@@ -1351,6 +1356,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
     reg!(routes, svc, post_kuvo_marketplace_reminders_later::Spec, |_s, _q, _b| (200, json!({"dismissed":true})));
     reg!(routes, svc, get_kuvo_marketplace_apps_id_duplicates::Spec, app, |s, app, _q, _b| s.duplicate_view(&app).await);
     reg!(routes, svc, get_kuvo_marketplace_apps_id_connections::Spec, app, |s, app, _q, _b| s.fleet_connections(&app).await);
+    reg!(routes, svc, get_kuvo_marketplace_tokens::Spec, |s, _q, _b| s.kept_tokens().await);
     reg!(routes, svc, post_kuvo_marketplace_apps_id_sign_in_all::Spec, app, |s, app, _q, b| s.sign_in_all(&app, &b).await);
     reg!(routes, svc, get_kuvo_marketplace_apps_id_status::Spec, app, |s, app, q, _b| s.callback_status(&app, q.get("attempt").map(String::as_str).unwrap_or("")).await);
     reg!(routes, svc, post_kuvo_marketplace_apps_id_cancel::Spec, app, |s, app, _q, b| s.callback_cancel(&app, str_at(&b, "attempt")).await);

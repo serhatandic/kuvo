@@ -688,7 +688,7 @@ impl Prompts {
         }
         let given = json!({
             "name":params["name"].as_str().unwrap_or(&save.document.site),
-            "kind":"login","sites":[save.document.site],"username":save.username,
+            "kind":"login","sites":[save.document.site],"username":save.username,"signInOnly":true,
             "onlyHere":params["onlyHere"] == true,
             "values":{"password":save.password.as_str()}
         });

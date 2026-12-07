@@ -67,6 +67,27 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         "answers":{"200":{"object":{"checked?":"bool","computers?":{"list":{"object":{"computer":"string","name":"string","state":"string","words":"string",
             "line?":"string","actions?":{"list":{"object":{"id":"string","title":"string"}}},"pasteAgain?":"string"}}}}}}
     }))?);
+    // Each integration's credential where a computer keeps one (#5638), for the Vault: facts only.
+    answers.routes.push(serde_json::from_value(json!({
+        "route":"GET kuvo/marketplace/tokens","feature":"marketplace.tokens",
+        "answers":{"200":{"object":{"tokens":{"list":{"object":{"app":"string","title":"string","auth":"string","computer":"string",
+            "computerName":"string","here":"bool","refused?":"bool","logo?":"string"}}}}}}
+    }))?);
+    // A settings row may open an integration's sheet in Integrations (`integration`, its id: the
+    // Vault's Integration Tokens, #5638) at one computer's row (`integrationComputer`, its key),
+    // and be drawn with the integration's picture (`logo`, a route of the same box), wherever a
+    // row may open an address.
+    let (integration, logo) = (super::remove_kuvo::field("integration", json!("string"))?, super::remove_kuvo::field("logo", json!("string"))?);
+    let on = super::remove_kuvo::field("integrationComputer", json!("string"))?;
+    let mut rows = 0;
+    for route in answers.routes.iter_mut().filter(|route| route.route.contains("kuvo/settings")) {
+        for shape in route.answers.values_mut() {
+            rows += super::remove_kuvo::add_beside(shape, "address", &integration);
+            super::remove_kuvo::add_beside(shape, "address", &on);
+            super::remove_kuvo::add_beside(shape, "address", &logo);
+        }
+    }
+    if rows == 0 { return Err("The settings row shape has changed".into()); }
     answers.routes.push(serde_json::from_value(json!({
         "route":"POST kuvo/marketplace/reminders/later","feature":"marketplace.remote-sign-in",
         "body":{"object":{"computer":"string"}},"answers":{"200":{"object":{"dismissed":"bool"}}}

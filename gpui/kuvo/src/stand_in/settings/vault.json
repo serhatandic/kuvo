@@ -1468,6 +1468,79 @@
     ]
    },
    {
+    "id": "integration-tokens",
+    "rows": [
+     {
+      "id": "integration-tokens",
+      "title": "Integration Tokens",
+      "kind": "list",
+      "items": [
+       {
+        "id": "integration-github-here-key",
+        "title": "GitHub",
+        "line": "MacBook Pro · Token ••••••••",
+        "kind": "open",
+        "integration": "github",
+        "integrationComputer": "here-key",
+        "badge": {
+         "words": "Managed in Integrations",
+         "tone": "quiet"
+        },
+        "logo": "kuvo/marketplace/apps/github/logo",
+        "revision": "stand-in-github-here-key"
+       },
+       {
+        "id": "integration-github-hetzner-key",
+        "title": "GitHub",
+        "line": "hetzner · Token ••••••••",
+        "kind": "open",
+        "integration": "github",
+        "integrationComputer": "hetzner-key",
+        "badge": {
+         "words": "Managed in Integrations",
+         "tone": "quiet"
+        },
+        "logo": "kuvo/marketplace/apps/github/logo",
+        "revision": "stand-in-github-hetzner-key"
+       },
+       {
+        "id": "integration-linear-here-key",
+        "title": "Linear",
+        "line": "MacBook Pro · Sign-in ••••••••",
+        "kind": "open",
+        "integration": "linear",
+        "integrationComputer": "here-key",
+        "badge": {
+         "words": "Managed in Integrations",
+         "tone": "quiet"
+        },
+        "logo": "kuvo/marketplace/apps/linear/logo",
+        "revision": "stand-in-linear-here-key"
+       },
+       {
+        "id": "integration-sentry-lokum-key",
+        "title": "Sentry",
+        "line": "lokum · Sign-in •••••••• · Sentry refused it",
+        "kind": "open",
+        "integration": "sentry",
+        "integrationComputer": "lokum-key",
+        "badge": {
+         "words": "Managed in Integrations",
+         "tone": "quiet"
+        },
+        "tone": "warning",
+        "logo": "kuvo/marketplace/apps/sentry/logo",
+        "revision": "stand-in-sentry-lokum-key"
+       }
+      ],
+      "empty": "No integration tokens.",
+      "revision": "stand-in-integration-tokens"
+     }
+    ],
+    "title": "Integration Tokens",
+    "note": "Each computer keeps its own, in its own vault. Sign in, sign out or change one in Integrations."
+   },
+   {
     "id": "pause",
     "rows": [
      {
@@ -1541,7 +1614,7 @@
   ],
   "notes": [
    {
-    "words": "Your vault’s key is kept in each computer’s own safe store (the Keychain on a Mac). Bots never see website passwords or SSH private keys: Kuvo fills them in or signs for them. Programs running as you on a computer may reach what you can.",
+    "words": "Your vault’s key is kept in each computer’s own safe store (the Keychain on a Mac). Bots never see SSH private keys or passwords kept for signing in only: Kuvo signs for them or fills them in. A key, file or note a bot may use in a command, it can read. Programs running as you on a computer may reach what you can.",
     "tone": "quiet"
    }
   ]
@@ -1587,7 +1660,7 @@
     },
     {
      "id": "password",
-     "words": "A value needs at least 4 characters, so it can be hidden from agents.",
+     "words": "A value needs at least 4 characters, so Kuvo can hide it in what commands print.",
      "tone": "warning"
     }
    ],

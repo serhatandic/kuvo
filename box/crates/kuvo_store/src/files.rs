@@ -213,6 +213,13 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     publish(path, bytes, None, platform::publish_new).map_err(|error| at("publishing", path, error))
 }
 
+/// `write_new` for a file that must only ever have one name (the vault's key file, which is
+/// refused with a second): moved into place rather than linked, so no draft is left beside it
+/// holding the same file.
+pub fn write_new_alone(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    publish(path, bytes, None, platform::publish_new_alone).map_err(|error| at("publishing", path, error))
+}
+
 fn publish(
     path: &Path,
     bytes: &[u8],

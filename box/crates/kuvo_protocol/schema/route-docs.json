@@ -801,13 +801,17 @@
       "area": "marketplace",
       "description": "Reads the public catalog index again; the last good copy stays if it doesn't validate."
     },
+    "GET kuvo/marketplace/tokens": {
+      "area": "marketplace",
+      "description": "Each added integration's credential (a token or a sign-in) where a computer keeps one in its own vault: one entry per integration per computer, this computer's first. `refused` where the service refused it; `logo` where it has a picture. An away computer's aren't known, so aren't listed. Never a credential itself. The Vault lists them, managed in Integrations."
+    },
     "POST kuvo/marketplace/apps/custom": {
       "area": "marketplace",
       "description": "Adds your own integration: {input, title?, computer?, headers?: map(string), environment?: map(string), codemode?, check?}. With check:true, detects kind \"web\" (explicit HTTPS link) or \"local\", returns ready, title, id, nameTaken and URL or computer/server without installing. Authorization uses {env:NAME}, optionally preceded by its scheme; no file references in headers. Add returns id, kind and optional signIn / signInError on a web link. Legacy {title,url,id?,summary?,auth?} also works."
     },
     "GET kuvo/marketplace/apps/:id": {
       "area": "marketplace",
-      "description": "An app's details and its actions' words."
+      "description": "An app's details and its actions' words. With ?computer=<key>, the sheet as opened for that computer's sign-in (its row in the Vault): that row has focus:true, and nothing is picked (no pick, no ticks, no sign-in-all), so every row offers its own actions. A box before it ignores the parameter: its sheet ticks as from Integrations."
     },
     "GET kuvo/marketplace/apps/:id/logo": {
       "area": "marketplace"
@@ -1646,15 +1650,15 @@
     },
     "POST kuvo/vault/items": {
       "area": "vault",
-      "description": "Adds an item (`{kind, name, values, …}`); names are unique; a sign-in needs a site."
+      "description": "Adds an item (`{kind, name, values, …}`); names are unique; a sign-in needs a site; a file is at most 700 KB. `who` (`vault.run`): a list of `{bot}`, `{project}`, `{bots: true}`, `{everyone: true}` that may use it on its own (`[]`: only you); without it, My Bots."
     },
     "PATCH kuvo/vault/items/:id": {
       "area": "vault",
-      "description": "Changes an item; a value `null` takes it away."
+      "description": "Changes an item; a value `null` takes it away. An item only another computer keeps (`onlyOnComputer`) is changed by that computer, sent to it sealed over the vault's encrypted mail (`vault.holder-changes`); its value never comes here. 503 with words when that computer isn't answering: nothing is changed."
     },
     "DELETE kuvo/vault/items/:id": {
       "area": "vault",
-      "description": "Removes an item, with its values and grants."
+      "description": "Removes an item, with its values and grants. With ?holder=1, an item only another computer keeps is removed by that computer, and 503 with words, nothing removed, while it isn't answering; without it, the item leaves the list and that computer lets go of it when it's back."
     },
     "GET kuvo/vault/items/:id/values": {
       "area": "vault",
@@ -1701,11 +1705,11 @@
     },
     "GET kuvo/vault/tools": {
       "area": "vault",
-      "description": "The agents' vault tools, for a tool server to list; none where agents' commands aren't all sandboxed."
+      "description": "The agents' vault tools (`vault_items`, `vault_ask`, `vault_run`), for a tool server to list."
     },
     "POST kuvo/vault/tools": {
       "area": "vault",
-      "description": "Runs an agent's vault tool call (`{name, arguments, session}`), only while that conversation is making it."
+      "description": "Runs an agent's vault tool call (`{name, arguments, session}`), only while that conversation is making it; `vault_run`'s answer has its values hidden."
     },
     "POST kuvo/vault/fill": {
       "area": "vault",
