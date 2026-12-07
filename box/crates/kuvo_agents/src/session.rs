@@ -400,6 +400,8 @@ pub struct Usage {
     pub cache_read: u64,
     pub cache_write: u64,
     pub cost: Option<f64>,
+    /// The model that answered this step, when the agent reports it.
+    pub model: Option<String>,
 }
 
 #[derive(Clone, Debug)]

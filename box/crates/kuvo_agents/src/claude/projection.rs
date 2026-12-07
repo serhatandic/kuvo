@@ -64,7 +64,7 @@ const SYSTEM: &[&str] = &[
 ];
 
 #[derive(Default)]
-pub(super) struct Projection {
+pub(crate) struct Projection {
     streamed: HashSet<String>,
     passed: HashSet<String>,
     backgrounded: HashSet<String>,
@@ -264,9 +264,13 @@ impl Projection {
                 }
                 self.message = id;
                 self.block_tools.clear();
-                self.context_model = message["model"].as_str().map(str::to_owned);
+                let model = reported_model(&message["model"]);
+                if let Some(model) = &model {
+                    self.context_model = Some(model.clone());
+                }
                 let mut usage = usage(&message["usage"]);
                 usage.reasoning = 0;
+                usage.model = model;
                 self.usage = Some(usage);
                 self.stop_reason = None;
                 out.push(TurnEvent::StepStarted { model: None });
@@ -356,19 +360,23 @@ impl Projection {
         let id = message["id"].as_str();
         let streamed = id.is_some_and(|id| self.streamed.contains(id));
         let error = frame["error"].as_str().or(message["error"].as_str());
-        if error.is_none()
-            && let Some(model) = message["model"]
-                .as_str()
-                .filter(|model| !model.starts_with('<'))
-        {
-            self.context_model = Some(model.into());
+        let model = error
+            .is_none()
+            .then(|| reported_model(&message["model"]))
+            .flatten();
+        if let Some(model) = &model {
+            self.context_model = Some(model.clone());
         }
-        if error.is_none()
+        let non_streamed_usage =
+            (error.is_none() && !streamed && message["usage"].is_object()).then(|| {
+                let mut u = usage(&message["usage"]);
+                u.model = model.clone();
+                u
+            });
+        if let Some(u) = &non_streamed_usage
             && self.context_model.is_some()
-            && !streamed
-            && message["usage"].is_object()
         {
-            self.used = step_context(&usage(&message["usage"]));
+            self.used = step_context(u);
             out.push(TurnEvent::Context {
                 used: self.used,
                 window: None,
@@ -458,6 +466,20 @@ impl Projection {
                 }
                 self.message = previous;
             }
+        }
+        if let Some(u) = non_streamed_usage {
+            let finish = message["stop_reason"].as_str().map(|reason| {
+                if reason == "tool_use" {
+                    "tool-calls".into()
+                } else {
+                    reason.into()
+                }
+            });
+            out.push(TurnEvent::StepEnded {
+                usage: Some(u),
+                finish,
+                error: None,
+            });
         }
     }
 
@@ -1042,6 +1064,14 @@ fn native_name(block: &Value) -> String {
 
 pub(super) fn items(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
+}
+
+fn reported_model(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|model| !model.is_empty() && !model.starts_with('<'))
+        .map(str::to_owned)
 }
 
 fn usage(value: &Value) -> Usage {

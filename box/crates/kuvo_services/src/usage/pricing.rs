@@ -202,6 +202,68 @@ impl Pricing {
             .or_else(|| self.primary.get(name))
             .or_else(|| self.secondary.get(name))
     }
+    /// Exact lookup on the price list, with no alias rules or fuzzy matching.
+    /// Returns the lowercased listed model name and its rates.
+    /// Generic non-model words (`default`, `auto`) never match.
+    pub fn exact_listed(&self, model: &str) -> Option<(String, Rates)> {
+        let model = model.trim();
+        if model.is_empty() || is_non_model_word(model) {
+            return None;
+        }
+        if let Some(rates) = self.exact(model) {
+            return Some((model.to_ascii_lowercase(), rates.clone()));
+        }
+        let lower = model.to_ascii_lowercase();
+        if lower != model
+            && let Some(rates) = self.exact(&lower)
+        {
+            return Some((lower, rates.clone()));
+        }
+        for table in [&self.own, &self.primary, &self.secondary] {
+            if let Some((key, rates)) = table.iter().find(|(k, _)| k.eq_ignore_ascii_case(&lower)) {
+                return Some((key.to_ascii_lowercase(), rates.clone()));
+            }
+        }
+        None
+    }
+    fn exact_or_dated(&self, model: &str) -> Option<(String, Rates)> {
+        self.exact_listed(model)
+            .or_else(|| strip_date_suffix(model).and_then(|base| self.exact_listed(base)))
+    }
+    /// Price-list lookup for telemetry.
+    /// - For a name the agent itself reported (`reported == true`): exact match (or after dropping
+    ///   a trailing `-YYYYMMDD` date), then hand-written `alias_rules` to an exact-listed name
+    ///   (again allowing a trailing date). Never fuzzy-matches.
+    /// - For a picked id (`reported == false`): exact match (or after dropping a trailing date)
+    ///   only; never alias rules or fuzzy matching.
+    /// - Generic words that name no model (`default`, `auto`) always return `None`.
+    pub fn telemetry_listed(&self, model: &str, reported: bool) -> Option<(String, Rates)> {
+        let model = model.trim();
+        if model.is_empty() || is_non_model_word(model) {
+            return None;
+        }
+        if let Some(hit) = self.exact_or_dated(model) {
+            return Some(hit);
+        }
+        if !reported {
+            return None;
+        }
+        let alias = self
+            .aliases
+            .iter()
+            .find(|(pattern, _)| pattern.is_match(model))
+            .or_else(|| {
+                let lower = model.to_ascii_lowercase();
+                (lower != model)
+                    .then(|| self.aliases.iter().find(|(pattern, _)| pattern.is_match(&lower)))
+                    .flatten()
+            })
+            .map(|(_, canonical)| canonical.as_str())?;
+        if is_non_model_word(alias) {
+            return None;
+        }
+        self.exact_or_dated(alias)
+    }
     pub(crate) fn fallback_choices(&self, provider: &str) -> Vec<String> {
         self.fallback
             .get(provider)
@@ -333,4 +395,81 @@ fn matches_key(a: &str, b: &str) -> bool {
         || contains_key(b, a)
         || contains_key(&normalize(a), &normalize(b))
         || contains_key(&normalize(b), &normalize(a))
+}
+
+fn is_non_model_word(model: &str) -> bool {
+    model.eq_ignore_ascii_case("default") || model.eq_ignore_ascii_case("auto")
+}
+
+fn strip_date_suffix(name: &str) -> Option<&str> {
+    let bytes = name.as_bytes();
+    if bytes.len() > 9
+        && bytes[bytes.len() - 9] == b'-'
+        && bytes[bytes.len() - 8..].iter().all(u8::is_ascii_digit)
+    {
+        Some(&name[..bytes.len() - 9])
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_listed_accepts_price_list_names_and_rejects_aliases() {
+        let pricing = Pricing::load(None).unwrap();
+        for alias in ["opus", "sonnet", "haiku", "default", "auto", "gemini-4-neon"] {
+            assert!(
+                pricing.exact_listed(alias).is_none(),
+                "{alias} must not match loosely or through alias rules"
+            );
+        }
+        let (name, opus_5_5) = pricing.exact_listed("Claude-Opus-5-5").unwrap();
+        assert_eq!(name, "claude-opus-5-5");
+        assert_eq!((opus_5_5.input, opus_5_5.output), (4.0, 20.0));
+        assert_eq!(
+            pricing.exact_listed("claude-opus-4-6").map(|(n, _)| n),
+            Some("claude-opus-4-6".into())
+        );
+        assert_eq!(
+            pricing.exact_listed("gpt-5.4").map(|(n, _)| n),
+            Some("gpt-5.4".into())
+        );
+    }
+
+    #[test]
+    fn telemetry_listed_applies_alias_rules_only_to_reported_models_and_strips_dates() {
+        let pricing = Pricing::load(None).unwrap();
+
+        // Cursor-reported names go through hand-written alias rules to an exact-listed entry.
+        let (name, rates) = pricing.telemetry_listed("cursor-grok-4.7-high", true).unwrap();
+        assert_eq!(name, "grok-4.7");
+        assert_eq!(rates.input, 2.0);
+
+        let (name, _) = pricing.telemetry_listed("Opus 5.5 (Auto Balanced)", true).unwrap();
+        assert_eq!(name, "claude-opus-5-5");
+
+        // The same Cursor alias when only picked (agent silent) does NOT use alias rules.
+        assert!(pricing.telemetry_listed("cursor-grok-4.7-high", false).is_none());
+
+        // Dated name where only the undated name is on the price list: drop trailing 8-digit date.
+        assert!(pricing.exact_listed("claude-sonnet-5-5-20261201").is_none());
+        let (name, rates) = pricing.telemetry_listed("claude-sonnet-5-5-20261201", true).unwrap();
+        assert_eq!(name, "claude-sonnet-5-5");
+        assert_eq!(rates.input, 2.0);
+        let (name, _) = pricing.telemetry_listed("claude-sonnet-5-5-20261201", false).unwrap();
+        assert_eq!(name, "claude-sonnet-5-5");
+
+        // Picked alias `opus` (and even reported `opus`) never fuzzy-matches.
+        assert!(pricing.telemetry_listed("opus", false).is_none());
+        assert!(pricing.telemetry_listed("opus", true).is_none());
+
+        // Generic non-model words stay `None` even when reported.
+        assert!(pricing.telemetry_listed("default", true).is_none());
+        assert!(pricing.telemetry_listed("auto", true).is_none());
+        assert!(pricing.telemetry_listed("default", false).is_none());
+        assert!(pricing.telemetry_listed("auto", false).is_none());
+    }
 }

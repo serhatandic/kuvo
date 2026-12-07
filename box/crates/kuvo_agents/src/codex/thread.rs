@@ -1200,17 +1200,23 @@ impl Actor {
             .await;
         match answer {
             Ok(result) => {
-                if let Some(turn) = result["turn"]["id"].as_str()
-                    && let Some(active) = self.active.as_mut()
-                {
-                    active.turn.get_or_insert_with(|| turn.to_owned());
-                    active.took_prompt = true;
-                    let turn = active.turn.clone().unwrap_or_default();
-                    *lock(&self.current) =
-                        Some((native.clone(), turn.clone(), server.answer_source()));
-                    if let Some(mut note) = turn_note.take() {
-                        note["state"]["codexTurn"] = json!(turn);
-                        server.note_turn(&native, Some(note)).await;
+                if let Some(active) = self.active.as_mut() {
+                    if let Some(model) = result["turn"]["model"]
+                        .as_str()
+                        .or_else(|| result["model"].as_str())
+                    {
+                        active.lane.note_reported_model(model);
+                    }
+                    if let Some(turn) = result["turn"]["id"].as_str() {
+                        active.turn.get_or_insert_with(|| turn.to_owned());
+                        active.took_prompt = true;
+                        let turn = active.turn.clone().unwrap_or_default();
+                        *lock(&self.current) =
+                            Some((native.clone(), turn.clone(), server.answer_source()));
+                        if let Some(mut note) = turn_note.take() {
+                            note["state"]["codexTurn"] = json!(turn);
+                            server.note_turn(&native, Some(note)).await;
+                        }
                     }
                 }
                 Ok(())
@@ -2396,6 +2402,9 @@ impl Actor {
         };
         match method {
             "turn/started" => {
+                if let Some(model) = params["turn"]["model"].as_str() {
+                    active.lane.note_reported_model(model);
+                }
                 if let Some(turn) = params["turn"]["id"].as_str() {
                     active.turn.get_or_insert_with(|| turn.to_owned());
                     if let (Some(native), Some(server)) =

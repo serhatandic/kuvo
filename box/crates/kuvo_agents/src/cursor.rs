@@ -2,7 +2,7 @@
 //! Nothing downloads or starts until Cursor is set up or used.
 
 pub mod bun;
-mod projection;
+pub(crate) mod projection;
 mod thread;
 mod worker;
 

@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 
 use crate::values::{
     Commit, Count, Domain, Frames, Kind, List, Mb, Minutes, Model, Ms, Percent, Prop, Tokens, Usd,
-    Version, words,
+    Version, Weeks, words,
 };
 
 /// The version of this list for each surface; it goes up when an event's meaning changes.
@@ -208,6 +208,7 @@ events! {
         cpu_percent_p95: Percent, uptime_minutes: Minutes, pauses_100ms: Count,
         pauses_500ms: Count, pauses_2s: Count, pauses_10s: Count, turns: Count,
         turns_failed: Count, tool_calls: Count, routines: Count, notifications: Count,
+        setup_weeks: Weeks,
     }
     Box DailyInventory "daily_inventory"
         "Once a day: how many computers, bots, wake-ups and agent accounts, and which of Kuvo's settings you've changed." {
@@ -233,8 +234,8 @@ events! {
     Box AskFinished "ask_finished" "When an agent's question or request for permission is settled." {
         agent: Agent, kind: AskKind, outcome: AskOutcome, wait_ms: Ms,
     }
-    Box ApprovalDecided "approval_decided" "When a request for permission is decided." {
-        agent: Agent, decision: Decision, by: DecidedBy,
+    Box ApprovalDecided "approval_decided" "When a request for permission is decided, or once per turn for automatic decisions." {
+        agent: Agent, decision: Decision, by: DecidedBy, count: Count,
     }
     Box AgentSignIn "agent_sign_in" "Each step of signing an agent in or out." {
         agent: Agent, step: SignInStep, method: SignInMethod, plan: Plan,

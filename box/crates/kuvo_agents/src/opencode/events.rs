@@ -14,9 +14,11 @@ use crate::session::{
 
 /// One session's turn as its events come.
 #[derive(Default)]
-pub(super) struct Projection {
+pub(crate) struct Projection {
     /// The step it's on (its assistant message), so a retried step isn't started twice.
     step: Option<String>,
+    /// The model OpenCode reported on the current step.
+    step_model: Option<String>,
     /// How much of each block of words or thinking was told already.
     told: HashMap<String, usize>,
     tools: HashMap<String, Tool>,
@@ -56,9 +58,13 @@ impl Projection {
                     return events;
                 }
                 self.step = Some(message.to_owned());
-                events.push(TurnEvent::StepStarted {
-                    model: model_ref(&data["model"]),
-                });
+                let model = model_ref(&data["model"]);
+                self.step_model = model
+                    .as_ref()
+                    .map(|model| model.id.trim())
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
+                events.push(TurnEvent::StepStarted { model });
             }
             Kind::TextDelta | Kind::ReasoningDelta if self.whole.contains(message) => {}
             Kind::TextDelta | Kind::ReasoningDelta => {
@@ -131,7 +137,17 @@ impl Projection {
                     return events;
                 }
                 self.step = None;
-                let usage = usage(&data["tokens"], data["cost"].as_f64());
+                let model = data["model"]["id"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| self.step_model.take());
+                self.step_model = None;
+                let mut usage = usage(&data["tokens"], data["cost"].as_f64());
+                if let Some(usage) = &mut usage {
+                    usage.model = model;
+                }
                 if kind == Kind::StepEnded {
                     events.push(TurnEvent::Context {
                         used: context(&data["tokens"]),
@@ -174,7 +190,7 @@ impl Projection {
     /// session's messages), from the message that began it (`first`) on, told again from the
     /// start (the resident writes the same rows over the ones it had); and how it ended, where it
     /// has. A message still under way is told as far as it's whole, and goes on from its events.
-    pub fn replay(&mut self, rows: &[Value], first: &str) -> (Vec<TurnEvent>, Option<Ended>) {
+    pub(super) fn replay(&mut self, rows: &[Value], first: &str) -> (Vec<TurnEvent>, Option<Ended>) {
         let mut events = Vec::new();
         let Some(start) = rows.iter().position(|row| row["id"] == first) else {
             return (events, None);
@@ -306,7 +322,7 @@ impl Projection {
     }
 
     /// Tools still open when its turn ended: they ended with it.
-    pub fn end(&mut self, ended: &Ended) -> Vec<TurnEvent> {
+    pub(super) fn end(&mut self, ended: &Ended) -> Vec<TurnEvent> {
         let mut events = Vec::new();
         for (id, tool) in self.tools.drain() {
             let input = tool.input.clone();
@@ -470,6 +486,7 @@ fn usage(tokens: &Value, cost: Option<f64>) -> Option<Usage> {
         cache_read: tokens["cache"]["read"].as_u64().unwrap_or(0),
         cache_write: tokens["cache"]["write"].as_u64().unwrap_or(0),
         cost,
+        model: None,
     })
 }
 

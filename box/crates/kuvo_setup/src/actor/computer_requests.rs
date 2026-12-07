@@ -813,6 +813,7 @@ impl Owner {
                     .iter()
                     .map(|byte| format!("{byte:02x}"))
                     .collect(),
+                setup_since: Some(kuvo_telemetry::store::today_utc()),
             };
             self.keep_analytics(enabled, noted, local).await
         } else if act.method == "PATCH" {

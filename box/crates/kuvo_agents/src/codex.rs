@@ -7,7 +7,7 @@ mod asks;
 mod citations;
 mod generate;
 mod program;
-mod projection;
+pub(crate) mod projection;
 mod rewind;
 mod replay_questions;
 mod server;

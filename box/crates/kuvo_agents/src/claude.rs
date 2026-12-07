@@ -8,7 +8,7 @@ mod owned_paths;
 mod permissions;
 mod program;
 pub(crate) use program::config_home;
-mod projection;
+pub(crate) mod projection;
 mod results;
 mod tasks;
 mod thread;

@@ -17,7 +17,10 @@ event or a property that isn't here.
   else, and no account IDs of any kind, hashed or not.
 - **Names you chose:** your own agents, providers, MCP servers, skills and commands go out only as
   `custom` or `other`.
-- **Your address:** no IP address is stored, and none is sent in an event.
+- **Your address:** our server sees the address a computer sends from, cuts off its last part
+  (zeroing the last octet of IPv4, `/24`, or keeping only the first `/48` of IPv6), uses that
+  shortened address for the country and roughly the region, and keeps it with the events for 30
+  days. The full address is never stored.
 
 Each computer gets a random ID of its own, tied to nothing, and your computers share one more
 random ID so we can count setups rather than computers. These are the only IDs Kuvo sends.
@@ -141,6 +144,7 @@ Once a day: memory and processor use, pauses and counts.
 | `tool_calls` | a count, 0 to 10000000 |
 | `routines` | a count, 0 to 10000000 |
 | `notifications` | a count, 0 to 10000000 |
+| `setup_weeks` | weeks, 0 to 520 |
 
 ### `daily_inventory`
 
@@ -221,13 +225,14 @@ When an agent's question or request for permission is settled.
 
 ### `approval_decided`
 
-When a request for permission is decided.
+When a request for permission is decided, or once per turn for automatic decisions.
 
 | Property | Values |
 |---|---|
 | `agent` | one of `claude`, `codex`, `cursor`, `grok`, `antigravity`, `opencode` |
 | `decision` | one of `once`, `always`, `reject` |
 | `by` | one of `user`, `rule` |
+| `count` | a count, 0 to 10000000 |
 
 ### `agent_sign_in`
 

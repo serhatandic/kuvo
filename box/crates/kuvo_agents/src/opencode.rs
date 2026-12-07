@@ -5,7 +5,7 @@
 //! itself, and it never offers its plan mode.
 
 mod carried;
-mod events;
+pub(crate) mod events;
 mod native_sign_ins;
 mod migration;
 pub use migration::migrate;

@@ -248,7 +248,7 @@ async fn a_marker_in_anything_private_never_goes_out() {
     let (capture, url) = Capture::start(&[]).await;
     let home = tempfile::tempdir().unwrap();
     let analytics = noted(home.path().join("analytics"), config(&url, 0)).await;
-    analytics.price_with(Arc::new(|model, _| (model == "claude-haiku-5-5").then(|| ("claude-haiku-5-5".into(), Some(0.01)))));
+    analytics.price_with(Arc::new(|model, _, _| (model == "claude-haiku-5-5").then(|| ("claude-haiku-5-5".into(), Some(0.01)))));
     // Words a person wrote reach the box's mapping functions: each gives back only a listed word.
     let error = format!("Error at /Users/{MARKER}/project/{MARKER}.rs: {MARKER} prompt failed with network");
     analytics.record(TurnFinished {
@@ -293,7 +293,7 @@ async fn a_turn_is_priced_by_the_box_and_named_only_from_its_price_list() {
     let (capture, url) = Capture::start(&[]).await;
     let home = tempfile::tempdir().unwrap();
     let analytics = noted(home.path().join("analytics"), config(&url, 0)).await;
-    analytics.price_with(Arc::new(|model, [input, _, _, output]| {
+    analytics.price_with(Arc::new(|model, _, [input, _, _, output]| {
         (model == "claude-haiku-5-5").then(|| ("claude-haiku-5-5".into(), Some((input + output) as f64 / 1_000_000.0)))
     }));
     analytics.record(TurnFinished {
@@ -382,12 +382,12 @@ async fn nothing_is_recorded_or_written_before_the_first_launch_note() {
     analytics.flush().await;
     // The setup's value, the note not shown yet, holds it too.
     let setup_id = "00112233445566778899aabbccddeeff".to_owned();
-    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: false, setup_id: setup_id.clone(), revision: 1 });
+    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: false, setup_id: setup_id.clone(), setup_since: None, revision: 1 });
     analytics.flush().await;
     assert_eq!(capture.requests(), 0);
     assert!(!folder.exists(), "nothing written: no IDs, queue, log or markers");
     // Shown on another of the setup's computers: this one starts.
-    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: true, setup_id: setup_id.clone(), revision: 1 });
+    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: true, setup_id: setup_id.clone(), setup_since: None, revision: 1 });
     analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
     analytics.flush().await;
     let events = capture.events();
@@ -406,7 +406,7 @@ async fn an_off_here_holds_until_the_setups_value_here_has_taken_it() {
     let home = tempfile::tempdir().unwrap();
     let folder = home.path().join("analytics");
     let setup_id = "00112233445566778899aabbccddeeff".to_owned();
-    let kept = |enabled: bool, revision: u64| SetupSwitch::Kept { enabled, noted: true, setup_id: setup_id.clone(), revision };
+    let kept = |enabled: bool, revision: u64| SetupSwitch::Kept { enabled, noted: true, setup_id: setup_id.clone(), setup_since: None, revision };
     let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
     analytics.setup_switch(kept(true, 3));
     analytics.flush().await;
@@ -455,7 +455,7 @@ async fn an_off_here_holds_until_the_setups_value_here_has_taken_it() {
     assert!(!analytics.status().sending);
     // Another setup's value (this computer moved to another setup), however new: still off here,
     // and passed on again, to that setup.
-    let elsewhere = SetupSwitch::Kept { enabled: true, noted: true, setup_id: "ffeeddccbbaa99887766554433221100".into(), revision: 9 };
+    let elsewhere = SetupSwitch::Kept { enabled: true, noted: true, setup_id: "ffeeddccbbaa99887766554433221100".into(), setup_since: None, revision: 9 };
     analytics.setup_switch(elsewhere);
     analytics.flush().await;
     assert!(!analytics.status().sending);
@@ -497,7 +497,7 @@ async fn an_unreadable_switch_here_is_off_against_the_setups_on() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("switch.json"), b"{\"enabled\": false, \"pendingOff\": \"later\"}").unwrap();
     let (analytics, _) = Analytics::start(folder, config(&url, 0));
-    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: true, setup_id: "00112233445566778899aabbccddeeff".into(), revision: 3 });
+    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: true, setup_id: "00112233445566778899aabbccddeeff".into(), setup_since: None, revision: 3 });
     analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
     analytics.flush().await;
     assert!(!analytics.status().sending);
@@ -526,7 +526,7 @@ async fn an_off_that_cant_be_written_still_holds() {
 fn a_pending_off_holds_until_the_setups_value_has_the_change_that_took_it() {
     use kuvo_telemetry::{OffTaken, PendingOff, pending_off_stands};
     let id = || "00112233445566778899aabbccddeeff".to_owned();
-    let kept = |enabled, revision| SetupSwitch::Kept { enabled, noted: true, setup_id: id(), revision };
+    let kept = |enabled, revision| SetupSwitch::Kept { enabled, noted: true, setup_id: id(), setup_since: None, revision };
     let waiting = PendingOff { id: 7, taken: None };
     for setup in [SetupSwitch::Local, SetupSwitch::Unreadable, kept(true, 9), kept(false, 9), kept(true, u64::MAX)] {
         assert!(pending_off_stands(&waiting, &setup), "not taken yet: {setup:?}");
@@ -537,6 +537,97 @@ fn a_pending_off_holds_until_the_setups_value_has_the_change_that_took_it() {
     assert!(pending_off_stands(&taken, &kept(true, 4)), "the value here is older than the change");
     assert!(!pending_off_stands(&taken, &kept(false, 5)), "the value here has it");
     assert!(!pending_off_stands(&taken, &kept(true, 6)), "an on after it");
-    let other = SetupSwitch::Kept { enabled: true, noted: true, setup_id: "f".repeat(32), revision: 99 };
+    let other = SetupSwitch::Kept { enabled: true, noted: true, setup_id: "f".repeat(32), setup_since: None, revision: 99 };
     assert!(pending_off_stands(&taken, &other), "another setup's value");
+}
+
+#[tokio::test]
+async fn daily_summary_sends_setup_weeks_from_setup_date_and_omits_when_unknown() {
+    let now = kuvo_telemetry::send::now_ms();
+    let days_ago = |days: u64| store::utc_day_from_ms(now - days * store::DAY_MS);
+    let make_due = |folder: &std::path::Path| {
+        std::fs::create_dir_all(folder).unwrap();
+        let due = serde_json::json!({ "last": now.saturating_sub(store::DAY_MS + 1_000) });
+        std::fs::write(folder.join("daily.json"), serde_json::to_vec(&due).unwrap()).unwrap();
+    };
+    async fn wait_daily(analytics: &Analytics, capture: &Capture) -> Vec<Value> {
+        analytics.sending_starts().await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            analytics.flush().await;
+            let events = capture.events();
+            if events.iter().any(|e| e["name"] == "daily_summary") {
+                return events;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "timed out waiting for daily_summary");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    // 1. Setup from before setup_since existed (no date yet): omits setup_weeks, never sends 0.
+    let (capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    make_due(&folder);
+    let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.setup_switch(SetupSwitch::Kept {
+        enabled: true,
+        noted: true,
+        setup_id: "00112233445566778899aabbccddeeff".into(),
+        setup_since: None,
+        revision: 1,
+    });
+    let events = wait_daily(&analytics, &capture).await;
+    let summary = events.iter().find(|e| e["name"] == "daily_summary").expect("daily_summary");
+    assert!(summary["properties"].get("setup_weeks").is_none(), "missing date must omit setup_weeks: {summary}");
+    assert!(events.iter().filter(|e| e["name"] != "daily_summary").all(|e| e["properties"].get("setup_weeks").is_none()));
+    drop(analytics);
+    ended.wait().await;
+
+    // 2. Setup with a date 28 days ago -> setup_weeks == 4 on daily_summary (and nowhere else).
+    let (capture, url) = Capture::start(&[]).await;
+    make_due(&folder);
+    let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.setup_switch(SetupSwitch::Kept {
+        enabled: true,
+        noted: true,
+        setup_id: "00112233445566778899aabbccddeeff".into(),
+        setup_since: Some(days_ago(28)),
+        revision: 1,
+    });
+    analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
+    let events = wait_daily(&analytics, &capture).await;
+    let summary = events.iter().find(|e| e["name"] == "daily_summary").expect("daily_summary");
+    assert_eq!(summary["properties"]["setup_weeks"], 4);
+    assert!(events.iter().filter(|e| e["name"] != "daily_summary").all(|e| e["properties"].get("setup_weeks").is_none()));
+    drop(analytics);
+    ended.wait().await;
+
+    // 3. Joining another setup (14 days old): the joined setup's date holds (setup_weeks == 2).
+    let (capture, url) = Capture::start(&[]).await;
+    make_due(&folder);
+    let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.setup_switch(SetupSwitch::Kept {
+        enabled: true,
+        noted: true,
+        setup_id: "ffeeddccbbaa99887766554433221100".into(),
+        setup_since: Some(days_ago(14)),
+        revision: 2,
+    });
+    let events = wait_daily(&analytics, &capture).await;
+    let summary = events.iter().find(|e| e["name"] == "daily_summary").expect("daily_summary");
+    assert_eq!(summary["properties"]["setup_id"], "ffeeddccbbaa99887766554433221100");
+    assert_eq!(summary["properties"]["setup_weeks"], 2);
+    drop(analytics);
+    ended.wait().await;
+
+    // 4. Standalone computer (not in a setup) uses its own identity.json creation date (today -> 0).
+    let (capture, url) = Capture::start(&[]).await;
+    let solo = tempfile::tempdir().unwrap();
+    let solo_folder = solo.path().join("analytics");
+    make_due(&solo_folder);
+    let analytics = noted(solo_folder, config(&url, 0)).await;
+    let events = wait_daily(&analytics, &capture).await;
+    let summary = events.iter().find(|e| e["name"] == "daily_summary").expect("daily_summary");
+    assert_eq!(summary["properties"]["setup_weeks"], 0);
 }

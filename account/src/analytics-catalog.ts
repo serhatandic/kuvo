@@ -16,6 +16,44 @@ const models = new Set([
   ...Object.keys(pricing("pricing_supplement.json").pricing),
 ].map((name) => name.toLowerCase()));
 
+// Known maker model families from the bundled price lists, so newly released models that a box's
+// refreshed price list knows aren't dropped before the server image is rebuilt. No slashes allowed.
+const modelFamilies = [
+  "claude-",
+  "gpt-",
+  "o1-",
+  "o3-",
+  "o4-",
+  "codex-",
+  "gemini-",
+  "gemma-",
+  "grok-",
+  "deepseek-",
+  "kimi-",
+  "glm-",
+  "qwen",
+  "mistral-",
+  "ministral-",
+  "devstral-",
+  "codestral-",
+  "magistral-",
+  "llama-",
+  "minimax-",
+  "composer-",
+  "muse-",
+  "phi-",
+  "command-",
+  "nova-",
+  "doubao-",
+];
+
+function isKnownModel(value: string): boolean {
+  if (!/^[a-z0-9._/-]{1,64}$/.test(value)) return false;
+  if (models.has(value)) return true;
+  if (value.includes("/")) return false;
+  return modelFamilies.some((prefix) => value.startsWith(prefix) && value.length > prefix.length);
+}
+
 // Only these actual named steps, not strings which merely look like Kuvo function names.
 // Keep in step with kuvo_telemetry::steps::step call sites.
 const frames = new Set([
@@ -51,7 +89,7 @@ function checker(description: string): Check {
   switch (description) {
     case "`true` or `false`": return (v) => typeof v === "boolean";
     case "a site's registrable domain only, such as `example.co.uk`": return string(domain);
-    case "a model on Kuvo's public price list, or `other`": return string((v) => /^[a-z0-9._/-]{1,64}$/.test(v) && models.has(v));
+    case "a model on Kuvo's public price list, or `other`": return string(isKnownModel);
     case "a Kuvo version": return string((v) => v === "0.0.0-dev" || v.length <= 32 && /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/.test(v));
     case "the commit Kuvo was built from": return patterns(/^[0-9a-fA-F]{7,40}$/);
     case "a random ID": return isId;

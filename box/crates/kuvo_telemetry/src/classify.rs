@@ -15,7 +15,7 @@ pub fn provider(id: &str) -> Provider {
         "chatgpt" | "codex" => "openai",
         "claude" => "anthropic",
         "grok" => "xai",
-        "opencode-go" | "opencode-zen" => "opencode",
+        "opencode-agent" | "opencode-go" | "opencode-zen" => "opencode",
         "amazon-bedrock" => "amazon_bedrock",
         "azure-openai" => "azure",
         "github-copilot" | "copilot" => "github_copilot",

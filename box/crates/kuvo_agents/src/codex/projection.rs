@@ -57,15 +57,17 @@ pub(super) struct Change {
 }
 
 /// One turn's steps, as its items come.
-pub(super) struct Lane {
+pub(crate) struct Lane {
     /// The turn's own ID: synthetic tool IDs from it come out the same when its lines come again.
     turn: String,
     synthetic: u64,
     pub model: String,
+    /// The model Codex itself reported for this turn (rerouted, turn metadata or usage), if any.
+    reported_model: Option<String>,
     /// Asked to summarize: no step, and no note saying it summarized.
     pub compacting: bool,
     streamed: HashSet<String>,
-    pub changes: HashMap<String, Vec<Change>>,
+    pub(super) changes: HashMap<String, Vec<Change>>,
     output: HashMap<String, String>,
     tools_since_text: bool,
     summarized: HashSet<String>,
@@ -85,6 +87,7 @@ impl Lane {
             turn: turn.to_owned(),
             synthetic: 0,
             model: model.to_owned(),
+            reported_model: None,
             compacting,
             streamed: HashSet::new(),
             changes: HashMap::new(),
@@ -99,6 +102,13 @@ impl Lane {
             block: None,
             blocks: 0,
             out: Vec::new(),
+        }
+    }
+
+    pub fn note_reported_model(&mut self, model: &str) {
+        let model = model.trim();
+        if !model.is_empty() {
+            self.reported_model = Some(model.to_owned());
         }
     }
 
@@ -440,6 +450,9 @@ impl Lane {
                 }
             }
             "model/rerouted" => {
+                if let Some(to) = params["toModel"].as_str() {
+                    self.note_reported_model(to);
+                }
                 let to = params["toModel"].as_str().unwrap_or("Another model");
                 let from = params["fromModel"].as_str().unwrap_or("the one you picked");
                 let why = if params["reason"] == "highRiskCyberActivity" {
@@ -541,6 +554,13 @@ impl Lane {
         self.tools_since_text = false;
         let cached = count("cachedInputTokens").unwrap_or(0);
         let reasoning = count("reasoningOutputTokens").unwrap_or(0);
+        if let Some(model) = params["model"]
+            .as_str()
+            .or_else(|| usage["model"].as_str())
+            .or_else(|| usage["modelName"].as_str())
+        {
+            self.note_reported_model(model);
+        }
         self.end_step(Some(Usage {
             input: input.saturating_sub(cached),
             output: output.saturating_sub(reasoning),
@@ -548,6 +568,7 @@ impl Lane {
             cache_read: cached,
             cache_write: count("cacheWriteInputTokens").unwrap_or(0),
             cost: None,
+            model: self.reported_model.clone(),
         }));
     }
 

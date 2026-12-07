@@ -7,8 +7,8 @@ use serde_json::json;
 use super::{Owner, Response, SetupHandle, computer_requests::ComputerRequest};
 use crate::{Error, SharedKind, edits::Submitter, model::Role};
 
-/// What the setup keeps: whether analytics are on, and the ID its computers send. (Fields a
-/// newer computer adds are skipped, not refused.)
+/// What the setup keeps: whether analytics are on, the ID its computers send, and the UTC day
+/// that ID was made. (Fields a newer computer adds are skipped, not refused.)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetupAnalytics {
@@ -17,6 +17,9 @@ pub struct SetupAnalytics {
     #[serde(default)]
     pub noted: bool,
     pub setup_id: String,
+    /// The UTC day (`YYYY-MM-DD`) the setup's random ID was made (date only, never a time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_since: Option<String>,
     /// Counts the main computer's changes to this value: a computer's own "off" holds until the
     /// value it has from the main computer is at least the change that took it.
     #[serde(default)]
@@ -47,7 +50,10 @@ impl Shared {
     pub(crate) fn of(value: Option<&serde_json::Value>) -> Self {
         match value.map(|value| serde_json::from_value::<SetupAnalytics>(value.clone())) {
             None => Self::Local,
-            Some(Ok(kept)) if valid_id(&kept.setup_id) => Self::Kept(kept),
+            Some(Ok(mut kept)) if valid_id(&kept.setup_id) => {
+                kept.setup_since = valid_day(kept.setup_since);
+                Self::Kept(kept)
+            }
             Some(_) => Self::Unreadable,
         }
     }
@@ -55,6 +61,10 @@ impl Shared {
 
 fn valid_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn valid_day(day: Option<String>) -> Option<String> {
+    day.filter(|d| kuvo_telemetry::store::parse_utc_day(d).is_some())
 }
 
 impl SetupHandle {
@@ -157,6 +167,8 @@ fn kept_after(before: Option<&SetupAnalytics>, set: Option<bool>, noted: bool, l
         enabled: set.or(before.map(|kept| kept.enabled)).unwrap_or(local.enabled),
         noted: noted || before.map_or(local.noted, |kept| kept.noted),
         setup_id: before.map_or(local.setup_id, |kept| kept.setup_id.clone()),
+        setup_since: valid_day(before.and_then(|kept| kept.setup_since.clone()))
+            .or_else(|| valid_day(local.setup_since)),
         revision: before.map_or(0, |kept| kept.revision),
     };
     let unchanged = before.is_some_and(|kept| (kept.enabled, kept.noted) == (after.enabled, after.noted));
@@ -181,7 +193,13 @@ mod tests {
         assert_eq!(Shared::of(None), Shared::Local);
         assert_eq!(
             Shared::of(Some(&json!({"enabled": false, "setupId": id}))),
-            Shared::Kept(SetupAnalytics { enabled: false, noted: false, setup_id: id.into(), revision: 0 })
+            Shared::Kept(SetupAnalytics {
+                enabled: false,
+                noted: false,
+                setup_id: id.into(),
+                setup_since: None,
+                revision: 0,
+            })
         );
         for broken in [json!({"enabled": "no", "setupId": id}), json!({"enabled": true}), json!({"enabled": true, "setupId": "me@example.com"}), json!(null)] {
             assert_eq!(Shared::of(Some(&broken)), Shared::Unreadable, "{broken}");
@@ -194,12 +212,24 @@ mod tests {
     #[test]
     fn the_main_keeps_sets_in_the_order_it_gets_them_and_counts_each_change() {
         let id = "0123456789abcdef0123456789abcdef";
-        let local = || SetupAnalytics { enabled: true, noted: false, setup_id: "f".repeat(32), revision: 0 };
-        let kept = |enabled, noted, revision| SetupAnalytics { enabled, noted, setup_id: id.into(), revision };
+        let local = || SetupAnalytics {
+            enabled: true,
+            noted: false,
+            setup_id: "f".repeat(32),
+            setup_since: Some("2026-12-07".into()),
+            revision: 0,
+        };
+        let kept = |enabled, noted, revision| SetupAnalytics {
+            enabled,
+            noted,
+            setup_id: id.into(),
+            setup_since: Some("2026-11-01".into()),
+            revision,
+        };
         // The first value: a computer's own (off there), counted.
         let first = SetupAnalytics { enabled: false, ..local() };
         assert_eq!(kept_after(None, None, true, first.clone()), SetupAnalytics { noted: true, revision: 1, ..first });
-        // Keep On answered: noted, counted, still on.
+        // Keep On answered: noted, counted, still on, keeping the setup's date.
         let start = kept(true, false, 4);
         let noted = kept_after(Some(&start), None, true, local());
         assert_eq!(noted, kept(true, true, 5));
@@ -212,6 +242,100 @@ mod tests {
         let on = kept_after(Some(&off), Some(true), false, local());
         assert_eq!(on, kept(true, true, 7));
         assert_eq!(kept_after(Some(&on), Some(false), false, local()), kept(false, true, 8));
+    }
+
+    #[test]
+    fn setup_since_is_compatible_with_beta61_in_both_directions_and_backfills_once() {
+        // Exact shape as released in 0.8.0-beta.61 (no `setupSince`, no `deny_unknown_fields`).
+        #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Beta61SetupAnalytics {
+            enabled: bool,
+            #[serde(default)]
+            noted: bool,
+            setup_id: String,
+            #[serde(default)]
+            revision: u64,
+        }
+
+        let id = "0123456789abcdef0123456789abcdef".to_owned();
+
+        // Direction 1: new main writes `setupSince` (date only) -> beta.61 member reads it without
+        // refusing or losing the switch, note-shown fact, setup ID, or revision.
+        let new_value = SetupAnalytics {
+            enabled: true,
+            noted: true,
+            setup_id: id.clone(),
+            setup_since: Some("2026-11-01".into()),
+            revision: 3,
+        };
+        let wire = serde_json::to_value(&new_value).unwrap();
+        assert_eq!(wire["setupSince"], "2026-11-01");
+        let beta_read: Beta61SetupAnalytics = serde_json::from_value(wire).unwrap();
+        assert_eq!(
+            beta_read,
+            Beta61SetupAnalytics { enabled: true, noted: true, setup_id: id.clone(), revision: 3 }
+        );
+
+        // Direction 2: beta.61 main writes old shape without `setupSince` -> new box reads it with
+        // `setup_since: None` and preserves switch, noted, setup ID, and revision.
+        let old_wire = serde_json::to_value(&beta_read).unwrap();
+        assert!(old_wire.get("setupSince").is_none());
+        let Shared::Kept(read_old) = Shared::of(Some(&old_wire)) else {
+            panic!("expected Shared::Kept");
+        };
+        assert_eq!(
+            read_old,
+            SetupAnalytics {
+                enabled: true,
+                noted: true,
+                setup_id: id.clone(),
+                setup_since: None,
+                revision: 3,
+            }
+        );
+
+        // Backfill on main: sets `setup_since` once without losing switch/noted/setup_id/revision.
+        let backfill_local = SetupAnalytics {
+            enabled: false,
+            noted: false,
+            setup_id: "f".repeat(32),
+            setup_since: Some("2026-10-15".into()),
+            revision: 0,
+        };
+        let backfilled = kept_after(Some(&read_old), None, false, backfill_local);
+        assert_eq!(
+            backfilled,
+            SetupAnalytics {
+                enabled: true,
+                noted: true,
+                setup_id: id.clone(),
+                setup_since: Some("2026-10-15".into()),
+                revision: 3,
+            }
+        );
+        // Once set, a later local value with a different date never overwrites the setup's date.
+        let later_local = SetupAnalytics {
+            enabled: true,
+            noted: true,
+            setup_id: "e".repeat(32),
+            setup_since: Some("2026-12-07".into()),
+            revision: 0,
+        };
+        assert_eq!(kept_after(Some(&backfilled), None, false, later_local), backfilled);
+
+        // A malformed timestamp (with time) is ignored as `None`, never turning the switch unreadable.
+        let bad_date = json!({"enabled": true, "noted": true, "setupId": id, "setupSince": "2026-11-01T12:00:00Z", "revision": 3});
+        assert_eq!(
+            Shared::of(Some(&bad_date)),
+            Shared::Kept(SetupAnalytics {
+                enabled: true,
+                noted: true,
+                setup_id: id,
+                setup_since: None,
+                revision: 3,
+            })
+        );
     }
 
     #[test]
