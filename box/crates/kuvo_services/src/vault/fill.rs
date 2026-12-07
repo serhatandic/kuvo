@@ -107,7 +107,7 @@ impl Resident {
                 "This vault item is not a website sign-in.",
             ));
         }
-        if field && item.sign_in_only == Some(true) {
+        if field && item.only_for_signing_in() {
             return Err(Error::refused(
                 403,
                 format!(

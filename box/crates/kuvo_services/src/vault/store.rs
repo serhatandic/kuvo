@@ -71,7 +71,8 @@ impl Grant {
     /// default where nothing was chosen.
     pub(super) fn chosen_for(item: &Item, who: Option<&[Who]>, now: u64) -> Vec<Self> {
         match who {
-            Some(who) => who.iter().map(|who| Self::own(item, who.clone(), now)).collect(),
+            Some(who) if item.for_agents() => who.iter().map(|who| Self::own(item, who.clone(), now)).collect(),
+            Some(_) => Vec::new(),
             None => Self::default_for(item, now).into_iter().collect(),
         }
     }

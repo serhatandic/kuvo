@@ -1,6 +1,7 @@
 //! Redact inside the vault before command output crosses a tool boundary.
 use std::collections::HashSet;
 
+use aho_corasick::{AhoCorasick, MatchKind};
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD},
@@ -41,14 +42,27 @@ const URI_COMPONENT: &AsciiSet = &CONTROLS
 pub struct Hidden {
     pub item: String,
     pub value: Secret,
+    /// Hidden only as written: a form already made from a value (a file's base64 or hex), not
+    /// made into further forms.
+    pub exact: bool,
 }
 
-/// Keep the longest forms first so one value that contains another is hidden
-/// under the name of the item it came from.
+impl Hidden {
+    pub fn new(item: impl Into<String>, value: Secret) -> Self {
+        Self { item: item.into(), value, exact: false }
+    }
+}
+
+/// Every form of every value is found in one pass over the output; where two overlap, the
+/// longest wins, so one value that contains another is hidden under the item it came from.
 pub fn mask(text: String, hidden: &[Hidden]) -> String {
     let mut forms = Vec::new();
     for entry in hidden {
         if units(entry.value.expose()) < 4 {
+            continue;
+        }
+        if entry.exact {
+            forms.push((Zeroizing::new(entry.value.expose().to_owned()), entry.item.as_str()));
             continue;
         }
         forms.extend(
@@ -57,14 +71,23 @@ pub fn mask(text: String, hidden: &[Hidden]) -> String {
                 .map(|form| (form, entry.item.as_str())),
         );
     }
-    forms.sort_by_key(|(form, _)| std::cmp::Reverse(units(form)));
-    let mut text = Zeroizing::new(text);
-    for (form, name) in forms {
-        if text.contains(form.as_str()) {
-            text = Zeroizing::new(text.replace(form.as_str(), &format!("[vault: {name}]")));
-        }
+    if forms.is_empty() {
+        return text;
     }
-    std::mem::take(&mut *text)
+    let text = Zeroizing::new(text);
+    let Ok(finder) = AhoCorasick::builder()
+        .match_kind(MatchKind::LeftmostLongest)
+        .build(forms.iter().map(|(form, _)| form.as_bytes()))
+    else {
+        // (Too many forms to search at once: nothing of the output is shown.)
+        return "[vault: output hidden]".into();
+    };
+    let mut shown = String::with_capacity(text.len());
+    finder.replace_all_with(&text, &mut shown, |found, _, shown| {
+        shown.push_str(&format!("[vault: {}]", forms[found.pattern().as_usize()].1));
+        true
+    });
+    shown
 }
 
 fn forms_of(secret: &str) -> Vec<Zeroizing<String>> {
@@ -83,12 +106,14 @@ fn forms_of(secret: &str) -> Vec<Zeroizing<String>> {
         Zeroizing::new(utf8_percent_encode(secret, URI_COMPONENT).to_string()),
         json_string(secret),
     ];
-    // `base64` on Linux and `openssl base64` wrap their lines at 76 and 64 columns.
-    for size in [64, 76] {
-        let encoded = Zeroizing::new(STANDARD.encode(secret));
-        if encoded.len() > size {
-            let lines: Vec<_> = encoded.as_bytes().chunks(size).map(|chunk| std::str::from_utf8(chunk).expect("base64 is ASCII")).collect();
-            forms.push(Zeroizing::new(lines.join("\n")));
+    // `base64` on Linux and `openssl base64` wrap their lines at 76 and 64 columns, also when
+    // `echo` gave them the value with its line break.
+    for source in [secret.as_bytes(), line.as_bytes()] {
+        let encoded = Zeroizing::new(STANDARD.encode(source));
+        for size in [64, 76] {
+            if encoded.len() > size {
+                forms.push(Zeroizing::new(wrapped(&encoded, size)));
+            }
         }
     }
     forms.retain(|text| units(text) >= 4);
@@ -142,6 +167,16 @@ fn hide_strings(value: Value, found: &mut impl FnMut(&str)) {
     }
 }
 
+/// Base64 text in lines of `size` columns.
+pub(super) fn wrapped(encoded: &str, size: usize) -> String {
+    encoded
+        .as_bytes()
+        .chunks(size)
+        .map(|chunk| std::str::from_utf8(chunk).expect("base64 is ASCII"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn json_string(text: &str) -> Zeroizing<String> {
     let mut encoded = Zeroizing::new(serde_json::to_string(text).expect("strings serialize"));
     encoded.pop();
@@ -162,12 +197,27 @@ mod tests {
     #[test]
     fn a_value_printed_as_wrapped_base64_is_hidden() {
         let note = "first line\nsays \"quoted\" and ünïcode 日本, a test-only note long enough to wrap";
-        let hidden = [Hidden { item: "Notes".into(), value: Secret::new(note.into()) }];
-        let encoded = STANDARD.encode(note);
-        for size in [64, 76] {
-            let wrapped = encoded.as_bytes().chunks(size).map(|line| std::str::from_utf8(line).unwrap()).collect::<Vec<_>>().join("\n");
-            let shown = mask(format!("before\n{wrapped}\nafter"), &hidden);
-            assert_eq!(shown, "before\n[vault: Notes]\nafter");
+        let hidden = [Hidden::new("Notes", Secret::new(note.into()))];
+        // (`printf %s "$NOTE" | base64`, and `echo "$NOTE" | base64` with its line break.)
+        for printed in [note.to_owned(), format!("{note}\n")] {
+            let encoded = STANDARD.encode(printed);
+            for size in [64, 76] {
+                let shown = mask(format!("before\n{}\nafter", wrapped(&encoded, size)), &hidden);
+                assert_eq!(shown, "before\n[vault: Notes]\nafter");
+            }
         }
+    }
+
+    /// A value inside another is hidden under the longer one's item, and a form made from a
+    /// file is hidden as written.
+    #[test]
+    fn the_longest_value_wins_and_exact_forms_hide_as_written() {
+        let hidden = [
+            Hidden::new("Short", Secret::new("abcd1234".into())),
+            Hidden::new("Long", Secret::new("xx-abcd1234-yy".into())),
+            Hidden { item: "File".into(), value: Secret::new("deadbeefcafe".into()), exact: true },
+        ];
+        let shown = mask("a xx-abcd1234-yy b abcd1234 c deadbeefcafe d".into(), &hidden);
+        assert_eq!(shown, "a [vault: Long] b [vault: Short] c [vault: File] d");
     }
 }

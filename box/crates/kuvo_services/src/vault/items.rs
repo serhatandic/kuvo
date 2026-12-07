@@ -87,7 +87,12 @@ impl Item {
         if !given.contains_key("name") {
             return Err(Error::refused(400, "Give it a name."));
         }
-        item.apply(given, existing, now)
+        let mut item = item.apply(given, existing, now)?;
+        // (A new sign-in is for signing in only unless the person says otherwise.)
+        if item.kind == Kind::Login && item.sign_in_only.is_none() {
+            item.sign_in_only = Some(true);
+        }
+        Ok(item)
     }
 
     pub(super) fn apply(
@@ -143,7 +148,8 @@ impl Item {
             self.readable = (value.as_bool() == Some(true)).then_some(true);
         }
         if let Some(value) = given.get("signInOnly").filter(|_| self.kind == Kind::Login) {
-            self.sign_in_only = (value.as_bool() == Some(true)).then_some(true);
+            // (Kept either way: a sign-in nobody chose for is for signing in only.)
+            self.sign_in_only = Some(value.as_bool() != Some(false));
         }
         Ok(self)
     }
@@ -183,7 +189,12 @@ impl Item {
         self.for_agents()
             && self.ssh_public_key.is_none()
             && !self.fields.iter().any(|field| field == "private_key")
-            && self.sign_in_only != Some(true)
+            && !self.only_for_signing_in()
+    }
+
+    /// A sign-in Kuvo fills in only, never hands to a command: unless the person turned that off.
+    pub(crate) fn only_for_signing_in(&self) -> bool {
+        self.kind == Kind::Login && self.sign_in_only != Some(false)
     }
 
     pub(super) fn key_matches(&self, values: &Values) -> bool {

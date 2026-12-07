@@ -38,6 +38,11 @@ pub(super) struct Question {
     pub item: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item_name: Option<String>,
+    /// A command's ask (`vault_run`): the whole command, and the names of every item it gets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub item_names: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub need: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

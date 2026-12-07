@@ -19,7 +19,7 @@ use super::{
 
 const ONCE_FOR: u64 = 30 * 60_000;
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Allowed {
     Own,
@@ -55,6 +55,8 @@ pub(super) struct Broker {
     pub home: PathBuf,
     pub machine: Option<String>,
     pub gate: Gate,
+    /// Whether Settings › Permissions are the desktop app's (a Mac's box) or the computer's.
+    pub desktop: bool,
     pub ledger: Arc<super::replay::Ledger>,
     once: Mutex<HashMap<(String, String), u64>>,
     filled: Mutex<VecDeque<String>>,
@@ -100,10 +102,12 @@ impl Broker {
         account: PathBuf,
         os_account: &Path,
         machine: Option<String>,
+        desktop: bool,
     ) -> Self {
         let gate = Gate::new(home, &account, os_account);
         Self {
             gate,
+            desktop,
             ledger: Arc::new(super::replay::Ledger::new(home)),
             account,
             home: home.to_owned(),
@@ -173,6 +177,14 @@ impl Broker {
     }
 }
 
+/// Where one use of an item stands before anyone is asked.
+pub(super) enum Weighed {
+    Allowed(Allowed),
+    Refused(String),
+    /// The user is asked (noted as asked).
+    Ask,
+}
+
 impl Resident {
     pub(super) async fn authorize(
         self: &Arc<Self>,
@@ -182,8 +194,32 @@ impl Resident {
         ask_without: bool,
         cancel: &CancellationToken,
     ) -> Result<std::result::Result<Allowed, UseDenied>> {
+        match self.weigh(item, caller, place, ask_without).await? {
+            Weighed::Allowed(allowed) => Ok(Ok(allowed)),
+            Weighed::Refused(why) => Ok(Err(UseDenied::Refused(why))),
+            Weighed::Ask => {
+                let mut question = self.broker.question(AskKind::Use, caller);
+                question.item = Some(item.id.clone());
+                question.item_name = Some(item.name.clone());
+                question.site = place.site.clone();
+                question.why = place.why.clone();
+                let answer = self.broker.wait(question, cancel).await?;
+                Ok(self.settle(std::slice::from_ref(item), caller, place, answer).await?.map(|allowed| allowed[0]))
+            }
+        }
+    }
+
+    /// Whether `caller` may use `item` now (Pause, its grants, an Allow Once), noting a refusal
+    /// or that the user is asked; nobody is asked yet.
+    pub(super) async fn weigh(
+        self: &Arc<Self>,
+        item: &Item,
+        caller: &Identity,
+        place: &Where,
+        ask_without: bool,
+    ) -> Result<Weighed> {
         let (item_, caller_, place_) = (item.clone(), caller.clone(), place.clone());
-        let authorization = self.on_lane(move |resident| resident.with(|local| {
+        self.on_lane(move |resident| resident.with(|local| {
             let (item, caller, place) = (&item_, &caller_, &place_);
             if let Some(paused) = local.vault.item_paused(&item.id)?.or(local.vault.paused_for(
                 caller.bot.as_ref().map(|bot| bot.id.as_str()),
@@ -197,7 +233,7 @@ impl Resident {
                     Some("paused"),
                     None,
                 )?;
-                return Ok(Some(Err(UseDenied::Refused(paused))));
+                return Ok(Weighed::Refused(paused));
             }
             let grants = local.vault.grants()?;
             let grant = caller.grant(item, &grants, false);
@@ -206,13 +242,13 @@ impl Resident {
                 let mut refusal = place.clone();
                 refusal.why = Some(why.clone());
                 local.note_agent(Action::Refused, Some(item), caller, &refusal, Some("ambiguous holder"), None)?;
-                return Ok(Some(Err(UseDenied::Refused(why))));
+                return Ok(Weighed::Refused(why));
             }
             if grant == Some(How::Own) {
-                return Ok(Some(Ok(Allowed::Own)));
+                return Ok(Weighed::Allowed(Allowed::Own));
             }
             if resident.broker.has_once(caller, &item.id, true) {
-                return Ok(Some(Ok(Allowed::Once)));
+                return Ok(Weighed::Allowed(Allowed::Once));
             }
             if grant.is_none() && !ask_without {
                 local.note_agent(
@@ -223,50 +259,59 @@ impl Resident {
                     Some("no grant"),
                     None,
                 )?;
-                return Ok(Some(Err(UseDenied::Refused(format!(
+                return Ok(Weighed::Refused(format!(
                     "You may not use “{}”. Ask the user for it with vault_ask.",
                     item.name
-                )))));
+                )));
             }
             local.note_agent(Action::Asked, Some(item), caller, place, None, None)?;
-            Ok(None)
-        })).await?;
-        if let Some(authorization) = authorization {
-            return Ok(authorization);
-        }
+            Ok(Weighed::Ask)
+        })).await
+    }
 
-        let mut question = self.broker.question(AskKind::Use, caller);
-        question.item = Some(item.id.clone());
-        question.item_name = Some(item.name.clone());
-        question.site = place.site.clone();
-        question.why = place.why.clone();
-        let answer = self.broker.wait(question, cancel).await?;
+    /// The user's `answer` to one ask about `items`: each is allowed once, or from now on
+    /// (`Always`, its grant kept), or none is.
+    pub(super) async fn settle(
+        self: &Arc<Self>,
+        items: &[Item],
+        caller: &Identity,
+        place: &Where,
+        answer: Answer,
+    ) -> Result<std::result::Result<Vec<Allowed>, UseDenied>> {
         if answer.decision == Decision::No {
-            let (declined, caller, place) = (item.clone(), caller.clone(), place.clone());
-            self.block(move |local| local.note_agent(Action::Declined, Some(&declined), &caller, &place, None, answer.by.as_deref())).await?;
-            return Ok(Err(UseDenied::Refused(format!("The user didn't let you use “{}”.", item.name))));
+            let (declined, caller, place, by) = (items.to_vec(), caller.clone(), place.clone(), answer.by.clone());
+            self.block(move |local| declined.iter().try_for_each(|item| local.note_agent(Action::Declined, Some(item), &caller, &place, None, by.as_deref()))).await?;
+            let names = items.iter().map(|item| format!("“{}”", item.name)).collect::<Vec<_>>().join(" and ");
+            return Ok(Err(UseDenied::Refused(if names.is_empty() {
+                "The user didn't let it run.".into()
+            } else {
+                format!("The user didn't let you use {names}.")
+            })));
         }
         let who = (answer.decision == Decision::Always)
             .then(|| caller.always_for(&self.broker.account)).flatten();
-        let allowed = if let Some(who) = who {
-            let now = millis();
-            let granted = Entry::agent(Action::Granted, Some(item), caller, &Where::default(),
-                Some("own"), answer.by.as_deref(), now)?;
-            let allowed = Entry::agent(Action::Allowed, Some(item), caller, place,
-                Some(Allowed::Always.as_str()), answer.by.as_deref(), now)?;
-            self.keep_grant(&item.id, who, Some(How::Own), now, vec![granted, allowed]).await?;
-            // A second matching Ask may still require consent next time.
-            // The client's explicit approval covers this use either way.
-            let (item, caller) = (item.clone(), caller.clone());
-            if self.block(move |local| Ok(caller.grant(&item, &local.vault.grants()?, false) == Some(How::Own))).await? {
-                Allowed::Always
-            } else { Allowed::Once }
-        } else {
-            let (item, caller, place) = (item.clone(), caller.clone(), place.clone());
-            self.block(move |local| local.note_agent(Action::Allowed, Some(&item), &caller, &place,
-                Some(Allowed::Once.as_str()), answer.by.as_deref())).await?;
-            Allowed::Once
-        };
+        let mut allowed = Vec::new();
+        for item in items {
+            allowed.push(if let Some(who) = who.clone() {
+                let now = millis();
+                let granted = Entry::agent(Action::Granted, Some(item), caller, &Where::default(),
+                    Some("own"), answer.by.as_deref(), now)?;
+                let entry = Entry::agent(Action::Allowed, Some(item), caller, place,
+                    Some(Allowed::Always.as_str()), answer.by.as_deref(), now)?;
+                self.keep_grant(&item.id, who, Some(How::Own), now, vec![granted, entry]).await?;
+                // A second matching Ask may still require consent next time.
+                // The client's explicit approval covers this use either way.
+                let (item, caller) = (item.clone(), caller.clone());
+                if self.block(move |local| Ok(caller.grant(&item, &local.vault.grants()?, false) == Some(How::Own))).await? {
+                    Allowed::Always
+                } else { Allowed::Once }
+            } else {
+                let (item, caller, place, by) = (item.clone(), caller.clone(), place.clone(), answer.by.clone());
+                self.block(move |local| local.note_agent(Action::Allowed, Some(&item), &caller, &place,
+                    Some(Allowed::Once.as_str()), by.as_deref())).await?;
+                Allowed::Once
+            });
+        }
         Ok(Ok(allowed))
     }
 

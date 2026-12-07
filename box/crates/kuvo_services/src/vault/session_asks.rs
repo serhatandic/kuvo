@@ -242,6 +242,10 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
     let who = ask.bot_name.as_deref().unwrap_or("this project");
     let always = ask.always && ask.group.is_none();
     let (need, title) = match ask.kind {
+        AskKind::Use if ask.command.is_some() => (
+            Need::Use,
+            format!("{asker} wants to run a command with {}", quoted(&ask.item_names)),
+        ),
         AskKind::Use => (
             Need::Use,
             format!(
@@ -262,6 +266,26 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
         Some(NOT_A_CLIENT.into())
     } else {
         let note = match ask.kind {
+            AskKind::Use if ask.command.is_some() => {
+                let items = quoted(&ask.item_names);
+                choices.push(choice(
+                    ChoiceAnswer::Once,
+                    "Allow Once",
+                    format!("Runs this command with {items}, this once"),
+                    Some(format!("Allow once: run it with {items}")),
+                    None,
+                ));
+                if always {
+                    choices.push(choice(
+                        ChoiceAnswer::Always,
+                        "Always Allow",
+                        format!("Runs it, and lets {who} use {items} from now on without asking for them. Commands are still asked about."),
+                        Some(format!("Always allow {who} to use {items}")),
+                        None,
+                    ));
+                }
+                None
+            }
             AskKind::Use => {
                 let item = ask
                     .item_name
@@ -333,6 +357,7 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
         need,
         title,
         message: nullable(ask.why.clone()),
+        command: ask.command.clone(),
         site: nullable(ask.site.clone()),
         note: nullable(note),
         choices,
@@ -362,6 +387,16 @@ fn choice(
     }
 }
 
+/// “A”, “A” and “B”, “A”, “B” and “C”.
+fn quoted(names: &[String]) -> String {
+    let names: Vec<_> = names.iter().map(|name| format!("“{name}”")).collect();
+    match names.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => "items from your vault".into(),
+    }
+}
+
 fn nullable(value: Option<String>) -> Nullable<String> {
     value.map_or(Nullable::Null(Null), Nullable::Value)
 }
@@ -370,6 +405,32 @@ fn nullable(value: Option<String>) -> Nullable<String> {
 mod tests {
     use super::*;
     use kuvo_server::{Caller, LocalOrigin, Transport};
+
+    /// #5655: a command's card names the agent and every item, carries the whole command and its
+    /// why, and offers a lasting choice only where an item itself asks.
+    #[test]
+    fn a_commands_card_shows_the_command_and_every_item() {
+        let question = Question {
+            kind: AskKind::Use,
+            bot_name: Some("Runner".into()),
+            item_names: vec!["OPENAI_API_KEY".into(), "Deploy notes".into()],
+            command: Some("curl -H \"Authorization: Bearer $KEY\" https://example.test".into()),
+            why: Some("Deploy the release.".into()),
+            always: true,
+            ..Question::default()
+        };
+        let shown = card(&question, "ses_runner".into(), true, false, &[]);
+        assert_eq!(shown.title, "Runner wants to run a command with “OPENAI_API_KEY” and “Deploy notes”");
+        assert_eq!(shown.command, question.command);
+        assert!(matches!(&shown.message, Nullable::Value(why) if why == "Deploy the release."));
+        assert_eq!(shown.choices.iter().map(|choice| choice.title.as_str()).collect::<Vec<_>>(), ["Allow Once", "Always Allow", "Don’t Allow"]);
+        let help = |at: usize| match &shown.choices[at].help { Nullable::Value(help) => help.clone(), _ => String::new() };
+        assert_eq!(help(0), "Runs this command with “OPENAI_API_KEY” and “Deploy notes”, this once");
+        assert!(help(1).ends_with("Commands are still asked about."));
+        let only_mode = card(&Question { always: false, item_names: vec!["OPENAI_API_KEY".into()], ..question.clone() }, "ses_runner".into(), true, false, &[]);
+        assert_eq!(only_mode.choices.len(), 2);
+        assert_eq!(only_mode.title, "Runner wants to run a command with “OPENAI_API_KEY”");
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn cards_and_waiting_follow_the_live_session_ask() {

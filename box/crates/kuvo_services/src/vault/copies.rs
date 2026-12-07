@@ -26,6 +26,8 @@ use super::{
 };
 
 pub const FEATURE: &str = "vault.copies";
+/// A main that gives a new item to whom its Add chose (`Proposal::chosen`).
+const CHOSEN: &str = "vault.run";
 /// A computer that changes or deletes an item it alone keeps when another computer asks it to
 /// (#5646): the item's value never leaves it to do so.
 pub const HOLDER_CHANGES: &str = "vault.holder-changes";
@@ -100,8 +102,8 @@ pub(super) struct Proposal {
     pub migrated_name: Option<String>,
     #[serde(default)]
     pub grants: Vec<Grant>,
-    /// Who may use a new item, chosen as it was added (each on its own); none: its default. An
-    /// older main ignores it and gives the default, which the adding computer then narrows.
+    /// Who may use a new item, chosen as it was added (each on its own); none: its default. Sent
+    /// only to a main that advertises `vault.run` (an older one would give its default instead).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chosen: Option<Vec<Who>>,
     pub by: String,
@@ -147,7 +149,7 @@ impl Proposal {
             Ok(json!({"setup":self.setup,"sender":self.sender,"id":self.id,
                 "revision":self.revision,"before":self.before,"item":self.item,
                 "migratedFrom":self.migrated_from,"migratedName":self.migrated_name,
-                "grants":self.grants,"by":self.by}))
+                "grants":self.grants,"chosen":self.chosen,"by":self.by}))
         } else {
             serde_json::to_value(self).map_err(|_| invalid())
         }
@@ -1088,6 +1090,14 @@ impl Fleet {
         let setup = self.setup.vault_setup().ok_or_else(offline)?;
         self.capable_setup(&setup)?;
         self.catalogue_available(resident, &setup).await?;
+        if matches!(&edit, Edit::Add(_, Some(_))) && !setup.main_here {
+            let main = decode_exact::<32>(&setup.primary).ok_or_else(offline)?;
+            let view = self.peers.view();
+            if view.lacks(&main, CHOSEN) {
+                let name = view.roster.member(&main).map(|member| member.name.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| "Your main computer".into());
+                return Err(Error::refused(409, format!("{name} can take who may use it as it’s added once its Kuvo Code updates, which it does by itself. Add it now without choosing, then choose who may use it.")));
+            }
+        }
         let catalogue = Catalogue::of(&setup)?;
         let here = self.here()?;
         let setup_id = setup.id.clone();

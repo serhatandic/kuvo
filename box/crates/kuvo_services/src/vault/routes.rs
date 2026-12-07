@@ -136,11 +136,11 @@ impl Resident {
         os_account: &Path,
         machine: Option<String>,
     ) -> Arc<Self> {
-        Self::with_store(home, account, os_account, machine, Vault::open(home, mac, launch))
+        Self::with_store(home, mac, account, os_account, machine, Vault::open(home, mac, launch))
     }
 
     pub fn new_fixture(home: &Path, account: PathBuf, os_account: &Path, machine: Option<String>) -> Arc<Self> {
-        Self::with_store(home, account, os_account, machine, Vault::open_fixture(home))
+        Self::with_store(home, false, account, os_account, machine, Vault::open_fixture(home))
     }
 
     /// A resident on a computer whose box can't reach a safe store (Linux
@@ -148,14 +148,14 @@ impl Resident {
     #[cfg(test)]
     pub(crate) fn new_without_safe_store(home: &Path, account: PathBuf, os_account: &Path, machine: Option<String>) -> Arc<Self> {
         let vault = Vault::open_with_key(home, |folder| super::system_key::Store::with_file(folder, super::system_key::Missing));
-        Self::with_store(home, account, os_account, machine, vault)
+        Self::with_store(home, false, account, os_account, machine, vault)
     }
 
-    fn with_store(home: &Path, account: PathBuf, os_account: &Path, machine: Option<String>, vault: Vault) -> Arc<Self> {
+    fn with_store(home: &Path, desktop: bool, account: PathBuf, os_account: &Path, machine: Option<String>, vault: Vault) -> Arc<Self> {
         let bots = std::env::var_os("KUVO_BOTS")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join("bots"));
-        let broker = super::broker::Broker::new(home, &bots, account, os_account, machine);
+        let broker = super::broker::Broker::new(home, &bots, account, os_account, machine, desktop);
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
             lane: kuvo_os::threads::Lane::new("kuvo-vault"),
@@ -215,11 +215,7 @@ impl Resident {
     async fn add_item(self: &Arc<Self>, by: String, mut given: Map<String, Value>) -> Result<Value> {
         let who = chosen_who(given.remove("who"))?;
         if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed()) {
-            let value = fleet.edit(self, by, super::copies::Edit::Add(given, who.clone())).await?;
-            if let (Some(who), Some(id)) = (&who, value["item"]["id"].as_str()) {
-                self.narrow_to(id, who).await?;
-            }
-            return Ok(value);
+            return fleet.edit(self, by, super::copies::Edit::Add(given, who)).await;
         }
         let value = self.block(move |local| {
             if !local.vault.made() {
@@ -232,22 +228,6 @@ impl Resident {
         }).await?;
         self.vault_changed();
         Ok(value)
-    }
-
-    /// An item added for `who` on a setup whose main is older (beta.61 and before) got that
-    /// main's default instead: what wasn't chosen is taken away first, so it never allows more
-    /// than was asked, then what was chosen is given.
-    async fn narrow_to(self: &Arc<Self>, id: &str, who: &[Who]) -> Result<()> {
-        let Some(catalogue) = self.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten() else { return Ok(()) };
-        let current: Vec<Grant> = catalogue.grants.into_iter().filter(|grant| grant.item == id).collect();
-        let now = millis();
-        for grant in current.iter().filter(|grant| !who.contains(&grant.who) || grant.how != How::Own) {
-            self.keep_grant(id, grant.who.clone(), None, now, Vec::new()).await?;
-        }
-        for who in who.iter().filter(|who| !current.iter().any(|grant| grant.who == **who && grant.how == How::Own)) {
-            self.keep_grant(id, who.clone(), Some(How::Own), now, Vec::new()).await?;
-        }
-        Ok(())
     }
 
     pub(super) async fn keep_grant(self: &Arc<Self>, id: &str, who: Who, how: Option<How>, now: u64, activity: Vec<Entry>) -> Result<Vec<Grant>> {

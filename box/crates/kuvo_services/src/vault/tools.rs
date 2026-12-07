@@ -281,11 +281,11 @@ impl Resident {
 }
 
 /// How agents use what the vault lets them, said once under `vault_items`'s list.
-const USE: &str = "Use an item by its name: browser_sign_in fills a sign-in on its own site, Git and SSH sign with an SSH key through Kuvo's SSH agent, and vault_run puts an API key, a file or a note in one command's environment. What you may use you can read, so keep values out of what you write: Kuvo hides them in vault_run's output only so they don't land in the conversation by accident.";
+const USE: &str = "Use an item by its name: browser_sign_in fills a sign-in on its own site, Git and SSH sign with an SSH key through Kuvo's SSH agent, and vault_run puts an API key, a file or a note in one command's environment. A key, file, note or password you may use in a command, you can read, so keep values out of what you write: Kuvo hides them in vault_run's output only so they don't land in the conversation by accident.";
 
 fn gave_item(item: &Item, once: bool) -> String {
     let once = if once { ", for this once" } else { "" };
-    let how = if item.kind == Kind::Login && item.sign_in_only == Some(true) {
+    let how = if item.only_for_signing_in() {
         "browser_sign_in"
     } else if item.kind == Kind::Login {
         "browser_sign_in, or vault_run for its password"
@@ -319,7 +319,7 @@ fn described(item: &Item) -> String {
             if let Some(name) = item.username.as_ref().filter(|name| !name.is_empty()) {
                 words += &format!(", username {name}");
             }
-            words += if item.sign_in_only == Some(true) { ", only for signing in with browser_sign_in" } else { ", for browser_sign_in or its password in vault_run" };
+            words += if item.only_for_signing_in() { ", only for signing in with browser_sign_in" } else { ", for browser_sign_in or its password in vault_run" };
         }
         Kind::Key if ssh(item) => {}
         Kind::Key if item.fields.len() > 1 => words += &format!(" (fields: {}; name one as `{}.<field>`)", item.fields.join(", "), item.name),
@@ -371,7 +371,7 @@ fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "vault_run", "title": "Run with vault items",
-            "description": "Run one shell command (bash; Git Bash on Windows) in your project's folder with vault items in its environment, never on its command line. In `variables`, each variable gets an item by name (or `Item.field`): an API key's or note's text, or for a file the path of a private copy with the file's own name, removed when the command ends. In `files`, a key's or note's text comes as such a file instead. The command can read these values; Kuvo hides them in its output so they don't land in the conversation by accident, so don't print them. The user may be asked first.",
+            "description": "Run one command in the user's shell (Git Bash on Windows) in your project's folder with vault items in its environment, never on its command line. In `variables`, each variable gets an item by name (or `Item.field`): an API key's or note's text, or for a file the path of a private copy with the file's own name, removed when the command ends. In `files`, a key's or note's text comes as a file (`<variable>.txt`) instead. The command can read these values; Kuvo hides them in its output so they don't land in the conversation by accident, so don't print them. The user may be asked first.",
             "inputSchema": { "type": "object", "properties": {
               "command": { "type": "string", "description": "Shell source, using the variables (`curl -H \"Authorization: Bearer $OPENAI_API_KEY\" …`)." },
               "variables": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Each variable, and the item (or `Item.field`) it gets." },

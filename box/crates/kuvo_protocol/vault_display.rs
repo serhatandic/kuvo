@@ -41,6 +41,35 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     for route in answers.routes.iter_mut().filter(|r| r.route.contains("kuvo/settings/")) {
         for answer in route.answers.values_mut() { extend_fields(answer)?; }
     }
+    // A vault card for a command (`vault_run`, #5655): the whole command it runs.
+    for route in answers.routes.iter_mut() {
+        for answer in route.answers.values_mut() { extend_vault_cards(answer)?; }
+    }
+    // The same ask as the vault lists it: the command, and every item it gets.
+    for name in ["GET kuvo/vault/asks", "GET kuvo/vault/asks/events"] {
+        let route = answers.routes.iter_mut().find(|route| route.route == name).ok_or_else(mismatch)?;
+        let ask = route.answers.get_mut(&200).and_then(|answer| field(answer, "asks")).and_then(list).ok_or_else(mismatch)?;
+        add(ask, "command", "string")?;
+        let Shape::Compound(Compound::Object(fields)) = ask else { return Err(mismatch().into()) };
+        fields.0.to_mut().push(Field { name: "itemNames".into(), optional: true, shape: serde_json::from_value(serde_json::json!({"list": "string"}))? });
+    }
+    Ok(())
+}
+
+fn extend_vault_cards(shape: &mut Shape) -> Result<(), Box<dyn Error>> {
+    match shape {
+        Shape::Compound(Compound::Object(fields)) => {
+            if ["need", "choices", "note", "site"].iter().all(|name| fields.0.iter().any(|f| f.name == *name)) && !fields.0.iter().any(|f| f.name == "command") {
+                fields.0.to_mut().push(Field { name: "command".into(), optional: true, shape: serde_json::from_value(serde_json::json!("string"))? });
+            }
+            for f in fields.0.to_mut() { if let Child::Owned(child) = &mut f.shape { extend_vault_cards(child)?; } }
+        }
+        Shape::Compound(Compound::List(Child::Owned(child)) | Compound::Map(Child::Owned(child))) => extend_vault_cards(child)?,
+        Shape::Compound(Compound::OneOf(children)) => {
+            for child in children.to_mut() { if let Some(child) = child.owned_mut() { extend_vault_cards(child)?; } }
+        }
+        _ => {}
+    }
     Ok(())
 }
 

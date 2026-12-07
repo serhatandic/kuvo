@@ -255,7 +255,7 @@ fn form_fields(item: Option<&Item>, computer: &str, ssh: bool) -> Vec<Value> {
             json!({"id":"site","title":"Site","kind":"text","value":sites,"placeholder":"github.com","line":"It’s filled in only on this site and those under it."}),
             json!({"id":"username","title":"Username","kind":"text","value":item.and_then(|i|i.username.as_deref()).unwrap_or_default(),"placeholder":"Email or username"}),
             password,
-            json!({"id":"signInOnly","title":"Only for Signing In","kind":"switch","value":item.is_none_or(|i|i.sign_in_only==Some(true)),"line":"Agents sign in with it in the browser, and can’t hand it to a command."}),
+            json!({"id":"signInOnly","title":"Only for Signing In","kind":"switch","value":item.is_none_or(|i|i.only_for_signing_in()),"line":"Agents sign in with it in the browser, and can’t hand it to a command."}),
         ],
     );
     if ssh {
@@ -486,7 +486,7 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
         fields.push(field);
     }
     fields.push(json!({"id":"paused","title":"Pause","kind":"switch","value":known.state.paused_items.contains_key(&item.id),"line":"Stops bots from using this item. Computers that are away stop when they reconnect."}));
-    let note = if item.kind == Kind::Login && item.sign_in_only == Some(true) {
+    let note = if item.only_for_signing_in() {
         format!(
             "Only on {}. Agents never see the password: Kuvo fills it in.",
             item.sites.join(", ")
@@ -1058,7 +1058,7 @@ fn checked(known: &Facts, item: Option<&Item>, values: &Value, submit: bool) -> 
         return Checked { answer: check.answer(), given: check.ready.then_some(given) };
     }
     if kind == Kind::Login {
-        given["signInOnly"] = json!(values["signInOnly"].as_bool().unwrap_or_else(||item.is_none_or(|i|i.sign_in_only==Some(true))));
+        given["signInOnly"] = json!(values["signInOnly"].as_bool().unwrap_or_else(||item.is_none_or(|i|i.only_for_signing_in())));
     }
     if kind == Kind::Note {
         given["readable"] = json!(values["readable"] == true);
@@ -1385,7 +1385,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
                 if given["username"] != item.username.as_deref().unwrap_or_default() {
                     body["username"] = given["username"].clone();
                 }
-                if given["signInOnly"] != (item.sign_in_only == Some(true)) {
+                if given["signInOnly"] != item.only_for_signing_in() {
                     body["signInOnly"] = given["signInOnly"].clone();
                 }
             }

@@ -63,7 +63,7 @@ async function create(box, secret) {
   assert.equal((await ask("POST", vault + "/key", signedRequest)).status, 403);
   const add = await ask("POST", vault + "/items", {
     kind: "login", name: "Example login", sites: ["https://EXAMPLE.test:443/go", "example.test"],
-    username: "tester", values: { password: secret },
+    username: "tester", values: { password: secret }, signInOnly: false,
   }, header);
   assert.equal(add.status, 200, add.text);
   assert.equal(add.json.key, undefined);
@@ -395,7 +395,7 @@ test("asks wait for the user, a grant is used once, and command output is masked
   const { ask, proc, key, item } = await create(box, secret);
   const project = path.join(box.home, "project");
   fs.mkdirSync(project);
-  const session = sessionOf({ id: "ses_asker", title: "Release", directory: project });
+  const session = fullAccess(sessionOf({ id: "ses_asker", title: "Release", directory: project }));
   box.engine.sessions.push(session);
   const args = { need: "site login", why: "Check the authorized fixture." };
   const post = (name, given, operation) => ask("POST", vault + "/tools", {
@@ -907,11 +907,16 @@ test("a default bot grant can be limited to named bots and a narrower Ask wins",
 });
 
 // #5655: API keys, files and notes in a bot's command, in a home with no fixture switch.
-function runnerBox(box) {
+// A conversation in Full Access: only the items' own rules decide.
+function fullAccess(session) {
+  return { ...session, metadata: { kuvo: { approval: "fullAccess", applied: "fullAccess" } } };
+}
+
+function runnerBox(box, mode = fullAccess) {
   const project = path.join(box.home, "work");
   fs.mkdirSync(project, { recursive: true });
   const [bot, id] = ["bot_runner", "ses_runner"];
-  const session = sessionOf({ id, title: "Release", directory: project });
+  const session = mode(sessionOf({ id, title: "Release", directory: project }));
   box.engine.sessions.push(session);
   write(path.join(box.home, "bots", bot, "bot.json"), JSON.stringify({ kuvo: 1, id: bot, name: "Runner" }));
   write(path.join(box.home, "bots", bot, "session"), id);
@@ -945,6 +950,13 @@ test("a bot runs a command with an API key, a file and a note, asks for the one 
   assert.match(listed, /one more item you may not use/);
   assert.ok(!listed.includes("Deploy notes") && /you can read/.test(listed));
 
+  // A sign-in nobody chose for (one the browser saved) is for signing in only: never a command's.
+  const siteLogin = (await add({ kind: "login", name: "Site login", sites: ["site.test"], values: { password: value() } })).json.item;
+  assert.equal(siteLogin.signInOnly, true);
+  const login = { command: 'printf "%s" "$P"', variables: { P: "Site login" }, why: "Check the site." };
+  calling(box, session, "vault_run", login, "call_login");
+  assert.match((await post("vault_run", login)).json.text, /“Site login” is only for signing in, in the browser/);
+
   // The note is only the user's: the bot asks, and the user gives it once.
   const need = { need: "the deploy notes", why: "Deploy the release." };
   calling(box, session, "vault_ask", need, "call_ask");
@@ -968,7 +980,7 @@ test("a bot runs a command with an API key, a file and a note, asks for the one 
   }
   assert.match(said, /\[vault: OPENAI_API_KEY\]\n/);
   assert.match(said, /service\.json\n/);
-  assert.match(said, /\nDeploy notes\n/);
+  assert.match(said, /\nnotes_file\.txt\n/);
   assert.match(said, /\[vault: Deploy notes\]/);
   const folder = said.split("\n").find(line => line.includes("vault-run"));
   assert.ok(folder && !fs.existsSync(folder), "the private copies are gone once it ends");
@@ -1042,3 +1054,84 @@ test("Pausing a key stops the command using it, and a paused key isn't handed ou
   assert.ok(!refused.text.includes(apiKey) && !/\[vault:/.test(refused.text), "a paused key isn't handed to the command");
 });
 
+
+test("a command follows its conversation's mode: Ask First asks once on one card with the command, Full Access doesn't, a Block refuses in every mode and an Allow rule skips the mode's ask", {
+  timeout: 60000, skip: process.platform === "win32",
+}, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Vault run modes");
+  const { session } = runnerBox(box, row => ({ ...row, metadata: { kuvo: { approval: "askFirst", applied: "askFirst" } } }));
+  const { ask } = await create(box, value());
+  const apiKey = "sk-" + value();
+  const add = given => ask("POST", vault + "/items", given, header);
+  await add({ kind: "key", name: "OPENAI_API_KEY", values: { value: apiKey } });
+  const notes = (await add({ kind: "note", name: "Deploy notes", values: { text: value() }, who: [] })).json.item;
+  const asks = async () => (await ask("GET", vault + "/asks", undefined, header)).json?.asks ?? [];
+  const answer = (id, given) => ask("POST", vault + "/asks/" + id, given, header);
+  const run = (args, callID) => {
+    calling(box, session, "vault_run", args, callID);
+    const pending = ask("POST", vault + "/tools", { session: session.id, name: "vault_run", arguments: args });
+    pending.catch(() => {});
+    return pending;
+  };
+
+  // Ask First: the key is the bot's and the note isn't, and one card asks about both and the command.
+  const both = { command: 'printf "%s|%s" "$KEY" "$NOTE"', variables: { KEY: "OPENAI_API_KEY", NOTE: "Deploy notes" }, why: "Deploy the release." };
+  const first = run(both, "call_both");
+  const card = await until(async () => (await asks())[0], "one card for the command");
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal((await asks()).length, 1);
+  assert.deepEqual([card.kind, card.command, card.why, card.item, card.itemNames], ["use", both.command, "Deploy the release.", notes.id, ["OPENAI_API_KEY", "Deploy notes"]]);
+  assert.equal(card.always, true);
+  assert.equal((await answer(card.id, { answer: "once" })).status, 200);
+  const ran = (await first).json;
+  assert.equal(ran.isError, false, ran.text);
+  assert.match(ran.text, /\[vault: OPENAI_API_KEY\]\|\[vault: Deploy notes\]/);
+  assert.deepEqual(await asks(), []);
+
+  // Only the mode asks for a key the bot may use: no lasting choice, and No runs nothing.
+  const key = { command: 'printf "%s" "$KEY"', variables: { KEY: "OPENAI_API_KEY" }, why: "Check the key." };
+  const second = run(key, "call_key");
+  const modeCard = await until(async () => (await asks())[0], "the mode's card");
+  assert.deepEqual([modeCard.command, modeCard.always], [key.command, false]);
+  assert.equal((await answer(modeCard.id, { answer: "no" })).status, 200);
+  assert.equal((await second).json.text, "The user didn't let this command run.");
+
+  // Accept Edits, Auto, and a mode that can't be read ask as Ask First does.
+  for (const kuvo of [{ applied: "acceptEdits" }, { applied: "auto" }, {}]) {
+    session.metadata = { kuvo };
+    const pending = run(key, "call_" + (kuvo.applied ?? "unknown"));
+    const asked = await until(async () => (await asks())[0], `a card in ${kuvo.applied ?? "an unknown mode"}`);
+    assert.equal(asked.command, key.command);
+    assert.equal((await answer(asked.id, { answer: "once" })).status, 200);
+    assert.equal((await pending).json.isError, false);
+  }
+  session.metadata = { kuvo: { approval: "askFirst", applied: "askFirst" } };
+
+  // An Allow rule of the conversation's for that command: the mode doesn't ask.
+  session.permissions = [{ action: "shell", resource: "printf *", effect: "allow" }];
+  const allowed = (await run(key, "call_allowed")).json;
+  assert.equal(allowed.isError, false, allowed.text);
+  session.permissions = [];
+
+  // Full Access: only the item's own rules decide.
+  session.metadata = { kuvo: { approval: "fullAccess", applied: "fullAccess" } };
+  const full = (await run(key, "call_full")).json;
+  assert.equal(full.isError, false, full.text);
+
+  // A rule of the conversation's that asks before that command asks, in Full Access too.
+  session.permissions = [{ action: "shell", resource: "printf *", effect: "ask" }];
+  const ruled = run(key, "call_ruled");
+  const ruleCard = await until(async () => (await asks())[0], "the rule's card");
+  assert.equal((await answer(ruleCard.id, { answer: "once" })).status, 200);
+  assert.equal((await ruled).json.isError, false);
+  session.permissions = [];
+
+  // A Block in Settings › Permissions refuses it, in Full Access too, and says so.
+  write(path.join(box.home, "box/kuvo-settings-v1.json"), JSON.stringify({ policies: [{ action: "tool.use", resource: "shell:printf *", effect: "deny" }] }));
+  const blocked = (await run(key, "call_blocked")).json;
+  assert.deepEqual([blocked.isError, blocked.text], [true, "Settings › Permissions don't let this command run."]);
+  const rows = (await ask("GET", vault + "/activity", undefined, header)).json.entries;
+  assert.ok(rows.some(row => row.what === "refused" && row.how === "blocked"));
+  assert.ok(!JSON.stringify(rows).includes(apiKey));
+});

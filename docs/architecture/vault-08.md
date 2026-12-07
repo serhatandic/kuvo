@@ -351,80 +351,121 @@ A password-save offer can include `neverTitle`. Answer with `Kuvo.passwordDismis
 ## API keys, files and notes in commands (#5655)
 
 `vault.run` means agents on that computer use API keys, files and notes (and
-sign-ins not kept for signing in only) in commands, on every system and with
-every coding agent: Mac, Linux, Windows and WSL; bots, conversations and chats.
+sign-ins whose "Only for Signing In" the person turned off) in commands, on
+every system and with every coding agent: Mac, Linux, Windows and WSL; bots,
+conversations and chats.
 
 **The tool.** `vault_run` takes `command`, `why`, an optional `timeout`, and
 `variables` and/or `files`, each `{VARIABLE: "item name"}` (or `"Item.field"`
-for a key with several fields). The command runs in the user's shell (Git
-Bash on Windows) in the conversation's folder. A variable in `variables` gets
-an API key's, note's or password's text; a file item's variable gets the path
-of a private copy (0600 in a 0700 folder under the box's `run/vault-run`) with
-the file's own name, so tools that look at its ending work. A variable in
-`files` gets such a path for a key's or note's text (the item's name as the
-file name where it's a safe one, else `<variable>.txt`). The copies go when the
-command ends, fails, times out or is stopped, and the folder is emptied when
-the box starts, after a restart in the middle. Two items, or one item under
-two variables, work; an SSH key, a sign-in kept for signing in only, and an
-integration's own token are refused, each with its reason. An item kept only on
-another computer is refused with that computer's name ("kept only on Desk, so a
-command on this computer can't use it"), one that hasn't arrived yet with "try
-again in a moment"; neither tells the person to do anything over there.
+for a key with several fields). The command runs in the user's shell (`$SHELL`
+as a login shell; Git Bash on Windows) in the conversation's folder. A variable
+in `variables` gets an API key's, note's or password's text (at most 120,000
+bytes, 30,000 on Windows: a longer one goes in `files`); a file item's variable
+gets the path of a private copy (0600 in a 0700 folder under the box's
+`run/vault-run`) with the file's own name where every system takes it, so tools
+that look at its ending work. A variable in `files` gets such a path for a
+key's or note's text, as `<variable>.txt`. The copies go when the command ends,
+fails, times out or is stopped, and the folder is emptied when the box starts,
+after a restart in the middle. Two items, or one item under two variables, work;
+an SSH key, a sign-in kept for signing in only (one whose switch was never set
+counts as on, as the browser's own saves are) and an integration's own token are
+refused, each with its reason. An item kept only on another computer is refused
+with that computer's name ("kept only on Desk, so a command on this computer
+can't use it"), one that hasn't arrived yet with "try again in a moment"; neither
+tells the person to do anything over there.
 
-**Who may use it.** The same rules as sign-ins (`authorize`): the item's grants
-(My Bots, a bot, a project, everyone; on its own or asking first), Allow Once
-for 30 minutes, Pause for an item, a bot or everything, and an activity entry
-for each use, refusal and answer. An agent without access asks with `vault_ask`;
-its card offers every item an agent may be given, and the answer names the
-item's kind and how to use it. A command is stopped once something it uses is
-paused while it runs, and its answer says why.
+**Who may use it.** Each item as sign-ins are (`authorize`, split into `weigh`
+and `settle`): its grants (My Bots, a bot, a project, everyone; on its own or
+asking first), an Allow Once (one use within 30 minutes), Pause for an item, a
+bot or everything, and an activity entry for each use, refusal and answer. An
+agent without access asks with `vault_ask`; its card offers every item an agent
+may be given, and the answer names the item's kind and how to use it.
+
+**The conversation's mode and rules.** The command is weighed by the check the
+agent's own shell commands go through (`kuvo_agents::permissions::command_standing`,
+which runs `check` on the command text): Settings › Permissions' Blocks and the
+project's, the agent's and the conversation's own rules. A Block or deny rule
+refuses it in every mode ("Settings › Permissions don't let this command run.",
+noted as refused, `blocked`); an Allow rule for every part of it skips the mode's
+ask; a rule that asks, asks. Otherwise the conversation's mode as applied
+(`metadata.kuvo.applied`) decides: Full Access runs it as the items' own rules
+say; Ask First, Accept Edits, Auto, or a mode that can't be read ask the person
+every time. There is one card per command, never two: the vault's use card,
+titled with the agent and every item, with `why` as its message and the whole
+command as its `command` (the app draws it folded, with a button that shows it
+whole). One yes covers running the command and using those items for it; Always
+Allow is offered only where an item itself asks, and is about the items, never
+about asking for commands. No refuses all of it. The mode and Blocks as they are
+when it runs count: a Block that comes while the card is open still refuses.
+Plan mode no longer exists in the box (a conversation stored as Plan runs as
+Build), so nothing refuses for it.
+
+**While it runs.** A command is stopped once something it uses is paused (the
+item, its bot or conversation, or everything), or once its conversation, running
+when it started, stops; the answer says why ("It was stopped: …"). Pause is
+checked again as the use is recorded, so a Pause between the yes and the start
+hands nothing over. Output still open after the command ends (a program it left
+running) is read for two more seconds, then the answer goes.
 
 **What agents are told.** `vault_items` lists each item an agent may use with
 its kind, file name and size, and whether the user is asked first; items kept on
-another computer are named with where they are. The tool descriptions say an
-agent that may use a value can read it. Hiding values in `vault_run`'s output
-(as `[vault: <item>]`) keeps them out of the conversation by accident; it is
-not a wall.
+another computer are named with where they are. The tool descriptions say a key,
+file, note or password an agent may use in a command, it can read. Hiding values
+in `vault_run`'s output (as `[vault: <item>]`) keeps them out of the conversation
+by accident; it is not a wall.
 
 **Adding one for named bots.** `POST kuvo/vault/items` accepts `who`: a list of
 `{bot}`, `{project}`, `{bots:true}` or `{everyone:true}`, each of which may use
-the new item on its own; `[]` is only the person. Without `who` the item gets
-the default above. On one computer the grants are written with the item; in a
-setup the add carries them to the main, and a main older than `vault.run`
-(which gives its default instead) is narrowed right after by the computer that
-added it: what wasn't chosen is taken away first, then what was is given. A
-file over 700 KB, or an empty one, is refused with the box's words. Items carry
-`fileSize` (bytes) beside `fileName`.
+the new item on its own; `[]` is only the person. Without `who` the item gets the
+default above, given by the main computer (a main older than `vault.run` gives an
+API key, file or note none). On one computer the grants are written with the
+item; in a setup they travel with the add to the main (`Proposal.chosen`, also
+for an only-here item) and are written with it there. A main older than
+`vault.run` would give its default instead, so an Add with `who` is refused
+plainly until it updates ("…add it now without choosing, then choose who may use
+it"); nothing is ever narrowed afterwards. An integration's own token gets no
+grant either way. A file over 700 KB, or an empty one, is refused with the box's
+words. Items carry `fileSize` (bytes) beside `fileName`.
 
 **Older computers.** beta.60 and beta.61 refuse `vault_run` with their own words
-and list sign-ins and SSH keys only; nothing on a newer computer offers them
-more. Their copies of items, grants and pauses work as before.
+and list sign-ins and SSH keys only; their copies of items, grants and pauses
+work as before. A page offering a key, file or note to a bot should offer it only
+for bots on computers that advertise `vault.run`.
 
 ### Security pass
 
-- **Who can call it.** Only a conversation's own tool call: the box finds the
-  running `vault_run` call with the same arguments in that conversation, or the
-  call comes on a native agent's own per-conversation connection while that
-  conversation is running (the same rule as `vault_items`, `vault_ask` and
-  `browser_sign_in`; some agents show the call only after it returns). The
-  shared OpenCode connection always needs the matching call. Anything running
-  as the same user that holds a conversation's connection could call it while
-  that conversation runs; that is inside the trust boundary above.
+- **Who can call it.** A call is taken when the box finds the running
+  `vault_run` call with the same arguments in that conversation, or when it comes
+  on a native agent's own per-conversation connection (only the in-process tool
+  server sets that) while that conversation is running: the same rule as
+  `vault_items`, `vault_ask` and `browser_sign_in` (some agents show the call
+  only after it returns). The shared OpenCode connection always needs the
+  matching call. The proof isn't used up: while the call runs, the same
+  arguments sent again with another operation run again, and a recorded answer
+  is returned to whoever repeats its session, operation and arguments. Both are
+  inside the trust boundary above (a process running as the user, or the
+  person's own paired app); neither gets more than the masked answer, and each
+  run is weighed and recorded as its own use.
 - **What's logged.** The activity journal keeps the item, the conversation, bot
-  and computer, the program's name (the command's first word), `why`, and how it
-  was allowed; never a value, a command's text or its output. The box's log and
-  the replay ledger (`run/owned-data/mutations`) hold only the masked answer.
+  and computer, the program's name (the command's first word past any
+  `NAME=value`, left out where it holds a quote, `$` or backtick), `why`, and how
+  it was allowed; never a value, the command's text or its output. The box's log
+  and the replay ledger (`run/owned-data/mutations`) hold only the masked answer.
 - **Hiding in output.** The whole output (stdout and stderr, at most 4 MB kept)
-  is masked once it ends, so a value split across chunks is still found. Each
-  value is hidden as written, in standard, unpadded and URL-safe base64 (also
-  of the value with a line break), hex, URL and JSON escapes, and line by line
-  for values of several lines; a file also in its base64 wrapped at 64 and 76
-  columns and its hex. A program that prints a value transformed any other way
-  shows it: an agent that may use it could read it anyway.
+  is masked once it ends, every form of every value found in one pass (longest
+  first), so a value split across chunks is still found. Each value is hidden as
+  written, in standard, unpadded and URL-safe base64 (also of the value with a
+  line break, and wrapped at 64 and 76 columns as `base64` and `openssl base64`
+  print it), hex, URL and JSON escapes, and line by line for values of several
+  lines; a file also as its own bytes' base64 (whole and wrapped) and hex. A
+  program that prints a value transformed any other way shows it: an agent that
+  may use it could read it anyway.
 - **A bot on another computer.** Values never leave a computer for a command:
   a command runs where its bot runs, with that computer's own sealed copy. An
   item kept only on another computer can't be used, and is said so.
 - **Relay callers.** As in Vault 2, `GET kuvo/vault/items/:id/values` answers
   only the app on its own computer; `vault_run` answers with masked output
   only, and an app reaching this box over the relay gets no value from it.
-
+- **Limits left.** Nothing caps how many commands run at once (each keeps up to
+  4 MB of output); `integration_credential` knows an integration's token by its
+  name, as before.
