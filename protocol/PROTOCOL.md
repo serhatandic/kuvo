@@ -548,6 +548,10 @@ get `409`, letters get `retry`, and wake-ups are held. The source names the new 
 destination, and only on the destination's word. A client drops a moved conversation's row from the
 source only once the item is listed where it lives now.
 
+A bot's whole folder moves, its memory with it: `MEMORY.md` and `memory/` (one file per subject).
+The box of the computer it lives on gives that memory to whichever agent runs it, up to 8 KB of
+`MEMORY.md`; a client only shows and edits the files ([A bot's memory](../docs/architecture/bot-memory.md)).
+
 ## Conversations
 
 ### The queue

@@ -1,0 +1,68 @@
+# A bot's memory
+
+A bot has one memory, the same whichever coding agent runs it. It's in the bot's own folder, so
+it goes wherever the bot goes and is in the backups.
+
+```
+bots/<id>/
+  MEMORY.md        what the bot needs every time, short
+  memory/          details, one file per subject, each named in one line in MEMORY.md
+  memory-brought   there once what Claude Code saved for it was brought into memory/
+  memory-sort      there while the bot is still to be asked, once, to sort what was brought
+  workspace/       where it works (or its project's folder)
+```
+
+What belongs in it: what the user told the bot about how to work and why, how things are set up,
+where ongoing work stands. What doesn't: its job (`job.json`) and passwords or keys (the Vault).
+The words a bot is told about it are `instructions` and `memoryWords` in
+`box/resources/shared/bot-words.json`.
+
+## Loading (`box/crates/kuvo_agents/src/bot_memory.rs`)
+
+A conversation is a bot's when its header says `kuvo.bot` and that bot's folder names it
+(`bots/<id>/session`). As each of its turns starts, the box puts `MEMORY.md` at the end of Kuvo
+Code's instructions for it, up to `LIMIT` (8 KB), cut at a line's end; a longer one is cut and the
+bot is told to move details into `memory/`. Nothing is deleted.
+
+What the conversation was given is kept with it (`kuvoMemory` in its `agent.json`): its
+instructions stay the same while it goes on, so it's given `MEMORY.md` once, not with every
+message, and its prompt stays cached. It's given again, as the file is then:
+
+- when the conversation starts;
+- after it's summarised (a completed summary row written);
+- on another computer (a move: this computer's `machine-id` and home differ);
+- with another agent (Claude Code, Codex…; another account of the same agent isn't another).
+
+Each agent takes a change of its instructions its own way: Claude Code starts again with the new
+system prompt (the whole prompt is cached again once), Codex and OpenCode are told what changed
+ahead of the next message, Cursor and the ACP agents (Grok, Antigravity) get their instructions
+again with it. These moments cost that once; a summary or a new agent rebuilds the cache anyway.
+
+The bot's own edits are in its conversation already: at the end of each turn the box notes the
+file as it is, so they aren't said back. An edit made between its turns (the user by hand, a
+restore, another computer) is said once, with its next message, ahead of it: the instructions don't
+change, so it costs only those words. One made while the bot is at work counts as its own.
+
+The agents' own memories are off for bots' runs, never in the person's settings, and on for every
+other conversation: Claude Code's auto memory (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` for the run),
+Codex's memories (`features.memories`, `memories.use_memories` and `memories.generate_memories`
+false in the thread's config), Grok's (`--no-memory` for the bot's own process). Cursor and
+Antigravity have no switch, and OpenCode keeps no memory of its own.
+
+## Bringing over what Claude Code saved
+
+The box written in TypeScript started Claude Code with its memory in the bot's `memory/`; the Rust
+box before this one left Claude Code to keep it in its own folder, `projects/<workspace>/memory/`
+of each Claude Code folder it ran with. As the box starts, before any bot runs and before any
+moves, each bot here not brought over yet (`memory-brought`) gets:
+
+1. every file of Claude Code's folder for its workspace, in your own Claude Code folder and each
+   of its accounts in Kuvo Code, copied into `memory/`; one whose name is taken by different words
+   is kept beside it (`setup-1a2b3c4d.md`, from its contents' digest);
+2. Claude Code's lists of them (its `memory/MEMORY.md` and each folder's) made one,
+   `memory/claude-code.md`, each line once, with `MEMORY.md` naming it in one line;
+3. `memory-sort`, so its next message (never a turn of its own) asks it once to sort them.
+
+Links aren't followed, hidden files are left, and nothing in Claude Code's folders is changed or
+deleted. A bot in a project keeps the project's Claude Code memory where it is. Each step is whole
+or not done, and doing it again after any of them ends the same, without a second copy.
