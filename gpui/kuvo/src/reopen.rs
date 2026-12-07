@@ -184,6 +184,17 @@ fn idle(said: &str) -> Option<Duration> {
     said.split_whitespace().last()?.parse().ok().map(Duration::from_millis)
 }
 
+/// Whether `window` is the one that's used now. On Windows as the system says it: what the window heard of
+/// itself last may be older.
+pub fn is_in_front(window: &gpui::Window) -> bool {
+    #[cfg(windows)]
+    // SAFETY: only asks which window is in front.
+    if handle(window).is_some_and(|window| unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } != window) {
+        return false;
+    }
+    window.is_window_active()
+}
+
 /// Whether `window` is out of the way, in the taskbar.
 #[cfg(windows)]
 pub fn is_minimized(window: &gpui::Window) -> bool {

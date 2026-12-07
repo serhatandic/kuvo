@@ -314,14 +314,14 @@ impl Home {
             loop {
                 cx.background_executor().timer(QUIET_LOOKS).await;
                 // (Asked beside the window: it may take a moment.)
-                let behind = this.update_in(cx, |_, window, _| !window.is_window_active()).unwrap_or(false);
+                let behind = this.update_in(cx, |_, window, _| !crate::reopen::is_in_front(window)).unwrap_or(false);
                 if behind && !cx.background_spawn(async { crate::reopen::comes_back_quietly() }).await {
                     continue;
                 }
                 let goes_on = this.update_in(cx, |this, window, cx| {
                     // (The pointer that moved was somebody's; where it rests is nobody's.)
                     let at = window.mouse_position();
-                    if pointer.replace(at).is_some_and(|before| before != at) && window.is_window_active() {
+                    if pointer.replace(at).is_some_and(|before| before != at) && crate::reopen::is_in_front(window) {
                         this.used.set(cx.background_executor().now());
                     }
                     !(this.is_quiet(window, cx) && this.restart(window, cx))
@@ -336,7 +336,7 @@ impl Home {
     /// Whether the app can go and come back with nobody noticing: it isn't in front, or wasn't used for a
     /// minute; nothing asks for an answer; and nothing is written that isn't sent, or on its way.
     pub fn is_quiet(&self, window: &Window, cx: &App) -> bool {
-        let unused = !window.is_window_active() || cx.background_executor().now().duration_since(self.used.get()) >= QUIET;
+        let unused = !crate::reopen::is_in_front(window) || cx.background_executor().now().duration_since(self.used.get()) >= QUIET;
         unused && !crate::overlay::is_shown() && !cx.has_active_drag() && !crate::composer::anything_unsent(window, cx) && !kuvo_ui::text_field::anything_written(cx)
     }
 
@@ -345,7 +345,7 @@ impl Home {
         let Some(restarts) = cx.try_global::<crate::reopen::Restarts>().cloned() else { return false };
         let Some(into) = crate::updates::Updates::get(cx).and_then(|updates| updates.read(cx).facts().ready.clone()) else { return false };
         let placed = crate::reopen::Placed { minimized: crate::reopen::is_minimized(window), ..crate::reopen::Placed::of(window.window_bounds()) };
-        let mut noted = crate::reopen::Reopened::new(into, window.is_window_active(), Some(placed));
+        let mut noted = crate::reopen::Reopened::new(into, crate::reopen::is_in_front(window), Some(placed));
         noted.written = self.workspace().read(cx).written(cx);
         match (restarts.go)(&noted, cx) {
             Ok(()) => true,
