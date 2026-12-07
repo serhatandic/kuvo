@@ -284,7 +284,6 @@ impl Home {
         if let Some(reopened) = restarts.reopened.as_ref().filter(|reopened| !reopened.front)
             && let Some(placed) = reopened.placed
         {
-            crate::reopen::put_behind(window, placed.minimized);
             let mut fills = placed.maximized || placed.full_screen;
             let comes = cx.observe_window_activation(window, move |_, window, _| {
                 if window.is_window_active() && std::mem::take(&mut fills) {
