@@ -40,6 +40,14 @@ Every session reads this file first (`AGENTS.md` and `GEMINI.md` link here). Rul
 - `docs/architecture/updates-unstoppable.md`: the updater, going back, and the rescue job.
 - `docs/telemetry.md`: the published list of what Kuvo sends (written from `kuvo_telemetry`); `docs/architecture/telemetry.md`, how it's sent.
 - `docs/architecture/security.md`: what's public, who could attack it, what protects it, and the open gaps.
+- `docs/architecture/vault-08.md`: the vault: its key, sharing between computers, what agents and the browser may get, what a route must never do.
+- `docs/architecture/stored-formats.md`: every stored file and message family with its version rule; read before changing one (a test reads it).
+- `docs/architecture/membership-lifecycle.md`: joining again after an unlink.
+- `docs/architecture/verified-removal-and-recovery.md`: removing a computer safely, and getting its backed-up work back.
+- `docs/architecture/bot-import.md`: bringing bots in from local folders or a ZIP.
+- `docs/architecture/integrations-relay.md`: how a connected Marketplace app reaches conversations.
+- `docs/architecture/session-prs.md`: how a session's pull request is read from GitHub.
+- `docs/architecture/sandboxes-boat.md`: rented computers on boat.dev.
 - `docs/working-here.md`: how sessions work (reporting, the user away, subagents, handovers), designing UI, GitHub.
 - `docs/testing.md`: read before writing a test; how to run them, Linux (lokum) and Windows checks.
 - `docs/your-settings-pages.md`: adding a page to the desktop app's Your settings.

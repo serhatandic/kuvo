@@ -1,73 +1,78 @@
 # Usage readings
 
-OpenUsage (MIT, revision 53f70b3) is the reference for reading plans. Kuvo reads
-on the computer where someone signed in; neither the desktop app nor another
-computer receives the credentials.
+How plan usage is read, merged and shown. Kuvo reads on the computer where someone signed in;
+neither the desktop app nor another computer receives the credentials. For where each agent's
+reading comes from see [agent accounts](agent-accounts.md).
 
-| Area | OpenUsage | Kuvo and what we take |
-|---|---|---|
-| Claude | OAuth usage and profile; separate reset-grant lookup; weekly limits by scope. One read per login, honors 429. | Keep Claude Code as credential owner (a second refresh can sign Claude Code out). Use its full `get_usage` snapshot; turn events fill in gaps but cannot override a fresh full meter. Read the provider's OAuth organization and tier from the signed-in account's profile, or Claude Code's saved OAuth profile on Mac, and map both legacy and current scoped windows. A profile mismatch refuses the reading. |
-| Codex | ChatGPT WHAM usage, including header percentages, explicit window lengths, Spark, reset credits. Renew once on 401. | Native account/rateLimits/read for CLI sign-ins, WHAM for OpenCode OAuth. Keep confirmed account proof (#5256), never refresh a CLI's rotating token independently. Use actual duration rather than primary/secondary position, including when only a weekly limit is returned. |
-| Cursor | API2 DashboardService current-period usage, plan, credits and Grok Bot; REST usage summary and request-based fallback. Optional data cannot undo a successful usage read. OAuth renewed once on refusal. | Kuvo owns CLI API keys, exchanged for a short-lived access token rather than OpenUsage's own OAuth. Keep that exchange; take the dashboard and fallback mappers, and isolate failures of secondary lookups. A failed exchange, deadline, connection or unexpected response must be distinguishable (#5463). |
-| Grok | Billing credits endpoint, settings for plan name, 412 for unavailable plan. | CLI owns the sign-in; read its billing answer, or the same billing endpoint for OpenCode credentials. Read settings hourly when billing omits the plan; keep the plan and credit facts. An explicit team-only quota removes an older personal ring. |
-| Antigravity | Plan/project from loadCodeAssist; quota summary daily first, production for missing pools; Argon separate, no guessed buckets. | Read Antigravity again; use its own sign-in, not a Gemini credential. Prefer the summary and known pools; keep an account-scoped local source where the CLI owns its credentials. No separate Google account model. Gemini has no standalone meter in OpenUsage or Kuvo. |
-| OpenCode Go, others | Go usage with rolling/weekly/monthly windows, no reset for a truly idle rolling window; entitlement errors separate. Copilot, OpenRouter, Z.ai, Ollama and other providers have individual mappers. | Keep the supported engine credential readers, take the idle-window rule (only zero usage at the full-period placeholder). An ended subscription beats an older active reading. Console OAuth grants name the member and workspace and can read the provider's product field; opaque API keys only prove equality of the same key, not of two different keys issued to one subscription. A saved connection is not proof of a separate subscription. |
+## Per provider
+
+- **Claude:** Claude Code stays the credential owner (a second refresh can sign it out). Use its
+  full `get_usage` snapshot; turn events fill gaps but never override a fresh full meter. Read the
+  OAuth organization and tier from the signed-in account's profile (on Mac, Claude Code's saved
+  OAuth profile) and map legacy and current scoped windows. A profile mismatch refuses the reading.
+  Where the profile fields lag an upgrade, the native CLI's plan is the fallback.
+- **Codex:** native `account/rateLimits/read` for CLI sign-ins, WHAM for OpenCode OAuth. Never
+  refresh a CLI's rotating token independently. Use a window's actual duration, not its
+  primary/secondary position (a weekly-only answer is still weekly).
+- **Cursor:** Kuvo owns CLI API keys, exchanged for a short-lived access token. Secondary lookups
+  fail without undoing a successful usage read. A failed exchange, deadline, connection and
+  unexpected response stay distinguishable.
+- **Grok:** the CLI owns the sign-in; read its billing answer (or the same endpoint for OpenCode
+  credentials). Read settings hourly when billing omits the plan. An explicit team-only quota
+  removes an older personal ring.
+- **Antigravity:** its own sign-in, never a Gemini credential. Where the CLI offers no
+  account-scoped quota source, usage is "not readable on this computer yet". Until `agy` supplies
+  its maker account identity, an opaque `agy` sign-in is never merged across computers. Gemini has
+  no standalone meter.
+- **OpenCode Go and others:** an idle rolling window has no reset (only zero usage at the
+  full-period placeholder). An ended subscription beats an older active reading. Console OAuth
+  grants name the member and workspace; opaque API keys only prove equality of the same key, not
+  of two keys on one subscription. A saved connection is not proof of a separate subscription.
 
 ## One model, from the reader to every client
 
-- **Windows:** OpenUsage has a progress value and limit, optional duration and
-  reset, with a snapshot's capture time. Kuvo's existing `Window` adds a stable
-  semantic identity, actual units when given, and source (turn or usage).
-  Keep one such model. Unknown values are absent, not zero. Keep the last good
-  reading distinct from the latest attempt; report freshness and expiry in one
-  place. After reset, show waiting for a reading, not the old percentage.
-- **Errors and scheduling:** OpenUsage distinguishes expired sign-in, network,
-  invalid response, rate limit and refused request; normal refresh every five
-  minutes, stale after two intervals, backoff to one hour, slow secondary
-  lookups hourly. Take these categories and the distinction between primary
-  and optional requests. Use a single refresh schedule, bounded calls and
-  Retry-After (including forced refresh). Keep provider-specific minimum
-  intervals where the maker asks for them. Legacy Antigravity also retains its
-  conservative per-endpoint pause when another computer or host can supply a reading. Kuvo only reads on demand and at
-  known deadlines, rather than polling every signed-in computer forever.
-- **Several accounts/computers:** OpenUsage stores one snapshot per account.
-  Kuvo must also admit accounts and share readings over the relay. Keep all
-  sign-in locations for actions, but use one trail per confirmed account and
-  semantic window. Do not let duplicate sign-ins overwrite one another.
-  Merge already accepted snapshots by newest still-valid reading; an expired
-  or stale snapshot cannot block a valid new one (#5385). Keep corroboration
-  for dubious local observations, and the notice deduplication/pace trail
-  which OpenUsage does not need. Never assume a match for unknown identities.
-- **Views:** OpenUsage derives its dashboard and menu from the same snapshots.
-  Kuvo already assembles account rows, card words, Ledger meters and menu
-  rings in the resident (#5348, #5357). Keep that contract, use the same
-  accepted reading/freshness/error state in every projection, and retain old
-  fields for mixed versions. The app draws; it doesn't read or merge usage.
+- **Windows:** one `Window` model: stable semantic identity, actual units when given, source (turn
+  or usage). Unknown values are absent, not zero. The last good reading stays distinct from the
+  latest attempt; freshness and expiry are reported in one place. After a reset, show waiting for
+  a reading, not the old percentage.
+- **Errors and scheduling:** distinguish expired sign-in, network, invalid response, rate limit
+  and refused request, and primary from optional requests. One refresh schedule, bounded calls,
+  Retry-After honoured (including forced refresh), provider minimum intervals kept where the maker
+  asks. Legacy Antigravity keeps its conservative per-endpoint pause when another computer can
+  supply a reading.
+- **Passive reads never launch a CLI.** A passive limits read (rail, menu, deadline wake,
+  restart) may read running providers and HTTP makers, never a coding-agent CLI; only an explicit
+  refresh asks the native Codex, Claude or Grok CLI. One Claude refresh reads each signed-in
+  account once, in turn, and a second press joins that round. Claude's idle grant check never
+  launches a CLI just for a reset deadline. A limits feed a client opened may request a full
+  reading when a known account has no reading, only turn data or stale limits.
+- **No periodic wake.** With no connected client and no deadline, usage has no periodic wake: it
+  reads on demand and at known deadlines, never polling every signed-in computer. Insights keeps
+  its index current from file-watch events with saved per-file checkpoints, and reads serve the
+  index; never add a timed history walk or a separate Insights process.
+- **Insights sums** use plain IEEE-754 addition in the earlier box's order, not SQLite's
+  compensated `SUM`, so both boxes' answers match exactly. Summaries still loading are never
+  cached or saved as complete.
+- **Several accounts and computers:** readings are shared over the relay. Keep all sign-in
+  locations for actions, but use one trail per confirmed account and semantic window; duplicate
+  sign-ins never overwrite one another. Merge accepted snapshots by newest still-valid reading: an
+  expired or stale snapshot cannot block a valid new one. Keep corroboration for dubious local
+  observations and the notice deduplication/pace trail. Never assume a match for unknown identities.
+- **Views:** account rows, card words, Ledger meters and menu rings are all assembled in the
+  resident from the same accepted reading, freshness and error state; the app draws, it never
+  reads or merges usage. Old fields stay for mixed versions.
 
-Tests use only stand-in maker replies and scratch homes. A provider refusing an
-identity, a missing response field, a stale/reset window, and a duplicate
-sign-in on two or three computers are separate scenarios.
+## Fields clients use
 
-### Desktop app follow-up
+`data.rows`, `rail`, `card`, `rings` and `usage.meters` stay. Each Ledger meter has `state` (fresh,
+stale, expired) and, for a plan window, `window` (its ID). The rail and at-work menu rings carry
+optional `state`, `readAt` and `freshUntil`; `freshForMs` is a compatibility countdown, not
+another calculation. Use them with the supplied card words; never recompute usage from individual
+`accounts`. For a sign-in action use `row.usage.problemOn` (computer key, name, provider, here) to
+open that computer's Accounts, falling back to the existing action on older computers.
+`problem.kind` stays; `problem.reason` adds the specific failure. One account may have several
+sign-ins on a computer: keep them for actions, show distinct computer names.
 
-The existing `data.rows`, `rail`, `card`, `rings` and `usage.meters` fields
-remain. Each Ledger meter now also has `state` (fresh, stale, expired) and,
-when it represents a plan window, `window` (the window's ID). The
-rail and at-work menu rings also carry `state`, `readAt` and
-`freshUntil` as optional compatibility-safe fields. Its
-`freshForMs` is a compatibility countdown, not another calculation. Use
-these with the supplied card words; do not recompute usage from individual
-`accounts`. For a sign-in action, use `row.usage.problemOn` (computer key,
-name, provider, here) to open that computer's Accounts, and fall back to
-the existing action on older computers. The old `problem.kind` stays;
-`problem.reason` adds the specific failure, while the card and Ledger
-already carry the words. The same account may have more than one sign-in
-on a computer: keep those for actions, show distinct computer names.
-
-Antigravity's current agy credentials are owned by agy. Where it doesn't
-offer an account-scoped quota source, Kuvo says that its usage isn't
-readable on this computer yet. Live verification needs a signed-in test
-account or the user's confirmation; no real credential was used for these tests.
-Until agy supplies its maker account identity, Kuvo cannot safely merge an
-opaque agy sign-in across computers. Claude Code still owns its sign-in;
-its idle grant check does not launch a CLI solely for a reset deadline. A limits feed opened by a client can request a full reading when a known account has no reading, only turn data or stale limits. On Mac, the provider profile fields known to Claude Code may lag an upgrade; if absent, the native CLI's plan remains a fallback.
+Tests use only stand-in maker replies and scratch homes, never a real credential. A refused
+identity, a missing response field, a stale or reset window, and a duplicate sign-in on two or
+three computers are separate scenarios.

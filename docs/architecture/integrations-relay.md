@@ -57,18 +57,12 @@ conversation's authenticated loopback HTTP connection.
 
 ## Agents
 
-The adapter stand-ins exercise the exact MCP connection each adapter supplies, including
-the generic pair before any app is connected. They establish Kuvo's transport and the
-fallback, not the behavior of a proprietary vendor's in-process tool cache.
-
-| Agent | Previous delivery | Dynamic catalog evidence and fallback |
-| --- | --- | --- |
-| Claude Code | `mcp_set_servers` control message; server map in `claude/thread.rs` | [Claude MCP docs](https://code.claude.com/docs/en/mcp#dynamic-tool-updates) specify live list-change refresh for print/SDK mode; native notification, plus generic pair. |
-| Codex | Thread config `mcp_servers.*` in `codex/thread.rs`; thread start/resume | [Upstream connection manager](https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/connection_manager.rs) has conditional catalog refresh. No guarantee for every pinned version; generic pair. |
-| OpenCode | Generated `config/opencode/opencode.json` and process config in `opencode/server.rs` | [MCP docs](https://opencode.ai/docs/mcp-servers/) specify direct tools and session metadata, not a guarantee for dynamic refresh in every version; generic pair, tested inside a stand-in model turn. |
-| Cursor | `mcpServers` in SDK worker options (`cursor/thread.rs`) | [CLI MCP docs](https://cursor.com/docs/cli/overview) do not establish the SDK's cache behavior; generic pair. |
-| Grok | ACP `session/new` or `session/load` MCP list (`acp/thread.rs`) | [Grok MCP docs](https://docs.grok.com/build/agents-window/mcp) describe restart for changed custom config, not list-change support; generic pair. |
-| Antigravity | Same ACP path | [MCP docs](https://antigravity.google/docs/mcp#lazy-loading-default) describe on-connect schema caching; generic pair. |
+No agent is promised to refresh its tool list live: Claude Code does for print/SDK mode (it
+honours list-change notices); Codex only conditionally; OpenCode, Cursor, Grok and Antigravity
+cache their catalog (Grok and Antigravity restart or cache on connect). So every agent gets the
+generic pair too. The adapter stand-ins exercise the exact MCP connection each adapter supplies,
+including the generic pair before any app is connected; they prove Kuvo's transport and the
+fallback, not a vendor's in-process cache.
 
 The contract does not depend on an agent re-reading a config file, restarting its CLI,
 or refreshing a thread. Notification-aware clients get the individual named tools; clients

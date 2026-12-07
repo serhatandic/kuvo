@@ -83,14 +83,11 @@ limits. That costs us some noise in the totals, never anyone's data. The server 
   at the window's bottom right once the first run (and any What's New) is over, in nothing's way.
   Turn Off (quiet, beside the filled Keep On) sends `enabled: false` and `noted`; Keep On, its × or its time (`note.closesAfterMs`, two
   minutes counted only while the window is in front and the pointer isn't over it) send `noted`,
-  leaving sharing on. Learn more only opens the page. Quit before then, and it's due again. An
-  install from before the note never set `noted`, so it's due there too after the update. A development build of the app shows no note
+  leaving sharing on. Learn more only opens the page. Quit before then, and it's due again. An install that never set `noted` is due too. A development build of the app shows no note
   and sends no events.
 - **The app's two events** go through its own box: `update_now_shown` when the update card shows
   Update Now, and `notification_acted` when a notification is clicked, its `kind` the word the box
   put in the notice (`data.analyticsKind`, from `classify::notification`), left out where none.
-  From this version `blocked` counts as `needs_you` and `ask` as `ask` (both were `other`), in
-  `notification_sent` too.
 - **Who started a turn** is said where its message is handed over (a wake-up, a bot's group, an
   agent's letter, a start another computer's agent asked for, a turn taken up again): the
   hand-over marks the conversation and the turn takes the mark (`kuvo_telemetry::origins`);

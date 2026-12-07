@@ -4,7 +4,7 @@
     "kuvo/named": "No desktop caller; the merged session and bot lists supply mentions.",
     "this box's sign-ins, listed": "No desktop caller of kuvo/accounts/credentials; Accounts uses its catalog instead.",
     "a session at a glance: those named that the box has, and none named refused": "No desktop caller of kuvo/sessions/glance.",
-    "phone pairing and message decoration": "The phone app is retired (rust-box.md, section 5)."
+    "phone pairing and message decoration": "The phone app is retired."
   },
   "scenarios": [
     {
