@@ -223,17 +223,18 @@ public static class F {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr w, StringBuilder text, int most);
   public static uint Of(IntPtr w) { uint id; GetWindowThreadProcessId(w, out id); return id; }
-  // Whether a visible window called Kuvo is above this one.
-  public static bool Covered(IntPtr own) {
+  // The process whose visible window called Kuvo is above this one; 0 for none.
+  public static uint Covered(IntPtr own) {
     for (var w = GetWindow(own, 3); w != IntPtr.Zero; w = GetWindow(w, 3)) {
       var text = new StringBuilder(64); GetWindowText(w, text, 64);
-      if (IsWindowVisible(w) && text.ToString() == "Kuvo") return true;
+      if (IsWindowVisible(w) && text.ToString() == "Kuvo") return Of(w);
     }
-    return false;
+    return 0;
   }
 }
 '@
 [F]::ShowWindow((Get-Process -Id ${pid}).MainWindowHandle, 3) | Out-Null
+Start-Sleep 2
 $form = New-Object Windows.Forms.Form -Property @{ Text = 'In front'; Width = 900; Height = 600; StartPosition = 'CenterScreen' }
 $timer = New-Object Windows.Forms.Timer -Property @{ Interval = 100 }
 $script:began = $false
@@ -245,7 +246,8 @@ $timer.Add_Tick({
     return
   }
   $front = [F]::GetForegroundWindow()
-  if ($front -ne $form.Handle -or [F]::Covered($form.Handle)) { Add-Content -LiteralPath $env:ITS_LOG "$([F]::Of($front)) $([F]::Covered($form.Handle))" }
+  $covered = [F]::Covered($form.Handle)
+  if ($front -ne $form.Handle -or $covered) { Add-Content -LiteralPath $env:ITS_LOG "$(Get-Date -Format o) in front: $(if ($front -eq $form.Handle) { 'the test' } else { "process $([F]::Of($front))" }), covered by $covered" }
 })
 $timer.Start()
 [Windows.Forms.Application]::Run($form)`], { env: { ...process.env, ITS_LOG: noted, ITS_READY: ready }, stdio: ["ignore", "ignore", "inherit"] });
@@ -272,7 +274,9 @@ test("behind another window it restarts at once, stays behind, and fills the scr
   box = await pc.on(second);
   await pc.becomes(second);
   const switched = Date.now();
+  t.diagnostic(`${new Date().toISOString()} switched; process ${one.pid} is ${first}`);
   one = await pc.opens(second);
+  t.diagnostic(`${new Date().toISOString()} process ${one.pid} is ${second}`);
   t.diagnostic(`it restarted ${Math.round((Date.now() - switched) / 1000)} s after the switch`);
   await settled(pc, `${second} says that it's open`);
   await pause(3000);
