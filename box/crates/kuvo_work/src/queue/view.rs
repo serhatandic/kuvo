@@ -116,7 +116,7 @@ impl Query {
         if self.search.is_empty() {
             return true;
         }
-        let mut fields = vec![item.title.clone(), item.body.clone()];
+        let mut fields = vec![item.title.clone(), item.body.to_string()];
         fields.extend(item.number.map(|number| format!("#{number}")));
         fields.extend(number_aliases(item).iter().map(|alias| {
             format!(
@@ -808,7 +808,7 @@ pub(super) fn detail(
     );
     let index = item.saved.get("mentionIndex").unwrap_or(&Value::Null);
     row["body"] = json!(item.body);
-    let mut notes = item.notes.clone();
+    let mut notes = (*item.notes).clone();
     super::items::notes::identify(
         &item.id,
         &mut notes,

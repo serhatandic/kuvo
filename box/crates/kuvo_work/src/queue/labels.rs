@@ -16,7 +16,7 @@ use kuvo_server::{Access, Caller, Refusal, Registry, RouteReply};
 use kuvo_setup::{QueueLabel, QueueLabelLibrary, QueueSetup, SetupHandle};
 use kuvo_store::{
     format::Fields,
-    locks::{OnBusy, OwnedLock, StaleLock},
+    locks::{OnBusy, StaleLock},
 };
 use serde_json::{Value, json};
 use std::{collections::HashSet, path::PathBuf, time::Duration};
@@ -322,7 +322,7 @@ fn strip_as(store: &Store, removed: &[String], actor: Option<&Value>) -> Result<
         return Ok(());
     }
     migration::migrate(&store.root)?;
-    let _queues = store::exclusive(&store.root.join(".lock"), Duration::from_secs(3))?;
+    let _queues = store::QueueLock::take(&store.root, Duration::from_secs(3))?;
     super::copies::files::recover_transition(store)?;
     strip_locked(store, removed, actor)
 }
@@ -348,9 +348,9 @@ fn owner_documents(store: &Store) -> Result<OwnerDocuments, Error> {
     Ok(documents)
 }
 
-async fn prepare_strip(store: Store) -> Result<(OwnedLock, OwnerDocuments), Refusal> {
+async fn prepare_strip(store: Store) -> Result<(store::QueueLock, OwnerDocuments), Refusal> {
     super::routes::blocking(move || {
-        let guard = store::exclusive(&store.root.join(".lock"), Duration::from_secs(3))?;
+        let guard = store::QueueLock::take(&store.root, Duration::from_secs(3))?;
         super::copies::files::recover_transition(&store)?;
         let documents = owner_documents(&store)?;
         Ok((guard, documents))

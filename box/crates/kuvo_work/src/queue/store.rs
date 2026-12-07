@@ -33,6 +33,7 @@ pub(super) enum Error {
     Busy,
 }
 
+#[cfg(test)]
 pub(super) fn exclusive(
     path: &Path,
     wait: std::time::Duration,
@@ -46,6 +47,75 @@ pub(super) fn exclusive(
         }
         error
     })
+}
+
+/// The queue's writer lock (`.lock`), held while its files are changed. One held a second or more
+/// is logged with what held it, for how long and how many queue files it read meanwhile.
+#[must_use]
+pub(crate) struct QueueLock {
+    _file: kuvo_store::locks::LineLock,
+    root: PathBuf,
+    hold: u64,
+    since: std::time::Instant,
+    by: &'static std::panic::Location<'static>,
+    reads: u64,
+}
+
+impl QueueLock {
+    #[track_caller]
+    pub(super) fn take(root: &Path, wait: std::time::Duration) -> io::Result<Self> {
+        Self::take_by(root, wait, std::panic::Location::caller())
+    }
+
+    pub(super) fn take_by(root: &Path, wait: std::time::Duration, by: &'static std::panic::Location<'static>) -> io::Result<Self> {
+        let file = kuvo_store::locks::LineLock::acquire(&root.join(".lock"), wait).map_err(|error| {
+            if error.kind() == io::ErrorKind::WouldBlock {
+                return io::Error::new(io::ErrorKind::WouldBlock, "Kuvo Code is updating its link. Try again in a moment.");
+            }
+            error
+        })?;
+        let hold = super::memory::hold(root);
+        Ok(Self { _file: file, root: root.to_owned(), hold, since: std::time::Instant::now(), by, reads: reads() })
+    }
+}
+
+impl Drop for QueueLock {
+    fn drop(&mut self) {
+        super::memory::release(&self.root, self.hold);
+        let held = self.since.elapsed();
+        if held >= *LONG_HOLD {
+            eprintln!(
+                "{} Work Queue: held for {:.3} s by {}:{} ({} queue files read meanwhile).",
+                jiff::Timestamp::now().round(jiff::Unit::Millisecond).unwrap_or_else(|_| jiff::Timestamp::now()),
+                held.as_secs_f64(),
+                self.by.file(),
+                self.by.line(),
+                reads().saturating_sub(self.reads),
+            );
+        }
+    }
+}
+
+/// How long a hold is before it's logged: a second (every hold, with `KUVO_TEST_QUEUE_HOLDS` set,
+/// for a test that measures them).
+static LONG_HOLD: std::sync::LazyLock<std::time::Duration> = std::sync::LazyLock::new(|| {
+    if std::env::var_os("KUVO_TEST_QUEUE_HOLDS").is_some() {
+        std::time::Duration::ZERO
+    } else {
+        std::time::Duration::from_secs(1)
+    }
+});
+
+/// Queue files (owner headers and items) this program read from disk.
+static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(super) fn reads() -> u64 {
+    READS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A queue file is read from disk.
+pub(super) fn read_one() {
+    READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[derive(Clone)]
@@ -125,7 +195,15 @@ impl Drop for TransitionGuard<'_> {
 /// All the items as `items` gives them, with the Work Queue writes made here and the stamps of the
 /// files when they were read. (The count catches a file written again within one tick of the
 /// file system's clock into an inode just freed, with its old size: a stamp alone can't.)
-type Parsed = ((u64, Vec<(PathBuf, files::FileStamp)>), Arc<Vec<Item>>);
+struct Parsed {
+    /// The folder's version (`memory::list`) they were made at.
+    version: u64,
+    all: Arc<Vec<Item>>,
+    /// The rows they were made of, by owner, in order.
+    rows: Vec<(Arc<str>, Arc<super::storage::Row>)>,
+    /// No ID is in two of them.
+    unique: bool,
+}
 
 /// The Work Queue writes this program made.
 static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -345,23 +423,20 @@ impl Store {
         pending: Option<&Folder>,
     ) -> Result<Arc<Vec<Item>>, Error> {
         if let Some(pending) = pending {
-            // (Not kept with the folder's stamps: its files change as it's written. `PendingRead`
+            // (Not kept with the folder's version: its files change as it's written. `PendingRead`
             // keeps it for the journal.)
-            return Ok(Arc::new(Self::items_of(Self::pending_owners(queues, pending)?, on_main)));
+            return Ok(Arc::new(Self::items_of(Self::pending_items(queues, pending)?, on_main)));
         }
-        let files = queue_files_checked(queues)?;
-        // (Stamped before they're read: a change while reading shows as a new stamp next time.)
-        let writes = WRITES.load(std::sync::atomic::Ordering::Acquire);
-        let stamps = files.iter()
-            .map(|file| Some((file.clone(), files::file_stamp(file).ok().flatten()?)))
-            .collect::<Option<Vec<_>>>()
-            .map(|stamps| (writes, stamps));
-        if let (Some(stamps), Some((kept, all))) = (&stamps, &*cache.lock().expect("Work Queue items"))
-            && stamps == kept
+        // (Made again only once the folder's files changed, and then by one reader, the others
+        // waiting for it: each item as kept, read once, the ones that didn't change moved over.)
+        let mut kept = cache.lock().expect("Work Queue items");
+        let (files, version) = super::memory::list(queues)?;
+        if let Some(parsed) = &*kept
+            && parsed.version == version
         {
-            return Ok(all.clone());
+            return Ok(parsed.all.clone());
         }
-        let mut owners = Vec::new();
+        let mut rows = Vec::new();
         for file in super::storage::owner_paths(files)? {
             let Some(owner) = file
                 .file_stem()
@@ -370,26 +445,79 @@ impl Store {
             else {
                 continue;
             };
-            let Some(mut fields) = read_owner_fields(&file, owner)? else {
+            let Some(owned) = super::storage::owner_rows(&file, owner)? else {
                 continue;
             };
-            let rows = match fields.remove("items") {
-                Some(Value::Array(rows)) => rows,
-                _ => Vec::new(),
-            };
-            owners.push((owner.to_owned(), rows));
+            let owner: Arc<str> = owner.into();
+            rows.extend(owned.into_iter().map(|row| (owner.clone(), row)));
         }
-        let all = Arc::new(Self::items_of(owners, on_main));
-        *cache.lock().expect("Work Queue items") = stamps.map(|stamps| (stamps, all.clone()));
+        let mut ids = HashSet::with_capacity(rows.len());
+        let unique = rows.iter().all(|(_, row)| row.value["id"].as_str().is_none_or(|id| ids.insert(id)));
+        drop(ids);
+        let all = Arc::new(match kept.take() {
+            Some(before) if unique => Self::items_again(before, &rows, on_main),
+            _ => Self::items_of(Self::owned_items(&rows), on_main),
+        });
+        *kept = Some(Parsed { version, all: all.clone(), rows, unique });
         Ok(all)
     }
 
-    /// Each queue's rows once a pending journal is applied, in the order its files will be read
-    /// then. The files it rewrites aren't read: they may be half way there.
-    fn pending_owners(queues: &Path, pending: &Folder) -> Result<Vec<(String, Vec<Value>)>, Error> {
-        let mut owners: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    /// Whether no item ID is in two rows of this computer's own queues as they are now, where
+    /// that's known from what's kept (`shared_items` made since they last changed).
+    pub(crate) fn own_ids_unique(&self) -> Option<bool> {
+        let kept = self.parsed.lock().ok()?;
+        let parsed = kept.as_ref()?;
+        let (_, version) = super::memory::list(&self.root.join("queues")).ok()?;
+        (parsed.version == version).then_some(parsed.unique)
+    }
+
+    /// The items of `rows`, as kept (`storage::Row::item`), by owner.
+    fn owned_items(rows: &[(Arc<str>, Arc<super::storage::Row>)]) -> Vec<(String, Vec<Item>)> {
+        let mut owners: Vec<(String, Vec<Item>)> = Vec::new();
+        for (owner, row) in rows {
+            if owners.last().is_none_or(|(last, _)| **last != **owner) {
+                owners.push((owner.to_string(), Vec::new()));
+            }
+            if let Some(item) = row.item(owner) {
+                owners.last_mut().expect("an owner").1.push(item.clone());
+            }
+        }
+        owners
+    }
+
+    /// `rows`' items (each ID in one row), as `items_of` makes them, from `before`: an item whose
+    /// row didn't change is moved over rather than copied. (With `before` shared with a reader, or
+    /// made with an ID in two rows, they're all made again.)
+    fn items_again(before: Parsed, rows: &[(Arc<str>, Arc<super::storage::Row>)], on_main: bool) -> Vec<Item> {
+        let Parsed { all, rows: was, .. } = before;
+        if all.len() != was.len() {
+            return Self::items_of(Self::owned_items(rows), on_main);
+        }
+        let Ok(all) = Arc::try_unwrap(all) else {
+            return Self::items_of(Self::owned_items(rows), on_main);
+        };
+        let mut moved: HashMap<*const super::storage::Row, (Arc<str>, Item)> = was.into_iter()
+            .zip(all)
+            .map(|((owner, row), item)| (Arc::as_ptr(&row), (owner, item)))
+            .collect();
+        rows.iter()
+            .filter_map(|(owner, row)| match moved.remove(&Arc::as_ptr(row)) {
+                Some((was, item)) if was == *owner => Some(item),
+                _ => row.item(owner).cloned().map(|mut item| {
+                    item.on_main = on_main;
+                    item
+                }),
+            })
+            .collect()
+    }
+
+    /// Each queue's items once a pending journal is applied, in the order its files will be read
+    /// then. The files it rewrites aren't read (they may be half way there): its rows are.
+    fn pending_items(queues: &Path, pending: &Folder) -> Result<Vec<(String, Vec<Item>)>, Error> {
+        let read = |owner: &str, rows: &[Value]| rows.iter().filter_map(|row| Item::read(owner, row)).collect::<Vec<_>>();
+        let mut owners: BTreeMap<String, Vec<Item>> = BTreeMap::new();
         if let Folder::Exactly(rows) = pending {
-            owners.extend(rows.iter().filter(|(_, rows)| !rows.is_empty()).map(|(owner, rows)| (owner.clone(), rows.clone())));
+            owners.extend(rows.iter().filter(|(_, rows)| !rows.is_empty()).map(|(owner, rows)| (owner.clone(), read(owner, rows))));
             return Ok(owners.into_iter().collect());
         }
         let touched = |owner: &str| -> Option<BTreeSet<String>> {
@@ -398,7 +526,7 @@ impl Store {
             Some(patch.put.iter().filter_map(|row| row["id"].as_str()).map(str::to_owned)
                 .chain(patch.remove.iter().cloned()).collect())
         };
-        for file in super::storage::owner_paths(queue_files_checked(queues)?)? {
+        for file in super::storage::owner_paths(queue_files_kept(queues)?)? {
             let Some(owner) = file.file_stem().and_then(|name| name.to_str()).filter(|name| owner_id(name)) else {
                 continue;
             };
@@ -406,22 +534,21 @@ impl Store {
                 continue;
             }
             let skip = touched(owner).unwrap_or_default();
-            let Some(mut fields) = super::storage::read_owner_except(&file, owner, &skip)? else {
+            let Some(rows) = super::storage::owner_rows_except(&file, owner, &skip)? else {
                 continue;
             };
-            let mut rows = match fields.remove("items") {
-                Some(Value::Array(rows)) => rows,
-                _ => Vec::new(),
-            };
             // (A legacy file's own rows: its item files are all made new.)
-            rows.retain(|row| !row["id"].as_str().is_some_and(|id| skip.contains(id)));
-            owners.insert(owner.to_owned(), rows);
+            let items = rows.iter()
+                .filter(|row| !row.value["id"].as_str().is_some_and(|id| skip.contains(id)))
+                .filter_map(|row| row.item(owner).cloned())
+                .collect();
+            owners.insert(owner.to_owned(), items);
         }
         match pending {
             Folder::Owners(changes) => {
                 for (owner, rows) in changes {
                     if !rows.is_empty() {
-                        owners.insert(owner.clone(), rows.clone());
+                        owners.insert(owner.clone(), read(owner, rows));
                     }
                 }
             }
@@ -431,10 +558,10 @@ impl Store {
                     if patch.put.is_empty() && !owners.contains_key(owner) {
                         continue;
                     }
-                    let rows = owners.entry(owner.clone()).or_default();
-                    rows.extend(patch.put.iter().cloned());
+                    let items = owners.entry(owner.clone()).or_default();
+                    items.extend(read(owner, &patch.put));
                     // (One file per item, read in the order of their names.)
-                    rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+                    items.sort_by(|a, b| a.id.cmp(&b.id));
                 }
             }
             Folder::Exactly(_) => {}
@@ -444,12 +571,12 @@ impl Store {
 
     /// Items of each queue's rows, the first of an ID in a queue, and the last changed of one in
     /// two queues.
-    fn items_of(owners: Vec<(String, Vec<Value>)>, on_main: bool) -> Vec<Item> {
+    fn items_of(owners: Vec<(String, Vec<Item>)>, on_main: bool) -> Vec<Item> {
         let mut items: Vec<Option<Item>> = Vec::new();
         let mut positions: HashMap<String, usize> = HashMap::new();
-        for (owner, rows) in &owners {
+        for (_, rows) in owners {
             let mut seen = HashSet::new();
-            for mut item in rows.iter().filter_map(|value| Item::read(owner, value)) {
+            for mut item in rows {
                 if !seen.insert(item.id.clone()) {
                     continue;
                 }
@@ -469,6 +596,16 @@ impl Store {
         }
         items.into_iter().flatten().collect()
     }
+}
+
+/// A row's stable fingerprint, unlike DefaultHasher, even across new builds.
+pub(super) fn fingerprint(owner: &str, item: &impl Serialize) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(owner.as_bytes());
+    hasher.update([0]);
+    hasher.update(serde_json::to_vec(item).expect("serializing a saved JSON item"));
+    kuvo_wire::keys::encode(&hasher.finalize())
 }
 
 /// When an item last changed: its last edit, or its deletion.
@@ -525,12 +662,14 @@ pub(super) fn who(value: &Value) -> Option<Value> {
 }
 
 #[derive(Clone)]
+/// (Its large parts are shared by its copies, so a list of every item is copied cheaply: each is
+/// copied whole only where it's changed, `Arc::make_mut`.)
 pub(super) struct Item {
     pub id: String,
     pub number: Option<f64>,
     pub owner: String,
     pub title: String,
-    pub body: String,
+    pub body: Arc<str>,
     pub status: String,
     pub order: f64,
     pub priority: String,
@@ -538,17 +677,20 @@ pub(super) struct Item {
     pub created: Stamp,
     pub updated: Stamp,
     pub removed: Option<Stamp>,
-    pub notes: Vec<Value>,
-    pub events: Vec<Value>,
+    pub notes: Arc<Vec<Value>>,
+    pub events: Arc<Vec<Value>>,
     pub files: Vec<Value>,
     pub links: Vec<Value>,
     pub sessions: Vec<Value>,
     pub handed: Vec<Value>,
-    pub saved: Fields,
+    pub saved: Arc<Fields>,
     /// A read copy of the main computer's item: changed through the main (`copies`).
     pub on_main: bool,
     /// A change made here waits for the main to take it (`copies::waiting`).
     pub waiting: bool,
+    /// Its fingerprint (`fingerprint`), made once for the saved fields it was read with (named
+    /// by their address) and shared with each copy of it.
+    pub(super) digest: Arc<std::sync::OnceLock<(usize, String)>>,
 }
 
 impl Item {
@@ -621,7 +763,7 @@ impl Item {
             created,
             updated,
             removed,
-            events,
+            events: Arc::new(events),
             body: value["body"].as_str().unwrap_or_default().into(),
             order: value["order"].as_f64().unwrap_or_default(),
             priority: value["priority"]
@@ -629,9 +771,9 @@ impl Item {
                 .filter(|id| status::PRIORITIES.iter().any(|priority| priority.id == *id))
                 .unwrap_or("normal")
                 .into(),
-            notes: list("notes", |entry| {
+            notes: Arc::new(list("notes", |entry| {
                 entry["at"].is_number() && entry["text"].is_string() && who(&entry["by"]).is_some()
-            }),
+            })),
             files: list("files", |entry| {
                 entry["name"].as_str().is_some_and(file_name) && entry["size"].is_number()
             })
@@ -652,30 +794,32 @@ impl Item {
             handed: list("handed", |entry| {
                 entry["from"].is_string() && entry["to"].is_string()
             }),
-            saved: saved.clone(),
+            saved: Arc::new(saved.clone()),
             on_main: false,
             waiting: false,
+            digest: Arc::default(),
         })
     }
 
     /// A changed queue writes the same checked fields it reads, keeping newer fields.
     pub(super) fn normalized(mut self) -> Value {
+        let mut saved = Arc::unwrap_or_clone(std::mem::take(&mut self.saved));
         for (key, value) in [
             ("id", self.id.into()),
             ("owner", self.owner.into()),
             ("title", self.title.into()),
-            ("body", self.body.into()),
+            ("body", Value::from(&*self.body)),
             ("status", self.status.into()),
             ("order", self.order.into()),
             ("labels", self.labels.into()),
-            ("notes", self.notes.into()),
+            ("notes", Arc::unwrap_or_clone(self.notes).into()),
             ("files", self.files.into()),
             ("links", self.links.into()),
             ("sessions", self.sessions.into()),
             ("created", json!(self.created)),
             ("updated", json!(self.updated)),
         ] {
-            self.saved.insert(key.into(), value);
+            saved.insert(key.into(), value);
         }
         let number = self.number.map(Value::from);
         let priority = (self.priority != "normal").then(|| self.priority.into());
@@ -687,16 +831,16 @@ impl Item {
             ("category", None),
         ] {
             if let Some(value) = value {
-                self.saved.insert(key.into(), value);
+                saved.insert(key.into(), value);
             } else {
-                self.saved.remove(key);
+                saved.remove(key);
             }
         }
-        for (key, checked) in [("events", self.events), ("handed", self.handed)] {
-            if self.saved.get(key).is_some_and(Value::is_array) {
-                self.saved.insert(key.into(), checked.into());
+        for (key, checked) in [("events", Arc::unwrap_or_clone(self.events)), ("handed", self.handed)] {
+            if saved.get(key).is_some_and(Value::is_array) {
+                saved.insert(key.into(), checked.into());
             } else {
-                self.saved.remove(key);
+                saved.remove(key);
             }
         }
         for name in ["wanted", "importedAs"] {
@@ -705,30 +849,27 @@ impl Item {
                 .get(name)
                 .is_some_and(|value| positive_integer(value).is_none())
             {
-                self.saved.remove(name);
+                saved.remove(name);
             }
         }
         for name in ["backGranted", "stays"] {
-            if self.saved.get(name).is_some_and(|value| *value != true) {
-                self.saved.remove(name);
+            if saved.get(name).is_some_and(|value| *value != true) {
+                saved.remove(name);
             }
         }
-        if self
-            .saved
+        if saved
             .get("doneAt")
             .is_some_and(|value| !value.is_number())
         {
-            self.saved.remove("doneAt");
+            saved.remove("doneAt");
         }
-        if self
-            .saved
+        if saved
             .get("handedBy")
             .is_some_and(|value| !value.as_str().is_some_and(owner_id))
         {
-            self.saved.remove("handedBy");
+            saved.remove("handedBy");
         }
-        if let Some(fields) = self
-            .saved
+        if let Some(fields) = saved
             .get_mut("progress")
             .and_then(Value::as_object_mut)
         {
@@ -736,16 +877,29 @@ impl Item {
                 (key == "note" && value.is_string()) || (key == "value" && value.is_number())
             });
         } else {
-            self.saved.remove("progress");
+            saved.remove("progress");
         }
-        if self
-            .saved
+        if saved
             .get("source")
             .is_some_and(|source| !source["kind"].is_string() || !source["ref"].is_string())
         {
-            self.saved.remove("source");
+            saved.remove("source");
         }
-        Value::Object(self.saved)
+        Value::Object(saved)
+    }
+
+    /// Its fingerprint as the main counts it for its copies (`copies::publish`): made once for
+    /// the fields it was read with, again for a copy whose fields were changed since.
+    pub(super) fn digest(&self) -> String {
+        let fields = Arc::as_ptr(&self.saved) as usize;
+        if let Some((made, digest)) = self.digest.get()
+            && *made == fields
+        {
+            return digest.clone();
+        }
+        let digest = fingerprint(&self.owner, &*self.saved);
+        let _ = self.digest.set((fields, digest.clone()));
+        digest
     }
 
     pub fn source(&self) -> Option<&Value> {
@@ -836,6 +990,11 @@ pub(super) fn queue_files(folder: &Path) -> Vec<PathBuf> {
     queue_files_checked(folder).unwrap_or_default()
 }
 
+/// A queue folder's files (`queues`, `copy/queues`), as kept in memory (`memory`).
+pub(super) fn queue_files_kept(folder: &Path) -> Result<Vec<PathBuf>, Error> {
+    Ok(super::memory::list(folder)?.0)
+}
+
 pub(super) fn queue_files_checked(folder: &Path) -> io::Result<Vec<PathBuf>> {
     let mut names = files::list_checked(folder)?;
     names.retain(|name| name.to_str().is_some_and(|name| name.ends_with(".json")));
@@ -860,9 +1019,9 @@ pub(super) fn read(path: &Path, schema: ObjectFormat) -> Result<Option<Fields>, 
 pub(super) fn write(path: &Path, schema: ObjectFormat, fields: Fields) -> io::Result<()> {
     // (Counted before, so a read meanwhile is read again; told after, once it's there to read.)
     WRITES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    files::write_atomic(path, &serde_json::to_vec(&schema.encode(fields))?)?;
-    wrote();
-    Ok(())
+    let written = files::write_atomic(path, &serde_json::to_vec(&schema.encode(fields))?);
+    wrote_files([path]);
+    written
 }
 
 /// Each Work Queue write this program made, as it's made: for what follows the queue, the copy of
@@ -875,8 +1034,20 @@ pub(super) fn writing() {
     WRITES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
-/// A queue file is written here: items are read again.
+/// Queue files are written here, without saying which: every file is checked again.
 pub(super) fn wrote() {
+    super::memory::unnamed();
+    wrote_state();
+}
+
+/// The queue files at `paths` were written or removed here: read again (`memory`).
+pub(super) fn wrote_files<'a>(paths: impl IntoIterator<Item = &'a Path>) {
+    super::memory::written(paths);
+    wrote_state();
+}
+
+/// A file of the queue's beside its items (a journal, a mark) is written here.
+pub(super) fn wrote_state() {
     let count = WRITES.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
     WRITTEN.send_replace(count);
 }
@@ -884,4 +1055,44 @@ pub(super) fn wrote() {
 /// Told of each Work Queue write this program makes from now.
 pub(super) fn writes() -> tokio::sync::watch::Receiver<u64> {
     WRITTEN.subscribe()
+}
+
+#[cfg(test)]
+mod costs {
+    use super::*;
+
+    /// What the in-memory steps of a change cost at a queue's sizes: run by hand.
+    #[test]
+    #[ignore = "a measurement: run by hand"]
+    fn measure_in_memory_steps() {
+        for count in [150usize, 1_500, 6_000] {
+            let word = "measured ";
+            let rows: Vec<Value> = (0..count).map(|i| {
+                let user = json!({"user":true});
+                let agent = json!({"session":"ses_generated","name":"Generated work"});
+                json!({
+                    "id":format!("wqi_{i:020}"), "number":i + 1, "owner":"usr_you", "title":format!("Generated item {i}"),
+                    "body":word.repeat(170), "status":"todo", "order":i, "labels":[],
+                    "notes":(0..3).map(|n| json!({"at":n,"by":if n % 2 == 0 { &user } else { &agent },"text":word.repeat(35)})).collect::<Vec<_>>(),
+                    "events":(0..10).map(|n| json!({"at":n,"by":&agent,"kind":"moved","from":"todo","to":"in-progress"})).collect::<Vec<_>>(),
+                    "links":[{"url":format!("https://example.com/work/{i}")}],
+                    "sessions":[{"session":"ses_generated","since":1}],
+                    "created":{"at":1,"by":&user}, "updated":{"at":1,"by":&user},
+                })
+            }).collect();
+            let bytes: Vec<Vec<u8>> = rows.iter().map(|row| serde_json::to_vec(&json!({"formatVersion":1,"owner":"usr_you","items":[row]})).unwrap()).collect();
+            let time = |what: &str, work: &mut dyn FnMut()| {
+                let started = std::time::Instant::now();
+                for _ in 0..5 { work(); }
+                eprintln!("{count:>5} items: {what:<28} {:>8.2} ms", started.elapsed().as_secs_f64() * 1e3 / 5.0);
+            };
+            time("parse every file", &mut || { std::hint::black_box(bytes.iter().map(|b| serde_json::from_slice::<Value>(b).unwrap()).count()); });
+            let items: Vec<Item> = rows.iter().filter_map(|row| Item::read("usr_you", row)).collect();
+            time("Item::read of every row", &mut || { std::hint::black_box(rows.iter().filter_map(|row| Item::read("usr_you", row)).count()); });
+            time("clone every row", &mut || { std::hint::black_box(rows.clone()); });
+            time("clone every Item", &mut || { std::hint::black_box(items.clone()); });
+            time("compare every row", &mut || { std::hint::black_box(rows == rows.clone()); });
+            time("hash every item", &mut || { std::hint::black_box(items.iter().map(|item| fingerprint(&item.owner, &*item.saved)).count()); });
+        }
+    }
 }

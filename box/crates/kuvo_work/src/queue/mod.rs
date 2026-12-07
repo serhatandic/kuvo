@@ -9,6 +9,7 @@ mod github;
 pub use github::session_prs;
 mod items;
 mod labels;
+mod memory;
 mod mentions;
 
 mod migration;

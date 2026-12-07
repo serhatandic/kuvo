@@ -192,7 +192,7 @@ impl Writer {
                 });
             }
             let value = if let Some(item) = item {
-                let mut row = Value::Object(item.saved.clone());
+                let mut row = Value::Object((*item.saved).clone());
                 let history = writer.revisions.observe_item(&mut row, &item.id, None);
                 row["offlineEdits"] = json!(history);
                 if row.as_object() != Some(&item.saved) {
@@ -214,7 +214,7 @@ impl Writer {
 
     fn save_edit_row(&self, owner: &str, id: &str, row: Value, now: i64) -> Result<(), Refusal> {
         let mut document = self.read_owner(owner, now)?;
-        if let Some(item) = document.items.iter_mut().find(|item| item["id"] == id) {
+        if let Some(item) = document.items.find_mut(|item| item["id"] == id) {
             *item = row;
         } else {
             document.items.push(row);

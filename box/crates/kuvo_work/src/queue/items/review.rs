@@ -103,7 +103,7 @@ impl Writer {
         let source = Store::new(&recovered.join("home"));
         item.files = super::super::attachments::restore_files(&source, &self.store, &item)
             .map_err(internal)?;
-        item.saved.remove("handing");
+        Arc::make_mut(&mut item.saved).remove("handing");
         let owner = item.owner.clone();
         let mut row = item.normalized();
         row["restoreReview"] = marker.into();

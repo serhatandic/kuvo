@@ -83,8 +83,10 @@ struct MainSide {
     /// Each item as last sent: its hash.
     sent: HashMap<String, String>,
     // The store shares the parsed rows until the files change. An unchanged
-    // exchange round need not hash or clone the whole queue.
-    items: Option<Arc<Vec<Item>>>,
+    // exchange round need not hash or clone the whole queue. (Not held: the store moves
+    // what didn't change into its next list rather than copy it, as long as no one holds this
+    // one. Its allocation stays while this does, so its address names it.)
+    items: Option<std::sync::Weak<Vec<Item>>>,
     history: VecDeque<Delta>,
     full_offers: HashMap<ComputerKey, Offer>,
     said: i64,
@@ -160,7 +162,7 @@ struct Inner {
     peers: Reader,
     outbox: Outbox,
     /// The queue's writer lock: held while the copy and the queue trade places.
-    lock: Box<dyn Fn() -> Result<kuvo_store::locks::OwnedLock, Error> + Send + Sync>,
+    lock: Box<dyn Fn(&'static std::panic::Location<'static>) -> Result<super::store::QueueLock, Error> + Send + Sync>,
     main: tokio::sync::Mutex<MainSide>,
     member: tokio::sync::Mutex<MemberSide>,
     /// What each member said it holds: (term, seq).
@@ -168,13 +170,7 @@ struct Inner {
 }
 
 fn hash(owner: &str, item: &impl serde::Serialize) -> String {
-    // A stable fingerprint, unlike DefaultHasher, even across new builds.
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(owner.as_bytes());
-    hasher.update([0]);
-    hasher.update(serde_json::to_vec(item).expect("serializing a saved JSON item"));
-    kuvo_wire::keys::encode(&hasher.finalize())
+    super::store::fingerprint(owner, item)
 }
 
 fn rows_of(value: &Value) -> Result<Vec<Row>, Error> {
@@ -191,7 +187,7 @@ impl Copies {
         setup: SetupHandle,
         peers: Reader,
         relay: Option<RelayHandle>,
-        lock: impl Fn() -> Result<kuvo_store::locks::OwnedLock, Error> + Send + Sync + 'static,
+        lock: impl Fn(&'static std::panic::Location<'static>) -> Result<super::store::QueueLock, Error> + Send + Sync + 'static,
     ) -> Self {
         Self(Arc::new(Inner {
             store,
@@ -312,11 +308,14 @@ impl Copies {
             .unwrap_or_default()
     }
 
-    async fn lock(&self) -> Result<kuvo_store::locks::OwnedLock, Error> {
-        let copies = self.clone();
-        tokio::task::spawn_blocking(move || (copies.0.lock)())
-            .await
-            .map_err(io::Error::other)?
+    #[track_caller]
+    fn lock(&self) -> impl std::future::Future<Output = Result<super::store::QueueLock, Error>> + Send + 'static {
+        let (copies, by) = (self.clone(), std::panic::Location::caller());
+        async move {
+            tokio::task::spawn_blocking(move || (copies.0.lock)(by))
+                .await
+                .map_err(io::Error::other)?
+        }
     }
 
     async fn blocking<T: Send + 'static>(
@@ -442,7 +441,7 @@ impl Copies {
                 let mark = MainMark { setup: setup.into(), term, seq, ready: true };
                 let counted = sent.clone();
                 self.blocking(move |store| files::write_counted(store, &mark, counted)).await?;
-                *main = MainSide { setup: setup.into(), term, seq, sent, items: Some(items), ..MainSide::default() };
+                *main = MainSide { setup: setup.into(), term, seq, sent, items: Some(Arc::downgrade(&items)), ..MainSide::default() };
                 drop(guard);
                 let at = json!({"copyAt":{"setup":setup,"term":term,"seq":seq}});
                 for (_, host) in self.online() {
@@ -452,21 +451,22 @@ impl Copies {
             }
         }
         let items = self.blocking(Store::shared_items).await?;
-        if main.items.as_ref().is_some_and(|before| Arc::ptr_eq(before, &items)) {
+        if main.items.as_ref().is_some_and(|before| std::ptr::eq(before.as_ptr(), Arc::as_ptr(&items))) {
             return Ok(main.seq);
         }
         let mut current = HashMap::new();
         let mut changed = Vec::new();
         for item in items.iter() {
-            let hashed = hash(&item.owner, &item.saved);
+            // (Made once for each row as it's kept: a change hashes only what it changed.)
+            let hashed = item.digest();
             if main.sent.get(&item.id) != Some(&hashed) {
-                changed.push(Row { owner: item.owner.clone(), item: Value::Object(item.saved.clone()) });
+                changed.push(Row { owner: item.owner.clone(), item: Value::Object((*item.saved).clone()) });
             }
             current.insert(item.id.clone(), hashed);
         }
         let gone: Vec<String> = main.sent.keys().filter(|id| !current.contains_key(*id)).cloned().collect();
         if changed.is_empty() && gone.is_empty() {
-            main.items = Some(items);
+            main.items = Some(Arc::downgrade(&items));
             return Ok(main.seq);
         }
         let delta = Delta { seq: main.seq + 1, base: main.seq, rows: changed, gone };
@@ -474,7 +474,7 @@ impl Copies {
         let counted = current.clone();
         self.blocking(move |store| files::write_counted(store, &mark, counted)).await?;
         main.sent = current;
-        main.items = Some(items);
+        main.items = Some(Arc::downgrade(&items));
         main.seq = delta.seq;
         main.history.push_back(delta.clone());
         while main.history.len() > HISTORY {
@@ -853,8 +853,9 @@ impl Copies {
         if main.full_offers.get(&from).is_some_and(|offer| offer.answers(at)) {
             return Ok(());
         }
-        // (The queue as `publish` last read and counted it: the rows at this position, exactly.)
-        let Some(items) = main.items.clone() else {
+        // (The queue as `publish` last read and counted it: the rows at this position, exactly.
+        // Once the store has moved on from it, the next `publish` counts the new one.)
+        let Some(items) = main.items.as_ref().and_then(std::sync::Weak::upgrade) else {
             return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
         };
         let seq = main.seq;

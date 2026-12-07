@@ -115,7 +115,7 @@ impl Numbers {
     ) -> Result<T, Error> {
         let lock = self.file.with_file_name(".numbers.json.lock");
         let guard =
-            tokio::task::spawn_blocking(move || store::exclusive(&lock, Duration::from_secs(3)))
+            tokio::task::spawn_blocking(move || kuvo_store::locks::LineLock::acquire(&lock, Duration::from_secs(3)))
                 .await
                 .map_err(io::Error::other)??;
         let setup = self.setup.queue_setup();

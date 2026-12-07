@@ -12,6 +12,7 @@ pub(in crate::queue) use moving::{FEATURE as MOVE_FEATURE, moved_path, moved_con
 mod offline;
 mod peer_actions;
 mod review;
+mod rows;
 mod session_links;
 pub use session_links::{Activity, StartLink};
 mod started;
@@ -32,7 +33,7 @@ use super::{
     retries::Retries,
     routes::{blocking, internal, local_work_queue_app, storage_refusal, typed, work_queue_client},
     status::{self, PRIORITIES, STATUSES},
-    store::{self, Error, Item, Store, limit, owner_id, plain_name},
+    store::{self, Error, Item, QueueLock, Store, limit, owner_id, plain_name},
     told, view,
 };
 use fences::{Compaction, Fence};
@@ -55,7 +56,6 @@ use kuvo_setup::{QueueLabel, SetupHandle};
 use kuvo_store::{
     files,
     format::{Fields, ObjectFormat},
-    locks::OwnedLock,
 };
 use kuvo_wire::mail::Envelope;
 use serde_json::{Value, json};
@@ -144,7 +144,7 @@ pub(super) fn register(
         ..
     } = &reads;
     let locked_store = store.clone();
-    let copies = Copies::new(store.clone(), setup.clone(), peers.clone(), relay.clone(), move || lock_queue(&locked_store));
+    let copies = Copies::new(store.clone(), setup.clone(), peers.clone(), relay.clone(), move |by| lock_queue_by(&locked_store, Duration::from_secs(3), by));
     let writer = Writer {
         copies,
         waiting_changed: Default::default(),
@@ -1107,8 +1107,7 @@ impl Writer {
             let mut file = writer.read_owner(&item.owner, now)?;
             let saved = file
                 .items
-                .iter_mut()
-                .find(|saved| saved["id"] == item.id)
+                .find_mut(|saved| saved["id"] == item.id)
                 .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "There's no item like that."))?;
             let stamp = json!({"at":now,"by":who});
             let agent = who["user"] != true;
@@ -1235,22 +1234,31 @@ impl Writer {
         ))
     }
 
-    async fn lock(&self) -> Result<OwnedLock, Refusal> {
-        let store = self.store.clone();
-        blocking(move || lock_queue(&store)).await
+    #[track_caller]
+    fn lock(&self) -> impl std::future::Future<Output = Result<QueueLock, Refusal>> + Send + 'static {
+        let (store, by) = (self.store.clone(), std::panic::Location::caller());
+        async move { blocking(move || lock_queue_by(&store, Duration::from_secs(3), by)).await }
     }
 
     /// The queue's writer lock for a round, its failure kept as it was: a busy lock is
     /// `Error::Busy`, which the round logs once per streak (#5580); any other fault stays itself.
-    async fn round_lock(&self) -> Result<OwnedLock, Error> {
-        lock_for_round(self.store.clone()).await
+    #[track_caller]
+    fn round_lock(&self) -> impl std::future::Future<Output = Result<QueueLock, Error>> + Send + 'static {
+        lock_for_round(self.store.clone())
     }
 
-    fn lock_here(&self) -> Result<OwnedLock, Refusal> {
+    #[track_caller]
+    fn lock_here(&self) -> Result<QueueLock, Refusal> {
         lock_queue(&self.store).map_err(storage_refusal)
     }
 
-    fn strict_items(&self, now: i64) -> Result<(Vec<String>, Vec<Item>), Refusal> {
+    /// Every owner's queue, and every item: as kept in memory (`memory`), each file read only
+    /// once it changed.
+    fn strict_items(&self, now: i64) -> Result<(Vec<String>, Arc<Vec<Item>>), Refusal> {
+        let items = self.store.shared_items().map_err(storage_refusal)?;
+        // (Each owner's rows are looked through for an ID in two only where what's kept can't
+        // say there's none.)
+        let unique = self.store.own_ids_unique() == Some(true);
         let mut owners = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut repeated = std::collections::HashSet::new();
@@ -1263,8 +1271,10 @@ impl Writer {
                 .and_then(|name| name.to_str())
                 .filter(|name| owner_id(name))
             {
-                let document = self.read_owner(owner, now)?;
-                for row in &document.items {
+                let rows = if unique { Vec::new() } else {
+                    storage::owner_rows(&file, owner).map_err(storage_refusal)?.unwrap_or_default()
+                };
+                for row in rows.iter().map(|row| &row.value) {
                     if let Some(id) = row["id"].as_str().filter(|id| store::item_id(id))
                         && row["title"].is_string()
                         && !seen.insert(id.to_owned())
@@ -1275,7 +1285,6 @@ impl Writer {
                 owners.push(owner.to_owned());
             }
         }
-        let items = self.store.kept().map_err(storage_refusal)?;
         // A handoff can leave the old row behind if the source write was interrupted.
         // Remove only duplicate rows after all owner files have been validated,
         // keeping the same winner as ordinary reads, before the next mutation.
@@ -1308,18 +1317,12 @@ impl Writer {
 
     fn read_owner(&self, owner: &str, _now: i64) -> Result<Document, Refusal> {
         let path = self.store.root.join("queues").join(format!("{owner}.json"));
-        let items = match store::read_owner_fields(&path, owner).map_err(storage_refusal)? {
-            None => Vec::new(),
-            Some(mut fields) => match fields.remove("items") {
-                Some(Value::Array(items)) => items,
-                _ => unreachable!("validated owner document"),
-            },
-        };
+        let before = storage::owner_rows(&path, owner).map_err(storage_refusal)?.unwrap_or_default();
         Ok(Document {
             owner: owner.into(),
             path,
-            before: items.clone(),
-            items,
+            items: rows::Rows::kept(&before),
+            before,
         })
     }
 
@@ -1418,7 +1421,7 @@ enum Prepared {
         item: Value,
         document: Box<Document>,
         assignees: Assignees,
-        all: Vec<Item>,
+        all: Arc<Vec<Item>>,
         operation: String,
         digest: String,
         staged: Staged,
@@ -1430,24 +1433,45 @@ enum Prepared {
 struct Document {
     owner: String,
     path: PathBuf,
-    before: Vec<Value>,
-    items: Vec<Value>,
+    /// The rows as kept in memory when it was read.
+    before: Vec<Arc<storage::Row>>,
+    items: rows::Rows,
 }
 
 impl Document {
     fn save(self, store: &Store) -> Result<(), Error> {
         let old: std::collections::HashMap<_, _> = self.before
-            .iter().filter_map(|row| Some((row["id"].as_str()?, row))).collect();
+            .iter().filter_map(|row| Some((row.value["id"].as_str()?, &row.value))).collect();
         let split = migration::split(&store.root)?;
-        let items = self.items.iter().filter_map(|row| {
-            if split && old.get(row["id"].as_str()?) == Some(&row) {
-                return Some(row.clone());
-            }
-            Item::read(&self.owner, row).map(Item::normalized)
-        }).collect::<Vec<_>>();
         if split {
-            return super::copies::files::save_local_owner(store, &self.owner, &self.before, &items);
+            // (Only a row the change took can differ from the one kept: only those are compared,
+            // checked and written. One that doesn't read as an item is taken out.)
+            let mut ids = HashSet::new();
+            let mut put = Vec::new();
+            for (row, taken) in self.items.rows() {
+                let Some(id) = row["id"].as_str() else { continue };
+                let row = if !taken {
+                    None
+                } else if old.get(id) == Some(&row) {
+                    None
+                } else {
+                    match Item::read(&self.owner, row).map(Item::normalized) {
+                        Some(normalized) => Some(normalized),
+                        None => continue,
+                    }
+                };
+                if !ids.insert(id.to_owned()) {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "Duplicate Work Queue item in owner file").into());
+                }
+                if let Some(row) = row.filter(|row| old.get(id) != Some(&row)) {
+                    put.push(row);
+                }
+            }
+            let remove = old.keys().filter(|id| !ids.contains(**id)).map(|id| (*id).to_owned()).collect();
+            let patch = storage::OwnerPatch { put, remove };
+            return super::copies::files::save_local_patch(store, &self.owner, self.before.iter().map(|row| &row.value), patch);
         }
+        let items = self.items.iter().filter_map(|row| Item::read(&self.owner, row).map(Item::normalized)).collect::<Vec<_>>();
         storage::save_owner(&self.path, &self.owner, Fields::from_iter([
             ("owner".into(), self.owner.clone().into()),
             ("items".into(), items.into()),
@@ -1455,18 +1479,28 @@ impl Document {
     }
 }
 
-pub(super) async fn lock_for_round(store: Store) -> Result<OwnedLock, Error> {
-    tokio::task::spawn_blocking(move || lock_queue(&store)).await.map_err(io::Error::other)?
+#[track_caller]
+pub(super) fn lock_for_round(store: Store) -> impl std::future::Future<Output = Result<QueueLock, Error>> + Send + 'static {
+    let by = std::panic::Location::caller();
+    async move {
+        tokio::task::spawn_blocking(move || lock_queue_by(&store, Duration::from_secs(3), by)).await.map_err(io::Error::other)?
+    }
 }
 
-fn lock_queue(queue: &Store) -> Result<OwnedLock, Error> {
-    lock_queue_wait(queue, Duration::from_secs(3))
+#[track_caller]
+fn lock_queue(queue: &Store) -> Result<QueueLock, Error> {
+    lock_queue_by(queue, Duration::from_secs(3), std::panic::Location::caller())
 }
 
-pub(super) fn lock_queue_wait(queue: &Store, wait: Duration) -> Result<OwnedLock, Error> {
+#[track_caller]
+pub(super) fn lock_queue_wait(queue: &Store, wait: Duration) -> Result<QueueLock, Error> {
+    lock_queue_by(queue, wait, std::panic::Location::caller())
+}
+
+fn lock_queue_by(queue: &Store, wait: Duration, by: &'static std::panic::Location<'static>) -> Result<QueueLock, Error> {
     files::create_private_dirs(&queue.root)?;
     migration::migrate(&queue.root)?;
-    let lock = store::exclusive(&queue.root.join(".lock"), wait)
+    let lock = QueueLock::take_by(&queue.root, wait, by)
         .map_err(|error| if error.kind() == io::ErrorKind::WouldBlock { Error::Busy } else { error.into() })?;
     crate::queue::copies::files::recover_transition(queue)?;
     migration::upgrade_storage_locked(&queue.root)?;
@@ -1848,7 +1882,8 @@ mod item_storage_scenarios {
         assert_eq!(before.len(), 1201);
         let mut items = old.clone();
         items[0]["title"] = "After migration".into();
-        Document { owner: "usr_you".into(), path: path.clone(), before: old.clone(), items }.save(&queue).unwrap();
+        let kept = old.iter().cloned().map(|row| Arc::new(storage::Row::new(row))).collect();
+        Document { owner: "usr_you".into(), path: path.clone(), before: kept, items: items.into() }.save(&queue).unwrap();
         let after = stamps();
         let written: Vec<_> = after.iter().filter(|(file, stamp)| before.get(*file) != Some(*stamp)).collect();
         assert_eq!(written.len(), 1, "only the changed item reaches disk");
@@ -1857,6 +1892,6 @@ mod item_storage_scenarios {
         let restarted = Store::new(home.path()).kept().unwrap();
         assert_eq!(restarted.len(), 1200);
         assert_eq!(restarted[0].title, "After migration");
-        assert_eq!(restarted[1199].saved, old[1199].as_object().unwrap().clone());
+        assert_eq!(*restarted[1199].saved, old[1199].as_object().unwrap().clone());
     }
 }

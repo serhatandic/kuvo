@@ -85,7 +85,7 @@ impl Writer {
             let (items, mut compaction) = writer.changes(now)?;
             // An import gives out numbers: mentions of them bind (to the queue as it was).
             compaction.numbered(&items);
-            let mut book = Book::new(items);
+            let mut book = Book::new(items.as_ref().clone());
             let elsewhere = told::known_numbers(&writer.store).map_err(storage_refusal)?;
             let plan = Plan::prepare(
                 &mut book,
@@ -219,8 +219,7 @@ impl Plan {
                     plan.skipped.push(format!("#{requested} (imported before as #{previous}; #{requested} is another item's{place})"));
                     continue;
                 }
-                book.mark(index)
-                    .saved
+                Arc::make_mut(&mut book.mark(index).saved)
                     .insert("wanted".into(), requested.into());
                 holders.entry(requested).or_default().push(index);
                 plan.back.push(Change {

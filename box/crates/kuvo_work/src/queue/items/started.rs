@@ -60,8 +60,7 @@ impl Writer {
                 .map_err(hand_error)?;
             let row = book
                 .items
-                .iter_mut()
-                .find(|row| row["id"] == item.id)
+                .find_mut(|row| row["id"] == item.id)
                 .expect("loaded queue item");
             row["status"] = "in-progress".into();
             row["order"] = order.into();

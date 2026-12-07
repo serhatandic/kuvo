@@ -20,7 +20,7 @@ const HEADER: ObjectFormat = ObjectFormat {
 };
 
 pub(super) fn owner_files(folder: &Path) -> Result<Vec<PathBuf>, Error> {
-    owner_paths(store::queue_files_checked(folder)?)
+    owner_paths(store::queue_files_kept(folder)?)
 }
 
 /// The owner headers among a queue folder's files. An item file whose owner has
@@ -64,7 +64,7 @@ fn ownerless(paths: &[PathBuf]) -> Vec<&PathBuf> {
 /// moved to `aside/ownerless/` beside the folder, bytes kept, so a later header
 /// for that owner can't bring them back as duplicates.
 pub(super) fn set_aside_ownerless(folder: &Path) -> Result<(), Error> {
-    let paths = store::queue_files_checked(folder)?;
+    let paths = store::queue_files_kept(folder)?;
     set_aside(folder, &ownerless(&paths))
 }
 
@@ -90,7 +90,7 @@ fn set_aside(folder: &Path, paths: &[&PathBuf]) -> Result<(), Error> {
         }
         files::replace_synced(path, &target)?;
     }
-    store::wrote();
+    store::wrote_files(paths.iter().map(|path| path.as_path()));
     Ok(())
 }
 
@@ -110,7 +110,7 @@ fn item_path(folder: &Path, owner: &str, id: &str) -> PathBuf {
 
 fn item_files(folder: &Path, owner: &str) -> Result<Vec<PathBuf>, Error> {
     let prefix = format!("{owner}~");
-    Ok(store::queue_files_checked(folder)?
+    Ok(store::queue_files_kept(folder)?
         .into_iter()
         .filter(|path| {
             path.file_stem()
@@ -128,7 +128,12 @@ fn invalid(path: &Path) -> Error {
     .into()
 }
 
-fn header(path: &Path, owner: &str) -> Result<Option<kuvo_store::format::Object>, Error> {
+/// An owner's header, as last read (`memory`).
+fn header(path: &Path, owner: &str) -> Result<Option<std::sync::Arc<kuvo_store::format::Object>>, Error> {
+    super::memory::read(path, || header_on_disk(path, owner))
+}
+
+fn header_on_disk(path: &Path, owner: &str) -> Result<Option<kuvo_store::format::Object>, Error> {
     let bad = || {
         Error::Migration(format!(
             "{owner}'s Work Queue file can't be read, so nothing was changed. Its bytes are kept at {}; restore the file before trying again.",
@@ -136,6 +141,7 @@ fn header(path: &Path, owner: &str) -> Result<Option<kuvo_store::format::Object>
         ))
     };
     // (A file that can't be opened just now, as one without permission, isn't a damaged one.)
+    store::read_one();
     let Some(bytes) = files::read_record(path, |bytes| Ok(bytes.to_vec())).map_err(|error| {
         if error.kind() == io::ErrorKind::InvalidData {
             return bad();
@@ -171,7 +177,30 @@ fn header(path: &Path, owner: &str) -> Result<Option<kuvo_store::format::Object>
     Ok(Some(record))
 }
 
-fn read_item(path: &Path, owner: &str) -> Result<Option<Value>, Error> {
+/// An item's row as saved, with the item it reads as, made once for as long as it's kept.
+pub(super) struct Row {
+    pub value: Value,
+    item: std::sync::OnceLock<Option<store::Item>>,
+}
+
+impl Row {
+    pub(super) fn new(value: Value) -> Self {
+        Self { value, item: Default::default() }
+    }
+
+    /// What `store::Item::read` makes of it in `owner`'s queue (always the same owner's).
+    pub(super) fn item(&self, owner: &str) -> Option<&store::Item> {
+        self.item.get_or_init(|| store::Item::read(owner, &self.value)).as_ref()
+    }
+}
+
+/// An item's file, as last read (`memory`).
+fn read_item(path: &Path, owner: &str) -> Result<Option<std::sync::Arc<Row>>, Error> {
+    super::memory::read(path, || Ok(read_item_on_disk(path, owner)?.map(Row::new)))
+}
+
+fn read_item_on_disk(path: &Path, owner: &str) -> Result<Option<Value>, Error> {
+    store::read_one();
     let Some(record) = QUEUE.read(path)? else {
         return Err(invalid(path));
     };
@@ -203,9 +232,10 @@ pub(super) fn read_owner(path: &Path, owner: &str) -> Result<Option<Fields>, Err
 /// those rows in from the journal; rows of a legacy owner file it takes out itself.
 pub(super) fn read_owner_except(path: &Path, owner: &str, skip: &BTreeSet<String>) -> Result<Option<Fields>, Error> {
     // Item files without their owner's header belong to no queue (see owner_paths).
-    let Some(mut record) = header(path, owner)? else {
+    let Some(record) = header(path, owner)? else {
         return Ok(None);
     };
+    let mut fields = record.fields.clone();
     if record.version == 2 {
         let folder = path.parent().unwrap();
         let skipped: BTreeSet<PathBuf> = skip.iter().map(|id| item_path(folder, owner, id)).collect();
@@ -215,15 +245,44 @@ pub(super) fn read_owner_except(path: &Path, owner: &str, skip: &BTreeSet<String
                 continue;
             }
             if let Some(row) = read_item(&file, owner)? {
-                rows.push(row);
+                rows.push(row.value.clone());
             }
         }
-        record.fields.insert("items".into(), rows.into());
+        fields.insert("items".into(), rows.into());
     }
-    Ok(Some(record.fields))
+    Ok(Some(fields))
 }
 
-fn map_rows(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, Error> {
+/// An owner's rows as `read_owner` gives them, shared with what's kept in memory rather than
+/// copied: none if it has no header.
+pub(super) fn owner_rows(path: &Path, owner: &str) -> Result<Option<Vec<std::sync::Arc<Row>>>, Error> {
+    owner_rows_except(path, owner, &BTreeSet::new())
+}
+
+/// `owner_rows` without the item files of `skip` (`read_owner_except`). A legacy owner file's rows
+/// are all given: the caller takes those out itself.
+pub(super) fn owner_rows_except(path: &Path, owner: &str, skip: &BTreeSet<String>) -> Result<Option<Vec<std::sync::Arc<Row>>>, Error> {
+    let Some(record) = header(path, owner)? else {
+        return Ok(None);
+    };
+    if record.version != 2 {
+        return Ok(Some(store::array(record.fields.get("items")).iter().cloned().map(|row| std::sync::Arc::new(Row::new(row))).collect()));
+    }
+    let folder = path.parent().unwrap();
+    let skipped: BTreeSet<PathBuf> = skip.iter().map(|id| item_path(folder, owner, id)).collect();
+    let mut rows = Vec::new();
+    for file in item_files(folder, owner)? {
+        if skipped.contains(&file) {
+            continue;
+        }
+        if let Some(row) = read_item(&file, owner)? {
+            rows.push(row);
+        }
+    }
+    Ok(Some(rows))
+}
+
+fn map_rows<'a>(rows: impl IntoIterator<Item = &'a Value>) -> Result<BTreeMap<&'a str, &'a Value>, Error> {
     let mut keyed = BTreeMap::new();
     for row in rows {
         let id = row["id"]
@@ -281,7 +340,7 @@ pub(super) fn upgrade_folder(folder: &Path) -> Result<(), Error> {
             continue;
         };
         if record.version < 2 {
-            upgrade_owner(&path, owner, record.fields)?;
+            upgrade_owner(&path, owner, record.fields.clone())?;
         }
     }
     Ok(())
@@ -323,7 +382,7 @@ pub(super) fn save_owner(
     if !split && !header(path, owner)?.is_some_and(|record| record.version == 2) {
         if store::array(fields.get("items")).is_empty() {
             files::remove_file_synced(path)?;
-            store::wrote();
+            store::wrote_files([path]);
         } else {
             let run = path
                 .ancestors()
@@ -334,7 +393,7 @@ pub(super) fn save_owner(
                 &serde_json::to_vec(&QUEUE.encode(fields)).map_err(io::Error::other)?,
                 run,
             )?;
-            store::wrote();
+            store::wrote_files([path]);
         }
         return Ok(());
     }
@@ -354,9 +413,11 @@ pub(super) fn save_owner(
     if !header(path, owner)?.is_some_and(|record| record.version == 2) {
         // A legacy owner remains authoritative until its header commits.
         map_rows(rows)?;
-        for file in item_files(folder, owner)? {
-            files::remove_file_synced(&file)?;
+        let gone = item_files(folder, owner)?;
+        for file in &gone {
+            files::remove_file_synced(file)?;
         }
+        store::wrote_files(gone.iter().map(|file| file.as_path()));
         for row in rows {
             write_item(folder, owner, row)?;
         }
@@ -375,7 +436,10 @@ pub(super) struct OwnerPatch {
 }
 
 impl OwnerPatch {
-    pub(super) fn between(before: &[Value], after: &[Value]) -> Result<Self, Error> {
+    pub(super) fn between<'a, 'b>(
+        before: impl IntoIterator<Item = &'a Value>,
+        after: impl IntoIterator<Item = &'b Value>,
+    ) -> Result<Self, Error> {
         let old = map_rows(before)?;
         let new = map_rows(after)?;
         Ok(Self {
@@ -419,7 +483,7 @@ pub(super) fn apply_patch(folder: &Path, owner: &str, patch: &OwnerPatch) -> Res
     }
     let path = owner_path(folder, owner);
     match header(&path, owner)? {
-        Some(record) if record.version < 2 => upgrade_owner(&path, owner, record.fields)?,
+        Some(record) if record.version < 2 => upgrade_owner(&path, owner, record.fields.clone())?,
         None if patch.put.is_empty() => return Ok(()),
         None => {
             set_aside_items(folder, owner)?;
@@ -431,8 +495,9 @@ pub(super) fn apply_patch(folder: &Path, owner: &str, patch: &OwnerPatch) -> Res
         write_item(folder, owner, row)?;
     }
     for id in &patch.remove {
-        files::remove_file_synced(&item_path(folder, owner, id))?;
-        store::wrote();
+        let gone = item_path(folder, owner, id);
+        files::remove_file_synced(&gone)?;
+        store::wrote_files([gone.as_path()]);
     }
     // Keep an empty owner header as a format fence, except on authority retirement.
     Ok(())
@@ -459,7 +524,7 @@ pub(super) fn apply_patches(folder: &Path, patches: &BTreeMap<String, OwnerPatch
     for (owner, patch) in patches {
         let path = owner_path(folder, owner);
         match header(&path, owner)? {
-            Some(record) if record.version < 2 => upgrade_owner(&path, owner, record.fields)?,
+            Some(record) if record.version < 2 => upgrade_owner(&path, owner, record.fields.clone())?,
             None if patch.put.is_empty() => continue,
             None => {
                 set_aside_items(folder, owner)?;
@@ -510,8 +575,9 @@ fn write_batch(folder: &Path, writes: Vec<(PathBuf, ObjectFormat, Fields)>, gone
         .collect::<Result<Vec<_>, Error>>()?;
     // (Counted before, so a read meanwhile is read again; told after, once it's there to read.)
     store::writing();
-    files::write_atomic_batch(folder, &writes, gone, |_| kill::reached(folder, "replaced"))?;
-    store::wrote();
+    let written = files::write_atomic_batch(folder, &writes, gone, |_| kill::reached(folder, "replaced"));
+    store::wrote_files(writes.iter().map(|(path, _)| path.as_path()).chain(gone.iter().map(PathBuf::as_path)));
+    written?;
     kill::reached(folder, "flushed");
     Ok(())
 }
@@ -548,11 +614,15 @@ pub(super) mod kill {
 }
 
 pub(super) fn remove_owner(path: &Path, owner: &str) -> Result<(), Error> {
-    for file in item_files(path.parent().unwrap(), owner)? {
-        files::remove_file_synced(&file)?;
-    }
-    files::remove_file_synced(path)?;
-    store::wrote();
+    let gone = item_files(path.parent().unwrap(), owner)?;
+    let removed = (|| {
+        for file in &gone {
+            files::remove_file_synced(file)?;
+        }
+        files::remove_file_synced(path)
+    })();
+    store::wrote_files(gone.iter().map(|file| file.as_path()).chain([path]));
+    removed?;
     Ok(())
 }
 
