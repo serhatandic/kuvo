@@ -160,7 +160,8 @@ for (const [name, wrong, words, fix] of [
     wrong(pc, bytes);
     pc.look();
     const box = await pc.on("0.8.1");
-    const said = await until(async () => (await pc.app_(box))?.said, () => `why it isn't there should be said\n${pc.log()}`, 60000);
+    // (Said by the one before the switch too: this one's own try is waited for.)
+    const said = await until(async () => { const { by, said } = pc.app.journal().attempt ?? {}; return by === "0.8.1" && said && (await pc.app_(box))?.said; }, () => `why it isn't there should be said\n${pc.log()}`, 60000);
     assert.match(said, words);
     assert.deepEqual([pc.app.current(), pc.app.versions()], ["v_0.8.0", ["v_0.8.0"]]);
     const tries = pc.app.journal().attempt.tries;
