@@ -59,11 +59,15 @@ key authenticates the archive. Uninstall that retains the computer's home
 must keep its vault readable. Full removal of the external system-store entry
 needs to follow the explicit home-removal path.
 
-Kuvo treats the computer's user account as the trust boundary. Kuvo never
-hands vault plaintext to agents, their models, their environments or their
-working files. Processes running under the same user account are not isolated
-from one another, so Kuvo cannot protect against a deliberately misbehaving
-same-user process accessing that account's data or other processes.
+Kuvo treats the computer's user account as the trust boundary. A website
+sign-in kept for signing in only and an SSH private key never reach an agent,
+its model, its environment or its working files: Kuvo fills the one and signs
+with the other. An API key, a file, a note, or a sign-in the person didn't
+keep for signing in only, reaches the one command an allowed agent runs with
+`vault_run` (below), and that agent can read it. Processes running under the
+same user account are not isolated from one another, so Kuvo cannot protect
+against a deliberately misbehaving same-user process accessing that account's
+data or other processes.
 
 ## Bring 0.7's saved website sign-ins over
 
@@ -276,12 +280,11 @@ the plain reason for scoped keys.
 ## Permissions, Pause and activity
 
 `vault.grants-default` means a newly added website sign-in or SSH key has
-`{who:{bots:true}, how:"own"}` (My bots may use it). Older imported items
-keep their existing permissions; backup restores still require approval.
-`state.agents: true` means supported browser/SSH use is available, not
-that general API key, file or command injection is available. Agents have
-`vault_items` and `vault_ask`; the older command tool is
-not offered in 0.8.
+`{who:{bots:true}, how:"own"}` (My bots may use it); with `vault.run` an API
+key, file or note added from then on has it too, unless Add says `who`. Older
+imported items keep their existing permissions; backup restores still require
+approval. `state.agents` stays true. Agents have `vault_items`, `vault_ask`
+and, with `vault.run`, `vault_run`.
 
 The `POST kuvo/vault/grants` body accepts `{item, who, how}` with `who`
 one of `{bots:true}`, `{bot:<id>}`, `{project:<absolute folder>}` or the
@@ -344,3 +347,84 @@ The SSH `private_key` field alone has `checkSecret: true`: send its actual text 
 The local app's `kuvo/box/rehome` replies optionally carry `signInsCard` with `state`, `group`, `title`, `line`, optional `busy`, `badge`, and `actions` (id, title, optional confirmation or details with title, line and button). Absence means no offer. The existing start and dismissal requests apply; the why action reads the skipped receipt.
 
 A password-save offer can include `neverTitle`. Answer with `Kuvo.passwordDismiss`, the same `targetId,promptId` as a save, and `never:true`. The resident consumes the offer and remembers its original site in browser settings, without saving the password. Other sites are unaffected.
+
+## API keys, files and notes in commands (#5655)
+
+`vault.run` means agents on that computer use API keys, files and notes (and
+sign-ins not kept for signing in only) in commands, on every system and with
+every coding agent: Mac, Linux, Windows and WSL; bots, conversations and chats.
+
+**The tool.** `vault_run` takes `command`, `why`, an optional `timeout`, and
+`variables` and/or `files`, each `{VARIABLE: "item name"}` (or `"Item.field"`
+for a key with several fields). The command runs in the user's shell (Git
+Bash on Windows) in the conversation's folder. A variable in `variables` gets
+an API key's, note's or password's text; a file item's variable gets the path
+of a private copy (0600 in a 0700 folder under the box's `run/vault-run`) with
+the file's own name, so tools that look at its ending work. A variable in
+`files` gets such a path for a key's or note's text (the item's name as the
+file name where it's a safe one, else `<variable>.txt`). The copies go when the
+command ends, fails, times out or is stopped, and the folder is emptied when
+the box starts, after a restart in the middle. Two items, or one item under
+two variables, work; an SSH key, a sign-in kept for signing in only, and an
+integration's own token are refused, each with its reason. An item kept only on
+another computer is refused with that computer's name ("kept only on Desk, so a
+command on this computer can't use it"), one that hasn't arrived yet with "try
+again in a moment"; neither tells the person to do anything over there.
+
+**Who may use it.** The same rules as sign-ins (`authorize`): the item's grants
+(My Bots, a bot, a project, everyone; on its own or asking first), Allow Once
+for 30 minutes, Pause for an item, a bot or everything, and an activity entry
+for each use, refusal and answer. An agent without access asks with `vault_ask`;
+its card offers every item an agent may be given, and the answer names the
+item's kind and how to use it. A command is stopped once something it uses is
+paused while it runs, and its answer says why.
+
+**What agents are told.** `vault_items` lists each item an agent may use with
+its kind, file name and size, and whether the user is asked first; items kept on
+another computer are named with where they are. The tool descriptions say an
+agent that may use a value can read it. Hiding values in `vault_run`'s output
+(as `[vault: <item>]`) keeps them out of the conversation by accident; it is
+not a wall.
+
+**Adding one for named bots.** `POST kuvo/vault/items` accepts `who`: a list of
+`{bot}`, `{project}`, `{bots:true}` or `{everyone:true}`, each of which may use
+the new item on its own; `[]` is only the person. Without `who` the item gets
+the default above. On one computer the grants are written with the item; in a
+setup the add carries them to the main, and a main older than `vault.run`
+(which gives its default instead) is narrowed right after by the computer that
+added it: what wasn't chosen is taken away first, then what was is given. A
+file over 700 KB, or an empty one, is refused with the box's words. Items carry
+`fileSize` (bytes) beside `fileName`.
+
+**Older computers.** beta.60 and beta.61 refuse `vault_run` with their own words
+and list sign-ins and SSH keys only; nothing on a newer computer offers them
+more. Their copies of items, grants and pauses work as before.
+
+### Security pass
+
+- **Who can call it.** Only a conversation's own tool call: the box finds the
+  running `vault_run` call with the same arguments in that conversation, or the
+  call comes on a native agent's own per-conversation connection while that
+  conversation is running (the same rule as `vault_items`, `vault_ask` and
+  `browser_sign_in`; some agents show the call only after it returns). The
+  shared OpenCode connection always needs the matching call. Anything running
+  as the same user that holds a conversation's connection could call it while
+  that conversation runs; that is inside the trust boundary above.
+- **What's logged.** The activity journal keeps the item, the conversation, bot
+  and computer, the program's name (the command's first word), `why`, and how it
+  was allowed; never a value, a command's text or its output. The box's log and
+  the replay ledger (`run/owned-data/mutations`) hold only the masked answer.
+- **Hiding in output.** The whole output (stdout and stderr, at most 4 MB kept)
+  is masked once it ends, so a value split across chunks is still found. Each
+  value is hidden as written, in standard, unpadded and URL-safe base64 (also
+  of the value with a line break), hex, URL and JSON escapes, and line by line
+  for values of several lines; a file also in its base64 wrapped at 64 and 76
+  columns and its hex. A program that prints a value transformed any other way
+  shows it: an agent that may use it could read it anyway.
+- **A bot on another computer.** Values never leave a computer for a command:
+  a command runs where its bot runs, with that computer's own sealed copy. An
+  item kept only on another computer can't be used, and is said so.
+- **Relay callers.** As in Vault 2, `GET kuvo/vault/items/:id/values` answers
+  only the app on its own computer; `vault_run` answers with masked output
+  only, and an app reaching this box over the relay gets no value from it.
+
