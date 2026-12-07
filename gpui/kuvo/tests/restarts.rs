@@ -149,3 +149,27 @@ fn an_app_that_came_back_holds_its_words(cx: &mut TestAppContext) {
     let landing = app.home.read_with(app.cx, |home, cx| home.workspace().read(cx).landing().clone());
     assert!(landing.read_with(app.cx, |landing, _| landing.attached().is_empty()), "a file that's gone isn't added");
 }
+
+/// With the keyboard alone, as somebody writes in a conversation and goes to Settings to restart.
+#[gpui::test]
+fn a_line_in_a_conversation_is_there_again_in_the_same_one(cx: &mut TestAppContext) {
+    const SESSION: &str = "ses_dark";
+    fn shows(app: &mut Opened<'_>) {
+        app.home.update_in(app.cx, |home, window, cx| home.workspace().clone().update(cx, |workspace, cx| workspace.open_session(SESSION, window, cx)));
+        app.cx.run_until_parked();
+    }
+    let mut app = open(cx, None);
+    shows(&mut app);
+    app.cx.simulate_keystrokes("ctrl-5 ctrl-2");
+    app.cx.simulate_input("half a thought");
+    app.cx.simulate_keystrokes("ctrl-5");
+    app.waits(Some("0.8.1"));
+    assert!(!app.loses());
+    app.restarts();
+    let noted = app.went.borrow()[0].clone();
+    assert_eq!(noted.written.keys().collect::<Vec<_>>(), [SESSION]);
+    let mut app = open(cx, Some(noted.clone()));
+    shows(&mut app);
+    let again = app.home.read_with(app.cx, |home, cx| home.workspace().read(cx).written(cx));
+    assert_eq!(again, noted.written);
+}

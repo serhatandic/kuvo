@@ -1,8 +1,9 @@
 // The installed app itself, updated with its computer's Kuvo on Windows and Linux: built apps that open
-// their window, tell their box so, and restart by themselves. Everything but that is as in
+// their window, tell their box so, and restart when a person presses Restart. Everything but that is as in
 // app-updates.test.mjs, in a folder of the test's own.
 //
-// It needs a screen: a signed-in desktop on Windows, an X server on Linux (Xvfb with a window manager).
+// It needs a screen, whose keyboard and pointer it uses: a signed-in desktop on Windows, an X server on
+// Linux (Xvfb with a window manager, xdotool and xclip).
 // KUVO_CONFORMANCE_APPS holds a folder for each version (0.8.0-beta.61: today's release, or main; .62 and
 // .63: the same build twice), with the files of its pack. KUVO_CONFORMANCE_SHOTS is where pictures of the
 // window go.
@@ -12,7 +13,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 
-import { boxBinary, request, until, write } from "./adapter.mjs";
+import { boxBinary, readJSON, request, until, write } from "./adapter.mjs";
+import { seedSession } from "./claude.mjs";
 import { appFiles, computer, program, settled, tar, windows } from "./installed-app.mjs";
 
 const [released, first, second, broken, newest] = [61, 62, 63, 64, 65].map(beta => `0.8.0-beta.${beta}`);
@@ -78,6 +80,69 @@ ConvertTo-Json -Compress @{ x = $r.L; y = $r.T; width = $r.Rr - $r.L; height = $
   return null;
 }
 
+/** What a person does at the window of process `pid`, which comes to the front for it: `keys` ("^2" is Ctrl+2)
+ *  or words, then a click at `at` (from its top left); with `copies`, what that left on the clipboard. */
+function act(pid, { keys = [], at, copies = false }) {
+  if (windows) {
+    return powershell(`
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class I {
+  [StructLayout(LayoutKind.Sequential)] public struct P { public int X, Y; }
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint f);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr w, ref P p);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
+}
+'@
+[I]::SetProcessDPIAware() | Out-Null
+$w = (Get-Process -Id $env:ITS_PID).MainWindowHandle
+function Click([int]$x, [int]$y) {
+  $p = New-Object I+P; $p.X = $x; $p.Y = $y
+  [I]::ClientToScreen($w, [ref]$p) | Out-Null
+  [I]::SetCursorPos($p.X, $p.Y) | Out-Null; Start-Sleep -Milliseconds 300
+  [I]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 50; [I]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+}
+for ($n = 0; [I]::GetForegroundWindow() -ne $w; $n++) {
+  if ($n -gt 5) { throw 'It does not come to the front.' }
+  # (Over the others, then no longer kept there; and a click in its title bar.)
+  foreach ($after in -1, -2) { [I]::SetWindowPos($w, [IntPtr]$after, 0, 0, 0, 0, 0x13) | Out-Null }
+  Click 750 22
+  Start-Sleep -Milliseconds 1200
+}
+$before = [Windows.Forms.Clipboard]::GetText()
+if ($env:ITS_COPIES) { [Windows.Forms.Clipboard]::Clear() }
+foreach ($keys in (ConvertFrom-Json $env:ITS_KEYS)) { [Windows.Forms.SendKeys]::SendWait($keys); Start-Sleep -Milliseconds 1000 }
+if ($env:ITS_AT) { $x, $y = $env:ITS_AT -split ','; Click $x $y }
+if ($env:ITS_COPIES) {
+  [Console]::Out.Write([Windows.Forms.Clipboard]::GetText())
+  if ($before) { [Windows.Forms.Clipboard]::SetText($before) } else { [Windows.Forms.Clipboard]::Clear() }
+}`, { ITS_PID: String(pid), ITS_KEYS: JSON.stringify(keys), ITS_AT: at?.join(",") ?? "", ITS_COPIES: copies ? "1" : "" });
+  }
+  const x = (...args) => execFileSync("xdotool", args, { encoding: "utf8" }).trim();
+  const id = x("search", "--onlyvisible", "--pid", String(pid)).split("\n").at(-1);
+  x("windowactivate", "--sync", id);
+  for (const one of keys) {
+    if (one.startsWith("^")) x("key", `ctrl+${one.slice(1)}`); else x("type", "--delay", "30", one);
+    x("sleep", "1");
+  }
+  if (at) x("mousemove", "--window", id, String(at[0]), String(at[1]), "sleep", "0.3", "click", "1");
+  return copies ? execFileSync("xclip", ["-selection", "clipboard", "-o"], { encoding: "utf8" }) : "";
+}
+
+/** Where Restart is in Settings › Updates, in a window of the size it first opens with. */
+const RESTART = [1088, 196];
+
+/** Closes the window of process `pid`, as a person does. */
+function closes(pid) {
+  if (windows) powershell("if (!(Get-Process -Id $env:ITS_PID).CloseMainWindow()) { throw 'Its window does not close.' }", { ITS_PID: String(pid) });
+  else execFileSync("xdotool", ["search", "--onlyvisible", "--pid", String(pid), "windowquit"]);
+}
+
 /** A computer with built apps, whose app shows Settings › Updates as it opens. */
 async function withApps(t, options) {
   // (Before what takes the folder away.)
@@ -90,7 +155,11 @@ async function withApps(t, options) {
   });
   // (The real times: two minutes to open, a minute between tries.)
   const pc = await computer(t, { version: released, ...options, env: { KUVO_TEST_APP_PROVES: "", KUVO_TEST_APP_RETRIES: "", KUVO_TEST_APP_SETTLES: "" } });
-  write(path.join(pc.home, "desktop/settings.json"), JSON.stringify({ welcomed: true, quitNoteSeen: true, place: { computers: { nearest: { area: "settings", settings: "yours/updates", picked: { settings: "yours/updates" } } } } }));
+  // A conversation that's open behind that page. (Noted before each opening by hand: an app that opens while
+  // its computer's Kuvo is still reading its conversations forgets it.)
+  seedSession(pc.home, conversation);
+  const settings = path.join(pc.home, "desktop/settings.json");
+  const placed = () => write(settings, JSON.stringify({ welcomed: true, quitNoteSeen: true, place: { computers: { nearest: { area: "settings", session: conversation, settings: "yours/updates", picked: { settings: "yours/updates" } } } } }));
   // What says to the app that its computer's Kuvo is set up here. (Nothing runs it: the test started the box.)
   for (const [name, bytes] of windows ? [["kuvo-box.exe", fs.readFileSync(boxBinary().file)]] : [["kuvo-start", "#!/bin/sh\nexit 1\n"]]) write(path.join(pc.home, "bin", name), bytes, { mode: 0o700 });
   write(path.join(pc.home, "box/kind"), "machine\n");
@@ -109,8 +178,11 @@ async function withApps(t, options) {
   const said = path.join(user, "app.log");
   const log = () => `${pc.log()}\n${JSON.stringify(running(pc.app.folder))}\n${fs.existsSync(said) ? fs.readFileSync(said, "utf8").slice(-4000) : ""}\n${fs.existsSync(path.join(pc.app.folder, "openings")) ? fs.readFileSync(path.join(pc.app.folder, "openings"), "utf8") : ""}`;
   return { ...pc, log, opens, windowsOf,
+    /** The conversation the app has open. */
+    conversation: () => readJSON(settings).place?.computers?.nearest?.session,
     /** Opens it as its menu entry does. */
     launch() {
+      placed();
       const output = fs.openSync(said, "a");
       spawn(path.join(pc.app.folder, windows ? "Kuvo.exe" : "kuvo"), [], { env, cwd: user, detached: true, stdio: ["ignore", output, output] }).unref();
       fs.closeSync(output);
@@ -118,6 +190,7 @@ async function withApps(t, options) {
     shot(one, name) { if (shots) { fs.mkdirSync(shots, { recursive: true }); look(one.pid, path.join(shots, `${windows ? "windows" : "linux"}-${name}.png`)); } } };
 }
 
+const conversation = "ses_real_app";
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test("from an app that can't restart itself to one that does, one that doesn't open, and the next", { skip, timeout: 30 * 60_000 }, async t => {
@@ -141,7 +214,7 @@ test("from an app that can't restart itself to one that does, one that doesn't o
   mark(`the app opens as ${first} from now on`);
   await pause(5000);
   assert.equal(pc.windowsOf(released).length, 1, "the one that's open goes on");
-  process.kill(old.pid);
+  closes(old.pid);
   await until(() => !pc.windowsOf(released).length, "it's closed");
   pc.launch();
   let one = await pc.opens(first);
@@ -152,6 +225,13 @@ test("from an app that can't restart itself to one that does, one that doesn't o
   await pause(4000);
   pc.shot(one, "1-looked");
   const before = look(one.pid);
+  // A line that isn't sent, in the conversation; and back to the page.
+  const line = "half a thought that is not sent";
+  const written = () => act(one.pid, { keys: ["^2", "^a", "^c"], copies: true });
+  act(one.pid, { keys: ["^2", line] });
+  assert.equal(written(), line, "it's in the composer");
+  act(one.pid, { keys: ["^5"] });
+  assert.equal(pc.conversation(), conversation);
 
   pc.offer(second);
   pc.look();
@@ -162,7 +242,8 @@ test("from an app that can't restart itself to one that does, one that doesn't o
   assert.equal(waits.version, second);
   await pause(2000);
   pc.shot(one, "2-ready");
-  // Nobody uses it: it restarts by itself, where it was.
+  // Restart is pressed: it comes back as the new version, where it was, in the same conversation with that line.
+  act(one.pid, { at: RESTART });
   one = await pc.opens(second);
   mark(`it restarted into ${second}`);
   await settled(pc, `${second} says that it's open`);
@@ -172,6 +253,10 @@ test("from an app that can't restart itself to one that does, one that doesn't o
   for (const side of ["x", "y", "width", "height"]) assert.ok(Math.abs(before[side] - after[side]) <= 2, `its window is where it was: ${JSON.stringify([before, after])}`);
   assert.equal(fs.existsSync(path.join(pc.home, "desktop/reopen.json")), false);
   await until(() => running(pc.app.folder).length === 1, () => `what brought it back is gone: ${JSON.stringify(running(pc.app.folder))}`, 60000);
+  assert.equal(written(), line, "the line is still there");
+  assert.equal(pc.conversation(), conversation);
+  act(one.pid, { keys: ["^5"] });
+  mark("the line that wasn't sent is there, in the same conversation");
   await until(() => pc.app.versions().length === 1, () => `one version: ${pc.app.versions()}`, 180000);
 
   // One that answers for its version and then doesn't open: the app comes back as the one before.
@@ -180,6 +265,9 @@ test("from an app that can't restart itself to one that does, one that doesn't o
   box = await pc.on(broken);
   await pc.becomes(broken);
   mark(`the app opens as ${broken} from now on, which crashes`);
+  await until(async () => (await pc.app_(box))?.waiting, "a version waits for the app to restart");
+  await pause(2000);
+  act(one.pid, { at: RESTART });
   await pc.becomes(second, "again, once it crashed twice");
   one = await pc.opens(second);
   mark(`it's ${second} again`);
@@ -189,6 +277,7 @@ test("from an app that can't restart itself to one that does, one that doesn't o
   pc.shot(one, "3-back");
   assert.equal((await request(box, "GET", "kuvo/update")).json.version, broken, "this computer's Kuvo stays");
   await until(() => running(pc.app.folder).length === 1, () => `one app, and no helper: ${JSON.stringify(running(pc.app.folder))}`, 60000);
+  assert.equal(written(), line, "the line is there in the version before too");
 
   if (windows) return;
   // Linux: one that needs a library this computer lacks is found out before the switch, and says which.
@@ -210,4 +299,25 @@ test("from an app that can't restart itself to one that does, one that doesn't o
   one = await pc.opens(second);
   await pause(5000);
   pc.shot(one, "4-lacks");
+});
+
+test("it never restarts by itself: closed and opened again, it's the new version", { skip, timeout: 10 * 60_000 }, async t => {
+  const pc = await withApps(t, { version: first });
+  pc.launch();
+  const old = await pc.opens(first);
+  await until(() => pc.app.journal().open?.version === first, () => pc.log(), 30000);
+  pc.offer(second);
+  pc.look();
+  await pc.on(second);
+  await pc.becomes(second);
+  await pause(20_000);
+  assert.deepEqual(running(pc.app.folder).map(one => [one.pid, one.version]), [[old.pid, first]], "the one that's open goes on");
+  closes(old.pid);
+  await until(() => !running(pc.app.folder).length, "it's closed");
+  pc.launch();
+  await pc.opens(second);
+  await settled(pc, `${second} says that it's open`);
+  assert.equal(pc.app.current(), `v_${second}`);
+  await until(() => pc.app.versions().length === 1, () => `one version: ${pc.app.versions()}`, 120000);
+  t.diagnostic(`closed and opened again, it's ${second}`);
 });
