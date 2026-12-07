@@ -72,6 +72,17 @@ pub async fn run(
     let generation = resident.record().generation;
     kuvo_keeper::note_startup(home, generation, "Tidying saved projects");
     tidy_projects(home).await;
+    // What Claude Code saved for each bot on its own, brought into the bot's memory once: before
+    // any bot runs here (nothing else writes its memory meanwhile), and before any moves (one
+    // moving right after an update takes it along).
+    {
+        let home = home.to_owned();
+        if let Err(error) =
+            tokio::task::spawn_blocking(move || kuvo_agents::bot_memory::bring_over_all(&home)).await
+        {
+            eprintln!("Kuvo could not bring the bots' earlier memories over: {error}");
+        }
+    }
     let port = resident.record().port;
     let engine = Engine::new(home.to_owned(), std::env::vars_os().collect())?
     .with_worktree_git(Arc::new(kuvo_services::git::WorktreeGit));
