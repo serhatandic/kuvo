@@ -2202,14 +2202,14 @@ test("Vault Add Item checks without the values themselves, refuses in the same w
   let checked=(await v.check(items,"add",{...open,name:"github",site:"github.com",password:masked("abc")})).json;
   assert.equal(checked.ready,false);
   assert.ok(has(checked,"name","There’s an item called “github” already.","warning"),JSON.stringify(checked));
-  assert.ok(has(checked,"password","A value needs at least 4 characters, so it can be hidden from agents.","warning"));
+  assert.ok(has(checked,"password","A value needs at least 4 characters, so Kuvo can hide it in what commands print.","warning"));
   checked=(await v.check(items,"add",{...open,name:"Linear",site:"not a site!",password:""})).json;
   assert.ok(has(checked,"site","“site!” isn’t a site.","warning"),JSON.stringify(checked));
   assert.ok(has(checked,"password","Its password.","quiet"));
   assert.deepEqual((await v.check(items,"add",{...open,name:"Linear",site:"linear.app",password:masked("linear-pass")})).json,{fields:[],ready:true});
   const refused=await v.act(items,"add",{...open,name:"Linear",site:"linear.app",password:"abc"});
   assert.equal(refused.status,400);
-  assert.equal(refused.json.message,"A value needs at least 4 characters, so it can be hidden from agents.");
+  assert.equal(refused.json.message,"A value needs at least 4 characters, so Kuvo can hide it in what commands print.");
   assert.ok(!refused.text.includes('"abc"'));
   const added=await v.act(items,"add",{...open,name:"Linear",site:"https://linear.app/login",username:"me",password:VAULT_SECRET});
   assert.equal(added.status,200,added.text);

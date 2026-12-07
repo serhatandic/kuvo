@@ -361,7 +361,7 @@ impl Context {
             let Some(client) = client else {
                 return Err(refused(
                     StatusCode::FORBIDDEN,
-                    "Only Kuvo Code on your Mac or iPhone can do this.",
+                    "Only the Kuvo app can do this.",
                 ));
             };
             extensions.insert(client.clone());

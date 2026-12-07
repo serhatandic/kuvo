@@ -445,8 +445,10 @@ impl Vault {
     ) -> Result<Proposal> {
         let now = super::super::helper::millis();
         let revision = kuvo_wire::keys::encode(&*crypto::random::<16>()?);
+        let mut chosen = None;
         let (item, values, id, before) = match edit {
-            Edit::Add(mut given) => {
+            Edit::Add(mut given, who) => {
+                chosen = who;
                 let mut item = Item::new(&given, &catalogue.items, now)?;
                 let mut values = Values::new();
                 if given.contains_key("generate") && given.get("values").and_then(Value::as_object).is_some_and(|fields| fields.contains_key("private_key")) { return Err(Error::refused(400, "Paste a key or generate one, not both.")); }
@@ -519,6 +521,7 @@ impl Vault {
             migrated_from: None,
             migrated_name: None,
             grants: Vec::new(),
+            chosen,
             by,
         })
     }
@@ -576,6 +579,7 @@ impl Vault {
             before: None,
             migrated_from: Some(old_id),
             migrated_name: Some(legacy.name.clone()),
+            chosen: None,
             item: Some(item),
             values: Some(values),
             grants,
@@ -786,6 +790,29 @@ fn bad_intent() -> Error {
 mod scenarios {
     use super::*;
     use serde_json::json;
+
+    /// #5655: who an item is added for travels to the main with the add; an older computer's
+    /// add (no `chosen`) still means the default, and an older main reads a new one as before.
+    #[test]
+    fn who_an_item_is_added_for_travels_with_the_add() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open_fixture(fixture.path());
+        vault.make().unwrap();
+        let given = json!({"kind":"key","name":"OPENAI_API_KEY","values":{"value":"test-only"}});
+        let bots = vec![Who::Bot { bot: "bot_one".into() }];
+        let proposal = vault.prepare_fleet_edit("setup-a", "here", &Catalogue::default(), "mac".into(),
+            Edit::Add(given.as_object().unwrap().clone(), Some(bots.clone()))).unwrap();
+        let item = proposal.item.clone().unwrap();
+        let sent = serde_json::to_value(&proposal).unwrap();
+        assert_eq!(sent["chosen"], json!([{"bot":"bot_one"}]));
+        let read: Proposal = serde_json::from_value(sent.clone()).unwrap();
+        assert!(Grant::chosen_for(&item, read.chosen.as_deref(), 1).iter().map(|grant| (grant.who.clone(), grant.how)).eq([(bots[0].clone(), How::Own)]));
+        let mut older = sent;
+        older.as_object_mut().unwrap().remove("chosen");
+        let read: Proposal = serde_json::from_value(older).unwrap();
+        assert!(read.chosen.is_none());
+        assert!(Grant::chosen_for(&item, None, 1).iter().map(|grant| grant.who.clone()).eq([Who::Bots { bots: true }]));
+    }
 
     #[test]
     fn loss_of_a_setup_catalogue_never_adopts_a_former_peers_copy() {

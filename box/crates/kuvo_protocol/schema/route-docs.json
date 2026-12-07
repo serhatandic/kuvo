@@ -1650,7 +1650,7 @@
     },
     "POST kuvo/vault/items": {
       "area": "vault",
-      "description": "Adds an item (`{kind, name, values, …}`); names are unique; a sign-in needs a site."
+      "description": "Adds an item (`{kind, name, values, …}`); names are unique; a sign-in needs a site; a file is at most 700 KB. `who` (`vault.run`): a list of `{bot}`, `{project}`, `{bots: true}`, `{everyone: true}` that may use it on its own (`[]`: only you); without it, My Bots."
     },
     "PATCH kuvo/vault/items/:id": {
       "area": "vault",
@@ -1705,11 +1705,11 @@
     },
     "GET kuvo/vault/tools": {
       "area": "vault",
-      "description": "The agents' vault tools, for a tool server to list; none where agents' commands aren't all sandboxed."
+      "description": "The agents' vault tools (`vault_items`, `vault_ask`, `vault_run`), for a tool server to list."
     },
     "POST kuvo/vault/tools": {
       "area": "vault",
-      "description": "Runs an agent's vault tool call (`{name, arguments, session}`), only while that conversation is making it."
+      "description": "Runs an agent's vault tool call (`{name, arguments, session}`), only while that conversation is making it; `vault_run`'s answer has its values hidden."
     },
     "POST kuvo/vault/fill": {
       "area": "vault",

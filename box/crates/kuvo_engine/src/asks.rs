@@ -1038,7 +1038,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 let item = given["item"].as_str();
                 let choices = found.card["choices"].as_array().map(Vec::as_slice).unwrap_or_default();
                 if kind == ExternalAskKind::Vault && choices.is_empty() {
-                    return Err(Refusal::new(StatusCode::FORBIDDEN, "Answer it on your iPhone: only a device this computer’s vault knows can answer it."));
+                    return Err(Refusal::new(StatusCode::FORBIDDEN, "Answer it in the Kuvo app: only the app on this computer, or on a computer paired with it, can answer it."));
                 }
                 let answer = given["answer"].as_str();
                 let offered = choices.iter().any(|choice| {

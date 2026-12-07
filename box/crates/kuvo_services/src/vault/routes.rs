@@ -18,7 +18,7 @@ use super::{
     store::missing,
 };
 
-pub(super) const CLIENTS_ONLY: &str = "Only Kuvo Code on your Mac or iPhone can do this.";
+pub(super) const CLIENTS_ONLY: &str = "Only the Kuvo app can do this.";
 
 /// Why another computer, or an app reaching this one through it, isn't sent a saved value.
 const VALUES_HERE_ONLY: &str = "Saved values are shown only in Kuvo on the computer that keeps them, never sent to another computer. Open it on that computer, or show it from Kuvo on your own computer if it’s shared there.";
@@ -40,9 +40,9 @@ pub struct Resident {
     /// The vault's own thread (see `block`).
     pub(super) lane: kuvo_os::threads::Lane,
     local: Mutex<Local>,
-    changes: tokio::sync::watch::Sender<u64>,
+    pub(super) changes: tokio::sync::watch::Sender<u64>,
     pub(super) broker: super::broker::Broker,
-    fleet: OnceLock<Arc<super::copies::Fleet>>,
+    pub(super) fleet: OnceLock<Arc<super::copies::Fleet>>,
     peers: OnceLock<kuvo_peers::setup_lists::Reader>,
     /// Who keeps an integration's token that another computer sent here (#5571): this computer's
     /// Marketplace, which seals it in this vault as if it had been entered here.
@@ -99,6 +99,14 @@ impl Resident {
                 }
             }
         }
+    }
+
+    /// The name of the one other computer that keeps item `id`, where another one does.
+    pub(super) fn kept_elsewhere(&self, id: &str) -> Option<String> {
+        let holder = self.fleet.get()?.holder_elsewhere(id)?;
+        let key = kuvo_wire::keys::decode_exact::<32>(&holder)?;
+        let name = self.peers.get().and_then(|peers| peers.view().roster.member(&key).map(|member| member.name.clone()));
+        Some(name.filter(|name| !name.is_empty()).unwrap_or_else(|| "another of your computers".into()))
     }
 
     pub(super) fn label_items(&self, value: &mut Value) {
@@ -204,9 +212,14 @@ impl Resident {
         self.add_item(by, given).await
     }
 
-    async fn add_item(self: &Arc<Self>, by: String, given: Map<String, Value>) -> Result<Value> {
+    async fn add_item(self: &Arc<Self>, by: String, mut given: Map<String, Value>) -> Result<Value> {
+        let who = chosen_who(given.remove("who"))?;
         if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed()) {
-            return fleet.edit(self, by, super::copies::Edit::Add(given)).await;
+            let value = fleet.edit(self, by, super::copies::Edit::Add(given, who.clone())).await?;
+            if let (Some(who), Some(id)) = (&who, value["item"]["id"].as_str()) {
+                self.narrow_to(id, who).await?;
+            }
+            return Ok(value);
         }
         let value = self.block(move |local| {
             if !local.vault.made() {
@@ -214,11 +227,27 @@ impl Resident {
                 local.vault.make()?;
             }
             local.require_unlocked()?;
-            let item = local.vault.add_logged(given, millis(), Some(by))?;
+            let item = local.vault.add_for(given, millis(), Some(by), who.as_deref())?;
             Ok(json!({"item":item.public()}))
         }).await?;
         self.vault_changed();
         Ok(value)
+    }
+
+    /// An item added for `who` on a setup whose main is older (beta.61 and before) got that
+    /// main's default instead: what wasn't chosen is taken away first, so it never allows more
+    /// than was asked, then what was chosen is given.
+    async fn narrow_to(self: &Arc<Self>, id: &str, who: &[Who]) -> Result<()> {
+        let Some(catalogue) = self.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten() else { return Ok(()) };
+        let current: Vec<Grant> = catalogue.grants.into_iter().filter(|grant| grant.item == id).collect();
+        let now = millis();
+        for grant in current.iter().filter(|grant| !who.contains(&grant.who) || grant.how != How::Own) {
+            self.keep_grant(id, grant.who.clone(), None, now, Vec::new()).await?;
+        }
+        for who in who.iter().filter(|who| !current.iter().any(|grant| grant.who == **who && grant.how == How::Own)) {
+            self.keep_grant(id, who.clone(), Some(How::Own), now, Vec::new()).await?;
+        }
+        Ok(())
     }
 
     pub(super) async fn keep_grant(self: &Arc<Self>, id: &str, who: Who, how: Option<How>, now: u64, activity: Vec<Entry>) -> Result<Vec<Grant>> {
@@ -669,6 +698,21 @@ impl From<Error> for Refusal {
 
 pub(super) fn body(request: &DispatchRequest) -> Map<String, Value> {
     serde_json::from_slice(&request.body).unwrap_or_default()
+}
+
+/// Add's `who`: a list of `{bot}`, `{project}`, `{bots: true}` or `{everyone: true}`, each of
+/// which may then use the new item on its own (`[]`: only you). Absent: My Bots.
+fn chosen_who(given: Option<Value>) -> Result<Option<Vec<Who>>> {
+    let Some(given) = given.filter(|given| !given.is_null()) else { return Ok(None) };
+    let refused = || Error::refused(400, "Say who may use it as a list, like [{\"bot\": \"bot_…\"}] ([] for only you).");
+    let mut chosen = Vec::new();
+    for each in given.as_array().ok_or_else(refused)? {
+        let each = who(each).ok_or_else(refused)?;
+        if !chosen.contains(&each) {
+            chosen.push(each);
+        }
+    }
+    Ok(Some(chosen))
 }
 
 fn who(value: &Value) -> Option<Who> {

@@ -6,6 +6,10 @@ use url::Url;
 
 use super::{Error, Result, Secret, Values, crypto};
 
+/// The largest file the vault keeps, in bytes (its value travels as base64 text of at most a
+/// megabyte).
+pub(super) const MOST_FILE: usize = 700_000;
+
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -29,6 +33,9 @@ pub struct Item {
     pub ssh_public_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_name: Option<String>,
+    /// A file's size in bytes, as it was saved (metadata only; an older computer leaves it out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_size: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub readable: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -65,6 +72,7 @@ impl Item {
             fields: Vec::new(),
             ssh_public_key: None,
             file_name: None,
+            file_size: None,
             readable: None,
             sign_in_only: None,
             created: now,
@@ -149,8 +157,33 @@ impl Item {
             return Err(Error::refused(400, "Paste a key or generate one, not both."));
         }
         self.ssh_public_key = super::ssh_keys::prepare(values, generate)?;
+        if self.kind == Kind::File && let Some(file) = values.get("file") {
+            let size = zeroize::Zeroizing::new(crypto::decode_base64(file.expose())).len();
+            if size == 0 {
+                return Err(Error::refused(400, "That file is empty: there's nothing to keep."));
+            }
+            if size > MOST_FILE {
+                return Err(Error::refused(400, "That file is too big for the vault: it keeps files of at most 700 KB."));
+            }
+            self.file_size = Some(size as u64);
+        }
         self.fields = values.keys().cloned().collect();
         Ok(())
+    }
+
+    /// Whether an agent may be offered it at all: an integration's own token never is.
+    pub(super) fn for_agents(&self) -> bool {
+        !self.integration_credential()
+    }
+
+    /// Whether `vault_run` may hand it to a command: an API key, a file, a note, or a sign-in
+    /// the person didn't keep for signing in only. Never an SSH key (Kuvo's SSH agent signs
+    /// with it) or an integration's token.
+    pub(super) fn for_commands(&self) -> bool {
+        self.for_agents()
+            && self.ssh_public_key.is_none()
+            && !self.fields.iter().any(|field| field == "private_key")
+            && self.sign_in_only != Some(true)
     }
 
     pub(super) fn key_matches(&self, values: &Values) -> bool {
@@ -279,7 +312,8 @@ pub(super) fn changes(
             Value::String(value) => {
                 let value = Secret::new(value);
                 match value.expose().encode_utf16().count() {
-                    0..=3 => return Err(Error::refused(400, "A value needs at least 4 characters, so it can be hidden from agents.")),
+                    0 if field == "file" => return Err(Error::refused(400, "That file is empty: there's nothing to keep.")),
+                    0..=3 => return Err(Error::refused(400, "A value needs at least 4 characters, so Kuvo can hide it in what commands print.")),
                     4..=1_000_000 => Some(value),
                     _ => return Err(value_too_large()),
                 }
@@ -291,7 +325,7 @@ pub(super) fn changes(
 }
 
 fn value_too_large() -> Error {
-    Error::refused(400, "A value is text, at most a megabyte.")
+    Error::refused(400, "A value is text, at most a megabyte (a file at most 700 KB).")
 }
 
 pub(super) fn merge(values: &mut Values, changes: Vec<(String, Option<Secret>)>) {

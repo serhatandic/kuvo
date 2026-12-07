@@ -302,6 +302,7 @@ vault.copies
 vault.grants-default
 vault.holder-changes
 vault.pause-setup
+vault.run
 vault.same
 vault.ssh-agent
 vault.ssh-key-check

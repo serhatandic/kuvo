@@ -100,6 +100,10 @@ pub(super) struct Proposal {
     pub migrated_name: Option<String>,
     #[serde(default)]
     pub grants: Vec<Grant>,
+    /// Who may use a new item, chosen as it was added (each on its own); none: its default. An
+    /// older main ignores it and gives the default, which the adding computer then narrows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<Vec<Who>>,
     pub by: String,
 }
 
@@ -357,7 +361,8 @@ fn token() -> Result<String> {
 }
 
 pub(super) enum Edit {
-    Add(Map<String, Value>),
+    /// A new item, and who may use it where that was chosen as it was added.
+    Add(Map<String, Value>, Option<Vec<Who>>),
     Change(String, Map<String, Value>),
     Remove(String),
 }
@@ -887,9 +892,7 @@ impl Fleet {
                         .cloned(),
                 );
             } else if proposal.before.is_none() {
-                if let Some(grant) = Grant::default_for(item, item.created) {
-                    catalogue.grants.push(grant);
-                }
+                catalogue.grants.extend(Grant::chosen_for(item, proposal.chosen.as_deref(), item.created));
             }
         } else {
             catalogue.items.retain(|item| item.id != proposal.id);

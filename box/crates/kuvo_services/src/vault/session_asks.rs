@@ -60,7 +60,7 @@ pub struct VaultAskReply<'a> {
 }
 
 const NOT_A_CLIENT: &str =
-    "Answer it on your iPhone: only a device this computer’s vault knows can answer it.";
+    "Answer it in the Kuvo app: only the app on this computer, or on a computer paired with it, can answer it.";
 const EMPTY: &str = "There’s nothing in this computer’s vault to give it yet.";
 const LOCKED: &str = "This computer’s vault is locked: unlock it to give it an item.";
 
@@ -84,7 +84,7 @@ impl Resident {
         if asks.is_empty() {
             return Ok(Vec::new());
         }
-        let (viewer, agents) = (viewer.clone(), self.broker.gate.agents);
+        let viewer = viewer.clone();
         self.block(move |local| {
             // Answer routes first render the live offered choices. The decision
             // consumes their request proof after checking the card.
@@ -95,7 +95,7 @@ impl Resident {
             let locked = local.vault.locked();
             let items =
                 if client && !locked && asks.iter().any(|ask| matches!(ask.kind, AskKind::Item)) {
-                    local.vault.items()?.into_iter().filter(|item| agents || super::tools::supported(item)).collect()
+                    local.vault.items()?.into_iter().filter(Item::for_agents).collect()
                 } else {
                     Vec::new()
                 };
@@ -165,7 +165,7 @@ impl Resident {
             }
             if let Some(item) = reply.item {
                 let item = local.vault.item(item)?.ok_or_else(missing)?;
-                if !resident.broker.gate.agents && !super::tools::supported(&item) { return Err(Error::refused(400, "Only a website sign-in or SSH key can be given to an agent.")); }
+                if !item.for_agents() { return Err(Error::refused(400, super::tools::NOT_FOR_AGENTS)); }
             }
             if reply.cancel.is_cancelled() {
                 return Err(stopped());

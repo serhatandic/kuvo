@@ -1614,7 +1614,7 @@
   ],
   "notes": [
    {
-    "words": "Your vault’s key is kept in each computer’s own safe store (the Keychain on a Mac). Bots never see website passwords or SSH private keys: Kuvo fills them in or signs for them. Programs running as you on a computer may reach what you can.",
+    "words": "Your vault’s key is kept in each computer’s own safe store (the Keychain on a Mac). Bots never see SSH private keys or passwords kept for signing in only: Kuvo signs for them or fills them in. A key, file or note a bot may use in a command, it can read. Programs running as you on a computer may reach what you can.",
     "tone": "quiet"
    }
   ]
@@ -1660,7 +1660,7 @@
     },
     {
      "id": "password",
-     "words": "A value needs at least 4 characters, so it can be hidden from agents.",
+     "words": "A value needs at least 4 characters, so Kuvo can hide it in what commands print.",
      "tone": "warning"
     }
    ],

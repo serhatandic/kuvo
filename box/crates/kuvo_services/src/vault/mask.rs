@@ -83,6 +83,14 @@ fn forms_of(secret: &str) -> Vec<Zeroizing<String>> {
         Zeroizing::new(utf8_percent_encode(secret, URI_COMPONENT).to_string()),
         json_string(secret),
     ];
+    // `base64` on Linux and `openssl base64` wrap their lines at 76 and 64 columns.
+    for size in [64, 76] {
+        let encoded = Zeroizing::new(STANDARD.encode(secret));
+        if encoded.len() > size {
+            let lines: Vec<_> = encoded.as_bytes().chunks(size).map(|chunk| std::str::from_utf8(chunk).expect("base64 is ASCII")).collect();
+            forms.push(Zeroizing::new(lines.join("\n")));
+        }
+    }
     forms.retain(|text| units(text) >= 4);
     let mut add = |part: &str| {
         if units(part) >= 8 {
@@ -143,4 +151,23 @@ fn json_string(text: &str) -> Zeroizing<String> {
 
 fn units(text: &str) -> usize {
     text.encode_utf16().count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #5655: `base64` on Linux wraps at 76 columns (`openssl base64` at 64): a key or note
+    /// printed that way is hidden too, as a file's always was.
+    #[test]
+    fn a_value_printed_as_wrapped_base64_is_hidden() {
+        let note = "first line\nsays \"quoted\" and ünïcode 日本, a test-only note long enough to wrap";
+        let hidden = [Hidden { item: "Notes".into(), value: Secret::new(note.into()) }];
+        let encoded = STANDARD.encode(note);
+        for size in [64, 76] {
+            let wrapped = encoded.as_bytes().chunks(size).map(|line| std::str::from_utf8(line).unwrap()).collect::<Vec<_>>().join("\n");
+            let shown = mask(format!("before\n{wrapped}\nafter"), &hidden);
+            assert_eq!(shown, "before\n[vault: Notes]\nafter");
+        }
+    }
 }

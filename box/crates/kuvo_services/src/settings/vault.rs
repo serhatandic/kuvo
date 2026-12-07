@@ -315,7 +315,7 @@ fn kept_words(state: &State, computer: &str) -> String {
         (Some(_), _) => format!("Your vault’s key is kept in {computer}’s own safe store."),
         (None, _) => "Your vault’s key is kept in each computer’s own safe store (the Keychain on a Mac).".into(),
     };
-    format!("{kept} Bots never see website passwords or SSH private keys: Kuvo fills them in or signs for them. Programs running as you on a computer may reach what you can.")
+    format!("{kept} Bots never see SSH private keys or passwords kept for signing in only: Kuvo signs for them or fills them in. A key, file or note a bot may use in a command, it can read. Programs running as you on a computer may reach what you can.")
 }
 fn confirms(ctx: &Context) -> bool {
     ctx.request
@@ -486,15 +486,20 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
         fields.push(field);
     }
     fields.push(json!({"id":"paused","title":"Pause","kind":"switch","value":known.state.paused_items.contains_key(&item.id),"line":"Stops bots from using this item. Computers that are away stop when they reconnect."}));
-    let note = if item.kind == Kind::Login {
+    let note = if item.kind == Kind::Login && item.sign_in_only == Some(true) {
         format!(
             "Only on {}. Agents never see the password: Kuvo fills it in.",
+            item.sites.join(", ")
+        )
+    } else if item.kind == Kind::Login {
+        format!(
+            "Signs in only on {}. An agent that may use it can also put it in a command, and read it there.",
             item.sites.join(", ")
         )
     } else if item.ssh_public_key.is_some() {
         "Bots never see the private key: Kuvo signs for them.".into()
     } else {
-        "Only allow the bots and projects that need this item.".into()
+        "An agent that may use it can read it. Only allow the bots and projects that need it.".into()
     };
     let note = format!("{note} To allow only particular bots or projects, turn off both My bots and Every agent, then set the separate rules you want. No Separate Rule removes a rule; the broader permissions still apply.");
     json!({"title":format!("Who Can Use “{}”",item.name),"submit":"Save","fields":fields,"note":note})
@@ -968,7 +973,7 @@ impl Check {
         if secret.chars().count() < 4 {
             self.say(
                 id,
-                "A value needs at least 4 characters, so it can be hidden from agents.",
+                "A value needs at least 4 characters, so Kuvo can hide it in what commands print.",
                 "warning",
             );
             return None;
@@ -1129,7 +1134,7 @@ fn checked(known: &Facts, item: Option<&Item>, values: &Value, submit: bool) -> 
             } else if typed.chars().count() < 4 {
                 check.say(
                     "more",
-                    "A value needs at least 4 characters, so it can be hidden from agents.",
+                    "A value needs at least 4 characters, so Kuvo can hide it in what commands print.",
                     "warning",
                 );
             } else {

@@ -2703,7 +2703,7 @@ fn add_item_checks_what_is_typed_without_the_value_and_sends_it_only_to_add_it(c
     cx.simulate_input("linear.app");
     click(cx, "settings-form-password-field");
     cx.simulate_input("abc");
-    assert!(form_words(&view, cx).contains(&("password".into(), "A value needs at least 4 characters, so it can be hidden from agents.".into())));
+    assert!(form_words(&view, cx).contains(&("password".into(), "A value needs at least 4 characters, so Kuvo can hide it in what commands print.".into())));
     cx.simulate_input("-much-longer");
     // Every check was sent the password as dots, never the password.
     let checked = stand_in.with_vault(|vault| vault.checked.clone());

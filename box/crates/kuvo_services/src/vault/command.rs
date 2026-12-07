@@ -37,6 +37,8 @@ struct Wanted {
     variable: String,
     item: Item,
     field: String,
+    /// Its value comes as the path of a private copy (a file always does).
+    as_file: bool,
 }
 
 impl Resident {
@@ -54,15 +56,17 @@ impl Resident {
         if why.trim().is_empty() {
             return Ok(Answer::failure("Say why you need these values."));
         }
-        let Some(variables) = args
-            .get("variables")
-            .and_then(Value::as_object)
-            .filter(|variables| !variables.is_empty())
-        else {
-            return Ok(Answer::failure(
-                "Name at least one variable and the item it gets.",
-            ));
-        };
+        let mut named = Vec::new();
+        for (key, as_file) in [("variables", false), ("files", true)] {
+            match args.get(key) {
+                None | Some(Value::Null) => {}
+                Some(Value::Object(each)) => named.extend(each.iter().map(|(variable, item)| (variable.clone(), item.clone(), as_file))),
+                Some(_) => return Ok(Answer::failure(format!("Give `{key}` as {{\"VARIABLE\": \"item name\"}}."))),
+            }
+        }
+        if named.is_empty() {
+            return Ok(Answer::failure("Name at least one variable and the item it gets."));
+        }
 
         let started = Instant::now();
         let program = Path::new(command.split_whitespace().next().unwrap_or_default())
@@ -75,27 +79,41 @@ impl Resident {
             why: Some(why.trim().into()),
             site: None,
         };
-        let named = variables.clone();
-        let wanted = self.block(move |local| named.iter().map(|(variable, value)| {
-            if !valid_variable(variable) {
-                return Err(Error::refused(400, format!("“{}” isn't a variable's name.", one_line(variable, 40))));
-            }
-            let name = value.as_str().ok_or_else(|| Error::refused(400, format!("Name the item {variable} gets.")))?;
-            let (item, field) = if let Some(item) = local.vault.named(name)? {
-                (Some(item), None)
-            } else if let Some((item, field)) = name.rsplit_once('.').filter(|(item, _)| !item.is_empty()) {
-                (local.vault.named(item)?, Some(field.trim().to_lowercase()))
-            } else {
-                (None, None)
-            };
-            let item = item.ok_or_else(|| Error::refused(404, format!("There's no item “{}” in the vault. See what you may use with vault_items.", one_line(name, 80))))?;
-            if item.sign_in_only == Some(true) {
-                return Err(Error::refused(403, format!("“{}” is only for signing in, in the browser: use browser_sign_in. It's never handed to a command.", item.name)));
-            }
-            let field = field_of(&item, field.as_deref())?.into();
-            if item.fields.iter().any(|field| field == "private_key") { return Err(Error::refused(403, "Use SSH keys through Kuvo’s SSH agent, not through a command.")); }
-            Ok(Wanted { variable: variable.clone(), item, field })
-        }).collect::<Result<Vec<_>>>()).await?;
+        let wanted = self.on_lane(move |resident| {
+            // (An item another computer keeps is in the setup's list, not this vault.)
+            let listed = resident.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten().map(|catalogue| catalogue.items).unwrap_or_default();
+            resident.with(|local| {
+                let mut seen = HashSet::new();
+                named.iter().map(|(variable, value, as_file)| {
+                    if !valid_variable(variable) {
+                        return Err(Error::refused(400, format!("“{}” isn't a variable's name.", one_line(variable, 40))));
+                    }
+                    if !seen.insert(variable.to_ascii_uppercase()) {
+                        return Err(Error::refused(400, format!("{variable} is named twice: give it one item.")));
+                    }
+                    let name = value.as_str().ok_or_else(|| Error::refused(400, format!("Name the item {variable} gets.")))?;
+                    let (item, field) = if let Some(item) = local.vault.named(name)? {
+                        (Some(item), None)
+                    } else if let Some((item, field)) = name.rsplit_once('.').filter(|(item, _)| !item.is_empty()) {
+                        (local.vault.named(item)?, Some(field.trim().to_lowercase()))
+                    } else {
+                        (None, None)
+                    };
+                    let Some(item) = item.filter(Item::for_agents) else {
+                        return Err(missing_here(resident, &listed, name));
+                    };
+                    if item.sign_in_only == Some(true) {
+                        return Err(Error::refused(403, format!("“{}” is only for signing in, in the browser: use browser_sign_in. It's never handed to a command.", item.name)));
+                    }
+                    if !item.for_commands() {
+                        return Err(Error::refused(403, "Use SSH keys through Kuvo’s SSH agent, not through a command."));
+                    }
+                    let field = field_of(&item, field.as_deref())?.into();
+                    let as_file = *as_file || item.kind == Kind::File && field == "file";
+                    Ok(Wanted { variable: variable.clone(), item, field, as_file })
+                }).collect::<Result<Vec<_>>>()
+            })
+        }).await?;
         let mut unique = HashSet::new();
         let mut allowed = Vec::new();
         for wanted in &wanted {
@@ -127,8 +145,9 @@ impl Resident {
             .unwrap_or(300.0);
         let left = CALL_BUDGET.saturating_sub(started.elapsed()).as_secs() as f64;
         let seconds = timeout.min(600.0).min(left).max(1.0);
-        let (scratch_root, caller, command) =
+        let (scratch_root, user, command) =
             (self.broker.home.join("run/vault-run"), caller.clone(), command.to_owned());
+        let (used, used_place) = (allowed.clone(), place.clone());
         let (spawn, scratch, hidden, variables) = self.block(move |local| {
             kuvo_store::files::create_private_dirs(&scratch_root).map_err(|error| {
                 Error::disk("Couldn't prepare the vault's temporary folder.", error)
@@ -149,9 +168,13 @@ impl Resident {
                         format!("“{}” has no {} kept.", wanted.item.name, wanted.field),
                     )
                 })?;
-                let env_value = if wanted.item.kind == Kind::File && wanted.field == "file" {
-                    let file = prepare_file(scratch.path(), wanted, value, &mut hidden)?;
-                    file.into_os_string()
+                let env_value = if wanted.as_file {
+                    let bytes = if wanted.item.kind == Kind::File && wanted.field == "file" {
+                        Zeroizing::new(super::crypto::decode_base64(value.expose()))
+                    } else {
+                        Zeroizing::new(value.expose().as_bytes().to_vec())
+                    };
+                    prepare_file(scratch.path(), wanted, &bytes, &mut hidden)?.into_os_string()
                 } else {
                     let env_value = OsString::from(value.expose());
                     hidden.push(Hidden {
@@ -163,9 +186,9 @@ impl Resident {
                 };
                 environment.insert(wanted.variable.clone().into(), env_value);
             }
-            for (item, how) in &allowed {
+            for (item, how) in &used {
                 let now = millis();
-                let entry = Entry::agent(Action::Used, Some(item), &caller, &place, Some(how.as_str()), None, now)?;
+                let entry = Entry::agent(Action::Used, Some(item), &user, &used_place, Some(how.as_str()), None, now)?;
                 local.vault.note_used(&item.id, now, entry)?;
             }
             let mut spawn = shell(environment, &folder, &command)?;
@@ -173,19 +196,86 @@ impl Resident {
             spawn.stderr = Stdio::Pipe;
             Ok((spawn, scratch, hidden, credentials))
         }).await?;
-        let cancel = cancel.clone();
+        // Paused while it runs: it's stopped, and the answer says why.
+        let stop = cancel.child_token();
+        let paused = Arc::new(Mutex::new(None::<String>));
+        let watch = tokio::spawn(self.clone().stop_when_paused(
+            caller.clone(),
+            allowed.iter().map(|(item, _)| item.clone()).collect(),
+            place.clone(),
+            stop.clone(),
+            paused.clone(),
+        ));
         // A thread of its own, not the capped blocking pool: a command can run for ten minutes.
         let output = kuvo_os::threads::own_thread("kuvo-vault-command", move || {
             let _scratch = scratch;
-            let outcome = run(spawn, &variables, Duration::from_secs_f64(seconds), &cancel);
+            let outcome = run(spawn, &variables, Duration::from_secs_f64(seconds), &stop);
+            let paused = paused.lock().ok().and_then(|paused| paused.clone());
             match outcome {
-                Ok(ended) => ended.answer(&hidden, seconds),
+                Ok(ended) => ended.answer(&hidden, seconds, paused.as_deref()),
                 Err(_) => Answer::failure("The vault command couldn't be started or read."),
             }
         })
         .await
-        .map_err(|_| Error::refused(503, "The vault's command worker stopped."))?;
-        Ok(output)
+        .map_err(|_| Error::refused(503, "The vault's command worker stopped."));
+        watch.abort();
+        output
+    }
+
+    /// Watches what a running command uses: once an item, the bot or the conversation is paused,
+    /// the command is stopped (`stop`) and `paused` says why.
+    async fn stop_when_paused(
+        self: Arc<Self>,
+        caller: Identity,
+        items: Vec<Item>,
+        place: Where,
+        stop: CancellationToken,
+        paused: Arc<Mutex<Option<String>>>,
+    ) {
+        let mut changes = self.changes.subscribe();
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => return,
+                _ = changes.changed() => {}
+                () = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+            let (caller, items, place) = (caller.clone(), items.clone(), place.clone());
+            let why = self.block(move |local| {
+                for item in &items {
+                    let why = local.vault.item_paused(&item.id)?.or(local.vault.paused_for(
+                        caller.bot.as_ref().map(|bot| bot.id.as_str()),
+                        Some(&caller.root),
+                    )?);
+                    if let Some(why) = why {
+                        local.note_agent(Action::Refused, Some(item), &caller, &place, Some("paused"), None)?;
+                        return Ok(Some(why));
+                    }
+                }
+                Ok(None)
+            }).await;
+            if let Ok(Some(why)) = why {
+                if let Ok(mut paused) = paused.lock() {
+                    *paused = Some(why);
+                }
+                stop.cancel();
+                return;
+            }
+        }
+    }
+}
+
+/// Why `name` can't be used on this computer: kept only on another one, not here yet, or not in
+/// the vault at all.
+fn missing_here(resident: &Resident, listed: &[Item], name: &str) -> Error {
+    let lower = name.to_lowercase();
+    let find = |name: &str| listed.iter().find(|item| item.for_agents() && (item.id == name || item.name.to_lowercase() == name));
+    let item = find(&lower).or_else(|| lower.rsplit_once('.').and_then(|(item, _)| find(item)));
+    match item {
+        Some(item) => match resident.kept_elsewhere(&item.id) {
+            Some(computer) => Error::refused(409, format!("“{}” is kept only on {computer}, so a command on this computer can't use it.", item.name)),
+            None => Error::refused(409, format!("“{}” hasn't reached this computer yet. Try again in a moment.", item.name)),
+        },
+        None => Error::refused(404, format!("There's no item “{}” in the vault. See what you may use with vault_items.", one_line(name, 80))),
     }
 }
 
@@ -243,26 +333,22 @@ fn field_of<'a>(item: &'a Item, requested: Option<&'a str>) -> Result<&'a str> {
     ))
 }
 
+/// A private copy of `bytes` for one variable, with the item's own file name where it has a
+/// safe one (tools look at its ending), removed with the command's folder.
 fn prepare_file(
     scratch: &Path,
     wanted: &Wanted,
-    value: Secret,
+    bytes: &[u8],
     hidden: &mut Vec<Hidden>,
 ) -> Result<PathBuf> {
-    let basename = wanted
-        .item
-        .file_name
-        .as_deref()
-        .and_then(|name| Path::new(name).file_name())
-        .and_then(|name| name.to_str());
-    let filename = basename
-        .filter(|name| !name.is_empty() && *name != "." && *name != "..")
-        .map_or_else(|| wanted.variable.to_lowercase(), str::to_owned);
+    let named = if wanted.item.kind == Kind::File { wanted.item.file_name.as_deref() } else { Some(wanted.item.name.as_str()) };
+    let filename = named
+        .and_then(safe_file_name)
+        .unwrap_or_else(|| format!("{}.txt", wanted.variable.to_lowercase()));
     let file = scratch.join(&wanted.variable).join(filename);
-    let bytes = Zeroizing::new(super::crypto::decode_base64(value.expose()));
-    kuvo_store::files::write_secret(&file, &bytes)
+    kuvo_store::files::write_secret(&file, bytes)
         .map_err(|error| Error::disk("Couldn't prepare the vault's file.", error))?;
-    let encoded = Zeroizing::new(STANDARD.encode(&bytes));
+    let encoded = Zeroizing::new(STANDARD.encode(bytes));
     let wrap = |size| {
         encoded
             .as_bytes()
@@ -272,11 +358,11 @@ fn prepare_file(
             .join("\n")
     };
     for value in [
-        String::from_utf8_lossy(&bytes).into_owned(),
+        String::from_utf8_lossy(bytes).into_owned(),
         encoded.to_string(),
         wrap(76),
         wrap(64),
-        hex::encode(&bytes),
+        hex::encode(bytes),
     ] {
         hidden.push(Hidden {
             item: wanted.item.name.clone(),
@@ -284,6 +370,15 @@ fn prepare_file(
         });
     }
     Ok(file)
+}
+
+/// `name` as one file's name on every system, where it is one: no folders, nothing Windows
+/// refuses.
+fn safe_file_name(name: &str) -> Option<String> {
+    let name = Path::new(name.trim()).file_name()?.to_str()?.trim();
+    let refused = |c: char| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
+    (!name.is_empty() && name != "." && name != ".." && name.len() <= 200 && !name.ends_with(['.', ' ']) && !name.contains(refused))
+        .then(|| name.to_owned())
 }
 
 pub(crate) fn command_environment() -> kuvo_os::platform::Environment {
@@ -324,7 +419,7 @@ struct Ended {
 }
 
 impl Ended {
-    fn answer(mut self, hidden: &[Hidden], seconds: f64) -> Answer {
+    fn answer(mut self, hidden: &[Hidden], seconds: f64, paused: Option<&str>) -> Answer {
         let text = String::from_utf8_lossy(self.output.0.make_contiguous()).into_owned();
         let masked = mask(text, hidden);
         let tail = utf16_tail(&masked, MOST_OUTPUT);
@@ -334,7 +429,9 @@ impl Ended {
         } else {
             masked
         };
-        let ended = if self.timed_out {
+        let ended = if let Some(why) = paused {
+            format!("It was stopped: {why}")
+        } else if self.timed_out {
             format!("It was stopped after {seconds} seconds.")
         } else {
             format!(
@@ -352,7 +449,7 @@ impl Ended {
             text: format!(
                 "{head}\n\n{ended} (Values from the vault are shown as [vault: <item>].)"
             ),
-            is_error: self.timed_out || self.code != Some(0),
+            is_error: paused.is_some() || self.timed_out || self.code != Some(0),
         }
     }
 }
@@ -439,5 +536,21 @@ impl Zeroize for Tail {
         let (start, end) = self.0.as_mut_slices();
         start.zeroize();
         end.zeroize();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #5655: a copy keeps its file's own name where every system takes it, else a plain one.
+    #[test]
+    fn a_copy_keeps_its_own_name_where_every_system_takes_it() {
+        assert_eq!(safe_file_name("service-account.json").as_deref(), Some("service-account.json"));
+        assert_eq!(safe_file_name("Deploy notes").as_deref(), Some("Deploy notes"));
+        assert_eq!(safe_file_name("../../etc/passwd").as_deref(), Some("passwd"));
+        for refused in ["", ".", "..", "a:b", "what?", "name.", "line\nbreak"] {
+            assert_eq!(safe_file_name(refused), None, "{refused:?}");
+        }
     }
 }

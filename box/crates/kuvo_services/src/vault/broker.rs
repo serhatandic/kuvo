@@ -62,7 +62,9 @@ pub(super) struct Broker {
 
 #[derive(Clone, Copy)]
 pub(super) struct Gate {
-    pub agents: bool,
+    /// The old single-field browser fill (`browser_fill` with an API key or note), offered to
+    /// no agent: its conformance fixture alone turns it on. `vault_run` needs no gate.
+    pub field_fill: bool,
 }
 
 impl Gate {
@@ -79,10 +81,8 @@ impl Gate {
                         .to_ascii_lowercase()
                         .starts_with("run.kuvo.code")
                 });
-        // Keep the old command-tool conformance fixture only. 0.8's browser
-        // sign-ins and SSH signing do not rely on a sandbox gate.
         Self {
-            agents: !real && std::env::var("KUVO_VAULT_AGENTS").as_deref() == Ok("1")
+            field_fill: !real && std::env::var("KUVO_VAULT_AGENTS").as_deref() == Ok("1")
                 && std::env::var("KUVO_TEST_VAULT_STORE").as_deref() == Ok("1")
                 && super::system_key::isolated(&home.join("box/vault")),
         }

@@ -458,7 +458,7 @@ test("a closed gate still fills a pre-approved sign-in once for its running brow
   box.engine.sessions.push(session);
   const grant = { item: item.id, who: { everyone: true }, how: "own" };
   assert.equal((await ask("POST", vault + "/grants", grant, header)).status, 200);
-  assert.deepEqual((await ask("GET", vault + "/tools")).json.tools.map(tool=>tool.name), ["vault_items","vault_ask"]);
+  assert.deepEqual((await ask("GET", vault + "/tools")).json.tools.map(tool=>tool.name), ["vault_items","vault_ask","vault_run"]);
   assert.equal((await ask("POST", vault + "/fill", { session: session.id, purpose: "field", item: item.id })).status, 403);
   const input = { session: session.id, origin: "https://example.test", purpose: "sign-in" };
   calling(box, session, "browser_sign_in", {}, "call_fill");
@@ -884,7 +884,7 @@ test("a default bot grant can be limited to named bots and a narrower Ask wins",
   const {ask,item}=await create(box,value());
   const grants=()=>ask("GET",vault+"/grants",undefined,header);
   assert.ok((await grants()).json.grants.some(g=>g.item===item.id && g.who.bots===true && g.how==="own"));
-  assert.deepEqual((await ask("GET",vault+"/tools")).json.tools.map(tool=>tool.name),["vault_items","vault_ask"]);
+  assert.deepEqual((await ask("GET",vault+"/tools")).json.tools.map(tool=>tool.name),["vault_items","vault_ask","vault_run"]);
   const fill=(id,callID)=>{
     calling(box,box.engine.sessions.find(row=>row.id===id),"browser_sign_in",{item:item.id},callID);
     return ask("POST",vault+"/fill",{session:id,origin:"https://example.test",purpose:"sign-in",item:item.id},header);
@@ -905,3 +905,140 @@ test("a default bot grant can be limited to named bots and a narrower Ask wins",
   const rows=(await ask("GET",vault+"/activity",undefined,header)).json.entries;
   assert.ok(rows.some(row=>row.item===item.id && row.what==="refused" && row.bot===bots[1][0]));
 });
+
+// #5655: API keys, files and notes in a bot's command, in a home with no fixture switch.
+function runnerBox(box) {
+  const project = path.join(box.home, "work");
+  fs.mkdirSync(project, { recursive: true });
+  const [bot, id] = ["bot_runner", "ses_runner"];
+  const session = sessionOf({ id, title: "Release", directory: project });
+  box.engine.sessions.push(session);
+  write(path.join(box.home, "bots", bot, "bot.json"), JSON.stringify({ kuvo: 1, id: bot, name: "Runner" }));
+  write(path.join(box.home, "bots", bot, "session"), id);
+  return { bot, session };
+}
+
+test("a bot runs a command with an API key, a file and a note, asks for the one it may not use, and no value shows", {
+  timeout: 60000, skip: process.platform === "win32",
+}, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Vault run");
+  const { bot, session } = runnerBox(box);
+  const { ask, proc, key: vaultKey } = await create(box, value());
+  const apiKey = "sk-" + value();
+  const fileSecret = value();
+  const noteSecret = value();
+  const file = Buffer.from(JSON.stringify({ type: "service_account", private_key: fileSecret }) + "\n");
+  const note = `first line\nsays "quoted" and ünïcode 日本 ${noteSecret}`;
+  const add = given => ask("POST", vault + "/items", given, header);
+  const key = (await add({ kind: "key", name: "OPENAI_API_KEY", values: { value: apiKey } })).json.item;
+  const creds = (await add({ kind: "file", name: "Service account", fileName: "service.json", values: { file: file.toString("base64") } })).json.item;
+  const notes = (await add({ kind: "note", name: "Deploy notes", values: { text: note }, who: [] })).json.item;
+  assert.equal(creds.fileSize, file.length);
+  assert.deepEqual((await ask("GET", vault + "/tools")).json.tools.map(tool => tool.name), ["vault_items", "vault_ask", "vault_run"]);
+  const post = (name, args) => ask("POST", vault + "/tools", { session: session.id, name, arguments: args });
+
+  calling(box, session, "vault_items", {}, "call_items");
+  const listed = (await post("vault_items", {})).json.text;
+  assert.match(listed, /“OPENAI_API_KEY”: an API key; yours to use\./);
+  assert.match(listed, /“Service account”: a file, service\.json, \d+ bytes: its variable gets the path of a private copy; yours to use\./);
+  assert.match(listed, /one more item you may not use/);
+  assert.ok(!listed.includes("Deploy notes") && /you can read/.test(listed));
+
+  // The note is only the user's: the bot asks, and the user gives it once.
+  const need = { need: "the deploy notes", why: "Deploy the release." };
+  calling(box, session, "vault_ask", need, "call_ask");
+  const asking = post("vault_ask", need);
+  const card = await until(async () => (await ask("GET", vault + "/asks", undefined, header)).json?.asks?.[0], "the bot's ask to arrive");
+  assert.equal(card.kind, "item");
+  assert.equal((await ask("POST", vault + "/asks/" + card.id, { answer: "once", item: notes.id }, header)).status, 200);
+  assert.equal((await asking).json.text, "The user gave you “Deploy notes” (a note), for this once. Use it by that name with vault_run.");
+
+  const run = {
+    command: 'printf "%s\\n" "$KEY"; cat "$CREDS"; basename "$CREDS"; dirname "$CREDS"; cat "$NOTES_FILE"; echo; basename "$NOTES_FILE"; printf "%s" "$NOTE" | base64',
+    variables: { KEY: "OPENAI_API_KEY", CREDS: "Service account", NOTE: "Deploy notes" },
+    files: { NOTES_FILE: "Deploy notes" }, why: "Deploy the release.",
+  };
+  calling(box, session, "vault_run", run, "call_run");
+  const ran = await post("vault_run", run);
+  assert.equal(ran.json.isError, false, ran.json.text);
+  const said = ran.json.text;
+  for (const secret of [apiKey, fileSecret, noteSecret, Buffer.from(note).toString("base64"), "ünïcode"]) {
+    assert.ok(!said.includes(secret), "the command's output hides every value");
+  }
+  assert.match(said, /\[vault: OPENAI_API_KEY\]\n/);
+  assert.match(said, /service\.json\n/);
+  assert.match(said, /\nDeploy notes\n/);
+  assert.match(said, /\[vault: Deploy notes\]/);
+  const folder = said.split("\n").find(line => line.includes("vault-run"));
+  assert.ok(folder && !fs.existsSync(folder), "the private copies are gone once it ends");
+
+  // The note was given once: the next use asks again.
+  calling(box, session, "vault_run", { ...run, files: {} }, "call_again");
+  const again = post("vault_run", { ...run, files: {} });
+  const use = await until(async () => (await ask("GET", vault + "/asks", undefined, header)).json?.asks?.[0], "the used-up grant to ask again");
+  assert.deepEqual([use.kind, use.item], ["use", notes.id]);
+  assert.equal((await ask("POST", vault + "/asks/" + use.id, { answer: "no" }, header)).status, 200);
+  assert.equal((await again).json.text, "The user didn't let you use “Deploy notes”.");
+
+  const entries = await ask("GET", vault + "/activity", undefined, header);
+  assert.deepEqual(new Set(entries.json.entries.filter(row => row.what === "used").map(row => row.item)), new Set([key.id, creds.id, notes.id]));
+  assert.ok(entries.json.entries.filter(row => row.what === "used").every(row => row.bot === bot));
+  const secrets = [apiKey, fileSecret, noteSecret, vaultKey];
+  assert.ok(secrets.every(secret => !entries.text.includes(secret)), "the activity holds no value");
+  checkNoPlaintext(box.home, secrets);
+  assert.ok(secrets.every(secret => !proc.log().includes(secret)), "the box's log holds no value");
+});
+
+test("Add lets named bots use a new key, and refuses an empty or too big file in its own words", { timeout: 45000 }, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Vault add for bots");
+  for (const bot of ["bot_one", "bot_two"]) {
+    write(path.join(box.home, "bots", bot, "bot.json"), JSON.stringify({ kuvo: 1, id: bot, name: bot }));
+    write(path.join(box.home, "bots", bot, "session"), "ses_" + bot.slice(4));
+  }
+  const { ask } = await create(box, value());
+  const add = given => ask("POST", vault + "/items", given, header);
+  const big = await add({ kind: "file", name: "Big", fileName: "big.bin", values: { file: Buffer.alloc(700_001, 7).toString("base64") } });
+  assert.deepEqual([big.status, big.json.message], [400, "That file is too big for the vault: it keeps files of at most 700 KB."]);
+  const empty = await add({ kind: "file", name: "Empty", fileName: "empty.txt", values: { file: "" } });
+  assert.deepEqual([empty.status, empty.json.message], [400, "That file is empty: there's nothing to keep."]);
+  const wrong = await add({ kind: "key", name: "Wrong", values: { value: "test-only" }, who: { bot: "bot_one" } });
+  assert.equal(wrong.status, 400);
+  const added = await add({ kind: "key", name: "OPENAI_API_KEY", values: { value: value() }, who: [{ bot: "bot_one" }, { bot: "bot_two" }] });
+  assert.equal(added.status, 200, added.text);
+  const plain = (await add({ kind: "note", name: "Notes", values: { text: value() } })).json.item;
+  const grants = (await ask("GET", vault + "/grants", undefined, header)).json.grants;
+  const of = item => grants.filter(grant => grant.item === item.id).map(grant => [grant.who, grant.how]);
+  assert.deepEqual(of(added.json.item), [[{ bot: "bot_one" }, "own"], [{ bot: "bot_two" }, "own"]]);
+  assert.deepEqual(of(plain), [[{ bots: true }, "own"]]);
+});
+
+test("Pausing a key stops the command using it, and a paused key isn't handed out", {
+  timeout: 60000, skip: process.platform === "win32",
+}, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Vault run pause");
+  const { session } = runnerBox(box);
+  const { ask } = await create(box, value());
+  const apiKey = "sk-" + value();
+  const key = (await ask("POST", vault + "/items", { kind: "key", name: "OPENAI_API_KEY", values: { value: apiKey } }, header)).json.item;
+  const post = args => ask("POST", vault + "/tools", { session: session.id, name: "vault_run", arguments: args });
+  const slow = { command: 'sleep 30; printf "%s" "$KEY"', variables: { KEY: "OPENAI_API_KEY" }, why: "Wait for the deploy." };
+  calling(box, session, "vault_run", slow, "call_slow");
+  const started = Date.now();
+  const running = post(slow);
+  await until(async () => (await ask("GET", vault + "/activity", undefined, header)).json.entries.some(row => row.what === "used" && row.item === key.id), "the command to start");
+  assert.equal((await ask("POST", vault + "/pause", { paused: true, item: key.id }, header)).status, 200);
+  const stopped = (await running).json;
+  assert.equal(stopped.isError, true);
+  assert.match(stopped.text, /It was stopped: /);
+  assert.ok(Date.now() - started < 20000, "it stopped well before the command would have ended");
+  assert.ok(!stopped.text.includes(apiKey));
+  const quick = { command: 'printf "%s" "$KEY"', variables: { KEY: "OPENAI_API_KEY" }, why: "Check the deploy." };
+  calling(box, session, "vault_run", quick, "call_paused");
+  const refused = (await post(quick)).json;
+  assert.equal(refused.isError, true);
+  assert.ok(!refused.text.includes(apiKey) && !/\[vault:/.test(refused.text), "a paused key isn't handed to the command");
+});
+

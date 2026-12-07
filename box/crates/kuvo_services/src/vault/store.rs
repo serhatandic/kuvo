@@ -61,10 +61,23 @@ pub struct Grant {
 }
 
 impl Grant {
+    /// What a newly added item allows: My Bots, on their own. (An integration's own token is
+    /// never an agent's.)
     pub(super) fn default_for(item: &Item, now: u64) -> Option<Self> {
-        (item.kind == super::Kind::Login || item.ssh_public_key.is_some()).then(|| Self {
-            item: item.id.clone(), who: Who::Bots { bots: true }, how: How::Own, at: now, computer: None,
-        })
+        item.for_agents().then(|| Self::own(item, Who::Bots { bots: true }, now))
+    }
+
+    /// The grants `who` chose as an item was added (each of them may use it on its own), or its
+    /// default where nothing was chosen.
+    pub(super) fn chosen_for(item: &Item, who: Option<&[Who]>, now: u64) -> Vec<Self> {
+        match who {
+            Some(who) => who.iter().map(|who| Self::own(item, who.clone(), now)).collect(),
+            None => Self::default_for(item, now).into_iter().collect(),
+        }
+    }
+
+    fn own(item: &Item, who: Who, now: u64) -> Self {
+        Self { item: item.id.clone(), who, how: How::Own, at: now, computer: None }
     }
 }
 
@@ -516,7 +529,12 @@ impl Vault {
         self.add_logged(given, now, None)
     }
 
-    pub(super) fn add_logged(&mut self, mut given: Map<String, Value>, now: u64, by: Option<String>) -> Result<Item> {
+    pub(super) fn add_logged(&mut self, given: Map<String, Value>, now: u64, by: Option<String>) -> Result<Item> {
+        self.add_for(given, now, by, None)
+    }
+
+    /// Adds an item; a person's add (`by`) also says who may use it: `who`, else My Bots.
+    pub(super) fn add_for(&mut self, mut given: Map<String, Value>, now: u64, by: Option<String>, who: Option<&[Who]>) -> Result<Item> {
         let _writer = Writer::acquire(&self.home)?;
         self.recover_locked()?;
         let roster: Option<Vec<Item>> = self.read_for_change(File::Items)?;
@@ -540,11 +558,12 @@ impl Vault {
         if given.contains_key("generate") && given.get("values").and_then(Value::as_object).is_some_and(|fields| fields.contains_key("private_key")) { return Err(Error::refused(400, "Paste a key or generate one, not both.")); }
         items::merge(&mut values, items::changes(given.remove("values"), false)?);
         item.finish_values(&mut values, &given)?;
-        let grants = if let Some(grant) = by.as_ref().and_then(|_| Grant::default_for(&item, now)) {
+        let chosen = if by.is_some() { Grant::chosen_for(&item, who, now) } else { Vec::new() };
+        let grants = if chosen.is_empty() { None } else {
             let mut grants: Vec<Grant> = self.read_for_change(File::Grants)?.unwrap_or_default();
-            grants.push(grant);
+            grants.extend(chosen);
             Some(self.plan(File::Grants, grants)?)
-        } else { None };
+        };
         current.push(item.clone());
         let transaction = Transaction { items: Some(self.plan(File::Items, current)?), pause, grants,
             values: Some(ValueChange::Put { id: item.id.clone(), values }),
@@ -756,6 +775,51 @@ fn client_activity(what: Action, item: &Item, by: Option<String>, now: u64) -> R
 
 pub(crate) fn missing() -> Error {
     Error::refused(404, "That item isn't in this vault.")
+}
+
+#[cfg(test)]
+mod keys_files_notes {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde_json::json;
+
+    fn given(value: Value) -> Map<String, Value> {
+        value.as_object().unwrap().clone()
+    }
+
+    /// #5655: a file keeps its size and is refused, in plain words, empty or over 700 KB; a new
+    /// key, file or note may be used by My Bots, unless Add chose who; an integration's own
+    /// token never is.
+    #[test]
+    fn files_are_checked_as_they_are_kept_and_new_items_go_to_my_bots_or_whom_add_chose() {
+        let home = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open(home.path(), false, super::super::helper::Launch::default());
+        vault.make().unwrap();
+        let file = |name: &str, bytes: &[u8]| given(json!({"kind":"file","name":name,"fileName":"a.json","values":{"file":STANDARD.encode(bytes)}}));
+        let big = vault.add_logged(file("Big", &vec![7; 700_001]), 1, Some("mac".into())).err().unwrap();
+        assert_eq!(big.message, "That file is too big for the vault: it keeps files of at most 700 KB.");
+        let empty = vault.add_logged(file("Empty", b""), 1, Some("mac".into())).err().unwrap();
+        assert_eq!(empty.message, "That file is empty: there's nothing to keep.");
+        let kept = vault.add_logged(file("Fits", &vec![0; 700_000]), 1, Some("mac".into())).unwrap();
+        assert_eq!((kept.file_size, kept.public()["fileSize"].clone()), (Some(700_000), json!(700_000)));
+
+        let key = vault.add_logged(given(json!({"kind":"key","name":"OPENAI_API_KEY","values":{"value":"sk-test-only"}})), 2, Some("mac".into())).unwrap();
+        let note = vault.add_logged(given(json!({"kind":"note","name":"Notes","values":{"text":"a note, test only"}})), 2, Some("mac".into())).unwrap();
+        let only_you = vault.add_for(given(json!({"kind":"key","name":"Nobody's","values":{"value":"test-only"}})), 3, Some("mac".into()), Some(&[])).unwrap();
+        let bots = [Who::Bot { bot: "bot_one".into() }, Who::Bot { bot: "bot_two".into() }];
+        let named = vault.add_for(given(json!({"kind":"key","name":"Two bots'","values":{"value":"test-only"}})), 3, Some("mac".into()), Some(&bots)).unwrap();
+        let token = vault.add_logged(given(json!({"kind":"key","name":"Marketplace · github · 0123456789abcdef","values":{"token":"test-only"}})), 4, Some("mac".into())).unwrap();
+        let grants = vault.grants().unwrap();
+        let of = |item: &Item| grants.iter().filter(|grant| grant.item == item.id).map(|grant| (grant.who.clone(), grant.how)).collect::<Vec<_>>();
+        let my_bots = vec![(Who::Bots { bots: true }, How::Own)];
+        for item in [&kept, &key, &note] {
+            assert!(of(item) == my_bots, "{} goes to My Bots", item.name);
+        }
+        assert!(of(&only_you).is_empty());
+        assert!(of(&named) == bots.iter().map(|who| (who.clone(), How::Own)).collect::<Vec<_>>());
+        assert!(of(&token).is_empty() && !token.for_agents());
+        assert!(key.for_commands() && kept.for_commands() && note.for_commands());
+    }
 }
 
 #[cfg(test)]
