@@ -247,6 +247,8 @@ pub(crate) fn note_rollback(home: &Home, from: &str, to: &str) -> io::Result<()>
 }
 
 /// Put the rollback in `last`, returning its line for the update log.
+/// Only a started version that failed its health check writes `to` on a failed `last`;
+/// feed checks, downloads and staging failures use `Outcome::Failed` (without `to`).
 fn rolled_back(fields: &mut Fields, from: &str, to: &str, at: i64) -> Value {
     let message = format!(
         "{to} didn't run well here, so it went back to {from}. Your conversations stay as they are."

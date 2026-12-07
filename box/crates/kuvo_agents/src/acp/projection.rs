@@ -74,6 +74,10 @@ pub(super) struct Projection {
     synthetic: u64,
     /// What it cost the conversation as it last said, and for which session.
     pub cost: Option<(String, f64)>,
+    /// Model reported on `usage_update`, if any.
+    reported_model: Option<String>,
+    /// Whether `turn_completed` already reported per-model token usage for this turn.
+    reported_turn_usage: bool,
 }
 
 impl Projection {
@@ -102,6 +106,7 @@ impl Projection {
     fn step_usage(&self) -> Option<Usage> {
         self.used.map(|input| Usage {
             input,
+            model: self.reported_model.clone(),
             ..Usage::default()
         })
     }
@@ -138,7 +143,15 @@ impl Projection {
                 );
             }
             Update::Tool(update) => self.tool(&mut events, update, cx),
-            Update::Usage { size, used, cost } => {
+            Update::Usage {
+                size,
+                used,
+                cost,
+                model,
+            } => {
+                if let Some(model) = model {
+                    self.reported_model = Some(model.clone());
+                }
                 if let Some(size) = size {
                     self.window = Some(*size);
                     cx.flavour.note_context(cx.model, *size);
@@ -152,6 +165,18 @@ impl Projection {
                 });
                 if let Some(total) = cost {
                     events.push(TurnEvent::Cost(self.cost_now(cx.native, *total)));
+                }
+            }
+            Update::TurnCompleted(usages) => {
+                if !usages.is_empty() {
+                    self.reported_turn_usage = true;
+                    for usage in usages {
+                        events.push(TurnEvent::StepEnded {
+                            usage: Some(usage.clone()),
+                            finish: None,
+                            error: None,
+                        });
+                    }
                 }
             }
             Update::Mode(mode) => events.push(TurnEvent::Notice(format!(
@@ -599,7 +624,9 @@ impl Projection {
         }
         self.settle_reads(&mut events, true, cx);
         events.push(TurnEvent::StepEnded {
-            usage: self.step_usage(),
+            usage: (!self.reported_turn_usage)
+                .then(|| self.step_usage())
+                .flatten(),
             finish: None,
             error: None,
         });

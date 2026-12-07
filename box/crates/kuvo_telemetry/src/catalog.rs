@@ -233,8 +233,8 @@ events! {
     Box AskFinished "ask_finished" "When an agent's question or request for permission is settled." {
         agent: Agent, kind: AskKind, outcome: AskOutcome, wait_ms: Ms,
     }
-    Box ApprovalDecided "approval_decided" "When a request for permission is decided." {
-        agent: Agent, decision: Decision, by: DecidedBy,
+    Box ApprovalDecided "approval_decided" "When a request for permission is decided, or once per turn for automatic decisions." {
+        agent: Agent, decision: Decision, by: DecidedBy, count: Count,
     }
     Box AgentSignIn "agent_sign_in" "Each step of signing an agent in or out." {
         agent: Agent, step: SignInStep, method: SignInMethod, plan: Plan,

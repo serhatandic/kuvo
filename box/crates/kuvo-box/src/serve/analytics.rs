@@ -44,22 +44,7 @@ pub(super) fn start(home: &Path) -> Option<Analytics> {
     config.commit = COMMIT.map(str::to_owned);
     let (analytics, _ended) = Analytics::start(home.join("run/analytics"), config);
     analytics.install();
-    let prices = home.join("agents/usage/pricing");
-    let book = std::sync::OnceLock::new();
-    analytics.price_with(Arc::new(move |model: &str, [input, cached, written, output]: [u64; 4]| {
-        let pricing = book
-            .get_or_init(|| kuvo_services::usage::pricing::Pricing::load(Some(&prices)).ok())
-            .as_ref()?;
-        let rates = pricing.resolve(model)?;
-        let tokens = kuvo_services::usage::pricing::Tokens {
-            input,
-            output,
-            cache_write_5m: written,
-            cache_read: cached,
-            ..Default::default()
-        };
-        Some((pricing.canonical_name(model).to_owned(), Some(rates.cost(&tokens, true))))
-    }));
+    analytics.price_with(pricer(home.join("agents/usage/pricing")));
     let crashed = analytics.store().folder().join("crashed");
     let earlier = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -78,6 +63,25 @@ pub(super) fn start(home: &Path) -> Option<Analytics> {
         updates(&home, &reading);
     });
     Some(analytics)
+}
+
+/// Exact price-list lookup for telemetry: never sends an alias or prices from a loose fuzzy match.
+fn pricer(prices: std::path::PathBuf) -> kuvo_telemetry::send::Pricer {
+    let book = std::sync::OnceLock::new();
+    Arc::new(move |model: &str, [input, cached, written, output]: [u64; 4]| {
+        let pricing = book
+            .get_or_init(|| kuvo_services::usage::pricing::Pricing::load(Some(&prices)).ok())
+            .as_ref()?;
+        let (listed, rates) = pricing.exact_listed(model)?;
+        let tokens = kuvo_services::usage::pricing::Tokens {
+            input,
+            output,
+            cache_write_5m: written,
+            cache_read: cached,
+            ..Default::default()
+        };
+        Some((listed, Some(rates.cost(&tokens, true))))
+    })
 }
 
 /// How long start-up's steps took, once the box serves.
@@ -140,7 +144,9 @@ pub(super) fn updates(home: &Path, analytics: &Analytics) {
         let stage = match last["result"].as_str() {
             Some("updated") => Some(UpdateStage::Switched),
             Some("waiting") => Some(UpdateStage::Prepared),
-            Some("failed") => Some(UpdateStage::HealthFailed),
+            // Only a started new version that failed its health check carries `to`
+            // (feed checks, downloads and staging failures write `Outcome::Failed`, without `to`).
+            Some("failed") if version("to").is_some() => Some(UpdateStage::HealthFailed),
             _ => None,
         };
         if let Some(step) = stage {
@@ -413,28 +419,26 @@ pub(super) fn watch_stalls(mut running: tokio::sync::watch::Receiver<Arc<std::co
 /// Your computers as this one hears them: each the first time it's heard this run
 /// (`computer_connected`, always through the relay); and, on the main computer, when all of them
 /// run the same version, how long that took from the first one on it (`setup_current`).
+/// Computers first heard while sharing is off are still noted in memory so turning sharing on
+/// later does not send a stale `connect_ms`.
 pub(super) fn follow_computers(analytics: Analytics, mut peers: kuvo_peers::setup_lists::Reader) {
-    use kuvo_telemetry::catalog::{ComputerConnected, SetupCurrent};
+    use kuvo_telemetry::catalog::SetupCurrent;
     let began = Instant::now();
     tokio::spawn(async move {
         let mut heard = std::collections::BTreeSet::new();
         loop {
             let view = peers.view();
-            if analytics.status().sending {
-                for (key, _) in view.member_versions() {
-                    if view.has_announcement(&key) && heard.insert(key) {
-                        analytics.record(ComputerConnected {
-                            connect_ms: Ms::new(began.elapsed().as_millis() as u64),
-                        });
-                    }
-                }
-                if view.leads() {
-                    let versions: Vec<Option<String>> = std::iter::once(view.running_version().map(str::to_owned))
-                        .chain(view.member_versions().into_iter().map(|(_, version)| version.map(str::to_owned)))
-                        .collect();
-                    if let Some((spread, computers)) = current(analytics.store().folder(), &versions) {
-                        analytics.record(SetupCurrent { spread_ms: Ms::new(spread), computers: Count::new(computers) });
-                    }
+            let announced = view
+                .member_versions()
+                .into_iter()
+                .filter_map(|(key, _)| view.has_announcement(&key).then_some(key));
+            note_announced_computers(&analytics, &mut heard, began, announced);
+            if analytics.status().sending && view.leads() {
+                let versions: Vec<Option<String>> = std::iter::once(view.running_version().map(str::to_owned))
+                    .chain(view.member_versions().into_iter().map(|(_, version)| version.map(str::to_owned)))
+                    .collect();
+                if let Some((spread, computers)) = current(analytics.store().folder(), &versions) {
+                    analytics.record(SetupCurrent { spread_ms: Ms::new(spread), computers: Count::new(computers) });
                 }
             }
             if peers.changed().await.is_err() {
@@ -442,6 +446,23 @@ pub(super) fn follow_computers(analytics: Analytics, mut peers: kuvo_peers::setu
             }
         }
     });
+}
+
+fn note_announced_computers(
+    analytics: &Analytics,
+    heard: &mut std::collections::BTreeSet<kuvo_peers::directory::ComputerKey>,
+    began: Instant,
+    announced: impl IntoIterator<Item = kuvo_peers::directory::ComputerKey>,
+) {
+    use kuvo_telemetry::catalog::ComputerConnected;
+    let sending = analytics.status().sending;
+    for key in announced {
+        if heard.insert(key) && sending {
+            analytics.record(ComputerConnected {
+                connect_ms: Ms::new(began.elapsed().as_millis() as u64),
+            });
+        }
+    }
 }
 
 /// When each version was first seen in the setup, and the last one all its computers reached:
@@ -477,4 +498,253 @@ fn current(folder: &Path, versions: &[Option<String>]) -> Option<(u64, u64)> {
         let _ = serde_json::to_vec(&seen).map(|bytes| kuvo_store::files::write_atomic_unflushed(&path, &bytes));
     }
     answer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+    use std::sync::Mutex;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    async fn capture_server() -> (Arc<Mutex<Vec<Value>>>, String) {
+        let events = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://127.0.0.1:{}/analytics/v1/batch",
+            listener.local_addr().unwrap().port()
+        );
+        let kept = events.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let kept = kept.clone();
+                tokio::spawn(async move {
+                    let mut bytes = Vec::new();
+                    let mut buffer = [0u8; 8192];
+                    let body = loop {
+                        let Ok(read) = stream.read(&mut buffer).await else { return };
+                        if read == 0 {
+                            return;
+                        }
+                        bytes.extend_from_slice(&buffer[..read]);
+                        let text = String::from_utf8_lossy(&bytes).to_string();
+                        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                            let length: usize = head
+                                .lines()
+                                .find_map(|line| {
+                                    line.to_ascii_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .map(|n| n.trim().parse().unwrap())
+                                })
+                                .unwrap_or(0);
+                            if body.len() >= length {
+                                break body[..length].to_owned();
+                            }
+                        }
+                    };
+                    let batch: Value = serde_json::from_str(&body).unwrap();
+                    if let Some(list) = batch["events"].as_array() {
+                        kept.lock().unwrap().extend(list.iter().cloned());
+                    }
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 202 Accepted\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+                        )
+                        .await;
+                });
+            }
+        });
+        (events, url)
+    }
+
+    fn test_config(url: &str) -> Config {
+        let url = url.to_owned();
+        Config::from_env("0.8.1", move |name| match name {
+            "KUVO_TEST_ANALYTICS_URL" => Some(url.clone()),
+            "KUVO_TEST_ANALYTICS_BATCH_MS" => Some("0".into()),
+            _ => None,
+        })
+    }
+
+    #[tokio::test]
+    async fn pricer_only_prices_exact_listed_models_never_aliases() {
+        let (events, url) = capture_server().await;
+        let home = tempfile::tempdir().unwrap();
+        let (analytics, _) = Analytics::start(home.path().join("run/analytics"), test_config(&url));
+        analytics.price_with(pricer(home.path().join("agents/usage/pricing")));
+        analytics.change(None, true).await.unwrap();
+
+        use kuvo_telemetry::{
+            catalog::{Agent, Provider, StartedBy, TurnEnd, TurnFinished},
+            values::{Model, Tokens},
+        };
+        analytics.record(TurnFinished {
+            agent: Some(Agent::Claude),
+            provider: Some(Provider::Anthropic),
+            model: Some(Model::priced("opus")),
+            started_by: Some(StartedBy::User),
+            end: Some(TurnEnd::Completed),
+            tokens_input: Tokens::new(100_000),
+            tokens_output: Tokens::new(50_000),
+            ..Default::default()
+        });
+        analytics.record(TurnFinished {
+            agent: Some(Agent::Claude),
+            provider: Some(Provider::Anthropic),
+            model: Some(Model::priced("claude-opus-5-5")),
+            started_by: Some(StartedBy::User),
+            end: Some(TurnEnd::Completed),
+            tokens_input: Tokens::new(100_000),
+            tokens_output: Tokens::new(50_000),
+            ..Default::default()
+        });
+        analytics.flush().await;
+
+        let turns: Vec<_> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| event["name"] == "turn_finished")
+            .cloned()
+            .collect();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0]["properties"]["model"], "other");
+        assert!(turns[0]["properties"].get("cost_usd").is_none());
+        assert_eq!(turns[1]["properties"]["model"], "claude-opus-5-5");
+        assert_eq!(turns[1]["properties"]["cost_usd"], 1.4);
+    }
+
+    #[tokio::test]
+    async fn computers_heard_before_sharing_starts_send_no_connect_event() {
+        let (events, url) = capture_server().await;
+        let home = tempfile::tempdir().unwrap();
+        let (analytics, _) = Analytics::start(home.path().join("run/analytics"), test_config(&url));
+        assert!(!analytics.status().sending);
+
+        let began = Instant::now();
+        let mut heard = std::collections::BTreeSet::new();
+        let peer_a = [1u8; 32];
+        let peer_b = [2u8; 32];
+
+        // Peer A is first heard while sharing is off: noted in memory, sends nothing.
+        note_announced_computers(&analytics, &mut heard, began, [peer_a]);
+        assert!(heard.contains(&peer_a));
+        assert!(!home.path().join("run/analytics").exists());
+
+        // Sharing turns on later; hearing Peer A again sends nothing.
+        analytics.change(None, true).await.unwrap();
+        assert!(analytics.status().sending);
+        note_announced_computers(&analytics, &mut heard, began, [peer_a]);
+        analytics.flush().await;
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|event| event["name"] != "computer_connected"),
+            "peer first heard before sharing began must not send computer_connected"
+        );
+
+        // Peer B is first heard while sharing is on: sends one computer_connected event.
+        note_announced_computers(&analytics, &mut heard, began, [peer_a, peer_b]);
+        analytics.flush().await;
+        let connected: Vec<_> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| event["name"] == "computer_connected")
+            .cloned()
+            .collect();
+        assert_eq!(connected.len(), 1);
+        assert!(connected[0]["properties"]["connect_ms"].is_u64());
+    }
+
+    #[tokio::test]
+    async fn failed_feed_check_and_prepare_do_not_send_health_failed_only_rollback_does() {
+        let (events, url) = capture_server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let home_path = dir.path().join(".kuvo-code");
+        std::fs::create_dir_all(home_path.join("run")).unwrap();
+        let home = kuvo_store::home::Home::new(home_path.clone()).unwrap();
+        let (analytics, _) =
+            Analytics::start(home_path.join("run/analytics"), test_config(&url));
+        analytics.change(None, true).await.unwrap();
+
+        // 1. A failed release feed check writes Outcome::Failed with version: None -> sends nothing.
+        kuvo_keeper::update_status::note_check(
+            &home,
+            None,
+            1_700_000_001_000,
+            Some("1"),
+            Some(kuvo_keeper::update_status::Outcome::Failed {
+                version: None,
+                message: "Could not reach release feed.".into(),
+            }),
+        )
+        .unwrap();
+        updates(&home_path, &analytics);
+        analytics.flush().await;
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|event| event["name"] != "update_step"),
+            "failed feed check must not send update_step"
+        );
+
+        // 2. A failed prepare/stage writes Outcome::Failed with version: Some(...) -> sends nothing.
+        kuvo_keeper::update_status::note_last(
+            &home,
+            1_700_000_002_000,
+            kuvo_keeper::update_status::Outcome::Failed {
+                version: Some("0.8.0-beta.62".into()),
+                message: "Staging failed.".into(),
+            },
+        )
+        .unwrap();
+        updates(&home_path, &analytics);
+        analytics.flush().await;
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|event| event["name"] != "update_step"),
+            "failed staging must not send update_step"
+        );
+
+        // 3. A started version that failed its health check and rolled back carries `to` -> sends health_failed.
+        let rollback = json!({
+            "formatVersion": 1,
+            "last": {
+                "at": 1_700_000_003_000i64,
+                "result": "failed",
+                "from": "0.8.0-beta.61",
+                "to": "0.8.0-beta.62",
+                "message": "0.8.0-beta.62 didn't run well here, so it went back to 0.8.0-beta.61."
+            }
+        });
+        std::fs::write(
+            home_path.join("run/update.json"),
+            serde_json::to_vec(&rollback).unwrap(),
+        )
+        .unwrap();
+        updates(&home_path, &analytics);
+        analytics.flush().await;
+        let steps: Vec<_> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| event["name"] == "update_step")
+            .cloned()
+            .collect();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0]["properties"]["step"], "health_failed");
+        assert_eq!(steps[0]["properties"]["from_version"], "0.8.0-beta.61");
+        assert_eq!(steps[0]["properties"]["to_version"], "0.8.0-beta.62");
+    }
 }

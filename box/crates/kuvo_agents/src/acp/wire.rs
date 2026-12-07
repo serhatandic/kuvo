@@ -62,7 +62,10 @@ pub(crate) enum Update {
         size: Option<u64>,
         used: Option<u64>,
         cost: Option<f64>,
+        model: Option<String>,
     },
+    /// Per-model token usage reported when a turn finishes (`turn_completed`).
+    TurnCompleted(Vec<crate::session::Usage>),
     Mode(String),
     ConfigOptions(Value),
     Notice(String),
@@ -103,6 +106,46 @@ fn tokens(value: &Value) -> Option<u64> {
     })
 }
 
+fn turn_completed_usage(usage: &Value) -> Vec<crate::session::Usage> {
+    let Some(models) = usage["modelUsage"].as_object() else {
+        return Vec::new();
+    };
+    let number = |value: &Value| {
+        value
+            .as_f64()
+            .or_else(|| value.as_str()?.trim().parse().ok())
+            .filter(|n| n.is_finite())
+    };
+    let bound = |value: &Value| number(value).unwrap_or(0.0).clamp(0.0, 1e12) as u64;
+    let mut names: Vec<&String> = models.keys().collect();
+    names.sort();
+    let mut out = Vec::new();
+    for name in names {
+        let entry = &models[name];
+        let trimmed = name.trim();
+        if trimmed.is_empty() || number(&entry["inputTokens"]).is_none_or(|n| n < 0.0) {
+            continue;
+        }
+        let input = bound(&entry["inputTokens"]);
+        let cache_read = bound(&entry["cachedReadTokens"]).min(input);
+        let cache_write = bound(&entry["cacheCreationTokens"]).min(input - cache_read);
+        let cost = number(&entry["costUsdTicks"])
+            .or_else(|| (models.len() == 1).then(|| number(&usage["costUsdTicks"])).flatten())
+            .filter(|n| *n >= 0.0)
+            .map(|n| n / 10_000_000_000.0);
+        out.push(crate::session::Usage {
+            input: input - cache_read - cache_write,
+            output: bound(&entry["outputTokens"]),
+            reasoning: 0,
+            cache_read,
+            cache_write,
+            cost,
+            model: Some(trimmed.to_owned()),
+        });
+    }
+    out
+}
+
 impl Update {
     pub fn read(update: &Value) -> Self {
         let kind = update["sessionUpdate"].as_str().unwrap_or("");
@@ -124,6 +167,19 @@ impl Update {
                     size: tokens(&update["size"]).filter(|size| *size > 0),
                     used: tokens(&update["used"]),
                     cost: cost["amount"].as_f64().filter(|_| dollars),
+                    model: update["model"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|model| !model.is_empty())
+                        .map(str::to_owned),
+                }
+            }
+            "turn_completed" => {
+                let usages = turn_completed_usage(&update["usage"]);
+                if usages.is_empty() {
+                    Self::Ignored
+                } else {
+                    Self::TurnCompleted(usages)
                 }
             }
             "current_mode_update" => update["currentModeId"]
@@ -286,7 +342,7 @@ mod tests {
             json!({"sessionUpdate":"usage_update","size":200000,"used":1500.0,"cost":{"amount":0.5,"currency":"USD"}}),
         );
         assert!(
-            matches!(usage, Update::Usage { size: Some(200000), used: Some(1500), cost: Some(c) } if c == 0.5)
+            matches!(usage, Update::Usage { size: Some(200000), used: Some(1500), cost: Some(c), .. } if c == 0.5)
         );
         let euros = read(
             json!({"sessionUpdate":"usage_update","used":-1,"cost":{"amount":1,"currency":"EUR"}}),
@@ -309,6 +365,20 @@ mod tests {
         );
         assert!(read(json!({"sessionUpdate":"tool_call","toolCallId":"t"})).begins_work());
         assert!(!read(json!({"sessionUpdate":"tool_call_update","toolCallId":"t"})).begins_work());
+        let completed = read(json!({
+            "sessionUpdate": "turn_completed",
+            "usage": {
+                "modelUsage": {
+                    "grok-4.7": { "inputTokens": 1000, "cachedReadTokens": 200, "cacheCreationTokens": 100, "outputTokens": 300 }
+                }
+            }
+        }));
+        let Update::TurnCompleted(usages) = completed else {
+            panic!("expected TurnCompleted: {completed:?}");
+        };
+        assert_eq!(usages.len(), 1);
+        assert_eq!(usages[0].model.as_deref(), Some("grok-4.7"));
+        assert_eq!((usages[0].input, usages[0].cache_read, usages[0].cache_write, usages[0].output), (700, 200, 100, 300));
     }
 
     #[test]

@@ -202,6 +202,25 @@ impl Pricing {
             .or_else(|| self.primary.get(name))
             .or_else(|| self.secondary.get(name))
     }
+    /// Exact lookup on the price list, with no alias rules or fuzzy matching.
+    /// Returns the lowercased listed model name and its rates.
+    pub fn exact_listed(&self, model: &str) -> Option<(String, Rates)> {
+        if let Some(rates) = self.exact(model) {
+            return Some((model.to_ascii_lowercase(), rates.clone()));
+        }
+        let lower = model.to_ascii_lowercase();
+        if lower != model
+            && let Some(rates) = self.exact(&lower)
+        {
+            return Some((lower, rates.clone()));
+        }
+        for table in [&self.own, &self.primary, &self.secondary] {
+            if let Some((key, rates)) = table.iter().find(|(k, _)| k.eq_ignore_ascii_case(&lower)) {
+                return Some((key.to_ascii_lowercase(), rates.clone()));
+            }
+        }
+        None
+    }
     pub(crate) fn fallback_choices(&self, provider: &str) -> Vec<String> {
         self.fallback
             .get(provider)
@@ -333,4 +352,31 @@ fn matches_key(a: &str, b: &str) -> bool {
         || contains_key(b, a)
         || contains_key(&normalize(a), &normalize(b))
         || contains_key(&normalize(b), &normalize(a))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_listed_accepts_price_list_names_and_rejects_aliases() {
+        let pricing = Pricing::load(None).unwrap();
+        for alias in ["opus", "sonnet", "haiku", "default", "gemini-4-neon"] {
+            assert!(
+                pricing.exact_listed(alias).is_none(),
+                "{alias} must not match loosely or through alias rules"
+            );
+        }
+        let (name, opus_5_5) = pricing.exact_listed("Claude-Opus-5-5").unwrap();
+        assert_eq!(name, "claude-opus-5-5");
+        assert_eq!((opus_5_5.input, opus_5_5.output), (4.0, 20.0));
+        assert_eq!(
+            pricing.exact_listed("claude-opus-4-6").map(|(n, _)| n),
+            Some("claude-opus-4-6".into())
+        );
+        assert_eq!(
+            pricing.exact_listed("gpt-5.4").map(|(n, _)| n),
+            Some("gpt-5.4".into())
+        );
+    }
 }

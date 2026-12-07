@@ -63,6 +63,8 @@ test("only catalog values get to OpenPanel, never private content or the source 
     event("daily_inventory", { changed_settings: "browser,git" }),
     event("daily_inventory", { changed_settings: "git,browser" }),
     event("system_crashed", { commit: "0123456789ab" }),
+    event("approval_decided", { agent: "claude", decision: "once", by: "rule", count: 14 }),
+    event("approval_decided", { agent: "claude", decision: "always", by: "user", count: 1 }),
     event("notification_acted", { surface: "desktop", kind: "ask", os: "linux" }),
     event(marker), event("box_started", { install_id: marker }),
     event("box_started", { setup_id: install + "\n" }),
@@ -71,7 +73,7 @@ test("only catalog values get to OpenPanel, never private content or the source 
     event("notification_acted"),
   ], "198.51.100.77");
   assert.equal(response.status, 202);
-  assert.deepEqual(response.json, { accepted: 10, dropped: 6, dropped_properties: 15 });
+  assert.deepEqual(response.json, { accepted: 12, dropped: 6, dropped_properties: 15 });
   const expected = [
     payload("turn_finished", { agent: "codex", provider: "openai", model: "gpt-4o", end: "completed", tokens_input: 22, cost_usd: 0.25 }),
     payload("turn_finished", {}),
@@ -82,6 +84,8 @@ test("only catalog values get to OpenPanel, never private content or the source 
     payload("daily_inventory", { changed_settings: "browser,git" }),
     payload("daily_inventory", {}),
     payload("system_crashed", { commit: "0123456789ab" }),
+    payload("approval_decided", { agent: "claude", decision: "once", by: "rule", count: 14 }),
+    payload("approval_decided", { agent: "claude", decision: "always", by: "user", count: 1 }),
     payload("notification_acted", { surface: "desktop", kind: "ask", os: "linux" }),
   ];
   assert.deepEqual(delivered.map((v) => v.body).sort((a,b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),

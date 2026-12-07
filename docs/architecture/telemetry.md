@@ -48,13 +48,23 @@ limits. That costs us some noise in the totals, never anyone's data. The server 
   holds `docs/telemetry.md` to the list (`KUVO_TEST_WRITE_TELEMETRY_DOC=1` rewrites it).
 - **Words into the list:** `kuvo_telemetry::classify` turns what the box knows (an error's kind,
   status and text, a tool's name, a provider's id, an integration's name) into a listed word,
-  here; the input never leaves. A turn's model goes by its name on the box's price list (the
-  same pricing as usage and insights), priced there, else `other`.
+  here; the input never leaves. A turn's model comes from what its agent reported alongside its
+  token usage (taking the model with the most output tokens when a turn used more than one); if the
+  agent did not report a model, the picked id is used only when the box's price list has that exact
+  name. Pricing matches exact price-list entries only (never aliases or loose fuzzy matches), else
+  the model goes out as `other` with no `cost_usd`.
 - **Where events start:** each computer records its own work through `kuvo_telemetry::record`,
   the process's one hook (like its log), whether or not an app is open. Turns, tools, limits,
   crashes, compaction and asks are gathered in `kuvo_agents` for every agent alike
-  (`turn_facts.rs`, fed from the turn runtime); the app's own events come through
-  `POST kuvo/analytics/events`, which takes only the app's events on the list.
+  (`turn_facts.rs`, fed from the turn runtime); the person's own permission decisions send one
+  `approval_decided` event each (`count: 1`), while automatic (`by: rule`) decisions are gathered
+  during the turn and sent once per decision kind when the turn ends (including when cut off), with
+  `count`. The app's own events come through `POST kuvo/analytics/events`, which takes only the
+  app's events on the list.
+- **Connecting to peers:** `follow_computers` notes in memory when each peer computer is first
+  heard whether or not sharing is on, and sends `computer_connected` only for peers first heard
+  while sharing is on (so turning sharing on later never reports the wait for the note as
+  `connect_ms`).
 - **The note comes first:** nothing is recorded before the app has shown the first-launch note
   and told the box (`PUT kuvo/analytics` with `noted`), once per setup. Before it the sender keeps
   nothing and writes nothing: the computer's IDs, the queue, the log and the markers are made when
@@ -113,4 +123,7 @@ limits. That costs us some noise in the totals, never anyone's data. The server 
 - **Crashes:** a panic marks `run/analytics/crashed` and records `system_crashed` with the
   version and commit, never the message; a run that didn't end cleanly says so next start.
 - **Updates:** the keeper runs apart, so the resident reads its record (`run/update.json`,
-  `run/update-cannot`) at start and says what's new since it last did.
+  `run/update-cannot`) at start and says what's new since it last did. Only a failed `last` record
+  that names `to` (a started version that failed its health check and rolled back) sends
+  `update_step: health_failed`; failed release feed checks, downloads and staging attempts send
+  nothing.

@@ -25,6 +25,7 @@ pub struct Projection {
     listed: u64,
     told: u64,
     last_usage: Option<Value>,
+    reported_model: Option<String>,
 }
 
 impl Projection {
@@ -161,7 +162,14 @@ impl Projection {
                 events.push(TurnEvent::CompactionEnded { succeeded: true })
             }
             Some("turn-ended") if update["usage"].is_object() => {
-                self.last_usage = Some(update["usage"].clone())
+                self.last_usage = Some(update["usage"].clone());
+                if let Some(model) = non_empty(&update["model"])
+                    .or_else(|| non_empty(&update["usage"]["model"]))
+                    .map(str::trim)
+                    .filter(|model| !model.is_empty())
+                {
+                    self.reported_model = Some(model.to_owned());
+                }
             }
             Some("tool-requests-listed") => {
                 self.listed += update["callCount"].as_u64().unwrap_or(0)
@@ -196,11 +204,25 @@ impl Projection {
                 if diff == 1 { "tool" } else { "tools" }
             )));
         }
+        let model = self
+            .reported_model
+            .take()
+            .or_else(|| {
+                non_empty(&result["model"])
+                    .or_else(|| non_empty(&result["usage"]["model"]))
+                    .map(str::trim)
+                    .filter(|model| !model.is_empty())
+                    .map(str::to_owned)
+            });
         let usage = self
             .last_usage
             .as_ref()
             .or_else(|| result.get("usage").filter(|u| u.is_object()))
-            .map(parse_usage);
+            .map(|u| {
+                let mut parsed = parse_usage(u);
+                parsed.model = model.clone();
+                parsed
+            });
         events.push(TurnEvent::StepEnded {
             usage,
             finish: None,
@@ -274,6 +296,7 @@ fn parse_usage(u: &Value) -> Usage {
         cache_read: u["cacheReadTokens"].as_u64().unwrap_or(0),
         cache_write: u["cacheWriteTokens"].as_u64().unwrap_or(0),
         cost: None,
+        model: None,
     }
 }
 

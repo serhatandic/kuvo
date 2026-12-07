@@ -659,8 +659,13 @@ impl Sender {
         };
         properties.insert("model".into(), json!(name));
         let measured = properties.contains_key("tokens_input") || properties.contains_key("tokens_output");
-        if let Some(cost) = cost.filter(|_| measured).and_then(crate::values::Usd::new) {
-            properties.insert("cost_usd".into(), crate::values::Prop::json(&cost));
+        match cost.filter(|_| measured).and_then(crate::values::Usd::new) {
+            Some(cost) => {
+                properties.insert("cost_usd".into(), crate::values::Prop::json(&cost));
+            }
+            None => {
+                properties.remove("cost_usd");
+            }
         }
     }
 

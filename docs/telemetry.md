@@ -221,13 +221,14 @@ When an agent's question or request for permission is settled.
 
 ### `approval_decided`
 
-When a request for permission is decided.
+When a request for permission is decided, or once per turn for automatic decisions.
 
 | Property | Values |
 |---|---|
 | `agent` | one of `claude`, `codex`, `cursor`, `grok`, `antigravity`, `opencode` |
 | `decision` | one of `once`, `always`, `reject` |
 | `by` | one of `user`, `rule` |
+| `count` | a count, 0 to 10000000 |
 
 ### `agent_sign_in`
 
