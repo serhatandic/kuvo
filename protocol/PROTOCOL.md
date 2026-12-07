@@ -1161,6 +1161,8 @@ to the box on loopback ([one client process](../docs/architecture/one-client-pro
   answers in the same lines and starts the box by its sign-in task. Uninstalling from Windows asks
   the box (`kuvo/removal`), or where it isn't running `kuvo-box.exe uninstall-windows describe|keep|all
   <root>`, whose `describe` is the same sheet, or `{"running": true}`.
+  On Linux the app is installed and Kuvo removed from a terminal (`kuvo-box install-app`,
+  `kuvo-box uninstall-linux`, which asks the same `kuvo/removal`): both speak to a person, not a client.
 - A server that hangs (it doesn't answer, sleeps and uses under 2% of a CPU, at every look for ten
   minutes) is stopped and started again by whatever keeps it, at most three times in six hours.
 - The engine writes a session's metadata whole. So every writer reads it, changes only its own keys
