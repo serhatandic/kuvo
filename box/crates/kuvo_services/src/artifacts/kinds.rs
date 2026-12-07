@@ -140,7 +140,7 @@ pub fn kind_of(path: &str, bots: Option<&Path>, download: bool) -> Kind {
     if let Some(bots) = bots && let Some(inside) = strip_folder_prefix(path, &bots.to_string_lossy()) {
         let segs: Vec<&str> = inside.split(std::path::MAIN_SEPARATOR).collect();
         if (segs.len() == 2 && matches!(segs[1], "MEMORY.md" | "job.json"))
-            || (segs.len() == 3 && segs[1] == "groups" && segs[2].ends_with(".md"))
+            || (segs.len() == 3 && matches!(segs[1], "groups" | "memory") && segs[2].ends_with(".md"))
         {
             return Kind::Memory;
         }

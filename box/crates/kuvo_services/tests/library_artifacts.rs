@@ -1481,8 +1481,10 @@ async fn a_bot_command_copying_a_folder_records_none_of_it_while_a_few_files_are
         .map(|n| make_file(&ada.join(format!("workspace/notes/shots-archive/1/shot-{n}.png")), format!("png {n}").as_bytes()))
         .collect();
     fs::write(ada.join("MEMORY.md"), "m\nshots are archived\n").unwrap();
+    let detail = make_file(&ada.join("memory/shots.md"), b"Shots go in notes/shots-archive.\n");
     let skill = make_file(&ada.join("workspace/.opencode/skills/archive/SKILL.md"), b"# Archive\n");
     end_turn(&recorder, &sessions, "ses_bot_ada").await;
+    assert_eq!(recorded(&store, &detail), Some(vec!["shell".to_owned()]));
     assert_eq!(copied.iter().filter(|p| recorded(&store, p).is_some()).count(), 0);
     assert_eq!(recorded(&store, &ada.join("MEMORY.md")), Some(vec!["shell".to_owned()]));
     assert_eq!(recorded(&store, &skill), Some(vec!["shell".to_owned()]));
@@ -1508,6 +1510,7 @@ async fn a_rescan_judges_each_bots_files_apart_and_always_finds_their_own() {
     let sessions = MemorySessions::new("engine");
     let ada = setup_bot(&bots, "bot_ada", "m\n", &sessions);
     let ben = setup_bot(&bots, "bot_ben", "m\n", &sessions);
+    let setup = make_file(&ada.join("memory/setup.md"), b"lokum runs the builds.\n");
     let store = ArtifactStore::open(
         tmp.path().join("artifacts"),
         StoreOptions { bots: Some(bots.clone()), disk: Some(plenty_disk()), ..Default::default() },
@@ -1522,6 +1525,7 @@ async fn a_rescan_judges_each_bots_files_apart_and_always_finds_their_own() {
         .map(|n| make_file(&ada.join(format!("workspace/archive/shot-{n}.png")), format!("png {n}").as_bytes()))
         .collect();
     fs::write(ada.join("MEMORY.md"), "m\nlearned\n").unwrap();
+    fs::write(&setup, "lokum and hetzner run the builds.\n").unwrap();
     let skill = make_file(&ada.join("workspace/.opencode/skills/shots/SKILL.md"), b"# Shots\n");
     let bens = [make_file(&ben.join("workspace/plan.md"), b"plan"), make_file(&ben.join("workspace/sheet.csv"), b"a,b\n")];
     let note = make_file(&ben.join("groups/team.md"), b"notes\n");
@@ -1530,6 +1534,8 @@ async fn a_rescan_judges_each_bots_files_apart_and_always_finds_their_own() {
 
     assert_eq!(copied.iter().filter(|p| recorded(&store, p).is_some()).count(), 0);
     assert_eq!(store.at(&ada.join("MEMORY.md").to_string_lossy()).unwrap().versions.len(), 2);
+    // Its memory's details keep their earlier versions too, so a bad edit can be taken back.
+    assert_eq!(store.at(&setup.to_string_lossy()).map(|kept| kept.versions.len()), Some(2));
     for path in bens.iter().chain([&skill, &note]) {
         assert_eq!(recorded(&store, path), Some(vec!["outside".to_owned()]), "{}", path.display());
     }

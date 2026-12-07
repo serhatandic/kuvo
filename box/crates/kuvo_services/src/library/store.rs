@@ -104,13 +104,13 @@ pub(crate) fn library_kind(path: &str) -> LibraryKind {
     }
 }
 
-/// Whether a file handed over belongs in the Library: a useful file, never a bot's own memory,
-/// job or group notes.
+/// Whether a file handed over belongs in the Library: a useful file, never a bot's own memory
+/// (`MEMORY.md` and `memory/`), job or group notes.
 pub fn handed_over(path: &str, bots: Option<&Path>) -> bool {
     if !useful_file(path) { return false; }
     if let Some(bots) = bots && let Some(inside) = strip_folder_prefix(path, &bots.to_string_lossy()) {
         let parts: Vec<&str> = inside.split(std::path::MAIN_SEPARATOR).collect();
-        if (parts.len() == 2 && matches!(parts[1], "MEMORY.md" | "job.json")) || parts.get(1) == Some(&"groups") {
+        if (parts.len() == 2 && matches!(parts[1], "MEMORY.md" | "job.json")) || matches!(parts.get(1), Some(&"groups" | &"memory")) {
             return false;
         }
     }
