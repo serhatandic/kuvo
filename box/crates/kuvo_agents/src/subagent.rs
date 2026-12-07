@@ -387,6 +387,7 @@ impl ChildTurn {
             permissions: PermissionMode::AskFirst,
             plan: false,
             start_cancel: Default::default(),
+            bot: false,
         };
         Self::writer(
             store,
@@ -614,6 +615,7 @@ impl ResumeChild {
             permissions: PermissionMode::AskFirst,
             plan: false,
             start_cancel: Default::default(),
+            bot: false,
         };
         ChildTurn::writer(
             store,

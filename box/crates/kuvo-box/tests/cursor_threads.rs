@@ -358,6 +358,7 @@ fn run_cursor_holder_scenario() {
                         permissions: PermissionMode::ApproveAll,
                         plan: false,
                         start_cancel: Default::default(),
+                        bot: false,
                     },
                     sink_a.clone(),
                 )
@@ -450,6 +451,7 @@ fn run_cursor_holder_scenario() {
                         permissions: PermissionMode::ApproveAll,
                         plan: false,
                         start_cancel: Default::default(),
+                        bot: false,
                     },
                     sink_b.clone(),
                 )
@@ -491,6 +493,7 @@ fn run_cursor_holder_scenario() {
                         permissions: PermissionMode::ApproveAll,
                         plan: false,
                         start_cancel: Default::default(),
+                        bot: false,
                     },
                     sink_b2.clone(),
                 )
@@ -549,6 +552,7 @@ fn run_cursor_holder_scenario() {
                         permissions: PermissionMode::ApproveAll,
                         plan: false,
                         start_cancel: Default::default(),
+                        bot: false,
                     },
                     sink_b3.clone(),
                 )
@@ -612,6 +616,7 @@ fn run_cursor_holder_scenario() {
                         permissions: PermissionMode::ApproveAll,
                         plan: false,
                         start_cancel: Default::default(),
+                        bot: false,
                     },
                     sink_c.clone(),
                 )

@@ -34,6 +34,7 @@ Every session reads this file first (`AGENTS.md` and `GEMINI.md` link here). Rul
 - `docs/architecture/one-client-process.md`: one client process per computer.
 - `docs/architecture/small-computer.md`: the resource budget; what starts on demand.
 - `docs/architecture/agent-accounts.md`: coding-agent sign-ins and accounts.
+- `docs/architecture/bot-memory.md`: a bot's one memory, how every agent gets it, and bringing Claude Code's over.
 - `docs/architecture/windows-app.md`: the app installed on Windows: `KuvoSetup.exe`, its layout, switching versions, uninstalling.
 - `docs/architecture/linux-app.md`: the app on Linux: the one command that installs it, a server too, its layout, how a version is switched and removed, and how a release reaches kuvo.run/install.sh.
 - `docs/architecture/rust-box.md`: the box's shape and contract.

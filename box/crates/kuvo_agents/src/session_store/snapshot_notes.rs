@@ -780,6 +780,7 @@ mod tests {
             permissions: PermissionMode::AskFirst,
             plan: false,
             start_cancel: Default::default(),
+            bot: false,
         };
         assert!(store.snapshot_start(id, &input.id, &project).await.unwrap());
         let mut writer =

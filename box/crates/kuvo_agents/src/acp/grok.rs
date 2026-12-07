@@ -463,6 +463,9 @@ impl Flavour for Grok {
         if !mode.skills_key.is_empty() {
             key["skills"] = json!(mode.skills_key);
         }
+        if mode.bot {
+            key["bot"] = json!(true);
+        }
         Ok(key.to_string())
     }
 
@@ -483,6 +486,11 @@ impl Flavour for Grok {
         let (before, after) = Self::mode_args(mode);
         let mut command: Vec<PathBuf> = vec![executable.path().into()];
         command.extend(before.into_iter().map(Into::into));
+        // A bot has one memory, Kuvo Code's: Grok's own cross-session memory is off for its
+        // process (bots get one of their own), and only for bots.
+        if mode.bot {
+            command.push("--no-memory".into());
+        }
         command.push("agent".into());
         if let Some(plugin) = &mode.skills {
             command.extend(["--plugin-dir".into(), plugin.clone()]);

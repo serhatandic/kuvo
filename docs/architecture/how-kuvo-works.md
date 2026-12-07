@@ -38,7 +38,7 @@ not as the authority for the library.
 - **Undo:** each coding-agent message keeps its project files for seven days on the computer
   it runs on. The same computer stages the conversation cutoff and restores the files; see
   [a week's Undo history](undo-snapshots.md).
-- **Bots:** a bot lives on one computer, its home, and moves the way a conversation does (`box/crates/kuvo_work/src/bots`).
+- **Bots:** a bot lives on one computer, its home, and moves the way a conversation does (`box/crates/kuvo_work/src/bots`). Its memory, `MEMORY.md` and `memory/` in its folder, is the same whichever agent runs it: the box gives it to every agent (see [A bot's memory](bot-memory.md)).
 - **Wake-ups:** each box fires its own sessions' and bots' wake-ups, with no client connected (`box/crates/kuvo_work/src/wakes`).
 - **Work Queue:** each item belongs to its queue's owner and is kept by the main; every other computer keeps a read copy and makes its writes on the main, holding them while it's away (`box/crates/kuvo_work/src/queue/`). Numbers come from the main's ledger, and the relay lease keeps the highest one given out. Each item is a file of its own; the box keeps one in-memory copy for all readers and writers, and writers take the queue's `.lock` one after the other in the box's own line (`LineLock`), waiting with a limit only for another program's hold. A hold of a second or more is logged.
 - **Kuvo Account:** one account for a setup, held by its main computer, for rented sandboxes and the work licence. The desktop draws the account routes and the Computers list; no bearer reaches it. The flow uses a stand-in until the payment and provisioning integration is enabled. See [Account and rented computers](account-plans.md).

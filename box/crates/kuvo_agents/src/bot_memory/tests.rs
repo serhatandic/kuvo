@@ -1,0 +1,266 @@
+//! Bringing what Claude Code saved for a bot into its one memory, in scratch homes: a bot's folder
+//! as Kuvo Code's earlier box left it (Claude Code's list and files in its `memory/`), and Claude
+//! Code's folders for its workspace in two of its accounts, as the Rust box before this left them.
+//! A power cut is a step not taken (each write is whole or not there).
+
+use super::*;
+use std::collections::BTreeMap;
+
+const OLD_LIST: &str =
+    "# Memory Index\n\n- [Setup](setup.md) — how lokum is set up\n- [Owner](owner.md) — who decides\n";
+const OLD_SETUP: &str = "lokum runs the builds.\n";
+const NEW_SETUP: &str = "lokum and hetzner run the builds.\n";
+const NEW_LIST: &str = "- [Setup](setup.md) — how the build computers are set up\n- [Deploys](deploys.md) — Fridays only\n";
+
+struct Fixture {
+    _scratch: tempfile::TempDir,
+    home: PathBuf,
+    claude: Vec<PathBuf>,
+}
+
+fn write(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn fixture() -> Fixture {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    let home = root.join("kuvo");
+    write(
+        &home.join("bin/bot-words.json"),
+        include_str!("../../../../resources/shared/bot-words.json"),
+    );
+    let bot = home.join("bots/bot_ada");
+    write(&bot.join("bot.json"), r#"{"kuvo":1,"id":"bot_ada","name":"Ada"}"#);
+    write(&bot.join("session"), "ses_ada");
+    write(&bot.join("MEMORY.md"), "# Ada's memory\n\nThe user wants short reports.\n");
+    write(&bot.join("memory/MEMORY.md"), OLD_LIST);
+    write(&bot.join("memory/setup.md"), OLD_SETUP);
+    write(&bot.join("memory/owner.md"), "The user decides.\n");
+    let slug = project_slug(&bot.join("workspace"));
+    // Your own Claude Code, and one of its accounts in Kuvo Code.
+    let own = root.join("person/.claude");
+    let account = home.join("agents/claude/accounts/a1b2c3d4");
+    let saved = own.join("projects").join(&slug).join("memory");
+    write(&saved.join("MEMORY.md"), NEW_LIST);
+    write(&saved.join("setup.md"), NEW_SETUP);
+    write(&saved.join("deploys.md"), "Deploys go out on Fridays.\n");
+    write(&saved.join(".DS_Store"), "x");
+    write(&root.join("elsewhere/secret.md"), "not the bot's");
+    write(&root.join("elsewhere/memory/stolen.md"), "not the bot's either");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("elsewhere/secret.md"), saved.join("linked.md")).unwrap();
+    let other = account.join("projects").join(&slug).join("memory");
+    write(&other.join("MEMORY.md"), "- [Deploys](deploys.md) — Fridays only\n- [Lokum](lokum.md) — its address\n");
+    write(&other.join("deploys.md"), "Deploys go out on Fridays.\n");
+    write(&other.join("lokum.md"), "lokum is 10.0.0.2.\n");
+    // A third, whose folder for the bot is a link: not followed.
+    let linked = root.join("person/linked-claude");
+    fs::create_dir_all(linked.join("projects")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("elsewhere"), linked.join("projects").join(&slug)).unwrap();
+    Fixture {
+        _scratch: scratch,
+        home,
+        claude: vec![own, account, linked],
+    }
+}
+
+/// Every file under `folder` (links as where they point), by its path inside it.
+fn tree(folder: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut stack = vec![folder.to_owned()];
+    while let Some(at) = stack.pop() {
+        for entry in fs::read_dir(&at).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let meta = path.symlink_metadata().unwrap();
+            let name = path.strip_prefix(folder).unwrap().display().to_string();
+            if meta.file_type().is_symlink() {
+                files.insert(name, fs::read_link(&path).unwrap().display().to_string().into_bytes());
+            } else if meta.is_dir() {
+                stack.push(path);
+            } else {
+                files.insert(name, fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+fn claude_trees(fixture: &Fixture) -> Vec<BTreeMap<String, Vec<u8>>> {
+    fixture.claude.iter().map(|folder| tree(folder)).collect()
+}
+
+fn bring(fixture: &Fixture) -> io::Result<bool> {
+    bring_over(&fixture.home, "bot_ada", &fixture.claude, false, &mut || Ok(()))
+}
+
+fn text(path: &Path) -> String {
+    fs::read_to_string(path).unwrap()
+}
+
+#[test]
+fn what_claude_code_saved_is_brought_into_the_bots_memory_once_keeping_both_of_one_name() {
+    let fixture = fixture();
+    let claude_before = claude_trees(&fixture);
+    assert!(bring(&fixture).unwrap());
+    let bot = fixture.home.join("bots/bot_ada");
+    let memory = bot.join("memory");
+    let beside = format!("setup-{}.md", &hex::encode(Sha256::digest(NEW_SETUP.as_bytes()))[..8]);
+    // Both of one name kept; the rest once; nothing through a link, nothing hidden.
+    assert_eq!(text(&memory.join("setup.md")), OLD_SETUP);
+    assert_eq!(text(&memory.join(&beside)), NEW_SETUP);
+    assert_eq!(text(&memory.join("deploys.md")), "Deploys go out on Fridays.\n");
+    assert_eq!(text(&memory.join("lokum.md")), "lokum is 10.0.0.2.\n");
+    assert_eq!(text(&memory.join("owner.md")), "The user decides.\n");
+    assert_eq!(text(&memory.join("claude-code-earlier.md")), OLD_LIST, "kept word for word");
+    let names: Vec<String> = tree(&memory).into_keys().collect();
+    let mut expected = ["claude-code-earlier.md", "claude-code.md", "deploys.md", "lokum.md", "owner.md", "setup.md", beside.as_str()];
+    expected.sort_unstable();
+    assert_eq!(names, expected);
+    // Its lists, one, each line once, pointing at the file it means.
+    assert_eq!(
+        text(&memory.join(LIST)),
+        format!(
+            "# What Claude Code saved, brought over\n\nWhat Claude Code saved for this bot before Kuvo Code kept one memory for every agent. Each line names a file in this folder.\n\n\
+             - [Setup](setup.md) — how lokum is set up\n\
+             - [Owner](owner.md) — who decides\n\
+             - [Its earlier list, as it was](claude-code-earlier.md)\n\
+             - [Deploys](deploys.md) — Fridays only\n\
+             - [Lokum](lokum.md) — its address\n\
+             - [Setup]({beside}) — how the build computers are set up\n"
+        )
+    );
+    assert_eq!(
+        text(&bot.join("MEMORY.md")),
+        "# Ada's memory\n\nThe user wants short reports.\n\n- [What Claude Code saved before](memory/claude-code.md): its memories, brought over into memory/.\n"
+    );
+    assert!(bot.join(SORT).is_file());
+    assert!(bot.join(BROUGHT).is_file());
+    // Claude Code's folders are as they were.
+    assert_eq!(claude_trees(&fixture), claude_before);
+    // A second time changes nothing.
+    let after = tree(&fixture.home);
+    assert!(!bring(&fixture).unwrap());
+    assert_eq!(tree(&fixture.home), after);
+}
+
+#[test]
+fn a_power_cut_at_any_step_loses_and_doubles_nothing() {
+    let whole = fixture();
+    let mut steps = 0;
+    bring_over(&whole.home, "bot_ada", &whole.claude, false, &mut || {
+        steps += 1;
+        Ok(())
+    })
+    .unwrap();
+    let expected = tree(&whole.home.join("bots"));
+    assert!(steps >= 8, "{steps}");
+    for cut in 0..steps {
+        let fixture = fixture();
+        let claude_before = claude_trees(&fixture);
+        let mut taken = 0;
+        let stopped = bring_over(&fixture.home, "bot_ada", &fixture.claude, false, &mut || {
+            if taken == cut {
+                return Err(io::Error::other("power cut"));
+            }
+            taken += 1;
+            Ok(())
+        });
+        assert!(stopped.is_err(), "step {cut}");
+        bring(&fixture).unwrap();
+        assert_eq!(tree(&fixture.home.join("bots")), expected, "cut before step {cut}");
+        assert!(!bring(&fixture).unwrap());
+        assert_eq!(tree(&fixture.home.join("bots")), expected, "again after a cut before step {cut}");
+        assert_eq!(claude_trees(&fixture), claude_before);
+    }
+}
+
+#[test]
+fn a_bot_with_nothing_saved_by_claude_code_is_left_as_it_is() {
+    let fixture = fixture();
+    let bot = fixture.home.join("bots/bot_ada");
+    fs::remove_file(bot.join("memory/MEMORY.md")).unwrap();
+    let empty: Vec<PathBuf> = Vec::new();
+    let memory_before = text(&bot.join("MEMORY.md"));
+    assert!(!bring_over(&fixture.home, "bot_ada", &empty, false, &mut || Ok(())).unwrap());
+    assert_eq!(text(&bot.join("MEMORY.md")), memory_before);
+    assert!(!bot.join(SORT).exists());
+    assert!(!bot.join("memory").join(LIST).exists());
+    assert!(bot.join(BROUGHT).is_file());
+}
+
+#[test]
+fn memory_is_cut_at_a_lines_end() {
+    let line = "x".repeat(99) + "\n";
+    let text = line.repeat(200);
+    let (kept, cut_short) = cut(&text);
+    assert!(cut_short);
+    assert_eq!(kept.len(), LIMIT / 100 * 100);
+    assert!(kept.ends_with('\n'));
+    assert_eq!(cut("short\n"), ("short\n", false));
+}
+
+#[test]
+fn a_memory_that_cant_be_read_stops_it_for_that_bot_and_changes_nothing() {
+    let fixture = fixture();
+    let bot = fixture.home.join("bots/bot_ada");
+    // Not text: never taken as empty.
+    let unreadable: &[u8] = &[0xff, 0xfe, b'm', b'e', b'm'];
+    fs::write(bot.join("MEMORY.md"), unreadable).unwrap();
+    assert!(bring(&fixture).is_err());
+    assert_eq!(fs::read(bot.join("MEMORY.md")).unwrap(), unreadable);
+    assert_eq!(text(&bot.join("memory/MEMORY.md")), OLD_LIST, "its old list stays");
+    assert!(!bot.join(BROUGHT).exists());
+    assert!(!bot.join(SORT).exists());
+    // An old list that isn't text is left where it is, too.
+    fs::write(bot.join("MEMORY.md"), "# Ada's memory\n").unwrap();
+    fs::write(bot.join("memory/MEMORY.md"), unreadable).unwrap();
+    assert!(bring(&fixture).is_err());
+    assert_eq!(fs::read(bot.join("memory/MEMORY.md")).unwrap(), unreadable);
+}
+
+#[test]
+fn what_claude_code_saved_after_the_first_pass_is_brought_as_the_bots_first_turn_starts() {
+    let fixture = fixture();
+    let bot = fixture.home.join("bots/bot_ada");
+    bring(&fixture).unwrap();
+    // The bot was asked; its first turn took the ask.
+    fs::remove_file(bot.join(SORT)).unwrap();
+    // A Claude Code taken up from before the update, its own memory still on, saved one more.
+    let slug = project_slug(&bot.join("workspace"));
+    let saved = fixture.claude[0].join("projects").join(&slug).join("memory");
+    write(&saved.join("late.md"), "Saved while the update ran.\n");
+    let again = |fixture: &Fixture| bring_over(&fixture.home, "bot_ada", &fixture.claude, true, &mut || Ok(()));
+    assert!(again(&fixture).unwrap());
+    assert_eq!(text(&bot.join("memory/late.md")), "Saved while the update ran.\n");
+    assert!(text(&bot.join("memory").join(LIST)).ends_with("- [late.md](late.md)\n"));
+    assert!(bot.join(SORT).is_file(), "asked about what's new");
+    assert_eq!(text(&bot.join(BROUGHT)), "2\n");
+    // Once only.
+    let after = tree(&fixture.home.join("bots"));
+    assert!(!again(&fixture).unwrap());
+    assert_eq!(tree(&fixture.home.join("bots")), after);
+}
+
+#[test]
+fn a_second_pass_with_nothing_new_doesnt_ask_again_and_a_new_bot_is_left_alone() {
+    let fixture = fixture();
+    let bot = fixture.home.join("bots/bot_ada");
+    bring(&fixture).unwrap();
+    fs::remove_file(bot.join(SORT)).unwrap();
+    let before = tree(&fixture.home.join("bots"));
+    bring_over(&fixture.home, "bot_ada", &fixture.claude, true, &mut || Ok(())).unwrap();
+    let mut expected = before.clone();
+    expected.insert("bot_ada/memory-brought".into(), b"2\n".to_vec());
+    assert_eq!(tree(&fixture.home.join("bots")), expected);
+    // A bot made since is marked as brought over: its own memory/ isn't Claude Code's.
+    let fresh = self::fixture();
+    let made = fresh.home.join("bots/bot_ada");
+    write(&made.join(BROUGHT), "2\n");
+    let before = tree(&fresh.home.join("bots"));
+    assert!(!bring(&fresh).unwrap());
+    assert!(!bring_over(&fresh.home, "bot_ada", &fresh.claude, true, &mut || Ok(())).unwrap());
+    assert_eq!(tree(&fresh.home.join("bots")), before);
+}

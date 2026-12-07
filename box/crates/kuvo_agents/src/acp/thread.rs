@@ -598,6 +598,7 @@ impl Actor {
         Mode {
             approve_all: input.permissions == PermissionMode::ApproveAll,
             read_only: false,
+            bot: input.bot,
             ..Mode::default()
         }
     }

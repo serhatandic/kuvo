@@ -5,6 +5,7 @@ pub mod acp;
 pub mod account_rows;
 pub mod accounts;
 pub mod background;
+pub mod bot_memory;
 pub mod catalog;
 pub mod claude;
 pub mod codex;

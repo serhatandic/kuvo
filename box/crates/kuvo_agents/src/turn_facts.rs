@@ -599,6 +599,7 @@ mod tests {
             permissions: PermissionMode::ApproveAll,
             plan: false,
             start_cancel: tokio_util::sync::CancellationToken::new(),
+            bot: false,
         }
     }
 
