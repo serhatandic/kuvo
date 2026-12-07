@@ -1,0 +1,186 @@
+// The installed app itself, updated with its computer's Kuvo on Windows and Linux: built apps that open
+// their window, tell their box so, and restart by themselves. Everything but that is as in
+// app-updates.test.mjs, in a folder of the test's own.
+//
+// It needs a screen: a signed-in desktop on Windows, an X server on Linux (Xvfb with a window manager).
+// KUVO_CONFORMANCE_APPS holds a folder for each version (0.8.0-beta.61: today's release, or main; .62 and
+// .63: the same build twice), with the files of its pack. KUVO_CONFORMANCE_SHOTS is where pictures of the
+// window go.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+
+import { boxBinary, request, until, write } from "./adapter.mjs";
+import { appFiles, computer, program, settled, tar, windows } from "./installed-app.mjs";
+
+const [released, first, second, broken, newest] = [61, 62, 63, 64, 65].map(beta => `0.8.0-beta.${beta}`);
+const skip = process.env.KUVO_CONFORMANCE_APPS ? false : "Supply built apps in KUVO_CONFORMANCE_APPS.";
+const powershell = (script, env = {}) => execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", env: { ...process.env, ...env } });
+
+/** The app's processes: [{ pid, version, helper }]. */
+function running(folder) {
+  const found = [];
+  const add = (pid, file, line) => {
+    const version = /[\\/]versions[\\/]v_([^\\/]+)[\\/]kuvo(?:\.exe)?$/i.exec(file)?.[1];
+    if (version && file.toLowerCase().startsWith(folder.toLowerCase())) found.push({ pid, version, helper: line.includes("--bring-back") });
+  };
+  if (windows) {
+    const said = powershell("ConvertTo-Json -Compress @(Get-CimInstance Win32_Process -Filter \"Name='kuvo.exe'\" | Select-Object ProcessId,ExecutablePath,CommandLine)").trim();
+    for (const one of said ? [JSON.parse(said)].flat() : []) add(one.ProcessId, one.ExecutablePath ?? "", one.CommandLine ?? "");
+  } else {
+    for (const pid of fs.readdirSync("/proc").filter(name => /^\d+$/.test(name))) {
+      try { add(Number(pid), fs.readlinkSync(`/proc/${pid}/exe`), fs.readFileSync(`/proc/${pid}/cmdline`, "utf8")); } catch {}
+    }
+  }
+  return found;
+}
+
+/** The window of process `pid`: where it is and whether it's in front; and a picture of it in `file`. */
+function look(pid, file) {
+  if (windows) {
+    return JSON.parse(powershell(`
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class W {
+  [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rr, B; }
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, out R r);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr w, IntPtr d, uint f);
+}
+'@
+[W]::SetProcessDPIAware() | Out-Null
+$w = (Get-Process -Id $env:ITS_PID).MainWindowHandle
+if ($w -eq [IntPtr]::Zero) { 'null'; exit }
+$r = New-Object W+R
+[W]::GetWindowRect($w, [ref]$r) | Out-Null
+if ($env:ITS_FILE) {
+  $b = New-Object Drawing.Bitmap ($r.Rr - $r.L), ($r.B - $r.T)
+  $g = [Drawing.Graphics]::FromImage($b); $d = $g.GetHdc()
+  [W]::PrintWindow($w, $d, 2) | Out-Null
+  $g.ReleaseHdc($d); $g.Dispose(); $b.Save($env:ITS_FILE)
+}
+ConvertTo-Json -Compress @{ x = $r.L; y = $r.T; width = $r.Rr - $r.L; height = $r.B - $r.T; front = ([W]::GetForegroundWindow() -eq $w) }`, { ITS_PID: String(pid), ITS_FILE: file ?? "" }));
+  }
+  const x = (command, ...args) => { try { return execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { return ""; } };
+  for (const id of new Set(x("xwininfo", "-root", "-tree").match(/0x[0-9a-f]+/g) ?? [])) {
+    if (!new RegExp(`= ${pid}$`, "m").test(x("xprop", "-id", id, "_NET_WM_PID"))) continue;
+    const info = x("xwininfo", "-id", id), at = name => Number(new RegExp(`${name}: +(-?\\d+)`).exec(info)?.[1]);
+    if (!info.includes("IsViewable") || at("Width") < 300) continue;
+    if (file) x("import", "-window", id, file);
+    const active = /0x[0-9a-f]+/.exec(x("xprop", "-root", "_NET_ACTIVE_WINDOW"))?.[0];
+    return { x: at("Absolute upper-left X"), y: at("Absolute upper-left Y"), width: at("Width"), height: at("Height"), front: Number(active) === Number(id) };
+  }
+  return null;
+}
+
+/** A computer with built apps, whose app shows Settings › Updates as it opens. */
+async function withApps(t, options) {
+  // (The real times: two minutes to open, a minute between tries.)
+  const pc = await computer(t, { version: released, ...options, env: { KUVO_TEST_APP_PROVES: "", KUVO_TEST_APP_RETRIES: "", KUVO_TEST_APP_SETTLES: "" } });
+  write(path.join(pc.home, "desktop/settings.json"), JSON.stringify({ welcomed: true, quitNoteSeen: true, place: { computers: { nearest: { area: "settings", settings: "yours/updates", picked: { settings: "yours/updates" } } } } }));
+  const user = path.dirname(pc.home);
+  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("KUVO_"))), HOME: user, USERPROFILE: user, XDG_CONFIG_HOME: "", XDG_DATA_HOME: "", XDG_CACHE_HOME: "", XDG_STATE_HOME: "" };
+  for (const [name, value] of Object.entries(env)) if (value === "") delete env[name];
+  const windowsOf = version => running(pc.app.folder).filter(one => !one.helper && one.version === version);
+  const opens = async version => {
+    const one = await until(() => { const [one] = windowsOf(version); return one && look(one.pid) && one; }, () => `a window of ${version} should be open: ${JSON.stringify(running(pc.app.folder))}\n${pc.log()}`, 90000, 500);
+    return one;
+  };
+  const shots = process.env.KUVO_CONFORMANCE_SHOTS;
+  t.after(() => { for (const one of running(pc.app.folder)) { try { process.kill(one.pid, "SIGKILL"); } catch {} } });
+  return { ...pc, opens, windowsOf,
+    /** Opens it as its menu entry does. */
+    launch() { spawn(path.join(pc.app.folder, windows ? "Kuvo.exe" : "kuvo"), [], { env, cwd: user, detached: true, stdio: "ignore" }).unref(); },
+    shot(one, name) { if (shots) { fs.mkdirSync(shots, { recursive: true }); look(one.pid, path.join(shots, `${windows ? "windows" : "linux"}-${name}.png`)); } } };
+}
+
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+test("from an app that can't restart itself to one that does, one that doesn't open, and the next", { skip, timeout: 30 * 60_000 }, async t => {
+  const pc = await withApps(t, process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN ? { binary: boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN) } : {});
+  const mark = what => t.diagnostic(`${new Date().toISOString()} ${what}`);
+  pc.launch();
+  const old = await pc.opens(released);
+  mark(`${released} is open`);
+  pc.offer(first);
+  pc.look();
+  let box = await pc.on(first);
+  mark(`this computer's Kuvo is ${first}`);
+  await pc.becomes(first);
+  mark(`the app opens as ${first} from now on`);
+  await pause(5000);
+  assert.equal(pc.windowsOf(released).length, 1, "the one that's open goes on");
+  process.kill(old.pid);
+  await until(() => !pc.windowsOf(released).length, "it's closed");
+  pc.launch();
+  let one = await pc.opens(first);
+  // (Nobody but the app itself says so here: its window is drawn.)
+  await settled(pc, `${first} says that it's open`);
+  mark(`${first} opened and stays`);
+  await until(() => pc.app.versions().length === 1, () => `one version: ${pc.app.versions()}`, 120000);
+  await pause(4000);
+  pc.shot(one, "1-looked");
+  const before = look(one.pid);
+
+  pc.offer(second);
+  pc.look();
+  box = await pc.on(second);
+  await pc.becomes(second);
+  mark(`the app opens as ${second} from now on`);
+  const waits = await until(async () => (await pc.app_(box))?.waiting, "a version waits for the app to restart");
+  assert.equal(waits.version, second);
+  await pause(2000);
+  pc.shot(one, "2-ready");
+  // Nobody uses it: it restarts by itself, where it was.
+  one = await pc.opens(second);
+  mark(`it restarted into ${second}`);
+  await settled(pc, `${second} says that it's open`);
+  const after = look(one.pid);
+  mark(`its window: ${JSON.stringify(before)}, then ${JSON.stringify(after)}`);
+  for (const side of ["x", "y", "width", "height"]) assert.ok(Math.abs(before[side] - after[side]) <= 2, `its window is where it was: ${JSON.stringify([before, after])}`);
+  assert.equal(fs.existsSync(path.join(pc.home, "desktop/reopen.json")), false);
+  await until(() => running(pc.app.folder).length === 1, () => `what brought it back is gone: ${JSON.stringify(running(pc.app.folder))}`, 60000);
+  await until(() => pc.app.versions().length === 1, () => `one version: ${pc.app.versions()}`, 180000);
+
+  // One that answers for its version and then doesn't open: the app comes back as the one before.
+  pc.offer(broken, { opens: "crashes" });
+  pc.look();
+  box = await pc.on(broken);
+  await pc.becomes(broken);
+  mark(`the app opens as ${broken} from now on, which crashes`);
+  await pc.becomes(second, "again, once it crashed twice");
+  one = await pc.opens(second);
+  mark(`it's ${second} again`);
+  const said = await until(async () => (await pc.app_(box))?.said, "why is said");
+  assert.match(said, new RegExp(`^Kuvo ${broken.replaceAll(".", "\\.")} didn’t open on this (PC|computer)`));
+  await pause(5000);
+  pc.shot(one, "3-back");
+  assert.equal((await request(box, "GET", "kuvo/update")).json.version, broken, "this computer's Kuvo stays");
+  await until(() => running(pc.app.folder).length === 1, () => `one app, and no helper: ${JSON.stringify(running(pc.app.folder))}`, 60000);
+
+  if (windows) return;
+  // Linux: one that needs a library this computer lacks is found out before the switch, and says which.
+  const files = appFiles(second);
+  const needs = Buffer.from("libxkbcommon.so.0\0"), lacks = Buffer.from("libxkbcommom.so.0\0");
+  const at = files[program].indexOf(needs);
+  assert.ok(at > 0, "the app names the library");
+  lacks.copy(files[program], at);
+  pc.offer(newest, { files, bytes: tar(files) });
+  pc.look();
+  box = await pc.on(newest);
+  const missing = await until(async () => { const { said } = await pc.app_(box) ?? {}; return said?.includes("libxkbcommom") && said; }, () => `what it lacks should be said\n${pc.log()}`, 120000);
+  mark(missing);
+  assert.equal(pc.app.current(), `v_${second}`);
+  assert.equal(pc.windowsOf(second).length, 1, "the app goes on");
+  process.kill(one.pid);
+  await until(() => !pc.windowsOf(second).length, "it's closed");
+  pc.launch();
+  one = await pc.opens(second);
+  await pause(5000);
+  pc.shot(one, "4-lacks");
+});

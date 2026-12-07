@@ -245,6 +245,13 @@ impl Home {
                 window.on_next_frame(move |_, cx| updates.update(cx, |updates, cx| updates.opened(nearest, cx)));
             });
         }
+        // (What's said of its updates may have changed while nobody looked.)
+        let asks = cx.observe_window_activation(window, |_, window, cx| {
+            if let Some(updates) = crate::updates::Updates::get(cx).filter(|_| window.is_window_active()) {
+                updates.update(cx, |updates, cx| updates.ask(cx));
+            }
+        });
+        self._restart_follows.push(asks);
         let Some(restarts) = cx.try_global::<crate::reopen::Restarts>().cloned() else { return };
         // (What was written before it restarted goes back where it was.)
         if let Some(reopened) = &restarts.reopened {
@@ -254,7 +261,7 @@ impl Home {
         let used = self.used.clone();
         let keys = cx.observe_keystrokes(move |_, _, _, cx| used.set(cx.background_executor().now()));
         let follows = cx.observe_in(&updates, window, move |this, updates, window, cx| this.wait_for_quiet(updates.read(cx).facts().ready.clone(), tried.as_deref(), window, cx));
-        self._restart_follows = vec![keys, follows];
+        self._restart_follows.extend([keys, follows]);
     }
 
     /// Waits for a quiet moment, while `ready` waits for the app to restart; not again by itself for one
