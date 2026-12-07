@@ -94,8 +94,7 @@ part of the switch.
 ## 3. What stays outside the agent
 
 - **Terminals.** The box gets its own PTY: `kuvo_os::pty`, with `openpty` on Unix and ConPTY on
-  Windows. `kuvo_services` serves `api/pty` with today's paths and frames, and the cases from
-  `box/test/pty-socket.test.ts` ([coverage](rust-engine-coverage.md)) must pass. This replaces
+  Windows. `kuvo_services` serves `api/pty` with today's paths and frames ([coverage](rust-engine-coverage.md)). This replaces
   rust-box.md's "No PTY crate: terminals are the engine's".
 - **Sign-in and models.** API keys, OAuth providers and OpenCode Go are OpenCode's accounts,
   handled by its adapter. Connecting and disconnecting start OpenCode; listing does not. The model

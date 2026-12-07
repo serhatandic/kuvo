@@ -157,13 +157,13 @@ The box's path that copied a sign-in into Kuvo's folder goes, along with any fir
 
 ## What gets removed
 
-- Done: Kuvo's own ChatGPT usage and reset-credit requests for Codex accounts (the engine's `openai`
+- Done: Kuvo's own ChatGPT usage and reset-credit requests for Codex accounts (OpenCode's `openai`
   sign-in keeps its own). The direct xAI billing request and "sign-in has lapsed" case for Grok
   accounts. The machine-only first-account folders (`managedDefaults`, `yourHomes`).
 - Done: Claude on a Mac: `setup-token`, the Console folder as Kuvo's own (an earlier one is now an
-  added account, `claude-compat.ts`), the `CLAUDE_CODE_OAUTH_TOKEN` it set (but an earlier token,
-  until your own sign-in is there), the token-based usage read and the terminal-screen scraping in
-  `signin.ts`. Claude's resets still read Claude Code's `.credentials.json` where it keeps one
+  added account), the `CLAUDE_CODE_OAUTH_TOKEN` it set (but an earlier token,
+  until your own sign-in is there), the token-based usage read and the terminal-screen
+  scraping. Claude's resets still read Claude Code's `.credentials.json` where it keeps one
   (Linux): Claude Code has no reset request to ask.
 - Done (step 5): Antigravity's pinned 1.3.0 download for new sign-ins (an account still on it keeps
   running until it's signed in again, which removes its token file). Left: removing the 1.3.0

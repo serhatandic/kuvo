@@ -33,12 +33,12 @@ account started, changed, or entered another enrollment after discovery.
   require a merge if local work exists.
 
 The unlink baseline keeps the existing file identity, size, and change-time
-stamp for managed work. Current Boxes also record a logical engine SQLite
+stamp for managed work. Current Boxes also record a logical OpenCode SQLite
 digest when they can verify the committed contents. A WAL checkpoint, row
 reordering, or change to SQLite planner statistics can pass admission if the
 schema, stored values, and rest of the work inventory still match. The Box
 uses the physical stamp first and rechecks it after a logical comparison.
-The scan is limited to 64 MiB of engine databases and journal files combined, with
+The scan is limited to 64 MiB of OpenCode databases and journal files combined, with
 a 1.5-second row and table scan budget. A change that exceeds that budget,
 uncertain reads, nonregular files, and changed databases recorded by preceding
 Boxes can still require a merge. Non-database files use the physical stamp,

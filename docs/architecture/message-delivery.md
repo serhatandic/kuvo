@@ -4,18 +4,11 @@ Work Queue #809 · Approved design · status at `36db4ec2e`, 2026-11-22
 
 Too many things fail in Kuvo Code because a client asks a box something and waits for the answer: "The draft's outcome is unknown", a bot's tool call ending "Kuvo on this computer is starting", and the Mini "may be asleep or offline" while its box is only busy. This page says what goes wrong, and the three rules that fix it.
 
-## Baseline measurements, 22 November 2026
-
-- **A send's own work on the box is small**: claiming its id and recording the answer takes 10 ms (median) to 50 ms (worst of 40), on a loaded Mac, in a test home. The seconds come from what the request waits on. It looks up where the session runs 2 or 3 times (each lookup retried after 10 s, then 20 s), then posts to the engine or bridge, with no time limit. The app drew nothing useful until all of that came back. It also drew a message from three streams that don't agree (the composer's copy, the queue, the conversation), so a message vanished between them.
-- **A tool call** starts a new process, which gets 5 s for the link to accept it, with no retry (`ssh-pipe.ts`). While the link starts or restarts, the pipe is chosen before it listens, so every call in that window fails at once.
-- **"Asleep or offline"** is decided by silence, not by an answer: the relay drops a box that missed a 30 s ping, and the app ends its session after 5 s plus 15 s without a pong. The pong comes from the link's JavaScript loop, so **a box that's blocked looks the same as one that's gone**.
-- **Load versus design.** Under load, the link blocks its own loop with work done inside requests: file locks that wait (`Atomics.wait`, up to 3 s each), fsync chains, SQLite, `spawnSync git`, `ps` on every request on Macs, an attachment sweep on every send, and session lists read again on every tool call. By design, any lost answer becomes a dead end: the app never asked again, and the box answered "unknown" to a send that a restart cut off.
-
 ## Three rules
 
 1. **Send once, deliver once.** Every send gets its id when you press Send, and so does every tool call. A client offers the same id again until its box confirms it. The box keeps each id once: asked again, it gives the same answer. One it was partway through when it restarted, it settles: delivered if it arrived, sent now if not. Nothing ever says "unknown".
 2. **One open line per client.** A client opens one stream per box. The box pushes each change on it (sessions, queues, conversations, asks, bots, the Work Queue, computers), and the client draws the last state it received. A request only changes something; the result comes back on the line. A computer counts as offline only after its line has been silent for a while (the box sends a heartbeat). A slow answer is never read as offline.
-3. **The box answers from what it knows.** Requests are answered from state the box already keeps: where each session runs, the session list, its queue. Slow or blocking work (git, the engine, fsync, sweeps) runs off the request path, and its result arrives on the line. The link's loop never waits on a lock or a child process.
+3. **The box answers from what it knows.** Requests are answered from state the box already keeps: where each session runs, the session list, its queue. Slow or blocking work (git, OpenCode, fsync, sweeps) runs off the request path, and its result arrives on the line. The link's loop never waits on a lock or a child process.
 
 ## Who retries (#5196)
 
@@ -106,7 +99,7 @@ The picker still ships. Its approved removal depends on these changes:
 - GPUI shows a send at once, keyed by its ID, and keeps it until the conversation has it.
 - GPUI offers a send its box never answered again with the same ID, once that box is heard from
   ("Who retries"). The box settles an interrupted claim against its queue or transcript. The
-  agents bridge persists queued messages.
+  box persists queued messages.
 - Machine and compatibility tool calls wait for the resident box. Sends, session
   starts, Work Queue edits and approved commands keep restart receipts. Durable
   delivery for all tool calls is still partial.
@@ -204,7 +197,7 @@ Rule 2, for one computer at a time. The merged lists come later and ride the sam
 - **What comes on the line** is one JSON line each. Every line but the heartbeat has its number `n`, counted per line:
   - `hello`: `{line, fresh, beat}`, sent first.
   - `{t, n, d}`: what topic `t` said: a state, or one event.
-  - `{t, n, refused: {status, message}}`: the box turned the topic down. It ends after a 4xx. After a 5xx (the engine isn't ready), the box tries it again by itself.
+  - `{t, n, refused: {status, message}}`: the box turned the topic down. It ends after a 4xx. After a 5xx (OpenCode isn't ready), the box tries it again by itself.
   - `{t, n, gap: true}`: an event topic's source dropped and came back, so events may be missing. The conversation is read again.
   - `{beat}`: every 5 s, with no number.
 - **Replay rule.** The box keeps each line's last 4 MB of numbered lines. Its topics keep running for 2 minutes after the stream drops. A reconnect with the same `line` and `after` gets every line after `after`, then the live ones. If the box doesn't know the line (it restarted, or the 2 minutes passed) or the lines are gone, it answers `fresh: true` with a new id. Each topic then starts over from its current state, and the client takes those as a snapshot.

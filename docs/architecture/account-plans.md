@@ -11,8 +11,7 @@ a normal Computers announcement includes it.
 A release resident talks to the live service at `https://api.kuvo.run`. A debug resident talks to
 nothing, except a loopback service (`http://127.0.0.1` only) named by `KUVO_TEST_ACCOUNT_URL` from a
 scratch home. While the service's sales are paused (`sales: paused` in availability), nothing can be
-bought, the licence included; clients show the prices as not on sale yet and keep the waitlist. The account routes are implemented by the Rust resident only;
-the TypeScript implementation remains unchanged.
+bought, the licence included; clients show the prices as not on sale yet and keep the waitlist. The account routes are implemented by the Rust resident.
 
 ## App routes
 
@@ -129,5 +128,4 @@ KUVO_BOX_BIN=box/target/debug/kuvo-box scripts/heavy.sh box node --test protocol
 
 Set `KUVO_TEST_OLDER_ACCOUNT_BOX` to a previously built Rust resident that does not advertise
 `account.plans` to additionally test fallback ownership and transfer on its upgrade. The new routes
-are deliberately not added to the frozen TypeScript resident; the shared shape additions are
-optional on old Computers answers.
+are optional on old Computers answers.
