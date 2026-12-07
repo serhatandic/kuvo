@@ -126,6 +126,7 @@ fn stop(home: &Home, _keeper_waits: bool) -> io::Result<()> {
     if _keeper_waits {
         shell_kept::mark_off(home)?;
         stop_resident(home);
+        shell_kept::stop_repair(home, STOPPING)?;
         return Ok(());
     }
     if let Err(error) = crate::runtime()?.block_on(kuvo_keeper::execute(

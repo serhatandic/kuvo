@@ -28,7 +28,7 @@ stop_kuvo() {
         [[ ! -x "$each/bin/kuvo-start" ]] || HOME=$(dirname "$each") sh "$each/bin/kuvo-start" off >/dev/null 2>&1 || true
     done
 }
-trap 'status=$?; set +e; stop_kuvo; [[ -z "$server" ]] || kill "$server"; ((status == 0)) || { echo "--- the last thing said:"; cat "$work/said"; }; rm -rf -- "$work"' EXIT
+trap 'status=$?; set +e; stop_kuvo; [[ -z "$server" ]] || kill "$server"; ((status == 0)) || { echo "--- the last thing said:"; cat "$work/said"; echo "--- and Kuvo’s folder:"; find "$home/.kuvo-code" -maxdepth 2 2> /dev/null | head -20; chmod -R u+w "$work"; }; rm -rf -- "$work"' EXIT
 fail() { echo "FAILED: $*" >&2; exit 1; }
 step() { printf '  %s\n' "$*"; }
 python3 -I "$here/install-test/server.py" "$site" "$work/port" & server=$!
@@ -192,6 +192,11 @@ typed 0 new 'Enter to cancel: =2' 'Enter to cancel: =yes' -- --uninstall; said '
 left=$(find "$home" -iname '*kuvo*' -not -path "$home/projects/*")
 [[ -z "$left" ]] || fail "All Data left: $left"
 [[ -d "$home/projects/app/.git" ]] || fail 'the project went'; theirs_stays; step 'All Data'
+# (Removed as soon as it's set up, while its keeper still checks its files, which puts back what it misses.)
+for _ in 1 2 3; do
+    rm -f "$home/opened"; run 0 new; was_opened "$new"; set_up; run 0 new --uninstall --all-data; sleep 1
+    left=$(find "$home" -iname '*kuvo*' -not -path "$home/projects/*"); [[ -z "$left" ]] || fail "removed at once, it left: $left"
+done; step 'All Data, as soon as it’s set up'
 # What a person put there that Kuvo may not delete: said, and never "nothing is left".
 rm -f "$home/opened"; run 0 new; was_opened "$new"; set_up; mkdir -p "$home/.kuvo-code/locked/in"; echo x > "$home/.kuvo-code/locked/in/file"; chmod 500 "$home/.kuvo-code/locked/in"
 run 1 new --uninstall --all-data; said 'but not all of it'; said 'stays'; ! grep -q 'is gone' "$work/said" || fail 'it said all of it is gone'
