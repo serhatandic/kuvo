@@ -11,7 +11,7 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { openLine, request, until, write } from "./adapter.mjs";
 import { offShape } from "./match.mjs";
-import { canUse, provider, result, scriptedClaude } from "./claude.mjs";
+import { canUse, provider, result, scriptedClaude, streams, toolResult } from "./claude.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
@@ -543,6 +543,106 @@ describe("a bot and the sessions it starts", () => {
     assert.ok(!feed.finished.some(row => [working, bot.session].includes(row.session)), JSON.stringify(feed.finished));
     claude.go("watch-ends");
     await claude.idles(working, 1);
+  });
+});
+
+// A session's report reaches its bot whole, and is never replaced by what it says after it. Claude
+// Code hands what ended in a turn to the model with its next request, with no message of its own:
+// Kuvo begins no turn after it for that (before, one began, and its "already handled" reply was
+// told in the report's place). What ends after the report still begins a turn, and the finish
+// says the report first, then that, marked as later. A message the bot sent while the session was
+// at work waits for its turn to end: each request gets its own report.
+describe("a session's report, and what it left running", () => {
+  const h = botHarness();
+  const { tool, said, wakes, start } = h;
+  let claude;
+  before(() => { ({ claude } = h); });
+  const notified = "Claude Code reported these background task notifications:";
+  const requesting = () => ({ type: "system", subtype: "status", status: "requesting", session_id: "$SESSION", user_message_uuids: ["$UUID"] });
+  const finished = session => wakes(session).filter(text => text.startsWith("[Session finished]"));
+  const told = session => `told:\n${wakes(session).join("\n---\n")}\n${claude.log().split("\n").slice(-20).join("\n")}`;
+  const noticed = task => said().some(text => text.startsWith(notified) && text.includes(`"task_id":"${task}"`));
+  const report = what => `${what}: ${"every check passed, and each change has a test that failed before it; ".repeat(4)}done.`;
+  // (Kuvo gives Claude Code five seconds to begin a turn for what ended before it begins one.)
+  const settle = () => new Promise(resolve => setTimeout(resolve, 8000));
+
+  test("a command whose end it was handed before its report begins no turn after it, and its report is told", async () => {
+    const text = report("Checks report");
+    const session = await start("Run the checks, then report", [
+      bash("tool_checks", "npm test"), started("t_checks", "tool_checks"), live(["t_checks"]),
+      ended("t_checks", "tool_checks"), live([]), requesting(),
+      say(text), result(["$UUID"]),
+    ]);
+    const done = await until(() => finished(session)[0], () => `Its finish never came.\n${told(session)}`, 30000, 100);
+    assert.ok(done.endsWith(`:\n${text}`), done);
+    await settle();
+    assert.equal(noticed("t_checks"), false, "a turn was begun for a command it had been handed");
+    assert.equal((await claude.rows(session)).filter(row => row.type === "idle").length, 1);
+    assert.equal(finished(session).length, 1, told(session));
+  });
+
+  test("a subagent whose result it was handed before its report begins no turn after it", async () => {
+    const text = report("Review report");
+    const call = "toolu_reviewBefore";
+    const session = await start("Have it reviewed, then report", [
+      ...streams("$UUID", [{ type: "tool_use", id: call, name: "Agent", input: { description: "Review it", prompt: "Review the diff", subagent_type: "reviewer", run_in_background: true } }]),
+      { type: "system", subtype: "task_started", task_id: "ag_reviewBefore", task_type: "local_agent", description: "Review it", tool_use_id: call, is_backgrounded: true, session_id: "$SESSION" },
+      toolResult(call, "Async agent launched successfully."),
+      ...streams("$UUID", [{ type: "text", text: "Looks right." }]).map(frame => ({ ...frame, parent_tool_use_id: call })),
+      { type: "system", subtype: "task_notification", task_id: "ag_reviewBefore", tool_use_id: call, status: "completed", summary: "Looks right.", session_id: "$SESSION" },
+      requesting(),
+      say(text), result(["$UUID"]),
+    ]);
+    const done = await until(() => finished(session)[0], () => `Its finish never came.\n${told(session)}`, 30000, 100);
+    assert.ok(done.endsWith(`:\n${text}`), done);
+    await settle();
+    assert.equal(noticed("ag_reviewBefore"), false, "a turn was begun for a subagent whose result it had");
+    assert.equal(finished(session).length, 1, told(session));
+  });
+
+  for (const [kind, later] of [
+    ["news", `The release build ended after my report and failed: ${"the linker ran out of memory on the arm64 target; ".repeat(4)}I'll look at it next.`],
+    ["nothing new", `Nothing new: ${"that build's end changes nothing in my report; ".repeat(5)}the report stands.`],
+  ]) test(`a command that ends after its report, with ${kind}: a turn, and the finish says the report first, whole, then that`, async () => {
+    const text = report(`Build report, ${kind}`);
+    const task = `t_after${kind.replace(/\W/g, "")}`, call = `tool_${task}`, gate = `${task}-ends`;
+    const session = await start(`Build and report, ${kind}`, [
+      bash(call, "cargo build --release"), started(task, call), live([task]),
+      say(text), result(["$UUID"]),
+      { until: gate }, ended(task, call), live([]),
+    ]);
+    await claude.idles(session, 1);
+    claude.script(notified, [say(later), result(["$UUID"])]);
+    claude.go(gate);
+    const done = await until(() => finished(session)[0], () => `Its finish never came.\n${told(session)}`, 30000, 100);
+    assert.ok(noticed(task), "what ended after the report began no turn");
+    assert.ok(done.endsWith(`:\n${text}\n\n(Later, after something it had left running ended, it said:)\n\n${later}`), done);
+    await settle();
+    assert.equal(finished(session).length, 1, told(session));
+  });
+
+  // (As an older Claude Code that hands nothing over says it, the first's command ending in its turn
+  // begins one after it, which its finish waits on; the second waits for that one too.)
+  for (const handed of [true, false]) test(`two requests in a row, the second waiting for the first's turn to end: a report each, in order${handed ? "" : ", after a turn begun by what ended in the first"}`, async () => {
+    const name = handed ? "First" : "Earlier";
+    const first = report(`${name} report`), second = report(`${name} next report`);
+    const task = `t_first${name}`, call = `tool_${task}`;
+    const ends = handed ? [] : [bash(call, "npm run lint"), started(task, call), live([task]), ended(task, call), live([])];
+    const session = await start(`${name} request`, [say(`Working on the ${name.toLowerCase()}.`), { until: `${name}-ends` }, ...ends, say(first), result(["$UUID"])]);
+    await until(async () => (await claude.rows(session)).some(row => row.type === "assistant"), "It never started.", 20000, 100);
+    if (!handed) claude.script(notified, [say("Already handled."), result(["$UUID"])]);
+    claude.script(`${name} next request`, [say(second), result(["$UUID"])]);
+    const sent = await tool("send_message", { to: session, text: `${name} next request`, delivery: "queue" });
+    assert.equal(sent.isError, false, sent.text);
+    claude.go(`${name}-ends`);
+    await claude.idles(session, handed ? 2 : 3);
+    await until(() => finished(session).length >= 2, () => `A report never came.\n${told(session)}`, 30000, 100);
+    const [one, two] = finished(session);
+    const after = handed ? "" : "\n\n(Its last message, after that: Already handled.)";
+    assert.ok(one.startsWith(`[Session finished] "${name} request"`) && one.endsWith(`\n${first}${after}`), one);
+    assert.ok(two.endsWith(`:\n${second}`) && !two.includes(first), two);
+    await settle();
+    assert.equal(finished(session).length, 2, told(session));
   });
 });
 
