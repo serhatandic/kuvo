@@ -418,7 +418,7 @@ impl FormSheet {
     /// action (one too big for a form, by its name and size alone).
     fn choose_file(&mut self, id: &str, cx: &mut Context<Self>) {
         let prompt = self.form.fields.iter().find(|field| field.id == id).and_then(|field| field.file.as_ref()).map(|words| SharedString::from(words.choose.trim_end_matches('…').to_owned()));
-        let picked = crate::overlay::picking(cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt }));
+        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt });
         let id = id.to_owned();
         self.picking = Some(cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };

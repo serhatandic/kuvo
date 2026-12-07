@@ -4,7 +4,7 @@
 //! own, under Settings › This Mac.
 //!
 //! On Windows and Linux the app's versions are its computer's own Kuvo's to put there
-//! (`installed.rs`), and the app restarts into one by itself (`crate::reopen`).
+//! (`installed.rs`), and Restart opens one at once (`crate::reopen`); else it opens the next time.
 //!
 //! An [`Updater`] says how this build updates itself; [`Updates`] holds it for the app, with the
 //! facts Settings › Updates and the app's menu are drawn from. On macOS that's Sparkle, in the

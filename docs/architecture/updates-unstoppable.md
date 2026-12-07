@@ -191,14 +191,13 @@ as one that came with a setup.
 2. *Switch*, under `App::lock`: `previous`, then `current`. A computer that's
    several releases behind goes to the newest one at once. The app that's open
    goes on as the old version, and hears of the new one (`appCheck`).
-3. *Restart.* The open app restarts at a quiet moment: it isn't in front, or
-   nobody used it for a minute; no sheet or file picker is open; nothing is
-   written, attached or being sent. It comes back in its place with the same
-   conversation; whether it comes to the front is up to the system. Settings › Updates offers
-   Restart for as long as a version waits: what's written in conversations comes
-   back with the app, and it asks first where something else would be lost. What
-   comes back stays noted until the new version proved itself, so the one before
-   has it too. (`gpui/kuvo/src/reopen.rs`)
+3. *Open it.* The open app never restarts by itself. The new version opens once
+   a person presses Restart in Settings › Updates, offered for as long as a
+   version waits, or the next time they open Kuvo. With Restart the app comes back
+   in its place with the same conversation, and with what's written in
+   conversations. It asks first where something else would be lost. What comes
+   back stays noted until the new version proved itself, so the one before has it
+   too. (`gpui/kuvo/src/reopen.rs`)
 4. *Prove it.* The app tells its box that its window is drawn
    (`POST kuvo/box/app`), or ten seconds after it opened where nothing asks it to
    draw: the screen is locked, or another window covers it. Then the new version stays, the launcher is replaced

@@ -838,12 +838,12 @@ impl BotImport {
     }
 
     fn choose_file(&mut self, cx: &mut Context<Self>) {
-        let picked = crate::overlay::picking(cx.prompt_for_paths(gpui::PathPromptOptions {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some("Import".into()),
-        }));
+        });
         self.tasks.push(cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };

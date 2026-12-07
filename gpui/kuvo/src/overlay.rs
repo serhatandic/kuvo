@@ -47,43 +47,6 @@ pub fn closing<T: 'static>(cx: &Context<T>, close: impl Fn(&mut T, &mut Window, 
     }
 }
 
-thread_local! {
-    /// How many of them are drawn (every window is drawn on the one thread).
-    static SHOWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Whether anything holds a window until it's answered: a sheet, a confirm, the system's file picker.
-pub fn is_shown() -> bool {
-    SHOWN.get() > 0
-}
-
-/// One that's shown, for as long as this is held.
-pub struct Shown(());
-
-impl Shown {
-    pub fn new() -> Self {
-        SHOWN.set(SHOWN.get() + 1);
-        Self(())
-    }
-}
-
-impl Drop for Shown {
-    fn drop(&mut self) {
-        SHOWN.set(SHOWN.get().saturating_sub(1));
-    }
-}
-
-/// What the system's file picker answers, counted as shown ([`is_shown`]) until then: while it's open the
-/// app's own window isn't in front.
-pub fn picking<T>(answers: impl Future<Output = T>) -> impl Future<Output = T> {
-    let shown = Shown::new();
-    async move {
-        let answer = answers.await;
-        drop(shown);
-        answer
-    }
-}
-
 /// `backdrop` over the whole window, from wherever it's made. They all draw at one priority, so
 /// one made later in the window (the window's own over a page's, the Quit note over the window)
 /// draws over one made earlier, and a popover opened from one (drawn after them, at 1) over it.
@@ -121,18 +84,14 @@ impl Element for WindowSized {
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
-        Some("over-window".into())
+        None
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
         None
     }
 
-    fn request_layout(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        // (Kept with what's drawn, also where its view isn't drawn anew, and gone with it.)
-        if let Some(id) = id {
-            window.with_element_state(id, |shown: Option<Shown>, _| ((), shown.unwrap_or_else(Shown::new)));
-        }
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
         let child = self.child.request_layout(window, cx);
         let size = window.viewport_size();
         let mut style = Style { position: Position::Absolute, ..Style::default() };

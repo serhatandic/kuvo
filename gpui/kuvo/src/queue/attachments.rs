@@ -373,7 +373,7 @@ impl QueueView {
     }
 
     fn save_attachment(&mut self, file: Attachment, cx: &mut Context<Self>) {
-        let picked = crate::overlay::picking(cx.prompt_for_new_path(&std::env::temp_dir(), Some(&file.name)));
+        let picked = cx.prompt_for_new_path(&std::env::temp_dir(), Some(&file.name));
         let opened = self.sheet_opened;
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {

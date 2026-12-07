@@ -250,7 +250,7 @@ scripts/heavy.sh box node --test protocol/conformance/app-updates.test.mjs
 
 For Windows and WSL, build the stand-in beside the box and run `scripts/windows-box-check.sh … --conformance … app-updates`.
 
-`app-updates-real.test.mjs` does the same with built apps, which open their window, restart by themselves and go back. It needs a screen (a signed-in desktop on Windows, Xvfb with a window manager on Linux) and the apps of three versions, as the file says at its top. Run it before a release that changes how the app updates.
+`app-updates-real.test.mjs` does the same with built apps, which open their window, restart when Restart is pressed, open as the new version the next time, and go back. It needs a screen (a signed-in desktop on Windows, Xvfb with a window manager on Linux) and the apps of three versions, as the file says at its top. Run it before a release that changes how the app updates.
 
 ### The thin client
 

@@ -489,18 +489,14 @@ pub struct Composer {
 
 impl EventEmitter<ComposerEvent> for Composer {}
 
-/// Every composer there is: what's written in one is kept nowhere else.
+/// Every composer there is, so what's written in one can be found ([`unsent_but`]).
 #[derive(Default)]
 struct Composers(Vec<gpui::WeakEntity<Composer>>);
 
 impl gpui::Global for Composers {}
 
-/// Whether anything is written and not sent, or on its way to its box with its files, in any composer.
-pub fn anything_unsent(window: &Window, cx: &App) -> bool {
-    unsent_but(&[], window, cx)
-}
-
-/// The same, beside the words and files of `carried` ([`Composer::written`]).
+/// Whether anything is written and not sent, or on its way to its box with its files, in any composer;
+/// beside the words and files of `carried` ([`Composer::written`]).
 pub(crate) fn unsent_but(carried: &[gpui::EntityId], window: &Window, cx: &App) -> bool {
     cx.try_global::<Composers>().is_some_and(|all| all.0.iter().filter_map(gpui::WeakEntity::upgrade).any(|composer| {
         let carried = carried.contains(&composer.entity_id());
@@ -2688,7 +2684,7 @@ impl Composer {
     /// The system's file picker, for files and pictures to attach.
     pub fn pick_files(&mut self, cx: &mut Context<Self>) {
         let generation = self.attachment_generation;
-        let picked = crate::overlay::picking(cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Attach".into()) }));
+        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Attach".into()) });
         self.tasks.push(cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picked.await {
                 this.update(cx, |this, cx| {

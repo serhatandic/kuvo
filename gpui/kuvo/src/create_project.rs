@@ -145,7 +145,7 @@ impl CreateProject {
     /// through its box's folder listing.
     pub fn add(&mut self, cx: &mut Context<Self>) {
         if self.on.is_none() && self.home.here() {
-            let picked = crate::overlay::picking(cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: true, prompt: Some("Add Folder".into()) }));
+            let picked = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: true, prompt: Some("Add Folder".into()) });
             self._task = Some(cx.spawn(async move |this, cx| {
                 let Ok(Ok(Some(paths))) = picked.await else { return };
                 this.update(cx, |this, cx| {

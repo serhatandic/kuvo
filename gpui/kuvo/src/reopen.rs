@@ -1,6 +1,6 @@
 //! The installed app coming back as the version that opens now (Windows and Linux): its box put that
-//! there, and the app that's open goes on as the one before until it restarts. It does so by itself at a
-//! quiet moment ([`Home`](crate::Home) says when), and comes back where it was.
+//! there, and the app that's open goes on as the one before until a person presses Restart, or closes it and
+//! opens it again. It never goes by itself. Where Restart is pressed it comes back where it was:
 //!
 //! 1. The app notes where it was ([`Reopened`], in its own folder), starts its own program as what brings
 //!    it back ([`bring_back`]), and quits.
@@ -81,8 +81,6 @@ impl Placed {
 pub struct Reopened {
     /// When (ms since 1970).
     at: u64,
-    /// The version it restarts into. One that comes back as another doesn't try that again by itself.
-    pub into: String,
     /// It was in front: it comes to the front again, and else it doesn't.
     pub front: bool,
     pub placed: Option<Placed>,
@@ -100,8 +98,8 @@ pub struct Written {
 }
 
 impl Reopened {
-    pub fn new(into: impl Into<String>, front: bool, placed: Option<Placed>) -> Self {
-        Self { at: now(), into: into.into(), front, placed, written: Default::default() }
+    pub fn new(front: bool, placed: Option<Placed>) -> Self {
+        Self { at: now(), front, placed, written: Default::default() }
     }
 
     pub fn note(&self, folder: &Path) -> io::Result<()> {
@@ -127,7 +125,7 @@ impl Reopened {
                 let _ = fs::remove_file(file);
                 return None;
             }
-            (noted.into, noted.front, noted.placed) = (String::new(), true, None);
+            (noted.front, noted.placed) = (true, None);
         }
         Some(noted)
     }
@@ -294,7 +292,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join(FILE);
         let place = Placed { x: 40., y: 60., width: 1200., height: 800., maximized: true, full_screen: false };
-        let mut noted = Reopened::new("0.8.1", false, Some(place));
+        let mut noted = Reopened::new(false, Some(place));
         noted.written.insert("ses_1".into(), Written { words: "half a thought".into(), files: vec!["/a/picture.png".into()] });
         noted.note(folder.path()).unwrap();
         // The new version doesn't open: the one before it comes back with the same.
@@ -309,7 +307,7 @@ mod tests {
         noted.at -= COUNTS.as_millis() as u64 + 1;
         noted.note(folder.path()).unwrap();
         let late = Reopened::read(folder.path()).unwrap();
-        assert_eq!((late.into.as_str(), late.front, late.placed, &late.written), ("", true, None, &noted.written));
+        assert_eq!((late.front, late.placed, &late.written), (true, None, &noted.written));
         noted.written.clear();
         noted.note(folder.path()).unwrap();
         assert_eq!(Reopened::read(folder.path()), None);

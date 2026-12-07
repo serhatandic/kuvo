@@ -888,7 +888,6 @@ fn updates(yours: &YoursFacts) -> Vec<Block> {
     let facts = yours.updates.unwrap_or(&without);
     let detail = match &facts.can {
         Can::Not(why) => why.clone(),
-        // (It restarts by itself at a quiet moment; from here it does now.)
         Can::Update if facts.ready.is_some() => format!("Kuvo {} is ready. It opens once Kuvo restarts.", facts.ready.as_deref().unwrap_or_default()),
         // (A check, a download, or Sparkle's window waiting on you: its window says which.)
         Can::Update if facts.busy => "An update is under way.".to_owned(),

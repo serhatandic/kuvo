@@ -6,8 +6,8 @@ use std::error::Error;
 
 /// GET and POST kuvo/box/app, `update`: how the app installed here stands, where the box updates it
 /// (Windows and Linux; a Mac's app updates itself). `installed` is the version that opens; `waiting`,
-/// that version and since when, where the app that's open is an older one: it restarts itself at a
-/// quiet moment. `said` is one sentence, where the app isn't as new as it could be. `checked` is when
+/// that version and since when, where the app that's open is an older one: it opens once a person
+/// restarts the app, or closes it and opens it again. `said` is one sentence, where the app isn't as new as it could be. `checked` is when
 /// this computer last looked for a release; `busy`, that it looks or makes one ready now.
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let update = field(
