@@ -2,7 +2,7 @@
 
 use std::{ffi::OsString, io, os::windows::ffi::OsStringExt as _, path::Path, process::Command};
 
-use kuvo_windows_app::App;
+use kuvo_installed_app::App;
 use windows::{
     Wdk::System::SystemServices::RtlGetVersion,
     Win32::{

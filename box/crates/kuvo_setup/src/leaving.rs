@@ -123,7 +123,7 @@ pub struct Places {
     tools: Option<PathBuf>,
     /// The app, as it's installed for this account (never for a scratch one).
     #[cfg(windows)]
-    app: Option<kuvo_windows_app::App>,
+    app: Option<kuvo_installed_app::App>,
     /// How long another program may hold something open in the folder before its erase is given up.
     #[cfg(windows)]
     pub held: Duration,
@@ -175,7 +175,7 @@ impl Places {
             real,
             tools,
             #[cfg(windows)]
-            app: real.then(kuvo_windows_app::App::of_this_account).transpose()?,
+            app: real.then(kuvo_installed_app::App::of_this_account).transpose()?,
             #[cfg(windows)]
             held: app::HELD,
         })
@@ -184,7 +184,7 @@ impl Places {
     /// Whether the app is installed here and goes with Kuvo (Windows').
     pub fn app_goes(&self) -> bool {
         #[cfg(windows)]
-        return self.app.as_ref().is_some_and(kuvo_windows_app::App::installed);
+        return self.app.as_ref().is_some_and(kuvo_installed_app::App::installed);
         #[cfg(not(windows))]
         false
     }

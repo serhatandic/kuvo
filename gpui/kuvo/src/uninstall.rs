@@ -20,7 +20,7 @@ use kuvo_box::BoxClient;
 use kuvo_box::areas::{RemovalSheet, RemovalStarted};
 use kuvo_box::install::{Carried, REAL_APP, REAL_ROOT};
 use kuvo_ui::{Appearance, Assets, Theme};
-use kuvo_windows_app::App as InstalledApp;
+use kuvo_installed_app::App as InstalledApp;
 
 use crate::remove_kuvo::{Follow, RemoveKuvo, RemoveKuvoEvent, Removes};
 
@@ -209,7 +209,7 @@ pub fn run(arguments: &[String], this: Result<ThisPc, String>, settings: Option<
 }
 
 fn quietly(all: bool, this: Result<ThisPc, String>) -> i32 {
-    let say = kuvo_windows_app::console::say;
+    let say = kuvo_installed_app::console::say;
     let removed = this.and_then(|this| {
         let plan = this.sheet()?;
         if let Some(why) = plan.why {

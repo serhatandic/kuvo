@@ -182,7 +182,7 @@ impl Colours {
             let button = system(COLOR_BTNFACE);
             return Self { dark: false, back, text, quiet: text, track: system(COLOR_GRAYTEXT), accent: system(COLOR_HIGHLIGHT), on_accent: system(COLOR_HIGHLIGHTTEXT), button, button_over: button, button_edge: system(COLOR_BTNTEXT) };
         }
-        let dark = kuvo_windows_app::registry::get_number(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme") == Some(0);
+        let dark = kuvo_installed_app::registry::get_number(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme") == Some(0);
         if dark {
             Self { dark, back: 0x202020, text: 0xffffff, quiet: 0xcfcfcf, track: 0x9d9d9d, accent: accent(1).unwrap_or(0x4cc2ff), on_accent: 0x000000, button: 0x2d2d2d, button_over: 0x323232, button_edge: 0x3d3d3d }
         } else {

@@ -26,7 +26,7 @@ mod setup {
         time::{Duration, Instant},
     };
 
-    use kuvo_windows_app::{App, console::say, processes};
+    use kuvo_installed_app::{App, console::say, processes};
     use kuvo_windows_setup::{
         install::{self, Failure, Follow, Installed, NotInstalled, RealWindows},
         payload::{CARRIED, Payload},

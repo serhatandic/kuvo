@@ -47,7 +47,7 @@ tempfile = "3"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-kuvo_windows_app = { path = "../kuvo_windows_app" }
+kuvo_installed_app = { path = "../kuvo_installed_app" }
 windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
 
 [dev-dependencies]

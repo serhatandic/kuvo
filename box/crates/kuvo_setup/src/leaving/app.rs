@@ -10,7 +10,7 @@ use std::{
 
 use kuvo_os::platform::windows_conventional_path;
 use kuvo_store::files;
-use kuvo_windows_app::{Lock, credentials, processes};
+use kuvo_installed_app::{Lock, credentials, processes};
 
 use super::{Choice, Places, Report, remove_any, start_worker};
 
@@ -124,7 +124,7 @@ fn detached(receipts: &Path) -> io::Result<Vec<std::path::PathBuf>> {
 /// Deletes them. (A file in one may be held a moment longer, by a virus scan.)
 pub(super) fn clear_detached(receipts: &Path) -> io::Result<()> {
     for folder in detached(receipts)? {
-        kuvo_windows_app::removal::remove_folder(&folder)
+        kuvo_installed_app::removal::remove_folder(&folder)
             .map_err(|error| io::Error::new(error.kind(), format!("Some of Kuvo’s files couldn’t be deleted yet ({}). Uninstall Kuvo again to finish.", plain(&folder).display())))?;
     }
     Ok(())
