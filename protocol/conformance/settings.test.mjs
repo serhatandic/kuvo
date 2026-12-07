@@ -2268,7 +2268,7 @@ test("Vault Edit opens empty for each value, saves only what changed, goes stale
   const github=await v.github();
   let r=item(await v.page(),`item-${github.id}`);
   const password=action(r,"edit").form.fields.find(f=>f.id==="password");
-  assert.deepEqual(password,{id:"password",title:"Password",kind:"secret",placeholder:"Unchanged",shows:{route:`kuvo/vault/items/${github.id}/values`,field:"password"}});
+  assert.deepEqual(password,{id:"password",title:"Password",kind:"secret",placeholder:"Unchanged",shows:{route:`kuvo/vault/items/${github.id}/values`,field:"password",reason:"show the password for GitHub"}});
   assert.deepEqual(action(r,"edit").form.fields.map(f=>f.id),["name","site","username","password","signInOnly","onlyHere"]);
   const shown=await v.ask("GET",password.shows.route);
   assert.equal(shown.json.values.password,VAULT_SECRET);

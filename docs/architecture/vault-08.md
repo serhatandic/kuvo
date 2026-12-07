@@ -114,6 +114,52 @@ the accepted copies. Shared values are received over authenticated encrypted
 peer mail and sealed with the receiver's vault key; the signed setup
 catalogue carries metadata and permissions only.
 
+### What a value travels in between computers (#5588)
+
+A saved value goes between your computers only as a vault copy, sealed twice:
+
+- **On the way.** The computer that has the value sends it as peer mail to one other computer
+  (`Fleet::send`, `box/crates/kuvo_services/src/vault/copies.rs`: a `copy` message in 24 KB parts,
+  answering a `want` that only a setup member the signed catalogue shares the item with can make).
+  Each part is sealed by `Envelope::seal` (`box/crates/kuvo_wire/src/mail.rs`) with
+  `Noise_K_25519_AESGCM_SHA256` (`box/crates/kuvo_wire/src/noise.rs`, prologue
+  `kuvo-link mail v1`): from the sender's computer key to the receiver's, so only that computer
+  opens it and it knows who sent it (`box/crates/kuvo_peers/src/relay.rs`, `Command::Mail`). The
+  relay carries the sealed bytes and can't read them. A change made from another computer to an
+  item one computer alone keeps (`change_on_holder`) and an integration token sent to one computer
+  (`send_token`) ride the same lane.
+- **At rest.** The receiver seals the value in its own vault with its own vault key
+  (`install_fleet_copy`, `store_copies.rs`; AES-256-GCM, `crypto.rs`). The signed setup catalogue
+  carries names, sites and permissions, never values.
+
+The app reaches another computer's box through the relay over a Noise IK session
+(`Noise_IK_25519_AESGCM_SHA256`, `box/crates/kuvo_peers/src/session.rs`), paired to that computer.
+Until #5588 a value shown from another computer's Vault page came back inside that session:
+encrypted on the way, but in the clear at the other end. Now `GET kuvo/vault/items/:id/values`
+answers only the app on its own computer (`Caller::Local` over its loopback line, or its vault
+socket) and refuses a caller over the relay or SSH with a 403 and a plain reason; no other route
+returns a value to another computer. A box serving its Vault page to another computer's app marks
+a shared item's `shows` with `local: true`: the app reads it from the box on its own computer,
+which keeps its own copy. An item kept only on the computer serving the page has no `shows` there
+and its field's `line` says it's shown only in Kuvo on that computer; one kept only on another
+computer has none anywhere else, and its `line` says so. The app reads any value on a page from another
+computer's box from its own computer, whether or not that box says `local`, so an older box on the
+other side (beta.60, beta.61) isn't asked for one either; an older app reading a newer box gets the
+refusal. A value Show read is never sent back with Save (it goes as unchanged). Copies between
+versions are unchanged.
+
+### Showing a value in the app (#5588)
+
+`shows.reason` is what the system's check says it's for ("show the password for Stripe"). Before
+the app reads a kept value it asks that check: Touch ID, an Apple Watch or the Mac's password
+(LocalAuthentication), or Windows Hello where it's set up. One approval is good for five minutes
+in that app and ends when the screen locks or the app quits. Cancelled or failed, nothing is
+read or shown and nothing is said; a check that can't ask at all says one quiet line. Where the
+computer has no such check (Linux, a Windows PC without Hello, a Mac without a password), the
+value is read as it would be without one. Adding or changing an item without showing its old
+value, a bot's use of an item, and a sign-in filled in the browser ask nothing. The check is the
+app's (`gpui/kuvo/src/confirm_you.rs`, `SeeValues`); tests stand in for it.
+
 A computer can use its last received copy while offline. Setup-wide edits
 need the current main and supported setup members; show the route's
 explanation rather than silently saving a divergent list. If a change was

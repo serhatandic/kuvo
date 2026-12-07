@@ -186,8 +186,34 @@ fn integration_row(kept: &Value) -> Value {
     if let Some(logo) = kept["logo"].as_str() { row["logo"] = json!(logo); }
     row
 }
+/// Where a secret's kept value is read when you ask to see it, and what the system's check (Touch
+/// ID, Windows Hello) says it's for: "show the password for Stripe".
 fn show(item: &Item, field: &str) -> Value {
-    json!({"route":format!("kuvo/vault/items/{}/values",item.id),"field":field})
+    let what = match field {
+        "text" => "note".to_owned(),
+        "private_key" => "private key".to_owned(),
+        _ => label(field).to_lowercase(),
+    };
+    json!({"route":format!("kuvo/vault/items/{}/values",item.id),"field":field,"reason":format!("show the {what} for {}",item.name)})
+}
+
+/// A value is shown only by the app on the computer that keeps it (vault-08.md): from another
+/// computer's app, a shared item's is read from that app's own computer, where its copy is
+/// (`local`), and one this computer alone keeps isn't shown there, said under the field. One
+/// another computer alone keeps isn't shown here either.
+fn where_shown(form: &mut Value, item: &Item, local_caller: bool, holder: Option<&str>, computer: &str) {
+    let Some(fields) = form["fields"].as_array_mut() else { return };
+    for field in fields.iter_mut().filter(|field| field.get("shows").is_some()) {
+        if let Some(holder) = holder {
+            field.as_object_mut().map(|f| f.remove("shows"));
+            field["line"] = json!(format!("Kept only on {holder}, so it can’t be shown here."));
+        } else if !local_caller && item.only_on_computer.is_some() {
+            field.as_object_mut().map(|f| f.remove("shows"));
+            field["line"] = json!(format!("Its value is shown only in Kuvo on {computer}."));
+        } else if !local_caller {
+            field["shows"]["local"] = json!(true);
+        }
+    }
 }
 fn form_fields(item: Option<&Item>, computer: &str, ssh: bool) -> Vec<Value> {
     let mut fields = Vec::new();
@@ -737,6 +763,7 @@ pub async fn read(ctx: &Context) -> Value {
         notes.push(json!({"words":format!("Bots can’t use {computer}’s vault yet."),"tone":"quiet"}));
     }
     let confirms = confirms(ctx);
+    let local_caller = crate::vault::on_this_computer(&ctx.request);
     if !known.asks.is_empty() {
         let mut card = group(
             "asks",
@@ -767,6 +794,9 @@ pub async fn read(ctx: &Context) -> Value {
             row["actions"].as_array_mut().unwrap().push(json!({"id":"copy-public-key","title":"Copy Public Key","copies":public}));
             row["actions"][0]["form"]["fields"].as_array_mut().unwrap().push(json!({"id":"publicKey","title":"Public Key","kind":"text","value":public,"can":{"why":"Safe to share. This is the public key."},"mono":true}));
         }
+        let held_elsewhere = item.only_on_computer.is_some() && (details["availableHere"] == false || item.only_on_computer.as_deref().is_some_and(|key| key != "here" && Some(key) != known.computer_key.as_deref()));
+        let holder = held_elsewhere.then(|| details["onlyOnComputerName"].as_str().unwrap_or("another computer"));
+        where_shown(&mut row["actions"][0]["form"], item, local_caller, holder, &computer);
         if item.only_on_computer.is_some() {
             let held = details["onlyOnComputerName"].as_str();
             let elsewhere = details["availableHere"] == false || item.only_on_computer.as_deref().is_some_and(|key| key != "here" && Some(key) != known.computer_key.as_deref());

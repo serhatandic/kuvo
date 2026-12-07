@@ -644,7 +644,9 @@ says where it is (`of`, "2 of 3"), and so does each of a question's several ques
 Permission and form replies go over a live connection to the current owner, never queued in peer
 mail. The box where the work runs enforces Full Access confirmation, starts from other computers,
 Permissions and vault consent. OS access and vault unlock are granted per computer,
-never by a pairing or a setup save. A browsing ask listed by two boxes has one id: the first answer
+never by a pairing or a setup save. A saved value is answered only to the app on its own computer
+(`kuvo/vault/items/:id/values` refuses the relay and SSH): a secret field whose `shows` says
+`local: true` is read from the box on the client's own computer, never the page's. A browsing ask listed by two boxes has one id: the first answer
 counts.
 
 ### Words are the box's

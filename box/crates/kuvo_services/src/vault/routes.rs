@@ -20,6 +20,15 @@ use super::{
 
 pub(super) const CLIENTS_ONLY: &str = "Only Kuvo Code on your Mac or iPhone can do this.";
 
+/// Why another computer, or an app reaching this one through it, isn't sent a saved value.
+const VALUES_HERE_ONLY: &str = "Saved values are shown only in Kuvo on the computer that keeps them, never sent to another computer. Open it on that computer, or show it from Kuvo on your own computer if it’s shared there.";
+
+/// Whether the request came straight from this computer itself (its app's line, or its vault
+/// socket), not over the relay or SSH from another computer, nor read on one's behalf.
+pub(crate) fn on_this_computer(request: &DispatchRequest) -> bool {
+    matches!(request.caller, kuvo_server::Caller::Local(kuvo_server::Transport::Http { internal: false, .. }))
+}
+
 /// A vault client proved by the original authenticated request. It can only
 /// be constructed inside the vault, never from a transport field.
 #[derive(Clone)]
@@ -448,6 +457,11 @@ impl Resident {
             Ok(json!({}))
         });
         self.route::<get_kuvo_vault_items_id_values::Spec>(routes, |local, request, id, verified| {
+            // Values are shown only by the app on this computer: they never go to another
+            // computer this way, only as a sealed copy in its own vault (vault-08.md).
+            if !on_this_computer(request) {
+                return Err(Error::refused(403, VALUES_HERE_ONLY));
+            }
             let by = local.client_as(request,verified)?;
             local.require_unlocked()?;
             let item = local.vault.item(id)?.ok_or_else(missing)?;

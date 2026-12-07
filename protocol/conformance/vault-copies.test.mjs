@@ -104,6 +104,29 @@ test("joined computers keep independent sealed copies, local-only items stay put
   await until(async () => await same(primary, shared.id, secret("shared")), "main did not keep forwarded shared value", 30000);
   assert.ok(await same(b.ask, shared.id, secret("shared")));
   assert.ok(await same(b.ask, privateItem.id, secret("dev-only")));
+
+  // A value is shown only by the app on the computer that keeps it (#5588): devbox never sends
+  // one over the relay, even to your own paired app. Between computers it goes only as the sealed
+  // copy each keeps, so the app shows a shared item from its own computer's copy.
+  for (const id of [shared.id, privateItem.id]) {
+    const overRelay = await desktop.ask("GET", `${VAULT}/items/${id}/values`);
+    assert.equal(overRelay.status, 403);
+    assert.equal(overRelay.json.message, "Saved values are shown only in Kuvo on the computer that keeps them, never sent to another computer. Open it on that computer, or show it from Kuvo on your own computer if it’s shared there.");
+  }
+  assert.equal((await b.ask("GET", `${VAULT}/items/${shared.id}/values`, undefined, header)).json.values.password, secret("shared"));
+  assert.equal((await primary("GET", `${VAULT}/items/${shared.id}/values`, undefined, header)).json.values.password, secret("shared"));
+  const remoteRows = (await desktop.ask("GET", "kuvo/settings/vault")).json.groups.flatMap(g=>g.rows.flatMap(r=>r.items??[r]));
+  const passwordOn = row => row.actions.find(a=>a.id==="edit").form.fields.find(f=>f.id==="password");
+  assert.deepEqual(passwordOn(remoteRows.find(r=>r.id===`item-${shared.id}`)).shows,
+    { route: `kuvo/vault/items/${shared.id}/values`, field: "password", reason: "show the password for Copied login", local: true },
+    "read from the app's own computer");
+  const devOnly = passwordOn(remoteRows.find(r=>r.id===`item-${privateItem.id}`));
+  assert.equal(devOnly.shows, undefined);
+  assert.equal(devOnly.line, "Its value is shown only in Kuvo on devbox.");
+  const devPage = (await b.ask("GET", "kuvo/settings/vault", undefined, header)).json.groups.flatMap(g=>g.rows.flatMap(r=>r.items??[r]));
+  assert.deepEqual(passwordOn(devPage.find(r=>r.id===`item-${privateItem.id}`)).shows,
+    { route: `kuvo/vault/items/${privateItem.id}/values`, field: "password", reason: "show the password for Local login" }, "its own app reads it there");
+
   const privateRow = (await listed(primary)).find(item => item.id === privateItem.id);
   assert.equal(privateRow.onlyOnComputer, b.key);
   assert.equal(privateRow.availableHere, false);
@@ -118,6 +141,7 @@ test("joined computers keep independent sealed copies, local-only items stay put
   assert.deepEqual(localRow.actions.filter(a=>a.can).map(a=>a.id),["who"]);
   const editForm=localRow.actions.find(a=>a.id==="edit").form;
   assert.ok(!editForm.fields.some(f=>f.id==="onlyHere"||f.shows||f.checkSecret),"nothing here shows, compares or moves its value");
+  assert.equal(editForm.fields.find(f=>f.id==="password").line, "Kept only on devbox, so it can’t be shown here.");
   const edited=await primary("POST",`kuvo/settings/vault/${localRow.id}/edit`,{was:editForm.revision,values:{name:"Local login",site:"example.test",username:"",password:secret("dev-new")}},header);
   assert.equal(edited.status,200,edited.text);
   assert.ok(await same(b.ask, privateItem.id, secret("dev-new")),"devbox keeps the new value");

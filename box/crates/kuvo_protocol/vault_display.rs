@@ -51,6 +51,13 @@ fn extend_fields(shape: &mut Shape) -> Result<(), Box<dyn Error>> {
         Shape::Compound(Compound::Object(fields)) => {
             if fields.0.iter().any(|f| f.name == "shows") && fields.0.iter().any(|f| f.name == "placeholder") {
                 fields.0.to_mut().push(Field { name: "checkSecret".into(), optional: true, shape: serde_json::from_value(serde_json::json!("bool"))? });
+                // Where a kept value is shown (#5588): `reason`, what the system's check (Touch ID,
+                // Windows Hello) says it's for; `local`, read from the box on the client's own
+                // computer (its copy there), since this one sends values only to its own app.
+                if let Some(Child::Owned(shows)) = fields.0.to_mut().iter_mut().find(|f| f.name == "shows").map(|f| &mut f.shape) {
+                    add(shows, "reason", "string")?;
+                    add(shows, "local", "bool")?;
+                }
             }
             for f in fields.0.to_mut() { if let Child::Owned(child) = &mut f.shape { extend_fields(child)?; } }
         }
