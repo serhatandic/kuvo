@@ -56,7 +56,7 @@ impl Writer {
                 .kept()?
                 .into_iter()
                 .find(|row| row.id == item)
-                .map(|row| Value::Object(row.saved)))
+                .map(|row| Value::Object(Arc::unwrap_or_clone(row.saved))))
         })
         .await?
         .ok_or_else(|| bad("There's no item like that."))?;
@@ -130,7 +130,7 @@ impl Writer {
             let initial = if let Some(issue) = &linked {
                 writer.refuse_issue(&all, &issue.source_key, issue.source["id"].as_str(), &item.owner, Some(&id))?;
                 writer.attach_issue(item, issue, &actor, now)?
-            } else { Value::Object(item.saved.clone()) };
+            } else { Value::Object((*item.saved).clone()) };
             let mut result = None;
             writer.edit_row(item, &args, &staged, ChangeContext { all: &all, people: &people, now, who: &actor }, initial, |row, docs| {
                 fields(row, &args, now, &actor)?;
@@ -349,7 +349,7 @@ impl Writer {
                 return Err(deleted(item));
             }
             if item.owner == owner {
-                let item = read::item_name(&Value::Object(item.saved.clone()));
+                let item = read::item_name(&Value::Object((*item.saved).clone()));
                 return Err(bad(format!("{item} is in that queue already.")));
             }
             writer.admit(&owner)?;
@@ -365,7 +365,7 @@ impl Writer {
             }
             let now = now.max((item.updated.at + 1.0) as i64);
             let who = actor(&caller);
-            let mut row = Value::Object(item.saved.clone());
+            let mut row = Value::Object((*item.saved).clone());
             row["owner"] = owner.clone().into();
             row["updated"] = json!({"at":now,"by":who});
             moving::note_hand(&mut row, &item.owner, &owner, &who, now);
@@ -541,7 +541,7 @@ impl Writer {
 enum AgentAdd {
     Replay((Value, String)),
     New {
-        all: Vec<Item>,
+        all: Arc<Vec<Item>>,
         owner: String,
         docs: BTreeMap<String, Document>,
         row: Value,
@@ -668,7 +668,7 @@ fn named(value: &Value) -> Vec<&str> {
 
 pub(in crate::queue::items) fn deleted(item: &Item) -> Refusal {
     let entry = item.removed.as_ref().expect("deleted queue item");
-    let name = read::item_name(&Value::Object(item.saved.clone()));
+    let name = read::item_name(&Value::Object((*item.saved).clone()));
     if entry.by["user"] == true {
         bad(format!(
             "The user deleted {name}: only they bring it back. Ask them if it's still needed."

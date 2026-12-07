@@ -79,6 +79,13 @@ mod tests {
     use crate::queue::{items, store::Store};
     use std::time::Duration;
 
+    /// The queue's writer lock held by another program (this one's own writers take their turn).
+    fn held_elsewhere(queue: &Store) -> kuvo_store::locks::OwnedLock {
+        // (A queue made here first, as one another program then holds.)
+        drop(items::lock_queue_wait(queue, Duration::ZERO).unwrap());
+        kuvo_store::locks::OwnedLock::acquire(&queue.root.join(".lock"), Duration::ZERO).unwrap()
+    }
+
     /// A real "busy": the queue's writer lock held by another, tried with no wait.
     fn busy_error(queue: &Store) -> Error {
         items::lock_queue_wait(queue, Duration::ZERO).err().expect("the queue is held")
@@ -88,7 +95,7 @@ mod tests {
     fn a_streak_of_busy_rounds_logs_one_line_then_one_summary() {
         let home = tempfile::tempdir().unwrap();
         let queue = Store::new(home.path());
-        let held = items::lock_queue_wait(&queue, Duration::ZERO).unwrap();
+        let held = held_elsewhere(&queue);
         let mut copies = Retries::new("Work Queue copies");
         let mut lines = Vec::new();
         // Forty rounds five seconds apart, as on the computer that logged each one.
@@ -96,7 +103,7 @@ mod tests {
             lines.extend(copies.failed(&busy_error(&queue), 1_000 + round * 5_000));
         }
         drop(held);
-        items::lock_queue_wait(&queue, Duration::ZERO).unwrap();
+        drop(items::lock_queue_wait(&queue, Duration::ZERO).unwrap());
         lines.extend(copies.succeeded(1_000 + 40 * 5_000));
         assert_eq!(lines, [
             "Work Queue copies: The Work Queue is busy. Try again in a moment. (Trying again quietly till it's free.)",
@@ -112,7 +119,7 @@ mod tests {
     async fn a_round_finds_a_held_queue_busy_and_any_other_fault_as_itself() {
         let home = tempfile::tempdir().unwrap();
         let queue = Store::new(home.path());
-        let held = items::lock_queue_wait(&queue, Duration::ZERO).unwrap();
+        let held = held_elsewhere(&queue);
         let error = items::lock_for_round(queue.clone()).await.err().expect("the queue is held");
         assert!(busy(&error), "{error}");
         drop(held);

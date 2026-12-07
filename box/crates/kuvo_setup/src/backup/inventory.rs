@@ -12,7 +12,6 @@ use kuvo_store::{
     },
     home::Home,
     layout,
-    locks::OwnedLock,
 };
 use serde_json::{Value, json};
 
@@ -408,12 +407,43 @@ fn portable_queues(
     Ok(())
 }
 
+/// The Work Queue as it was at one moment. Its files are only ever replaced whole or removed, never
+/// written in place, so under the queue's lock each is given a second name in the scratch folder
+/// (or, where it can't be, copied): a moment's work. Its changes go on meanwhile; reading the queue
+/// and copying the attachments (140 MB on a busy computer) are done after it's let go, from those
+/// names, each then taken away again (a file with two names isn't moved to another computer).
 fn queue_snapshot(home: &Home, roots: &Roots, scratch: &Path) -> Result<Vec<Entry>> {
-    let _lock = OwnedLock::acquire(&home.run().join("work-queue/.lock"), Duration::from_secs(3))?;
-    if home.run().join("work-queue/copy-transition.json").try_exists()? {
-        return Err(Error::Message("The Work Queue is updating its copy. Try again in a moment."));
+    let held = scratch.join("queue-held");
+    fs::create_dir(&held)?;
+    let taken = {
+        let _lock = kuvo_store::locks::LineLock::acquire(&home.run().join("work-queue/.lock"), Duration::from_secs(3))?;
+        if home.run().join("work-queue/copy-transition.json").try_exists()? {
+            return Err(Error::Message("The Work Queue is updating its copy. Try again in a moment."));
+        }
+        let mut files = file_entries(roots, true)?;
+        for (index, (_, _, _, path)) in files.iter_mut().enumerate() {
+            let folder = held.join(index.to_string());
+            fs::create_dir(&folder)?;
+            let kept = folder.join(path.file_name().ok_or(Error::Message("Backup needs regular files."))?);
+            hold(path, &kept)?;
+            *path = kept;
+        }
+        // (Every attachment, also one whose name the walk leaves out, as `.draft.tmp`: its item's
+        // list may name it.)
+        let mut payloads: BTreeMap<String, PathBuf> = files.iter()
+            .filter(|(_, _, name, _)| name.starts_with(QUEUE_FILES))
+            .map(|(_, _, name, path)| (name.clone(), path.clone()))
+            .collect();
+        hold_payloads(&home.run().join("work-queue/files"), &held.join("files"), &mut payloads)?;
+        (files, payloads)
+    };
+    let (mut files, mut payloads) = taken;
+    for (_, _, _, path) in &mut files {
+        *path = unshared(path)?;
     }
-    let mut files = file_entries(roots, true)?;
+    for path in payloads.values_mut() {
+        *path = unshared(path)?;
+    }
     portable_queues(&mut files, scratch)?;
     let manifests = queue_manifests(
         files
@@ -422,16 +452,16 @@ fn queue_snapshot(home: &Home, roots: &Roots, scratch: &Path) -> Result<Vec<Entr
             .map(|(_, _, _, path)| path.clone()),
     )?;
     let base = home.run().join("work-queue/files");
+    let kept = payloads;
     let mut entries = Vec::new();
-    let mut stage = |name: String, path: &Path, expected: Expected| -> Result<()> {
-        let file = scratch.join(format!("queue-{}", entries.len()));
-        let mut input = super::archive::regular(path).map_err(|_| {
-            Error::Detail(format!(
-                "Work Queue attachment missing or unreadable: {name}."
-            ))
-        })?;
-        let mut copy = fs::File::create(&file)?;
-        let size = io::copy(&mut input, &mut copy)?;
+    // (Each is a file of the scratch folder's own by now, as it was at that moment.)
+    let mut stage = |name: String, file: &Path, expected: Expected| -> Result<()> {
+        let missing = || Error::Detail(format!("Work Queue attachment missing or unreadable: {name}."));
+        if !file.starts_with(scratch) {
+            return Err(missing());
+        }
+        let size = super::archive::regular(file).map_err(|_| missing())?.metadata()?.len();
+        let file = file.to_owned();
         if expected.size.is_some_and(|expected| expected != size) {
             return Err(Error::Detail(format!(
                 "Work Queue attachment size differs from its record: {name}."
@@ -460,13 +490,78 @@ fn queue_snapshot(home: &Home, roots: &Roots, scratch: &Path) -> Result<Vec<Entr
     }
     for (id, attachments) in manifests {
         for (leaf, expected) in attachments {
-            let path =
+            let live =
                 super::recovery::output(home.root(), &format!("run/work-queue/files/{id}/{leaf}"))?;
-            debug_assert!(path.starts_with(&base));
-            stage(format!("{QUEUE_FILES}{id}/{leaf}"), &path, expected)?;
+            debug_assert!(live.starts_with(&base));
+            let name = format!("{QUEUE_FILES}{id}/{leaf}");
+            // (As it was at that moment: one missing then is missing from the backup too.)
+            let path = kept.get(&name).cloned().unwrap_or(live);
+            stage(name, &path, expected)?;
         }
     }
     Ok(entries)
+}
+
+/// Each attachment in `root` (`<item>/<name>`) not in `held` yet, held under `into`.
+fn hold_payloads(root: &Path, into: &Path, held: &mut BTreeMap<String, PathBuf>) -> Result<()> {
+    let items = match fs::read_dir(root) {
+        Ok(items) => items,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    for item in items {
+        let item = item?;
+        let (Some(id), true) = (item.file_name().to_str().map(str::to_owned), item.file_type()?.is_dir()) else { continue };
+        for leaf in fs::read_dir(item.path())? {
+            let leaf = leaf?;
+            let Some(name) = leaf.file_name().to_str().map(str::to_owned) else { continue };
+            let entry = format!("{QUEUE_FILES}{id}/{name}");
+            if held.contains_key(&entry) || !leaf.file_type()?.is_file() {
+                continue;
+            }
+            let folder = into.join(held.len().to_string());
+            fs::create_dir_all(&folder)?;
+            let kept = folder.join(&name);
+            hold(&leaf.path(), &kept)?;
+            held.insert(entry, kept);
+        }
+    }
+    Ok(())
+}
+
+/// `path` under a second name `kept`, as it is now: linked, or copied where it can't be.
+fn hold(path: &Path, kept: &Path) -> Result<()> {
+    if fs::symlink_metadata(path)?.is_file()
+        && fs::hard_link(path, kept).is_ok()
+        && fs::symlink_metadata(kept)?.is_file()
+    {
+        return Ok(());
+    }
+    let _ = fs::remove_file(kept);
+    let mut input = super::archive::regular(path)?;
+    io::copy(&mut input, &mut fs::File::create(kept)?)?;
+    Ok(())
+}
+
+/// A file `hold` kept, as a name of its own: copied beside it, its second name taken away.
+fn unshared(kept: &Path) -> Result<PathBuf> {
+    #[cfg(unix)]
+    let shared = {
+        use std::os::unix::fs::MetadataExt;
+        fs::symlink_metadata(kept)?.nlink() > 1
+    };
+    #[cfg(not(unix))]
+    let shared = true;
+    if !shared {
+        return Ok(kept.to_owned());
+    }
+    let mut own = kept.as_os_str().to_owned();
+    own.push(".copy");
+    let own = PathBuf::from(own);
+    io::copy(&mut super::archive::regular(kept)?, &mut fs::File::create(&own)?)?;
+    fs::remove_file(kept)?;
+    fs::rename(&own, kept)?;
+    Ok(kept.to_owned())
 }
 
 pub(super) fn portable_approval(value: Value) -> Value {

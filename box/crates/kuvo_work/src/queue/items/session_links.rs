@@ -34,8 +34,7 @@ impl Writer {
             let document = self.document(docs, &oldest.owner, now)?;
             let saved = document
                 .items
-                .iter_mut()
-                .find(|entry| entry["id"] == oldest.id)
+                .find_mut(|entry| entry["id"] == oldest.id)
                 .ok_or_else(|| bad("The earlier Work Queue link could not be found."))?;
             if !unlink_session(saved, session, who, now, all) {
                 append_event(
@@ -188,7 +187,7 @@ impl StartLink {
                     .any(|link| link["session"] == session.as_str())
             {
                 let mut docs = BTreeMap::new();
-                let mut row = Value::Object(item.saved.clone());
+                let mut row = Value::Object((*item.saved).clone());
                 writer.link_session(&all, &mut docs, &mut row, &session, &starter, now)?;
                 mark_on_it(&mut row, &session);
                 append_event(

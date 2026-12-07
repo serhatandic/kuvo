@@ -219,7 +219,7 @@ impl Writer {
                 let name = all
                     .iter()
                     .find(|each| each.id == other)
-                    .map(|each| read::item_name(&Value::Object(each.saved.clone())))
+                    .map(|each| read::item_name(&Value::Object((*each.saved).clone())))
                     .unwrap_or(other);
                 said.push(match kind {
                     Some(kind) => format!("{} {name}", kind.words()),

@@ -69,7 +69,7 @@ fn migrate_once(root: &Path) -> Result<(), Error> {
             error.into()
         }
     })?;
-    let _queues = store::exclusive(&root.join(".lock"), Duration::from_secs(10))?;
+    let _queues = store::QueueLock::take(root, Duration::from_secs(10))?;
     if current(root)? {
         return Ok(());
     }

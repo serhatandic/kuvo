@@ -107,7 +107,7 @@ pub fn remove(store: &Store, id: &str) -> Result<(), Error> {
         return Ok(());
     }
     kuvo_store::files::remove_file_synced(&folder(store).join(format!("{id}.json")))?;
-    store::wrote();
+    store::wrote_state();
     Ok(())
 }
 
@@ -120,7 +120,7 @@ pub fn overlay(store: &Store, items: &mut Vec<Item>) -> Result<(), Error> {
         let index = items.iter().position(|item| item.id == shown.item);
         let (mut row, owner, on_main) = match index {
             Some(index) => (
-                Value::Object(items[index].saved.clone()),
+                Value::Object((*items[index].saved).clone()),
                 items[index].owner.clone(),
                 items[index].on_main,
             ),

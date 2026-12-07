@@ -1664,3 +1664,78 @@ fn a_split_queue_has_a_portable_backup_with_all_items_and_no_staged_rows() {
     assert_eq!(read("run/work-queue/model.json")["model"], 2);
     assert_eq!(fs::read_dir(replacement.join("run/work-queue/queues")).unwrap().count(), 2);
 }
+
+/// A backup taken while the Work Queue changes: the changes are made while it runs (it holds the
+/// queue only for the moment it takes its picture), and the point restores the queue as it was in
+/// that moment, whole: each item as it was, each attachment it named with its bytes, none added
+/// after.
+#[test]
+fn a_backup_taken_while_the_queue_changes_restores_it_as_it_was() {
+    use serde_json::{Value, json};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let home = directory(scratch.path(), "source");
+    let disk = directory(scratch.path(), "disk");
+    let replacement = directory(scratch.path(), "replacement");
+    write(&home, "folder-version.json", br#"{"version":6}"#);
+    let item = |n: usize| format!("wqi_{n:020}");
+    let shard = |n: usize| format!("run/work-queue/queues/usr_you~{}.json", hex::encode(item(n)));
+    let attachment = |n: usize| format!("run/work-queue/files/{}/shot-{n}.png", item(n));
+    let bytes = |n: usize| vec![(n % 251) as u8; 1_000_000];
+    let row = |n: usize, title: &str, attached: bool| {
+        let mut row = json!({"id":item(n),"title":title,"status":"todo","order":n});
+        if attached {
+            row["files"] = json!([{"name":format!("shot-{n}.png"),"size":1_000_000,"type":"image/png"}]);
+        }
+        json!({"formatVersion":1,"owner":"usr_you","items":[row]})
+    };
+    write(&home, "run/work-queue/model.json", br#"{"formatVersion":1,"model":3,"itemFilesReady":true}"#);
+    write(&home, "run/work-queue/queues/usr_you.json", br#"{"formatVersion":2,"owner":"usr_you"}"#);
+    for n in 0..40 {
+        write(&home, &shard(n), row(n, &format!("Item {n}"), true).to_string().as_bytes());
+        write(&home, &attachment(n), &bytes(n));
+    }
+    let source = Source::generate().unwrap();
+    let key = RecoveryKey::generate().unwrap();
+    let id = PointId::generate(Reason::Daily, AT).unwrap();
+    let store = DiskStore::open(&disk, &home, &source).unwrap();
+
+    let lock = home.join("run/work-queue/.lock");
+    let changes = std::thread::scope(|scope| {
+        let backup = scope.spawn(|| service(&home).export(&store, &source, &key, &id, AT, &authority()));
+        // Once the backup holds the queue, a writer waits its turn, then changes it: an item
+        // retitled, one's attachment taken away, one added with an attachment of its own.
+        while !lock.exists() {
+            std::thread::yield_now();
+        }
+        let waited = std::time::Instant::now();
+        let held = kuvo_store::locks::LineLock::acquire(&lock, std::time::Duration::from_secs(30)).unwrap();
+        let waited = waited.elapsed();
+        let replace = |name: &str, contents: &[u8]| kuvo_store::files::write_atomic(&home.join(name), contents).unwrap();
+        replace(&shard(0), row(0, "Retitled meanwhile", true).to_string().as_bytes());
+        replace(&shard(1), row(1, "Item 1", false).to_string().as_bytes());
+        fs::remove_file(home.join(attachment(1))).unwrap();
+        write(&home, &attachment(40), &bytes(40));
+        replace(&shard(40), row(40, "Added meanwhile", true).to_string().as_bytes());
+        drop(held);
+        backup.join().unwrap().unwrap();
+        waited
+    });
+    assert!(changes < std::time::Duration::from_secs(1), "the backup held the queue for {changes:?}");
+
+    service(&replacement).restore(&store, &source, &key, &id, &authority()).unwrap();
+    let restored: Value = serde_json::from_slice(&fs::read(replacement.join("run/work-queue/queues/usr_you.json")).unwrap()).unwrap();
+    let titles: Vec<_> = restored["items"].as_array().unwrap().iter().map(|row| row["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, (0..40).map(|n| format!("Item {n}")).collect::<Vec<_>>());
+    for n in 0..40 {
+        assert_eq!(fs::read(replacement.join(attachment(n))).unwrap(), bytes(n), "{}", attachment(n));
+    }
+    assert!(!replacement.join(attachment(40)).exists());
+    // Nothing of the backup's is left with a second name of a live file.
+    assert_eq!(fs::read(home.join(attachment(0))).unwrap(), bytes(0));
+    #[cfg(unix)]
+    for name in [attachment(0), shard(2)] {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(fs::metadata(home.join(&name)).unwrap().nlink(), 1, "{name}");
+    }
+}

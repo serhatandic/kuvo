@@ -5110,3 +5110,270 @@ async fn remove_project_on_another_computer() {
         assert!(later.join("source.txt").exists());
     }).await.expect("remote removal finishes without waiting for an offline computer");
 }
+
+/// A queue of `count` items like a person's main computer keeps: each with a description, notes,
+/// a history, a link and a conversation, and the first `attachments` with a file of `bytes` each,
+/// in the layout an older version left (the box puts each item in a file of its own when it
+/// first changes the queue).
+fn generated_queue(home: &Path, count: usize, attachments: usize, bytes: usize) -> Vec<String> {
+    let word = "measured ";
+    let mut items = Vec::with_capacity(count);
+    let mut ids = Vec::with_capacity(count);
+    for i in 0..count {
+        let id = format!("wqi_{i:020}");
+        let at = 1_700_000_000_000u64 + i as u64 * 60_000;
+        let user = json!({"user":true});
+        let agent = json!({"session":"ses_generated","name":"Generated work"});
+        let notes: Vec<_> = (0..3).map(|n| json!({"at":at + n,"by":if n % 2 == 0 { &user } else { &agent },
+            "text":word.repeat(35)})).collect();
+        let events: Vec<_> = (0..10).map(|n| json!({"at":at + n,"by":&agent,"kind":"moved",
+            "from":"todo","to":"in-progress"})).collect();
+        let status = ["todo", "in-progress", "done", "backlog"][i % 4];
+        let mut row = json!({
+            "id":id, "number":i + 1, "owner":"usr_you", "title":format!("Generated item {i}"),
+            "body":word.repeat(170), "status":status, "order":i,
+            "labels":[], "notes":notes, "events":events,
+            "links":[{"url":format!("https://example.com/work/{i}")}],
+            "sessions":[{"session":"ses_generated","since":at}],
+            "created":{"at":at,"by":&user}, "updated":{"at":at,"by":&user},
+        });
+        if i < attachments {
+            let name = format!("shot-{i}.png");
+            let file = home.join(format!("run/work-queue/files/{id}/{name}"));
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, vec![(i % 251) as u8; bytes]).unwrap();
+            row["files"] = json!([{"name":name,"size":bytes,"type":"image/png"}]);
+        }
+        items.push(row);
+        ids.push(id);
+    }
+    write(home, "run/work-queue/model.json", json!({"model":2,"at":1}));
+    write(home, "run/work-queue/queues/usr_you.json", json!({"owner":"usr_you","formatVersion":1,"items":items}));
+    ids
+}
+
+/// As `start`, its log (standard error) kept in `log`, with each hold of the Work Queue's lock
+/// logged in it.
+async fn start_logged(home: &Path, log: &Path) -> (Child, Value) {
+    let marker = home.join(kuvo_store::layout::FILE);
+    if !marker.exists() {
+        kuvo_store::layout::publish(&kuvo_store::home::Home::new(home.to_path_buf()).unwrap()).unwrap();
+    }
+    let mut command = support::box_command(home);
+    command.env("KUVO_TEST_QUEUE_HOLDS", "1");
+    let mut child = Command::from(command)
+        .arg("serve")
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(fs::File::create(log).unwrap()))
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    let stdout = child.stdout.take().unwrap();
+    assert_ne!(BufReader::new(stdout).read_line(&mut line).await.unwrap(), 0, "resident exited during startup");
+    (child, read(home, "run/serve.json"))
+}
+
+/// The holds of the Work Queue's lock a box logged after `from` bytes of its log: how long each
+/// was (s), and the queue files it read meanwhile.
+fn holds(log: &Path, from: usize) -> Vec<(f64, u64)> {
+    held_by(log, from).into_iter().map(|(seconds, reads, _)| (seconds, reads)).collect()
+}
+
+/// As `holds`, with what held it (its place in the code).
+fn held_by(log: &Path, from: usize) -> Vec<(f64, u64, String)> {
+    let text = fs::read_to_string(log).unwrap();
+    text[from.min(text.len())..].lines().filter_map(|line| {
+        let rest = line.split_once("Work Queue: held for ")?.1;
+        let (seconds, rest) = rest.split_once(" s by ")?;
+        let (by, rest) = rest.split_once(" (")?;
+        let reads = rest.split_once(' ')?.0;
+        Some((seconds.parse().ok()?, reads.parse().ok()?, by.rsplit('/').next()?.to_owned()))
+    }).collect()
+}
+
+/// A main computer and a member with a generated queue of `count` items, each ready: the main has
+/// put each item in a file of its own and the member holds a copy of all of them.
+async fn generated_pair(scratch: &Path, count: usize, attachments: usize, bytes: usize) -> Pair {
+    let ids = generated_queue(&scratch.join("main"), count, attachments, bytes);
+    generated_pair_from(scratch, ids).await
+}
+
+type Pair = (Vec<String>, JoinSet<io::Result<()>>, [(Child, Value); 2], [std::path::PathBuf; 2]);
+
+/// As `generated_pair`, with the queue (`ids`) already in the main's home.
+async fn generated_pair_from(scratch: &Path, ids: Vec<String>) -> Pair {
+    let main = scratch.join("main");
+    let member = scratch.join("member");
+    let listener = relay_socket().await;
+    let url = relay_url(&listener);
+    let relay = run_leased(listener, Destinations::default());
+    fixture(&main, &url, 1, Some(2));
+    fixture(&member, &url, 2, Some(1));
+    let logs = [scratch.join("main.log"), scratch.join("member.log")];
+    let a = start_logged(&main, &logs[0]).await;
+    let b = start_logged(&member, &logs[1]).await;
+    let last = format!("kuvo/work-queue/items/{}", ids.last().unwrap());
+    // (The first change puts each item in a file of its own: it's made before anything is measured.)
+    let first = format!("kuvo/work-queue/items/{}", ids[0]);
+    loop {
+        let (code, _) = request(&a.1, "PATCH", &first, Some(json!({"title":"Ready"})), true).await;
+        if code == 200 { break; }
+        tokio::task::yield_now().await;
+    }
+    loop {
+        let (code, shown) = request(&b.1, "GET", &first, None, true).await;
+        let (whole, _) = request(&b.1, "GET", &last, None, true).await;
+        if code == 200 && shown["item"]["title"] == "Ready" && whole == 200 { break; }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    (ids, relay, [a, b], logs)
+}
+
+// What one change costs on a main computer as its queue grows: run by hand, it prints the time
+// each change takes to be answered and the holds of the queue's lock it made, at 150, 1,500 and
+// 6,000 items.
+#[tokio::test]
+#[ignore = "a measurement: run by hand"]
+async fn measure_a_change_as_the_queue_grows() {
+    let mut table = Vec::new();
+    let sizes = std::env::var("KUVO_TEST_MEASURE_SIZES").map_or_else(|_| vec![150, 1_500, 6_000],
+        |sizes| sizes.split(',').map(|size| size.parse().unwrap()).collect());
+    for count in sizes {
+        let scratch = tempfile::tempdir().unwrap();
+        let (ids, _relay, [(_a_process, a), (_b_process, b)], logs) = generated_pair(scratch.path(), count, 0, 0).await;
+        let mut rows = Vec::new();
+        for (source, record) in [("app on the main", &a), ("the other computer", &b)] {
+            // (What the start and the copy did settles first.)
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let from = fs::metadata(&logs[0]).unwrap().len() as usize;
+            let mut answered = Vec::new();
+            for n in 0..10 {
+                let item = format!("kuvo/work-queue/items/{}", ids[(n * 37 + 11) % count]);
+                let started = std::time::Instant::now();
+                let (code, reply) = request(record, "PATCH", &item, Some(json!({"title":format!("Changed by {source} {n}")})), true).await;
+                answered.push(started.elapsed().as_secs_f64());
+                assert_eq!(code, 200, "{reply}");
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let held = holds(&logs[0], from);
+            let total: f64 = held.iter().map(|(seconds, _)| seconds).sum();
+            let longest = held.iter().map(|(seconds, _)| *seconds).fold(0.0, f64::max);
+            let reads: u64 = held.iter().map(|(_, reads)| reads).sum();
+            let mean = answered.iter().sum::<f64>() / answered.len() as f64;
+            let slowest = answered.iter().copied().fold(0.0, f64::max);
+            let mut sites = std::collections::BTreeMap::<String, f64>::new();
+            for (seconds, _, by) in held_by(&logs[0], from) {
+                *sites.entry(by).or_default() += seconds * 1e3 / 10.0;
+            }
+            eprintln!("{count} items, {source}: held per change by {sites:.1?}");
+            rows.push(format!(
+                "{count:>5} items, {source:<18}: answered in {:>6.1} ms (slowest {:>6.1}); main held its queue {:>6.1} ms per change (longest {:>6.1}), {:>7.1} queue files read per change, {} holds",
+                mean * 1e3, slowest * 1e3, total * 1e3 / 10.0, longest * 1e3, reads as f64 / 10.0, held.len(),
+            ));
+        }
+        table.extend(rows);
+        if let Ok(kept) = std::env::var("KUVO_TEST_MEASURE_LOG") {
+            fs::copy(&logs[0], format!("{kept}.{count}")).unwrap();
+        }
+    }
+    eprintln!("\n{}\n", table.join("\n"));
+}
+
+// A person's main computer with a queue of 1,500 items (notes, history, 340 attachments), and ten
+// changes at once: four notes in a row from the other computer, three from the app and three from
+// agents' turns starting on their items. Each is made, the other computer's in the order it sent
+// them; none is told the main is busy or to wait for it; nothing holds the queue for a second.
+// Real boxes and relay; only the coding agent is the fixture's.
+#[cfg(feature = "agent-runtime-fixture")]
+#[tokio::test]
+async fn ten_changes_at_once_to_a_large_queue_each_take_their_turn() {
+    time::timeout(Duration::from_secs(240), async {
+        let scratch = tempfile::tempdir().unwrap();
+        let main = scratch.path().join("main");
+        fs::create_dir_all(main.join("run")).unwrap();
+        fs::write(main.join("run/agent-fixture-program"), std::env::current_exe().unwrap().to_str().unwrap()).unwrap();
+        // (The agents' conversations, each on an item of its own, before the queue is read.)
+        let agents: Vec<String> = (0..3).map(|n| format!("ses_turn{n}")).collect();
+        for session in &agents {
+            write(&main, &format!("agents/sessions/{session}/session.json"), json!({
+                "id":session, "title":format!("Turn {session}"), "projectID":"fixture", "agent":"build",
+                "location":{"directory":main}, "model":{"providerID":"codex-cli","id":"stand-in"},
+                "time":{"created":1,"updated":1},
+            }));
+        }
+        let ids = generated_queue(&main, 1_500, 340, 140_000_000 / 340);
+        let mut queue = read(&main, "run/work-queue/queues/usr_you.json");
+        for (n, session) in agents.iter().enumerate() {
+            let row = &mut queue["items"][100 + n];
+            row["status"] = "todo".into();
+            row["sessions"] = json!([{"session":session,"since":1,"onIt":true}]);
+        }
+        write(&main, "run/work-queue/queues/usr_you.json", queue);
+        let (ids, _relay, [(_a_process, a), (_b_process, b)], logs) = generated_pair_from(scratch.path(), ids).await;
+        let item = |n: usize| format!("kuvo/work-queue/items/{}", ids[n]);
+        let from = fs::metadata(&logs[0]).unwrap().len() as usize;
+
+        let timed = |record: Value, method: &'static str, path: String, body: Value| async move {
+            let started = std::time::Instant::now();
+            let (code, reply) = request(&record, method, &path, Some(body), true).await;
+            (code, reply, started.elapsed())
+        };
+        // The other computer's four notes, one after the other on one item.
+        let member = {
+            let (b, path) = (b.clone(), item(10));
+            async move {
+                let mut answers = Vec::new();
+                for n in 1..=4 {
+                    answers.push(timed(b.clone(), "PATCH", path.clone(), json!({"comment":{"text":format!("From the other computer, {n}")}})).await);
+                }
+                answers
+            }
+        };
+        let app = futures_util::future::join_all((0..3).map(|n| timed(a.clone(), "PATCH", item(20 + n), json!({"title":format!("Changed in the app {n}")}))));
+        let turns = futures_util::future::join_all(agents.iter().map(|session| {
+            let a = a.clone();
+            let route = format!("kuvo/agents/api/session/{session}/prompt");
+            let body = json!({"id":format!("msg_{session}"),"text":"wait for interrupt"});
+            async move { timed(a, "POST", route, body).await }
+        }));
+        let (member, app, turns) = tokio::join!(member, app, turns);
+        // No one holds the queue for a second, so no change waits long for any other: ten in a
+        // line are each answered in a few seconds even in a test build (on main, 12 s and more).
+        let held = held_by(&logs[0], from);
+        assert!(held.iter().all(|(seconds, ..)| *seconds < 1.0), "a long hold: {held:?}");
+        for (code, reply, took) in member.iter().chain(&app) {
+            assert_eq!(*code, 200, "{reply}");
+            assert!(reply["item"]["waitingFor"].is_null(), "told to wait for the main: {reply}");
+            assert!(*took < Duration::from_secs(5), "answered in {took:?}: {reply}");
+        }
+        // (A turn's answer is its start; its change to the item is made as it starts.)
+        for (code, reply, _) in &turns {
+            assert_eq!(*code, 200, "{reply}");
+        }
+        // Made, and the other computer's in the order it sent them.
+        let (_, shown) = request(&a, "GET", &item(10), None, true).await;
+        let notes: Vec<_> = shown["item"]["notes"].as_array().unwrap().iter()
+            .filter_map(|note| note["text"].as_str().filter(|text| text.starts_with("From the other computer")))
+            .collect();
+        assert_eq!(notes, (1..=4).map(|n| format!("From the other computer, {n}")).collect::<Vec<_>>());
+        for n in 0..3 {
+            let (_, shown) = request(&a, "GET", &item(20 + n), None, true).await;
+            assert_eq!(shown["item"]["title"], format!("Changed in the app {n}"));
+        }
+        for n in 0..3 {
+            loop {
+                let (_, shown) = request(&a, "GET", &item(100 + n), None, true).await;
+                if shown["item"]["status"] == "in-progress" { break; }
+                tokio::task::yield_now().await;
+            }
+        }
+        let log = fs::read_to_string(&logs[0]).unwrap();
+        let busy: Vec<_> = log[from..].lines().filter(|line| line.contains("Work Queue") && line.contains("busy")).collect();
+        assert!(busy.is_empty(), "the main said it was busy: {busy:?}");
+        for session in &agents {
+            let _ = request(&a, "POST", &format!("kuvo/agents/api/session/{session}/interrupt"), None, true).await;
+        }
+    }).await.expect("ten changes at once were each made in their turn");
+}

@@ -272,7 +272,7 @@ impl Index {
         (index.notes.len() == item.notes.len()
             && index.targets.iter().all(|id| item_id(id))
             && live_ranges(&item.body, &index.body)
-            && index.notes.iter().zip(&item.notes).all(|(ranges, note)| {
+            && index.notes.iter().zip(item.notes.iter()).all(|(ranges, note)| {
                 live_ranges(note["text"].as_str().unwrap_or_default(), ranges)
             }))
         .then_some(index)
@@ -479,7 +479,7 @@ pub(super) fn rewrite_joined(
     if let Some(body) = row.get_mut("body") {
         rewrite(body, &mut index.body);
     }
-    let mut notes = item.notes.clone();
+    let mut notes = (*item.notes).clone();
     for (note, ranges) in notes.iter_mut().zip(&mut index.notes) {
         if let Some(value) = note.get_mut("text") {
             rewrite(value, ranges);
@@ -510,7 +510,7 @@ pub(super) fn recover(parser: &Mentions, items: &mut [Item], shown: usize) {
     let named = items[shown].number.filter(|number| *number < 1_000_000.0).map(|number| number as u32);
     let names = |item: &Item| {
         named.is_some_and(|named| {
-            std::iter::once(item.body.as_str())
+            std::iter::once(&*item.body)
                 .chain(item.notes.iter().map(|note| note["text"].as_str().unwrap_or_default()))
                 .any(|text| may_name(text, named))
         })
@@ -522,7 +522,7 @@ pub(super) fn recover(parser: &Mentions, items: &mut [Item], shown: usize) {
         .map(|(index, item)| (index, Index::rebuild_numbered(parser, item, items, &by_number, None)))
         .collect();
     for (index, rebuilt) in updates {
-        let saved = &mut items[index].saved;
+        let saved = std::sync::Arc::make_mut(&mut items[index].saved);
         saved.insert("mentionIndex".into(), serde_json::json!(rebuilt));
         saved.remove("mentionLinks");
     }

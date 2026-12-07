@@ -204,7 +204,7 @@ pub fn own_rows(store: &Store) -> Result<Vec<Row>, Error> {
 pub fn item_rows(items: &[store::Item]) -> Vec<Row> {
     items
         .iter()
-        .map(|item| Row { owner: item.owner.clone(), item: Value::Object(item.saved.clone()) })
+        .map(|item| Row { owner: item.owner.clone(), item: Value::Object((*item.saved).clone()) })
         .collect()
 }
 
@@ -471,10 +471,11 @@ pub fn recover_transition(store: &Store) -> Result<(), Error> {
     let Some(bytes) = disk::read(&path)? else { return Ok(()) };
     let _transition = store.transition_guard();
     disk::sync_file_through(&path, &store.root)?;
-    store::wrote();
+    store::wrote_state();
     let transition: Transition = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
     match transition {
         Transition::StepDown { mark, rows } => {
+            store::wrote();
             validate_rows(&rows)?;
             replace_at(&copy_queues(store), rows)?;
             write_mark(store, &mark)?;
@@ -485,6 +486,7 @@ pub fn recover_transition(store: &Store) -> Result<(), Error> {
             remove_main(store)?;
         }
         Transition::TakeOver { main, rows, moved, aside } => {
+            store::wrote();
             validate_rows(&rows)?;
             if let Some(aside) = aside {
                 archive_moved(store, &aside)?;
@@ -514,7 +516,7 @@ pub fn recover_transition(store: &Store) -> Result<(), Error> {
     }
     let _turn = store::journal_turn();
     disk::remove_file_synced(&path)?;
-    store::wrote();
+    store::wrote_state();
     Ok(())
 }
 
@@ -696,8 +698,23 @@ pub fn newer_than(mine: Vec<Row>, theirs: &[Row]) -> Vec<Row> {
 
 /// Local multi-item edits keep their atomic recovery fence, without journaling
 /// the other items in the owner's queue.
-pub(in crate::queue) fn save_local_owner(store: &Store, owner: &str, before: &[Value], after: &[Value]) -> Result<(), Error> {
-    let patch = OwnerPatch::between(before, after)?;
+pub(in crate::queue) fn save_local_owner<'a>(
+    store: &Store,
+    owner: &str,
+    before: impl IntoIterator<Item = &'a Value> + Clone,
+    after: &[Value],
+) -> Result<(), Error> {
+    let patch = OwnerPatch::between(before.clone(), after)?;
+    save_local_patch(store, owner, before, patch)
+}
+
+/// `save_local_owner` with its patch already made (and validated by `apply_patch`).
+pub(in crate::queue) fn save_local_patch<'a>(
+    store: &Store,
+    owner: &str,
+    before: impl IntoIterator<Item = &'a Value>,
+    patch: OwnerPatch,
+) -> Result<(), Error> {
     if patch.empty() { return Ok(()); }
     begin_transition(store, &Transition::OwnItems { patches: BTreeMap::from([(owner.into(), patch)]) })
         .inspect_err(|_| {
@@ -710,7 +727,7 @@ pub(in crate::queue) fn save_local_owner(store: &Store, owner: &str, before: &[V
         })
 }
 
-fn undo_local_owner(store: &Store, owner: &str, before: &[Value]) -> Result<(), Error> {
+fn undo_local_owner<'a>(store: &Store, owner: &str, before: impl IntoIterator<Item = &'a Value>) -> Result<(), Error> {
     // (Reads here wait the moment it takes rather than show, from the journal, the edit being
     // taken back. One it can't take back stays to be finished, and reads show it made.)
     let _turn = store::journal_turn();
@@ -723,7 +740,7 @@ fn undo_local_owner(store: &Store, owner: &str, before: &[Value]) -> Result<(), 
         storage::apply_patch(&folder, owner, &undo)?;
     }
     disk::remove_file_synced(&transition_path(store))?;
-    store::wrote();
+    store::wrote_state();
     Ok(())
 }
 

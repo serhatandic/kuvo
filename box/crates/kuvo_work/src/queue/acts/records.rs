@@ -4,7 +4,7 @@ use crate::queue::store::{self, Error, Store};
 use kuvo_store::{
     files,
     format::{Fields, ObjectFormat},
-    locks::{OnBusy, OwnedLock, StaleLock},
+    locks::{LineLock, OnBusy, StaleLock},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -378,11 +378,13 @@ impl Mutation {
         self.write(Some(answer), Some(now))
     }
 
-    fn lock(&self) -> Result<OwnedLock, Error> {
+    /// (This program's writers take their turn: only another program's hold is waited on with a
+    /// limit.)
+    fn lock(&self) -> Result<LineLock, Error> {
         let folder = self.path.parent().expect("mutation in owned data");
         std::fs::create_dir_all(folder)?;
         let lock = folder.parent().expect("owned data").join(".mutations.lock");
-        Ok(OwnedLock::acquire(&lock, Duration::from_secs(3))?)
+        Ok(LineLock::acquire(&lock, Duration::from_secs(3))?)
     }
 
     fn write(&self, answer: Option<&Reply>, at: Option<i64>) -> Result<(), Error> {

@@ -68,10 +68,10 @@ impl Writer {
             .map_err(storage_refusal)
     }
 
-    pub(super) fn changes(&self, now: i64) -> Result<(Vec<Item>, Compaction), Refusal> {
+    pub(super) fn changes(&self, now: i64) -> Result<(Arc<Vec<Item>>, Compaction), Refusal> {
         let (owners, mut items) = self.strict_items(now)?;
         let mut expired = HashSet::new();
-        for item in &items {
+        for item in items.iter() {
             if !item
                 .removed
                 .as_ref()
@@ -98,11 +98,15 @@ impl Writer {
             expired.insert(item.id.clone());
         }
         if !expired.is_empty() {
-            items.retain_mut(|item| {
+            Arc::make_mut(&mut items).retain_mut(|item| {
                 if expired.contains(&item.id) {
                     return false;
                 }
-                prune(&mut item.saved, &expired);
+                // (Only one that links to them is copied to be changed.)
+                if pruned(&item.saved, &expired) {
+                    prune(Arc::make_mut(&mut item.saved), &expired);
+                    item.digest = Default::default();
+                }
                 true
             });
         }
@@ -131,8 +135,7 @@ impl Writer {
             let document = self.document(&mut documents, &item.owner, now)?;
             if let Some(row) = document
                 .items
-                .iter_mut()
-                .find(|row| row["id"] == item.id)
+                .find_mut(|row| row["id"] == item.id)
                 .and_then(Value::as_object_mut)
             {
                 row.insert("mentionIndex".into(), json!(index));
@@ -192,6 +195,12 @@ impl Compaction {
 
 fn expired(ids: &HashSet<String>, id: &Value) -> bool {
     id.as_str().is_some_and(|id| ids.contains(id))
+}
+
+/// Whether `prune` would change `row`.
+fn pruned(row: &Fields, ids: &HashSet<String>) -> bool {
+    row.get("relations").and_then(Value::as_array)
+        .is_some_and(|links| links.is_empty() || links.iter().any(|link| expired(ids, &link["item"])))
 }
 
 fn prune(row: &mut Fields, ids: &HashSet<String>) -> bool {

@@ -50,7 +50,7 @@ impl Book {
                 let item = self.mark(index);
                 if let Some(current) = number(item) {
                     if granted {
-                        item.saved.insert("backGranted".into(), true.into());
+                        Arc::make_mut(&mut item.saved).insert("backGranted".into(), true.into());
                     } else {
                         stays(
                             item,
@@ -73,9 +73,9 @@ impl Book {
                         ),
                         now,
                     );
-                    item.saved.insert("importedAs".into(), wanted.into());
+                    Arc::make_mut(&mut item.saved).insert("importedAs".into(), wanted.into());
                 }
-                item.saved.remove("wanted");
+                Arc::make_mut(&mut item.saved).remove("wanted");
             }
         }
         self.restore(now, &mut used);
@@ -154,7 +154,7 @@ impl Book {
                 );
                 assign(item, target);
                 for key in ["wanted", "importedAs", "backGranted"] {
-                    item.saved.remove(key);
+                    Arc::make_mut(&mut item.saved).remove(key);
                 }
                 used.push(target);
             } else if let Some(holder) =
@@ -192,7 +192,7 @@ impl Book {
             {
                 continue;
             }
-            let saved = &mut self.mark(at).saved;
+            let saved = Arc::make_mut(&mut self.mark(at).saved);
             saved.insert("mentionIndex".into(), json!(index));
             saved.remove("mentionLinks");
         }
@@ -207,11 +207,10 @@ impl Book {
                 documents.insert(owner.clone(), writer.read_owner(owner, now)?);
             }
             let document = documents.get_mut(owner).expect("opened queue");
-            let value = Value::Object(item.saved.clone());
+            let value = Value::Object((*item.saved).clone());
             if let Some(saved) = document
                 .items
-                .iter_mut()
-                .find(|saved| saved["id"] == item.id)
+                .find_mut(|saved| saved["id"] == item.id)
             {
                 *saved = value;
             } else {
@@ -227,7 +226,7 @@ impl Book {
 
 pub(super) fn assign(item: &mut Item, number: u64) {
     item.number = Some(number as f64);
-    item.saved.insert("number".into(), number.into());
+    Arc::make_mut(&mut item.saved).insert("number".into(), number.into());
 }
 
 pub(super) fn number(item: &Item) -> Option<u64> {
@@ -253,14 +252,14 @@ pub(super) fn flag(item: &Item, key: &str) -> bool {
 }
 
 fn note(item: &mut Item, text: String, now: i64) {
-    item.notes
+    Arc::make_mut(&mut item.notes)
         .push(json!({"at":now,"by":{"user":true},"text":text}));
-    item.saved.insert("notes".into(), item.notes.clone().into());
+    Arc::make_mut(&mut item.saved).insert("notes".into(), (*item.notes).clone().into());
 }
 
 fn stays(item: &mut Item, message: String, now: i64) {
     note(item, message, now);
-    item.saved.remove("wanted");
-    item.saved.remove("backGranted");
-    item.saved.insert("stays".into(), true.into());
+    Arc::make_mut(&mut item.saved).remove("wanted");
+    Arc::make_mut(&mut item.saved).remove("backGranted");
+    Arc::make_mut(&mut item.saved).insert("stays".into(), true.into());
 }

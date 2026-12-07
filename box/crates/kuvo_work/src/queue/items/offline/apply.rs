@@ -91,7 +91,7 @@ impl Writer {
             return Ok(None);
         }
         let mut row = item
-            .map(|item| Value::Object(item.saved.clone()))
+            .map(|item| Value::Object((*item.saved).clone()))
             .unwrap_or_default();
         let mut history = if let Some(item) = item {
             self.revisions.observe_item(&mut row, &item.id, None)

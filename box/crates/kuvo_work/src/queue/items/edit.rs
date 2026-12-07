@@ -156,8 +156,7 @@ impl Writer {
         let mut document = self.read_owner(&holder.owner, now)?;
         let saved = document
             .items
-            .iter_mut()
-            .find(|candidate| candidate["id"] == holder.id)
+            .find_mut(|candidate| candidate["id"] == holder.id)
             .ok_or_else(|| bad("Choose an item kept on the same computer and try again."))?;
         let mut links: Vec<_> = store::array(saved.get("relations"))
             .iter()
@@ -186,7 +185,7 @@ impl Writer {
         };
         let mut elsewhere = (item.owner != holder.owner).then(|| self.read_owner(&item.owner, now)).transpose()?;
         let kept = elsewhere.as_mut().unwrap_or(&mut document);
-        if let Some(row) = kept.items.iter_mut().find(|candidate| candidate["id"] == item.id) {
+        if let Some(row) = kept.items.find_mut(|candidate| candidate["id"] == item.id) {
             append_event(row, event);
         }
         document.save(&self.store).map_err(storage_refusal)?;
@@ -211,7 +210,7 @@ impl Writer {
             fields,
             staged,
             context,
-            Value::Object(item.saved.clone()),
+            Value::Object((*item.saved).clone()),
             |row, _| revise(row),
         )
     }
@@ -451,8 +450,7 @@ impl Writer {
                     let document = self.document(&mut documents, &other.owner, now)?;
                     let kept = document
                         .items
-                        .iter_mut()
-                        .find(|row| row["id"] == other.id)
+                        .find_mut(|row| row["id"] == other.id)
                         .expect("reordered row");
                     kept["order"] = json!(*order);
                 }
@@ -509,7 +507,7 @@ impl Writer {
             self.files.publish(&self.store, &mut row, staged, fields.get("body").is_some(), now)?
         };
         if who["user"] == true {
-            let before = Value::Object(item.saved.clone());
+            let before = Value::Object((*item.saved).clone());
             if let Some(event) = super::edited_event(&before, &row, &["title", "body", "priority", "labels", "assignee", "due"], now, who) {
                 append_event(&mut row, event);
             }
@@ -534,8 +532,7 @@ impl Writer {
         if destination == item.owner {
             *source
                 .items
-                .iter_mut()
-                .find(|saved| saved["id"] == item.id)
+                .find_mut(|saved| saved["id"] == item.id)
                 .expect("changed queue item") = row;
             published.commit();
         } else {

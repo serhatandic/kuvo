@@ -565,6 +565,107 @@ fn with_deadline<T>(
     }
 }
 
+/// An `OwnedLock` for this process's writers, taken in turn: each waits behind the ones in this
+/// process that asked before it (as long as each holds it is how long the next waits), and only
+/// then for another process's hold, up to its `wait`. So a refusal (`WouldBlock`) means another
+/// process held it all that while, not this one's own writers: but for a `wait` of zero, which
+/// waits for no one, and a turn not come in `LINE_LIMIT`, which can only be a mistake (one holder
+/// asking again, or holding it while it waits for something that waits for it).
+#[derive(Debug)]
+pub struct LineLock {
+    // (The file lock is let go before the turn, so the next in line finds it free.)
+    _file: OwnedLock,
+    _turn: Turn,
+}
+
+impl LineLock {
+    pub fn acquire(path: &Path, wait: Duration) -> io::Result<Self> {
+        let turn = Turn::take(path, if wait.is_zero() { Duration::ZERO } else { LINE_LIMIT })?;
+        Ok(Self {
+            _file: OwnedLock::acquire(path, wait)?,
+            _turn: turn,
+        })
+    }
+}
+
+/// This process's place in line for one lock path.
+#[derive(Debug)]
+struct Turn(std::sync::Arc<Line>);
+
+/// How long a writer waits for its turn behind this process's own: far longer than any hold.
+const LINE_LIMIT: Duration = Duration::from_secs(120);
+
+/// The tickets given out for one lock path in this process, the one whose turn it is, and the
+/// ones given up while waiting (skipped when their turn comes).
+#[derive(Debug, Default)]
+struct Line {
+    tickets: std::sync::Mutex<Tickets>,
+    next: std::sync::Condvar,
+}
+
+#[derive(Debug, Default)]
+struct Tickets {
+    given: u64,
+    serving: u64,
+    given_up: std::collections::BTreeSet<u64>,
+}
+
+impl Tickets {
+    fn advance(&mut self) {
+        self.serving += 1;
+        while self.given_up.remove(&self.serving) {
+            self.serving += 1;
+        }
+    }
+}
+
+impl Turn {
+    /// The line for `path`: one per lock, however its path is spelled.
+    fn line(path: &Path) -> io::Result<std::sync::Arc<Line>> {
+        static LINES: std::sync::LazyLock<
+            std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Arc<Line>>>,
+        > = std::sync::LazyLock::new(Default::default);
+        let parent = files::parent(path)?;
+        files::create_private_dirs(parent)?;
+        let key = fs::canonicalize(parent)?.join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+        Ok(LINES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(key)
+            .or_default()
+            .clone())
+    }
+
+    fn take(path: &Path, limit: Duration) -> io::Result<Self> {
+        let line = Self::line(path)?;
+        let mut tickets = line.tickets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let busy = || io::Error::new(io::ErrorKind::WouldBlock, "another writer in this program holds the lock");
+        if limit.is_zero() && tickets.serving != tickets.given {
+            return Err(busy());
+        }
+        let mine = tickets.given;
+        tickets.given += 1;
+        let until = std::time::Instant::now() + limit;
+        while tickets.serving != mine {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                tickets.given_up.insert(mine);
+                return Err(busy());
+            }
+            tickets = line.next.wait_timeout(tickets, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        }
+        drop(tickets);
+        Ok(Self(line))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.0.tickets.lock().unwrap_or_else(std::sync::PoisonError::into_inner).advance();
+        self.0.next.notify_all();
+    }
+}
+
 /// One async writer's lock per path. Share this value among that writer's tasks
 /// so same-process work waits its turn before applying the cross-process deadline.
 #[derive(Clone, Debug)]
@@ -612,4 +713,39 @@ pub struct SerialGuard {
     // Release the directory before starting the next local operation.
     _file: Option<StaleLock>,
     _turn: tokio::sync::OwnedSemaphorePermit,
+}
+
+#[cfg(test)]
+mod line {
+    use super::*;
+
+    /// This program's writers take their turn in the order they asked; one that won't wait
+    /// (no `wait`) is told no while another of them holds it, as by another program.
+    #[test]
+    fn writers_in_one_program_take_their_turn_in_order() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(".lock");
+        let first = LineLock::acquire(&path, Duration::from_secs(3)).unwrap();
+        assert_eq!(LineLock::acquire(&path, Duration::ZERO).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let waiting: Vec<_> = (0..4).map(|n| {
+            let (asking, order) = (path.clone(), order.clone());
+            let waiter = thread::spawn(move || {
+                let _held = LineLock::acquire(&asking, Duration::from_secs(3)).unwrap();
+                order.lock().unwrap().push(n);
+            });
+            // (Each asks before the next.)
+            let line = Turn::line(&path).unwrap();
+            while { let tickets = line.tickets.lock().unwrap(); tickets.given - tickets.serving } < n + 2 {
+                thread::yield_now();
+            }
+            waiter
+        }).collect();
+        drop(first);
+        for waiter in waiting {
+            waiter.join().unwrap();
+        }
+        assert_eq!(*order.lock().unwrap(), [0, 1, 2, 3]);
+        assert!(LineLock::acquire(&path, Duration::ZERO).is_ok());
+    }
 }
