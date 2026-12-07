@@ -1733,4 +1733,9 @@ fn a_backup_taken_while_the_queue_changes_restores_it_as_it_was() {
     assert!(!replacement.join(attachment(40)).exists());
     // Nothing of the backup's is left with a second name of a live file.
     assert_eq!(fs::read(home.join(attachment(0))).unwrap(), bytes(0));
+    #[cfg(unix)]
+    for name in [attachment(0), shard(2)] {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(fs::metadata(home.join(&name)).unwrap().nlink(), 1, "{name}");
+    }
 }

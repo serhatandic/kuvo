@@ -689,7 +689,8 @@ pub(super) struct Item {
     /// A change made here waits for the main to take it (`copies::waiting`).
     pub waiting: bool,
     /// Its fingerprint (`fingerprint`), made once for the saved fields it was read with (named
-    /// by their address) and shared with each copy of it.
+    /// by their address) and shared with each copy of it. (Only the store's own lists are
+    /// fingerprinted, and they're never changed: a copy changed to be written isn't.)
     pub(super) digest: Arc<std::sync::OnceLock<(usize, String)>>,
 }
 

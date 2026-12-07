@@ -78,7 +78,7 @@ fn set_aside(folder: &Path, paths: &[&PathBuf]) -> Result<(), Error> {
         .join("aside")
         .join("ownerless");
     files::create_private_dirs(&aside)?;
-    for path in paths {
+    let moved = paths.iter().try_for_each(|path| -> io::Result<()> {
         // (Never over one set aside before: each one's bytes are kept.)
         let name = path.file_name().expect("queue file name").to_string_lossy();
         let mut target = aside.join(&*name);
@@ -88,10 +88,10 @@ fn set_aside(folder: &Path, paths: &[&PathBuf]) -> Result<(), Error> {
             }
             target = aside.join(format!("{name}.{again}"));
         }
-        files::replace_synced(path, &target)?;
-    }
+        files::replace_synced(path, &target)
+    });
     store::wrote_files(paths.iter().map(|path| path.as_path()));
-    Ok(())
+    Ok(moved?)
 }
 
 /// Before a header is published for an owner that has none.
@@ -381,19 +381,21 @@ pub(super) fn save_owner(
     let folder = path.parent().unwrap();
     if !split && !header(path, owner)?.is_some_and(|record| record.version == 2) {
         if store::array(fields.get("items")).is_empty() {
-            files::remove_file_synced(path)?;
+            let removed = files::remove_file_synced(path);
             store::wrote_files([path]);
+            removed?;
         } else {
             let run = path
                 .ancestors()
                 .find(|path| path.file_name().is_some_and(|name| name == "run"))
                 .unwrap_or(folder);
-            files::write_atomic_through(
+            let written = files::write_atomic_through(
                 path,
                 &serde_json::to_vec(&QUEUE.encode(fields)).map_err(io::Error::other)?,
                 run,
-            )?;
+            );
             store::wrote_files([path]);
+            written?;
         }
         return Ok(());
     }
@@ -414,10 +416,9 @@ pub(super) fn save_owner(
         // A legacy owner remains authoritative until its header commits.
         map_rows(rows)?;
         let gone = item_files(folder, owner)?;
-        for file in &gone {
-            files::remove_file_synced(file)?;
-        }
+        let removed = gone.iter().try_for_each(|file| files::remove_file_synced(file));
         store::wrote_files(gone.iter().map(|file| file.as_path()));
+        removed?;
         for row in rows {
             write_item(folder, owner, row)?;
         }
@@ -496,8 +497,9 @@ pub(super) fn apply_patch(folder: &Path, owner: &str, patch: &OwnerPatch) -> Res
     }
     for id in &patch.remove {
         let gone = item_path(folder, owner, id);
-        files::remove_file_synced(&gone)?;
+        let removed = files::remove_file_synced(&gone);
         store::wrote_files([gone.as_path()]);
+        removed?;
     }
     // Keep an empty owner header as a format fence, except on authority retirement.
     Ok(())

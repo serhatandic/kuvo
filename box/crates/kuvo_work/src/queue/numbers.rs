@@ -115,7 +115,12 @@ impl Numbers {
     ) -> Result<T, Error> {
         let lock = self.file.with_file_name(".numbers.json.lock");
         let guard =
-            tokio::task::spawn_blocking(move || kuvo_store::locks::LineLock::acquire(&lock, Duration::from_secs(3)))
+            tokio::task::spawn_blocking(move || kuvo_store::locks::LineLock::acquire(&lock, Duration::from_secs(3)).map_err(|error| {
+                if error.kind() == io::ErrorKind::WouldBlock {
+                    return io::Error::new(io::ErrorKind::WouldBlock, "Kuvo Code is updating its link. Try again in a moment.");
+                }
+                error
+            }))
                 .await
                 .map_err(io::Error::other)??;
         let setup = self.setup.queue_setup();
