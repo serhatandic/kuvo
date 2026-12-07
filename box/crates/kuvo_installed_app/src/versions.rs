@@ -109,14 +109,18 @@ impl App {
     }
 
     /// Takes the other versions away: what isn't the one that opens, nor the one to go back to, nor
-    /// open now. (That one, and what can't go yet, goes the next time.)
-    pub fn tidy_versions(&self) {
+    /// open now, nor one to `keep` (asked by its folder's name). Whether nothing is left that should
+    /// go: one that's open or held goes another time.
+    pub fn tidy_versions(&self, keep: impl Fn(&str) -> bool) -> bool {
         let open = self.open_versions();
         let keeps = [self.current(), self.previous()].map(|version| version.map(|version| self.version_folder(&version)));
+        let mut tidy = true;
         for other in fs::read_dir(self.versions()).into_iter().flatten().flatten() {
-            if !keeps.contains(&Some(other.path())) && !open.contains(&other.file_name()) {
-                let _ = discard(&other.path());
+            let name = other.file_name();
+            if !keeps.contains(&Some(other.path())) && !keep(&name.to_string_lossy()) {
+                tidy &= !open.contains(&name) && discard(&other.path()).is_ok();
             }
         }
+        tidy
     }
 }

@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 
 /// A version that's being made ready by an update. (Not `.new`: a setup takes those away, and one that
 /// comes meanwhile isn't held up by what this has open.)
-const NEXT: &str = ".next";
+pub const NEXT: &str = ".next";
 /// In a version's folder, the sum of the pack it was made from: what says it's whole and which it is.
 const MADE_FROM: &str = "made-from";
 /// What stays free on the disk besides: agents work there too.
@@ -65,6 +65,8 @@ impl From<io::Error> for Problem {
 pub type Lacks = dyn Fn(&Path) -> io::Result<Option<String>> + Send + Sync;
 
 pub struct Place {
+    /// A test's home, whose updates it may cut short.
+    pub scratch: bool,
     pub home: Home,
     pub app: App,
     pub keys: Vec<String>,
@@ -80,6 +82,26 @@ impl Place {
     /// Whether `version` is ready here, made from `pack`.
     pub fn is_ready(&self, version: &str, pack: &AppPack) -> bool {
         self.app.program(version).is_some() && fs::read_to_string(self.app.version_folder(version).join(MADE_FROM)).is_ok_and(|from| from.trim() == pack.sha256)
+    }
+
+    /// Where the power goes, in a test: the box is gone at once at the step the test named, the once.
+    pub fn cut(&self, step: &str) {
+        let named = self.home.run().join("test-app-cut");
+        if self.scratch && fs::read_to_string(&named).is_ok_and(|cut| cut.trim() == step) {
+            let _ = fs::remove_file(named);
+            std::process::abort();
+        }
+    }
+
+    /// The free bytes where `folder` is, or what a test says there are.
+    fn free(&self, folder: &Path) -> io::Result<u64> {
+        let given = self.scratch.then(|| fs::read_to_string(self.home.run().join("test-app-free")).ok()).flatten();
+        given.and_then(|free| free.trim().parse().ok()).map_or_else(|| available_space(folder), Ok)
+    }
+
+    /// Whether an update made `version` ready here, from whichever pack.
+    pub fn is_made(&self, version: &str) -> bool {
+        self.app.version_folder(version).join(MADE_FROM).is_file()
     }
 
     /// Whether a setup, an install command or a removal is changing the app now.
@@ -106,6 +128,7 @@ pub async fn prepare(place: &Arc<Place>, target: &Arc<Target>) -> Result<(), Pro
         })
         .await?
     };
+    place.cut("unpacked");
     let tried = match made {
         Ok(()) => try_it(place, target, &next).await,
         Err(problem) => Err(problem),
@@ -180,7 +203,7 @@ fn begin_download(place: &Place, target: &Target, path: &Path) -> Result<(File, 
     let release = target.release.held(&place.home, &place.keys)?.map_or(0, |(pack, _)| pack.metadata().map_or(0, |pack| pack.len()) * 4);
     let needed = left + target.pack.unpacked + release + ROOM;
     for folder in [&folder, &place.app.versions()] {
-        let free = available_space(folder)?;
+        let free = place.free(folder)?;
         if free < needed {
             return Err(Problem::Said(format!("There isn’t enough space on this disk for Kuvo’s new version: {} MB more are needed. It goes on by itself once there is.", (needed - free).div_ceil(1_000_000))));
         }
@@ -363,6 +386,7 @@ fn put_in_place(place: &Place, target: &Target, next: &Path) -> Result<(), Probl
     }
     patiently(|| fs::rename(next, &whole))?;
     files::sync_parent(&whole)?;
+    place.cut("in its place");
     Ok(())
 }
 

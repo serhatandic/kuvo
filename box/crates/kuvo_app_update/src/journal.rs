@@ -31,6 +31,10 @@ pub struct Journal {
 pub struct Attempt {
     pub version: String,
     pub sha256: String,
+    /// The release of the box that tried. Another one's tries aren't counted: a box that was replaced
+    /// by its own update was only cut short, and what was wrong with it may be right by now.
+    #[serde(default)]
+    pub by: String,
     pub tries: u32,
     /// When the last one began (ms). Counted as it begins: a try that takes the box down with it isn't
     /// made again as soon as the box is back.

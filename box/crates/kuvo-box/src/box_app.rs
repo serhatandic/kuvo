@@ -77,9 +77,12 @@ impl App {
     }
 
     /// How this computer's app stands, as it's answered.
-    fn status(&self) -> Status {
+    async fn status(&self) -> Status {
         let mut status = mac_app::status(&self.home.run(), now());
-        let view = self.updates.as_ref().map(|updates| updates.view().borrow().clone());
+        let view = match &self.updates {
+            Some(updates) => Some(updates.now().await),
+            None => None,
+        };
         status.update = view.and_then(|view| {
             Some(Update {
                 installed: view.installed?,
@@ -169,7 +172,7 @@ pub async fn register(
             if app.updates.is_none() {
                 app.own_home()?;
             }
-            Ok(RouteReply::json::<200>(app.status()))
+            Ok(RouteReply::json::<200>(app.status().await))
         }
     });
     let registration = app.clone();
@@ -178,7 +181,7 @@ pub async fn register(
         async move {
             if let Some(updates) = app.updates.clone() {
                 app.opened(&updates, &call.request).await?;
-                return Ok(RouteReply::json::<200>(app.status()));
+                return Ok(RouteReply::json::<200>(app.status().await));
             }
             app.own_home()?;
             let origin = match call.request.caller {

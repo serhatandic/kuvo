@@ -41,6 +41,8 @@ pub struct View {
     pub said: Option<String>,
     /// A version is being made ready.
     pub preparing: bool,
+    /// It was looked at since the box began: until then nothing here is known.
+    pub looked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,6 +98,9 @@ enum Asked {
     Check,
 }
 
+/// How long an answer waits for a box that just began to look at the app.
+const LOOKS_FIRST: Duration = Duration::from_secs(5);
+
 /// The app's updates on this computer, at work for as long as this is held.
 pub struct Updates {
     asks: mpsc::Sender<Asked>,
@@ -114,8 +119,9 @@ impl Updates {
     /// program lacks on this computer. Nothing of it waits: the box goes on starting.
     pub fn start(home: &Home, lacks: Arc<Lacks>) -> io::Result<Option<Self>> {
         let Some(app) = app_of(home)? else { return Ok(None) };
-        let place = Arc::new(Place { home: home.clone(), app, keys: fleet::trusted_keys(home), lacks });
-        let timing = Timing::here(is_scratch(home)?);
+        let scratch = is_scratch(home)?;
+        let place = Arc::new(Place { scratch, home: home.clone(), app, keys: fleet::trusted_keys(home), lacks });
+        let timing = Timing::here(scratch);
         let (asks, asked) = mpsc::channel(8);
         let (says, view) = latest::channel(View::default());
         Ok(Some(Self { asks, view, task: tokio::spawn(run(place, timing, asked, says)) }))
@@ -134,6 +140,13 @@ impl Updates {
 
     pub fn view(&self) -> latest::Receiver<View> {
         self.view.clone()
+    }
+
+    /// How it stands. A box that just began looks first: that's waited for a moment, not for good.
+    pub async fn now(&self) -> View {
+        let mut view = self.view.clone();
+        let _ = tokio::time::timeout(LOOKS_FIRST, view.wait_for(|view| view.looked)).await;
+        view.borrow().clone()
     }
 }
 
@@ -163,22 +176,25 @@ async fn run(place: Arc<Place>, timing: Timing, mut asked: mpsc::Receiver<Asked>
             if let Some((target, done)) = came_out {
                 desk.prepared(&target, done);
             }
-            if let Some((version, id, heard)) = says_opened {
-                let _ = heard.send(desk.opened(version, id));
-            }
+            let taken = says_opened.map(|(version, id, heard)| (heard, desk.opened(version, id)));
             let round = desk.round(asks_now, busy);
-            (desk, round)
+            (desk, round, taken)
         })
         .await;
-        let round;
-        (desk, round) = match looked {
+        let (mut round, taken);
+        (desk, round, taken) = match looked {
             Ok(looked) => looked,
             Err(error) => {
                 eprintln!("Kuvo’s app isn’t updated until Kuvo starts again: {error}");
                 return;
             }
         };
+        round.view.looked = true;
         says.send_if_modified(|view| *view != round.view && { *view = round.view.clone(); true });
+        // (Answered once what it changes is said too.)
+        if let Some((heard, taken)) = taken {
+            let _ = heard.send(taken);
+        }
         if let Some(target) = round.prepare {
             let (place, wanted) = (place.clone(), target.clone());
             preparing = Some((target, Preparing(tokio::spawn(async move {

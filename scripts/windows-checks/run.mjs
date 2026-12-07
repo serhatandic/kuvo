@@ -91,6 +91,7 @@ if (kind !== "conformance") throw new Error("Only native conformance checks are 
       cwd: repo, stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env, KUVO_BOX_BIN: binary, KUVO_CONFORMANCE_AREA: area,
+        KUVO_CONFORMANCE_APP_BIN: path.join(repo, ".windows-checks", `kuvo-app-stand-in${native ? ".exe" : ""}`),
         KUVO_CONFORMANCE_BUN: "bun", KUVO_CONFORMANCE_AGENT_FIXTURE: "1",
         ...(fs.existsSync(path.join(repo, ".windows-checks", "bridge", "boxes.json")) ? { KUVO_CONFORMANCE_BRIDGE: path.join(repo, ".windows-checks", "bridge") } : {}),
         KUVO_CONFORMANCE_TAGGED_ROOT: path.join(repo, ".windows-checks", "tagged"),

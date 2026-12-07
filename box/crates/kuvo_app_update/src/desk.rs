@@ -27,11 +27,13 @@ use kuvo_store::now_ms;
 use crate::{
     Timing, View, Waiting,
     journal::{Attempt, Journal, Open, Refused, Trial},
-    prepare::{Place, Problem, Target},
+    prepare::{NEXT, Place, Problem, Target},
 };
 
 /// How soon something that's held now (the app's lock) is asked for again.
 const SOON: Duration = Duration::from_secs(2);
+/// How soon a version that's still open, or held, is tried to be taken away again.
+const HELD: Duration = Duration::from_secs(60);
 /// How often a version that's proving itself is looked at.
 const LOOKS: Duration = Duration::from_secs(1);
 /// The longest wait between two tries at making a version ready.
@@ -48,6 +50,8 @@ pub struct Desk {
     began: i64,
     watched: HashMap<(u32, u64), Watched>,
     looked: Instant,
+    /// Versions that are to go are still there.
+    untidy: bool,
     /// What the one before may have left undone was looked at.
     caught_up: bool,
     /// Why nothing could be done just now, for a person.
@@ -78,7 +82,7 @@ enum Verdict {
 impl Desk {
     pub fn new(place: Arc<Place>, timing: Timing) -> Self {
         let journal = Journal::read(&Journal::path(&place.app));
-        Self { place, timing, journal, began: now_ms(), watched: HashMap::new(), looked: Instant::now(), caught_up: false, trouble: None }
+        Self { place, timing, journal, began: now_ms(), watched: HashMap::new(), looked: Instant::now(), untidy: true, caught_up: false, trouble: None }
     }
 
     fn app(&self) -> &App {
@@ -166,9 +170,30 @@ impl Desk {
             self.caught_up = true;
             say_version(self.app());
         }
+        let next = if self.untidy { self.tidy(&current, preparing).map_or(next, |held| Some(next.map_or(held, |next| next.min(held)))) } else { next };
         self.looked = Instant::now();
         let view = self.view(preparing || prepare.is_some());
         Round { next, prepare, view }
+    }
+
+    /// Takes away the versions nobody needs; one that's open or held still is asked for again later. Some:
+    /// when.
+    fn tidy(&mut self, opened: &str, preparing: bool) -> Option<Duration> {
+        let current = self.app().current().unwrap_or_else(|| opened.to_owned());
+        let Ok(Some(_lock)) = self.place.app.lock(Duration::ZERO) else { return Some(SOON) };
+        // (One that's ready for the next switch stays, and what's being made ready now.)
+        let tidy = self.app().tidy_versions(|name| {
+            let whole = name.strip_suffix(NEXT);
+            whole.is_some() && preparing
+                || whole.is_none() && name.strip_prefix("v_").is_some_and(|version| order(version, &current) == Some(Ordering::Greater) && self.place.is_made(version) && !self.is_refused(version))
+        });
+        self.untidy = !tidy;
+        (!tidy).then_some(HELD)
+    }
+
+    /// Whether `version` isn't taken any more.
+    fn is_refused(&self, version: &str) -> bool {
+        self.journal.refused.as_ref().is_some_and(|refused| order(version, &refused.version) != Some(Ordering::Greater))
     }
 
     // MARK: A version that's proving itself
@@ -270,7 +295,9 @@ impl Desk {
         if self.app().current().as_deref() != Some(trial.version.as_str()) {
             return Ok(Some(Some(SOON)));
         }
+        self.place.cut("before it stays");
         self.app().select(&trial.version, None)?;
+        self.place.cut("after it stays");
         self.put_launcher(&trial.version);
         self.app().forget_openings()?;
         self.watched.clear();
@@ -278,7 +305,7 @@ impl Desk {
         self.journal.refused = None;
         self.journal.seen = Some(trial.version.clone());
         self.keep()?;
-        self.app().tidy_versions();
+        self.untidy = true;
         eprintln!("Kuvo’s app {} opened and stays.", trial.version);
         Ok(None)
     }
@@ -299,14 +326,16 @@ impl Desk {
         }
         // (It ends first: while it's there, opening Kuvo would only be handed to it.)
         self.end_openings(trial);
+        self.place.cut("before going back");
         self.app().select(&trial.from, None)?;
+        self.place.cut("after going back");
         say_version(self.app());
         self.app().forget_openings()?;
         self.watched.clear();
         self.journal.trial = None;
         self.journal.seen = Some(trial.from.clone());
         self.keep()?;
-        self.app().tidy_versions();
+        self.untidy = true;
         eprintln!("Kuvo’s app {} didn’t open here: it’s {} again.", trial.version, trial.from);
         Ok(Some(Some(Duration::ZERO)))
     }
@@ -356,8 +385,7 @@ impl Desk {
     fn wanted(&self, release: &Candidate, current: &str) -> Option<Target> {
         let version = release.version();
         let newer = |than: &str| order(version, than) == Some(Ordering::Greater);
-        let refused = self.journal.refused.as_ref().is_some_and(|refused| !newer(&refused.version));
-        (newer(current) && !refused).then_some(())?;
+        (newer(current) && !self.is_refused(version)).then_some(())?;
         Some(Target { version: version.to_owned(), pack: release.app()?, release: release.clone() })
     }
 
@@ -387,7 +415,8 @@ impl Desk {
         if preparing || self.place.is_ready(&target.version, &target.pack) {
             return Ok((None, None));
         }
-        let last = self.journal.attempt.take().filter(|last| last.version == target.version && last.sha256 == target.pack.sha256);
+        let by = running.version().to_owned();
+        let last = self.journal.attempt.take().filter(|last| last.version == target.version && last.sha256 == target.pack.sha256 && last.by == by);
         let tries = last.as_ref().map_or(0, |last| last.tries);
         if let Some(last) = &last
             && !now
@@ -403,7 +432,7 @@ impl Desk {
                 return Ok((Some(left), None));
             }
         }
-        self.journal.attempt = Some(Attempt { version: target.version.clone(), sha256: target.pack.sha256.clone(), tries: tries + 1, at: now_ms(), said: last.and_then(|last| last.said) });
+        self.journal.attempt = Some(Attempt { version: target.version.clone(), sha256: target.pack.sha256.clone(), by, tries: tries + 1, at: now_ms(), said: last.and_then(|last| last.said) });
         self.keep()?;
         Ok((None, Some(Arc::new(target))))
     }
@@ -421,11 +450,13 @@ impl Desk {
         self.journal.attempt = None;
         self.journal.trial = Some(Trial { version: target.version.clone(), from: from.clone(), at: now_ms(), proved: false, back: false });
         self.keep()?;
+        self.place.cut("before the switch");
         self.app().select(&target.version, Some(&from))?;
+        self.place.cut("after the switch");
         self.journal.seen = Some(target.version.clone());
         self.keep()?;
         say_version(self.app());
-        self.app().tidy_versions();
+        self.untidy = true;
         eprintln!("Kuvo’s app opens as {} from now on ({from} before).", target.version);
         Ok(None)
     }
@@ -441,7 +472,7 @@ impl Desk {
         });
         let held = self.journal.refused.as_ref().filter(|refused| !refused.by_hand);
         let said = held.map(|refused| format!("Kuvo {} didn’t open on this {}, so it went on with {}.", refused.version, kuvo_os::platform::KIND_NAME, refused.from));
-        View { installed, waiting, said: self.trouble.clone().or_else(|| self.journal.attempt.as_ref()?.said.clone()).or(said), preparing }
+        View { installed, waiting, said: self.trouble.clone().or_else(|| self.journal.attempt.as_ref()?.said.clone()).or(said), preparing, looked: true }
     }
 }
 

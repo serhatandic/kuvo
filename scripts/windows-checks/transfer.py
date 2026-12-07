@@ -76,6 +76,10 @@ def snapshot(output, root, runner, config, wsl, binary=None):
         if binary is not None:
             name = "kuvo-box" if wsl else "kuvo-box.exe"
             tar.add(binary, arcname=f".windows-checks/{name}", recursive=False)
+            # What stands in for the installed app (the app-updates area), where it was built too.
+            app = binary.with_name("kuvo-app-stand-in" + ("" if wsl else ".exe"))
+            if app.is_file():
+                tar.add(app, arcname=f".windows-checks/{app.name}", recursive=False)
             if not wsl:
                 dll = binary.with_name("libunwind.dll")
                 tar.add(dll, arcname=".windows-checks/libunwind.dll", recursive=False)
