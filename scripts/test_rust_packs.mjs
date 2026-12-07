@@ -99,6 +99,33 @@ test("native packs sign together with a separately signed stored bridge", t => {
   assert.equal(manifest.bridge, bridge);
   assert.equal(manifest.pack.sha256, manifest.packs["aarch64-apple-darwin"].sha256);
   for (const target of targets) assert.equal(manifest.packs[target].sha256, sum(path.join(release, `box-${version}-${target}.tar.gz`)));
+  // The installed apps, built round that release, are named in it afterwards; publishing keeps them.
+  const signed = path.join(release, "boxes.json"), again = (...args) => {
+    const said = run(process.execPath, ["scripts/sign-box.mjs", ...args], { KUVO_BOX_SIGNING_KEY: key });
+    const bytes = Buffer.from(JSON.parse(said).manifest, "base64");
+    assert.ok(crypto.verify(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), crypto.createPublicKey(privateKey), Buffer.from(JSON.parse(said).signature, "base64")));
+    fs.writeFileSync(signed, said);
+    return JSON.parse(bytes);
+  };
+  fs.writeFileSync(signed, JSON.stringify(record));
+  const apps = targets.filter(target => !target.includes("apple")).map(target => {
+    const folder = path.join(root, `app-${target}`);
+    const files = target.includes("windows") ? ["kuvo.exe", "launcher.exe"] : ["kuvo", "launcher", "kuvo.png", "box-release/kuvo-install"];
+    for (const name of files) {
+      fs.mkdirSync(path.dirname(path.join(folder, name)), { recursive: true });
+      fs.writeFileSync(path.join(folder, name), `${target} ${name}`);
+    }
+    fs.writeFileSync(path.join(folder, "built-from"), "not a part of it");
+    const pack = run(process.execPath, ["scripts/app-pack.mjs", target, version, folder, release]).trim();
+    assert.deepEqual(run("tar", ["-tzf", pack]).trim().split("\n"), files.map(name => path.basename(name)));
+    return { target, pack, unpacked: files.reduce((sum, name) => sum + `${target} ${name}`.length, 0) };
+  });
+  const { apps: named, ...rest } = again("--apps", signed, "https://test.invalid/v9", ...apps.map(app => app.pack));
+  assert.deepEqual(rest, manifest, "nothing else in it changes");
+  assert.deepEqual(named, Object.fromEntries(apps.map(({ target, pack, unpacked }) => [target, { url: `https://test.invalid/v9/app-${version}-${target}.tar.gz`, sha256: sum(pack), size: fs.statSync(pack).size, unpacked }])));
+  assert.deepEqual(again("--schedule", signed).apps, named);
+  fs.copyFileSync(apps[0].pack, path.join(release, `app-9.0.0-${apps[0].target}.tar.gz`));
+  assert.throws(() => again("--apps", signed, "https://test.invalid", path.join(release, `app-9.0.0-${apps[0].target}.tar.gz`)), /isn't an app of 9.0.0-beta.1/);
   // Drift one target's compatibility engine facts inside an otherwise valid archive.
   const windowsPack = path.join(release, `box-${version}-x86_64-pc-windows-gnullvm.tar.gz`);
   const before = fs.readFileSync(windowsPack);
