@@ -1,6 +1,6 @@
 # OpenCode: the computer's own installation
 
-Proposed, 4 December 2026. Extends [OpenCode as one more coding agent](opencode-agent.md).
+Built in December 2026; what follows is the plan it was built from. Extends [OpenCode as one more coding agent](opencode-agent.md).
 Today `kuvo_store::home::opencode_executable` picks the newest release in
 `~/.kuvo-code/engine/` (2.2.6 is the install floor, not a ceiling; lokum has 2.4.4).
 Kuvo's private XDG folders also separate its sign-ins from the terminal's.

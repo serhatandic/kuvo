@@ -1138,8 +1138,6 @@ and removals to it by peer mail, and the main checks the asker again before it s
 
 ## Windows box primitives (#699)
 
-The plan is in [windows.md](../docs/architecture/windows.md).
-
 - **WSL.** A WSL 2 box is a Linux box (Linux paths, process records, Unix sockets), which knows
   it's in WSL by the kernel release (`microsoft-standard`, `WSL2`). `kuvo/info`, `kuvo/computers`
   and peer announcements may carry `wsl: {version: 2, distro?, host?}` (`host`: the Windows

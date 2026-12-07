@@ -1,11 +1,10 @@
 # Updates that cannot get stuck
 
-**Decision (#5522, approved):** Update below the running box. Today the
-resident (`kuvo-box/src/updates.rs`) asks `kuvo_keeper` to fetch, stage and
-activate. The native keeper or Unix `kuvo-start` handles trials and rollback.
-The main chooses from the public signed feed, app and peer offers. Members
-follow its authenticated announcements or offer releases they find themselves.
-The relay carries mail, not the target. A broken resident strands the keeper.
+**Decision (#5522, approved):** Update below the running box. Each computer's
+own keeper (`kuvo_keeper`) fetches and stages the signed release from the feed,
+and switches by itself at the release's signed time. The native keeper or Unix
+`kuvo-start` handles trials and rollback. The resident (`kuvo-box/src/updates.rs`)
+only reports status. The relay carries mail, not the target.
 
 Past cases: missed switch (#5507, 68856aa9f); Outputs startup timeout (#5488,
 0b02947ad); Codex holder takeover (#5379, 3f8a62e2e; #5514, 9ad793438);

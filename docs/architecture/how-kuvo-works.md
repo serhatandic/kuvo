@@ -1,11 +1,9 @@
 # How Kuvo works
 
-Current on 22 November 2026, with source references updated for the Rust box.
 The remaining work from the November simplicity check is listed below.
-The Rust box treats OpenCode as an independently installed and updated coding agent; references
-to the engine in the TypeScript update path are historical compatibility only.
+OpenCode is one coding agent: the computer's own install, run through its server.
 
-Every computer runs the same **box**: the engine, the coding agents, their conversations, bots and
+Every computer runs the same **box**: the coding agents (OpenCode among them), their conversations, bots and
 wake-ups. Each box works on its own, with no client connected. One of them is the **main
 computer**, which alone decides what the whole setup shares. **Clients** (the desktop app, the menu
 bar) show what a box says and ask it to change things. Computers reach each other through
@@ -23,7 +21,7 @@ bar) show what a box says and ask it to change things. Computers reach each othe
 | Running agents | OpenCode runs provider-model sessions through its own installed program. The resident starts it on demand. The resident’s agent adapters run Claude Code, Codex, Cursor, Grok and Antigravity. Each agent's process runs under a **holder** of its own. A resident on its way out (an update, a release switch) lets go of every holder, at work or between turns, and never stops one; only the new resident attaches, and takes each up where it is. The tools relay keeps its port and keys, so a held agent's tools keep working. The box keeps each session's queue. | `box/crates/kuvo_agents`, `box/crates/kuvo_engine` |
 | How clients reach Kuvo | One process per computer (`kuvo-box serve --resident`) answers three ways: the local app over loopback HTTP (password in `run/serve.json`), SSH (`bin/kuvo-start route-to`, which runs `box route-to` on the native box and passes it to that process over a private socket), and the relay (Noise sessions). The app uses only local HTTP and the paired relay; the SSH route remains for older clients. All three go through one dispatcher. **Marked:** the split launch (`run` plus `serve --kept`) and the plain `box route` over SSH are still kept, with an engine-picking fallback only for older installations without the keeper launcher. | `box/crates/kuvo_server`, `box/crates/kuvo-box/src/serve.rs`; `gpui/kuvo_box/src/transport.rs`, `local.rs`, `ssh.rs` |
 | Getting between computers | Peer mail: messages encrypted with Noise between computers' keys, which the relay passes on without reading. A computer is added over SSH or with an installer code. Big things go as mail in parts: moves. | `relay/src/relay.ts`; `box/crates/kuvo_peers`, `box/crates/kuvo_setup` |
-| Keeping Kuvo running | The Rust keeper on every computer starts and watches the resident box. The resident schedules wake-ups and requests engine starts. Browser clients and tools start the browser when needed. On Linux an `@reboot` line starts it. On a Mac, Kuvo Helper starts it: a signed launch agent, which also holds Keychain access. | `box/crates/kuvo_keeper`, `box/crates/kuvo_setup`; `mac/helper/Sources/KuvoHelperKit/BoxHelper.swift` |
+| Keeping Kuvo running | The Rust keeper on every computer starts and watches the resident box. The resident schedules wake-ups and starts OpenCode on demand. Browser clients and tools start the browser when needed. On Linux an `@reboot` line starts it. On a Mac, Kuvo Helper starts it: a signed launch agent, which also holds Keychain access. | `box/crates/kuvo_keeper`, `box/crates/kuvo_setup`; `mac/helper/Sources/KuvoHelperKit/BoxHelper.swift` |
 | Stored data and formats | Everything is in `~/.kuvo-code`. Each kind of data is declared once, with its owner, backup and restore. Each file carries a format version. A change older builds can't read goes to a new path, so going back a version always works. **Marked:** a folder layout number, with 20 empty steps and 12 readiness checks, still sits beside this. | `box/crates/kuvo_store` |
 | Backups and wipe | A daily backup, and one before a wipe, each kept 30 days, to a disk or another computer, with restore. **Unlink + wipe** is one accepted removal: access ends at once, and the computer erases only after its backup and planned moves are verified. | `box/crates/kuvo_setup` |
 | Secrets | The vault. A Mac keeps values in the Keychain, through Kuvo Helper. Other computers keep them in encrypted files, whose key is in DPAPI on Windows and in a file only the box's account can read on Linux and a Mac without the Helper ([vault-08.md](vault-08.md)). Coding agents keep their own sign-ins where they always do. | `box/crates/kuvo_services/src/vault`; `mac/helper/Sources/KuvoHelperKit/HostKeychain.swift` |
@@ -111,7 +109,7 @@ current-model setup creation have landed. Letters still have their own peer loca
 
 Sparkle updates the installed desktop client. Each Rust keeper updates its computer independently.
 
-See [Kuvo on Windows](windows.md) for the WSL, native box and desktop plan.
+See [the app on Windows](windows-app.md) and [on Linux](linux-app.md).
 
 ### Update All
 

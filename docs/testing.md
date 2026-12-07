@@ -1,7 +1,7 @@
 # Writing tests in Kuvo Code
 
-Read this before writing a test. There are no AI review passes: the user tests by hand, and the
-tests are the only automated guard. A test is worth having only if it fails when the feature breaks
+Read this before writing a test. Tests are the main automated guard (an AI review runs only where
+a mistake could lose someone's data or break updates; the user tests by hand). A test is worth having only if it fails when the feature breaks
 for a user.
 
 Where tests live:
@@ -45,9 +45,9 @@ it as merged and not yet seen, not as fixed.
 
 ## 3. Use the real components
 
-Stub only what's outside or unpredictable: the network, the engine's HTTP API, SSH, a coding
+Stub only what's outside or unpredictable: the network, OpenCode's server, SSH, a coding
 agent's CLI, the clock. Everything of ours runs for real. The repo already has stand-ins for those:
-the scripted agent and stand-in engine in `protocol/conformance`, `kuvo::stand_in::StandIn` in Rust.
+the scripted agent and stand-in OpenCode in `protocol/conformance`, `kuvo::stand_in::StandIn` in Rust.
 
 - No mocks of our own modules.
 - Never assert that a stub returned what it was given. Assert what our code did with it.
@@ -63,7 +63,7 @@ still misses the real bug.
 
 Name it in plain words, as the user would describe it:
 
-- "a queued message survives a bridge restart and is delivered once"
+- "a queued message survives a box restart and is delivered once"
 - not "test_queue_2" or "handles restart correctly"
 
 A file opens with a short comment saying what it covers and what's real and what's a stand-in
@@ -97,7 +97,7 @@ cases that need several coincidences.
 
 ## 9. Every agent
 
-When behaviour differs per agent (Claude Code, Codex, Antigravity, Grok, Cursor, the engine), cover
+When behaviour differs per agent (Claude Code, Codex, Antigravity, Grok, Cursor, OpenCode), cover
 each kind, or say in the test file which can't apply and why. The same for Mac box versus Linux
 machine (route scenarios: `"only": "mac"` with a `"why"`).
 
@@ -108,7 +108,7 @@ nitpicks: shots cover looks, and a visual fix gets a look before and after.
 
 ## 11. Running
 
-Only what you changed and what uses it, never the full suite unless asked. Run them locally
+Only what you changed and what uses it, never the full suite (the lead runs the full ones before a beta). Run them locally
 through `scripts/heavy.sh` (the scripts below take its slots). Linux checks run on lokum,
 never hetzner; Windows checks use `scripts/windows-box-check.sh --conformance`.
 

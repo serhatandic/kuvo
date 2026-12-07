@@ -1,15 +1,15 @@
 # Where each change is documented
 
-**Parked**: the website and its docs get no changes and no docs branches until the user says go.
-When they resume, this is the rule: a change that affects what users see, run or rely on isn't done
-until the docs in `../kuvo-web` match it.
+The website and its docs (`../kuvo-web`) change only in tasks about them, and are deployed only on
+the user's word. In any other task, a change that affects what users see, run or rely on isn't done
+until you've said which pages need it.
 
-- Update them in the same task. Before reporting, check the pages mapped below for the files you
-  touched and say which you updated, or that none needed it.
+- Before reporting, check the pages mapped below for the files you touched and say which need
+  updating, or that none do. Edit them only in a task about the site.
 - Document only what you confirmed in the code; where they disagree, the code wins: fix the docs
   and say so.
-- Commit kuvo-web separately, saying what changed for users. Pushing it deploys kuvo.run: only
-  when the user says so.
+- In a site task, commit kuvo-web separately, saying what changed for users. Pushing it deploys
+  kuvo.run: only when the user says so.
 - Set `updated:` to today on every page you change. Keep docs short: what people do and see, no
   internals, no exact limits or tables the app already labels.
 
@@ -26,7 +26,7 @@ All paths on the right are in `../kuvo-web`.
 | `gpui/` (desktop app: areas, conversations, settings and box connection) | `src/content/docs/code/sessions.md`, `work-queue.md`, `machines.md`, `settings.md`, `privacy.md`, `installation.md`, `shortcuts.md`; this repo’s `README.md` and `gpui/README.md` |
 | `box/resources/browser/`, `box/crates/kuvo_services/src/browser/`, `scripts/browser-runtime.py` (the browser on every box: its keeper, tools, live view, the box's own setup of it) | `src/content/docs/code/machines.md`, `browsing.md` (local and remote browser), `panel.md`, `privacy.md` (what it keeps in `~/.kuvo-code`, Chrome for Testing and Rocky Linux downloads), `uninstall.md`, `shortcuts.md`; this repo's `CONTRIBUTING.md` (The box browser) |
 | `box/resources/catalogs/` (the integrations and popular MCP servers a release carries), `box/resources/keeper/kuvo-npx` (integrations, their keys, `kuvo-npx`) | `src/content/docs/code/integrations.md`, `privacy.md` (keys, the `integrations` folder, connections), `uninstall.md` (Keychain items), `architecture.md` (third-party pieces), `settings.md` |
-| `box/resources/install/kuvo-install`, `box/crates/kuvo-box/src/install_*.rs`, `box/crates/kuvo_setup` (a computer's first box installed from the release an app carries; a Mac's box's own relay and "Let my devices connect") | `src/content/docs/code/privacy.md` (`~/.kuvo-code/updates/install`, the engine download from npm, the relay), `uninstall.md` (the `@reboot` line and launch agent, `trash/earlier-box-*`), `installation.md` and `troubleshooting.md` (GPUI invokes this installer from `gpui/kuvo/src/launch.rs`) |
+| `box/resources/install/kuvo-install`, `box/crates/kuvo-box/src/install_*.rs`, `box/crates/kuvo_setup` (a computer's first box installed from the release an app carries; a Mac's box's own relay and "Let my devices connect") | `src/content/docs/code/privacy.md` (`~/.kuvo-code/updates/install`, the relay), `uninstall.md` (the `@reboot` line and launch agent, `trash/earlier-box-*`), `installation.md` and `troubleshooting.md` (GPUI invokes this installer from `gpui/kuvo/src/launch.rs`) |
 | Files, folders, defaults or website data Kuvo Code creates on the user's Mac | `src/content/docs/code/privacy.md`, `uninstall.md`, `troubleshooting.md` |
 | `scripts/icon.py`, `mac/AppIcon.icon` (the app icon) | `public/code/icon.png`, `icon-dark.png`, `public/code/apple-touch-icon.png` and `public/code/og.jpg` (redraw with `python3 scripts/og-image.py code`) must show the same mark, and so must this repo's `docs/images/icon.png` (the README) |
 | The version number | `src/lib/site.ts` (`code.version`), and `CHANGELOG.md` here |

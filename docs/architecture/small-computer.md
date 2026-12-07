@@ -1,8 +1,8 @@
 # Kuvo on a small computer
 
-The resident owns the box's local services. The keeper and coding-agents
-bridge stay available with it. A session, a due wake-up or an engine-backed
-operation that actually uses OpenCode can start it. On the Rust box, OpenCode
+The resident owns the box's local services. The keeper and the coding-agent
+holders stay available with it. A session, a due wake-up or an operation
+that actually uses OpenCode can start it. On the Rust box, OpenCode
 parks about three minutes after its last conversation becomes idle. Ordinary
 lists, settings, usage and model pickers neither start it nor prolong its idle
 deadline. An explicit OpenCode provider discovery or sign-in can start it,
@@ -10,13 +10,10 @@ and a turn or question keeps it running until the work is done.
 Chrome starts when a browser tool or view needs it and closes after ten idle
 minutes, even if an agent's MCP connection remains open.
 
-Run `scripts/small-computer-check.sh` from the checkout after rebuilding the
-bundles. It uses lokum-local by default and runs Debian 13 with `--cpus=2`,
-`--memory=2g` and swap disabled. It mounts only a copy of the build and an
-empty test home. The host's installed OpenCode binary is copied without its
-settings, data or credentials. `HOST` and `ENGINE` can name a different Docker
-host and binary. The check measures five minutes of idle, then completes one
-turn and two concurrent turns on OpenCode Zen's free `opencode/big-pickle`.
+The numbers below were measured on Debian 13 in a container with `--cpus=2`,
+`--memory=2g` and swap disabled, an empty test home and a copy of OpenCode:
+five minutes of idle, then one turn and two concurrent turns on OpenCode Zen's
+free `opencode/big-pickle`.
 
 The idle budget is 300 MiB of peak summed PSS and 5% of one CPU core averaged
 over the five minutes. PSS divides shared pages among the processes mapping
@@ -24,10 +21,6 @@ them. RSS is recorded for comparison. The Docker cgroup CPU reading includes
 short-lived upkeep jobs and the sampler itself. Per-process memory is taken
 at the same instant as the corresponding total peak. The sampler and Docker
 init are excluded from the memory total.
-
-To collect numbers on a previous revision, run
-`REVISION=543b69ae7 scripts/small-computer-check.sh --measure`. The same
-scenario runs without enforcing the budget.
 
 ## Lokum measurements
 
@@ -40,9 +33,9 @@ Measured on November 22, 2026 with OpenCode 2.2.6. The baseline was
 | One free-model turn | 647.5 MiB | 896.4 MiB | 39.13% | 143.21% |
 | Two concurrent free-model turns | 672.2 MiB | 690.2 MiB | 61.57% | 59.07% |
 
-The single-turn run includes the resident build's cold engine start. At that
+The single-turn run includes the resident build's cold OpenCode start. At that
 peak, two temporary tool-metadata commands contributed about 241 MiB PSS.
-The baseline already had a warm engine. Both concurrent-turn runs used a warm engine.
+The baseline already had a warm OpenCode. Both concurrent-turn runs used a warm one.
 
 Per-process readings are RSS / PSS in MiB, taken at each scenario's total peak.
 

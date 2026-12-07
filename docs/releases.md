@@ -2,7 +2,7 @@
 
 CLAUDE.md points here. See `CONTRIBUTING.md` for build and changelog instructions.
 
-- **One release path:** build the staged Rust programs with `scripts/rust-release.sh`, then package, sign and serve updates with `scripts/heavy.sh mac-build scripts/private-feed.sh build <version>`. This is the local private feed, not a public publication. Tags and public publication require the user's word; there is no automated public release path.
+- **One release path, made locally (there is no CI):** build the staged Rust programs with `scripts/rust-release.sh`, then package, sign and serve updates with `scripts/heavy.sh mac-build scripts/private-feed.sh build <version>`. This is the local private feed, not a public publication. Tags and public publication require the user's word; there is no automated public release path.
 - The private feed signs the app and its helper with the local Apple Development identity, signs the box manifest with the box release key in the login Keychain, and signs the disk image's Sparkle feed item with the private feed's own key. Use `scripts/set-box-key.sh [key.pem]` to provision the existing pinned box key locally if needed. See the private feed script's usage for setup and serving.
 - **The private feed's Rust programs** (`scripts/private-feed.sh build`, for local updates) come only from `scripts/rust-release.sh <version> <bridge>`: all six built on the Mac from one clean commit, each checked to carry that commit and be its system's, then staged in `~/.kuvo-code-build/rust-release/<version>/`; it stages nothing on a mismatch and never replaces a staged version. Never stage programs by hand: beta.51–53 shipped the same Linux, Intel Mac and Windows programs. `scripts/rust-release.sh dry-run <bridge>` proves it in a temporary folder.
 - Keep release compilers, cross-build wrappers, staged releases and developer reference copies in
@@ -16,8 +16,8 @@ CLAUDE.md points here. See `CONTRIBUTING.md` for build and changelog instruction
   path `BUILD_HOME` to select another developer folder.
 - Rust release self-tests run `kuvo-box selftest` on each runnable target. Do not download or
   advance an OpenCode version with a Kuvo release. Keep the historical engine metadata unchanged
-  in the compatibility pack and signed manifest until both older Rust readers and the
-  TypeScript bridge are retired; those versions still need it to update here. Fresh and current
+  in the compatibility pack and signed manifest until older Rust readers and the
+  stored bridge pack are retired; those versions still need it to update here. Fresh and current
   Rust boxes install OpenCode separately in Accounts. The historical Mac import migrates its
   known database schema without starting OpenCode.
 - **Windows:** `scripts/build-desktop-pc.sh` builds `KuvoSetup-x64.exe` and `KuvoSetup-arm64.exe` on the Windows build host from the app and the signed box release it carries. Before a release, `scripts/desktop-pc/test-windows-setup.sh` (given it and a newer setup, which it needs to test updating) installs, updates and uninstalls that very file in a Windows account made for the run ([the app on Windows](architecture/windows-app.md)).
