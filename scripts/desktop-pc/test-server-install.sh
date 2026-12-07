@@ -57,7 +57,7 @@ echo '  stopped, and started again by the script'
 # (What a computer that lost its power leaves: numbers that are other programs' by now.)
 crontab -u sam -r; for each in box.pid keeper-updater-owner serve.json; do ! number=$(note "$each") || kill "$number" || true; done
 for _ in {1..60}; do runs || break; sleep .5; done; ! runs || fail 'it didn’t stop'
-as sam sh -c "echo $$ > '$home/.kuvo-code/run/agents.pid'"
+as sam sh -c "echo $$ > '$home/.kuvo-code/run/link.pid'"
 run lost-power -- --server; said 'is running on this server'; runs || fail 'it said it runs, and it doesn’t'; listed connected
 echo '  started again after its power was lost'
 as sam sh -c "echo kept > '$home/.kuvo-code/box/my-settings'"

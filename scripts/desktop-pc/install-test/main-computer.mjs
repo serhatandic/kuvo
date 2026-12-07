@@ -26,9 +26,10 @@ const setup = (await ask("GET", "kuvo/setup")).json;
 const code = async () => {
   const invite = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
   if (invite.status !== 201) throw new Error(invite.text);
+  // (It goes on the relay once there's a code to answer for.)
+  await until(() => leases.leaseFor(setup.setup), "The main computer never claimed its setup on the relay.");
   write("code", `${invite.json.code}\n`);
 };
-await until(() => leases.leaseFor(setup.setup), "The main computer never claimed its setup on the relay.");
 await code();
 while (!ending) {
   if (!fs.existsSync(path.join(folder, "code"))) await code();
