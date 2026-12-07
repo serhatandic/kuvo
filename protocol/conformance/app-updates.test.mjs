@@ -164,7 +164,8 @@ for (const [name, wrong, words, fix] of [
     const tries = pc.app.journal().attempt.tries;
     // A box that's started again and again doesn't begin it again each time.
     const asked = pc.feed.times("/app-0.8.1.tar.gz");
-    assert.ok(asked <= 3, `asked for a few times, not over and over: ${asked}`);
+    // (Three times by the box before the switch, and three by the one after it.)
+    assert.ok(asked <= 6, `asked for a few times, not over and over: ${asked}`);
     await pc.powerGoes();
     pc.start();
     const again = await pc.on("0.8.1");

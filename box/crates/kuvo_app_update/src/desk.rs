@@ -261,6 +261,13 @@ impl Desk {
             self.keep()?;
             return Ok(Some(Some(Duration::ZERO)));
         }
+        // (Left by one that was cut short as it went back.)
+        if self.app().names_previous() && self.app().program(current).is_some() {
+            let Some(_lock) = self.place.app.lock(Duration::ZERO)? else { return Ok(Some(Some(SOON))) };
+            if self.app().current().as_deref() == Some(current) {
+                self.app().select(current, None)?;
+            }
+        }
         if let Some(seen) = &self.journal.seen
             && order(current, seen) == Some(Ordering::Less)
         {

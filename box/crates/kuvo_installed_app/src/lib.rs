@@ -135,6 +135,11 @@ impl App {
         self.selected(PREVIOUS).filter(|previous| self.current().as_ref() != Some(previous))
     }
 
+    /// Whether a version before it is named, also one that says nothing ([`Self::previous`]).
+    pub fn names_previous(&self) -> bool {
+        self.folder.join(PREVIOUS).exists()
+    }
+
     fn selected(&self, name: &str) -> Option<String> {
         let text = fs::read_to_string(self.folder.join(name)).ok()?;
         let version = text.trim().strip_prefix("v_")?;
