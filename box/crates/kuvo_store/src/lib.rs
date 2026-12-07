@@ -52,3 +52,5 @@ pub mod vault_ssh;
 pub mod skills;
 
 pub mod opencode;
+
+pub mod secret_places;

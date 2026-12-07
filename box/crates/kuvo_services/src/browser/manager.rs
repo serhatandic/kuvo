@@ -124,6 +124,8 @@ struct Living {
     changed: Notify,
     events: broadcast::Sender<Value>,
     file_rules: Mutex<HashMap<String, Access>>,
+    /// Kuvo's own secret places, which this browser never opens (#5588).
+    secret_places: kuvo_store::secret_places::SecretPlaces,
     download_folder: PathBuf,
     captures: Mutex<HashMap<view::ViewKey, std::sync::Weak<AsyncMutex<view::Capture>>>>,
     _profile_lock: Arc<kuvo_store::locks::OwnedLock>,
@@ -283,9 +285,11 @@ impl Living {
                     .as_bytes(),
             );
         }
+        let secret_places = kuvo_store::secret_places::SecretPlaces::of(&home);
         let live = Arc::new(Self {
             pipe,
             passkey_event,
+            secret_places,
             home,
             config,
             engine,
@@ -318,6 +322,13 @@ impl Living {
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         if let Some(live) = follow.upgrade() {
                             let _ = live.refresh_targets().await;
+                            // A file request held in what was missed would wait for good: let go
+                            // of what's held, and hold what comes next again.
+                            let sessions: Vec<String> = live.tabs.lock().await.attached.values().cloned().collect();
+                            for session in sessions {
+                                let _ = live.pipe.call("Fetch.disable", json!({}), Some(&session)).await;
+                                let _ = live.hold_files(&session).await;
+                            }
                         } else {
                             break;
                         }
@@ -404,6 +415,13 @@ impl Living {
         state.targets = targets.clone();
         Ok(targets)
     }
+    /// Holds each `file://` request of page or frame `session` for a look (`Fetch.requestPaused`).
+    async fn hold_files(&self, session: &str) -> io::Result<()> {
+        self.pipe
+            .call("Fetch.enable", json!({"patterns":[{"urlPattern":"file://*"}]}), Some(session))
+            .await
+            .map(drop)
+    }
     async fn attach(&self, target: &str) -> io::Result<Page> {
         let mut tabs = self.tabs.lock().await;
         let session = if let Some(id) = tabs.attached.get(target) {
@@ -434,6 +452,16 @@ impl Living {
                     Some(&id),
                 )
                 .await?;
+            // Every file it loads is looked at first (`Fetch.requestPaused`): Kuvo's own secret
+            // files are never opened, by a link or a redirect either (#5588). A tab a page opened
+            // (`target=_blank`) may have loaded a file, or what it frames, before it was attached:
+            // loaded again, each is looked at like any other.
+            self.hold_files(&id).await?;
+            if let Ok(info) = self.pipe.call("Target.getTargetInfo", json!({"targetId":target}), None).await
+                && info["targetInfo"]["url"].as_str().and_then(|url| url::Url::parse(url).ok()).is_some_and(|url| url.scheme() == "file")
+            {
+                self.pipe.call("Page.reload", json!({}), Some(&id)).await?;
+            }
             self.install_passkeys(&id).await?;
             tabs.attached.insert(target.to_owned(), id.clone());
             id
@@ -653,6 +681,7 @@ impl Living {
                             .pipe
                             .call("Page.enable", json!({}), Some(session))
                             .await;
+                        let _ = self.hold_files(session).await;
                         let _ = self.install_passkeys(session).await;
                     }
                     if event.params["waitingForDebugger"] == true {
@@ -827,29 +856,39 @@ impl Living {
                 let Some(session) = event.session_id else {
                     return;
                 };
-                let file = self
+                let address = event.params["request"]["url"].as_str().unwrap_or_default();
+                let file = url::Url::parse(address).ok().and_then(|url| access::file_path_of(&url));
+                // (A frame's request is noted on its page.)
+                let target = target.or(frame_page);
+                let request = event.params["requestId"].clone();
+                let outside = self
                     .file_rules
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .get(&session)
-                    .and_then(|rules| {
-                        event.params["request"]["url"]
-                            .as_str()
-                            .and_then(|url| rules.outside(url))
-                    });
-                let (method, params) = if let Some(file) = file {
+                    .and_then(|rules| rules.outside(address));
+                // One of Kuvo's own secret files: never opened, whoever asked (a person, an agent in
+                // any mode, a link or a redirect); the page says why in its place.
+                let (method, params) = if let Some(file) = file.as_ref().filter(|file| self.secret_places.holds(file)) {
+                    let shown = file.to_string_lossy().into_owned();
+                    if let Some(target) = target {
+                        self.tabs.lock().await.notes.entry(target).or_default().push(access::secret_note(&shown));
+                    }
+                    use base64::Engine as _;
+                    (
+                        "Fetch.fulfillRequest",
+                        json!({"requestId":request,"responseCode":200,"responseHeaders":[{"name":"Content-Type","value":"text/html; charset=utf-8"}],"body":base64::engine::general_purpose::STANDARD.encode(access::secret_page(&shown))}),
+                    )
+                } else if let Some(file) = outside {
                     if let Some(target) = target {
                         self.tabs.lock().await.notes.entry(target).or_default().push(format!("Not loaded: {file}, outside this conversation's folder; this session asks before reading files elsewhere."));
                     }
                     (
                         "Fetch.failRequest",
-                        json!({"requestId":event.params["requestId"],"errorReason":"BlockedByClient"}),
+                        json!({"requestId":request,"errorReason":"BlockedByClient"}),
                     )
                 } else {
-                    (
-                        "Fetch.continueRequest",
-                        json!({"requestId":event.params["requestId"]}),
-                    )
+                    ("Fetch.continueRequest", json!({"requestId":request}))
                 };
                 let _ = self.pipe.call(method, params, Some(&session)).await;
             }

@@ -75,7 +75,7 @@ fn clear_in(files: &Files, mac_helper: bool) -> io::Result<()> {
         }
     }
     let agents = root.join("agents");
-    for each in ["claude", "codex", "grok", "cursor", "antigravity"] {
+    for each in kuvo_store::secret_places::AGENTS_WITH_SIGN_INS.iter().copied() {
         let folder = agents.join(each);
         if mac_helper && kuvo_os::platform::ON_MAC && each == "claude" && metadata(&folder)?.is_some() {
             return Err(io::Error::other("unlink needs the Mac credential helper"));
@@ -163,14 +163,9 @@ fn clear_agent(root: &Path, folder: &Path, claude_root: bool) -> io::Result<()> 
             clear_agent(root, &path, false)?;
         } else if name.to_str().is_some_and(|name| {
             name.starts_with(".auth-")
-                || [
-                    ".credentials.json",
-                    "auth.json",
-                    "acp_token.json",
-                    "oauth-token.json",
-                ]
-                .iter()
-                .any(|file| starts_with_file(name, file))
+                || kuvo_store::secret_places::AGENT_SIGN_IN_FILES
+                    .iter()
+                    .any(|file| starts_with_file(name, file))
         }) {
             remove_file_synced(&path)?;
         }

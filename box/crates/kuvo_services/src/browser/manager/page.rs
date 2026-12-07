@@ -91,7 +91,7 @@ fn expand(input: &str) -> PathBuf {
         PathBuf::from(input)
     }
 }
-fn outside_note(file: &str) -> String {
+pub(super) fn outside_note(file: &str) -> String {
     format!(
         "Not opened: {file} is outside this conversation's folder, and this session asks before reading files elsewhere. Ask the user first; if they agree, copy it into the folder (a command, which asks them) and open it there."
     )
@@ -245,26 +245,13 @@ impl Guard {
             enabled,
         }
     }
+    /// (Every page's `file://` requests are already held for a look, from when it's attached:
+    /// this conversation's rules now apply to them too.)
     async fn enable(&self) -> io::Result<()> {
-        if self.enabled {
-            self.live
-                .pipe
-                .call(
-                    "Fetch.enable",
-                    json!({"patterns":[{"urlPattern":"file://*"}]}),
-                    Some(&self.session),
-                )
-                .await?;
-        }
         Ok(())
     }
     async fn close(&mut self) {
         if self.enabled {
-            let _ = self
-                .live
-                .pipe
-                .call("Fetch.disable", json!({}), Some(&self.session))
-                .await;
             self.live
                 .file_rules
                 .lock()
@@ -277,18 +264,11 @@ impl Guard {
 impl Drop for Guard {
     fn drop(&mut self) {
         if self.enabled {
-            let live = self.live.clone();
-            let session = self.session.clone();
-            tokio::spawn(async move {
-                let _ = live
-                    .pipe
-                    .call("Fetch.disable", json!({}), Some(&session))
-                    .await;
-                live.file_rules
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&session);
-            });
+            self.live
+                .file_rules
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.session);
         }
     }
 }
@@ -450,7 +430,7 @@ impl<'a> Context<'a> {
             return "The browser is empty. Use browser_navigate to open a page.".into();
         }
         if let Some(file) = self.rights.outside(&address) {
-            return outside_note(&file);
+            return self.rights.refusal(&file);
         }
         let handlers = self
             .live
@@ -620,8 +600,8 @@ fn no_answer(answer: &Value, what: &str) -> String {
 fn describe(target: &Target, rights: &Access) -> String {
     if empty(&target.url) {
         "New tab — empty".into()
-    } else if rights.outside(&target.url).is_some() {
-        "A file outside this conversation's folder".into()
+    } else if let Some(file) = rights.outside(&target.url) {
+        if rights.is_secret(&file) { "One of Kuvo’s own private files, not opened".into() } else { "A file outside this conversation's folder".into() }
     } else {
         format!(
             "{} — {}",
