@@ -11,6 +11,7 @@ set -euo pipefail
     echo 'ARM64 provisioning expects the Ubuntu 22.04 build distro.' >&2
     exit 1
 }
+# (None that takes the x64 one's place, which the x64 build uses: apt is told to remove nothing.)
 packages=(
     gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu
     pkg-config qemu-user
@@ -23,7 +24,7 @@ packages=(
     libxcb-util-dev:arm64 libxcb-cursor-dev:arm64
     libxkbcommon-dev:arm64 libxkbcommon-x11-dev:arm64 libwayland-dev:arm64
     libvulkan-dev:arm64 libegl1-mesa-dev:arm64 libgl1-mesa-dev:arm64
-    libasound2-dev:arm64 libdbus-1-dev:arm64 libsecret-1-dev:arm64
+    libasound2-dev:arm64 libdbus-1-dev:arm64
 )
 missing=()
 for package in "${packages[@]}"; do
