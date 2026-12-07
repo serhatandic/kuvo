@@ -119,7 +119,7 @@ If the review page is incomplete, reviewer and approval count are omitted.
 GraphQL points and response sizes can increase; request counts do not. Local Git
 reads and filesystem watches do not send anything to GitHub.
 
-The older TypeScript `sessions.glance` additional account, waiting and local
+The older `sessions.glance` additional account, waiting and local
 diff facts are not being reintroduced as a separate route: those facts are
 already served independently. The original PR size, state and check counts
-are retained, with the fields above added. No TS box behaviour changes.
+are retained, with the fields above added.

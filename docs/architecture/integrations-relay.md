@@ -38,8 +38,8 @@ conversation's authenticated loopback HTTP connection.
   notification. An atomic change to the connected-app index (add, sign in, sign out, remove,
   rejected credential) invalidates the catalog and notifies the connected clients.
 - An OpenCode shared MCP connection can list before a conversation is known. Its calls carry
-  the engine's native session ID in request metadata; the resident resolves that ID in the
-  running engine before applying folder scope. A call with an unresolved scope is refused.
+  OpenCode's native session ID in request metadata; the resident resolves that ID in the
+  running OpenCode before applying folder scope. A call with an unresolved scope is refused.
   Other agents use their authenticated conversation key and its owning folder. Blocks on the
   original Marketplace server or tool name still apply, including calls through the generic tool.
 - Marketplace's former settings projection is retired only if the entry matches the recorded

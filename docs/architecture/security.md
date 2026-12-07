@@ -27,7 +27,7 @@ container caps, backups) live in `relay/nginx/`, `account/nginx/` and the compos
 | 11 | Account: `/v1/admin` is on the internet behind one bearer key | Medium | Cloudflare Access (free, email one-time pin) in front of `/v1/admin` | In the server steps |
 | 12 | Account restore copied the database in as root; the service (uid 1000) couldn't write it | Low | Restore as the container's user; drilled in `account/test/ops.test.ts` | Done |
 | 13 | Box: SSH add trusts a new host's key on first use | Low | Already so: `accept-new` only probes into a scratch file; the add shows the fingerprint and waits for Trust (conformance `ssh-adding`) | Done |
-| 14 | Box: the app's line read a whole body with no size cap; needs the token | Low | 64 MB, refused with why (413) before or while reading | Done; the TypeScript box has it too (`box/src/link/server/serve.ts:57`), until 0.8 |
+| 14 | Box: the app's line read a whole body with no size cap; needs the token | Low | 64 MB, refused with why (413) before or while reading | Done |
 | 15 | Updates: one pinned signing key for every computer | Medium | A second, offline key pinned now (below) | Code ready; offline public key must be filled before release |
 | 16 | Rented computers: isolation rests on boat enforcing each machine's allowlist and inbound policy on the host. Unverified: whether boat matches allowlisted names by IP, SNI or Host (names on Cloudflare or Fastly could then open every site there, or front api.kuvo.run), whether port 25 is closed, and whether machines share outbound addresses (shared per-address limits on the relay and broker) | High (until checked) | Built: a names-only allowlist that refuses IPs, `*` and the account API's name; the broker host passes only claim and heartbeat; the service and nginx refuse those routes elsewhere. To do: the checks in `account/README.md`, "Isolation", on boat itself before sales | #5065 acceptance |
 | 17 | Downloads: GitHub and Vercel accounts are the root of trust for a first install | Medium | Hardware-key 2FA on both, and on the domain registrar; signed or notarized installers on every system; checksums signed with the release key | Open |
@@ -63,7 +63,7 @@ computers.
 - **Kuvo's browser.** It never opens Kuvo's own secret files by `file://`, also through a link on
   a page, a redirect or a shortcut (a symbolic link), whatever the conversation's mode: the vault,
   `run/` (the app's line password, the link's keys), the desktop app's pairing identity, the
-  sign-ins Kuvo keeps for agent accounts you added and the engine's, integration and bot keys, and
+  sign-ins Kuvo keeps for agent accounts you added and OpenCode's, integration and bot keys, and
   the browser's own profile (`box/crates/kuvo_store/src/secret_places.rs`, compared on the real
   path and on the disk, so another spelling of the same folder is the same place). The page in
   its place says why. Not covered: an agent's own first sign-in outside Kuvo's folder (`~/.claude`,
@@ -91,7 +91,7 @@ offline key lets a newer release replace it without a reinstall.
   key), keeps the private half offline in two places, and hands over only the public half.
 - **Pinning:** all Rust release verification paths use the same pins, including offline media,
   repair, the feed, peer offers and SSH installation. The envelope names its key, so the feed is
-  unchanged. Tests sign with throwaway keys. The frozen TypeScript bridge keeps its original key;
+  unchanged. Tests sign with throwaway keys. The stored bridge pack keeps its original key;
   finish the switch to Rust using that key before relying on offline rotation.
 - **Use:** releases stay signed with the release key. The offline key signs only a rotation: a
   newer release pinning a new release key beside the offline key. A new offline key is pinned the

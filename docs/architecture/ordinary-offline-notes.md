@@ -47,7 +47,7 @@ budget, including hunk provenance. A single large head stays readable. Retired
 base drafts can be recovered from the serving Box after a restart. Deleting a
 session note compacts its snapshots and choices to a tombstone with its receipts.
 The Work Queue uses its existing item deletion and compact fence. Deleting an
-entire engine or bridge session is a separate operation. If its backend cannot
+entire OpenCode or coding-agent session is a separate operation. If its backend cannot
 confirm that session, its note route holds the edit for the owner.
 
 The session note file is selected by the backup inventory under the session's
