@@ -685,6 +685,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "asking", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // What the box asks itself: an item from the vault.
     Screen { slug: "asking-vault", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // A command a bot runs with vault items: one card for the command and its items (#5655).
+    Screen { slug: "asking-vault-run", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-vault-run-long", width: 1280., height: 900., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-vault-run-mode", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "question", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "narrow", width: 860., height: 760., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "steps", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[("msg_s2", 2), ("msg_s5", 2), ("msg_s5", 4)], search: None, walks: 0, attach: &[], panel: None },
@@ -5267,6 +5271,9 @@ fn main() -> anyhow::Result<()> {
             stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission(), second]);
             if screen.slug == "asking-vault" {
                 stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask()]);
+            }
+            if screen.slug.starts_with("asking-vault-run") {
+                stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_run_ask(screen.slug.ends_with("-long"), !screen.slug.ends_with("-mode"))]);
             }
             // One computer turned down a change held for it, in its words.
             // A queue with many more labels than a menu shows at once.

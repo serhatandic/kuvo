@@ -102,11 +102,18 @@ impl AnswerRow {
     }
 }
 
-/// The answers this app offers for what the box asks itself: all of its choices but those that
-/// make a grant (`confirm`), which a client makes sure is you first, and this one can't ask for
-/// Touch ID yet.
+/// The answers this app offers for what the box asks itself: all of its choices. One that makes a
+/// grant (`confirm`, Always Allow) first makes sure it's you, as showing a saved value does.
 pub fn offered(choices: &[Choice]) -> Vec<Choice> {
-    choices.iter().filter(|choice| !choice.confirm).cloned().collect()
+    choices.to_vec()
+}
+
+/// What macOS's "Kuvo is trying to …" says for a grant: the choice's own words, lowercased
+/// ("always allow Scout to use “Deploy notes”").
+fn grant_reason(choice: &Choice) -> String {
+    let words = choice.spoken.clone().or_else(|| choice.help.clone()).unwrap_or_else(|| "allow it from now on".into());
+    let mut chars = words.chars();
+    chars.next().map(|first| first.to_lowercase().chain(chars).collect()).unwrap_or(words)
 }
 
 pub struct AskCard {
@@ -124,6 +131,10 @@ pub struct AskCard {
     /// own answer. Open while it shows.
     words: Entity<TextField>,
     instead: bool,
+    /// A vault card's command shown whole, by its ask (folded to its first lines otherwise).
+    whole_command: Option<String>,
+    /// How wide a vault card's command well was last drawn: its lines wrap to it.
+    command_width: Rc<std::cell::Cell<gpui::Pixels>>,
     /// An answer on its way, by its ask.
     answering: Option<String>,
     /// Why the last answer didn't go, and which ask it was for (said only on that one).
@@ -173,6 +184,8 @@ impl AskCard {
             picked: HashMap::new(),
             words,
             instead: false,
+            whole_command: None,
+            command_width: Rc::default(),
             answering: None,
             failed: None,
             failed_for: None,
@@ -318,7 +331,41 @@ impl AskCard {
             return;
         }
         let answer = Answer::choice(choice);
+        if choice.confirm {
+            return self.answer_once_its_you(answer, grant_reason(choice), cx);
+        }
         self.answer(answer, cx);
+    }
+
+    /// An answer that lets something use what's yours from now on (Always Allow): sent once the
+    /// system's check (Touch ID, Windows Hello) says it's you, as a saved value is shown. Cancelled,
+    /// nothing goes and nothing is said; where the computer has no such check, it goes as it is.
+    fn answer_once_its_you(&mut self, answer: Answer, reason: String, cx: &mut Context<Self>) {
+        let Some(seeing) = crate::confirm_you::SeeValues::of(cx) else {
+            return self.answer(answer, cx);
+        };
+        let Some(ask) = self.place.shown().map(str::to_owned) else { return };
+        let checked = cx.background_executor().spawn(async move { seeing.check(&reason) });
+        self.tasks.retain(|task| !task.is_ready());
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let said = checked.await;
+            this.update(cx, |this, cx| {
+                // (Moved on meanwhile: that ask isn't the one answered.)
+                if this.place.shown() != Some(ask.as_str()) {
+                    return;
+                }
+                use crate::confirm_you::Answer as Said;
+                match said {
+                    Said::Yes | Said::NoCheck => this.answer(answer, cx),
+                    Said::No => {}
+                    Said::CantAsk => {
+                        this.failed = Some("Kuvo couldn’t make sure it’s you, so nothing was allowed from now on.".into());
+                        this.failed_for = Some(ask);
+                        cx.notify();
+                    }
+                }
+            }).ok();
+        }));
     }
 
     /// A question's choice picked: one that takes several toggles it; one that takes one moves on.
@@ -639,14 +686,6 @@ impl AskCard {
         div().flex().flex_col().gap(space::S0_5).children(rows).into_any_element()
     }
 
-    /// Where a grant can't be made here (it needs Touch ID): said under the answers.
-    fn grants_elsewhere(choices: &[Choice], cx: &mut Context<Self>) -> Option<AnyElement> {
-        let c = cx.theme().colors.clone();
-        choices.iter().any(|choice| choice.confirm).then(|| {
-            div().debug_selector(|| "ask-grants-elsewhere".into()).text_ui(TypeSize::Caption).text_color(c.text_faint).child("To allow it from now on, answer on your iPhone, which makes sure it’s you first: this app can’t yet.").into_any_element()
-        })
-    }
-
     /// What the agent asks of the vault: an item to use or one it needs, its words, and its
     /// answers (an item it needs, given by name).
     fn vault(&self, vault: &Vault, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -655,6 +694,25 @@ impl AskCard {
         if let Some(message) = vault.message.as_ref().filter(|message| !message.trim().is_empty()) {
             parts.push(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(message.clone()).into_any_element());
         }
+        // The command it would run with them, its long lines wrapped (nothing to scroll to), folded
+        // to its first lines as drawn with a button that shows it whole.
+        if let Some(command) = &vault.command {
+            let (id, whole) = (vault.id.clone(), self.whole_command.as_deref() == Some(vault.id.as_str()));
+            let card = cx.entity().downgrade();
+            parts.push(
+                OutputWell::new(SharedString::from(format!("ask-command-{}", vault.id)), command.clone())
+                    .wrapped(self.command_width.clone())
+                    .whole(whole)
+                    .on_toggle(move |_, cx| {
+                        let id = id.clone();
+                        card.update(cx, |card, cx| {
+                            card.whole_command = (card.whole_command.as_deref() != Some(id.as_str())).then_some(id);
+                            cx.notify();
+                        }).ok();
+                    })
+                    .into_any_element(),
+            );
+        }
         if let Some(site) = &vault.site {
             parts.push(div().flex().gap(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child("For").child(div().text_mono(TypeSize::Caption).child(site.clone())).into_any_element());
         }
@@ -662,7 +720,6 @@ impl AskCard {
             parts.push(div().debug_selector(|| "ask-note".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(note.clone()).into_any_element());
         }
         parts.push(self.choice_rows(&vault.choices, cx));
-        parts.extend(Self::grants_elsewhere(&vault.choices, cx));
         parts
     }
 
@@ -734,7 +791,7 @@ impl Render for AskCard {
             Some(Ask::Other { title, message, dismiss, .. }) => vec![
                 self.header(IconName::Question, title.into(), dismiss, cx),
                 div().text_ui(TypeSize::Small).text_color(c.text_muted).child(message).into_any_element(),
-                div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("This app can’t answer this kind yet: answer it in Kuvo Code on your Mac or iPhone.").into_any_element(),
+                div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("This app can’t answer this kind yet.").into_any_element(),
             ],
             Some(Ask::Unknown) | None => Vec::new(),
         };

@@ -51,6 +51,9 @@ pub struct OutputWell {
     selectable: Option<Selectable>,
     /// How it folds: to its first lines or its last ones.
     shape: Shape,
+    /// Its lines wrapped to the width it was last drawn at (kept by the view that draws it):
+    /// nothing to scroll sideways to.
+    wrap: Option<Rc<std::cell::Cell<gpui::Pixels>>>,
 }
 
 /// How a well folds what it printed.
@@ -124,7 +127,7 @@ pub fn plain(text: &str) -> std::borrow::Cow<'_, str> {
 
 impl OutputWell {
     pub fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), text: text.into(), command: None, whole: false, on_toggle: None, selectable: None, shape: Shape::Head }
+        Self { id: id.into(), text: text.into(), command: None, whole: false, on_toggle: None, selectable: None, shape: Shape::Head, wrap: None }
     }
 
     /// How it folds what it printed.
@@ -151,11 +154,46 @@ impl OutputWell {
         self
     }
 
+    /// Its long lines wrapped to the well's width, each row after a line's first hung
+    /// [`HANG`] columns in (so it isn't read as a line of its own), and folded by the rows drawn.
+    /// `width` keeps the width it was last drawn at: the first time, its lines show unwrapped.
+    pub fn wrapped(mut self, width: Rc<std::cell::Cell<gpui::Pixels>>) -> Self {
+        self.wrap = Some(width);
+        self
+    }
+
     /// Shows it whole, or folds it again (the fold's button).
     pub fn on_toggle(mut self, toggle: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_toggle = Some(Rc::new(toggle));
         self
     }
+}
+
+/// How far a wrapped line's later rows hang in, in columns.
+pub const HANG: usize = 2;
+
+/// `text`'s lines as rows of at most `columns` characters: a long line breaks after its row's last
+/// space, else at the column, and its later rows hang [`HANG`] in.
+pub fn wrap_rows(text: &str, columns: usize) -> Vec<String> {
+    let columns = columns.max(HANG + 8);
+    let mut rows = Vec::new();
+    for line in text.split('\n') {
+        let mut rest: Vec<char> = line.chars().collect();
+        let mut first = true;
+        loop {
+            let room = if first { columns } else { columns - HANG };
+            let lead = if first { String::new() } else { " ".repeat(HANG) };
+            if rest.len() <= room {
+                rows.push(lead + &rest.iter().collect::<String>());
+                break;
+            }
+            let at = rest[..room].iter().rposition(|c| *c == ' ').filter(|at| *at > 0).map_or(room, |at| at + 1);
+            rows.push(lead + rest[..at].iter().collect::<String>().trim_end());
+            rest.drain(..at);
+            first = false;
+        }
+    }
+    rows
 }
 
 /// The lines that show of `count`, and what the fold's button says (none where all of them show).
@@ -226,9 +264,26 @@ pub fn well_units_shaped(text: &str, command: Option<&str>, whole: bool, shape: 
 }
 
 impl RenderOnce for OutputWell {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = &cx.theme().colors;
-        let Lines { body, button, after, before } = shown_lines(&self.text, self.whole, self.shape);
+        // (Wrapped: the rows drawn are folded, and the button counts the lines it has.)
+        let columns = self.wrap.as_ref().map(|width| width.get()).filter(|width| *width > px(0.)).map(|width| {
+            let size = TypeSize::Caption.size();
+            let font = window.text_system().resolve_font(&gpui::font(crate::theme::MONO_FONT));
+            let cell = window.text_system().advance(font, size, 'm').map(|advance| advance.width).unwrap_or(size * 0.6);
+            (f32::from(width - space::S3 * 2. - px(2.)) / f32::from(cell)).floor().max(1.) as usize
+        });
+        let (rows, lines_count) = match columns {
+            Some(columns) => {
+                let plain_text: Vec<String> = self.text.trim_matches(['\n', '\r']).split('\n').map(|line| capped(&plain(line)).into_owned()).collect();
+                (Some(wrap_rows(&plain_text.join("\n"), columns).join("\n")), plain_text.len())
+            }
+            None => (None, 0),
+        };
+        let Lines { body, mut button, after, before } = shown_lines(rows.as_deref().unwrap_or(&self.text), self.whole, self.shape);
+        if rows.is_some() && !self.whole && button.is_some() {
+            button = Some(format!("Show all {lines_count} lines"));
+        }
         let unit = |n: u32| self.selectable.as_ref().map(|sel| sel.unit(&[n]));
         let id = self.id.clone();
         let command = self.command.map(|command| div().text_color(c.text_muted).child(SelectableText::new((id.clone(), "command"), format!("$ {command}")).selectable(unit(0))));
@@ -239,7 +294,17 @@ impl RenderOnce for OutputWell {
         let selector = self.id.to_string();
         let earlier_selector = format!("{selector}-earlier");
         let earlier = (before > 0).then(|| div().debug_selector(move || earlier_selector).text_color(c.text_faint).child(earlier_lines(before)));
+        // (A wrapped well keeps its width as drawn: drawn again at once where it changed.)
+        let measure = self.wrap.clone().map(|width| {
+            gpui::canvas(move |bounds, window, cx| {
+                if width.replace(bounds.size.width) != bounds.size.width {
+                    window.defer(cx, |window, _| window.refresh());
+                }
+            }, |_, _, _, _| {}).absolute().top_0().left_0().size_full()
+        });
         well(self.id.clone(), cx)
+            .relative()
+            .children(measure)
             .debug_selector(move || selector)
             .child(
                 // (A flex row, so what's in it takes its own width and scrolls sideways: in a
@@ -647,6 +712,22 @@ impl RenderOnce for DiffView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A long line wraps to the columns there are, after its last space that fits, and
+    /// its later rows hang in; short lines stay as they are.
+    #[test]
+    fn a_long_line_wraps_and_its_later_rows_hang() {
+        let rows = wrap_rows("curl -sf -H \"Authorization: Bearer $KEY\" https://api.example.test/v1/models\nok", 30);
+        assert_eq!(rows, [
+            "curl -sf -H \"Authorization:",
+            "  Bearer $KEY\"",
+            "  https://api.example.test/v1/",
+            "  models",
+            "ok",
+        ]);
+        assert!(rows.iter().all(|row| row.chars().count() <= 30));
+        assert_eq!(wrap_rows("abcdefghijklmnopqrstuvwxyz", 12), ["abcdefghijkl", "  mnopqrstuv", "  wxyz"]);
+    }
 
     /// A command's well and a diff, in a column narrower than their longest lines.
     struct Narrow {

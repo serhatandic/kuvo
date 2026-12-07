@@ -2498,6 +2498,33 @@ pub fn vault_ask() -> Value {
     })
 }
 
+/// A command a bot runs with vault items (`vault_run`, #5655): one card for the command and every
+/// item it gets, the command drawn whole (`long`: one long enough to fold). With `asks`, an item
+/// asks first, so Always Allow is offered for it; without, only the conversation's mode asks.
+pub fn vault_run_ask(long: bool, asks: bool) -> Value {
+    let request = "curl -sf https://api.openai.com/v1/embeddings -H \"Authorization: Bearer $OPENAI_API_KEY\" -H \"Content-Type: application/json\" -d '{\"model\": \"text-embedding-3-small\", \"input\": \"rate limits per API key: 100 requests a minute\"}' | jq '.data[0].embedding | length'";
+    let command = if long {
+        format!("set -euo pipefail\ncd services/api\nnode --version\nnpm --version\nnpm ci\nnpm run lint\nnpm run build\nnpm test -- --runInBand\nexport OPENAI_API_KEY\nnode scripts/seed-embeddings.js --source docs/ --batch 64 --model text-embedding-3-small\nnode scripts/check-embeddings.js --sample 20\n{request}\ngcloud auth activate-service-account --key-file \"$GCP_KEY\"\ngsutil cp out/embeddings.parquet gs://acme-staging/embeddings/\ngsutil ls -l gs://acme-staging/embeddings/\nrm -rf out\necho done")
+    } else {
+        request.to_owned()
+    };
+    let (title, once, always) = if asks {
+        ("Scout wants to run a command with “OPENAI_API_KEY” and “GCP service account”", "Runs this command with “OPENAI_API_KEY” and “GCP service account”, this once", true)
+    } else {
+        ("Scout wants to run a command with “OPENAI_API_KEY”", "Runs this command with “OPENAI_API_KEY”, this once", false)
+    };
+    let mut choices = vec![json!({ "answer": "once", "title": "Allow Once", "named": null, "placeholder": null, "help": once, "spoken": "Allow once: run it" })];
+    if always {
+        choices.push(json!({ "answer": "always", "title": "Always Allow", "named": null, "placeholder": null, "help": "Runs it, and lets Scout use “GCP service account” from now on without asking for it. Commands are still asked about.", "spoken": "Always allow Scout to use “GCP service account”", "confirm": true }));
+    }
+    choices.push(json!({ "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": "It goes on without it", "spoken": null }));
+    json!({
+        "id": "q_run", "kind": "vault", "session": "ses_limits", "need": "use", "title": title,
+        "message": "To seed the staging search index before the load test.", "site": null, "note": null,
+        "command": command, "choices": choices
+    })
+}
+
 /// What waits behind the sign-up fix's run: one of yours, and a letter from a bot.
 fn signup_queue() -> Vec<Value> {
     vec![
