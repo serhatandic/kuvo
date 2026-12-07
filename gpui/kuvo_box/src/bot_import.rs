@@ -1,8 +1,8 @@
 //! Bringing bots over from another bot app (docs/architecture/bot-import.md, `bots.import`): the
 //! sources a computer found (`kuvo/bot-import/sources`), a preview of them grouped by app
 //! (`…/preview`), starting and following a background import run (`…/apply`, `…/run`,
-//! `…/run/events`, `…/run/retry`, `…/run/done`), saving a missing Vault key inline
-//! (`kuvo/vault/items`), and a bot's reminder of what it still needs (`…/reminders`,
+//! `…/run/events`, `…/run/retry`, `…/run/done`), saving a missing Vault key inline for the bots
+//! that need it (`kuvo/vault/items`, `vault.run`), and a bot's reminder of what it still needs (`…/reminders`,
 //! `bots.import.reminders`). The box reads the sources, decides faces, states, counts and words;
 //! this reads and sends.
 
@@ -225,7 +225,7 @@ pub struct Choice {
 /// A bot named in a shared-key description ("Clears this step for Herald and Sage.").
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SharedBot {
-    /// The bot's id in Kuvo, ready to pass when Vault accepts per-bot key access.
+    /// The bot's id in Kuvo: the key added for it is given to it by this (`who`).
     #[serde(default)]
     pub id: Option<String>,
     pub name: String,
@@ -473,17 +473,36 @@ impl BoxClient {
         Ok(())
     }
 
-    /// Saves a Vault API key item inline from the Add Key modal.
-    ///
-    /// `allow_bots` lists the Kuvo bot IDs that need this key. Vault's `POST kuvo/vault/items`
-    /// does not yet accept allowed bots on main ("API keys for bots" adds that separately); this
-    /// is the single place to attach `allow_bots` once that route supports it.
+    /// Whether a key added on this computer can be used by its bots at all (`vault.run`): where it
+    /// can't, nothing offers to add one.
+    pub fn bot_import_keys_usable(&self) -> bool {
+        self.advertises(crate::vault::RUN)
+    }
+
+    /// Saves a Vault API key item inline from the Add Key modal. Where the computer has
+    /// `vault.run`, exactly the bots in `allow_bots` (their Kuvo ids) may use it (`who`); none
+    /// leaves it to the Vault's own default. Without `vault.run`, or where its main computer is
+    /// older and refuses `who`, it's sent as before.
     pub fn bot_import_save_key(&self, name: &str, value: &str, allow_bots: &[String]) -> Result<()> {
-        let _ = allow_bots;
-        let _: Value = self.value(&Request::post(
-            "kuvo/vault/items",
-            json!({ "kind": "key", "name": name, "values": { "value": value } }),
-        ))?;
+        let who: Option<Value> = (!allow_bots.is_empty() && self.has_feature(crate::vault::RUN)?)
+            .then(|| allow_bots.iter().map(|bot| json!({ "bot": bot })).collect());
+        let add = |who: Option<&Value>| {
+            let mut body = json!({ "kind": "key", "name": name, "values": { "value": value } });
+            if let Some(who) = who {
+                body["who"] = who.clone();
+            }
+            Request::post("kuvo/vault/items", body)
+        };
+        match self.value::<Value>(&add(who.as_ref())) {
+            // A main computer older than `vault.run` refuses an Add that says who may use it, until
+            // it updates (and a refusal adds nothing): added as before, without.
+            Err(Error::Refused(refusal)) if who.is_some() && refusal.status == 409 => {
+                let _: Value = self.value(&add(None))?;
+            }
+            said => {
+                said?;
+            }
+        }
         Ok(())
     }
 

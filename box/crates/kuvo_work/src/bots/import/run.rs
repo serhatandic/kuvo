@@ -553,6 +553,18 @@ impl RunManager {
                 }
             }
         }
+        // (And every other bot here still waiting for the same key, brought over before: the key
+        // added clears it on them too, so it's given to them too.)
+        if !shared.is_empty() {
+            for (name, others) in reminders::still_needing(&self.bots).await {
+                let Some(listed) = shared.get_mut(&name) else { continue };
+                for other in others {
+                    if !listed.iter().any(|bot| bot.get("id").is_some() && bot["id"] == other["id"]) {
+                        listed.push(other);
+                    }
+                }
+            }
+        }
 
         let mut bots_json = Vec::with_capacity(record.bots.len());
         let mut groups: Vec<(String, String, Vec<Value>)> = Vec::new();

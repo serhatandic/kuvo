@@ -74,6 +74,11 @@ fn found() -> Vec<Value> {
 fn from_new_bot(cx: &mut TestAppContext) -> (StandIn, Entity<Workspace>, &mut VisualTestContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.bot_import();
+    from_new_bot_on(cx, stand_in)
+}
+
+/// The same, on `stand_in` as it's been set up.
+fn from_new_bot_on(cx: &mut TestAppContext, stand_in: StandIn) -> (StandIn, Entity<Workspace>, &mut VisualTestContext) {
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     click(cx, "new-bot");
@@ -189,10 +194,64 @@ fn adding_a_shared_key_inline_clears_it_on_every_bot_and_returns_to_the_same_pag
     assert!(!shown(cx, "add-key-modal"));
     assert_eq!(
         bodies(&stand_in, "POST", "kuvo/vault/items"),
-        vec![json!({ "kind": "key", "name": "OPENAI_API_KEY", "values": { "value": "sk-fixture-test-key" } })]
+        vec![json!({
+            "kind": "key", "name": "OPENAI_API_KEY", "values": { "value": "sk-fixture-test-key" },
+            // (Exactly the bots the sheet says will be able to read it, Herald and Sage.)
+            "who": [{ "bot": "bot_herald" }, { "bot": "bot_sage" }],
+        })]
     );
     assert!(!shown(cx, "import-need-open-claw-herald-key:OPENAI_API_KEY"), "cleared on Herald");
     assert!(!shown(cx, "import-need-open-claw-sage-key:OPENAI_API_KEY"), "cleared on Sage too");
+}
+
+/// A computer whose Kuvo is older than bots' use of Vault keys (no `vault.run`): its bots couldn't
+/// use a key added there, so no row offers Add, on the page or in the bot's chat; each says why.
+#[gpui::test]
+fn where_bots_cant_use_a_key_nothing_offers_to_add_one(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.bot_import();
+    stand_in.set_lacks(&["vault.run"]);
+    let (stand_in, workspace, cx) = from_new_bot_on(cx, stand_in);
+    click(cx, "import-apply");
+    assert!(shown(cx, "import-run-open-claw-herald-imported"));
+    for bot in ["open-claw-herald", "open-claw-sage"] {
+        assert!(!shown(cx, &format!("import-need-{bot}-key:OPENAI_API_KEY")), "no Add on {bot}");
+        assert!(shown(cx, &format!("import-need-waiting-{bot}-OPENAI_API_KEY")), "said on {bot}");
+    }
+    click(cx, "import-open-open-claw-herald");
+    assert!(workspace.read_with(cx, |workspace, _| workspace.bot_chat().is_some()));
+    assert!(shown(cx, "chat-needs-line") && shown(cx, "chat-need-waiting"));
+    assert!(!shown(cx, "chat-need-0"), "no Add above the composer either");
+    assert!(stand_in.seen_at("POST", "kuvo/vault/items").is_empty());
+}
+
+/// A main computer older than `vault.run` refuses an Add that says who may use it, until it
+/// updates: the key is added without, as before, rather than not at all.
+#[gpui::test]
+fn a_main_computer_that_hasnt_updated_still_takes_the_key(_cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.vault_main_older(true);
+    let client = BoxClient::new(stand_in.clone());
+    client.bot_import_save_key("OPENAI_API_KEY", "sk-fixture-test-key", &["bot_herald".to_owned()]).expect("saved");
+    let plain = json!({ "kind": "key", "name": "OPENAI_API_KEY", "values": { "value": "sk-fixture-test-key" } });
+    let mut chosen = plain.clone();
+    chosen["who"] = json!([{ "bot": "bot_herald" }]);
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/vault/items"), vec![chosen, plain]);
+}
+
+/// Without `vault.run`, a key saved for bots is sent as it always was: no `who`, which such a
+/// computer's Vault doesn't know.
+#[gpui::test]
+fn without_vault_run_a_saved_key_names_no_bots(_cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_lacks(&["vault.run"]);
+    let client = BoxClient::new(stand_in.clone());
+    client.bot_import_save_key("OPENAI_API_KEY", "sk-fixture-test-key", &["bot_herald".to_owned()]).expect("saved");
+    assert!(!client.bot_import_keys_usable());
+    assert_eq!(
+        bodies(&stand_in, "POST", "kuvo/vault/items"),
+        vec![json!({ "kind": "key", "name": "OPENAI_API_KEY", "values": { "value": "sk-fixture-test-key" } })]
+    );
 }
 
 #[gpui::test]
@@ -267,7 +326,7 @@ fn open_goes_to_bot_chat_with_quiet_needs_line_inline_add_key_and_dismiss(cx: &m
 
 #[gpui::test]
 fn adding_a_key_from_bot_chat_clears_its_quiet_line_and_returns_to_chat(cx: &mut TestAppContext) {
-    let (_stand_in, workspace, cx) = from_new_bot(cx);
+    let (stand_in, workspace, cx) = from_new_bot(cx);
     click(cx, "import-apply");
     click(cx, "import-open-open-claw-herald");
     assert!(shown(cx, "chat-needs-line"));
@@ -281,6 +340,11 @@ fn adding_a_key_from_bot_chat_clears_its_quiet_line_and_returns_to_chat(cx: &mut
     cx.run_until_parked();
     assert!(!shown(cx, "add-key-modal"));
     assert!(!shown(cx, "chat-needs-line"), "all keys added: quiet bar disappears");
+    // (Given to the bots its line names, as from the page.)
+    let who = &bodies(&stand_in, "POST", "kuvo/vault/items")[0]["who"];
+    let mut given: Vec<&str> = who.as_array().expect("who").iter().map(|bot| bot["bot"].as_str().unwrap()).collect();
+    given.sort();
+    assert_eq!(given, ["bot_herald", "bot_sage"]);
 }
 
 #[gpui::test]

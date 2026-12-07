@@ -127,6 +127,9 @@ struct State {
     lacks: Vec<String>,
     /// It answers a bot's job fields with a bare 404 though it says it has them.
     job_edits_unanswered: bool,
+    /// Its main computer is older than `vault.run`: a Vault Add that says who may use it is
+    /// refused, as the box refuses it then.
+    vault_main_older: bool,
     /// Why Remove Project can't delete a project's folder now, where it can't (`deleteFolder.can`).
     folders_kept: Option<String>,
     /// Why it can't mark conversations read now, where it can't (Mark All as Read refused).
@@ -752,6 +755,11 @@ impl StandIn {
 
     /// It answers a bot's job fields with a bare 404 (as a way there that doesn't know the route
     /// would), though its `kuvo/info` says it has them: or answers them again.
+    /// Its main computer is older than `vault.run` (see `vault_main_older`).
+    pub fn vault_main_older(&self, older: bool) {
+        self.state().vault_main_older = older;
+    }
+
     pub fn leave_job_edits_unanswered(&self, unanswered: bool) {
         self.state().job_edits_unanswered = unanswered;
     }
@@ -3387,6 +3395,9 @@ impl StandIn {
             if name.is_empty() {
                 return answer(400, json!({ "message": "Give it a name." }));
             }
+            if state.vault_main_older && body.get("who").is_some() {
+                return answer(409, json!({ "message": "Desk can take who may use it as it’s added once its Kuvo Code updates, which it does by itself. Add it now without choosing, then choose who may use it." }));
+            }
             let kind = body["kind"].as_str().unwrap_or("key").to_owned();
             if kind == "key" {
                 state.bot_import.set_done(&format!("key:{name}"));
@@ -3908,6 +3919,7 @@ impl StandIn {
                 if state.bot_import.on { features.extend([kuvo_box::bot_import::FEATURE, kuvo_box::bot_import::REMINDERS]); }
                 features.push(crate::insights::SUMMARY);
                 features.push(kuvo_box::bots::MAKE_JOB);
+                features.push(kuvo_box::vault::RUN);
                 if state.settings.vault.on { features.push(kuvo_box::vault::SSH_KEY_CHECK); }
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));
                 if state.older { features.clear(); }

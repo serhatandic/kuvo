@@ -98,6 +98,14 @@ Bringing bots over is a run kept by the box, not one long request the client wai
   `working`, `imported`, `updated`, `failed`), `status?`, `botId?`, `session?`, `reason?`, and live
   `needs: [{kind, name, label, bots?}]` computed from Vault right now (API keys only; channels are
   left out for now). Adding a shared Vault key immediately clears it on every bot that needed it.
+- A need's `bots` are every bot on that computer still waiting for the key: this run's and those
+  brought over before, as the reminders name them. A key is added with `POST kuvo/vault/items`. On
+  a computer with `vault.run` the app sends `who: [{bot}, …]`, the ids of exactly those bots, so
+  they may use it on their own (bots without an id leave it to the Vault's default, and the sheet
+  says "Your bots"). A main computer older than `vault.run` refuses `who` until it updates; the app
+  then adds the key without it, as before. A computer without `vault.run` can't give its bots a key
+  at all, so the app offers no Add there: each needed key says that Kuvo on that computer needs to
+  update first.
 - If a bot fails, no other bot is affected. `POST kuvo/bot-import/run/retry` re-reads that bot from
   its source folder on disk and retries only that bot without touching or doubling the others.
 - If the box restarts mid-run, startup recovery checks each `working` bot against existing linked

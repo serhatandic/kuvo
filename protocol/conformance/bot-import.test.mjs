@@ -484,6 +484,25 @@ test("Adding a shared Vault key clears it on both bots in the run and in reminde
   assert.equal(unknown.status, 400, unknown.text);
 });
 
+test("A key a bot brought over earlier still needs is named on a later run's row too, so adding it there gives it to both", { timeout: 90000 }, async t => {
+  const { account, ask } = await lab(t);
+  const zip = path.join(account, "export.zip");
+  fs.copyFileSync(path.join(fixtures, "grok-bot.zip"), zip);
+  const earlier = await applyAndWait(ask, options(await ask("POST", "preview", { sources: [{ source: "file", path: zip }] })));
+  const [first] = earlier.bots;
+  assert.ok(first.needs.some(n => n.name === "GARDEN_TOKEN"), JSON.stringify(first.needs));
+  assert.deepEqual(await ask("POST", "run/done", {}), { ok: true });
+
+  const hermes = path.join(account, ".hermes");
+  fs.cpSync(path.join(fixtures, "hermes"), hermes, { recursive: true });
+  write(path.join(hermes, ".env"), `GARDEN_TOKEN=${secret}\n`);
+  const later = await applyAndWait(ask, options(await ask("POST", "preview", { sources: [{ source: "hermes" }] })));
+  const [second] = later.bots;
+  const need = second.needs.find(n => n.name === "GARDEN_TOKEN");
+  assert.ok(need, JSON.stringify(second.needs));
+  assert.deepEqual(need.bots.map(b => b.id).sort(), [first.botId, second.botId].sort(), "the earlier bot is named beside this run's");
+});
+
 test("Several sources preview together, grouped by app, new bots first; one that can't be read says why", { timeout: 90000 }, async t => {
   const { account, ask } = await lab(t);
   const hermes = path.join(account, ".hermes");

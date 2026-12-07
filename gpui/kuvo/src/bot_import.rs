@@ -150,6 +150,22 @@ pub fn need_button(
         .into_any_element()
 }
 
+/// Said in a needed key's place on a computer whose Kuvo is older than bots' use of Vault keys
+/// (no `vault.run`): its bots couldn't use the key, so nothing offers to add it. `computer` as the
+/// page names it ("this Mac", or its name).
+pub fn need_waiting(id: impl Into<SharedString>, name: &str, computer: &str, cx: &App) -> AnyElement {
+    let c = cx.theme().colors.clone();
+    let id: SharedString = id.into();
+    let selector = id.to_string();
+    div()
+        .id(id)
+        .debug_selector(move || selector)
+        .text_ui(TypeSize::Caption)
+        .text_color(c.text_muted)
+        .child(format!("Needs {name} · Kuvo on {computer} needs to update before its bots can use keys"))
+        .into_any_element()
+}
+
 /// Footer primary button label for the Choose step.
 pub fn bring_words(new: usize, updates: usize) -> String {
     let total = new + updates;
@@ -269,7 +285,8 @@ impl AddKeySheet {
         self.problem = None;
         let client = self.client.clone();
         let name = self.key_name.clone();
-        let allow_bots: Vec<String> = self.bots.iter().filter_map(|b| b.id.clone()).collect();
+        // (Exactly the bots it names, by their ids; where one has none, the Vault's own default.)
+        let allow_bots: Vec<String> = self.bots.iter().map(|b| b.id.clone()).collect::<Option<_>>().unwrap_or_default();
         if !self.live {
             let res = client.bot_import_save_key(&name, &value, &allow_bots);
             self.finish_save(res, cx);
@@ -337,7 +354,8 @@ impl Render for AddKeySheet {
             .text_ui(TypeSize::Small)
             .text_color(c.text_muted)
             .child(format!("Saved in your Vault on {}.", self.computer));
-        if self.bots.is_empty() {
+        // (Where one it would name has no id, the key goes to all your bots, and it says so.)
+        if self.bots.is_empty() || self.bots.iter().any(|bot| bot.id.is_none()) {
             desc = desc.child("Your bots will be able to read it.");
         } else {
             let len = self.bots.len();
@@ -1279,6 +1297,32 @@ impl BotImport {
             .into_any_element()
     }
 
+    /// A finished bot's needed keys: Add for each, where this computer's bots can use a key from
+    /// its Vault; elsewhere what's said in its place.
+    fn need_actions(&self, bot: &RunBot, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let usable = self.client.bot_import_keys_usable();
+        bot.needs
+            .iter()
+            .map(|need| {
+                if !usable {
+                    return need_waiting(format!("import-need-waiting-{}-{}", bot.key, need.name), &need.name, &self.computer, cx);
+                }
+                let id = format!("import-need-{}-{}:{}", bot.key, need.kind, need.name);
+                let need_clone = need.clone();
+                need_button(
+                    id,
+                    need.label.clone(),
+                    cx.listener(move |this, _, _, cx| {
+                        if need_clone.kind == "key" {
+                            this.open_add_key(&need_clone, cx);
+                        }
+                    }),
+                    cx,
+                )
+            })
+            .collect()
+    }
+
     /// Unified status row used identically in Bringing over (draft 02) and Done (drafts 03, 04, 05)
     /// so finished rows never change shape!
     fn status_card(&self, bot: &RunBot, run_running: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -1377,24 +1421,7 @@ impl BotImport {
                     .into_any_element()
             }),
             RunBotState::Imported | RunBotState::Updated if !bot.needs.is_empty() => {
-                let buttons: Vec<AnyElement> = bot
-                    .needs
-                    .iter()
-                    .map(|need| {
-                        let id = format!("import-need-{}-{}:{}", bot.key, need.kind, need.name);
-                        let need_clone = need.clone();
-                        need_button(
-                            id,
-                            need.label.clone(),
-                            cx.listener(move |this, _, _, cx| {
-                                if need_clone.kind == "key" {
-                                    this.open_add_key(&need_clone, cx);
-                                }
-                            }),
-                            cx,
-                        )
-                    })
-                    .collect();
+                let buttons = self.need_actions(bot, cx);
                 Some(
                     div()
                         .pl(px(FACE) + space::S3)
@@ -1595,24 +1622,7 @@ impl BotImport {
                             .child(bot.reason.clone().unwrap_or_default())
                             .into_any_element()
                     } else if !bot.needs.is_empty() {
-                        let buttons: Vec<AnyElement> = bot
-                            .needs
-                            .iter()
-                            .map(|need| {
-                                let id = format!("import-need-{}-{}:{}", bot.key, need.kind, need.name);
-                                let need_clone = need.clone();
-                                need_button(
-                                    id,
-                                    need.label.clone(),
-                                    cx.listener(move |this, _, _, cx| {
-                                        if need_clone.kind == "key" {
-                                            this.open_add_key(&need_clone, cx);
-                                        }
-                                    }),
-                                    cx,
-                                )
-                            })
-                            .collect();
+                        let buttons = self.need_actions(bot, cx);
                         div().flex().items_center().flex_wrap().gap(space::S2).children(buttons).into_any_element()
                     } else {
                         div().into_any_element()

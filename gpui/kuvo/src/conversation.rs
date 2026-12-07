@@ -89,6 +89,10 @@ struct QueueMove {
 /// or dismissed (draft 07).
 pub struct ImportReminderBar {
     pub reminder: kuvo_box::bot_import::Reminder,
+    /// Whether the bot's computer can give it a key from its Vault (`vault.run`): where it can't,
+    /// each key is said instead of offered, with `computer` (as a sentence says it) to update.
+    pub keys_usable: bool,
+    pub computer: String,
     pub on_key: Rc<dyn Fn(kuvo_box::bot_import::Need, &mut Window, &mut App)>,
     pub on_dismiss: Rc<dyn Fn(String, &mut Window, &mut App)>,
 }
@@ -638,17 +642,23 @@ impl ConversationView {
         if open.is_empty() {
             return None;
         }
-        let buttons: Vec<AnyElement> = open
-            .into_iter()
-            .enumerate()
-            .map(|(ix, need)| {
-                let id = format!("chat-need-{ix}");
-                let label = need.button_label();
-                let on_key = bar.on_key.clone();
-                let need_owned = need.clone();
-                crate::bot_import::need_button(id, label, move |_, window, cx| on_key(need_owned.clone(), window, cx), cx)
-            })
-            .collect();
+        let buttons: Vec<AnyElement> = if !bar.keys_usable {
+            // (Said once for all of them.)
+            let names: Vec<&str> = open.iter().map(|need| need.name.as_str()).collect();
+            vec![crate::bot_import::need_waiting("chat-need-waiting", &names.join(", "), &bar.computer, cx)]
+        } else {
+            open
+                .into_iter()
+                .enumerate()
+                .map(|(ix, need)| {
+                    let id = format!("chat-need-{ix}");
+                    let label = need.button_label();
+                    let on_key = bar.on_key.clone();
+                    let need_owned = need.clone();
+                    crate::bot_import::need_button(id, label, move |_, window, cx| on_key(need_owned.clone(), window, cx), cx)
+                })
+                .collect()
+        };
         let on_dismiss = bar.on_dismiss.clone();
         let bot_id = bar.reminder.bot.clone();
         Some(

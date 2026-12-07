@@ -2456,6 +2456,8 @@ impl Workspace {
                 let live = this.live;
                 crate::conversation::ImportReminderBar {
                     reminder,
+                    keys_usable: client_for_apply.bot_import_keys_usable(),
+                    computer: computer_name.clone(),
                     on_key: std::rc::Rc::new(move |need, _, cx| {
                         let _ = ws_key.update(cx, |ws, cx| {
                             ws.open_chat_add_key(key_client.clone(), key_computer.clone(), need, cx);

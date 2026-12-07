@@ -125,6 +125,30 @@ async fn needing(bots: &Bots) -> Vec<Needing> {
         .collect()
 }
 
+/// For each key not yet in the Vault, every bot here that still needs it, so the Add Key sheet names
+/// every bot it clears and carries their ids (the bots the key is then given to).
+fn shared(needing: &[Needing]) -> BTreeMap<String, Vec<Value>> {
+    let mut shared: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for bot in needing {
+        for (name, done) in &bot.needs {
+            if *done {
+                continue;
+            }
+            let mut entry = json!({ "id": bot.id, "name": bot.name });
+            if let Some(look) = &bot.look {
+                entry["look"] = look.clone();
+            }
+            shared.entry(name.clone()).or_default().push(entry);
+        }
+    }
+    shared
+}
+
+/// The same for every bot on this computer, also those brought over in an earlier run.
+pub(super) async fn still_needing(bots: &Bots) -> BTreeMap<String, Vec<Value>> {
+    shared(&needing(bots).await)
+}
+
 /// Lets go of what every one of its keys is in the Vault for.
 fn settle(bots: &[Needing]) {
     for bot in bots {
@@ -145,21 +169,7 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
         let bots = here.clone();
         async move {
             let needing = needing(&bots).await;
-            // For each unfulfilled key, collect all bots that still need it so the Add Key sheet
-            // over a bot's chat names every bot it clears (and carries their IDs).
-            let mut shared: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-            for bot in &needing {
-                for (name, done) in &bot.needs {
-                    if *done {
-                        continue;
-                    }
-                    let mut entry = json!({ "id": bot.id, "name": bot.name });
-                    if let Some(look) = &bot.look {
-                        entry["look"] = look.clone();
-                    }
-                    shared.entry(name.clone()).or_default().push(entry);
-                }
-            }
+            let shared = shared(&needing);
             let said: Vec<Value> = needing
                 .iter()
                 .filter_map(|bot| {
