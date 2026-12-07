@@ -76,6 +76,18 @@ pub struct Home {
     _usage_note: Option<Task<()>>,
     _usage_clock: Option<Task<()>>,
     _usage_waits: Option<Subscription>,
+    /// What the app asks its box once at launch, asked again as the box comes back on another
+    /// version (it updated under the app: an answer from before the update is the old box's). Its
+    /// version as last listed; the usage note's: whether the box is asked now, the version it was
+    /// asked on, the one its answer was given on, whether that answer was from a box before the
+    /// note (no `note`), and whether the note was drawn and ended this launch (never again then).
+    box_version: Option<String>,
+    usage_follows: bool,
+    usage_asking: bool,
+    usage_asked_on: Option<String>,
+    usage_answered_on: Option<Option<String>>,
+    usage_before_note: bool,
+    usage_settled: bool,
     _notifier: Subscription,
     /// The computer the window showed last time (`yours::Place`), shown again once your
     /// computers' list says whether it's reached; nothing's drawn meanwhile (not another
@@ -135,7 +147,7 @@ impl Home {
                 let _ = home.update(cx, |home, cx| home.notifier.update(cx, |notifier, cx| notifier.clicked(&response.tag, cx)));
             });
         }
-        let mut home = Home { boxes: boxes.clone(), live, workspaces: HashMap::new(), made: HashMap::new(), shown: shown.clone(), now: None, notifier, _watch: None, _notifier: opens, in_menu_bar: None, app_checked: None, _menu_bar: None, quit_note: None, focused_before: None, usage_note_due: false, usage_note_words: None, usage_note_list: None, usage_note_drawn: false, usage_note_hovered: false, usage_note_left: Duration::ZERO, _usage_note: None, _usage_clock: None, _usage_waits: None, restoring: None, window_handle: window.window_handle(), _restoring: None, opening: None, _opening: None };
+        let mut home = Home { boxes: boxes.clone(), live, workspaces: HashMap::new(), made: HashMap::new(), shown: shown.clone(), now: None, notifier, _watch: None, _notifier: opens, in_menu_bar: None, app_checked: None, _menu_bar: None, quit_note: None, focused_before: None, usage_note_due: false, usage_note_words: None, usage_note_list: None, usage_note_drawn: false, usage_note_hovered: false, usage_note_left: Duration::ZERO, _usage_note: None, _usage_clock: None, _usage_waits: None, box_version: None, usage_follows: false, usage_asking: false, usage_asked_on: None, usage_answered_on: None, usage_before_note: false, usage_settled: false, restoring: None, window_handle: window.window_handle(), _restoring: None, opening: None, _opening: None };
         home.make(&shown, first, window, cx);
         // The computer shown last time, where it isn't this one: once the list says it's reached.
         // (Only with no box on this computer: otherwise the window is all of them.)
@@ -155,6 +167,7 @@ impl Home {
         // build of the app sends none and shows no note (tests and shots aren't live).
         let sends = !(live && cfg!(debug_assertions));
         cx.set_global(crate::usage_note::Through(boxes.nearest().filter(|_| sends)));
+        home.usage_follows = sends;
         if sends {
             home.ask_usage_note(cx);
         }
@@ -226,9 +239,12 @@ impl Home {
     /// thread for the app, again every so often until it answers; at once against a stand-in).
     fn ask_usage_note(&mut self, cx: &mut Context<Self>) {
         let Some(nearest) = self.boxes.nearest() else { return };
+        self.usage_asking = true;
+        self.usage_asked_on = self.box_version.clone();
         if !self.live {
-            if let Ok(said) = nearest.analytics() {
-                self.usage_note_said(said, cx);
+            match nearest.analytics() {
+                Ok(said) => self.usage_note_said(said, cx),
+                Err(_) => self.usage_asking = false,
             }
             return;
         }
@@ -248,6 +264,13 @@ impl Home {
     /// drawn once the first run and What's New are over (the window follows the workspace until
     /// then).
     fn usage_note_said(&mut self, said: kuvo_box::settings::Analytics, cx: &mut Context<Self>) {
+        self.usage_asking = false;
+        // (Once drawn and ended, or while it's up, an answer asked meanwhile changes nothing.)
+        if self.usage_settled || self.usage_note_drawn {
+            return;
+        }
+        self.usage_answered_on = Some(self.usage_asked_on.clone());
+        self.usage_before_note = said.note.is_none();
         let due = said.note_due && said.note.is_some();
         self.usage_note_due = due;
         self.usage_note_left = said.note.as_ref().map_or(Duration::ZERO, |note| Duration::from_millis(note.closes_after_ms));
@@ -277,7 +300,33 @@ impl Home {
     /// Whether the usage note can be drawn now: due, and nothing it waits for is over the window.
     fn usage_note_ready(&self, cx: &App) -> bool {
         let workspace = self.workspace().read(cx);
+        // (Not first while Help is read: What's New may be on its way, and comes first.)
         self.usage_note_due && self.restoring.is_none() && workspace.first_run().is_none() && !workspace.awaits_box() && !workspace.whats_new_shown()
+            && (self.usage_note_drawn || !workspace.reading_help())
+    }
+
+    /// The box this app runs with, as its computer's row lists it: on another version than before
+    /// (it updated under the app), what was asked of it once is asked again.
+    fn follow_box_version(&mut self, cx: &mut Context<Self>) {
+        let Some(version) = self.boxes.rows().into_iter().find(|row| row.computer.here).and_then(|row| row.computer.kuvo.clone()) else { return };
+        if self.box_version.as_deref() == Some(version.as_str()) {
+            return;
+        }
+        let before = self.box_version.replace(version.clone());
+        // Whether it shows in the menu bar, and where this app is (a box from before didn't take it).
+        if before.is_some() {
+            self.ask_menu_bar(cx);
+        }
+        // The usage note, where the last answer was given on another version, or by a box from
+        // before the note on one not known then.
+        let again = match &self.usage_answered_on {
+            Some(Some(on)) => on != &version,
+            Some(None) => self.usage_before_note,
+            None => false,
+        };
+        if self.usage_follows && again && !self.usage_settled && !self.usage_note_due && !self.usage_asking {
+            self.ask_usage_note(cx);
+        }
     }
 
     /// A second of the usage note's time, counted only while it's drawn, the window is in front
@@ -296,6 +345,7 @@ impl Home {
     /// it on. Either way the box is told it was shown, and it's never drawn again (told again next
     /// launch where it couldn't be).
     fn usage_noted(&mut self, turn_off: bool, cx: &mut Context<Self>) {
+        self.usage_settled = true;
         self.usage_note_due = false;
         self.usage_note_drawn = false;
         self.usage_note_hovered = false;
@@ -588,6 +638,7 @@ impl Home {
 
     /// Your computers, or how one stands, changed: every workspace's switcher draws them.
     pub fn rows_changed(&mut self, cx: &mut Context<Self>) {
+        self.follow_box_version(cx);
         // Kuvo on this Mac runs a newer version than this app: the app looks for its own update
         // now, in the background (Sparkle installs it as you set it), once for each version.
         if self.live {

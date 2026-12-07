@@ -154,7 +154,9 @@ impl Elsewhere {
             Standing::Live => {}
         }
         if let Some(activity) = &self.activity {
-            said.insert("now".into(), json!(activity.now));
+            let mut now = json!(activity.now);
+            super::now::at_work_first(&mut now);
+            said.insert("now".into(), now);
             if let Some(paused) = activity.paused {
                 said.insert("paused".into(), json!(paused));
             }
@@ -169,6 +171,47 @@ impl Elsewhere {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Another computer's bot at work that its box (beta.61) says is blocked, as it ranked a
+    /// failed session above work: at work here (#5678). One really stopped stays stopped.
+    #[test]
+    fn a_bot_at_work_that_its_older_computer_says_is_blocked_is_at_work_here() {
+        let told = |now: Value| {
+            Elsewhere {
+                id: "bot_far1".into(),
+                session: "ses_far".into(),
+                name: "Far".into(),
+                look: None,
+                job: None,
+                key: "key_studio".into(),
+                computer: "Studio".into(),
+                kind: ComputerKind::Mac,
+                deletes: Vec::new(),
+                standing: Standing::Live,
+                activity: Some(
+                    serde_json::from_value(json!({ "session": "ses_far", "now": now }))
+                        .expect("its activity"),
+                ),
+                unfinished: false,
+                primary_setup: None,
+                primary_onboarding_done: None,
+            }
+            .said()["now"]
+                .clone()
+        };
+        let working = told(
+            json!({"working": 1, "asking": 0, "blocked": 1, "blockedBy": "error", "state": "blocked", "since": 5}),
+        );
+        assert_eq!(working["state"], "working");
+        assert_eq!(
+            working["blockedBy"], "error",
+            "what it says besides is said as it was"
+        );
+        let stopped = told(
+            json!({"working": 0, "asking": 0, "blocked": 1, "blockedBy": "limit", "state": "blocked", "since": 5}),
+        );
+        assert_eq!(stopped["state"], "blocked");
+    }
 
     #[test]
     fn deleting_a_bot_elsewhere_says_where_its_folder_goes_as_its_computer_told() {

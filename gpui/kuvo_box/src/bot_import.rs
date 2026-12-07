@@ -396,6 +396,10 @@ pub fn expired(error: &Error) -> bool {
     matches!(error, Error::Refused(refusal) if refusal.reason.as_deref() == Some(EXPIRED))
 }
 
+/// What a box says, refusing an Add that names who may use it, where its main computer is older
+/// than `vault.run` (`kuvo_services::vault::copies`).
+const MAIN_OLDER: &str = "can take who may use it as it’s added once its Kuvo Code updates";
+
 impl BoxClient {
     /// Whether this computer can bring bots over, as its box last said (it isn't asked here).
     pub fn imports_bots(&self) -> bool {
@@ -495,8 +499,10 @@ impl BoxClient {
         };
         match self.value::<Value>(&add(who.as_ref())) {
             // A main computer older than `vault.run` refuses an Add that says who may use it, until
-            // it updates (and a refusal adds nothing): added as before, without.
-            Err(Error::Refused(refusal)) if who.is_some() && refusal.status == 409 => {
+            // it updates (and a refusal adds nothing): added as before, without. Only that refusal
+            // (its box says only its words, from beta.61 on): any other leaves the key unsaved,
+            // rather than given to more bots than were chosen.
+            Err(Error::Refused(refusal)) if who.is_some() && refusal.status == 409 && refusal.message.contains(MAIN_OLDER) => {
                 let _: Value = self.value(&add(None))?;
             }
             said => {

@@ -130,6 +130,8 @@ struct State {
     /// Its main computer is older than `vault.run`: a Vault Add that says who may use it is
     /// refused, as the box refuses it then.
     vault_main_older: bool,
+    /// Its Vault refuses every Add, saying this (a 409: it changed, or its files were tampered with).
+    vault_refuses: Option<String>,
     /// Why Remove Project can't delete a project's folder now, where it can't (`deleteFolder.can`).
     folders_kept: Option<String>,
     /// Why it can't mark conversations read now, where it can't (Mark All as Read refused).
@@ -760,6 +762,11 @@ impl StandIn {
         self.state().vault_main_older = older;
     }
 
+    /// Its Vault refuses every Add with `why` (see `vault_refuses`), or takes them again (`None`).
+    pub fn vault_refuses(&self, why: Option<&str>) {
+        self.state().vault_refuses = why.map(str::to_owned);
+    }
+
     pub fn leave_job_edits_unanswered(&self, unanswered: bool) {
         self.state().job_edits_unanswered = unanswered;
     }
@@ -1164,6 +1171,16 @@ impl StandIn {
 
     pub fn computers_alone(&self) {
         self.state().areas.computers_alone = true;
+    }
+
+    /// This computer's Kuvo updated to `version` (its box started again on it).
+    pub fn here_kuvo(&self, version: &str) {
+        self.state().areas.here_kuvo = Some(version.to_owned());
+    }
+
+    /// Its box is from before the usage note (`false`: it says it, as now).
+    pub fn analytics_before_note(&self, before: bool) {
+        self.state().settings.analytics_before_note = before;
     }
 
     /// The setup's account (#5112), as the box holds it.
@@ -3394,6 +3411,9 @@ impl StandIn {
             let name = body["name"].as_str().unwrap_or_default().to_owned();
             if name.is_empty() {
                 return answer(400, json!({ "message": "Give it a name." }));
+            }
+            if let Some(why) = &state.vault_refuses {
+                return answer(409, json!({ "message": why }));
             }
             if state.vault_main_older && body.get("who").is_some() {
                 return answer(409, json!({ "message": "Desk can take who may use it as it’s added once its Kuvo Code updates, which it does by itself. Add it now without choosing, then choose who may use it." }));

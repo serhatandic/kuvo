@@ -258,6 +258,14 @@ pub struct ConversationView {
     plan_put_away: Option<String>,
     /// What an imported bot still needs (one quiet line above its composer).
     import_reminder: Option<ImportReminderBar>,
+    /// The dock's scrollable list state: follows the running item unless scrolled away or hovered.
+    plan_scroll: gpui::ScrollHandle,
+    plan_focus: FocusHandle,
+    plan_hovered: bool,
+    plan_auto_offset: gpui::Pixels,
+    plan_running: Option<usize>,
+    plan_items_len: usize,
+    plan_earlier_len: usize,
 }
 
 actions!(plan_dock, [TogglePlan]);
@@ -388,6 +396,13 @@ impl ConversationView {
             plan_ending: None,
             plan_put_away: None,
             import_reminder: None,
+            plan_scroll: gpui::ScrollHandle::new(),
+            plan_focus: cx.focus_handle(),
+            plan_hovered: false,
+            plan_auto_offset: px(0.),
+            plan_running: None,
+            plan_items_len: 0,
+            plan_earlier_len: 0,
             _waking: None,
         };
         view._waking = Some(cx.observe(&view.waking, |_, _, cx| cx.notify()));
@@ -2974,6 +2989,10 @@ impl ConversationView {
     /// a moment (`PLAN_ENDS_AFTER`) before it folds into the transcript.
     fn take_plan(&mut self, plan: Option<kuvo_box::todo_list::Plan>, cx: &mut Context<Self>) {
         use kuvo_box::todo_list::Shows;
+        let was_docked = self.docked_plan().is_some();
+        let prev_running = self.plan_running;
+        let prev_len = self.plan_items_len;
+        let prev_earlier = self.plan_earlier_len;
         let ended_here = matches!((&self.plan, &plan), (Some(was), Some(now)) if was.shows == Shows::Dock && !was.ended && now.ended);
         if ended_here && let Some(now) = &plan {
             self.plan_ending = Some(now.id.clone());
@@ -2988,9 +3007,85 @@ impl ConversationView {
         if plan.as_ref().is_none_or(|now| Some(&now.id) != self.plan_put_away.as_ref()) {
             self.plan_put_away = None;
         }
-        let count = plan.as_ref().map(|plan| (plan.name.clone(), plan.count.clone()));
-        self.bars.update(cx, |bars, cx| bars.plan_changed(count, cx));
         self.plan = plan;
+        let Some(docked) = self.docked_plan().cloned() else {
+            self.plan_hovered = false;
+            self.plan_running = None;
+            self.plan_items_len = 0;
+            self.plan_earlier_len = 0;
+            return;
+        };
+        let now_running = crate::todo_list::running_index(&docked);
+        let opened_fresh = !was_docked || docked.earlier.len() > prev_earlier;
+        if opened_fresh {
+            self.plan_scroll_to_running(&docked);
+        } else if now_running != prev_running && !self.plan_hovered && !self.plan_scrolled_away(prev_len) {
+            self.plan_scroll_to_running(&docked);
+        }
+        self.plan_running = now_running;
+        self.plan_items_len = docked.items.len();
+        self.plan_earlier_len = docked.earlier.len();
+    }
+
+    fn plan_scroll_to_running(&mut self, plan: &kuvo_box::todo_list::Plan) {
+        let target = crate::todo_list::follow_offset(plan);
+        self.plan_scroll.set_offset(gpui::point(px(0.), target));
+        self.plan_auto_offset = target;
+    }
+
+    fn plan_scrolled_away(&self, prev_len: usize) -> bool {
+        let prev_max = crate::todo_list::max_scroll(prev_len);
+        let expected = self.plan_auto_offset.max(px(-prev_max));
+        (self.plan_scroll.offset().y - expected).abs() > px(1.)
+    }
+
+    fn scroll_plan_to(&mut self, offset_y: f32, cx: &mut Context<Self>) {
+        let max_y = self.docked_plan().map_or(0., |plan| crate::todo_list::max_scroll(plan.items.len()));
+        let clamped = offset_y.clamp(-max_y, 0.);
+        self.plan_scroll.set_offset(gpui::point(px(0.), px(clamped)));
+        cx.notify();
+    }
+
+    fn scroll_plan_by(&mut self, delta_y: f32, cx: &mut Context<Self>) {
+        let current = f32::from(self.plan_scroll.offset().y);
+        self.scroll_plan_to(current - delta_y, cx);
+    }
+
+    fn plan_key_down(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let mods = &event.keystroke.modifiers;
+        let plain = !mods.modified();
+        let cmd = mods.platform && !mods.control && !mods.alt && !mods.shift;
+        let page = crate::todo_list::DOCK_MAX_HEIGHT - crate::todo_list::ROW_HEIGHT;
+        match key {
+            "down" if plain => self.scroll_plan_by(crate::todo_list::ROW_HEIGHT, cx),
+            "up" if plain => self.scroll_plan_by(-crate::todo_list::ROW_HEIGHT, cx),
+            "pagedown" | "space" if plain => self.scroll_plan_by(page, cx),
+            "pageup" if plain => self.scroll_plan_by(-page, cx),
+            "end" if plain => {
+                let max_y = self.docked_plan().map_or(0., |plan| crate::todo_list::max_scroll(plan.items.len()));
+                self.scroll_plan_to(-max_y, cx);
+            }
+            "down" if cmd => {
+                let max_y = self.docked_plan().map_or(0., |plan| crate::todo_list::max_scroll(plan.items.len()));
+                self.scroll_plan_to(-max_y, cx);
+            }
+            "home" if plain => self.scroll_plan_to(0., cx),
+            "up" if cmd => self.scroll_plan_to(0., cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// The dock's vertical scroll offset (`<= 0`), for tests and shots.
+    pub fn plan_scroll_offset(&self) -> gpui::Pixels {
+        self.plan_scroll.offset().y
+    }
+
+    /// Scrolls the open to-do dock to its last item, for shots and tests.
+    pub fn scroll_plan_to_end(&mut self, cx: &mut Context<Self>) {
+        let max_y = self.docked_plan().map_or(0., |plan| crate::todo_list::max_scroll(plan.items.len()));
+        self.scroll_plan_to(-max_y, cx);
     }
 
     /// The list done a moment ago folds into its row in the transcript.
@@ -3011,8 +3106,11 @@ impl ConversationView {
 
     /// The dock folds to its header, or opens again (a click on it, or ⌘⇧T).
     pub fn toggle_plan(&mut self, cx: &mut Context<Self>) {
-        if self.docked_plan().is_some() {
+        if let Some(plan) = self.docked_plan().cloned() {
             self.plan_collapsed = !self.plan_collapsed;
+            if !self.plan_collapsed {
+                self.plan_scroll_to_running(&plan);
+            }
             cx.notify();
         }
     }
@@ -3039,7 +3137,12 @@ impl ConversationView {
 
     fn plan_dock(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let plan = self.docked_plan()?;
-        let (toggler, dismisser) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let (toggler, dismisser, hoverer, keyed) = (
+            cx.entity().downgrade(),
+            cx.entity().downgrade(),
+            cx.entity().downgrade(),
+            cx.entity().downgrade(),
+        );
         let toggle: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |_: &mut Window, cx: &mut App| {
             let _ = toggler.update(cx, |this, cx| this.toggle_plan(cx));
         });
@@ -3048,7 +3151,25 @@ impl ConversationView {
                 let _ = dismisser.update(cx, |this, cx| this.dismiss_plan(cx));
             }) as Rc<dyn Fn(&mut Window, &mut App)>
         });
-        let dock = crate::todo_list::dock(plan, self.plan_collapsed, toggle, dismiss, cx);
+        let on_hover: Rc<dyn Fn(bool, &mut Window, &mut App)> = Rc::new(move |hovered, _, cx| {
+            let _ = hoverer.update(cx, |this, _| this.plan_hovered = hovered);
+        });
+        let on_key: Rc<dyn Fn(&gpui::KeyDownEvent, &mut Window, &mut App)> = Rc::new(move |event, window, cx| {
+            let _ = keyed.update(cx, |this, cx| this.plan_key_down(event, window, cx));
+        });
+        let dock = crate::todo_list::dock(
+            plan,
+            crate::todo_list::DockState {
+                scroll: &self.plan_scroll,
+                focus: &self.plan_focus,
+                collapsed: self.plan_collapsed,
+                toggle,
+                dismiss,
+                on_hover,
+                on_key,
+            },
+            cx,
+        );
         Some(div().w_full().max_w(px(COLUMN)).child(dock).into_any_element())
     }
 }

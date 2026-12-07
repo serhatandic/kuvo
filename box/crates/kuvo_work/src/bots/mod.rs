@@ -309,7 +309,11 @@ impl Bots {
             .filter(|bot| !arriving.contains(&bot.here.id))
             .collect();
         let list = self.inner.sessions.catalog();
-        let mut counts = now::counts(list.rows().map(|(_, row)| row), &self.seen());
+        let own: HashMap<String, String> = listed
+            .iter()
+            .map(|bot| (bot.here.id.clone(), bot.here.session.clone()))
+            .collect();
+        let mut counts = now::counts(list.rows(), &self.seen(), &own);
         let view = self.inner.peers.view();
         let mut told = self.inner.told.lock().expect("bot states");
         told.keep_only(

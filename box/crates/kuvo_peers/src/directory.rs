@@ -329,6 +329,9 @@ pub struct ComputerFacts {
 pub struct UpdateFacts {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub feed_unreachable: bool,
+    /// Why, where its feed is unreachable (a computer from before says only that it is).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feed_problem: Option<FeedProblem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kuvo: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -349,6 +352,19 @@ pub struct UpdateFacts {
     pub receiving: Option<ReleaseProgress>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cannot: Option<CannotUpdate>,
+}
+
+/// Why a computer's release feed has been unreachable a while, as its last check said
+/// (`feedProblem`).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct FeedProblem {
+    /// `lookup` (its host name couldn't be looked up), `connect`, `timeout` or `answer` (it answered
+    /// `status`); a newer computer may say another.
+    pub cause: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -464,6 +480,10 @@ impl ComputerFacts {
         };
         UpdateFacts {
             feed_unreachable: self.extra.get("feedUnreachable").and_then(Value::as_bool).unwrap_or(false),
+            feed_problem: self
+                .extra
+                .get("feedProblem")
+                .and_then(|value| serde_json::from_value(value.clone()).ok()),
             kuvo: self.kuvo.clone(),
             installed_sha256: text("installedSha256"),
             release_target: text("releaseTarget"),
@@ -580,6 +600,7 @@ impl<'de> Deserialize<'de> for ComputerFacts {
                     key.as_str(),
                     "layout"
                         | "feedUnreachable"
+                        | "feedProblem"
                         | "installedSha256"
                         | "staged"
                         | "switching"

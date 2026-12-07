@@ -85,6 +85,8 @@ pub struct Settings {
     pub analytics_off: bool,
     /// Its note not shown yet: nothing sent, though it's on (`why: notShown`).
     pub analytics_unnoted: bool,
+    /// A box from before the note (Kuvo Code beta.60): it says neither `noteDue` nor the note.
+    pub analytics_before_note: bool,
     /// Its sections can't be read now (`503`).
     pub pages_down: bool,
     /// It answers a search with its sections alone, as a box that doesn't search.
@@ -330,6 +332,7 @@ impl Default for Settings {
             rented: false,
             analytics_off: false,
             analytics_unnoted: false,
+            analytics_before_note: false,
             pages_down: false,
             no_search: false,
             computer: Computer::default(),
@@ -350,6 +353,11 @@ impl Settings {
         let mut said = json!({ "enabled": !self.analytics_off, "noted": !self.analytics_unnoted, "noteDue": !self.analytics_off && self.analytics_unnoted, "sending": !self.analytics_off && !self.analytics_unnoted, "setupWide": true, "log": "/tmp/kuvo-stand-in/analytics.jsonl", "list": "https://kuvo.run/privacy#usage-data", "note": { "title": "Anonymous usage data", "words": "Kuvo shares anonymous usage counts, never your prompts, code or files.", "more": "Learn more →", "keepOn": "Keep On", "turnOff": "Turn Off", "closesAfterMs": 120_000 } });
         if self.analytics_unnoted {
             said["why"] = json!("notShown");
+        }
+        if self.analytics_before_note {
+            for field in ["noteDue", "list", "note"] {
+                said.as_object_mut().expect("an object").remove(field);
+            }
         }
         said
     }

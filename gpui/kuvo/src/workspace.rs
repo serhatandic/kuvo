@@ -4983,7 +4983,6 @@ impl Workspace {
     }
 
     fn bot_import_said(&mut self, event: crate::bot_import::ImportEvent, cx: &mut Context<Self>) {
-        use crate::bot_import::ImportEvent;
         // (What it brought over is in the bots list read again.)
         if let Some(bots) = self.area_view(Area::Bots).cloned() {
             bots.update(cx, |view, cx| view.shown(cx));
@@ -5927,6 +5926,11 @@ impl Workspace {
     /// Whether What's New is over the window (the first-launch usage note waits for it).
     pub fn whats_new_shown(&self) -> bool {
         self.whats_new
+    }
+
+    /// Whether Help is being read (What's New may come with it).
+    pub fn reading_help(&self) -> bool {
+        self.help_asking
     }
 
     /// Shows What's New over the window, and tells the box it was shown for this version.

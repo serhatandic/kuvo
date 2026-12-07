@@ -1,8 +1,8 @@
 //! A conversation's to-do list as clients draw it (PROTOCOL.md, "A conversation's to-do list"):
 //! every agent's to-do tool, and Kuvo's own, folded into one shape (`kuvo_store::todos`), with
-//! the words for the dock over the composer, the sidebar's line, Activity's count and the row it
-//! folds to in the transcript. Read from the conversation's kept steps each time it's asked for,
-//! so a box restart, another computer, or a client that wasn't watching all read the same list.
+//! the words for the dock over the composer, the sidebar's line and the row it folds to in the
+//! transcript. Read from the conversation's kept steps each time it's asked for, so a box restart,
+//! another computer, or a client that wasn't watching all read the same list.
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -57,10 +57,9 @@ pub struct Plan {
     pub short: String,
     /// What it's doing too, as the sidebar says it under the pointer ("3/5 · Running tests").
     pub line: String,
-    /// Activity's count ("3 of 5").
+    /// COMPAT (beta.61): no current app reads `count`, `name`, `from`, `to` or `more`;
+    /// beta.61's app requires them to deserialize `Plan`, so the box keeps sending all five.
     pub count: String,
-    /// The rows the dock draws, `items[from..to]` (at most `MOST`, the first open one among them),
-    /// and the line under them for the rest ("… +2 more"; none when it draws them all).
     pub from: usize,
     pub to: usize,
     pub more: Option<String>,
@@ -71,7 +70,7 @@ pub struct Plan {
     pub at: String,
     /// The transcript row's words ("Plan · 5 of 5 done").
     pub row: String,
-    /// What it's called where only its count shows (Activity's "Plan").
+    /// COMPAT (beta.61): kept for beta.61's app (see `count` above).
     pub name: String,
     /// The dock's ×, said on it.
     pub dismiss: String,
@@ -461,5 +460,22 @@ mod tests {
     fn a_conversation_without_a_list_has_none() {
         let rows = [turn("msg_1", vec![step("call_1", "read", json!({"path": "/a"}))])];
         assert_eq!(plan(&rows, &[], &WORKING), None);
+    }
+
+    #[test]
+    fn plan_json_keeps_all_five_fields_required_by_beta_61() {
+        let todos: Vec<Value> = (0..7)
+            .map(|n| json!({"content": format!("Step {n}"), "status": if n == 0 { "in_progress" } else { "pending" }}))
+            .collect();
+        let plan = plan(&[turn("msg_1", vec![step("call_1", "todowrite", json!({"todos": todos}))])], &[], &WORKING).unwrap();
+        let value = serde_json::to_value(&plan).unwrap();
+        for key in ["count", "name", "from", "to", "more"] {
+            assert!(value.get(key).is_some(), "missing {key} required by beta.61");
+        }
+        assert_eq!(value["count"], "0 of 7");
+        assert_eq!(value["name"], "Plan");
+        assert_eq!(value["from"], 0);
+        assert_eq!(value["to"], 5);
+        assert_eq!(value["more"], "… +2 more");
     }
 }

@@ -714,13 +714,13 @@ OpenCode's `todowrite`, Gemini's `write_todos`, Cursor's `todo_write`) and Kuvo'
 - `items`: `{title, active, state, blocked?}`, `state` one of `pending`, `in_progress`, `done`. A
   blocked item is drawn pending, with `blockedWord` after its words. Nothing is under way once
   the turn stops, fails or asks you something.
-- `shows`: `dock` (over the composer, `title` as its header, `items[from..to]` as its rows, `more`
-  under them) or `row` (one row in the transcript after the message `at`, in `row`'s words, that
+- `shows`: `dock` (over the composer, `title` as its header, every item in a scrollable list) or `row` (one row in the transcript after the message `at`, in `row`'s words, that
   opens to the list; `ended` when every item is done). Never both. A client that saw the list end
   may keep the dock a few seconds first.
 - `stale`: offer a × that sends `POST kuvo/agents/api/session/<id>/plan/dismiss {plan: id}`.
 - `short` ("3/5") is the sidebar's while it runs, with `line` ("3/5 · Running tests") under the
-  pointer; a list row says them as `plan` and `planLine`. `count` is Activity's.
+  pointer; a list row says them as `plan` and `planLine`. `count`, `name`, `from`, `to` and `more`
+  are kept on `plan` for older apps (beta.61); current apps ignore them.
 - `earlier`: the lists before it, oldest first, each one row at its own `at`. A new list begins
   when one is written whose items don't go on from the open one (or that one was all done).
 - `session.plan.updated` on its events says to read the page again.
@@ -820,9 +820,10 @@ feed: a bot's conversation also gets its bot's sessions at work and those that e
 (`finished`). A client draws these as sent; only for a box that doesn't send them does it keep
 its older reading.
 
-- A bot's `state` is the first of these that holds: `needsYou`; `blocked` (stopped on an error or
-  a limit and not seen since); `thinking`; `working`; `done` (a turn ended that you haven't seen);
-  `asleep`; `idle`. Vectors: `vectors/bot-states.json`.
+- A bot's `state` is the first of these that holds: `needsYou`; `thinking`; `working`; `blocked`
+  (its own conversation's last turn stopped on an error or a limit, not seen and not run since; a
+  session it started that failed counts as `done`); `done` (a turn ended that you haven't seen);
+  `asleep`; `idle`. Vectors: `box/test/fixtures/bot-states.json`.
 - A bot shows offline while its computer's `reach` is `away`: that's the client's to show. Seen
   (`POST kuvo/bots/<id>/seen`) clears `done` and `blocked` on every client.
 
