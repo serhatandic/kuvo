@@ -565,6 +565,71 @@ fn with_deadline<T>(
     }
 }
 
+/// An `OwnedLock` for this process's writers, taken in turn: each waits, without a limit, behind
+/// the ones in this process that asked before it (as long as each holds it is how long the next
+/// waits), and only then for another process's hold, up to its `wait`. So a refusal (`WouldBlock`)
+/// means another process held it all that while, never this one's own writers.
+#[derive(Debug)]
+pub struct LineLock {
+    // (The file lock is let go before the turn, so the next in line finds it free.)
+    _file: OwnedLock,
+    _turn: Turn,
+}
+
+impl LineLock {
+    pub fn acquire(path: &Path, wait: Duration) -> io::Result<Self> {
+        let turn = Turn::take(path)?;
+        Ok(Self {
+            _file: OwnedLock::acquire(path, wait)?,
+            _turn: turn,
+        })
+    }
+}
+
+/// This process's place in line for one lock path.
+#[derive(Debug)]
+struct Turn(std::sync::Arc<Line>);
+
+/// The tickets given out for one lock path in this process, and the one whose turn it is.
+#[derive(Debug, Default)]
+struct Line {
+    tickets: std::sync::Mutex<(u64, u64)>,
+    next: std::sync::Condvar,
+}
+
+impl Turn {
+    fn take(path: &Path) -> io::Result<Self> {
+        static LINES: std::sync::LazyLock<
+            std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Arc<Line>>>,
+        > = std::sync::LazyLock::new(Default::default);
+        // (One line per lock, however its path is spelled.)
+        let parent = files::parent(path)?;
+        files::create_private_dirs(parent)?;
+        let key = fs::canonicalize(parent)?.join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+        let line = LINES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(key)
+            .or_default()
+            .clone();
+        let mut tickets = line.tickets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mine = tickets.0;
+        tickets.0 += 1;
+        while tickets.1 != mine {
+            tickets = line.next.wait(tickets).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        drop(tickets);
+        Ok(Self(line))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.0.tickets.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1 += 1;
+        self.0.next.notify_all();
+    }
+}
+
 /// One async writer's lock per path. Share this value among that writer's tasks
 /// so same-process work waits its turn before applying the cross-process deadline.
 #[derive(Clone, Debug)]
