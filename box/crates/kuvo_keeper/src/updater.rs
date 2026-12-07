@@ -211,7 +211,9 @@ impl FeedCause {
     /// What a failed request says of why: its lookup, its connection, its time or its answer.
     fn of(error: &reqwest::Error) -> Option<Self> {
         if let Some(status) = error.status() {
-            return Some(Self::Answer { status: status.as_u16() });
+            return Some(Self::Answer {
+                status: status.as_u16(),
+            });
         }
         if error.is_timeout() {
             return Some(Self::Timeout);
@@ -220,7 +222,10 @@ impl FeedCause {
         let mut source: Option<&dyn std::error::Error> = Some(error);
         while let Some(each) = source {
             let words = each.to_string().to_ascii_lowercase();
-            if words.contains("dns error") || words.contains("lookup address") || words.contains("name or service not known") {
+            if words.contains("dns error")
+                || words.contains("lookup address")
+                || words.contains("name or service not known")
+            {
                 return Some(Self::Lookup);
             }
             source = each.source();
@@ -271,7 +276,12 @@ pub fn feed_unreachable(home: &Home, keys: &[String]) -> bool {
     feed_failure_since(home, keys).is_some()
 }
 
-fn record_feed_access(home: &Home, url: &str, failed: Option<Option<FeedCause>>, now: i64) -> io::Result<()> {
+fn record_feed_access(
+    home: &Home,
+    url: &str,
+    failed: Option<Option<FeedCause>>,
+    now: i64,
+) -> io::Result<()> {
     let path = home.run().join(FEED_FAILURE);
     let Some(cause) = failed else {
         return files::remove_file_synced(&path);
@@ -973,7 +983,10 @@ mod tests {
                 FeedCause::of(&error)
             }
         };
-        assert_eq!(cause("http://kuvo-feed.invalid/boxes.json").await, Some(FeedCause::Lookup));
+        assert_eq!(
+            cause("http://kuvo-feed.invalid/boxes.json").await,
+            Some(FeedCause::Lookup)
+        );
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = closed.local_addr().unwrap().port();
         drop(closed);
@@ -988,6 +1001,9 @@ mod tests {
             let _ = stream.read(&mut request);
             let _ = stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
         });
-        assert_eq!(cause(answering).await, Some(FeedCause::Answer { status: 503 }));
+        assert_eq!(
+            cause(answering).await,
+            Some(FeedCause::Answer { status: 503 })
+        );
     }
 }
