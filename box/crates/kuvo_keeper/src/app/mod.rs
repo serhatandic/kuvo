@@ -1,37 +1,45 @@
-//! Kuvo's app, installed on Windows or Linux, updated together with its computer's own Kuvo
-//! (`docs/architecture/updates-unstoppable.md`, "The installed app").
+//! Kuvo's app, installed on Windows or Linux, updated by the same updater as its computer's box, from the
+//! same signed release (`docs/architecture/updates-unstoppable.md`, "The installed app").
 //!
-//! It runs in the box, which is always the newest release's, so what's wrong with it in one release the
-//! next puts right. It works beside the box's own update and never in its way: the keeper prepares,
-//! switches and confirms the box as it does where there's no app, and only then is the app switched to
-//! the same release. So the app is never newer than its box, and what fails here holds up nothing there.
+//! It works beside the box's update and never in its way: the box is prepared, switched and confirmed as
+//! it is where there's no app, and only then is the app switched to the same release. So the app is never
+//! newer than its box, and what fails here holds up nothing there.
 //!
 //! - [`prepare`]: a version downloaded, checked, unpacked and tried, beside the one that's open;
 //! - [`desk`]: which version opens, whether it proved itself, and going back;
 //! - [`journal`]: what's kept of that, so a power cut leaves it to be finished.
+//!
+//! How a version is put in place and opened is `kuvo_installed_app`'s. The app says there that it's open,
+//! and reads there what opens. The box only passes on how it stands ([`view`]).
 
 mod desk;
 mod journal;
 mod prepare;
 
-use std::{io, sync::Arc, time::Duration};
+use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
 use desk::Desk;
 use kuvo_installed_app::App;
-use kuvo_keeper::{SELECTOR, fleet, prepare_command::is_scratch};
 #[cfg(target_os = "linux")]
 use kuvo_os::platform::Platform;
-use kuvo_os::watch;
-use kuvo_store::home::Home;
-pub use prepare::{ASKED, Lacks};
+use kuvo_os::{
+    process::{AdoptedProcess, ProcessIdentity},
+    watch,
+};
+use kuvo_store::{files, home::Home};
 use prepare::{Place, prepare};
-use tokio::{
-    sync::{Notify, mpsc, oneshot, watch as latest},
-    task::JoinHandle,
+use serde::{Deserialize, Serialize};
+use tokio::{sync::Notify, task::JoinHandle};
+
+use crate::{
+    SELECTOR,
+    fleet::Fetcher,
+    prepare_command::is_scratch,
 };
 
 /// How the app's update stands, for the app and for your other computers.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct View {
     /// The version that opens; none where no app is installed here.
     pub installed: Option<String>,
@@ -39,28 +47,75 @@ pub struct View {
     pub waiting: Option<Waiting>,
     /// Why the app isn't as new as it could be, in a sentence for a person.
     pub said: Option<String>,
+    /// The version that didn't open here, and the one the app went back to.
+    pub back: Option<Back>,
     /// A version is being made ready.
     pub preparing: bool,
-    /// It was looked at since the box began: until then nothing here is known.
-    pub looked: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
     pub version: String,
     /// Since when (ms).
     pub since: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Back {
+    pub from: String,
+    pub to: String,
+}
+
+/// Where the updater says how it stands.
+fn view_file(home: &Home) -> PathBuf {
+    home.run().join("app-update.json")
+}
+
+/// The files whose change may change what [`view`] says.
+pub fn says_in(home: &Home) -> Vec<PathBuf> {
+    let app = app_of(home).ok().flatten();
+    std::iter::once(view_file(home)).chain(app.map(|app| app.open_file())).collect()
+}
+
+/// How the app installed here stands, as the updater said last; none where there's no such app.
+pub fn view(home: &Home) -> Option<View> {
+    let app = app_of(home).ok()??;
+    let installed = app.current().filter(|_| app.installed())?;
+    let mut view: View = files::read_state(&view_file(home)).ok().flatten().unwrap_or_default();
+    // (What the app's own files say is newer.)
+    let open = app.open();
+    view.waiting = view.waiting.filter(|waiting| waiting.version == installed && open.is_none_or(|(version, _)| version != installed));
+    view.installed = Some(installed);
+    Some(view)
+}
+
+/// An app from before it said so itself told the box that it's open: said for it. Whether it's the app
+/// that's installed here.
+pub fn opened(home: &Home, version: &str, id: u32) -> io::Result<bool> {
+    let Some(app) = app_of(home)? else { return Ok(false) };
+    let ours = process_of(&app, id, version)?.is_some();
+    if ours {
+        app.note_open(version, id)?;
+    }
+    Ok(ours)
+}
+
+/// Process `id`, where it runs `version`'s program of `app`; an error where that can't be told.
+fn process_of(app: &App, id: u32, version: &str) -> io::Result<Option<ProcessIdentity>> {
+    let Some(own) = app.program(version) else { return Ok(None) };
+    let own = own.canonicalize()?;
+    AdoptedProcess::identify(id, |program| desk::same(program, &own))
+}
+
 /// How long things take; a test's home has its own.
 #[derive(Clone, Copy, Debug)]
-pub struct Timing {
+struct Timing {
     /// How long a version has to open and say so.
-    pub proves: Duration,
+    proves: Duration,
     /// The wait after a first try at making one ready; each later one is twice as long, up to an hour.
-    pub retries: Duration,
-    /// How long after the box began nothing big is begun.
-    pub settles: Duration,
+    retries: Duration,
+    /// How long after the updater began nothing big is begun.
+    settles: Duration,
 }
 
 impl Timing {
@@ -94,86 +149,31 @@ pub fn app_of(home: &Home) -> io::Result<Option<App>> {
     #[cfg(windows)]
     return App::of_this_account().map(Some);
     #[cfg(target_os = "linux")]
-    return Ok((Platform::current() == Platform::Linux && fleet::checked_home(home, account)).then(|| App::in_home(account)));
+    return Ok((Platform::current() == Platform::Linux && crate::fleet::checked_home(home, account)).then(|| App::in_home(account)));
     #[cfg(target_os = "macos")]
     Ok(None)
 }
 
-enum Asked {
-    Opened { version: String, id: u32, heard: oneshot::Sender<bool> },
-    Check,
+/// Keeps this home's app up to date for as long as it's polled; `checks`: a person asked to look now. It
+/// never ends by itself, and where there's no such app it does nothing.
+pub(crate) async fn run(home: &Home, keys: &[String], fetcher: &Fetcher, checks: &Notify) {
+    match app_of(home).and_then(|app| Ok(app.map(|app| (app, is_scratch(home)))))  {
+        Ok(Some((app, Ok(scratch)))) => {
+            let place = Arc::new(Place { scratch, home: home.clone(), app, keys: keys.to_vec(), fetcher: fetcher.clone() });
+            follow(place, Timing::here(scratch), checks).await;
+        }
+        Ok(None) => {}
+        Ok(Some((_, Err(error)))) | Err(error) => eprintln!("Kuvo’s app isn’t updated from here: {error}"),
+    }
+    std::future::pending().await
 }
 
-/// How long an answer waits for a box that just began to look at the app.
-const LOOKS_FIRST: Duration = Duration::from_secs(5);
-
-/// The app's updates on this computer, at work for as long as this is held.
-pub struct Updates {
-    asks: mpsc::Sender<Asked>,
-    serves: Arc<Notify>,
-    view: latest::Receiver<View>,
-    task: JoinHandle<()>,
-}
-
-impl Drop for Updates {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-impl Updates {
-    /// Begins them for `home`'s app; none where this computer has no such app. `lacks` says what a
-    /// program lacks on this computer. Nothing of it waits: the box goes on starting.
-    pub fn start(home: &Home, lacks: Arc<Lacks>) -> io::Result<Option<Self>> {
-        let Some(app) = app_of(home)? else { return Ok(None) };
-        let scratch = is_scratch(home)?;
-        let place = Arc::new(Place { scratch, home: home.clone(), app, keys: fleet::trusted_keys(home), lacks });
-        let timing = Timing::here(scratch);
-        let (asks, asked) = mpsc::channel(8);
-        let (says, view) = latest::channel(View::default());
-        let serves = Arc::new(Notify::new());
-        let begins = serves.clone();
-        let task = tokio::spawn(async move {
-            begins.notified().await;
-            run(place, timing, asked, says).await;
-        });
-        Ok(Some(Self { asks, serves, view, task }))
-    }
-
-    /// The box answers from here on. Nothing is looked at before: an app that can't tell the box that it's
-    /// open isn't one that doesn't open.
-    pub fn serves(&self) {
-        self.serves.notify_one();
-    }
-
-    /// The app says it's open: its version and process. Whether it's this computer's installed app.
-    pub async fn opened(&self, version: String, id: u32) -> bool {
-        let (heard, hears) = oneshot::channel();
-        self.asks.send(Asked::Opened { version, id, heard }).await.is_ok() && hears.await.unwrap_or(false)
-    }
-
-    /// A person asked to look for an update now.
-    pub fn check(&self) {
-        let _ = self.asks.try_send(Asked::Check);
-    }
-
-    pub fn view(&self) -> latest::Receiver<View> {
-        self.view.clone()
-    }
-
-    /// How it stands. A box that just began looks first: that's waited for a moment, not for good.
-    pub async fn now(&self) -> View {
-        let mut view = self.view.clone();
-        let _ = tokio::time::timeout(LOOKS_FIRST, view.wait_for(|view| view.looked)).await;
-        view.borrow().clone()
-    }
-}
-
-async fn run(place: Arc<Place>, timing: Timing, mut asked: mpsc::Receiver<Asked>, says: latest::Sender<View>) {
+async fn follow(place: Arc<Place>, timing: Timing, checks: &Notify) {
     let mut files = watch::FileSet::new(watch::WatchHub::default());
     let (home, app) = (&place.home, &place.app);
     files.set_files(vec![
         app.folder().join("current"),
+        app.open_file(),
         app.openings_file(),
         home.root().join(SELECTOR),
         home.bin(),
@@ -185,34 +185,33 @@ async fn run(place: Arc<Place>, timing: Timing, mut asked: mpsc::Receiver<Asked>
     let there = place.clone();
     let Ok(mut desk) = tokio::task::spawn_blocking(move || Desk::new(there, timing)).await else { return };
     let mut now = false;
-    let mut opened: Option<(String, u32, oneshot::Sender<bool>)> = None;
+    let mut said = None;
     let mut finished: Option<(Arc<prepare::Target>, Result<(), prepare::Problem>)> = None;
     let mut preparing: Option<(Arc<prepare::Target>, Preparing)> = None;
     loop {
-        let (busy, asks_now, says_opened, came_out) = (preparing.is_some(), std::mem::take(&mut now), opened.take(), finished.take());
+        let (busy, asks_now, came_out) = (preparing.is_some(), std::mem::take(&mut now), finished.take());
         // (On a thread that may wait: the disk may be slow, and the app's lock held.)
         let looked = tokio::task::spawn_blocking(move || {
             if let Some((target, done)) = came_out {
                 desk.prepared(&target, done);
             }
-            let taken = says_opened.map(|(version, id, heard)| (heard, desk.opened(version, id)));
             let round = desk.round(asks_now, busy);
-            (desk, round, taken)
+            (desk, round)
         })
         .await;
-        let (mut round, taken);
-        (desk, round, taken) = match looked {
+        let round;
+        (desk, round) = match looked {
             Ok(looked) => looked,
             Err(error) => {
                 eprintln!("Kuvo’s app isn’t updated until Kuvo starts again: {error}");
                 return;
             }
         };
-        round.view.looked = true;
-        says.send_if_modified(|view| *view != round.view && { *view = round.view.clone(); true });
-        // (Answered once what it changes is said too.)
-        if let Some((heard, taken)) = taken {
-            let _ = heard.send(taken);
+        if said.as_ref() != Some(&round.view) {
+            match serde_json::to_vec(&round.view).map_err(io::Error::from).and_then(|bytes| files::write_secret(&view_file(home), &bytes)) {
+                Ok(()) => said = Some(round.view),
+                Err(error) => eprintln!("Saying how Kuvo’s app stands: {error}"),
+            }
         }
         if let Some(target) = round.prepare {
             let (place, wanted) = (place.clone(), target.clone());
@@ -223,22 +222,18 @@ async fn run(place: Arc<Place>, timing: Timing, mut asked: mpsc::Receiver<Asked>
         }
         tokio::select! {
             () = files.changed() => {}
+            () = checks.notified() => now = true,
             () = async { match round.next { Some(next) => tokio::time::sleep(next).await, None => std::future::pending().await } } => {}
             done = async { match &mut preparing { Some((_, work)) => (&mut work.0).await, None => std::future::pending().await } } => {
                 if let Some((target, _)) = preparing.take() {
                     finished = Some((target, done.unwrap_or_else(|error| Err(io::Error::other(error).into()))));
                 }
             }
-            ask = asked.recv() => match ask {
-                Some(Asked::Opened { version, id, heard }) => opened = Some((version, id, heard)),
-                Some(Asked::Check) => now = true,
-                None => return,
-            },
         }
     }
 }
 
-/// Making a version ready, stopped with the box.
+/// Making a version ready, stopped with the updater.
 struct Preparing(JoinHandle<Result<(), prepare::Problem>>);
 
 impl Drop for Preparing {

@@ -3,6 +3,7 @@
 //! The keeper checks the installed channel, stages verified complete packs and
 //! switches executable code. It records the trial and never restores a data snapshot.
 
+pub mod app;
 #[cfg(unix)]
 pub mod crontab;
 pub mod fleet;

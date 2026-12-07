@@ -1,7 +1,11 @@
-//! What the app notes as it opens while a new version proves itself (`previous` is there), so the box
-//! can tell a version that doesn't open from one that nobody opened. A few lines in the app's folder,
-//! written before anything that could fail and without a box: a program that can't draw can still
-//! write a line. The box alone reads them, decides, and takes them away.
+//! What the app says of itself to the updater, in two small files in its own folder. Nothing is between
+//! them: a box that's restarting never makes a good app go back.
+//!
+//! - `open`: the app that's open, once its window is drawn. That's what proves a new version.
+//! - `openings`: while a new version proves itself (`previous` is there), that a version began, ended or
+//!   restarts. It tells one that doesn't open from one that nobody opened. Written before anything that
+//!   could fail: a program that can't draw can still write a line. The updater alone reads them, decides,
+//!   and takes them away.
 
 use std::{
     fs, io,
@@ -10,9 +14,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::{App, VERSIONS, version};
+use crate::{App, VERSIONS, version, versions};
 
 const OPENINGS: &str = "openings";
+const OPEN: &str = "open";
 /// The most that's read of them: they're a few lines.
 const MOST: u64 = 64 * 1024;
 
@@ -55,6 +60,25 @@ impl App {
     /// Where they are.
     pub fn openings_file(&self) -> PathBuf {
         self.folder.join(OPENINGS)
+    }
+
+    /// Where the app that's open says so.
+    pub fn open_file(&self) -> PathBuf {
+        self.folder.join(OPEN)
+    }
+
+    /// Process `id`, of `version`, is open: its window is drawn.
+    pub fn note_open(&self, version: &str, id: u32) -> io::Result<()> {
+        let new = self.folder.join(format!("{OPEN}.{id}"));
+        fs::write(&new, format!("{version} {id}\n"))?;
+        versions::patiently(|| fs::rename(&new, self.open_file())).inspect_err(|_| drop(fs::remove_file(&new)))
+    }
+
+    /// The app that said last that it's open: its version and process, which may be gone by now.
+    pub fn open(&self) -> Option<(String, u32)> {
+        let text = fs::read_to_string(self.open_file()).ok()?;
+        let (version, id) = text.trim().split_once(' ')?;
+        Some((version::valid(version).then(|| version.to_owned())?, id.parse().ok()?))
     }
 
     /// The version `program` is, where it's one of this app's.
@@ -133,6 +157,12 @@ mod tests {
         app.forget_openings().unwrap();
         app.forget_openings().unwrap();
         assert_eq!(app.openings(), []);
+        assert_eq!(app.open(), None);
+        app.note_open("0.8.1", 7).unwrap();
+        app.note_open("0.8.1", 8).unwrap();
+        assert_eq!(app.open(), Some(("0.8.1".into(), 8)));
+        fs::write(app.open_file(), "../evil 7\n").unwrap();
+        assert_eq!(app.open(), None);
         assert_eq!(app.version_of(&app.program("0.8.1").unwrap()).as_deref(), Some("0.8.1"));
         assert_eq!(app.version_of(Path::new("/build/v_0.8.1/kuvo")), None);
     }

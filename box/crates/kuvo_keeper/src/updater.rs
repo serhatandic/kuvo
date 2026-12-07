@@ -367,6 +367,8 @@ pub struct Updater {
     fetcher: Fetcher,
     /// The release whose keeper this updater last offered the rescue job (once each).
     adopted: std::sync::Mutex<Option<crate::Release>>,
+    /// A person asked to look now: the app's part, where it waited to try again, does too.
+    checks: tokio::sync::Notify,
 }
 
 /// How long a keeper given updates has to take them before the one handing over goes back to the
@@ -389,6 +391,7 @@ impl Updater {
             keys: fleet::trusted_keys(home),
             fetcher: Fetcher::default(),
             adopted: std::sync::Mutex::new(None),
+            checks: tokio::sync::Notify::new(),
         })
     }
 
@@ -556,6 +559,7 @@ impl Updater {
     async fn check_feed(&self, manual: bool) -> io::Result<()> {
         let home = &self.home;
         if manual {
+            self.checks.notify_one();
             files::remove_file_synced(&home.run().join(CHECK_NOW))?;
         }
         let Some(_) = fleet::installed(home)?.0 else {
@@ -739,6 +743,7 @@ impl Updater {
                 () = self.feed_loop() => false,
                 adopted = self.update_loop() => adopted,
                 () = held.heartbeat() => false,
+                () = crate::app::run(&self.home, &self.keys, &self.fetcher, &self.checks) => false,
             };
             if !adopted {
                 return;

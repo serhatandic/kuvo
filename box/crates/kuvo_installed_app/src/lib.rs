@@ -58,6 +58,8 @@ pub const NAME: &str = "Kuvo";
 pub const LAUNCHER: &str = if cfg!(windows) { "Kuvo.exe" } else { "kuvo" };
 /// The app's own program, in a version's folder.
 pub const PROGRAM: &str = if cfg!(windows) { "kuvo.exe" } else { "kuvo" };
+/// How a program is asked what version it is: it loads what it needs, says so, and ends.
+pub const ASKED: &str = "--app-version";
 
 const VERSIONS: &str = "versions";
 const CURRENT: &str = "current";
