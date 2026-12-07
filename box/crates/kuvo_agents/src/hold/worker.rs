@@ -36,26 +36,16 @@ pub(super) async fn run(
     kind: protocol::HoldKind,
     boot: Launch,
 ) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        match fs::symlink_metadata(folder) {
-            Ok(metadata) if !metadata.is_dir() => {
-                return Err(invalid("Holder folder must be a private directory"));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+    match fs::symlink_metadata(folder) {
+        Ok(metadata) if !metadata.is_dir() => {
+            return Err(invalid("Holder folder must be a private directory"));
         }
-        kuvo_store::files::private_folder(folder)?;
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
-    #[cfg(windows)]
-    {
-        let parent = folder
-            .parent()
-            .ok_or_else(|| invalid("Holder folder must have a parent"))?;
-        fs::create_dir_all(parent)?;
-        kuvo_os::windows::private_home(folder, true)?;
-    }
+    // (Whoever made it first: on Windows one made inside Kuvo's own folder is private as that is.)
+    kuvo_store::files::private_folder(folder)?;
     let listener = endpoint(folder, id)?.bind()?;
     let record_path = folder.join(format!("{id}.json"));
     let journal_path = folder.join(format!("{id}.journal"));

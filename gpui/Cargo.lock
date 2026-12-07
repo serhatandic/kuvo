@@ -1738,6 +1738,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "filetime"
+version = "0.2.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
+dependencies = [
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3148,6 +3158,7 @@ dependencies = [
  "core-foundation",
  "core-graphics",
  "csv",
+ "embed-resource",
  "futures",
  "gpui",
  "gpui_platform",
@@ -3157,6 +3168,7 @@ dependencies = [
  "kuvo_box",
  "kuvo_protocol",
  "kuvo_ui",
+ "kuvo_windows_app",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -3260,6 +3272,25 @@ dependencies = [
  "tree-sitter-typescript",
  "unicode-segmentation",
  "usvg",
+]
+
+[[package]]
+name = "kuvo_windows_app"
+version = "0.1.0"
+dependencies = [
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "kuvo_windows_setup"
+version = "0.1.0"
+dependencies = [
+ "embed-resource",
+ "kuvo_windows_app",
+ "tar",
+ "tempfile",
+ "windows 0.62.2",
+ "zstd",
 ]
 
 [[package]]
@@ -5786,6 +5817,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tar"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+dependencies = [
+ "filetime",
+ "libc",
+]
+
+[[package]]
 name = "target-features"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7856,6 +7897,34 @@ dependencies = [
  "rustix",
  "socket2",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "zstd"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b04655dc7bf4abd8ebe23dac6bef20fceea52a29ad19e37a4101b3951d7e8b45"
+dependencies = [
+ "zstd-safe",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "7.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df2575690b2a3eccad509fe7898cdde32a5afca06a06449ff4dcfb318c7b7281"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.2.0+zstd.1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
+dependencies = [
+ "cc",
+ "pkg-config",
 ]
 
 [[package]]

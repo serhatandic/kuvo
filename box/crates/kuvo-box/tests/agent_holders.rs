@@ -30,6 +30,14 @@ fn replacing_a_crashed_controller_keeps_the_live_turn_and_agent_pid() {
     replace_controller(root.path());
 }
 
+/// The git service watches the folder, so it may be there before the first holder.
+#[test]
+fn an_agent_starts_where_its_holders_folder_was_made_before_it() {
+    let root = scratch();
+    fs::create_dir_all(root.path().join("run/agents/hold")).unwrap();
+    replace_controller(root.path());
+}
+
 #[cfg(unix)]
 #[test]
 fn a_long_home_keeps_an_agent_running_across_controller_replacement() {
@@ -40,12 +48,6 @@ fn a_long_home_keeps_an_agent_running_across_controller_replacement() {
 }
 
 fn replace_controller(root: &Path) {
-    #[cfg(windows)]
-    kuvo_store::files::write_atomic(
-        &root.join("run/socket.key"),
-        "ab".repeat(32).as_bytes(),
-    )
-    .unwrap();
     let old_release = root.join("old");
     let new_release = root.join("new");
     fs::create_dir_all(&old_release).unwrap();
@@ -291,7 +293,12 @@ fn scratch() -> tempfile::TempDir {
         .tempdir_in("/tmp")
         .unwrap();
     #[cfg(windows)]
-    tempfile::Builder::new().prefix("kh-").tempdir().unwrap()
+    {
+        let root = tempfile::Builder::new().prefix("kh-").tempdir().unwrap();
+        // (A holder's pipe is named with its computer's key.)
+        kuvo_store::files::write_atomic(&root.path().join("run/socket.key"), "ab".repeat(32).as_bytes()).unwrap();
+        root
+    }
 }
 
 struct Probe(Child);
@@ -936,12 +943,6 @@ fn json_rpc_runs_through_a_real_holder() {
     use kuvo_agents::rpc::{Framing, Incoming, Options, Rpc};
 
     let root = scratch();
-    #[cfg(windows)]
-    kuvo_store::files::write_atomic(
-        &root.path().join("run/socket.key"),
-        "ab".repeat(32).as_bytes(),
-    )
-    .unwrap();
     let binary = env::var_os("KUVO_HOLDER_TEST_BOX").map_or_else(
         || PathBuf::from(env!("CARGO_BIN_EXE_kuvo-box")),
         PathBuf::from,

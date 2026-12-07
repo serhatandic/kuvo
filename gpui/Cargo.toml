@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["kuvo_ui", "kuvo_box", "gallery", "kuvo"]
+members = ["kuvo_ui", "kuvo_box", "gallery", "kuvo", "windows_setup"]
 
 [workspace.package]
 edition = "2024"

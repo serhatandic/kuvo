@@ -13,6 +13,7 @@ mod new_sessions;
 mod pages;
 mod permissions;
 mod removal;
+pub use removal::while_stopped as removal_while_stopped;
 mod search;
 mod sizes;
 mod skills;

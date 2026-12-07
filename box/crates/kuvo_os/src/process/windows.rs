@@ -273,7 +273,11 @@ pub(super) fn spawn(
     resident: bool,
     console: Option<&crate::pty::Console>,
 ) -> io::Result<ChildGroup> {
-    spawn_with_pipe(spec, recovery_name, resident, console, None)
+    spawn_with_pipe(spec, recovery_name, resident, console, None, 0)
+}
+
+pub(super) fn spawn_leaving(spec: &Spawn, recovery_name: &str) -> io::Result<ChildGroup> {
+    spawn_with_pipe(spec, Some(recovery_name), false, None, None, CREATE_BREAKAWAY_FROM_JOB)
 }
 
 pub(super) fn spawn_debug_pipe(
@@ -285,7 +289,7 @@ pub(super) fn spawn_debug_pipe(
         duplicate(child_read.as_raw_handle())?,
         duplicate(child_write.as_raw_handle())?,
     ];
-    let child = spawn_with_pipe(spec, None, false, None, Some(extra))?;
+    let child = spawn_with_pipe(spec, None, false, None, Some(extra), 0)?;
     let input = std::fs::File::from(OwnedHandle::from(parent_write));
     let output = std::fs::File::from(OwnedHandle::from(parent_read));
     Ok((
@@ -301,6 +305,7 @@ fn spawn_with_pipe(
     resident: bool,
     console: Option<&crate::pty::Console>,
     extra: Option<[OwnedHandle; 2]>,
+    flags: u32,
 ) -> io::Result<ChildGroup> {
     let (program, mut line) = command_line(spec)?;
     if let Some([read, write]) = &extra {
@@ -439,6 +444,7 @@ fn spawn_with_pipe(
             EXTENDED_STARTUPINFO_PRESENT
                 | CREATE_UNICODE_ENVIRONMENT
                 | priority
+                | flags
                 | if console.is_some() {
                     0
                 } else {

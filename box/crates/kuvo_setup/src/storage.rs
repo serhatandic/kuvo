@@ -36,6 +36,12 @@ impl Files {
         kuvo_store::files::read_json(&path).map_err(|error| file_error(&path, "read", error))
     }
 
+    /// A file Kuvo's release carries (`kuvo_store::home::carried`).
+    pub fn read_carried<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, Error> {
+        let path = kuvo_store::home::carried(&self.0, name);
+        kuvo_store::files::read_json(&path).map_err(|error| file_error(&path, "read", error))
+    }
+
     pub fn lock_link(&self) -> Result<kuvo_store::locks::OwnedLock, Error> {
         let path = self.path(kuvo_store::link::PATH);
         kuvo_store::link::lock(&path).map_err(|error| file_error(&path, "lock", error))

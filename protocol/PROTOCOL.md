@@ -1160,7 +1160,9 @@ to the box on loopback ([one client process](../docs/architecture/one-client-pro
 - `kuvo-install status|new|move|update`, which a release carries, is how the app learns what a
   computer holds and puts a box there. It decides nothing itself. Windows has no shell for it: the
   app runs the carried `kuvo-box.exe install-windows status|new|move <release> <root>`, which
-  answers in the same lines and starts the box by its sign-in task.
+  answers in the same lines and starts the box by its sign-in task. Uninstalling from Windows asks
+  the box (`kuvo/removal`), or where it isn't running `kuvo-box.exe uninstall-windows describe|keep|all
+  <root>`, whose `describe` is the same sheet, or `{"running": true}`.
 - A server that hangs (it doesn't answer, sleeps and uses under 2% of a CPU, at every look for ten
   minutes) is stopped and started again by whatever keeps it, at most three times in six hours.
 - The engine writes a session's metadata whole. So every writer reads it, changes only its own keys

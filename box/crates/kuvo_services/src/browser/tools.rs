@@ -65,7 +65,7 @@ impl ToolServer {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(io::Error::other)?;
-        let version = kuvo_store::files::text_of(&home.join("bin/box-version"))
+        let version = kuvo_store::files::text_of(&kuvo_store::home::carried(&home, "box-version"))
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| "dev".into());

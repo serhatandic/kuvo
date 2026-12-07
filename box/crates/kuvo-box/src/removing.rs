@@ -25,12 +25,15 @@ pub fn run(home: &Home) -> Outcome {
         eprintln!("No removal was asked on this computer.");
         return Ok(ExitCode::FAILURE);
     };
+    // (Another that's at it already goes on, with its notes.)
+    #[cfg(unix)]
+    let _removing = leaving::hold(home.root())?;
     #[cfg(unix)]
     let keeper = shell_kept::here(home).then(|| shell_kept::keeper(home));
     let result = remove(home, &job);
     // (Windows: this copy of the worker beside the folder goes once it has exited.)
     #[cfg(windows)]
-    leaving::forget_worker();
+    leaving::forget_worker(job.choice == leaving::Choice::All && result.is_ok());
     match result {
         Ok(report) => {
             // (The folder kept: its keeper has nothing more to wait for.)
@@ -66,6 +69,9 @@ pub fn run(home: &Home) -> Outcome {
 fn remove(home: &Home, job: &Job) -> io::Result<leaving::Report> {
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut places = Places::for_home(home.root())?;
+    // (Windows: no setup puts the app back while it's being taken away.)
+    #[cfg(windows)]
+    let _changing = places.changing();
     // (The resident answers its client first, then goes when the keeper is told.)
     wait_gone(job.after, Duration::from_secs(5));
     #[cfg(unix)]
@@ -122,4 +128,18 @@ fn wait_gone(pid: u32, limit: Duration) {
     {
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// `kuvo-box remove-app`: the app taken off a PC that has no Kuvo set up.
+#[cfg(windows)]
+pub fn app_alone() -> Outcome {
+    let places = Places::for_account()?;
+    let result = leaving::remove_app_alone(&places);
+    if let Err(error) = &result {
+        let job = Job { choice: leaving::Choice::All, after: 0, backup: None, left_setup: false, format_version: 1 };
+        leaving::give_up(&places.home, &job, &error.to_string());
+    }
+    leaving::forget_worker(result.is_ok());
+    println!("{}", serde_json::to_string(&result?)?);
+    Ok(ExitCode::SUCCESS)
 }

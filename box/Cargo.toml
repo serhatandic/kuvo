@@ -15,6 +15,7 @@ members = [
     "crates/kuvo_services",
     "crates/kuvo_keeper",
     "crates/kuvo_telemetry",
+    "crates/kuvo_windows_app",
     "crates/kuvo-box",
 ]
 

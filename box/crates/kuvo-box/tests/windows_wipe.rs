@@ -30,6 +30,8 @@ fn prepare(home: &Path) {
 }
 
 async fn start(program: &Path, profile: &Path, home: &Path) -> (Child, Value) {
+    // (Its log is in the folder, as its keeper gives it: what erases the folder never holds it.)
+    let log = fs::OpenOptions::new().create(true).append(true).open(home.join("run/serve.log")).unwrap();
     let mut child = Command::new(program)
         .arg("serve")
         .env_clear()
@@ -39,6 +41,7 @@ async fn start(program: &Path, profile: &Path, home: &Path) -> (Child, Value) {
         .kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
+        .stderr(log)
         .spawn()
         .unwrap();
     let mut line = String::new();

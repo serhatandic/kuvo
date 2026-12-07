@@ -86,7 +86,7 @@ fn add_recorded(id: &str, config_file: &Path, catalog_file: &Path, lock_file: &P
     }
 }
 
-pub(crate) fn catalog_file_for(home: &Path) -> PathBuf { home.join("bin/mcp-catalog.json") }
+pub(crate) fn catalog_file_for(home: &Path) -> PathBuf { kuvo_store::home::carried(home, "mcp-catalog.json") }
 
 pub fn register(routes: &mut Registry, config: ConfigPaths, setup: kuvo_setup::SetupHandle) {
     let cat_path = catalog_file_for(&config.home);

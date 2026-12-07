@@ -114,13 +114,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
         return Err(io::Error::other("The release or Kuvo home has an invalid path.").into());
     }
     let account = Account::current()?;
-    // (Windows canonicalizes to an extended `\\?\` path; the box's homes use the plain one.)
-    let plain = |path: PathBuf| kuvo_os::platform::windows_conventional_path(&path).unwrap_or(path);
-    let profile = plain(
-        account
-            .home_folder(PLATFORM, &std::env::vars_os().collect())?
-            .canonicalize()?,
-    );
+    let profile = profile(&account)?;
     let home = Home::new(profile.join(name))?;
     let updates = home.updates();
     let install = updates.join("install");
@@ -142,14 +136,22 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     let marker = install.join(JOURNAL);
     let judgement = install::judge(&home, None, PLATFORM, None)?;
     let pending = Attempt::read(&marker)?.is_some() && judgement.verdict != Verdict::Waits;
-    let verdict = if pending {
+    if verb != InstallVerb::Status && kuvo_setup::leaving::under_way(home.root())? {
+        return Ok(answer("waits", Verdict::Waits, "Kuvo is being removed from this computer. Wait until that’s done, then try again.", 4));
+    }
+    // (Its data was kept for this, and it doesn't run yet, also where taking it up was cut short.)
+    let resumes = !pending
+        && judgement.verdict == Verdict::Machine
+        && kuvo_setup::leaving::resumes(home.root())
+        && check_stopped(&home).is_ok();
+    let verdict = if pending || resumes {
         Verdict::Fresh
     } else {
         judgement.verdict
     };
     if verb == InstallVerb::Status {
         staging::check_install_media(&home, source, &key)?;
-        let suggested = if pending {
+        let suggested = if pending || resumes {
             Some(install::Verb::New)
         } else {
             judgement.verb
@@ -181,6 +183,10 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     }
     if !pending && let Some(code) = running_refusal(&home)? {
         return Ok(code);
+    }
+    // (A join begins a new Kuvo here; anything else goes on with the one whose data was kept.)
+    if !pending && verb == InstallVerb::New && kuvo_setup::leaving::resumes(home.root()) {
+        return take_up_again(&home, &profile, scratch);
     }
     let envelope = staging::read_release(&source.join("boxes.json"), staging::MAX_ENVELOPE)?;
     let signed = SignedRelease::verify(&envelope, &key)?;
@@ -276,6 +282,46 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     }
     println!("{value}");
     Ok(0)
+}
+
+/// Starts the Kuvo that Remove Kuvo, Keep Data left here for a reinstall, or one whose removal was
+/// cut short before anything went: its own version, with its
+/// sessions and settings, which the app's carried release then updates as it updates any.
+fn take_up_again(home: &Home, profile: &Path, scratch: bool) -> Result<u8, Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    kuvo_os::windows::private_home(home.root(), false)?;
+    let marks = ["off", "paused", "stopped"].map(|mark| home.run().join(mark));
+    for mark in &marks {
+        files::remove_file_synced(mark)?;
+    }
+    let started = starts(home, scratch).and_then(|start| if start { start_keeper(home, profile, scratch).map(|()| true) } else { Ok(false) });
+    match started {
+        Ok(started) => {
+            kuvo_setup::leaving::taken_up(home.root())?;
+            let judged = install::judge(home, None, PLATFORM, None)?;
+            let mut value = json!({"result":"done","verdict":judged.verdict,"started":started,"status":judged.status});
+            if !started {
+                value["message"] = "It's there, and starts by itself only in ~/.kuvo-code.".into();
+            }
+            println!("{value}");
+            Ok(0)
+        }
+        Err(error) => {
+            // (Kept still, to try again.)
+            files::write_secret(&marks[0], b"")?;
+            Ok(answer("failed", Verdict::Fresh, &format!("Kuvo's data is here, but Kuvo couldn't be started: {error}. Try again."), 1))
+        }
+    }
+}
+
+/// (Windows canonicalizes to an extended `\\?\` path; the box's homes use the plain one.)
+fn plain(path: PathBuf) -> PathBuf {
+    kuvo_os::platform::windows_conventional_path(&path).unwrap_or(path)
+}
+
+/// The account's home folder, where its Kuvo is.
+pub fn profile(account: &Account) -> io::Result<PathBuf> {
+    Ok(plain(account.home_folder(PLATFORM, &std::env::vars_os().collect())?.canonicalize()?))
 }
 
 fn wipe_waiting(home: &Home, verb: InstallVerb) -> u8 {

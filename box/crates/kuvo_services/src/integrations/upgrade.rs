@@ -24,7 +24,7 @@ pub struct CatalogIntegration {
 
 pub fn integrations_file_for(home: &Path, is_mac: bool) -> PathBuf {
     let mac = home.join("bin/integrations-mac.json");
-    if is_own_home_mac(home, is_mac) && mac.exists() { mac } else { home.join("bin/integrations.json") }
+    if is_own_home_mac(home, is_mac) && mac.exists() { mac } else { kuvo_store::home::carried(home, "integrations.json") }
 }
 
 pub fn integration_catalog(file: &Path, is_mac: bool) -> Vec<CatalogIntegration> {
