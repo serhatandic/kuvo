@@ -485,6 +485,17 @@ pub(crate) fn invalid_path(path: &Path) -> io::Error {
 /// opening it and its start identity guards against recycled process IDs.
 pub struct AdoptedProcess(sys::Adopted);
 
+/// Whether process `pid` is another account's: a number noted before the computer lost its power may be
+/// anything's by now, and Kuvo's own are this account's.
+pub fn of_another_account(pid: u32) -> bool {
+    let Some(own) = crate::platform::effective_user_id() else { return false };
+    // (Linux only: `Uid:` with the real one, then the effective one. What can't be read counts as Kuvo's.)
+    std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .ok()
+        .and_then(|status| status.lines().find_map(|line| line.strip_prefix("Uid:")?.split_whitespace().next()?.parse::<u32>().ok()))
+        .is_some_and(|user| user != own)
+}
+
 impl AdoptedProcess {
     pub fn open(
         pid: u32,

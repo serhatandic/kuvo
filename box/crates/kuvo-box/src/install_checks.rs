@@ -104,6 +104,7 @@ pub fn check_processes_stopped(home: &Home) -> io::Result<()> {
     ] {
         if let Some(pid) = process_pid(home, file)?
             && ProcessIdentity::read(pid)?.is_some()
+            && !kuvo_os::process::of_another_account(pid)
         {
             return Err(running());
         }
