@@ -29,6 +29,21 @@ pub(super) fn lower_child() -> io::Result<()> {
     Ok(())
 }
 
+/// Has the calling thread yield to interactive work, for as long as it lives: only for one of its
+/// own, never a runtime's. (A Mac lowers whole processes, so nothing changes there.)
+pub fn lower_this_thread() {
+    #[cfg(target_os = "linux")]
+    let _ = lower_child();
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+        };
+        // SAFETY: the calling thread's own pseudo handle; it changes that thread alone.
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
+    }
+}
+
 /// A short background subprocess using Tokio's piped I/O and kill-on-drop.
 /// Like the owned process group's background starts, it yields to interactive work.
 pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {

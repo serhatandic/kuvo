@@ -100,7 +100,7 @@ impl Places {
 /// Deletes them. (A file in one may be held a moment longer, by a virus scan.)
 pub(super) fn clear_detached(receipts: &Path) -> io::Result<()> {
     for folder in detached(receipts)? {
-        kuvo_installed_app::removal::remove_folder(&folder)
+        kuvo_installed_app::versions::remove_folder(&folder)
             .map_err(|error| io::Error::new(error.kind(), format!("Some of Kuvo’s files couldn’t be deleted yet ({}). Uninstall Kuvo again to finish.", plain(&folder).display())))?;
     }
     Ok(())

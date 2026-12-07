@@ -68,6 +68,16 @@ struct LastUpdate {
     outcome: Outcome,
 }
 
+/// When this computer last looked for a release (Unix milliseconds), by itself or asked to, whatever
+/// it found.
+pub fn checked(home: &Home) -> Option<i64> {
+    let fields = STATE.read(&home.run().join("update.json")).ok()??.fields;
+    let by_itself = fields.get("round").and_then(Value::as_str).and_then(|at| at.parse().ok());
+    let found = fields.get("checked").and_then(Value::as_i64);
+    let came_out = fields.get("last").and_then(|last| last["at"].as_i64());
+    by_itself.max(found).max(came_out)
+}
+
 pub fn checked_round(home: &Home) -> io::Result<Option<String>> {
     Ok(STATE
         .read(&home.run().join("update.json"))

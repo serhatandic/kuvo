@@ -20,8 +20,10 @@ use std::{
 };
 
 pub mod links;
+pub mod openings;
 pub mod registry;
 pub mod version;
+pub mod versions;
 
 #[cfg(windows)]
 pub mod console;
@@ -42,6 +44,8 @@ pub mod removal;
 #[cfg(windows)]
 pub mod shortcut;
 
+#[cfg(unix)]
+pub use linux::Lock;
 #[cfg(windows)]
 pub use lock::Lock;
 
@@ -125,9 +129,15 @@ impl App {
         self.selected(CURRENT)
     }
 
-    /// The version before it, kept while a new one proves itself.
+    /// The version before it, kept while a new one proves itself. (The same one is none: a switch, or
+    /// going back, was cut short between its two steps.)
     pub fn previous(&self) -> Option<String> {
-        self.selected(PREVIOUS)
+        self.selected(PREVIOUS).filter(|previous| self.current().as_ref() != Some(previous))
+    }
+
+    /// Whether a version before it is named, also one that says nothing ([`Self::previous`]).
+    pub fn names_previous(&self) -> bool {
+        self.folder.join(PREVIOUS).exists()
     }
 
     fn selected(&self, name: &str) -> Option<String> {
@@ -154,14 +164,18 @@ impl App {
         if self.program(version).is_none() {
             return Err(io::Error::new(io::ErrorKind::NotFound, format!("Kuvo {version} isn’t in its folder")));
         }
-        match previous {
-            Some(previous) => self.write_selected(PREVIOUS, previous)?,
-            None => match fs::remove_file(self.folder.join(PREVIOUS)) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                _ => {}
-            },
+        // (What's gone back to is named first, and for as long as it's needed.)
+        if let Some(previous) = previous {
+            self.write_selected(PREVIOUS, previous)?;
         }
-        self.write_selected(CURRENT, version)
+        self.write_selected(CURRENT, version)?;
+        if previous.is_some() {
+            return Ok(());
+        }
+        match fs::remove_file(self.folder.join(PREVIOUS)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
     }
 
     fn write_selected(&self, name: &str, version: &str) -> io::Result<()> {
@@ -171,7 +185,7 @@ impl App {
         writeln!(file, "{}", folder_name(version))?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&new, self.folder.join(name))?;
+        versions::patiently(|| fs::rename(&new, self.folder.join(name)))?;
         #[cfg(unix)]
         fs::File::open(&self.folder)?.sync_all()?;
         Ok(())

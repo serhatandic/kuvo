@@ -154,6 +154,39 @@ fn a_build_that_doesnt_update_itself_says_so_and_offers_nothing(cx: &mut TestApp
     }
 }
 
+/// On Windows and Linux the app's updates come with its computer's Kuvo: what's there to see is the
+/// version, when it looked, Check Now, and what came of it. Nothing is chosen.
+#[gpui::test]
+fn an_installed_apps_updates_come_by_themselves(cx: &mut TestAppContext) {
+    let (tell, changes) = async_channel::unbounded();
+    let updater = Rc::new(Updater::installed("0.8.0-beta.62", Some(NOW - HOUR)));
+    let mut opened = open(cx, Some((updater.clone(), changes)));
+    assert_eq!(detail(&mut opened, "row-version").as_deref(), Some("Last checked 1 hour ago."));
+    assert!(shown(opened.cx, "row-version-badge"));
+    for control in ["row-update-checks", "row-update-downloads", "row-update-betas", "row-version-restart"] {
+        assert!(!shown(opened.cx, control), "{control}");
+    }
+    // (The page asks how it stands as it's opened; only Check Now looks for an update.)
+    click(opened.cx, "row-version-check-now");
+    assert_eq!(*updater.asked.borrow(), ["check quietly", "check"]);
+    assert_eq!(detail(&mut opened, "row-version").as_deref(), Some("An update is under way."));
+    // It was switched: the new one opens once the app restarts, which it can at once from here.
+    updater.checked(NOW);
+    updater.facts.borrow_mut().ready = Some("0.8.0-beta.63".into());
+    tell.try_send(()).unwrap();
+    opened.cx.run_until_parked();
+    assert_eq!(detail(&mut opened, "row-version").as_deref(), Some("Kuvo 0.8.0-beta.63 is ready. It opens once Kuvo restarts."));
+    assert!(shown(opened.cx, "row-version-restart") && !shown(opened.cx, "row-version-check-now"));
+    // It didn't open, and the one before went on: why, in a sentence.
+    updater.facts.borrow_mut().ready = None;
+    updater.facts.borrow_mut().notice = Some("Kuvo 0.8.0-beta.63 didn’t open on this PC, so Kuvo went on with 0.8.0-beta.62.".into());
+    tell.try_send(()).unwrap();
+    opened.cx.run_until_parked();
+    assert_eq!(detail(&mut opened, "row-version").as_deref(), Some("Last checked just now."));
+    assert!(shown(opened.cx, "row-version-notice"));
+    assert!(shown(opened.cx, "row-version-check-now"));
+}
+
 /// One version and one Check Now: Kuvo on your computers updates with the app, so there's no second
 /// row for it (#5210).
 #[gpui::test]

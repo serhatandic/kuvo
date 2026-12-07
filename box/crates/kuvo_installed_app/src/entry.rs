@@ -62,6 +62,24 @@ impl Entry {
     }
 }
 
+/// Has Installed apps say the version `app` opens now, and what it takes; another folder's is left.
+pub fn say_version(app: &App) -> io::Result<()> {
+    let (Some(mut entry), Some(version)) = (Entry::read().filter(|entry| entry.is_of(app)), app.current()) else { return Ok(()) };
+    if entry.version == version {
+        return Ok(());
+    }
+    let (mut folders, mut bytes) = (vec![app.version_folder(&version)], 0);
+    while let Some(folder) = folders.pop() {
+        for inside in std::fs::read_dir(folder)? {
+            let inside = inside?;
+            if inside.file_type()?.is_dir() { folders.push(inside.path()) } else { bytes += inside.metadata()?.len() }
+        }
+    }
+    entry.kilobytes = u32::try_from(bytes.div_ceil(1024)).unwrap_or(u32::MAX);
+    entry.version = version;
+    entry.write()
+}
+
 /// Takes Kuvo out of Installed apps.
 pub fn delete() -> io::Result<()> {
     registry::delete_tree(&key())

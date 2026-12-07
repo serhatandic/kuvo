@@ -100,6 +100,8 @@ pub struct Home {
     /// `RESTORE_WAITS_AT_MOST`, as the computer shown last time is.
     opening: Option<Open>,
     _opening: Option<Task<()>>,
+    /// Asks how its updates stand as the window is come back to.
+    _asks_updates: Option<Subscription>,
 }
 
 /// How long the window waits for your computers' list before it opens on the nearest instead
@@ -108,6 +110,29 @@ const RESTORE_WAITS_AT_MOST: Duration = Duration::from_secs(3);
 
 /// The usage note's time is counted in these steps.
 const USAGE_NOTE_TICK: Duration = Duration::from_secs(1);
+
+/// How long after the window is there the app counts as open at the latest: a window nobody can see (the
+/// screen is locked, another one covers it) may not be asked to draw.
+const DRAWN_AT_MOST: Duration = Duration::from_secs(10);
+
+/// Restarts the app into the version that's ready, asked for (Settings › Updates): where it was, with
+/// what's written in its conversations.
+pub fn restart_now(cx: &mut App) {
+    with_home(cx, |home, window, cx| home.restart(window, cx));
+}
+
+/// Whether something that's written, or on its way, would be gone once the app restarted now.
+pub fn restart_loses(cx: &mut App) -> bool {
+    with_home(cx, |home, window, cx| crate::composer::unsent_but(&home.workspace().read(cx).carried(), window, cx) || kuvo_ui::text_field::anything_written(cx)).unwrap_or(false)
+}
+
+fn with_home<T>(cx: &mut App, act: impl FnOnce(&mut Home, &mut Window, &mut Context<Home>) -> T) -> Option<T> {
+    let (window, home) = cx.windows().into_iter().find_map(|window| {
+        let home = window.downcast::<Home>().and_then(|window| window.entity(cx).ok()).or_else(|| window.downcast::<crate::launch::Launch>()?.read(cx).ok()?.home().cloned())?;
+        Some((window, home))
+    })?;
+    window.update(cx, |_, window, cx| home.update(cx, |home, cx| act(home, window, cx))).ok()
+}
 
 /// How often this computer's box is asked again whether it's in the menu bar, while it hasn't said.
 const MENU_BAR_ASKED_EVERY: Duration = Duration::from_secs(30);
@@ -147,7 +172,7 @@ impl Home {
                 let _ = home.update(cx, |home, cx| home.notifier.update(cx, |notifier, cx| notifier.clicked(&response.tag, cx)));
             });
         }
-        let mut home = Home { boxes: boxes.clone(), live, workspaces: HashMap::new(), made: HashMap::new(), shown: shown.clone(), now: None, notifier, _watch: None, _notifier: opens, in_menu_bar: None, app_checked: None, _menu_bar: None, quit_note: None, focused_before: None, usage_note_due: false, usage_note_words: None, usage_note_list: None, usage_note_drawn: false, usage_note_hovered: false, usage_note_left: Duration::ZERO, _usage_note: None, _usage_clock: None, _usage_waits: None, box_version: None, usage_follows: false, usage_asking: false, usage_asked_on: None, usage_answered_on: None, usage_before_note: false, usage_settled: false, restoring: None, window_handle: window.window_handle(), _restoring: None, opening: None, _opening: None };
+        let mut home = Home { boxes: boxes.clone(), live, workspaces: HashMap::new(), made: HashMap::new(), shown: shown.clone(), now: None, notifier, _watch: None, _notifier: opens, in_menu_bar: None, app_checked: None, _menu_bar: None, quit_note: None, focused_before: None, usage_note_due: false, usage_note_words: None, usage_note_list: None, usage_note_drawn: false, usage_note_hovered: false, usage_note_left: Duration::ZERO, _usage_note: None, _usage_clock: None, _usage_waits: None, box_version: None, usage_follows: false, usage_asking: false, usage_asked_on: None, usage_answered_on: None, usage_before_note: false, usage_settled: false, restoring: None, window_handle: window.window_handle(), _restoring: None, opening: None, _opening: None, _asks_updates: None };
         home.make(&shown, first, window, cx);
         // The computer shown last time, where it isn't this one: once the list says it's reached.
         // (Only with no box on this computer: otherwise the window is all of them.)
@@ -200,11 +225,64 @@ impl Home {
             }));
         }
         home.rows_changed(cx);
+        home.follow_updates(window, cx);
         home
     }
 
     pub fn boxes(&self) -> &Boxes {
         &self.boxes
+    }
+
+    // MARK: Restarting into a version that's ready
+
+    /// Tells this computer's Kuvo that the app is open, once this window is drawn; and puts back what was
+    /// written before it restarted (an installed app's, on Windows and Linux).
+    fn follow_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(updates) = crate::updates::Updates::get(cx) else { return };
+        if self.live
+            && crate::reopen::has_screen()
+            && let Some(nearest) = self.boxes.nearest()
+        {
+            let (updates, told) = (updates.clone(), std::rc::Rc::new(std::cell::Cell::new(false)));
+            let tell = move |cx: &mut App| {
+                if !told.replace(true) {
+                    updates.update(cx, |updates, cx| updates.opened(nearest.clone(), cx));
+                }
+            };
+            let drawn = tell.clone();
+            window.on_next_frame(move |window, _| {
+                // (The frame after this one: this one is drawn by then.)
+                window.on_next_frame(move |_, cx| drawn(cx));
+            });
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(DRAWN_AT_MOST).await;
+                cx.update(tell);
+            })
+            .detach();
+        }
+        // (What's said of its updates may have changed while nobody looked.)
+        let asks = cx.observe_window_activation(window, |_, window, cx| {
+            if let Some(updates) = crate::updates::Updates::get(cx).filter(|_| window.is_window_active()) {
+                updates.update(cx, |updates, cx| updates.ask(cx));
+            }
+        });
+        self._asks_updates = Some(asks);
+        if let Some(reopened) = cx.try_global::<crate::reopen::Restarts>().and_then(|restarts| restarts.reopened.clone()) {
+            self.workspace().clone().update(cx, |workspace, cx| workspace.written_before(reopened.written, cx));
+        }
+    }
+
+    /// Goes, to come back as the version that's ready, where one is.
+    fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(restarts) = cx.try_global::<crate::reopen::Restarts>().cloned() else { return };
+        if crate::updates::Updates::get(cx).is_none_or(|updates| updates.read(cx).facts().ready.is_none()) {
+            return;
+        }
+        let mut noted = crate::reopen::Reopened::new(window.is_window_active(), Some(crate::reopen::Placed::of(window.window_bounds())));
+        noted.written = self.workspace().read(cx).written(cx);
+        if let Err(why) = (restarts.go)(&noted, cx) {
+            eprintln!("{why}");
+        }
     }
 
     /// Asks this computer's own box whether it shows in the menu bar (off the window's thread for
@@ -643,6 +721,13 @@ impl Home {
         // now, in the background (Sparkle installs it as you set it), once for each version.
         if self.live {
             let said = self.boxes.rows().into_iter().find(|row| row.computer.here).and_then(|row| row.computer.app_check.clone());
+            // (On Windows and Linux: the version the app is to restart into, or that none waits any more.)
+            if cfg!(not(target_os = "macos")) && said != self.app_checked {
+                self.app_checked = said.clone();
+                if let Some(updates) = crate::updates::Updates::get(cx) {
+                    updates.update(cx, |updates, cx| updates.ask(cx));
+                }
+            }
             if let Some(version) = crate::updates::app_check_due(said.as_deref(), self.app_checked.as_deref()).map(str::to_owned)
                 && let Some(updates) = crate::updates::Updates::get(cx)
                 && updates.update(cx, |updates, cx| updates.check_quietly(cx))

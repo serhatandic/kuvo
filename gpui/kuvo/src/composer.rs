@@ -489,6 +489,22 @@ pub struct Composer {
 
 impl EventEmitter<ComposerEvent> for Composer {}
 
+/// Every composer there is, so what's written in one can be found ([`unsent_but`]).
+#[derive(Default)]
+struct Composers(Vec<gpui::WeakEntity<Composer>>);
+
+impl gpui::Global for Composers {}
+
+/// Whether anything is written and not sent, or on its way to its box with its files, in any composer;
+/// beside the words and files of `carried` ([`Composer::written`]).
+pub(crate) fn unsent_but(carried: &[gpui::EntityId], window: &Window, cx: &App) -> bool {
+    cx.try_global::<Composers>().is_some_and(|all| all.0.iter().filter_map(gpui::WeakEntity::upgrade).any(|composer| {
+        let carried = carried.contains(&composer.entity_id());
+        let composer = composer.read(cx);
+        composer.holds_more() || !carried && composer.holds_words(window, cx)
+    }))
+}
+
 impl Focusable for Composer {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.field.focus_handle(cx)
@@ -506,6 +522,29 @@ impl Composer {
     /// there from the first read (`set_folder`).
     pub fn in_folder(client: BoxClient, target: Target, folder: Option<String>, read: bool, cx: &mut Context<Self>) -> Composer {
         Self::make(client, target, folder, read, None, cx)
+    }
+
+    /// What's written and added here, for the app to come back with ([`Self::write_again`]).
+    pub(crate) fn written(&self, cx: &App) -> crate::reopen::Written {
+        crate::reopen::Written { words: self.text(cx), files: self.attached.clone() }
+    }
+
+    pub(crate) fn write_again(&mut self, written: &crate::reopen::Written, cx: &mut Context<Self>) {
+        self.restore(&written.words, &[], cx);
+        self.attach(written.files.iter().filter(|file| file.exists()).cloned(), cx);
+    }
+
+    /// Whether something here isn't at its box yet, or would be lost beside its words and files.
+    fn holds_more(&self) -> bool {
+        let on_its_way = self.sending || self.on_its_way.is_some() || !self.to_go.is_empty() || self.files_coming.is_some() || self.outgoing.iter().any(|outgoing| !outgoing.taken && !outgoing.arrived);
+        on_its_way || !self.quotes.is_empty() || self.reply.is_some() || self.editing.is_some()
+    }
+
+    /// Whether words or files are here that aren't sent.
+    fn holds_words(&self, window: &Window, cx: &App) -> bool {
+        // (An item's description shows what's kept: it's being changed while it has the keyboard.)
+        let shows_kept = self.item_editor && self.item_selector == "item-composer" && !self.field.focus_handle(cx).is_focused(window);
+        !shows_kept && (!self.text(cx).trim().is_empty() || !self.attached.is_empty())
     }
 
     /// The shared composer attachment flow, with an item description instead of chat controls.
@@ -530,7 +569,7 @@ impl Composer {
         // (A group chat's messages carry no files.)
         let takes_files = !matches!(target, Target::Group { .. });
         let field = cx.new(|cx| {
-            let field = TextField::new(cx).multi_line(item.map_or(1, |(lines, _)| lines), if item_editor { 12 } else { 10 }).bare().submits_on_enter(!item_editor && crate::yours::now(cx).general.send_with == crate::yours::SendWith::Return).placeholder(item.map_or_else(|| placeholder.clone(), |(_, words)| words.into()));
+            let field = TextField::new(cx).counted_by_owner().multi_line(item.map_or(1, |(lines, _)| lines), if item_editor { 12 } else { 10 }).bare().submits_on_enter(!item_editor && crate::yours::now(cx).general.send_with == crate::yours::SendWith::Return).placeholder(item.map_or_else(|| placeholder.clone(), |(_, words)| words.into()));
             // (What's pasted long is kept apart in what's sent: drawn monospaced, folded, in a
             // group chat's too, whose messages carry only words and what was pasted in them.)
             let field = if takes_files && !item_editor { field.takes_files() } else { field };
@@ -581,6 +620,10 @@ impl Composer {
                 }
             }
         });
+        let this = cx.weak_entity();
+        let composers = cx.default_global::<Composers>();
+        composers.0.retain(|composer| composer.upgrade().is_some());
+        composers.0.push(this);
         let mut composer = Composer {
             item_editor,
             item_selector,
@@ -748,7 +791,7 @@ impl Composer {
         self.note.as_ref().or(self.quiet.as_ref())
     }
 
-    fn text(&self, cx: &App) -> String {
+    pub(crate) fn text(&self, cx: &App) -> String {
         self.field.read(cx).text().to_owned()
     }
 
@@ -2434,7 +2477,7 @@ impl Composer {
         };
         let atoms = names::name_atoms(self.names.clone());
         let field = cx.new(|cx| {
-            let field = TextField::new(cx).multi_line(1, 6).bare().submits_on_enter(true).placeholder(to);
+            let field = TextField::new(cx).counted_by_owner().multi_line(1, 6).bare().submits_on_enter(true).placeholder(to);
             let mut field = if takes_files { field.takes_files() } else { field };
             field.set_atoms(atoms, cx);
             field

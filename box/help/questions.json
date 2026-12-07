@@ -1028,7 +1028,9 @@
       "Check Now"
     ],
     "platforms": [
-      "mac"
+      "mac",
+      "linux",
+      "windows"
     ]
   }
 ]

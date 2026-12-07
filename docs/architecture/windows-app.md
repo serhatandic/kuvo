@@ -58,14 +58,15 @@ In PowerShell, wait for a windowed program like this one with `Start-Process -Wa
 
 ## Switching versions
 
-An update needs no setup. The box of a PC that has the app installed (`App::of_this_account()`):
+An update needs no setup: the PC's own Kuvo makes the app's new version ready, switches to it, and goes back if it doesn't open ([how](updates-unstoppable.md#the-installed-app)). On Windows:
 
-1. unpacks the app's new version as `versions\v_<new>.new`, checks it, runs its self-test there, and renames it to `versions\v_<new>`;
-2. at the switch, calls `App::select("<new>", Some("<old>"))`. That writes `previous` and then `current`. The app that's open goes on running its own version until it restarts through the launcher;
-3. updates `DisplayVersion` in the Installed apps entry (`Entry`), and the launcher if the new version's `launcher.exe` is different (rename it over `Kuvo.exe`);
-4. once the new version has proved itself, removes `previous` and the old folder. To go back, it selects the old version again.
+- What's downloaded is `kuvo.exe` and `launcher.exe`. They're unpacked as `versions\v_<new>.next` and renamed to `versions\v_<new>`. If a virus scanner holds a file at that moment, the rename is tried again for a while.
+- `DisplayVersion` in Installed apps says the version that opens now, also after going back.
+- `Kuvo.exe` is replaced only once the new version has proved itself, and only if its `launcher.exe` is different.
+- A version's folder can't go while something in it is open, so the old one goes once the old app has closed. Then one version is left, or two while the next is ready.
+- What restarts the app is the old version's own program (`kuvo.exe --bring-back <process>`). It waits until the app is gone and runs `Kuvo.exe`.
 
-It takes `App::lock` while it changes any of this, so a setup or a removal never runs at the same time.
+Kuvo takes `App::lock` while it changes which version opens, so a setup or a removal never runs at the same time. A setup run over a prepared update wins: what it installed is what opens, and only a newer release replaces that.
 
 ## Removing
 

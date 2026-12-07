@@ -70,6 +70,32 @@ impl Pack {
     }
 }
 
+/// The desktop app's version for one target: what a computer that has the app installed takes
+/// besides the box's own pack.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct AppPack {
+    pub url: String,
+    pub sha256: String,
+    /// Its size as it's downloaded, in bytes.
+    pub size: u64,
+    /// What its files take once they're unpacked.
+    pub unpacked: u64,
+}
+
+impl AppPack {
+    /// The largest one taken. (The app is about 30 MB packed.)
+    pub const LARGEST: u64 = 300_000_000;
+    const LARGEST_UNPACKED: u64 = 1_000_000_000;
+
+    fn valid(&self) -> bool {
+        is_sha256(&self.sha256)
+            && (1..=Self::LARGEST).contains(&self.size)
+            && (1..=Self::LARGEST_UNPACKED).contains(&self.unpacked)
+            && reqwest::Url::parse(&self.url)
+                .is_ok_and(|url| matches!(url.scheme(), "https" | "http"))
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 struct Manifest {
     kuvo: String,
@@ -86,6 +112,9 @@ struct Manifest {
     pack: Pack,
     #[serde(default)]
     packs: BTreeMap<String, Pack>,
+    /// The app's pack for each target it's built for, named as `packs` names them. Read only where
+    /// an app is updated: one that can't be read never keeps the box from its own update.
+    apps: Option<Value>,
     // COMPAT: only deciding whether an old TypeScript bridge runs on a target.
     #[serde(flatten)]
     engines: EngineCatalogue,
@@ -236,6 +265,14 @@ impl SignedRelease {
         } else {
             Ok(&self.manifest.pack)
         }
+    }
+
+    /// The app's pack for `target`; none where the release has no app for it, or names one that
+    /// can't be taken.
+    pub fn app_for(&self, target: &str) -> Option<AppPack> {
+        let pack: AppPack =
+            serde_json::from_value(self.manifest.apps.as_ref()?.get(target)?.clone()).ok()?;
+        pack.valid().then_some(pack)
     }
 
     /// The pack a computer runs this release from: a Rust release's for its target, an earlier

@@ -219,6 +219,9 @@ impl Updater for Sparkle {
             downloads: allows.then_some(downloads),
             betas: gets_betas(),
             checked: checked.map(|date| date.timeIntervalSince1970() * 1000.0),
+            automatic: false,
+            ready: None,
+            notice: None,
         }
     }
 

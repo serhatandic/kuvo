@@ -21,7 +21,9 @@ if ($Target -like 'linux-*') {
     if (!(Test-Path $stamp) -or (Get-Content $stamp -Raw).Trim() -ne $Commit) {
         if (Test-Path $source) { Remove-Item -LiteralPath $source -Recurse -Force }
         New-Item -ItemType Directory $source | Out-Null
-        & tar.exe -xzf "$base\source.tar.gz" -C $source
+        # (-m: as new as now. With their commit's time, what changed since the last commit built here may be
+        # older than that build, and Cargo would keep the old one's.)
+        & tar.exe -xmzf "$base\source.tar.gz" -C $source
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         Set-Content -LiteralPath $stamp -Value $Commit
     }

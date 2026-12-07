@@ -237,6 +237,21 @@ The setup test's own account never signs in, and the test compares those rules b
 
 `scripts/desktop-pc/test-linux-release.sh` makes a release signed with a test key (run it for two versions), and `scripts/desktop-pc/test-install.sh <release> <newer> <test key's public half>` runs their `install.sh` for real on Linux, in WSL or a container: install, repair, update, an older one refused, cut and changed downloads, no network, no space, and both uninstalls with this computer's Kuvo running. Only the app and crontab are stand-ins, and GitHub is a web server on that computer.
 
+### The installed app's updates
+
+`protocol/conformance/app-updates.test.mjs` runs a real keeper, box and app folder against releases from a web server of the test's own. The app's program is a stand-in (`kuvo-app-stand-in`, from `kuvo_app_update`) that opens no window. It runs on a Mac too:
+
+```sh
+scripts/cargo-box.sh build -p kuvo-box -p kuvo_app_update
+KUVO_BOX_BIN=$PWD/box/target/debug/kuvo-box KUVO_CONFORMANCE_APP_BIN=$PWD/box/target/debug/kuvo-app-stand-in \
+KUVO_CONFORMANCE_PREVIOUS_BOX_BIN=/path/to/a/released/kuvo-box \
+scripts/heavy.sh box node --test protocol/conformance/app-updates.test.mjs
+```
+
+For Windows and WSL, build the stand-in beside the box and run `scripts/windows-box-check.sh … --conformance … app-updates`.
+
+`app-updates-real.test.mjs` does the same with built apps, which open their window, restart when Restart is pressed, open as the new version the next time, and go back. It needs a screen (a signed-in desktop on Windows, Xvfb with a window manager on Linux) and the apps of three versions, as the file says at its top. Run it before a release that changes how the app updates.
+
 ### The thin client
 
 `protocol/conformance/thin-client.mjs` is a client with no rules of its own: it reaches one box as

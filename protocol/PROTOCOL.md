@@ -1004,6 +1004,13 @@ the next resident takes them up again. Clients reconnect to the resident as usua
   the resident. The new resident takes the holders up where they are (`run/agents-handover.json`
   the resident making way writes there the turns that go on, with what they were asking and what was approved), so a restart never cuts a turn.
 
+- **The installed app (Windows, Linux).** The box updates it with itself ([how](../docs/architecture/updates-unstoppable.md#the-installed-app)).
+  `apps` in the manifest is optional, and a reader passes over an entry it can't read. The app posts
+  its version and process to `kuvo/box/app` once its window is drawn, with `x-kuvo-from: app`: that's
+  what proves a new version, so a client posts it only then. `update.waiting` in the answer is the
+  version that opens once the app restarts. `appCheck` on this computer's own row changes when the
+  app should ask again.
+
 ### OpenCode program updates
 
 The Rust box lists OpenCode under Coding Agents (`opencode-agent`), separately from its provider

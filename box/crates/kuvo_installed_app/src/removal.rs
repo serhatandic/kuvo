@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{APP_ID, App, entry::{self, Entry}, links, processes, registry, shortcut};
+use crate::{APP_ID, App, entry::{self, Entry}, links, processes, registry, shortcut, versions::remove_folder};
 
 /// How long a window that says Kuvo was removed has to be read and closed.
 const READ: Duration = Duration::from_secs(120);
@@ -67,20 +67,6 @@ fn move_aside(folder: &Path, aside: &Path) -> io::Result<()> {
     let until = Instant::now() + Duration::from_secs(30);
     loop {
         match fs::rename(folder, aside) {
-            Ok(()) => return Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound && !folder.exists() => return Ok(()),
-            Err(error) if Instant::now() >= until => return Err(error),
-            Err(_) => std::thread::sleep(Duration::from_millis(250)),
-        }
-    }
-}
-
-/// Deletes the app's folder whole. A file just closed may be held a moment longer (a virus scan):
-/// tried again for a while.
-pub fn remove_folder(folder: &Path) -> io::Result<()> {
-    let until = Instant::now() + Duration::from_secs(30);
-    loop {
-        match fs::remove_dir_all(folder) {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound && !folder.exists() => return Ok(()),
             Err(error) if Instant::now() >= until => return Err(error),

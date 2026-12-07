@@ -89,14 +89,13 @@ Run again where Kuvo is set up (`kuvo-install again`), it puts Kuvo's files righ
 
 ## Switching versions
 
-As on Windows: an update needs no script. The box of a computer that has the app installed (`App::in_home(<home>)`, `installed()`):
+As on Windows, an update needs no script: the computer's own Kuvo makes the app's new version ready, switches to it, and goes back if it doesn't open ([how](updates-unstoppable.md#the-installed-app)). On Linux:
 
-1. copies the app's new version as `versions/v_<new>.new`, checks it, runs its self-test there, and renames it to `versions/v_<new>`;
-2. at the switch, calls `App::select("<new>", Some("<old>"))`. That writes `previous` and then `current`. The app that's open goes on running its own version until it restarts through the launcher;
-3. replaces the launcher if the new version's `launcher` is different (in one rename);
-4. once the new version has proved itself, calls `App::select("<new>", None)` and `App::tidy()`. To go back, it selects the old version again.
+- What's downloaded is `kuvo`, `launcher`, `kuvo.png` and `kuvo-install` (which goes in the version's `box-release`). They're unpacked as `versions/v_<new>.next` and renamed to `versions/v_<new>`.
+- The new program is run before the switch, so one that needs a library this computer lacks is found then. The app stays as it is, and Settings › Updates names the library.
+- The launcher is replaced in one rename, once the new version has proved itself. The menu entry names no version, so nothing else changes.
 
-The menu entry names no version, so nothing else changes. It takes `App::lock` while it changes any of this.
+Kuvo takes `App::lock` while it changes which version opens.
 
 ## Removing
 

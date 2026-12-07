@@ -1244,6 +1244,13 @@ const SCREENS: &[Screen] = &[
     // A file of this Mac's, with the editor picked in General.
     Screen { slug: "file-open-in", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(file_open_in) },
     Screen { slug: "settings-a-yours-later", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_later) },
+    // The same where the app's updates come with its computer's Kuvo (Windows, Linux), in each state.
+    Screen { slug: "installed-updates-looked", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(updates) },
+    Screen { slug: "installed-updates-checking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(updates) },
+    Screen { slug: "installed-updates-ready", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(updates) },
+    Screen { slug: "installed-updates-back", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(updates) },
+    Screen { slug: "installed-updates-held", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(updates) },
+    Screen { slug: "installed-updates-newer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(updates) },
     // Your settings › Updates (`settings/rows.rs`, `updates`): the app's version and its updates.
     Screen { slug: "settings-a-updates", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(updates) },
     Screen { slug: "settings-a-updates-narrow", width: 760., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(updates) },
@@ -5089,6 +5096,30 @@ fn todo_plan(stand_in: &StandIn, step: &str) {
     stand_in.set_plan("ses_signup", Some(plan));
 }
 
+/// The app's updater, made up: a Mac's release that updates itself, last checked two hours ago; or in the
+/// `installed-updates-` screens Windows' and Linux's, in each state.
+fn updater(slug: &str, cx: &mut gpui::App) {
+    use kuvo::updates::{Updates, stand_in::StandIn};
+    let Some(state) = slug.strip_prefix("installed-updates-") else {
+        Updates::install(std::rc::Rc::new(StandIn::new("0.8.0", Some(NOW - 2.0 * 3_600_000.0))), None, cx);
+        return;
+    };
+    let updater = StandIn::installed("0.8.0-beta.62", Some(NOW - 600_000.0));
+    updater.facts.replace_with(|facts| {
+        let mut facts = facts.clone();
+        match state {
+            "checking" => (facts.busy, facts.can_check) = (true, false),
+            "ready" => facts.ready = Some("0.8.0-beta.63".into()),
+            "back" => facts.notice = Some("Kuvo 0.8.0-beta.63 didn’t open on this PC, so it went on with 0.8.0-beta.62.".into()),
+            "held" => facts.notice = Some("Kuvo’s new version needs a library this computer doesn’t have: libxkbcommon-x11.so.0. To add it: sudo apt install libxkbcommon-x11-0. Kuvo then goes on by itself.".into()),
+            "newer" => (facts.can_check, facts.notice) = (false, Some("Kuvo on this PC is newer than this app works with. Get the newest from kuvo.run/download and install it: your sessions and settings stay.".into())),
+            _ => {}
+        }
+        facts
+    });
+    Updates::install(std::rc::Rc::new(updater), None, cx);
+}
+
 fn main() -> anyhow::Result<()> {
     // (A screen set up as no test does may meet drift from the box: said, not stopped on.)
     StandIn::drift_said_only();
@@ -5103,8 +5134,6 @@ fn main() -> anyhow::Result<()> {
         // what's yours more (never asked here: nothing is pressed).
         cx.set_global(kuvo::confirm_you::ConfirmYou(std::sync::Arc::new(|_: &str| false)));
         bind_keys(cx);
-        // The app's updater, made up: a release that updates itself, last checked two hours ago.
-        kuvo::updates::Updates::install(std::rc::Rc::new(kuvo::updates::stand_in::StandIn::new("0.8.0", Some(NOW - 2.0 * 3_600_000.0))), None, cx);
     });
     // Each screen in light and dark, or, with SHOTS_THEMES (`paper,dusk`), in each theme named
     // (`screens-<screen>-<theme>.png`).
@@ -5118,6 +5147,7 @@ fn main() -> anyhow::Result<()> {
         }
         for (appearance, theme) in themes.iter().copied() {
             cx.update(|cx| Theme::set_appearance(appearance, cx));
+            cx.update(|cx| updater(screen.slug, cx));
             // The text size: the default, but where a screen's name says (kept only while the
             // shots run).
             let text_size = if screen.slug.ends_with("-small") {

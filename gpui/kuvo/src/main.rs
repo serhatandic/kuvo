@@ -43,6 +43,18 @@ fn main() {
     if arguments().into_iter().any(|argument| argument == "--selftest") {
         std::process::exit(selftest());
     }
+    // The version this program is, and nothing else: how a new version is tried before it's switched to
+    // (its libraries are loaded by then).
+    if arguments().first().is_some_and(|first| first == "--app-version") {
+        use std::io::Write as _;
+        std::process::exit(i32::from(writeln!(std::io::stdout(), "{}", kuvo::updates::version()).is_err()));
+    }
+    // Windows and Linux: what brings the app back once it's gone, as the version that opens now.
+    if let [brings_back, goes] = &arguments()[..]
+        && brings_back == kuvo::reopen::BRINGS_BACK
+    {
+        std::process::exit(std::env::current_exe().ok().zip(goes.parse().ok()).map_or(1, |(own, goes)| kuvo::reopen::bring_back(&own, goes)));
+    }
     // Windows: this app registered as what opens `kuvo-code://` links for your account, or taken
     // out (`kuvo --register-links`, `kuvo --unregister-links`: the installer's), then it ends.
     if let Some(verb) = arguments().into_iter().find(|argument| argument == "--register-links" || argument == "--unregister-links") {
@@ -65,6 +77,12 @@ fn main() {
     // front, and ends here. (macOS keeps one app itself, and hands it its links.)
     #[cfg(not(target_os = "macos"))]
     let handed = if stand_in() { None } else { one_app(&arguments()) };
+    // An installed app that proves itself as a new version notes that it opens, before anything that could
+    // fail; and one that restarted comes back as it was.
+    #[cfg(not(target_os = "macos"))]
+    let (installed, reopened) = if stand_in() { (None, None) } else { (Opening::begin(), your_settings().and_then(|settings| kuvo::reopen::Reopened::read(settings.parent()?))) };
+    #[cfg(target_os = "macos")]
+    let reopened: Option<kuvo::reopen::Reopened> = None;
     // (Only the app that stays prunes its downloads: never a launch that hands over and ends.)
     if !stand_in() {
         std::thread::spawn(kuvo::open_shown::prune_download_cache);
@@ -95,6 +113,17 @@ fn main() {
                 }
             })
             .detach();
+        }
+        #[cfg(not(target_os = "macos"))]
+        if let Some(installed) = installed {
+            cx.on_app_quit(move |_| {
+                installed.end();
+                async {}
+            })
+            .detach();
+        }
+        if let Some(restarts) = std::env::current_exe().ok().zip(your_settings()).filter(|_| cfg!(not(target_os = "macos")) && !stand_in()).and_then(|(own, settings)| kuvo::reopen::Restarts::of(own, settings.parent()?.to_owned(), reopened.clone())) {
+            cx.set_global(restarts);
         }
         bind_keys(cx);
         // Reduce Motion, as macOS has it now and as it changes: the bots and spinners hold still.
@@ -129,10 +158,14 @@ fn main() {
         })
         .detach();
         let bounds = Bounds::centered(None, size(px(1240.), px(820.)), cx);
+        // (One that restarted is where it was, and asks for the front only if it was there.)
+        let front = reopened.as_ref().is_none_or(|reopened| reopened.front);
+        let placed = reopened.as_ref().and_then(|reopened| reopened.placed?.bounds());
         let options = WindowOptions {
+            focus: front,
             // GPUI owns the custom title bar's hit testing, including double clicks on controls.
             app_owns_titlebar_drag: true,
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(placed.unwrap_or(WindowBounds::Windowed(bounds))),
             titlebar: Some(TitlebarOptions { title: Some("Kuvo".into()), appears_transparent: true, traffic_light_position: Some(point(px(16.), px(16.))) }),
             window_min_size: Some(size(px(720.), px(480.))),
             ..Default::default()
@@ -163,10 +196,37 @@ fn main() {
             .map(|_| ())
         };
         opened.expect("open Kuvo's window");
-        cx.activate(true);
+        if front {
+            cx.activate(true);
+        }
     });
 }
 
+
+/// This opening of the installed app, noted while its version proves itself.
+#[cfg(not(target_os = "macos"))]
+struct Opening(kuvo_installed_app::App);
+
+#[cfg(not(target_os = "macos"))]
+impl Opening {
+    fn begin() -> Option<Self> {
+        if !kuvo::reopen::has_screen() {
+            return None;
+        }
+        let own = std::env::current_exe().ok()?;
+        let app = kuvo_installed_app::App::around(&own)?;
+        let version = app.version_of(&own)?;
+        if let Err(error) = app.note_began(&version) {
+            eprintln!("Kuvo couldn’t note that it opens: {error}");
+        }
+        Some(Self(app))
+    }
+
+    fn end(&self) {
+        kuvo::reopen::came_back();
+        let _ = self.0.note_ended();
+    }
+}
 
 /// Asks the installer this build carries what this computer holds (`status`: it sets up, moves and
 /// starts nothing, and writes only its own staging in the box's home, `updates/install`), and

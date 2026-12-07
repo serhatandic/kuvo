@@ -172,6 +172,7 @@ pub fn status(run: &Path, now: i64) -> Status {
             .is_some_and(|at| now.abs_diff(at) < APP_UPDATING as u64),
         opening: opening(run, now),
         failed: nullable(failed),
+        update: None,
     }
 }
 
