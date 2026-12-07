@@ -1079,7 +1079,7 @@ impl SettingsView {
         if tab != "agents" || !self.client.as_ref().is_some_and(BoxClient::imports_bots) {
             return None;
         }
-        let row = Row::new("row-import-bots", "Import Bots", "Bring your bots over from another bot app. Nothing there is changed.", Control::Buttons(vec![rows::Push::new("Import Bots…", Act::ImportBots)]));
+        let row = Row::new("row-import-bots", "Bring Your Bots Over", "Bring your bots over from another bot app. Nothing there is changed.", Control::Buttons(vec![rows::Push::new("Bring Over…", Act::ImportBots)]));
         Some(Block::Group("Bots".into(), String::new(), vec![row]))
     }
 

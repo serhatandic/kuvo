@@ -107,7 +107,7 @@ impl BotsView {
                         .cursor_pointer()
                         .text_color(c.text)
                         .hover(|s| s.underline())
-                        .child("Import")
+                        .child("Bring your bots over")
                         .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint))
                         .on_click(cx.listener(|this, _, _, cx| this.act(Act::ImportBots, cx))),
                 )

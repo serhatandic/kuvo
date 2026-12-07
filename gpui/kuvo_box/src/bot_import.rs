@@ -1,23 +1,24 @@
 //! Bringing bots over from another bot app (docs/architecture/bot-import.md, `bots.import`): the
 //! sources a computer found (`kuvo/bot-import/sources`), a preview of them grouped by app
-//! (`…/preview`), applying it with each bot's choice (`…/apply`), Still to do merged across the bots
-//! brought over (`…/todo`, `bots.import.todo`), and a bot's reminder of what it still needs
-//! (`…/reminders`, `bots.import.reminders`). The box reads the sources, decides what comes over and
-//! how each bot stands, and words every chip, line and row; this reads and sends.
+//! (`…/preview`), starting and following a background import run (`…/apply`, `…/run`,
+//! `…/run/events`, `…/run/retry`, `…/run/done`), saving a missing Vault key inline
+//! (`kuvo/vault/items`), and a bot's reminder of what it still needs (`…/reminders`,
+//! `bots.import.reminders`). The box reads the sources, decides faces, states, counts and words;
+//! this reads and sends.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::areas::Look;
 use crate::client::BoxClient;
 use crate::error::{Error, Result};
+use crate::follow::{Follow, Followed, follow_lines};
 use crate::transport::Request;
 
 /// What a computer advertises when it can bring bots over.
 pub const FEATURE: &str = "bots.import";
-/// What a computer advertises when an imported bot's page can say what it still needs.
+/// What a computer advertises when an imported bot's chat can say what it still needs.
 pub const REMINDERS: &str = "bots.import.reminders";
-/// What a computer advertises when it says Still to do.
-pub const TODO: &str = "bots.import.todo";
 /// The source a picked ZIP is previewed as: the box recognises what it holds.
 pub const FILE: &str = "file";
 /// The source of Grok Bot's export, which has no folder of its own.
@@ -90,6 +91,9 @@ pub enum Standing {
 pub struct Bot {
     pub key: String,
     pub name: String,
+    /// The bot's face, picked by the box at preview and kept when made.
+    #[serde(default)]
+    pub look: Option<Look>,
     /// The bot it was brought over as before.
     #[serde(default, rename = "existingBot")]
     pub existing_bot: Option<String>,
@@ -100,13 +104,13 @@ pub struct Bot {
     /// What shows in place of its toggle, where it has nothing new ("Up to date").
     #[serde(default)]
     pub status: Option<String>,
-    /// Whether it starts picked.
+    /// Whether it starts picked (true for new bots and updates).
     pub selected: bool,
     /// What comes over, non-zero only ("Persona", "12 memories"); for an update only what's
     /// missing ("+3 memories").
     #[serde(default)]
     pub chips: Vec<String>,
-    /// The quiet line of what's left to do or stays out ("2 Vault keys · Telegram to reconnect").
+    /// The quiet line of what's left to do or stays out ("2 Vault keys · 1 left out").
     #[serde(default)]
     pub note: Option<String>,
     pub items: Vec<Item>,
@@ -127,13 +131,39 @@ pub struct Group {
     pub source: Option<String>,
     pub name: String,
     pub title: String,
+    /// Heading for the Choose step ("OpenClaw · 3 bots", or just "OpenClaw" when only updates).
+    #[serde(default, rename = "chooseTitle")]
+    pub choose_title: Option<String>,
     #[serde(default)]
     pub history: Option<String>,
+    /// History note for Choose (absent when a group has only updates).
+    #[serde(default, rename = "chooseHistory")]
+    pub choose_history: Option<String>,
     /// Why this source couldn't be read (its bots are none).
     #[serde(default)]
     pub problem: Option<String>,
     #[serde(default)]
     pub bots: Vec<Bot>,
+}
+
+/// An up-to-date bot folded into the disclosure line.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct FoldedBot {
+    pub key: String,
+    pub name: String,
+    #[serde(default)]
+    pub look: Option<Look>,
+    #[serde(rename = "sourceName")]
+    pub source_name: String,
+}
+
+/// Up-to-date bots folded into one line ("4 bots already in Kuvo").
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct UpToDate {
+    pub count: usize,
+    pub label: String,
+    #[serde(default)]
+    pub bots: Vec<FoldedBot>,
 }
 
 /// A preview: one snapshot, used once by its token.
@@ -149,6 +179,12 @@ pub struct Preview {
     /// By app, in the order asked, new bots first in each.
     pub groups: Vec<Group>,
     pub bots: Vec<Bot>,
+    /// Up-to-date bots folded into one line.
+    #[serde(default, rename = "upToDate")]
+    pub up_to_date: Option<UpToDate>,
+    /// Quiet line when every bot found on this computer is up to date.
+    #[serde(default, rename = "nothingNew")]
+    pub nothing_new: Option<String>,
 }
 
 impl Preview {
@@ -159,11 +195,14 @@ impl Preview {
 }
 
 /// What's done with a bot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Decision {
     Import,
     Update,
     Leave,
+    #[serde(other)]
+    Other,
 }
 
 impl Decision {
@@ -171,7 +210,7 @@ impl Decision {
         match self {
             Decision::Import => "import",
             Decision::Update => "update",
-            Decision::Leave => "leave",
+            Decision::Leave | Decision::Other => "leave",
         }
     }
 }
@@ -183,36 +222,120 @@ pub struct Choice {
     pub decision: Decision,
 }
 
-/// How a bot came out.
+/// A bot named in a shared-key description ("Clears this step for Herald and Sage.").
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SharedBot {
+    /// The bot's id in Kuvo, ready to pass when Vault accepts per-bot key access.
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub look: Option<Look>,
+}
+
+/// A Vault API key still needed by a finished bot in a run.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RunNeed {
+    /// `key`.
+    pub kind: String,
+    pub name: String,
+    /// Button text ("Add OPENAI_API_KEY").
+    pub label: String,
+    /// Every bot in the run that still needs this key.
+    #[serde(default)]
+    pub bots: Vec<SharedBot>,
+}
+
+/// How an import run stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum Outcome {
+pub enum RunState {
+    Running,
+    Done,
+    #[serde(other)]
+    Other,
+}
+
+/// How one bot in an import run stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RunBotState {
+    Waiting,
+    Working,
     Imported,
     Updated,
-    Left,
     Failed,
     #[serde(other)]
     Other,
 }
 
+/// One bot inside a running or completed import run.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct Done {
+pub struct RunBot {
     pub key: String,
     pub name: String,
-    pub state: Outcome,
+    #[serde(default)]
+    pub look: Option<Look>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default, rename = "sourceName")]
+    pub source_name: Option<String>,
+    pub decision: Decision,
+    pub state: RunBotState,
+    /// Status word from the box ("Waiting", "Working…", "Updated").
+    #[serde(default)]
+    pub status: Option<String>,
     #[serde(default, rename = "botId")]
     pub bot_id: Option<String>,
     #[serde(default)]
+    pub session: Option<String>,
+    #[serde(default)]
     pub reason: Option<String>,
+    #[serde(default)]
+    pub needs: Vec<RunNeed>,
 }
 
-/// What an apply did.
+/// A source's group of bots inside a run.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct Applied {
-    pub bots: Vec<Done>,
+pub struct RunGroup {
+    #[serde(default)]
+    pub source: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub bots: Vec<RunBot>,
 }
 
-/// Whether a key or channel left to set up is done.
+/// A background import run, worded and kept by the box.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Run {
+    pub id: String,
+    pub state: RunState,
+    pub title: String,
+    pub subtitle: String,
+    #[serde(default, rename = "firstRunSubtitle")]
+    pub first_run_subtitle: Option<String>,
+    #[serde(default, rename = "firstRunNote")]
+    pub first_run_note: Option<String>,
+    #[serde(default, rename = "oneBot")]
+    pub one_bot: bool,
+    #[serde(default)]
+    pub groups: Vec<RunGroup>,
+    #[serde(default)]
+    pub bots: Vec<RunBot>,
+}
+
+#[derive(Deserialize)]
+struct RunEnvelope {
+    run: Run,
+}
+
+/// One frame of `GET kuvo/bot-import/run/events` (and `GET kuvo/bot-import/run`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RunFrame {
+    pub run: Option<Run>,
+}
+
+/// Whether a Vault key left to set up is done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NeedState {
@@ -222,44 +345,43 @@ pub enum NeedState {
     Other,
 }
 
-/// A key to add to the Vault or a channel to connect again, with its row's words.
+/// A Vault API key still needed on a bot's chat reminder.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Need {
-    /// `key` (for the Vault) or `channel` (to connect again).
+    /// `key` (for the Vault).
     pub kind: String,
     pub name: String,
     /// "Add OPENAI_API_KEY to Vault".
     pub title: String,
-    /// The button's words: "Add", "Connect".
+    /// "Add".
     pub action: String,
+    /// Button text: "Add OPENAI_API_KEY".
+    #[serde(default)]
+    pub label: Option<String>,
     pub state: NeedState,
-    /// Still to do's row: its id, and the bots that need it ("Herald, Sage").
+    /// Every bot that still needs this key (for the Add Key modal).
     #[serde(default)]
-    pub id: Option<String>,
-    #[serde(default)]
-    pub line: Option<String>,
-    #[serde(default)]
-    pub bots: Vec<String>,
+    pub bots: Vec<SharedBot>,
 }
 
 impl Need {
     pub fn done(&self) -> bool {
         self.state == NeedState::Done
     }
-}
 
-/// Still to do: its rows, and their count as it's said ("2 left", "All done").
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-pub struct Todo {
-    pub items: Vec<Need>,
-    #[serde(default)]
-    pub said: Option<String>,
+    pub fn button_label(&self) -> String {
+        self.label.clone().unwrap_or_else(|| format!("Add {}", self.name))
+    }
 }
 
 /// An imported bot's reminder of what it still needs.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Reminder {
     pub bot: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub look: Option<Look>,
     pub title: String,
     pub items: Vec<Need>,
 }
@@ -312,13 +434,57 @@ impl BoxClient {
         self.value(&Request::post("kuvo/bot-import/preview", body))
     }
 
-    /// Applies the preview `token` with each bot's choice.
-    pub fn bot_import_apply(&self, token: &str, choices: &[Choice]) -> Result<Applied> {
+    /// Starts a background import run from preview `token` with each bot's choice.
+    pub fn bot_import_apply(&self, token: &str, choices: &[Choice], first_run: bool) -> Result<Run> {
         let bots: Vec<Value> = choices
             .iter()
             .map(|choice| json!({ "key": choice.key, "decision": choice.decision.word() }))
             .collect();
-        self.value(&Request::post("kuvo/bot-import/apply", json!({ "token": token, "bots": bots })))
+        let mut body = json!({ "token": token, "bots": bots });
+        if first_run {
+            body["firstRun"] = json!(true);
+        }
+        let said: RunEnvelope = self.value(&Request::post("kuvo/bot-import/apply", body))?;
+        Ok(said.run)
+    }
+
+    /// Reads the current import run (`open`: true on a fresh page open, so a finished run that
+    /// was already seen clears and returns `None`).
+    pub fn bot_import_run(&self, open: bool) -> Result<Option<Run>> {
+        let path = if open { "kuvo/bot-import/run?open=1" } else { "kuvo/bot-import/run" };
+        let frame: RunFrame = self.get(path)?;
+        Ok(frame.run)
+    }
+
+    /// Follows live updates of the current import run while the page is open.
+    pub fn follow_bot_import_run(&self) -> Follow<Followed<RunFrame>> {
+        follow_lines(self, "kuvo/bot-import/run/events".into())
+    }
+
+    /// Tries one failed bot again in the current run.
+    pub fn bot_import_retry(&self, key: &str) -> Result<Run> {
+        let said: RunEnvelope = self.value(&Request::post("kuvo/bot-import/run/retry", json!({ "key": key })))?;
+        Ok(said.run)
+    }
+
+    /// Clears a finished run so the page returns to Choose.
+    pub fn bot_import_done(&self) -> Result<()> {
+        let _: Value = self.value(&Request::post("kuvo/bot-import/run/done", json!({})))?;
+        Ok(())
+    }
+
+    /// Saves a Vault API key item inline from the Add Key modal.
+    ///
+    /// `allow_bots` lists the Kuvo bot IDs that need this key. Vault's `POST kuvo/vault/items`
+    /// does not yet accept allowed bots on main ("API keys for bots" adds that separately); this
+    /// is the single place to attach `allow_bots` once that route supports it.
+    pub fn bot_import_save_key(&self, name: &str, value: &str, allow_bots: &[String]) -> Result<()> {
+        let _ = allow_bots;
+        let _: Value = self.value(&Request::post(
+            "kuvo/vault/items",
+            json!({ "kind": "key", "name": name, "values": { "value": value } }),
+        ))?;
+        Ok(())
     }
 
     /// The export skill to run in Grok Bot, as text (`kuvo/marketplace/skills/kuvo-export`).
@@ -330,17 +496,10 @@ impl BoxClient {
             .and_then(|files| files.iter().find(|file| file["path"] == "SKILL.md"))
             .and_then(|file| file["data"].as_str())
             .ok_or_else(|| Error::BadAnswer("The export skill has no SKILL.md.".into()))?;
-        let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| Error::BadAnswer("The export skill couldn’t be read.".into()))?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|_| Error::BadAnswer("The export skill couldn’t be read.".into()))?;
         String::from_utf8(bytes).map_err(|_| Error::BadAnswer("The export skill couldn’t be read.".into()))
-    }
-
-    /// Still to do: each key and channel the bots brought over still need, once, with whether
-    /// it's done (none from a computer without it).
-    pub fn bot_import_todo(&self) -> Result<Todo> {
-        if !self.has_feature(TODO)? {
-            return Ok(Todo::default());
-        }
-        self.get("kuvo/bot-import/todo")
     }
 
     /// Imported bots' reminders of what they still need (none from a box without them).

@@ -1,6 +1,7 @@
-//! A deliberate import: one in-memory preview, then a single-use apply.
+//! A deliberate import: one in-memory preview, then a background run kept by the box.
 mod read;
 mod reminders;
+mod run;
 mod words;
 use super::{
     Bots,
@@ -41,6 +42,7 @@ enum State {
     Ready,
     Skipped,
 }
+#[derive(Clone)]
 enum Content {
     Persona(String),
     Memory(String),
@@ -59,6 +61,7 @@ enum Content {
     },
     None,
 }
+#[derive(Clone)]
 struct Item {
     id: String,
     kind: String,
@@ -69,6 +72,7 @@ struct Item {
     /// The bot it was brought over as has it already.
     have: bool,
 }
+#[derive(Clone)]
 struct BotPlan {
     key: String,
     name: String,
@@ -76,10 +80,13 @@ struct BotPlan {
     existing: Option<String>,
     /// Its key on the wire: unique across the sources of one preview.
     wire: String,
+    /// Its face/color/shape, decided at preview and used when made so the face never changes.
+    look: Value,
 }
 struct Plan {
     source: Source,
     identity: String,
+    source_path: PathBuf,
     bots: Vec<BotPlan>,
 }
 impl BotPlan {
@@ -90,6 +97,7 @@ impl BotPlan {
             items: vec![],
             existing: None,
             wire: String::new(),
+            look: Value::Null,
         }
     }
     fn add(&mut self, kind: &str, name: &str, state: State, reason: &str, content: Content) {
@@ -126,9 +134,12 @@ impl BotPlan {
             "name": self.name,
             "items": self.items.iter().map(words::item).collect::<Vec<_>>(),
             "state": standing,
-            "selected": standing == words::Standing::New,
+            "selected": standing != words::Standing::UpToDate,
             "chips": words::chips(self, standing),
         });
+        if self.look.is_object() {
+            v["look"] = self.look.clone();
+        }
         if let Some(note) = words::note(self, standing) {
             v["note"] = json!(note);
         }
@@ -276,6 +287,8 @@ const EXPIRED: &str = "previewExpired";
 #[derive(Deserialize)]
 struct Apply {
     token: String,
+    #[serde(default, rename = "firstRun")]
+    first_run: bool,
     bots: Vec<Choice>,
 }
 #[derive(Deserialize)]
@@ -283,7 +296,7 @@ struct Choice {
     key: String,
     decision: Decision,
 }
-#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 enum Decision {
     Import,
@@ -330,8 +343,74 @@ fn read_one(bots: &Bots, asked: Asked) -> Result<Plan, (Option<Source>, String)>
     };
     read::read(source, &path, &bots.inner.account).map_err(|e| (Some(source), e))
 }
+/// Picks a bot's face/look deterministically at preview: its own stored look when already in
+/// Kuvo, else a stable pick from this computer's kit seeded by its identity so the face is
+/// identical at preview, in the sidebar, and after import.
+fn pick_look(bots: &Bots, existing: Option<&str>, id: &str) -> Value {
+    if let Some(existing) = existing
+        && let Some(here) = BotHere::read(bots.bots_folder(), existing)
+        && let Some(look) = here.described.get("look")
+        && look.get("color").and_then(Value::as_str).is_some()
+        && look.get("shape").and_then(Value::as_str).is_some()
+        && look.get("face").and_then(Value::as_str).is_some()
+    {
+        return super::make::bot_look(look);
+    }
+    const DEFAULT_COLORS: &[&str] = &[
+        "mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime",
+    ];
+    const DEFAULT_SHAPES: &[&str] = &["round", "squircle", "pebble", "gem", "bloom"];
+    let kit = bots.kit();
+    let colors: Vec<&str> = match &kit {
+        Some(kit) if !kit.looks.colors.is_empty() => {
+            let bright: Vec<&str> = kit
+                .looks
+                .colors
+                .iter()
+                .map(String::as_str)
+                .filter(|c| *c != "graphite")
+                .collect();
+            if bright.is_empty() {
+                kit.looks.colors.iter().map(String::as_str).collect()
+            } else {
+                bright
+            }
+        }
+        _ => DEFAULT_COLORS.to_vec(),
+    };
+    let shapes: Vec<&str> = match &kit {
+        Some(kit) if !kit.looks.shapes.is_empty() => {
+            let primary: Vec<&str> = DEFAULT_SHAPES
+                .iter()
+                .copied()
+                .filter(|s| kit.looks.shapes.iter().any(|k| k == s))
+                .collect();
+            if primary.is_empty() {
+                kit.looks.shapes.iter().map(String::as_str).collect()
+            } else {
+                primary
+            }
+        }
+        _ => DEFAULT_SHAPES.to_vec(),
+    };
+    let face = match &kit {
+        Some(kit) if kit.looks.faces.iter().any(|f| f == "calm") => "calm",
+        Some(kit) if !kit.looks.faces.is_empty() => kit.looks.faces[0].as_str(),
+        _ => "calm",
+    };
+    let a = u32::from_str_radix(id.get(0..8).unwrap_or("0"), 16).unwrap_or(0) as usize;
+    let b = u32::from_str_radix(id.get(8..16).unwrap_or("0"), 16).unwrap_or(0) as usize;
+    json!({
+        "color": colors[a % colors.len()],
+        "shape": shapes[b % shapes.len()],
+        "face": face,
+    })
+}
+
 pub(super) fn register(bots: &Bots, routes: &mut Registry) {
     reminders::register(bots, routes);
+    let runs = run::RunManager::load(bots.clone());
+    runs.register(routes);
     let staging: Staging = Default::default();
     let here = bots.clone();
     routes.register::<sources::Spec, _, _>(Access::Desktop, move |_| {
@@ -371,12 +450,14 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
             let mut plans = Vec::new();
             let mut groups = Vec::new();
             let mut wires = BTreeSet::new();
+            let mut has_problems = false;
             for one in read {
                 let mut plan = match one {
                     Ok(plan) => plan,
                     // One source alone, as before: its refusal. Several: said in its group.
                     Err((_, problem)) if !several => return Err(refusal(problem)),
                     Err((source, problem)) => {
+                        has_problems = true;
                         let name = source.map_or("A file", Source::name);
                         groups.push(json!({"source": source, "name": name, "title": name, "problem": problem, "bots": []}));
                         continue;
@@ -397,6 +478,7 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
                         bot.wire = format!("{}-{}", bot.wire, wires.len());
                         wires.insert(bot.wire.clone());
                     }
+                    bot.look = pick_look(&bots, bot.existing.as_deref(), &id);
                 }
                 // New bots first, then those to update, then those up to date.
                 plan.bots.sort_by_key(|bot| bot.standing());
@@ -409,6 +491,17 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
                 "groups": groups,
                 "bots": plans.iter().flat_map(|p| p.bots.iter().map(BotPlan::said)).collect::<Vec<_>>(),
             });
+            if let Some(folded) = words::up_to_date(&plans) {
+                answer["upToDate"] = folded;
+            }
+            let place = if bots.inner.is_mac {
+                "this Mac"
+            } else {
+                bots.inner.computer.as_str()
+            };
+            if let Some(nothing) = words::nothing_new(&plans, has_problems, place) {
+                answer["nothingNew"] = json!(nothing);
+            }
             if let [plan] = plans.as_slice() {
                 answer["source"] = json!(plan.source);
                 answer["sourceName"] = json!(plan.source.name());
@@ -417,97 +510,48 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
             Ok(RouteReply::json::<200>(typed(answer)?))
         }
     });
-    let here = bots.clone();
     routes.register::<apply::Spec, _, _>(Access::Desktop, move |call| {
-        let bots = here.clone();
         let staging = staging.clone();
+        let runs = runs.clone();
         async move {
             let request: Apply = parse(&call.request.body)?;
-            // The full transaction survives a disconnected client, and previews and applies are serialized.
-            let answer = tokio::spawn(async move {
-                let mut slot = staging.lock().await;
-                if !slot.as_ref().is_some_and(|s| {
-                    s.token == request.token && s.at.elapsed() < Duration::from_secs(900)
-                }) {
-                    return Err(Refusal::json(
-                        StatusCode::BAD_REQUEST,
-                        json!({"message":"Preview the source again before importing.","reason":EXPIRED}),
-                    ));
+            if runs.is_running().await {
+                return Err(Refusal::new(
+                    StatusCode::CONFLICT,
+                    "An import is already running.",
+                ));
+            }
+            let mut slot = staging.lock().await;
+            if !slot.as_ref().is_some_and(|s| {
+                s.token == request.token && s.at.elapsed() < Duration::from_secs(900)
+            }) {
+                return Err(Refusal::json(
+                    StatusCode::BAD_REQUEST,
+                    json!({"message":"Preview the source again before importing.","reason":EXPIRED}),
+                ));
+            }
+            let mut choices = BTreeMap::new();
+            for c in request.bots {
+                if choices.insert(c.key.clone(), c).is_some() {
+                    return Err(refusal("Choose each bot only once."));
                 }
-                let stage = slot.take().expect("checked");
-                let mut choices = BTreeMap::new();
-                for c in request.bots {
-                    if choices.insert(c.key.clone(), c).is_some() {
-                        return Err(refusal("Choose each bot only once."));
-                    }
-                }
-                if choices.keys().any(|k| {
-                    !stage
-                        .plans
-                        .iter()
-                        .any(|p| p.bots.iter().any(|b| &b.wire == k))
-                }) {
-                    return Err(refusal("That bot was not in the preview."));
-                }
-                let mut results = Vec::new();
-                for plan in stage.plans {
-                    for bot in plan.bots {
-                        let id = identity(plan.source, &plan.identity, &bot.key);
-                        let c = choices.remove(&bot.wire);
-                        let result = match c {
-                            None => Ok(("left", bot.existing.clone())),
-                            Some(c) if c.decision == Decision::Leave => {
-                                Ok(("left", bot.existing.clone()))
-                            }
-                            Some(c) => match (find(&bots, &id), c.decision) {
-                                (None, Decision::Import) if bot.existing.is_none() => {
-                                    make(&bots, &bot, &c, id.clone())
-                                        .await
-                                        .map(|id| ("imported", Some(id)))
-                                }
-                                (Some(existing), Decision::Update)
-                                    if bot.existing.as_ref() == Some(&existing) =>
-                                {
-                                    update(&bots, &bot, &c, id.clone(), &existing)
-                                        .await
-                                        .map(|()| ("updated", Some(existing)))
-                                }
-                                _ => Err(
-                                    "The bot changed since the preview. Preview it again.".into(),
-                                ),
-                            },
-                        };
-                        let mut missed = 0;
-                        if let Ok(("imported" | "updated", Some(made))) = &result {
-                            missed = bring_chats(&bots, &bot, made, plan.source).await;
-                            reminders::keep(&bots, made, &bot);
-                        }
-                        let mut v = match result {
-                            Ok((state, id)) => {
-                                let mut v = json!({"key":bot.wire,"state":state});
-                                if let Some(id) = id {
-                                    v["botId"] = json!(id)
-                                }
-                                // (The bot came over; what of its chats didn't is said, to bring
-                                // them with an update later.)
-                                if missed > 0 {
-                                    v["reason"] = json!(words::chats_missed(missed));
-                                }
-                                v
-                            }
-                            Err(reason) => {
-                                json!({"key":bot.wire,"state":"failed","reason":reason})
-                            }
-                        };
-                        v["name"] = json!(bot.name);
-                        results.push(v);
-                    }
-                }
-                Ok(json!({ "bots": results }))
-            })
-            .await
-            .map_err(|_| refusal("The import could not finish."))??;
-            Ok(RouteReply::json::<200>(typed(answer)?))
+            }
+            let Some(current) = slot.as_ref() else {
+                unreachable!("checked");
+            };
+            if choices.keys().any(|k| {
+                !current
+                    .plans
+                    .iter()
+                    .any(|p| p.bots.iter().any(|b| &b.wire == k))
+            }) {
+                return Err(refusal("That bot was not in the preview."));
+            }
+            let stage = slot.take().expect("checked");
+            drop(slot);
+            let run = runs.start(stage, choices, request.first_run).await?;
+            let bots = run["bots"].clone();
+            Ok(RouteReply::json::<200>(typed(json!({ "run": run, "bots": bots }))?))
         }
     });
 }
@@ -852,9 +896,13 @@ async fn make(bots: &Bots, bot: &BotPlan, c: &Choice, id: String) -> Result<Stri
     let home = bots.inner.home.clone();
     let account = bots.inner.account.clone();
     let job = m.job.clone();
+    let mut given = json!({"name":bot.name});
+    if bot.look.is_object() {
+        given["look"] = bot.look.clone();
+    }
     let made = bots
         .make_with(
-            json!({"name":bot.name}),
+            given,
             Some(Setup {
                 job,
                 prepare: Box::new(move |folder, workspace| {
@@ -875,7 +923,7 @@ async fn make(bots: &Bots, bot: &BotPlan, c: &Choice, id: String) -> Result<Stri
         Err((_, _)) => {
             undo_integrations(bots, undo)?;
             let _ = fs::remove_file(&receipt);
-            Err("The bot could not be made. Its import was rolled back.".into())
+            Err("Couldn’t create this bot. Nothing was changed.".into())
         }
     }
 }

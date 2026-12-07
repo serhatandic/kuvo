@@ -40,7 +40,7 @@ use now::{Rest, Told};
 use setup::{Setup, ZoneFiles};
 
 /// What these routes answer whole.
-pub const FEATURES: &[&str] = &["bots.import", "bots.import.reminders", "bots.import.todo", "bots.elsewhere", "bots.held", "bots.make", "bots.make.job", "bots.primary", "bots.primary.dismiss", "bots.state"];
+pub const FEATURES: &[&str] = &["bots.import", "bots.import.reminders", "bots.elsewhere", "bots.held", "bots.make", "bots.make.job", "bots.primary", "bots.primary.dismiss", "bots.state"];
 
 /// What's said while a bot runs with the coding agents, whose bridge isn't in this box yet.
 pub const AGENTS_DOWN: &str = "The coding agents are restarting. This takes a few seconds.";
@@ -82,6 +82,8 @@ struct Inner {
     group_cleanup: std::sync::OnceLock<GroupCleanup>,
     /// This computer's vault: an imported bot's keys tick off as they're added.
     vault: std::sync::OnceLock<Arc<kuvo_services::vault::Resident>>,
+    /// This computer's bell: told once when an import finishes while the user is elsewhere.
+    notices: std::sync::OnceLock<crate::notices::Notices>,
 }
 
 /// Where the bots live and how this computer is named.
@@ -142,6 +144,7 @@ impl Bots {
                 held: held::State::default(),
                 group_cleanup: std::sync::OnceLock::new(),
                 vault: std::sync::OnceLock::new(),
+                notices: std::sync::OnceLock::new(),
                 home,
             }),
         }
@@ -450,6 +453,15 @@ impl Bots {
 
     pub(crate) fn vault(&self) -> Option<&Arc<kuvo_services::vault::Resident>> {
         self.inner.vault.get()
+    }
+
+    /// This computer's bell, for announcing when a background import finishes.
+    pub fn set_notices(&self, notices: crate::notices::Notices) {
+        let _ = self.inner.notices.set(notices);
+    }
+
+    pub(crate) fn notices(&self) -> Option<&crate::notices::Notices> {
+        self.inner.notices.get()
     }
 
     pub fn bots_folder(&self) -> &Path {

@@ -112,40 +112,6 @@ impl BotsView {
                     )
                     .into_any_element()
             }
-            Item::Reminder(reminder) => {
-                // (Each row as Still to do draws it: ticked off as the box says it's done.)
-                let rows: Vec<AnyElement> = reminder.items.iter().enumerate().map(|(ix, need)| {
-                    let act = if need.kind == "key" { Act::ReminderVault } else { Act::ReminderConnect };
-                    let state = if need.done() { crate::bot_import::RowState::Done } else { crate::bot_import::RowState::Todo };
-                    let button = Button::new(SharedString::from(format!("bot-reminder-{ix}-go")), need.action.clone()).size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))).into_any_element();
-                    crate::bot_import::todo_row(&format!("bot-reminder-{ix}"), state, need.title.clone().into(), None, Some(button), cx)
-                }).collect();
-                div()
-                    .pt(space::S4)
-                    .child(
-                        div()
-                            .debug_selector(|| "bot-reminder".into())
-                            .flex()
-                            .items_start()
-                            .gap(space::S3)
-                            .px(space::S5)
-                            .py(space::S4)
-                            .rounded(radius::POPOVER)
-                            .bg(c.card)
-                            .shadow(cx.theme().card_shadow())
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(div().pb(space::S1).text_ui(TypeSize::Body).medium().text_color(c.text).child(reminder.title.clone()))
-                                    .children(rows),
-                            )
-                            .child(div().debug_selector(|| "bot-reminder-dismiss".into()).child(Button::icon_only("bot-reminder-dismiss", IconName::Close, "Dismiss").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.act(Act::DismissReminder, cx))))),
-                    )
-                    .into_any_element()
-            }
             Item::Group(label) => {
                 let selector = format!("bot-group-{label}");
                 div()

@@ -128,10 +128,8 @@ pub enum Go {
     Servers(Option<String>),
     /// A place in Settings or in a computer's settings (`yours/…`, `box/…`) picked from the other.
     Setting(String),
-    /// Import Bots, on a computer (its key; none: the window's).
+    /// Bring Your Bots Over, on a computer (its key; none: the window's).
     ImportBots(Option<String>),
-    /// Marketplace › Integrations (a channel to connect again).
-    Integrations,
 }
 
 #[derive(PartialEq, Eq)]
@@ -252,8 +250,6 @@ impl AreaView {
                         BotsEvent::Changed => this.shown(cx),
                         BotsEvent::Marketplace => cx.emit(Go::Marketplace),
                         BotsEvent::ImportBots(computer) => cx.emit(Go::ImportBots(computer.clone())),
-                        BotsEvent::Vault(computer) => cx.emit(Go::Setting(crate::settings::box_key(computer.as_deref().unwrap_or_default(), "vault"))),
-                        BotsEvent::Integrations => cx.emit(Go::Integrations),
                         BotsEvent::Back => cx.emit(Go::Back),
                     }),
                     // Its sheet dims the sidebar too: redrawn as it opens and closes.

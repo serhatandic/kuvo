@@ -793,13 +793,13 @@ fn mcp(bot: &mut BotPlan, s: &mut Secrets, config: &Value) {
 }
 fn channels(bot: &mut BotPlan, s: &Secrets, v: &Value) {
     for (k, _) in string_map(v) {
-        bot.skip("channel", &s.label(k, "Channel"), "Connect again in Kuvo.")
+        bot.skip("channel", &s.label(k, "Channel"), "Channels don’t come over yet.")
     }
     for v in rows(v) {
         bot.skip(
             "channel",
             &s.label(str_at(v, "name"), "Channel"),
-            "Connect again in Kuvo.",
+            "Channels don’t come over yet.",
         )
     }
 }
@@ -1338,6 +1338,7 @@ pub fn read(source: Source, path: &Path, account: &Path) -> ReadResult<Plan> {
     Ok(Plan {
         source,
         identity: manifest_identity.unwrap_or_else(|| canonical.to_string_lossy().into_owned()),
+        source_path: canonical,
         bots,
     })
 }

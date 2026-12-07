@@ -251,7 +251,7 @@ enum Welcome {
     Unknown,
     Asking,
     /// Not had yet: the window shows it, and nothing else.
-    FirstRun { run: Entity<FirstRun>, _finished: Subscription, _switch: Subscription, _again: Subscription, _offer: Subscription },
+    FirstRun { run: Entity<FirstRun>, _finished: Subscription, _switch: Subscription, _again: Subscription },
     Had,
 }
 
@@ -399,9 +399,13 @@ pub struct Workspace {
     quick_search: Option<quick_search::QuickSearch>,
     /// Create Project's sheet, while it's open, and what follows what it says.
     create_project: Option<(Entity<crate::create_project::CreateProject>, Subscription)>,
-    /// Import Bots, while it's open: the sheet, what follows it, and its computer's key (none:
+    /// Import Bots, while it's open: the page, what follows it, and its computer's key (none:
     /// the window's).
     bot_import: Option<(Entity<crate::bot_import::BotImport>, Subscription, Option<String>)>,
+    /// Inline Add Key modal opened from an imported bot's chat reminder bar (draft 05 / 07).
+    add_key: Option<(Entity<crate::bot_import::AddKeySheet>, Subscription)>,
+    /// In-flight read of an imported bot's chat reminder.
+    bot_reminder_task: Option<Task<()>>,
     /// Remove Project's confirm, while it's open.
     pub(crate) removing_project: Option<crate::remove_project::Removing>,
     /// How many times Remove Project was asked for: only the last one's confirm opens.
@@ -437,6 +441,7 @@ pub struct Workspace {
     /// Whether Bots' main view was on screen as the window was last drawn (a group chat there is
     /// followed and marked read only while it is).
     groups_on_screen: bool,
+    import_on_screen: bool,
     /// The bot whose conversation shows, as Bots was last told.
     chat_open: Option<String>,
     /// How many things wait on you in each area, as the box counts them (`kuvo/waiting`): followed
@@ -599,7 +604,6 @@ impl Workspace {
                 Go::Session(session) => this.open_session_now(session, window, cx),
                 Go::Sessions => this.show_area(Area::Sessions, window, cx),
                 Go::Marketplace => this.show_marketplace(crate::marketplace::Section::Agents, window, cx),
-                Go::Integrations => this.show_marketplace(crate::marketplace::Section::Apps, window, cx),
                 Go::ImportBots(computer) => this.import_bots(computer.clone(), None, cx),
                 // New Bot let go of (Bots opens on its list next time), then Back; nowhere to go
                 // back to, the Bots list.
@@ -732,6 +736,8 @@ impl Workspace {
             quick_search: None,
             create_project: None,
             bot_import: None,
+            add_key: None,
+            bot_reminder_task: None,
             removing_project: None,
             removals_asked: 0,
             queue_told: None,
@@ -754,6 +760,7 @@ impl Workspace {
             bot_chat: None,
             in_bot_chat: false,
             groups_on_screen: false,
+            import_on_screen: false,
             chat_open: None,
             waiting: Waiting::default(),
             queue_badge_open_pending: false,
@@ -1175,7 +1182,6 @@ impl Workspace {
                     run
                 });
                 let finished = cx.subscribe(&run, |this: &mut Workspace, _, finished: &Finished, cx| this.finish_first_run(finished.place.clone(), cx));
-                let offer = cx.subscribe(&run, |this: &mut Workspace, _, offer: &crate::first_run::ImportOffer, cx| this.import_bots(None, offer.source.clone().map(|(source, path)| (source, Some(path))), cx));
                 let switch = cx.subscribe(&run, |this: &mut Workspace, _, event: &Switch, cx| {
                     if let Switch::To(key) = event {
                         let key = key.clone();
@@ -1186,7 +1192,7 @@ impl Workspace {
                 });
                 // (Its row for this computer's Kuvo that couldn't start offers Try Again: reached again.)
                 let again = cx.subscribe(&run, |this: &mut Workspace, _, _: &crate::first_run::TryAgain, cx| this.reach_again_now(cx));
-                self.welcome = Welcome::FirstRun { run, _finished: finished, _switch: switch, _again: again, _offer: offer };
+                self.welcome = Welcome::FirstRun { run, _finished: finished, _switch: switch, _again: again };
             }
             Ok(true) => {
                 self.welcome = Welcome::Had;
@@ -2407,10 +2413,132 @@ impl Workspace {
             composer.update(cx, |composer, cx| composer.restore(draft, &[], cx));
         }
         self.show_composer_on_screen(cx);
+        self.refresh_bot_chat_reminder(cx);
         if let Some(chat) = &self.bot_chat {
             window.focus(&chat.view.focus_handle(cx), cx);
         }
         cx.notify();
+    }
+
+    /// Reads the open bot chat's import reminder from its owning computer and attaches the quiet
+    /// 1-line bar above the composer if any Vault API key is still missing (draft 07).
+    pub fn refresh_bot_chat_reminder(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = &self.bot_chat else {
+            self.bot_reminder_task = None;
+            return;
+        };
+        let bot_id = chat.bot.clone();
+        let view = chat.view.clone();
+        let client = view.read(cx).client().clone();
+        let computer_name = match &chat.computer {
+            None => self.computer_asked().to_string(),
+            Some(key) => self
+                .computer_named(&chat.session, Some(key), cx)
+                .unwrap_or_else(|| self.computer_asked().to_string()),
+        };
+        let client_for_apply = client.clone();
+        let apply = move |this: &mut Workspace, read: kuvo_box::Result<Vec<kuvo_box::bot_import::Reminder>>, cx: &mut Context<Workspace>| {
+            let Ok(reminders) = read else { return };
+            let reminder = reminders
+                .into_iter()
+                .find(|r| r.bot == bot_id && r.items.iter().any(|n| !n.done() && n.kind == "key"));
+            let bar = reminder.map(|reminder| {
+                let ws_key = cx.entity().downgrade();
+                let ws_dismiss = cx.entity().downgrade();
+                let key_client = client_for_apply.clone();
+                let key_computer = computer_name.clone();
+                let dismiss_client = client_for_apply.clone();
+                let dismiss_view = view.downgrade();
+                let live = this.live;
+                crate::conversation::ImportReminderBar {
+                    reminder,
+                    on_key: std::rc::Rc::new(move |need, _, cx| {
+                        let _ = ws_key.update(cx, |ws, cx| {
+                            ws.open_chat_add_key(key_client.clone(), key_computer.clone(), need, cx);
+                        });
+                    }),
+                    on_dismiss: std::rc::Rc::new(move |bot, _, cx| {
+                        let _ = dismiss_view.update(cx, |view, cx| view.set_import_reminder(None, cx));
+                        let dismiss_client = dismiss_client.clone();
+                        let ws_dismiss = ws_dismiss.clone();
+                        if !live {
+                            let _ = dismiss_client.dismiss_bot_import_reminder(&bot);
+                        } else {
+                            let _ = ws_dismiss.update(cx, |ws, cx| {
+                                ws.tasks.push(cx.spawn(async move |_, cx| {
+                                    let _ = cx.background_executor().spawn(async move { dismiss_client.dismiss_bot_import_reminder(&bot) }).await;
+                                }));
+                            });
+                        }
+                    }),
+                }
+            });
+            view.update(cx, |view, cx| view.set_import_reminder(bar, cx));
+        };
+        if !self.live {
+            let read = client.bot_import_reminders();
+            apply(self, read, cx);
+            return;
+        }
+        let read_client = client.clone();
+        self.bot_reminder_task = Some(cx.spawn(async move |this, cx| {
+            let read = cx.background_executor().spawn(async move { read_client.bot_import_reminders() }).await;
+            this.update(cx, |this, cx| apply(this, read, cx)).ok();
+        }));
+    }
+
+    fn open_chat_add_key(
+        &mut self,
+        client: BoxClient,
+        computer: String,
+        need: kuvo_box::bot_import::Need,
+        cx: &mut Context<Self>,
+    ) {
+        let live = self.live;
+        let bots = if !need.bots.is_empty() {
+            need.bots.clone()
+        } else {
+            self.bot_chat
+                .as_ref()
+                .and_then(|chat| self.bot_named_and_look(&chat.bot, cx))
+                .into_iter()
+                .collect()
+        };
+        let sheet = cx.new(|cx| crate::bot_import::AddKeySheet::new(client, live, computer, need.name, bots, cx));
+        let sub = cx.subscribe(&sheet, |this: &mut Workspace, _, event: &crate::bot_import::AddKeyEvent, cx| {
+            this.add_key = None;
+            if matches!(event, crate::bot_import::AddKeyEvent::Saved) {
+                this.refresh_bot_chat_reminder(cx);
+                if let Some((page, ..)) = &this.bot_import {
+                    page.update(cx, |page, cx| page.refresh_run(cx));
+                }
+            }
+            cx.notify();
+        });
+        self.add_key = Some((sheet, sub));
+        cx.notify();
+    }
+
+    fn bot_named_and_look(&self, bot_id: &str, cx: &App) -> Option<kuvo_box::bot_import::SharedBot> {
+        let bots = self.area_view(Area::Bots)?.read(cx).bots();
+        let Reading::Ready(said) = bots else { return None };
+        if let Some(bot) = said.bots.iter().find(|b| b.id == bot_id) {
+            return Some(kuvo_box::bot_import::SharedBot {
+                id: Some(bot.id.clone()),
+                name: bot.name.clone(),
+                look: Some(bot.look.clone()),
+            });
+        }
+        said.elsewhere.iter().find(|b| b.id == bot_id).map(|b| kuvo_box::bot_import::SharedBot {
+            id: Some(b.id.clone()),
+            name: b.name.clone().unwrap_or_else(|| bot_id.to_owned()),
+            look: b.look.clone(),
+        })
+    }
+
+    /// The inline Add Key sheet over bot chat, while open.
+    pub fn add_key_sheet(&self) -> Option<&Entity<crate::bot_import::AddKeySheet>> {
+        self.add_key.as_ref().map(|(sheet, _)| sheet)
     }
 
     /// The name a conversation's computer goes by (`key`: another of yours; none: this window's own
@@ -3626,8 +3754,16 @@ impl Workspace {
                 // The keyboard stays in the window, where the areas' keys are (in a bot's
                 // conversation, in it).
                 match self.bot_chat() {
-                    Some((_, view)) => window.focus(&view.focus_handle(cx), cx),
-                    None => window.focus(&self.focus, cx),
+                    Some((_, view)) => {
+                        window.focus(&view.focus_handle(cx), cx);
+                        self.refresh_bot_chat_reminder(cx);
+                    }
+                    None => {
+                        window.focus(&self.focus, cx);
+                        if let Some(page) = self.import_page_shown(cx).cloned() {
+                            page.update(cx, |page, cx| page.shown(cx));
+                        }
+                    }
                 }
             }
         }
@@ -4762,12 +4898,20 @@ impl Workspace {
     }
 
     /// Bring Your Bots Over on the computer `computer` names (none: the window's): a page in Bots
-    /// (in the first run, over it), previewing the apps it found and `preview` (a source it found
-    /// and where, from the first run's offer). Offered only where that computer brings bots over
-    /// (`bots.import`): the window's own is checked here; another's by the page that offered it,
-    /// whose client has read that computer. One already open is shown again.
+    /// previewing the apps it found (or resuming the box's active / unseen run). Offered only where
+    /// that computer brings bots over (`bots.import`).
     pub fn import_bots(&mut self, computer: Option<String>, preview: Option<(String, Option<String>)>, cx: &mut Context<Self>) {
         if self.bot_import.as_ref().is_some_and(|(.., on)| *on == computer) {
+            let already_shown = self.import_page_shown(cx).is_some();
+            if let Some((page, ..)) = &self.bot_import {
+                page.update(cx, |page, cx| {
+                    if already_shown {
+                        page.shown(cx);
+                    } else {
+                        page.open_fresh(cx);
+                    }
+                });
+            }
             self.show_import_page(cx);
             return;
         }
@@ -4791,24 +4935,16 @@ impl Workspace {
         if computer.is_none() && !client.imports_bots() {
             return;
         }
-        let (live, in_first_run) = (self.live, self.first_run().is_some());
+        let live = self.live;
         let first = preview.map(|(source, path)| kuvo_box::bot_import::Asked { source, path });
-        let page = cx.new(|cx| {
-            let mut page = crate::bot_import::BotImport::new(client, live, name, first, cx);
-            page.set_in_first_run(in_first_run);
-            page
-        });
+        let page = cx.new(|cx| crate::bot_import::BotImport::new(client, live, name, first, cx));
         let events = cx.subscribe(&page, |this: &mut Self, _, event: &crate::bot_import::ImportEvent, cx| this.bot_import_said(event.clone(), cx));
         self.bot_import = Some((page, events, computer));
         self.show_import_page(cx);
     }
 
-    /// Bots, at Bring Your Bots Over (in the first run, it's over the first run already).
+    /// Bots, at Bring Your Bots Over.
     fn show_import_page(&mut self, cx: &mut Context<Self>) {
-        if self.first_run().is_some() {
-            cx.notify();
-            return;
-        }
         let (this, handle) = (cx.entity().downgrade(), self.window_handle);
         App::defer(cx, move |cx| {
             handle
@@ -4834,10 +4970,9 @@ impl Workspace {
         self.bot_import.as_ref().map(|(page, ..)| page)
     }
 
-    /// Bring Your Bots Over, where it's what shows: over the first run, or picked in Bots.
+    /// Bring Your Bots Over, where it's what shows in Bots.
     fn import_page_shown(&self, cx: &App) -> Option<&Entity<crate::bot_import::BotImport>> {
-        let shown = self.first_run().is_some()
-            || (self.area == Area::Bots && self.bot_chat().is_none() && self.area_view(Area::Bots).is_some_and(|view| view.read(cx).selected() == Some(IMPORT_PAGE)));
+        let shown = self.area == Area::Bots && self.bot_chat().is_none() && self.area_view(Area::Bots).is_some_and(|view| view.read(cx).selected() == Some(IMPORT_PAGE));
         self.bot_import().filter(|_| shown)
     }
 
@@ -4847,15 +4982,7 @@ impl Workspace {
         if let Some(bots) = self.area_view(Area::Bots).cloned() {
             bots.update(cx, |view, cx| view.shown(cx));
         }
-        // Going to the Vault or Integrations keeps the page, Still to do on top, to come back to;
-        // the rest leave it.
-        let computer = match (&event, &self.bot_import) {
-            (ImportEvent::Vault | ImportEvent::Connect, Some((.., computer))) if self.first_run().is_none() => computer.clone(),
-            _ => match self.bot_import.take() {
-                Some((.., computer)) => computer,
-                None => return,
-            },
-        };
+        let Some((.., computer)) = self.bot_import.take() else { return };
         // (In the window, once this is done.)
         let (this, handle) = (cx.entity().downgrade(), self.window_handle);
         App::defer(cx, move |cx| {
@@ -4866,40 +4993,26 @@ impl Workspace {
 
     fn after_import(&mut self, event: crate::bot_import::ImportEvent, computer: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         use crate::bot_import::ImportEvent;
-        // (In the first run, the page only closes: the first run goes on where it was, its
-        // offer taken.)
-        if let Some(run) = self.first_run().cloned() {
-            run.update(cx, |run, cx| run.skip_offer(cx));
-            window.focus(&run.focus_handle(cx), cx);
-            return;
-        }
         match event {
-            // (Bots, at what it showed before: its list.)
             ImportEvent::Close => {
                 if let Some(view) = self.area_view(Area::Bots).cloned().filter(|view| view.read(cx).selected() == Some(IMPORT_PAGE)) {
                     view.update(cx, |view, cx| view.select(None, cx));
                 }
             }
-            ImportEvent::OpenBot(bot) => match &computer {
-                None => self.show_bot_page(&bot, window, cx),
-                // (Another computer's bot is listed as it is there.)
-                Some(_) => {
+            ImportEvent::OpenBot { bot, session } => {
+                let resolved = session.or_else(|| self.bot_session(&bot, cx));
+                if let Some(session) = resolved {
+                    self.open_bot_chat(&bot, &session, None, window, cx);
+                } else if computer.is_none() {
+                    self.show_bot_page(&bot, window, cx);
+                } else {
                     self.in_bot_chat = false;
                     if let Some(view) = self.area_view(Area::Bots).cloned() {
                         view.update(cx, |view, cx| view.select(Some(format!("elsewhere:{bot}")), cx));
                     }
                     self.show_area(Area::Bots, window, cx);
                 }
-            },
-            ImportEvent::ViewBots => {
-                self.in_bot_chat = false;
-                if let Some(view) = self.area_view(Area::Bots).cloned() {
-                    view.update(cx, |view, cx| view.select(None, cx));
-                }
-                self.show_area(Area::Bots, window, cx);
             }
-            ImportEvent::Vault => self.show_setting(&crate::settings::box_key(computer.as_deref().unwrap_or_default(), "vault"), window, cx),
-            ImportEvent::Connect => self.show_marketplace(crate::marketplace::Section::Apps, window, cx),
         }
     }
 
@@ -5407,8 +5520,7 @@ impl Render for Workspace {
         // asked whether it's been had, the window waits, empty, rather than show the app and
         // take it away again.
         if let Some(run) = self.first_run() {
-            // (Bring Your Bots Over, from its offer, over the whole window.)
-            return div().relative().size_full().child(run.clone()).children(self.bot_import.as_ref().map(|(page, ..)| div().absolute().inset_0().child(page.clone())));
+            return div().relative().size_full().child(run.clone());
         }
         if self.awaits_box() {
             // How the box stands, in the window's middle: being reached, or why it can't be.
@@ -5444,6 +5556,19 @@ impl Render for Workspace {
             self.groups_on_screen = groups_on_screen;
             if let Some(view) = self.area_view(Area::Bots).cloned() {
                 view.update(cx, |view, cx| view.set_on_screen(groups_on_screen, cx));
+            }
+        }
+        let import_on_screen = self.import_page_shown(cx).is_some() && !self.client.gate().is_held();
+        if self.import_on_screen != import_on_screen {
+            self.import_on_screen = import_on_screen;
+            if let Some((page, ..)) = &self.bot_import {
+                page.update(cx, |page, cx| {
+                    if import_on_screen {
+                        page.shown(cx);
+                    } else {
+                        page.hidden();
+                    }
+                });
             }
         }
         // The bot whose conversation shows: what it finished or stopped on is seen (the box's).
@@ -5701,6 +5826,7 @@ impl Render for Workspace {
             )
             .children(self.render_quick_search(cx))
             .children(self.create_project.as_ref().map(|(sheet, _)| sheet.clone()))
+            .children(self.add_key.as_ref().map(|(sheet, _)| sheet.clone()))
             .children(self.render_remove_project(cx))
             .child(self.moves.clone())
             .child(self.image_viewer.clone())

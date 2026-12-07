@@ -39,7 +39,6 @@ bots.events
 bots.held
 bots.import
 bots.import.reminders
-bots.import.todo
 bots.job
 bots.job-fields
 bots.make

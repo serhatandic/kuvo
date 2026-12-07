@@ -1,30 +1,33 @@
-//! Bring Your Bots Over: one page, in Bots (and full-window in the first run), for people bringing
-//! their bots over from other bot apps. Every fact is the box's of the computer holding the sources
-//! (docs/architecture/bot-import.md): the sources it found, its preview grouped by app with each
-//! bot's standing, chips and quiet line, how each bot came out, and Still to do merged across the
-//! bots brought over. This draws them, keeps what's picked and what's open, and sends the choice.
+//! Bring Your Bots Over: three steps replacing each other in place — Choose → Bringing over → Done
+//! (plus Import ZIP… for Grok Bot exports and backups, and a one-bot centered card when a single
+//! bot is ready to come over).
 //!
-//! Still to do stays on top while a key or channel is left: going to the Vault and back keeps the
-//! page, and each row ticks itself off as the box reads it done (re-read while one isn't).
-//!
-//! Grok Bot has no folder, and a backup is a ZIP: "Import ZIP…" shows how to export from Grok Bot
-//! and takes the ZIP it saves, previewed with the apps found. Nothing here looks in a folder on its
-//! own.
+//! Every fact is the box's of the computer holding the sources (docs/architecture/bot-import.md):
+//! detected sources, previews with box-picked faces, chips, notes and folded up-to-date bots, and
+//! background runs (`kuvo/bot-import/run`, `…/run/events`, `…/run/retry`, `…/run/done`) with live
+//! Vault checks. Adding a key opens an inline modal sheet over the page and returns to
+//! the same place; pressing Open goes straight to the bot's chat.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, EventEmitter, ExternalPaths, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::BoxClient;
-use kuvo_box::bot_import::{self, Applied, Asked, Bot, Group, Item, ItemState, Need, NeedState, Outcome, Preview, Source, Standing, Todo};
+use kuvo_box::areas::Look;
+use kuvo_box::bot_import::{
+    self, Asked, Bot, Group, Item, ItemState, Preview, Run, RunBot, RunBotState, RunFrame,
+    RunGroup, RunNeed, RunState, SharedBot, Source, Standing, UpToDate,
+};
+use kuvo_box::follow::{Follow, Followed};
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Icon, IconName, IconSize, StyledType, TextField, TypeSize,
     button::{Button, ButtonSize},
-    small::{LoadingLabel, Switch},
+    small::{LoadingLabel, Switch, spinner},
     theme::{radius, space},
 };
 
@@ -32,107 +35,138 @@ use crate::areas::Reading;
 
 /// How wide the page's column is, where the window has the room.
 const WIDTH: f32 = 680.;
-/// A bot's face on its card.
+/// A bot's face on its list card.
 const FACE: f32 = 32.;
-/// How often Still to do is read again while a row is left (the box works it out on each read).
-const TODO_AGAIN: Duration = Duration::from_secs(2);
+/// A bot's face on the single-bot centered card.
+const ONE_BOT_FACE: f32 = 52.;
+/// Width and height of the single-bot centered card (identical across before, during, and after).
+const ONE_BOT_WIDTH: f32 = 504.;
+const ONE_BOT_HEIGHT: f32 = 244.;
 
 /// What the page asks of the window.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ImportEvent {
-    /// Leave the page (in the first run: Skip for now, or Continue).
+    /// Leave the page.
     Close,
-    /// A bot it brought over, on its page.
-    OpenBot(String),
-    /// The Bots area (several came over).
-    ViewBots,
-    /// The import's computer's Vault, to add a key (the page stays).
-    Vault,
-    /// Marketplace › Integrations, to connect a channel again (the page stays).
-    Connect,
+    /// Open a finished bot's chat directly.
+    OpenBot { bot: String, session: Option<String> },
 }
 
-/// What the page shows.
+/// Which view is shown in place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// The apps found and their bots (or, while they're read, that).
-    Bots,
-    /// Grok Bot's export or a backup: copy the skill, then the ZIP.
+    /// Step 1: pick bots from detected apps (or single-bot card, or nothing-new state).
+    Choose,
+    /// Step 2 & 3: Bringing over (while `run.state == Running`) and Done (`run.state == Done`).
+    Run,
+    /// Grok Bot's export or a backup: copy the skill, then drop or choose the ZIP.
     Zip,
 }
 
-/// One of Still to do's rows as it's drawn: left to do, on its way, or done.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RowState {
-    Todo,
-    Working,
-    Done,
+/// A bot's face: uses the look the box picked at preview (matching the sidebar and chat), falling
+/// back to a deterministic seeded look only if an older box sent none.
+pub fn bot_face(key: &str, look: Option<&Look>, size: Pixels) -> AnyElement {
+    let owned;
+    let face = match look {
+        Some(look) => look,
+        None => {
+            const COLORS: [&str; 9] = ["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime"];
+            let seed = kuvo_ui::bot::seed_of(key);
+            let shapes = kuvo_ui::bot::Shape::ALL;
+            owned = Look {
+                color: COLORS[(seed as usize) % COLORS.len()].into(),
+                shape: shapes[(seed as usize / 7) % shapes.len()].name().into(),
+                face: "calm".into(),
+            };
+            &owned
+        }
+    };
+    crate::bot_face::still_bot_face(key, face, size)
 }
 
-pub struct BotImport {
-    client: BoxClient,
-    live: bool,
-    /// The computer as the page names it: "this Mac", or its name.
-    computer: String,
-    step: Step,
-    sources: Reading<Vec<Source>>,
-    /// A source asked for by name (the first run's offer), previewed with those found.
-    first: Option<Asked>,
-    /// A ZIP picked, previewed with the apps found.
-    zip: Option<String>,
-    /// What the shown preview was asked of, to ask again when its token expired.
-    asked: Vec<Asked>,
-    previewing: bool,
-    /// Something more to preview came while one was on its way (a ZIP): previewed after it.
-    again: bool,
-    problem: Option<String>,
-    preview: Option<Preview>,
-    /// The bots picked, by key.
-    picked: HashSet<String>,
-    /// Bots whose Details are open.
-    open: HashSet<String>,
-    applying: bool,
-    /// The preview expired and the new one differs: said once over the bots.
-    refreshed: bool,
-    applied: Option<Applied>,
-    /// Still to do, as the box last said it.
-    todo: Todo,
-    /// Still to do's rows whose button was used, till the box says they're done (or, back on the
-    /// page, that they aren't).
-    working: HashSet<String>,
-    todo_again: Option<Task<()>>,
-    /// Drawn since Still to do was last read: it's read again only while the page shows.
-    drawn: bool,
-    /// Its reading again waits for the page to show again.
-    paused: bool,
-    export_skill: Reading<String>,
-    copied: bool,
-    focus: FocusHandle,
-    wants_focus: bool,
-    scroll: ScrollHandle,
-    tasks: Vec<Task<()>>,
-    /// Shown in the first run: full-window, with Skip for now.
-    in_first_run: bool,
+/// Small green check circle used on finished bot rows, nothing-new card, and one-bot done.
+pub fn status_check(cx: &App) -> AnyElement {
+    let c = cx.theme().colors.clone();
+    div()
+        .size(px(16.))
+        .flex_none()
+        .rounded_full()
+        .bg(c.success.opacity(0.14))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(Icon::new(IconName::Check).size(IconSize::XSmall).color(c.success))
+        .into_any_element()
 }
 
-impl EventEmitter<ImportEvent> for BotImport {}
+/// Small red error circle used on failed bot rows.
+pub fn status_error(cx: &App) -> AnyElement {
+    let c = cx.theme().colors.clone();
+    div()
+        .size(px(16.))
+        .flex_none()
+        .rounded_full()
+        .bg(c.danger.opacity(0.14))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(Icon::new(IconName::Close).size(IconSize::XSmall).color(c.danger))
+        .into_any_element()
+}
 
-impl Focusable for BotImport {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+/// Quiet small action button for a missing Vault API key ("Add OPENAI_API_KEY").
+/// Used identically on finished rows during/after import, in the one-bot card, and above the bot
+/// chat composer.
+pub fn need_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let c = cx.theme().colors.clone();
+    let id: SharedString = id.into();
+    let selector = id.to_string();
+    let label: SharedString = label.into();
+    div()
+        .id(id)
+        .debug_selector(move || selector)
+        .h(px(24.))
+        .px(px(9.))
+        .rounded(radius::NAV)
+        .bg(c.sunken)
+        .border_1()
+        .border_color(c.border)
+        .hover(move |s| s.bg(c.hover).border_color(c.border_strong))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .gap(space::S1_5)
+        .text_ui(TypeSize::Caption)
+        .medium()
+        .text_color(c.text)
+        .child(Icon::new(IconName::Shield).size(IconSize::XSmall).color(c.icon))
+        .child(label)
+        .on_click(on_click)
+        .into_any_element()
+}
+
+/// Footer primary button label for the Choose step.
+pub fn bring_words(new: usize, updates: usize) -> String {
+    let total = new + updates;
+    if total == 0 {
+        return "Bring Over".into();
+    }
+    if new == 0 {
+        return if updates == 1 { "Update 1 Bot".into() } else { format!("Update {updates} Bots") };
+    }
+    if total == 1 {
+        "Bring 1 Bot Over".into()
+    } else {
+        format!("Bring {total} Over")
     }
 }
 
-/// "Bring 3 Bots Over" ("Bring Bots Over" with none picked).
-pub fn bring_words(count: usize) -> String {
-    match count {
-        0 => "Bring Bots Over".into(),
-        1 => "Bring 1 Bot Over".into(),
-        n => format!("Bring {n} Bots Over"),
-    }
-}
-
-/// The selection as the footer says it: "3 new · 1 update" (none picked: "None picked").
+/// The selection as the footer says it: "4 new · 1 update", "1 update", "None picked".
 pub fn picked_words(new: usize, updates: usize) -> String {
     let mut parts = Vec::new();
     if new > 0 {
@@ -146,81 +180,337 @@ pub fn picked_words(new: usize, updates: usize) -> String {
     if parts.is_empty() { "None picked".into() } else { parts.join(" · ") }
 }
 
-/// A row's state as it's drawn.
-fn row_state(need: &Need, working: bool) -> RowState {
-    match need.state {
-        NeedState::Done => RowState::Done,
-        _ if working => RowState::Working,
-        _ => RowState::Todo,
+// MARK: Inline Add Key Modal (Draft 05)
+
+/// What the inline Add Key sheet tells its host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddKeyEvent {
+    Saved,
+    Cancelled,
+}
+
+/// Inline modal opened over the Bring Your Bots Over page (or over a bot's chat) to add a missing
+/// API key directly to that computer's Vault and return to the exact same screen.
+pub struct AddKeySheet {
+    client: BoxClient,
+    live: bool,
+    computer: String,
+    key_name: String,
+    bots: Vec<SharedBot>,
+    field: Entity<TextField>,
+    revealed: bool,
+    saving: bool,
+    problem: Option<String>,
+    wants_focus: bool,
+    tasks: Vec<Task<()>>,
+    _field_sub: Subscription,
+}
+
+impl EventEmitter<AddKeyEvent> for AddKeySheet {}
+
+impl AddKeySheet {
+    pub fn new(
+        client: BoxClient,
+        live: bool,
+        computer: String,
+        key_name: String,
+        bots: Vec<SharedBot>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let field = cx.new(|cx| TextField::new(cx).bare().placeholder("Paste the key").mono().masked());
+        let field_sub = cx.observe(&field, |this, _, cx| {
+            this.problem = None;
+            cx.notify();
+        });
+        Self {
+            client,
+            live,
+            computer,
+            key_name,
+            bots,
+            field,
+            revealed: false,
+            saving: false,
+            problem: None,
+            wants_focus: true,
+            tasks: Vec::new(),
+            _field_sub: field_sub,
+        }
+    }
+
+    pub fn key_name(&self) -> &str {
+        &self.key_name
+    }
+
+    pub fn set_value(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.field.update(cx, |field, cx| field.set_text(text, cx));
+        cx.notify();
+    }
+
+    fn toggle_reveal(&mut self, cx: &mut Context<Self>) {
+        self.revealed = !self.revealed;
+        let masked = !self.revealed;
+        self.field.update(cx, |field, cx| field.set_masked(masked, cx));
+        cx.notify();
+    }
+
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if !self.saving {
+            cx.emit(AddKeyEvent::Cancelled);
+        }
+    }
+
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        let value = self.field.read(cx).text().trim().to_owned();
+        if self.saving || value.is_empty() {
+            return;
+        }
+        self.saving = true;
+        self.problem = None;
+        let client = self.client.clone();
+        let name = self.key_name.clone();
+        let allow_bots: Vec<String> = self.bots.iter().filter_map(|b| b.id.clone()).collect();
+        if !self.live {
+            let res = client.bot_import_save_key(&name, &value, &allow_bots);
+            self.finish_save(res, cx);
+            return;
+        }
+        self.tasks.retain(|t| !t.is_ready());
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { client.bot_import_save_key(&name, &value, &allow_bots) }).await;
+            this.update(cx, |this, cx| this.finish_save(res, cx)).ok();
+        }));
+        cx.notify();
+    }
+
+    fn finish_save(&mut self, res: kuvo_box::Result<()>, cx: &mut Context<Self>) {
+        self.saving = false;
+        match res {
+            Ok(()) => cx.emit(AddKeyEvent::Saved),
+            // 409 means the key is already in Vault — treat as cleared so the UI refreshes cleanly.
+            Err(kuvo_box::Error::Refused(refusal)) if refusal.status == 409 => cx.emit(AddKeyEvent::Saved),
+            Err(error) => self.problem = Some(kuvo_box::accounts::said(&error)),
+        }
+        cx.notify();
+    }
+
+    fn bot_pill(bot: &SharedBot, cx: &App) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .pl(px(4.))
+            .pr(px(7.))
+            .py(px(1.))
+            .rounded_full()
+            .bg(c.sunken)
+            .border_1()
+            .border_color(c.border)
+            .text_ui(TypeSize::Caption)
+            .medium()
+            .text_color(c.text)
+            .child(bot_face(&bot.name, bot.look.as_ref(), px(16.)))
+            .child(bot.name.clone())
+            .into_any_element()
     }
 }
 
-/// One to-do row, with the shared to-do marks (`todo_list::mark`: a dashed circle to do, a spinner
-/// under way, a filled check done; its words dimmed, never struck through), the bots that need it
-/// after its words, and its button while it's to do. (`todo_list::rows` draws a plan's rows,
-/// which have neither.)
-pub fn todo_row(id: &str, state: RowState, title: SharedString, line: Option<SharedString>, button: Option<AnyElement>, cx: &App) -> AnyElement {
-    let c = cx.theme().colors.clone();
-    let shared = match state {
-        RowState::Todo => kuvo_box::todo_list::State::Pending,
-        RowState::Working => kuvo_box::todo_list::State::InProgress,
-        RowState::Done => kuvo_box::todo_list::State::Done,
-    };
-    let mark = div().size(px(16.)).flex_none().flex().items_center().justify_center().child(crate::todo_list::mark(id, shared, cx));
-    let word = match state {
-        RowState::Todo => "todo",
-        RowState::Working => "working",
-        RowState::Done => "done",
-    };
-    let selector = format!("{id}-{word}");
-    // (What it says, for tests: "…-said-Add OPENAI_API_KEY to Vault · Herald, Sage".)
-    let said = format!("{id}-said-{title}{}", line.as_ref().map(|line| format!(" · {line}")).unwrap_or_default());
-    div()
-        .debug_selector(move || selector)
-        .flex()
-        .items_center()
-        .gap(space::S3)
-        .py(space::S2)
-        .child(mark)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_baseline()
-                .gap(space::S1_5)
-                .text_ui(TypeSize::Small)
-                .child(div().debug_selector(move || said).flex_none().text_color(if state == RowState::Done { c.text_faint } else { c.text }).child(title))
-                .children(line.map(|line| div().min_w_0().truncate().text_color(c.text_faint).child(format!("· {line}")))),
+impl Render for AddKeySheet {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.wants_focus) {
+            let focus = self.field.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+        let c = cx.theme().colors.clone();
+        let empty = self.field.read(cx).text().trim().is_empty();
+        let focused = self.field.read(cx).focus_handle(cx).is_focused(window);
+        let eye_icon = if self.revealed { IconName::EyeOff } else { IconName::Eye };
+
+        let mut desc = div()
+            .debug_selector(|| "add-key-read-note".into())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(space::S1)
+            .text_ui(TypeSize::Small)
+            .text_color(c.text_muted)
+            .child(format!("Saved in your Vault on {}.", self.computer));
+        if self.bots.is_empty() {
+            desc = desc.child("Your bots will be able to read it.");
+        } else {
+            let len = self.bots.len();
+            for (ix, bot) in self.bots.iter().enumerate() {
+                if ix + 2 == len {
+                    desc = desc.child(Self::bot_pill(bot, cx)).child("and");
+                } else if ix + 1 < len {
+                    desc = desc.child(div().flex().items_center().child(Self::bot_pill(bot, cx)).child(","));
+                } else {
+                    desc = desc.child(Self::bot_pill(bot, cx));
+                }
+            }
+            desc = desc.child("will be able to read it.");
+        }
+
+        let card = div()
+            .id("add-key-card")
+            .debug_selector(|| "add-key-modal".into())
+            .occlude()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                match event.keystroke.key.as_str() {
+                    "escape" => {
+                        cx.stop_propagation();
+                        this.cancel(cx);
+                    }
+                    "enter" if !event.keystroke.modifiers.modified() => {
+                        cx.stop_propagation();
+                        this.save(cx);
+                    }
+                    _ => {}
+                }
+            }))
+            .w(px(440.))
+            .max_w_full()
+            .p(space::S6)
+            .rounded(radius::CARD)
+            .bg(c.elevated)
+            .border_1()
+            .border_color(c.border)
+            .shadow(cx.theme().elevated_shadow())
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(
+                div()
+                    .debug_selector({
+                        let name = self.key_name.clone();
+                        move || format!("add-key-title-{name}")
+                    })
+                    .text_ui(TypeSize::Body)
+                    .medium()
+                    .text_color(c.text)
+                    .child(format!("Add {}", self.key_name)),
+            )
+            .child(desc)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S1_5)
+                    .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("API key"))
+                    .child(
+                        div()
+                            .h(px(36.))
+                            .px(space::S3)
+                            .rounded(radius::NAV)
+                            .bg(c.surface)
+                            .border_1()
+                            .border_color(if focused { c.accent } else { c.border_strong })
+                            .flex()
+                            .items_center()
+                            .gap(space::S2)
+                            .child(div().flex_1().min_w_0().child(self.field.clone()))
+                            .child(
+                                Button::icon_only("add-key-reveal", eye_icon, if self.revealed { "Hide" } else { "Show" })
+                                    .ghost()
+                                    .size(ButtonSize::Small)
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_reveal(cx))),
+                            ),
+                    ),
+            )
+            .children(self.problem.clone().map(|why| kuvo_ui::Notice::said("add-key-problem", kuvo_ui::Tone::Error, why)))
+            .child(
+                div()
+                    .pt(space::S1_5)
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(space::S2)
+                    .child(
+                        div()
+                            .debug_selector(|| "add-key-cancel".into())
+                            .child(Button::new("add-key-cancel", "Cancel").disabled(self.saving).on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "add-key-save".into())
+                            .child(Button::new("add-key-save", "Save Key").primary().disabled(empty || self.saving).loading(self.saving).on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
+                    ),
+            );
+
+        crate::overlay::sheet(
+            "add-key-scrim",
+            card,
+            crate::overlay::closing(cx, |this, _, cx| this.cancel(cx)),
+            cx,
         )
-        .children(button.filter(|_| state == RowState::Todo))
-        .into_any_element()
+    }
 }
 
-/// A bot's face on its card: its own where it's in Kuvo already isn't known here, so one seeded by
-/// its name, as a new bot's would be.
-fn face(key: &str, cx: &App) -> AnyElement {
-    let _ = cx;
-    const COLORS: [&str; 9] = ["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime"];
-    let seed = kuvo_ui::bot::seed_of(key);
-    let shapes = kuvo_ui::bot::Shape::ALL;
-    let look = kuvo_box::areas::Look {
-        color: COLORS[(seed as usize) % COLORS.len()].into(),
-        shape: shapes[(seed as usize / 7) % shapes.len()].name().into(),
-        face: "calm".into(),
-    };
-    crate::bot_face::still_bot_face(key, &look, px(FACE))
+// MARK: Bring Your Bots Over Page
+
+pub struct BotImport {
+    client: BoxClient,
+    live: bool,
+    /// The computer as the page names it: "this Mac", or its name.
+    computer: String,
+    step: Step,
+    sources: Reading<Vec<Source>>,
+    /// A source asked for by name, previewed with those found.
+    first: Option<Asked>,
+    /// A ZIP picked, previewed with the apps found.
+    zip: Option<String>,
+    /// What the shown preview was asked of, to ask again when its token expired.
+    asked: Vec<Asked>,
+    previewing: bool,
+    /// Something more to preview came while one was on its way (a ZIP): previewed after it.
+    again: bool,
+    problem: Option<String>,
+    preview: Option<Preview>,
+    /// The bots picked in Choose, by key.
+    picked: HashSet<String>,
+    /// Bots whose Details are expanded in Choose.
+    open: HashSet<String>,
+    /// Whether the folded up-to-date disclosure ("4 bots already in Kuvo") is expanded.
+    folded_open: bool,
+    /// Starting an import run (`POST kuvo/bot-import/apply`) is in flight.
+    starting: bool,
+    /// The preview expired and the new one differs: said once over Choose.
+    refreshed: bool,
+    /// The active or finished import run kept by the box.
+    run: Option<Run>,
+    /// Live stream of `kuvo/bot-import/run/events` while `Step::Run` is shown.
+    _run_follow: Option<Follow<Followed<RunFrame>>>,
+    _run_task: Option<Task<()>>,
+    /// Inline Add Key modal open over the page (draft 05).
+    add_key: Option<(Entity<AddKeySheet>, Subscription)>,
+    export_skill: Reading<String>,
+    copied: bool,
+    focus: FocusHandle,
+    wants_focus: bool,
+    scroll: ScrollHandle,
+    tasks: Vec<Task<()>>,
+}
+
+impl EventEmitter<ImportEvent> for BotImport {}
+
+impl Focusable for BotImport {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
 }
 
 impl BotImport {
-    /// The page for `client`'s computer: the apps it found (and `first`, where asked), previewed
-    /// together, and Still to do.
+    /// Opens Bring Your Bots Over for `client`'s computer. Checks for an active or unseen finished
+    /// run first (`GET kuvo/bot-import/run?open=1`); if none, reads sources and previews Choose.
     pub fn new(client: BoxClient, live: bool, computer: String, first: Option<Asked>, cx: &mut Context<Self>) -> Self {
         let mut page = Self {
             client,
             live,
             computer,
-            step: Step::Bots,
+            step: Step::Choose,
             sources: Reading::NotYet,
             first,
             zip: None,
@@ -231,30 +521,22 @@ impl BotImport {
             preview: None,
             picked: HashSet::new(),
             open: HashSet::new(),
-            applying: false,
+            folded_open: false,
+            starting: false,
             refreshed: false,
-            applied: None,
-            todo: Todo::default(),
-            working: HashSet::new(),
-            todo_again: None,
-            drawn: false,
-            paused: false,
+            run: None,
+            _run_follow: None,
+            _run_task: None,
+            add_key: None,
             export_skill: Reading::NotYet,
             copied: false,
             focus: cx.focus_handle(),
             wants_focus: true,
             scroll: ScrollHandle::new(),
             tasks: Vec::new(),
-            in_first_run: false,
         };
-        page.read_sources(cx);
-        page.read_todo(cx);
+        page.open_fresh(cx);
         page
-    }
-
-    /// It's shown in the first run.
-    pub fn set_in_first_run(&mut self, in_first_run: bool) {
-        self.in_first_run = in_first_run;
     }
 
     pub fn step(&self) -> Step {
@@ -265,8 +547,8 @@ impl BotImport {
         self.preview.as_ref()
     }
 
-    pub fn applied(&self) -> Option<&Applied> {
-        self.applied.as_ref()
+    pub fn current_run(&self) -> Option<&Run> {
+        self.run.as_ref()
     }
 
     pub fn problem(&self) -> Option<&str> {
@@ -277,17 +559,21 @@ impl BotImport {
         self.refreshed
     }
 
-    pub fn todo(&self) -> &[Need] {
-        &self.todo.items
-    }
-
-    /// Whether the bot `key` is picked.
     pub fn is_picked(&self, key: &str) -> bool {
         self.picked.contains(key)
     }
 
+    pub fn add_key_sheet(&self) -> Option<&Entity<AddKeySheet>> {
+        self.add_key.as_ref().map(|(sheet, _)| sheet)
+    }
+
     /// Runs `work` against the box: off this thread in the app, at once in tests and shots.
-    fn run<T: Send + 'static>(&mut self, work: impl FnOnce(&BoxClient) -> T + Send + 'static, then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static, cx: &mut Context<Self>) {
+    fn run_bg<T: Send + 'static>(
+        &mut self,
+        work: impl FnOnce(&BoxClient) -> T + Send + 'static,
+        then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let client = self.client.clone();
         if !self.live {
             let done = work(&client);
@@ -307,16 +593,119 @@ impl BotImport {
         cx.notify();
     }
 
+    /// Fresh open: check whether the box has an active or unseen finished run (`?open=1`).
+    pub fn open_fresh(&mut self, cx: &mut Context<Self>) {
+        // Connect `run/events` while this page is open so the box knows the user is watching
+        // before a fast run can finish and avoid firing a spurious bell notice.
+        self.start_follow_run(cx);
+        self.run_bg(
+            |client| client.bot_import_run(true),
+            |this, read, cx| match read {
+                Ok(Some(run)) => {
+                    this.enter_run(run, cx);
+                }
+                _ => {
+                    this.step = Step::Choose;
+                    this.read_sources(cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Re-reads the current run (without `?open=1`) so live Vault keys update immediately after
+    /// saving a key or returning to the page.
+    pub fn refresh_run(&mut self, cx: &mut Context<Self>) {
+        if self.step != Step::Run {
+            return;
+        }
+        self.run_bg(
+            |client| client.bot_import_run(false),
+            |this, read, cx| {
+                if let Ok(Some(run)) = read {
+                    this.run = Some(run);
+                    cx.notify();
+                }
+            },
+            cx,
+        );
+    }
+
+    /// The active or finished run, if any.
+    pub fn run(&self) -> Option<&Run> {
+        self.run.as_ref()
+    }
+
+    /// The page is shown again: resume the `run/events` stream and refresh live run needs.
+    pub fn shown(&mut self, cx: &mut Context<Self>) {
+        self.start_follow_run(cx);
+        if self.step == Step::Run {
+            self.refresh_run(cx);
+        }
+    }
+
+    /// The page left the screen: close `run/events` so the box knows the user is elsewhere and
+    /// will notify the bell if the run finishes before they return.
+    pub fn hidden(&mut self) {
+        self.stop_follow_run();
+    }
+
+    fn enter_run(&mut self, run: Run, cx: &mut Context<Self>) {
+        self.step = Step::Run;
+        self.problem = None;
+        self.run = Some(run);
+        self.start_follow_run(cx);
+        cx.notify();
+    }
+
+    fn stop_follow_run(&mut self) {
+        self._run_follow = None;
+        self._run_task = None;
+    }
+
+    fn start_follow_run(&mut self, cx: &mut Context<Self>) {
+        if !self.live {
+            return;
+        }
+        if self._run_follow.is_some() {
+            return;
+        }
+        let follow = self.client.follow_bot_import_run();
+        let events = follow.updates().clone();
+        self._run_follow = Some(follow);
+        self._run_task = Some(cx.spawn(async move |this, cx| {
+            while let Ok(event) = events.recv().await {
+                let Followed::Now(frame) = event else { continue };
+                let keep = this
+                    .update(cx, |this, cx| {
+                        if this.step == Step::Run
+                            && let Some(run) = frame.run
+                        {
+                            this.run = Some(run);
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        }));
+    }
+
     fn read_sources(&mut self, cx: &mut Context<Self>) {
-        self.run(|client| client.bot_import_sources(), |this, read, cx| {
-            match read {
+        self.run_bg(
+            |client| client.bot_import_sources(),
+            |this, read, cx| match read {
                 Ok(sources) => {
                     this.sources = Reading::Ready(sources);
                     this.preview_all(cx);
                 }
                 Err(error) => this.sources = Reading::Failed(kuvo_box::accounts::said(&error)),
-            }
-        }, cx);
+            },
+            cx,
+        );
     }
 
     /// What to preview: the source asked for, every app found, and the ZIP picked.
@@ -346,30 +735,34 @@ impl BotImport {
         self.previewing = true;
         self.problem = None;
         let sent = asked.clone();
-        self.run(move |client| client.bot_import_preview(&sent), move |this, read, cx| {
-            this.previewing = false;
-            match read {
-                Ok(preview) => {
-                    this.asked = asked;
-                    this.show_preview(preview, false);
+        self.run_bg(
+            move |client| client.bot_import_preview(&sent),
+            move |this, read, cx| {
+                this.previewing = false;
+                match read {
+                    Ok(preview) => {
+                        this.asked = asked;
+                        this.show_preview(preview, false);
+                    }
+                    Err(error) => this.problem = Some(kuvo_box::accounts::said(&error)),
                 }
-                Err(error) => this.problem = Some(kuvo_box::accounts::said(&error)),
-            }
-            if std::mem::take(&mut this.again) {
-                this.preview_all(cx);
-            }
-        }, cx);
+                if std::mem::take(&mut this.again) {
+                    this.preview_all(cx);
+                }
+            },
+            cx,
+        );
     }
 
     /// A ZIP picked or dropped: previewed with the apps found (the box says what it holds).
     pub fn preview_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.zip = Some(path.to_string_lossy().into_owned());
-        self.step = Step::Bots;
+        self.step = Step::Choose;
         self.preview_all(cx);
     }
 
-    /// Shows `preview`, each bot picked as the box says it starts (or, `keep`, as it was where
-    /// it's still the same bot).
+    /// Shows `preview`, each bot picked as the box says it starts (both new and updates ON by
+    /// default; or, `keep`, as it was where it's still the same bot).
     fn show_preview(&mut self, preview: Preview, keep: bool) {
         let before = self.preview.take();
         let picked = std::mem::take(&mut self.picked);
@@ -394,24 +787,33 @@ impl BotImport {
         self.step = Step::Zip;
         self.problem = None;
         if matches!(self.export_skill, Reading::NotYet | Reading::Failed(_)) {
-            self.run(|client| client.bot_export_skill(), |this, read, _| {
-                this.export_skill = match read {
-                    Ok(text) => Reading::Ready(text),
-                    Err(error) => Reading::Failed(kuvo_box::accounts::said(&error)),
-                };
-            }, cx);
+            self.run_bg(
+                |client| client.bot_export_skill(),
+                |this, read, _| {
+                    this.export_skill = match read {
+                        Ok(text) => Reading::Ready(text),
+                        Err(error) => Reading::Failed(kuvo_box::accounts::said(&error)),
+                    };
+                },
+                cx,
+            );
         }
         cx.notify();
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
-        self.step = Step::Bots;
+        self.step = Step::Choose;
         self.problem = None;
         cx.notify();
     }
 
     fn choose_file(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Import".into()) });
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import".into()),
+        });
         self.tasks.push(cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
@@ -426,7 +828,6 @@ impl BotImport {
         cx.notify();
     }
 
-    /// Picks the bot `key`, or not.
     pub fn pick(&mut self, key: &str, picked: bool, cx: &mut Context<Self>) {
         if picked {
             self.picked.insert(key.to_owned());
@@ -443,54 +844,82 @@ impl BotImport {
         cx.notify();
     }
 
-    /// The bots picked: new ones and updates.
-    fn picked_bots(&self) -> Vec<&Bot> {
-        self.preview.as_ref().map_or(Vec::new(), |preview| preview.bots.iter().filter(|bot| self.picked.contains(&bot.key) && bot.state != Standing::UpToDate).collect())
+    pub fn toggle_folded(&mut self, cx: &mut Context<Self>) {
+        self.folded_open = !self.folded_open;
+        cx.notify();
     }
 
-    /// How many bots Bring Over brings.
+    /// Whether Choose uses the single-bot centered card (draft 06a).
+    fn one_bot_choose(&self) -> Option<(&Group, &Bot)> {
+        let preview = self.preview.as_ref()?;
+        if preview.bots.len() != 1 || preview.groups.iter().any(|g| g.problem.is_some()) {
+            return None;
+        }
+        let bot = &preview.bots[0];
+        if bot.state == Standing::UpToDate {
+            return None;
+        }
+        let group = preview.groups.iter().find(|g| g.bots.iter().any(|b| b.key == bot.key))?;
+        Some((group, bot))
+    }
+
+    /// The bots picked: new ones and updates.
+    fn picked_bots(&self) -> Vec<&Bot> {
+        self.preview.as_ref().map_or(Vec::new(), |preview| {
+            preview
+                .bots
+                .iter()
+                .filter(|bot| self.picked.contains(&bot.key) && bot.state != Standing::UpToDate)
+                .collect()
+        })
+    }
+
+    fn picked_counts(&self) -> (usize, usize) {
+        let bots = self.picked_bots();
+        let new = bots.iter().filter(|bot| bot.existing_bot.is_none()).count();
+        (new, bots.len() - new)
+    }
+
     pub fn count(&self) -> usize {
         self.picked_bots().len()
     }
 
-    /// The selection as the footer says it.
     pub fn picked_said(&self) -> String {
-        let bots = self.picked_bots();
-        let new = bots.iter().filter(|bot| bot.existing_bot.is_none()).count();
-        picked_words(new, bots.len() - new)
+        let (new, updates) = self.picked_counts();
+        picked_words(new, updates)
     }
 
-    /// Bring Over: the bots picked, sent with the preview's token. One that expired is previewed
-    /// again: the same as before goes on at once; a changed one is shown, said once, to look at
-    /// again. Afterwards the page is previewed again (what came over is in Kuvo now) and Still to
-    /// do read.
+    /// Starts the background import run (`POST kuvo/bot-import/apply`) and immediately replaces
+    /// Choose with Bringing over (or Done if fast).
     pub fn apply(&mut self, cx: &mut Context<Self>) {
         let Some(preview) = self.preview.clone() else { return };
-        if self.applying || self.count() == 0 {
+        let choices: Vec<_> = if let Some((_, only)) = self.one_bot_choose() {
+            vec![only.bring()]
+        } else {
+            self.picked_bots().into_iter().map(Bot::bring).collect()
+        };
+        if self.starting || choices.is_empty() {
             return;
         }
-        self.applying = true;
+        self.starting = true;
         self.problem = None;
-        let choices: Vec<_> = self.picked_bots().into_iter().map(Bot::bring).collect();
         let asked = self.asked.clone();
-        self.run(
-            move |client| match client.bot_import_apply(&preview.token, &choices) {
+        self.run_bg(
+            move |client| match client.bot_import_apply(&preview.token, &choices, false) {
                 Err(error) if bot_import::expired(&error) => {
                     let again = client.bot_import_preview(&asked)?;
                     if !again.same_as(&preview) {
                         return Ok(Applying::Changed(again));
                     }
-                    client.bot_import_apply(&again.token, &choices).map(Applying::Done)
+                    client.bot_import_apply(&again.token, &choices, false).map(Applying::Started)
                 }
-                done => done.map(Applying::Done),
+                done => done.map(Applying::Started),
             },
             |this, done, cx| {
-                this.applying = false;
+                this.starting = false;
                 match done {
-                    Ok(Applying::Done(applied)) => {
-                        this.applied = Some(applied);
-                        this.read_todo(cx);
-                        this.preview_all(cx);
+                    Ok(Applying::Started(run)) => {
+                        this.enter_run(run, cx);
                     }
                     Ok(Applying::Changed(again)) => {
                         this.show_preview(again, true);
@@ -503,78 +932,75 @@ impl BotImport {
         );
     }
 
-    /// Reads Still to do again. In the app, while it has rows (one left, or all done once, to
-    /// clear), again a moment later, as long as the page shows; hidden, it waits till it shows.
-    pub fn read_todo(&mut self, cx: &mut Context<Self>) {
-        self.run(|client| client.bot_import_todo(), |this, read, cx| {
-            let Ok(todo) = read else { return };
-            this.working.retain(|id| todo.items.iter().any(|need| need.id.as_deref() == Some(id) && !need.done()));
-            let more = !todo.items.is_empty();
-            this.todo = todo;
-            this.todo_again = (this.live && more).then(|| {
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(TODO_AGAIN).await;
-                    this.update(cx, |this, cx| {
-                        if std::mem::take(&mut this.drawn) {
-                            this.read_todo(cx);
-                        } else {
-                            this.paused = true;
-                        }
-                    })
-                    .ok();
-                })
-            });
-        }, cx);
+    /// Retries one failed bot (`POST kuvo/bot-import/run/retry`).
+    pub fn retry_bot(&mut self, key: String, cx: &mut Context<Self>) {
+        self.problem = None;
+        self.run_bg(
+            move |client| client.bot_import_retry(&key),
+            |this, done, cx| match done {
+                Ok(run) => this.enter_run(run, cx),
+                Err(error) => this.problem = Some(kuvo_box::accounts::said(&error)),
+            },
+            cx,
+        );
     }
 
-    /// A Still to do row's button: the Vault or Integrations, the page kept; the row spins till
-    /// the box says it's done.
-    pub fn do_need(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(need) = self.todo.items.iter().find(|need| need.id.as_deref() == Some(id)) else { return };
-        let event = if need.kind == "key" { ImportEvent::Vault } else { ImportEvent::Connect };
-        self.set_working(id, cx);
-        cx.emit(event);
+    /// Pressing Done on the Done step clears the run on the box and returns to Choose (fresh
+    /// preview).
+    pub fn finish_done(&mut self, cx: &mut Context<Self>) {
+        self.add_key = None;
+        self.problem = None;
+        self.run_bg(
+            |client| client.bot_import_done(),
+            |this, res, cx| {
+                if let Err(error) = res {
+                    this.problem = Some(kuvo_box::accounts::said(&error));
+                    return;
+                }
+                this.run = None;
+                this.step = Step::Choose;
+                this.preview = None;
+                this.read_sources(cx);
+            },
+            cx,
+        );
     }
 
-    /// Still to do's row `id` is on its way (its button was used).
-    pub fn set_working(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.working.insert(id.to_owned());
+    /// Opens the inline Add Key modal over the page (draft 05).
+    pub fn open_add_key(&mut self, need: &RunNeed, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let live = self.live;
+        let computer = self.computer.clone();
+        let key_name = need.name.clone();
+        let bots = need.bots.clone();
+        let sheet = cx.new(|cx| AddKeySheet::new(client, live, computer, key_name, bots, cx));
+        let sub = cx.subscribe(&sheet, |this, _, event: &AddKeyEvent, cx| {
+            this.add_key = None;
+            if *event == AddKeyEvent::Saved {
+                this.refresh_run(cx);
+            }
+            cx.notify();
+        });
+        self.add_key = Some((sheet, sub));
         cx.notify();
     }
 
-    /// The page is opened (again): Still to do is read again.
-    pub fn shown(&mut self, cx: &mut Context<Self>) {
-        self.paused = false;
-        self.read_todo(cx);
-    }
-
-    /// Back on the page after it was hidden a while: read again, and a row whose button was used
-    /// but isn't done stops spinning (its key wasn't added, or the channel wasn't connected).
-    fn resumed(&mut self, cx: &mut Context<Self>) {
-        self.working.clear();
-        self.shown(cx);
-    }
-
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.stop_follow_run();
         cx.emit(ImportEvent::Close);
     }
 }
 
-/// What applying came to: done, or a new preview to look at.
 enum Applying {
-    Done(Applied),
+    Started(Run),
     Changed(Preview),
 }
 
 // MARK: Drawing
 
 impl BotImport {
-    fn heading(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn heading(&self, title: String, subtitle: String, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let (title, line) = match self.step {
-            Step::Bots => ("Bring Your Bots Over".to_owned(), format!("Bring your bots over from other bot apps on {}. Nothing there is changed.", self.computer)),
-            Step::Zip => ("Import a ZIP".to_owned(), format!("Grok Bot keeps no folder on {}, so export your bots from it first. A backup's ZIP works the same.", self.computer)),
-        };
         div()
             .flex()
             .items_start()
@@ -587,87 +1013,24 @@ impl BotImport {
                     .flex_col()
                     .gap(space::S1)
                     .child(div().debug_selector(|| "import-title".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
-                    .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(line)),
+                    .child(div().debug_selector(|| "import-subtitle".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(subtitle)),
             )
-            .when(!self.in_first_run, |d| d.child(Button::icon_only("import-close", IconName::Close, "Close").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.close(cx)))))
+            .child(
+                Button::icon_only("import-close", IconName::Close, "Close")
+                    .ghost()
+                    .size(ButtonSize::Small)
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+            )
             .into_any_element()
     }
 
     fn problem_notice(&self) -> Option<AnyElement> {
-        self.problem.clone().map(|problem| div().debug_selector(|| "import-problem".into()).child(kuvo_ui::Notice::said("import-problem-notice", kuvo_ui::Tone::Error, problem)).into_any_element())
-    }
-
-    /// Still to do, pinned on top while the box says a row (its rows ticked, till it clears them).
-    fn still_to_do(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.todo.items.is_empty() {
-            return None;
-        }
-        let c = cx.theme().colors.clone();
-        let rows: Vec<AnyElement> = self
-            .todo
-            .items
-            .iter()
-            .map(|need| {
-                let id = need.id.clone().unwrap_or_else(|| format!("{}:{}", need.kind, need.name));
-                let state = row_state(need, self.working.contains(&id));
-                let go = id.clone();
-                // (Not in the first run: the Vault and Integrations are past it; each bot's page
-                // has the same.)
-                let button = (!self.in_first_run).then(|| Button::new(SharedString::from(format!("import-todo-{id}-go")), need.action.clone()).size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.do_need(&go, cx))).into_any_element());
-                todo_row(&format!("import-todo-{id}"), state, need.title.clone().into(), need.line.clone().map(SharedString::from), button, cx)
-            })
-            .collect();
-        let said = self.todo.said.clone().unwrap_or_default();
-        Some(
+        self.problem.clone().map(|problem| {
             div()
-                .debug_selector(|| "import-still-to-do".into())
-                .flex()
-                .flex_col()
-                .px(space::S4)
-                .py(space::S3)
-                .rounded(radius::POPOVER)
-                .border_1()
-                .border_color(c.border)
-                .bg(c.card)
-                .child(div().flex().items_center().pb(space::S1).child(div().flex_1().text_ui(TypeSize::Small).medium().text_color(c.text).child("Still to do")).child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(said)))
-                .children(rows)
-                .into_any_element(),
-        )
-    }
-
-    /// How each bot came out, after Bring Over: one row each, with Open where it's here.
-    fn outcome(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let applied = self.applied.as_ref()?;
-        let c = cx.theme().colors.clone();
-        let rows: Vec<AnyElement> = applied
-            .bots
-            .iter()
-            .map(|bot| {
-                let (icon, color, words) = match bot.state {
-                    // (With what of it didn't come, where the box says so.)
-                    Outcome::Imported => (IconName::Check, c.success, bot.reason.clone().map_or("Brought over".to_owned(), |reason| format!("Brought over. {reason}"))),
-                    Outcome::Updated => (IconName::Check, c.success, bot.reason.clone().map_or("Updated".to_owned(), |reason| format!("Updated. {reason}"))),
-                    Outcome::Left => (IconName::Minus, c.text_faint, "Left as is".to_owned()),
-                    Outcome::Failed | Outcome::Other => (IconName::Close, c.danger, format!("Didn’t come over: {}", bot.reason.clone().unwrap_or_default())),
-                };
-                let open = (matches!(bot.state, Outcome::Imported | Outcome::Updated) && !self.in_first_run).then(|| bot.bot_id.clone()).flatten().map(|id| {
-                    Button::new(SharedString::from(format!("import-open-{}", bot.key)), "Open").ghost().size(ButtonSize::Small).on_click(cx.listener(move |_, _, _, cx| cx.emit(ImportEvent::OpenBot(id.clone()))))
-                });
-                let said = format!("import-done-said-{}-{words}", bot.key);
-                div()
-                    .debug_selector(move || said)
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .py(space::S1)
-                    .child(Icon::new(icon).size(IconSize::Nav).color(color))
-                    .child(div().flex_none().text_ui(TypeSize::Small).medium().text_color(c.text).child(bot.name.clone()))
-                    .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(if bot.state == Outcome::Failed { c.danger } else { c.text_muted }).child(words))
-                    .children(open)
-                    .into_any_element()
-            })
-            .collect();
-        Some(div().debug_selector(|| "import-outcome".into()).flex().flex_col().px(space::S4).py(space::S2).rounded(radius::POPOVER).bg(c.sunken).children(rows).into_any_element())
+                .debug_selector(|| "import-problem".into())
+                .child(kuvo_ui::Notice::said("import-problem-notice", kuvo_ui::Tone::Error, problem))
+                .into_any_element()
+        })
     }
 
     fn item_row(&self, item: &Item, cx: &App) -> AnyElement {
@@ -677,7 +1040,6 @@ impl BotImport {
             ItemState::Ready => (IconName::Check, c.success),
             ItemState::Skipped | ItemState::Other => (IconName::Minus, c.text_faint),
         };
-        let reason = item.reason.clone();
         div()
             .flex()
             .items_start()
@@ -692,42 +1054,55 @@ impl BotImport {
                     .flex_col()
                     .child(div().text_ui(TypeSize::Caption).text_color(c.text).truncate().child(item.name.clone()))
                     .children(item.detail.clone().map(|detail| div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(detail)))
-                    .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(reason)),
+                    .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(item.reason.clone())),
             )
             .into_any_element()
     }
 
-    /// A bot's card, in three rows aligned alike: its face, name and toggle; its chips; and, where
-    /// needed, its quiet line with Details.
-    fn bot_card(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
+    fn details_toggle(&self, key: &str, open: bool, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let key_owned = key.to_owned();
+        let selector = format!("import-{key}-details");
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .flex_none()
+            .ml_auto()
+            .flex()
+            .items_center()
+            .gap(space::S0_5)
+            .cursor_pointer()
+            .text_ui(TypeSize::Caption)
+            .text_color(c.text_muted)
+            .hover(move |s| s.text_color(c.text))
+            .child("Details")
+            .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Indicator).color(c.text_faint))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_details(&key_owned, cx)))
+            .into_any_element()
+    }
+
+    /// A bot's Choose card: face, name, optional "Already in Kuvo" badge, switch, chips, and either
+    /// Details inline with chips (no empty line!) or a quiet note line with Details on the right.
+    fn choose_card(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let key = bot.key.clone();
-        let standing = bot.state;
-        let known = bot.existing_bot.is_some();
         let open = self.open.contains(&key);
-        let toggle: AnyElement = match (standing, bot.status.clone()) {
-            (Standing::UpToDate, status) => div().debug_selector({
-                let key = key.clone();
-                move || format!("import-{key}-up-to-date")
-            }).flex_none().text_ui(TypeSize::Small).text_color(c.text_faint).children(status).into_any_element(),
-            _ => {
-                let this = cx.entity().downgrade();
-                let picked_key = key.clone();
-                let selector = format!("import-{key}-pick-{}", if self.picked.contains(&key) { "on" } else { "off" });
-                div()
-                    .debug_selector(move || selector)
-                    .flex_none()
-                    .child(Switch::new(SharedString::from(format!("import-{key}-pick")), self.picked.contains(&key)).disabled(self.applying).on_change(move |on, _, cx| {
-                        this.update(cx, |this, cx| this.pick(&picked_key, on, cx)).ok();
-                    }))
-                    .into_any_element()
-            }
-        };
+        let picked = self.picked.contains(&key);
+        let this = cx.entity().downgrade();
+        let picked_key = key.clone();
+        let pick_selector = format!("import-{key}-pick-{}", if picked { "on" } else { "off" });
+        let toggle = div()
+            .debug_selector(move || pick_selector)
+            .flex_none()
+            .child(Switch::new(SharedString::from(format!("import-{key}-pick")), picked).disabled(self.starting).on_change(move |on, _, cx| {
+                this.update(cx, |this, cx| this.pick(&picked_key, on, cx)).ok();
+            }));
+
         let top = div()
             .flex()
             .items_center()
             .gap(space::S3)
-            .child(face(&key, cx))
+            .child(bot_face(&key, bot.look.as_ref(), px(FACE)))
             .child(
                 div()
                     .flex_1()
@@ -735,43 +1110,55 @@ impl BotImport {
                     .flex()
                     .items_center()
                     .gap(space::S2)
-                    .child(div().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(if known { c.text_muted } else { c.text }).child(bot.name.clone()))
-                    .children(bot.badge.clone().map(|badge| div().flex_none().px(space::S2).rounded(kuvo_ui::theme::radius::PILL).border_1().border_color(c.border).text_ui(TypeSize::Caption).text_color(c.text_faint).child(badge))),
+                    .child(div().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(bot.name.clone()))
+                    .children(bot.badge.clone().map(|badge| {
+                        div()
+                            .flex_none()
+                            .px(space::S2)
+                            .py(px(1.))
+                            .rounded(radius::PILL)
+                            .border_1()
+                            .border_color(c.border)
+                            .text_ui(TypeSize::Caption)
+                            .text_color(c.text_faint)
+                            .child(badge)
+                    })),
             )
             .child(toggle);
-        let chips = (!bot.chips.is_empty()).then(|| {
-            let said = format!("import-{key}-chips-{}", bot.chips.join(" · "));
+
+        let has_note = bot.note.is_some();
+        let details = self.details_toggle(&key, open, cx);
+        let chips_said = format!("import-{key}-chips-{}", bot.chips.join(" · "));
+        let chips_row = div()
+            .debug_selector(move || chips_said)
+            .pl(px(FACE) + space::S3)
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(space::S1_5)
+            .children(bot.chips.iter().map(|chip| {
+                div()
+                    .px(space::S2)
+                    .py(px(2.))
+                    .rounded(radius::PILL)
+                    .bg(c.sunken)
+                    .text_ui(TypeSize::Caption)
+                    .text_color(c.text)
+                    .child(chip.clone())
+            }))
+            .when(!has_note, |d| d.child(details));
+
+        let bottom = bot.note.clone().map(|note| {
+            let said = format!("import-{}-note-{note}", bot.key);
             div()
-                .debug_selector(move || said)
                 .pl(px(FACE) + space::S3)
                 .flex()
-                .flex_wrap()
-                .gap(space::S1_5)
-                .children(bot.chips.iter().map(|chip| div().px(space::S2).py(px(2.)).rounded(kuvo_ui::theme::radius::PILL).bg(c.sunken).text_ui(TypeSize::Caption).text_color(if known { c.text_muted } else { c.text }).child(chip.clone())))
-        });
-        let details = {
-            let key = key.clone();
-            let selector = format!("import-{key}-details");
-            div()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector)
-                .flex_none()
-                .flex()
                 .items_center()
-                .gap(space::S0_5)
-                .cursor_pointer()
-                .text_ui(TypeSize::Caption)
-                .text_color(c.text_muted)
-                .hover(|s| s.text_color(c.text))
-                .child("Details")
-                .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Indicator).color(c.text_faint))
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_details(&key, cx)))
-        };
-        let note = bot.note.clone().map(|note| {
-            let said = format!("import-{}-note-{note}", bot.key);
-            div().debug_selector(move || said).flex_1().min_w_0().truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(note)
+                .gap(space::S2)
+                .child(div().debug_selector(move || said).flex_1().min_w_0().truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(note))
+                .child(self.details_toggle(&key, open, cx))
         });
-        let bottom = div().pl(px(FACE) + space::S3).flex().items_center().gap(space::S2).children(note).when(bot.note.is_none(), |d| d.child(div().flex_1())).child(details);
+
         let selector = format!("import-bot-{key}");
         div()
             .debug_selector(move || selector)
@@ -783,10 +1170,10 @@ impl BotImport {
             .rounded(radius::POPOVER)
             .border_1()
             .border_color(c.border)
-            .bg(if known { c.surface } else { c.card })
+            .bg(c.card)
             .child(top)
-            .children(chips)
-            .child(bottom)
+            .child(chips_row)
+            .children(bottom)
             .when(open, |d| {
                 d.child(
                     div()
@@ -806,38 +1193,528 @@ impl BotImport {
             .into_any_element()
     }
 
-    /// An app's section: "OpenClaw · 3 bots", its history note once, new bots first and those
-    /// brought over before below, quieter.
-    fn group(&self, ix: usize, group: &Group, cx: &mut Context<Self>) -> AnyElement {
+    /// A group on the Choose step: only actionable bots (up-to-date bots fold below).
+    fn choose_group(&self, ix: usize, group: &Group, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let active: Vec<&Bot> = group.bots.iter().filter(|b| b.state != Standing::UpToDate).collect();
+        if active.is_empty() && group.problem.is_none() {
+            return None;
+        }
         let c = cx.theme().colors.clone();
-        let (new, known): (Vec<&Bot>, Vec<&Bot>) = group.bots.iter().partition(|bot| bot.existing_bot.is_none());
-        let title = group.title.clone();
+        let title = group.choose_title.clone().unwrap_or_else(|| group.title.clone());
         let said = format!("import-group-{title}");
+        Some(
+            div()
+                .debug_selector(move || said)
+                .flex()
+                .flex_col()
+                .gap(space::S2)
+                .pt(if ix == 0 { px(0.) } else { space::S2 })
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(space::S0_5)
+                        .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(title))
+                        .children(group.choose_history.clone().map(|history| {
+                            let said = format!("import-history-{history}");
+                            div().debug_selector(move || said).text_ui(TypeSize::Caption).text_color(c.text_faint).child(history)
+                        })),
+                )
+                .children(group.problem.clone().map(|problem| {
+                    kuvo_ui::Notice::said(SharedString::from(format!("import-group-{ix}-problem")), kuvo_ui::Tone::Warning, problem).into_any_element()
+                }))
+                .children(active.into_iter().map(|bot| self.choose_card(bot, cx)))
+                .into_any_element(),
+        )
+    }
+
+    /// Folded up-to-date disclosure ("4 bots already in Kuvo") that expands to show their names.
+    fn folded_up_to_date(&self, folded: &UpToDate, bordered: bool, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let open = self.folded_open;
+        let label = folded.label.clone();
+        let selector = format!("import-folded-{label}");
         div()
-            .debug_selector(move || said)
             .flex()
             .flex_col()
-            .gap(space::S2)
+            .when(bordered, |d| d.mt(space::S1).border_t_1().border_color(c.border))
             .child(
                 div()
+                    .id("import-folded-toggle")
+                    .debug_selector(move || selector)
                     .flex()
-                    .flex_col()
-                    .gap(space::S0_5)
-                    .pt(if ix == 0 { px(0.) } else { space::S3 })
-                    .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(title))
-                    .children(group.history.clone().map(|history| {
-                        let said = format!("import-history-{history}");
-                        div().debug_selector(move || said).text_ui(TypeSize::Caption).text_color(c.text_faint).child(history)
-                    })),
+                    .items_center()
+                    .gap(space::S1_5)
+                    .px(space::S1)
+                    .py(if bordered { px(10.) } else { space::S1 })
+                    .cursor_pointer()
+                    .text_ui(TypeSize::Small)
+                    .text_color(c.text_muted)
+                    .hover(move |s| s.text_color(c.text))
+                    .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::XSmall).color(c.icon))
+                    .child(label)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_folded(cx))),
             )
-            .children(group.problem.clone().map(|problem| kuvo_ui::Notice::said(SharedString::from(format!("import-group-{ix}-problem")), kuvo_ui::Tone::Warning, problem).into_any_element()))
-            .children(new.into_iter().map(|bot| self.bot_card(bot, cx)))
-            .when(!known.is_empty(), |d| d.child(div().h(space::S1)))
-            .children(known.into_iter().map(|bot| self.bot_card(bot, cx)))
+            .when(open, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "import-folded-list".into())
+                        .pl(space::S5)
+                        .pb(space::S2)
+                        .flex()
+                        .flex_col()
+                        .gap(space::S1_5)
+                        .children(folded.bots.iter().map(|bot| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(space::S2)
+                                .text_ui(TypeSize::Small)
+                                .child(bot_face(&bot.key, bot.look.as_ref(), px(20.)))
+                                .child(div().text_color(c.text).child(bot.name.clone()))
+                                .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(bot.source_name.clone()))
+                        })),
+                )
+            })
             .into_any_element()
     }
 
-    /// The quiet way to a ZIP.
+    /// Unified status row used identically in Bringing over (draft 02) and Done (drafts 03, 04, 05)
+    /// so finished rows never change shape!
+    fn status_card(&self, bot: &RunBot, run_running: bool, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let key = bot.key.clone();
+        let right: AnyElement = match bot.state {
+            RunBotState::Working => div()
+                .debug_selector({
+                    let k = key.clone();
+                    move || format!("import-run-{k}-working")
+                })
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(space::S2)
+                .child(spinner(SharedString::from(format!("import-spin-{key}")), IconSize::Nav, c.accent))
+                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(bot.status.clone().unwrap_or_else(|| "Working…".into())))
+                .into_any_element(),
+            RunBotState::Waiting => div()
+                .debug_selector({
+                    let k = key.clone();
+                    move || format!("import-run-{k}-waiting")
+                })
+                .flex_none()
+                .text_ui(TypeSize::Small)
+                .text_color(c.text_faint)
+                .child(bot.status.clone().unwrap_or_else(|| "Waiting".into()))
+                .into_any_element(),
+            RunBotState::Failed | RunBotState::Other => {
+                let retry_key = key.clone();
+                div()
+                    .debug_selector({
+                        let k = key.clone();
+                        move || format!("import-run-{k}-failed")
+                    })
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .child(status_error(cx))
+                    .child(
+                        div()
+                            .debug_selector({
+                                let k = key.clone();
+                                move || format!("import-retry-{k}")
+                            })
+                            .child(
+                                Button::new(SharedString::from(format!("import-retry-{key}")), "Try Again")
+                                    .size(ButtonSize::Small)
+                                    .disabled(run_running)
+                                    .on_click(cx.listener(move |this, _, _, cx| this.retry_bot(retry_key.clone(), cx))),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            RunBotState::Imported | RunBotState::Updated => {
+                let open_id = bot.bot_id.clone();
+                let open_session = bot.session.clone();
+                let state_word = if bot.state == RunBotState::Updated { "updated" } else { "imported" };
+                div()
+                    .debug_selector({
+                        let k = key.clone();
+                        move || format!("import-run-{k}-{state_word}")
+                    })
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .children(bot.status.clone().map(|status| div().text_ui(TypeSize::Small).text_color(c.text_faint).child(status)))
+                    .child(status_check(cx))
+                    .children(open_id.map(|bot_id| {
+                        let sel = format!("import-open-{key}");
+                        div()
+                            .debug_selector(move || sel)
+                            .child(
+                                Button::new(SharedString::from(format!("import-open-{key}")), "Open")
+                                    .size(ButtonSize::Small)
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(ImportEvent::OpenBot { bot: bot_id.clone(), session: open_session.clone() });
+                                    })),
+                            )
+                    }))
+                    .into_any_element()
+            }
+        };
+
+        let second_line: Option<AnyElement> = match bot.state {
+            RunBotState::Failed | RunBotState::Other => bot.reason.clone().map(|reason| {
+                let said = format!("import-fail-reason-{key}-{reason}");
+                div()
+                    .debug_selector(move || said)
+                    .pl(px(FACE) + space::S3)
+                    .text_ui(TypeSize::Caption)
+                    .text_color(c.text_muted)
+                    .child(reason)
+                    .into_any_element()
+            }),
+            RunBotState::Imported | RunBotState::Updated if !bot.needs.is_empty() => {
+                let buttons: Vec<AnyElement> = bot
+                    .needs
+                    .iter()
+                    .map(|need| {
+                        let id = format!("import-need-{}-{}:{}", bot.key, need.kind, need.name);
+                        let need_clone = need.clone();
+                        need_button(
+                            id,
+                            need.label.clone(),
+                            cx.listener(move |this, _, _, cx| {
+                                if need_clone.kind == "key" {
+                                    this.open_add_key(&need_clone, cx);
+                                }
+                            }),
+                            cx,
+                        )
+                    })
+                    .collect();
+                Some(
+                    div()
+                        .pl(px(FACE) + space::S3)
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(space::S2)
+                        .children(buttons)
+                        .into_any_element(),
+                )
+            }
+            RunBotState::Imported | RunBotState::Updated => bot.reason.clone().map(|note| {
+                div()
+                    .pl(px(FACE) + space::S3)
+                    .text_ui(TypeSize::Caption)
+                    .text_color(c.text_faint)
+                    .child(note)
+                    .into_any_element()
+            }),
+            _ => None,
+        };
+
+        let selector = format!("import-run-bot-{key}");
+        div()
+            .debug_selector(move || selector)
+            .flex()
+            .flex_col()
+            .gap(space::S2)
+            .px(space::S4)
+            .py(space::S3)
+            .rounded(radius::POPOVER)
+            .border_1()
+            .border_color(c.border)
+            .bg(c.card)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S3)
+                    .child(bot_face(&key, bot.look.as_ref(), px(FACE)))
+                    .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(bot.name.clone()))
+                    .child(right),
+            )
+            .children(second_line)
+            .into_any_element()
+    }
+
+    fn run_group(&self, ix: usize, group: &RunGroup, run_running: bool, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let name = group.name.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::S2)
+            .pt(if ix == 0 { px(0.) } else { space::S2 })
+            .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(name))
+            .children(group.bots.iter().map(|bot| self.status_card(bot, run_running, cx)))
+            .into_any_element()
+    }
+
+    /// One-bot centered card (drafts 06a, 06b, 06c): exact same width, height & position across
+    /// all three states!
+    fn one_bot_stage(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let c = cx.theme().colors.clone();
+        let (face_el, name, subline, mid, actions, below, selector): (
+            AnyElement,
+            String,
+            AnyElement,
+            AnyElement,
+            AnyElement,
+            Option<AnyElement>,
+            &'static str,
+        ) = match self.step {
+            Step::Choose => {
+                let (group, bot) = self.one_bot_choose()?;
+                let open = self.open.contains(&bot.key);
+                let sub = div()
+                    .text_ui(TypeSize::Small)
+                    .text_color(c.text_muted)
+                    .child(format!("From {} on {} · Nothing there is changed.", group.name, self.computer))
+                    .into_any_element();
+                let chips = div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(space::S1_5)
+                    .children(bot.chips.iter().map(|chip| {
+                        div()
+                            .px(space::S2)
+                            .py(px(2.))
+                            .rounded(radius::PILL)
+                            .bg(c.sunken)
+                            .text_ui(TypeSize::Caption)
+                            .text_color(c.text)
+                            .child(chip.clone())
+                    }));
+                let meta_bottom = div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .text_ui(TypeSize::Caption)
+                    .text_color(c.text_faint)
+                    .children(bot.note.clone())
+                    .child(self.details_toggle(&bot.key, open, cx));
+                let mid = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(chips)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(space::S1)
+                            .children(group.history.clone().map(|h| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(h)))
+                            .child(meta_bottom),
+                    )
+                    .when(open, |d| {
+                        d.child(
+                            div()
+                                .pt(space::S1)
+                                .border_t_1()
+                                .border_color(c.border)
+                                .flex()
+                                .flex_col()
+                                .children(bot.items.iter().map(|i| self.item_row(i, cx))),
+                        )
+                    })
+                    .into_any_element();
+                let btn_label = if bot.existing_bot.is_some() {
+                    format!("Update {}", bot.name)
+                } else {
+                    format!("Bring {} Over", bot.name)
+                };
+                let actions = div()
+                    .h(px(36.))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(
+                        div()
+                            .debug_selector(|| "import-apply".into())
+                            .child(Button::new("import-apply", btn_label).primary().loading(self.starting).on_click(cx.listener(|this, _, _, cx| this.apply(cx)))),
+                    )
+                    .into_any_element();
+                let below = self.client.here().then(|| {
+                    div().pt(space::S4).flex().justify_center().child(self.zip_link(cx)).into_any_element()
+                });
+                (bot_face(&bot.key, bot.look.as_ref(), px(ONE_BOT_FACE)), bot.name.clone(), sub, mid, actions, below, "import-one-bot-before")
+            }
+            Step::Run => {
+                let run = self.run.as_ref().filter(|r| r.one_bot)?;
+                let bot = run.bots.first()?;
+                let source = bot.source_name.as_deref().unwrap_or("your other app");
+                if run.state == RunState::Running {
+                    let sub = div()
+                        .text_ui(TypeSize::Small)
+                        .text_color(c.text_muted)
+                        .child(format!("From {source} on {}", self.computer))
+                        .into_any_element();
+                    let mid = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .px(px(14.))
+                                .py(px(11.))
+                                .rounded(radius::NAV + px(2.))
+                                .bg(c.sunken)
+                                .text_ui(TypeSize::Small)
+                                .text_color(c.text)
+                                .child(spinner("import-one-bot-spin", IconSize::Nav, c.accent))
+                                .child(run.title.clone()),
+                        )
+                        .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(run.subtitle.clone()))
+                        .into_any_element();
+                    let actions = div().h(px(36.)).into_any_element();
+                    (bot_face(&bot.key, bot.look.as_ref(), px(ONE_BOT_FACE)), bot.name.clone(), sub, mid, actions, None, "import-one-bot-during")
+                } else {
+                    let failed = bot.state == RunBotState::Failed;
+                    let sub = div()
+                        .flex()
+                        .items_center()
+                        .gap(space::S1_5)
+                        .text_ui(TypeSize::Small)
+                        .medium()
+                        .text_color(if failed { c.danger } else { c.success })
+                        .child(if failed { status_error(cx) } else { status_check(cx) })
+                        .child(run.title.clone())
+                        .into_any_element();
+                    let mid = if failed {
+                        div()
+                            .text_ui(TypeSize::Small)
+                            .text_color(c.text_muted)
+                            .child(bot.reason.clone().unwrap_or_default())
+                            .into_any_element()
+                    } else if !bot.needs.is_empty() {
+                        let buttons: Vec<AnyElement> = bot
+                            .needs
+                            .iter()
+                            .map(|need| {
+                                let id = format!("import-need-{}-{}:{}", bot.key, need.kind, need.name);
+                                let need_clone = need.clone();
+                                need_button(
+                                    id,
+                                    need.label.clone(),
+                                    cx.listener(move |this, _, _, cx| {
+                                        if need_clone.kind == "key" {
+                                            this.open_add_key(&need_clone, cx);
+                                        }
+                                    }),
+                                    cx,
+                                )
+                            })
+                            .collect();
+                        div().flex().items_center().flex_wrap().gap(space::S2).children(buttons).into_any_element()
+                    } else {
+                        div().into_any_element()
+                    };
+                    let primary_action = if failed {
+                        let key = bot.key.clone();
+                        div()
+                            .debug_selector(|| "import-one-bot-retry".into())
+                            .child(Button::new("import-one-bot-retry", "Try Again").primary().on_click(cx.listener(move |this, _, _, cx| this.retry_bot(key.clone(), cx))))
+                            .into_any_element()
+                    } else if let Some(bot_id) = bot.bot_id.clone() {
+                        let session = bot.session.clone();
+                        let label = format!("Open {}", bot.name);
+                        div()
+                            .debug_selector(|| "import-one-bot-open".into())
+                            .child(Button::new("import-one-bot-open", label).primary().on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(ImportEvent::OpenBot { bot: bot_id.clone(), session: session.clone() });
+                            })))
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    };
+                    let actions = div()
+                        .h(px(36.))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(space::S2)
+                        .child(
+                            div()
+                                .debug_selector(|| "import-done".into())
+                                .child(Button::new("import-done", "Done").ghost().on_click(cx.listener(|this, _, _, cx| this.finish_done(cx)))),
+                        )
+                        .child(primary_action)
+                        .into_any_element();
+                    (bot_face(&bot.key, bot.look.as_ref(), px(ONE_BOT_FACE)), bot.name.clone(), sub, mid, actions, None, "import-one-bot-after")
+                }
+            }
+            Step::Zip => return None,
+        };
+
+        let card = div()
+            .debug_selector(move || selector.into())
+            .w(px(ONE_BOT_WIDTH))
+            .min_h(px(ONE_BOT_HEIGHT))
+            .p(px(28.))
+            .rounded(radius::CARD)
+            .border_1()
+            .border_color(c.border)
+            .bg(c.card)
+            .shadow(cx.theme().card_shadow())
+            .flex()
+            .flex_col()
+            .justify_between()
+            .gap(space::S4)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S4)
+                    .child(face_el)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(div().text_ui(TypeSize::Title).medium().text_color(c.text).child(name))
+                            .child(subline),
+                    ),
+            )
+            .child(mid)
+            .child(actions);
+
+        // Keep an equal 36px slot above and below the card so the card stays at the exact same
+        // vertical position whether or not "Import ZIP…" is shown underneath it.
+        let slot_h = px(36.);
+        Some(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .px(space::S6)
+                .child(
+                    div()
+                        .absolute()
+                        .top(space::S6)
+                        .right(px(28.))
+                        .child(Button::icon_only("import-close", IconName::Close, "Close").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
+                )
+                .child(div().h(slot_h))
+                .child(card)
+                .child(div().h(slot_h).flex().items_start().justify_center().children(below))
+                .into_any_element(),
+        )
+    }
+
     fn zip_link(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         div()
@@ -859,24 +1736,72 @@ impl BotImport {
             .into_any_element()
     }
 
-    fn bots_body(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn choose_body(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
         let mut body: Vec<AnyElement> = Vec::new();
-        body.extend(self.still_to_do(cx));
-        body.extend(self.outcome(cx));
         if self.refreshed {
-            body.push(div().debug_selector(|| "import-refreshed".into()).child(kuvo_ui::Notice::said("import-refreshed-notice", kuvo_ui::Tone::Info, "The preview was refreshed. Look it over again before bringing them over.")).into_any_element());
+            body.push(
+                div()
+                    .debug_selector(|| "import-refreshed".into())
+                    .child(kuvo_ui::Notice::said(
+                        "import-refreshed-notice",
+                        kuvo_ui::Tone::Info,
+                        "The preview was refreshed. Look it over again before bringing them over.",
+                    ))
+                    .into_any_element(),
+            );
         }
         body.extend(self.problem_notice());
         match (&self.sources, &self.preview) {
-            (Reading::Failed(why), None) => body.push(kuvo_ui::Notice::said("import-sources-failed", kuvo_ui::Tone::Error, why.clone()).into_any_element()),
+            (Reading::Failed(why), None) => {
+                body.push(kuvo_ui::Notice::said("import-sources-failed", kuvo_ui::Tone::Error, why.clone()).into_any_element());
+            }
             (_, Some(preview)) => {
-                for (ix, group) in preview.groups.iter().enumerate() {
-                    body.push(self.group(ix, group, cx));
+                if let Some(nothing) = &preview.nothing_new {
+                    body.push(
+                        div()
+                            .debug_selector(|| "import-nothing-new".into())
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .px(space::S4)
+                            .py(px(14.))
+                            .rounded(radius::POPOVER)
+                            .border_1()
+                            .border_color(c.border)
+                            .bg(c.card)
+                            .text_ui(TypeSize::Body)
+                            .text_color(c.text)
+                            .child(status_check(cx))
+                            .child(nothing.clone())
+                            .into_any_element(),
+                    );
+                    if let Some(folded) = &preview.up_to_date {
+                        body.push(self.folded_up_to_date(folded, false, cx));
+                    }
+                } else {
+                    let mut group_ix = 0;
+                    for group in &preview.groups {
+                        if let Some(el) = self.choose_group(group_ix, group, cx) {
+                            body.push(el);
+                            group_ix += 1;
+                        }
+                    }
+                    if let Some(folded) = &preview.up_to_date {
+                        body.push(self.folded_up_to_date(folded, group_ix > 0, cx));
+                    }
                 }
             }
             (Reading::Ready(_), None) if !self.previewing && self.wanted().is_empty() => {
-                body.push(div().debug_selector(|| "import-none-found".into()).py(space::S4).text_ui(TypeSize::Small).text_color(c.text_muted).child(format!("No other bot apps were found on {}.", self.computer)).into_any_element());
+                body.push(
+                    div()
+                        .debug_selector(|| "import-none-found".into())
+                        .py(space::S4)
+                        .text_ui(TypeSize::Small)
+                        .text_color(c.text_muted)
+                        .child(format!("No other bot apps were found on {}.", self.computer))
+                        .into_any_element(),
+                );
             }
             _ => {}
         }
@@ -884,7 +1809,17 @@ impl BotImport {
             body.push(LoadingLabel::new("import-previewing", "Reading what can come over…").compact().into_any_element());
         }
         if self.client.here() {
-            body.push(div().pt(space::S2).child(self.zip_link(cx)).into_any_element());
+            body.push(div().pt(space::S1_5).child(self.zip_link(cx)).into_any_element());
+        }
+        body
+    }
+
+    fn run_body(&self, run: &Run, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut body = Vec::new();
+        body.extend(self.problem_notice());
+        let running = run.state == RunState::Running;
+        for (ix, group) in run.groups.iter().enumerate() {
+            body.push(self.run_group(ix, group, running, cx));
         }
         body
     }
@@ -944,42 +1879,89 @@ impl BotImport {
         body
     }
 
-    /// The footer: the selection said, Skip for now in the first run, and Bring Over.
-    fn footer(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn footer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = cx.theme().colors.clone();
-        let count = self.count();
-        let summary = self.picked_said();
-        let said = format!("import-picked-said-{summary}");
-        // (In the first run, once something came over, the way on is Continue.)
-        let leave = self.in_first_run.then(|| {
-            let words = if self.applied.is_some() { "Continue" } else { "Skip for now" };
-            Button::new("import-skip", words).ghost().disabled(self.applying).on_click(cx.listener(|this, _, _, cx| this.close(cx)))
-        });
-        div()
-            .flex_none()
-            .border_t_1()
-            .border_color(c.border)
-            .bg(c.surface)
-            .flex()
-            .justify_center()
-            .px(space::S6)
-            .py(space::S3)
-            .child(
+        let inner: AnyElement = match self.step {
+            Step::Zip => return None,
+            Step::Run => {
+                let run = self.run.as_ref()?;
+                if run.state == RunState::Running || run.one_bot {
+                    return None;
+                }
                 div()
                     .w(px(WIDTH))
                     .max_w_full()
                     .flex()
                     .items_center()
-                    .gap(space::S3)
-                    .child(div().debug_selector(move || said).text_ui(TypeSize::Small).text_color(c.text_muted).child(summary))
-                    .children(leave)
                     .child(div().flex_1())
-                    .child({
-                        let said = format!("import-apply-said-{}", bring_words(count));
-                        div().debug_selector(move || said).child(Button::new("import-apply", bring_words(count)).primary().disabled(count == 0 || self.preview.is_none()).loading(self.applying).on_click(cx.listener(|this, _, _, cx| this.apply(cx))))
-                    }),
-            )
-            .into_any_element()
+                    .child(
+                        div()
+                            .debug_selector(|| "import-done".into())
+                            .child(Button::new("import-done", "Done").primary().on_click(cx.listener(|this, _, _, cx| this.finish_done(cx)))),
+                    )
+                    .into_any_element()
+            }
+            Step::Choose => {
+                if self.one_bot_choose().is_some() {
+                    return None;
+                }
+                if self.preview.as_ref().is_some_and(|p| p.nothing_new.is_some()) {
+                    div()
+                        .w(px(WIDTH))
+                        .max_w_full()
+                        .flex()
+                        .items_center()
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .debug_selector(|| "import-done".into())
+                                .child(Button::new("import-done", "Done").primary().on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
+                        )
+                        .into_any_element()
+                } else {
+                    let (new, updates) = self.picked_counts();
+                    let total = new + updates;
+                    let summary = picked_words(new, updates);
+                    let said = format!("import-picked-said-{summary}");
+                    let btn_label = bring_words(new, updates);
+                    let btn_said = format!("import-apply-said-{btn_label}");
+                    div()
+                        .w(px(WIDTH))
+                        .max_w_full()
+                        .flex()
+                        .items_center()
+                        .gap(space::S3)
+                        .child(div().debug_selector(move || said).text_ui(TypeSize::Small).text_color(c.text_muted).child(summary))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .debug_selector(move || btn_said)
+                                .child(
+                                    Button::new("import-apply", btn_label)
+                                        .primary()
+                                        .disabled(total == 0 || self.preview.is_none())
+                                        .loading(self.starting)
+                                        .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),
+                                ),
+                        )
+                        .into_any_element()
+                }
+            }
+        };
+
+        Some(
+            div()
+                .flex_none()
+                .border_t_1()
+                .border_color(c.border)
+                .bg(c.surface)
+                .flex()
+                .justify_center()
+                .px(space::S6)
+                .py(space::S3)
+                .child(inner)
+                .into_any_element(),
+        )
     }
 }
 
@@ -988,32 +1970,77 @@ impl Render for BotImport {
         if std::mem::take(&mut self.wants_focus) {
             window.focus(&self.focus, cx);
         }
-        // (Shown: Still to do is read again while it has rows; back after waiting, at once.)
-        self.drawn = true;
-        if self.paused {
-            self.resumed(cx);
-        }
         let c = cx.theme().colors.clone();
-        let head = self.heading(cx);
-        let body = match self.step {
-            Step::Bots => self.bots_body(cx),
-            Step::Zip => self.zip_body(cx),
+
+        let main: AnyElement = if let Some(one_bot) = self.one_bot_stage(cx) {
+            one_bot
+        } else {
+            let (title, subtitle, body) = match self.step {
+                Step::Choose => (
+                    "Bring Your Bots Over".to_owned(),
+                    format!("Bring your bots over from other bot apps on {}. Nothing there is changed.", self.computer),
+                    self.choose_body(cx),
+                ),
+                Step::Run => match &self.run {
+                    Some(run) => (run.title.clone(), run.subtitle.clone(), self.run_body(run, cx)),
+                    None => (
+                        "Bring Your Bots Over".to_owned(),
+                        format!("Bring your bots over from other bot apps on {}. Nothing there is changed.", self.computer),
+                        Vec::new(),
+                    ),
+                },
+                Step::Zip => (
+                    "Import a ZIP".to_owned(),
+                    format!("Grok Bot keeps no folder on {}, so export your bots from it first. A backup's ZIP works the same.", self.computer),
+                    self.zip_body(cx),
+                ),
+            };
+            let head = self.heading(title, subtitle, cx);
+            let column = div()
+                .w(px(WIDTH))
+                .max_w_full()
+                .flex()
+                .flex_col()
+                .gap(space::S3)
+                .pt(space::S8)
+                .pb(space::S8)
+                .child(div().pb(space::S1_5).child(head))
+                .children(body);
+            div()
+                .id("bot-import-body")
+                .debug_selector(|| "bot-import-body".into())
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .flex()
+                .justify_center()
+                .px(space::S6)
+                .child(column)
+                .into_any_element()
         };
-        let column = div().w(px(WIDTH)).max_w_full().flex().flex_col().gap(space::S3).pt(space::S8).pb(space::S8).child(div().pb(space::S2).child(head)).children(body);
+
         div()
             .id("bot-import")
             .debug_selector(|| "bot-import".into())
+            .relative()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.step == Step::Zip {
-                    this.back(cx);
+                if event.keystroke.key == "escape" {
+                    if this.add_key.is_some() {
+                        this.add_key = None;
+                        cx.notify();
+                    } else if this.step == Step::Zip {
+                        this.back(cx);
+                    }
                 }
             }))
             .size_full()
             .flex()
             .flex_col()
             .bg(c.surface)
-            .child(div().id("bot-import-body").debug_selector(|| "bot-import-body".into()).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).flex().justify_center().px(space::S6).child(column))
-            .when(self.step == Step::Bots, |d| d.child(self.footer(cx)))
+            .child(main)
+            .children(self.footer(cx))
+            .children(self.add_key.as_ref().map(|(sheet, _)| sheet.clone()))
     }
 }

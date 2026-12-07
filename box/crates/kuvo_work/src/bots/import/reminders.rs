@@ -1,21 +1,19 @@
-//! What an imported bot still needs: the keys to add to the Vault and the channels to connect
-//! again, kept in its folder. Each ticks itself off as it's done (a vault item of that name, an
-//! integration of that name in the settings), and once all of a bot's are done they're let go.
-//! Said per bot for its page (`kuvo/bot-import/reminders`, until dismissed), and merged across
-//! bots as Still to do (`kuvo/bot-import/todo`).
+//! What an imported bot still needs: the API keys to add to the Vault, kept in its folder.
+//! Each clears itself as a Vault item of that name is added, and once all of a bot's keys are in
+//! place the reminder file is removed. Said per bot for its chat (`kuvo/bot-import/reminders`,
+//! until dismissed) and for each finished row of an active or completed import run
+//! (`kuvo/bot-import/run`). Channels are left out for now.
 use super::{BotPlan, typed, words};
 use crate::bots::{BOT_GONE, Bots, here::BotHere};
 use http::StatusCode;
 use kuvo_protocol::routes::{
-    get_kuvo_bot_import_reminders as list, get_kuvo_bot_import_todo as todo,
-    post_kuvo_bot_import_reminders_dismiss as dismiss,
+    get_kuvo_bot_import_reminders as list, post_kuvo_bot_import_reminders_dismiss as dismiss,
 };
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
-use kuvo_services::config::{SERVERS, SettingsRead, map_value_at};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -25,24 +23,26 @@ const FILE: &str = "import-reminder.json";
 #[derive(Default, Serialize, Deserialize)]
 struct Kept {
     keys: Vec<String>,
-    channels: Vec<String>,
 }
 
-/// Keeps what `bot`, now the bot `id` here, still needs; a bot that needs nothing has none.
+/// Keeps the API key names `bot`, now the bot `id` here, still needs; a bot needing none has none.
 pub(super) fn keep(bots: &Bots, id: &str, bot: &BotPlan) {
+    keep_needs(bots, id, &words::needs(bot));
+}
+
+/// Keeps the raw API key names for bot `id`.
+pub(super) fn keep_needs(bots: &Bots, id: &str, raw: &[String]) {
     let Some(here) = BotHere::read(bots.bots_folder(), id) else {
         return;
     };
     let mut kept = Kept::default();
-    for (kind, name) in words::needs(bot) {
-        if kind == words::KEY {
-            kept.keys.push(name)
-        } else {
-            kept.channels.push(name)
+    for name in raw {
+        if !kept.keys.contains(name) {
+            kept.keys.push(name.clone());
         }
     }
     let file = here.folder.join(FILE);
-    if kept.keys.is_empty() && kept.channels.is_empty() {
+    if kept.keys.is_empty() {
         let _ = fs::remove_file(file);
         return;
     }
@@ -57,16 +57,25 @@ fn kept(folder: &Path) -> Option<Kept> {
         return None;
     }
     let kept: Kept = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
-    (!kept.keys.is_empty() || !kept.channels.is_empty()).then_some(kept)
+    (!kept.keys.is_empty()).then_some(kept)
 }
 
-/// Each bot here with something kept: its id, name, folder, and each need with whether it's
-/// done now.
+/// Live check of Vault keys right now.
+pub(super) async fn live_keys(bots: &Bots, keys: Vec<String>) -> BTreeSet<String> {
+    match bots.vault() {
+        Some(vault) if !keys.is_empty() => vault.named_items(keys).await.unwrap_or_default(),
+        _ => BTreeSet::new(),
+    }
+}
+
+/// Each bot here with keys kept: its id, name, look, folder, and each key with whether it's in the
+/// Vault now.
 struct Needing {
     id: String,
     name: String,
+    look: Option<Value>,
     folder: PathBuf,
-    needs: Vec<(u8, String, bool)>,
+    needs: Vec<(String, bool)>,
 }
 
 async fn needing(bots: &Bots) -> Vec<Needing> {
@@ -84,7 +93,8 @@ async fn needing(bots: &Bots) -> Vec<Needing> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        found.push((id, name, bot.folder, kept));
+        let look = bot.described.get("look").cloned();
+        found.push((id, name, look, bot.folder, kept));
     }
     let keys: Vec<String> = found
         .iter()
@@ -92,42 +102,22 @@ async fn needing(bots: &Bots) -> Vec<Needing> {
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let added = match bots.vault() {
-        Some(vault) if !keys.is_empty() => vault.named_items(keys).await.unwrap_or_default(),
-        _ => BTreeSet::new(),
-    };
-    // The turned-on integrations' names, to tick a channel off by.
-    let connected: Vec<String> = match bots.config().read_settings() {
-        SettingsRead::Ok(settings) => map_value_at(&settings, SERVERS)
-            .and_then(Value::as_object)
-            .map(|servers| {
-                servers
-                    .iter()
-                    .filter(|(_, v)| v["disabled"] != true)
-                    .map(|(k, _)| letters(k))
-                    .collect()
-            })
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    };
+    let added = live_keys(bots, keys).await;
     found
         .into_iter()
-        .map(|(id, name, folder, kept)| {
-            let mut needs: Vec<(u8, String, bool)> = kept
+        .map(|(id, name, look, folder, kept)| {
+            let needs: Vec<(String, bool)> = kept
                 .keys
                 .into_iter()
                 .map(|key| {
                     let done = added.contains(&key);
-                    (words::KEY, key, done)
+                    (key, done)
                 })
                 .collect();
-            needs.extend(kept.channels.into_iter().map(|channel| {
-                let done = connected_again(&channel, &connected);
-                (words::CHANNEL, channel, done)
-            }));
             Needing {
                 id,
                 name,
+                look,
                 folder,
                 needs,
             }
@@ -135,25 +125,10 @@ async fn needing(bots: &Bots) -> Vec<Needing> {
         .collect()
 }
 
-/// A name's letters and digits, lowercased: how a channel and an integration are matched.
-fn letters(name: &str) -> String {
-    name.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-/// Whether a channel is connected again: a turned-on integration of its name (letters and digits
-/// compared, so "Garden chat" is `garden-chat`), not one that only holds its letters.
-fn connected_again(channel: &str, connected: &[String]) -> bool {
-    let wanted = letters(channel);
-    !wanted.is_empty() && connected.iter().any(|server| *server == wanted)
-}
-
-/// Lets go of what every one of its needs is done for: a done list ticks off once, then clears.
+/// Lets go of what every one of its keys is in the Vault for.
 fn settle(bots: &[Needing]) {
     for bot in bots {
-        if bot.needs.iter().all(|(.., done)| *done) {
+        if bot.needs.iter().all(|(_, done)| *done) {
             let _ = fs::remove_file(bot.folder.join(FILE));
         }
     }
@@ -170,34 +145,41 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
         let bots = here.clone();
         async move {
             let needing = needing(&bots).await;
+            // For each unfulfilled key, collect all bots that still need it so the Add Key sheet
+            // over a bot's chat names every bot it clears (and carries their IDs).
+            let mut shared: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+            for bot in &needing {
+                for (name, done) in &bot.needs {
+                    if *done {
+                        continue;
+                    }
+                    let mut entry = json!({ "id": bot.id, "name": bot.name });
+                    if let Some(look) = &bot.look {
+                        entry["look"] = look.clone();
+                    }
+                    shared.entry(name.clone()).or_default().push(entry);
+                }
+            }
             let said: Vec<Value> = needing
                 .iter()
-                .map(|bot| words::reminder(&bot.id, &bot.name, &bot.needs))
+                .filter_map(|bot| {
+                    let items: Vec<Value> = bot
+                        .needs
+                        .iter()
+                        .filter(|(_, done)| !*done)
+                        .map(|(need_name, done)| {
+                            let bots = shared.get(need_name).cloned().unwrap_or_default();
+                            words::need(need_name, *done, bots)
+                        })
+                        .collect();
+                    if items.is_empty() {
+                        return None;
+                    }
+                    Some(words::reminder(&bot.id, &bot.name, bot.look.as_ref(), items))
+                })
                 .collect();
             settle(&needing);
             Ok(RouteReply::json::<200>(typed(json!({ "reminders": said }))?))
-        }
-    });
-    let here = bots.clone();
-    routes.register::<todo::Spec, _, _>(Access::Desktop, move |_| {
-        let bots = here.clone();
-        async move {
-            let needing = needing(&bots).await;
-            let flat: Vec<(String, String, u8, String, bool)> = needing
-                .iter()
-                .flat_map(|bot| {
-                    bot.needs.iter().map(|(kind, name, done)| {
-                        (bot.id.clone(), bot.name.clone(), *kind, name.clone(), *done)
-                    })
-                })
-                .collect();
-            let items = words::todo(&flat);
-            let said = words::left(&items);
-            // (All done: said once with every row ticked, then let go.)
-            if !needing.is_empty() && needing.iter().all(|bot| bot.needs.iter().all(|(.., done)| *done)) {
-                settle(&needing);
-            }
-            Ok(RouteReply::json::<200>(typed(json!({ "items": items, "said": said }))?))
         }
     });
     let here = bots.clone();
@@ -221,16 +203,4 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
             Ok(RouteReply::json::<200>(typed(json!({ "ok": true }))?))
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_channel_is_connected_again_by_an_integration_of_its_own_name_only() {
-        let connected: Vec<String> = ["garden-chat", "linux-tools", "googlechat", "exa"].iter().map(|k| super::letters(k)).collect();
-        assert!(super::connected_again("Garden chat", &connected));
-        for channel in ["X", "Chat", "Slack", ""] {
-            assert!(!super::connected_again(channel, &connected), "{channel}");
-        }
-    }
 }

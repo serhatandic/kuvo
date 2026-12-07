@@ -1,18 +1,17 @@
-//! What a client shows of a preview, in words the box decides: each bot's standing, its chips
-//! (only what's missing, for one brought over before), its quiet line, a source's group with its
-//! history note said once, a wake-up's schedule, and Still to do merged across bots. Clients draw
-//! these as they come; none counts.
+//! What a client shows of a preview and an import run, in words the box decides: each bot's
+//! standing, its chips (only what's missing, for one brought over before), its quiet line, a
+//! source's group with its history note said once, a wake-up's schedule, folded up-to-date bots,
+//! and run titles, subtitles and needs. Clients draw these as they come; none counts.
 use super::{BotPlan, Content, Plan, State};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 
 /// The quiet pill of a bot brought over before.
 pub(super) const ALREADY: &str = "Already in Kuvo";
 /// Where its toggle would be, for one with nothing new.
 pub(super) const UP_TO_DATE: &str = "Up to date";
 
-fn counted(n: usize, one: &str, many: &str) -> String {
+pub(super) fn counted(n: usize, one: &str, many: &str) -> String {
     if n == 1 {
         format!("1 {one}")
     } else {
@@ -26,7 +25,7 @@ fn counted(n: usize, one: &str, many: &str) -> String {
 pub(super) enum Standing {
     /// Not brought over before: it comes over unless left out.
     New,
-    /// Brought over before, with something it hasn't yet.
+    /// Brought over before, with something it hasn't yet: on by default.
     Update,
     /// Brought over before, with nothing new.
     UpToDate,
@@ -44,7 +43,11 @@ pub(super) fn chips(bot: &BotPlan, standing: Standing) -> Vec<String> {
     let count = |kind: &str| items.iter().filter(|i| i.kind == kind).count();
     let mut chips = Vec::new();
     if count("persona") > 0 {
-        chips.push(if standing == Standing::Update { "New persona".to_owned() } else { "Persona".to_owned() });
+        chips.push(if standing == Standing::Update {
+            "New persona".to_owned()
+        } else {
+            "Persona".to_owned()
+        });
     }
     for (kind, one, many) in [
         ("memory", "memory", "memories"),
@@ -61,27 +64,20 @@ pub(super) fn chips(bot: &BotPlan, standing: Standing) -> Vec<String> {
     chips
 }
 
-/// The quiet line under a new bot's chips, only when it's needed: "2 Vault keys · Telegram to
-/// reconnect · 1 left out".
+/// The quiet line under a new bot's chips, only when it's needed: "2 Vault keys · 1 left out".
+/// Channels are left out for now (listed only under Details as skipped).
 pub(super) fn note(bot: &BotPlan, standing: Standing) -> Option<String> {
     if standing != Standing::New {
         return None;
     }
-    let skipped = |kind: &str| {
-        bot.items
-            .iter()
-            .filter(|i| i.kind == kind && i.state == State::Skipped)
-            .collect::<Vec<_>>()
-    };
+    let keys = bot
+        .items
+        .iter()
+        .filter(|i| i.kind == "secret" && i.state == State::Skipped)
+        .count();
     let mut parts = Vec::new();
-    let keys = skipped("secret").len();
     if keys > 0 {
         parts.push(counted(keys, "Vault key", "Vault keys"));
-    }
-    match skipped("channel").as_slice() {
-        [] => {}
-        [one] => parts.push(format!("{} to reconnect", one.name)),
-        many => parts.push(format!("{} channels to reconnect", many.len())),
     }
     let left = bot
         .items
@@ -110,12 +106,87 @@ pub(super) fn group(plan: &Plan) -> Value {
     } else {
         format!("Past chats stay in {name}. Its memories keep what it learned.")
     };
-    json!({
+    let active: Vec<&BotPlan> = plan
+        .bots
+        .iter()
+        .filter(|b| b.standing() != Standing::UpToDate)
+        .collect();
+    let has_new = active.iter().any(|b| b.standing() == Standing::New);
+    let choose_title = if has_new {
+        format!("{name} · {}", counted(active.len(), "bot", "bots"))
+    } else {
+        name.to_owned()
+    };
+    let mut out = json!({
         "source": plan.source,
         "name": name,
         "title": format!("{name} · {}", counted(plan.bots.len(), "bot", "bots")),
+        "chooseTitle": choose_title,
         "history": history,
         "bots": plan.bots.iter().map(BotPlan::said).collect::<Vec<_>>(),
+    });
+    if has_new {
+        out["chooseHistory"] = json!(history);
+    }
+    out
+}
+
+/// Up-to-date bots folded into one line: "4 bots already in Kuvo", opening to their names.
+pub(super) fn up_to_date(plans: &[Plan]) -> Option<Value> {
+    let bots: Vec<Value> = plans
+        .iter()
+        .flat_map(|plan| {
+            let source_name = plan.source.name();
+            plan.bots
+                .iter()
+                .filter(|b| b.standing() == Standing::UpToDate)
+                .map(move |b| {
+                    json!({
+                        "key": b.wire,
+                        "name": b.name,
+                        "look": b.look,
+                        "sourceName": source_name,
+                    })
+                })
+        })
+        .collect();
+    if bots.is_empty() {
+        return None;
+    }
+    let count = bots.len();
+    let label = format!("{} already in Kuvo", counted(count, "bot", "bots"));
+    Some(json!({
+        "count": count,
+        "label": label,
+        "bots": bots,
+    }))
+}
+
+/// One quiet line when every bot found on this computer is already up to date.
+pub(super) fn nothing_new(plans: &[Plan], has_problems: bool, computer: &str) -> Option<String> {
+    if has_problems {
+        return None;
+    }
+    let total: usize = plans.iter().map(|p| p.bots.len()).sum();
+    if total == 0 {
+        return None;
+    }
+    let all_up_to_date = plans
+        .iter()
+        .all(|p| p.bots.iter().all(|b| b.standing() == Standing::UpToDate));
+    if !all_up_to_date {
+        return None;
+    }
+    Some(if total == 1 {
+        let name = plans
+            .iter()
+            .flat_map(|p| p.bots.iter())
+            .next()
+            .map(|b| b.name.as_str())
+            .unwrap_or("Your bot");
+        format!("Nothing new to bring over. {name} on {computer} is up to date.")
+    } else {
+        format!("Nothing new to bring over. All {total} bots on {computer} are up to date.")
     })
 }
 
@@ -179,76 +250,185 @@ pub(super) fn item(i: &super::Item) -> Value {
 
 /// What's said of a bot that came over without some of its chats.
 pub(super) fn chats_missed(n: usize) -> String {
-    format!("{} couldn’t come over now. Bring it over again to add them.", counted(n, "chat", "chats"))
+    format!(
+        "{} couldn’t come over now. Bring it over again to add them.",
+        counted(n, "chat", "chats")
+    )
 }
 
-pub(super) const KEY: u8 = 0;
-pub(super) const CHANNEL: u8 = 1;
-
-/// The keys and channels a bot needs set up again, each once.
-pub(super) fn needs(bot: &BotPlan) -> Vec<(u8, String)> {
-    let mut out: Vec<(u8, String)> = Vec::new();
+/// The Vault API key names a bot needs set up, each once. Channels are left out for now.
+pub(super) fn needs(bot: &BotPlan) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
     for i in &bot.items {
-        let kind = match i.kind.as_str() {
-            "secret" => KEY,
-            "channel" => CHANNEL,
-            _ => continue,
-        };
-        if !out.iter().any(|(k, n)| *k == kind && *n == i.name) {
-            out.push((kind, i.name.clone()));
+        if i.kind == "secret" && !out.contains(&i.name) {
+            out.push(i.name.clone());
         }
     }
     out
 }
 
-/// One key or channel left to set up: its row's words, and its state (`todo` or `done`).
-pub(super) fn need(kind: u8, name: &str, done: bool) -> Value {
-    if kind == KEY {
-        json!({"kind":"key","name":name,"title":format!("Add {name} to Vault"),"action":"Add","state":if done {"done"} else {"todo"}})
-    } else {
-        json!({"kind":"channel","name":name,"title":format!("Reconnect {name}"),"action":"Connect","state":if done {"done"} else {"todo"}})
-    }
+/// Button text for a needed key: "Add OPENAI_API_KEY".
+pub(super) fn need_label(name: &str) -> String {
+    format!("Add {name}")
 }
 
-/// Still to do, merged across bots: each key or channel once, naming every bot that needs it.
-pub(super) fn todo(needs: &[(String, String, u8, String, bool)]) -> Vec<Value> {
-    // (bot id, bot name, kind, name, done)
-    let mut merged: BTreeMap<(u8, String), (Vec<String>, Vec<String>, bool)> = BTreeMap::new();
-    for (bot, bot_name, kind, name, done) in needs {
-        let entry = merged.entry((*kind, name.clone())).or_insert((Vec::new(), Vec::new(), *done));
-        if !entry.0.contains(bot) {
-            entry.0.push(bot.clone());
-            entry.1.push(bot_name.clone());
-        }
-        entry.2 &= *done;
+/// One Vault key left to set up: its row's words, button label, and state (`todo` or `done`).
+pub(super) fn need(name: &str, done: bool, shared: Vec<Value>) -> Value {
+    let label = need_label(name);
+    let mut out = json!({
+        "kind": "key",
+        "name": name,
+        "title": format!("Add {name} to Vault"),
+        "action": "Add",
+        "label": label,
+        "state": if done { "done" } else { "todo" },
+    });
+    if !shared.is_empty() {
+        out["bots"] = json!(shared);
     }
-    merged
-        .into_iter()
-        .map(|((kind, name), (bots, names, done))| {
-            let mut row = need(kind, &name, done);
-            row["id"] = json!(format!("{}:{name}", if kind == KEY { "key" } else { "channel" }));
-            row["line"] = json!(names.join(", "));
-            row["bots"] = json!(bots);
-            row
-        })
-        .collect()
+    out
 }
 
-/// Still to do's count, over its rows: "2 left", or "All done".
-pub(super) fn left(items: &[Value]) -> String {
-    match items.iter().filter(|row| row["state"] != "done").count() {
-        0 => "All done".into(),
-        n => format!("{n} left"),
+/// A needed key button on a finished bot row inside an import run.
+pub(super) fn run_need(name: &str, shared: Vec<Value>) -> Value {
+    let mut out = json!({
+        "kind": "key",
+        "name": name,
+        "label": need_label(name),
+    });
+    if !shared.is_empty() {
+        out["bots"] = json!(shared);
     }
+    out
 }
 
-/// A bot's own reminder, as its page shows it until everything is done or it's dismissed.
-pub(super) fn reminder(bot_id: &str, name: &str, needs: &[(u8, String, bool)]) -> Value {
-    json!({
+/// A bot's own reminder, as its chat composer bar shows it until everything is done or dismissed.
+pub(super) fn reminder(
+    bot_id: &str,
+    name: &str,
+    look: Option<&Value>,
+    items: Vec<Value>,
+) -> Value {
+    let mut out = json!({
         "bot": bot_id,
+        "name": name,
         "title": format!("Finish bringing {name} over"),
-        "items": needs.iter().map(|(kind, need_name, done)| need(*kind, need_name, *done)).collect::<Vec<_>>(),
-    })
+        "items": items,
+    });
+    if let Some(look) = look {
+        out["look"] = look.clone();
+    }
+    out
+}
+
+/// Title, subtitle, and first-run words for an import run.
+pub(super) struct RunWords {
+    pub title: String,
+    pub subtitle: String,
+    pub first_run_subtitle: String,
+    pub first_run_note: Option<String>,
+}
+
+pub(super) fn run_words(
+    running: bool,
+    total: usize,
+    ok: usize,
+    failed_names: &[String],
+    has_needs: bool,
+    all_updates: bool,
+    single_name: Option<&str>,
+) -> RunWords {
+    let one = single_name.unwrap_or("Your bot");
+    if running {
+        let title = if total == 1 {
+            if all_updates {
+                format!("Updating {one}…")
+            } else {
+                format!("Bringing {one} over…")
+            }
+        } else if all_updates {
+            format!("Updating {}…", counted(total, "bot", "bots"))
+        } else {
+            format!("Bringing {} over…", counted(total, "bot", "bots"))
+        };
+        let subtitle = if total == 1 {
+            format!("You can keep using Kuvo — {one} will appear in your sidebar.")
+        } else {
+            "You can keep using Kuvo. Bots appear in your sidebar as they finish.".to_owned()
+        };
+        return RunWords {
+            title,
+            subtitle,
+            first_run_subtitle: "Copying their personas, memories and skills to Kuvo.".to_owned(),
+            first_run_note: None,
+        };
+    }
+
+    let first_run_note = (has_needs && ok > 0).then(|| {
+        "Some still need a key. You’ll see it in their chat.".to_owned()
+    });
+    if failed_names.is_empty() {
+        let title = if total == 1 {
+            format!("{one} is in Kuvo")
+        } else {
+            format!("All {total} bots are in Kuvo")
+        };
+        let subtitle = if has_needs {
+            "Open a bot to start talking, or add what’s still needed below.".to_owned()
+        } else {
+            "Open a bot to start talking.".to_owned()
+        };
+        let first_run_subtitle = if total == 1 {
+            "It’ll be waiting in Bots when setup finishes.".to_owned()
+        } else {
+            "They’ll be waiting in Bots when setup finishes.".to_owned()
+        };
+        RunWords {
+            title,
+            subtitle,
+            first_run_subtitle,
+            first_run_note,
+        }
+    } else if ok > 0 {
+        let title = format!("{ok} of {total} bots are in Kuvo");
+        let subtitle = if failed_names.len() == 1 {
+            format!(
+                "{} didn’t come over. You can try it again below.",
+                failed_names[0]
+            )
+        } else {
+            format!(
+                "{} bots didn’t come over. You can try them again below.",
+                failed_names.len()
+            )
+        };
+        RunWords {
+            title,
+            first_run_subtitle: subtitle.clone(),
+            subtitle,
+            first_run_note,
+        }
+    } else {
+        let title = if total == 1 {
+            format!("{one} didn’t come over")
+        } else {
+            format!("0 of {total} bots are in Kuvo")
+        };
+        let subtitle = if failed_names.len() == 1 {
+            format!(
+                "{} didn’t come over. You can try it again below.",
+                failed_names[0]
+            )
+        } else {
+            "You can try them again below.".to_owned()
+        };
+        RunWords {
+            title,
+            first_run_subtitle: subtitle.clone(),
+            subtitle,
+            first_run_note,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -285,21 +465,41 @@ mod tests {
         let said = plan.bots[0].said();
         assert_eq!(said["state"], "new");
         assert_eq!(said["selected"], true);
-        assert_eq!(said["chips"], json!(["Persona", "2 memories", "2 skills", "1 schedule", "1 integration"]));
-        assert_eq!(said["note"], "1 Vault key · telegram to reconnect · 1 left out");
+        assert_eq!(
+            said["chips"],
+            json!(["Persona", "2 memories", "2 skills", "1 schedule", "1 integration"])
+        );
+        assert_eq!(said["note"], "1 Vault key · 1 left out");
         // Scripts and schedules come over with the bot: nothing waits for an OK.
-        let item = |name: &str| said["items"].as_array().unwrap().iter().find(|i| i["name"] == name).cloned().unwrap_or_else(|| panic!("{name} in {said}"));
+        let item = |name: &str| {
+            said["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["name"] == name)
+                .cloned()
+                .unwrap_or_else(|| panic!("{name} in {said}"))
+        };
         assert_eq!(item("scripted")["state"], "ready");
         assert_eq!(item("Garden round")["state"], "ready");
-        assert_eq!(item("Garden round")["detail"], "Every hour · Review garden notes each hour.");
-        assert_eq!(item("Chat history")["reason"], "Past chats stay behind. Its memories keep what it learned.");
+        assert_eq!(
+            item("Garden round")["detail"],
+            "Every hour · Review garden notes each hour."
+        );
+        assert_eq!(
+            item("Chat history")["reason"],
+            "Past chats stay behind. Its memories keep what it learned."
+        );
         let group = group(&plan);
         assert_eq!(group["title"], "Hermes Agent · 1 bot");
-        assert_eq!(group["history"], "Past chats stay in Hermes Agent. Its memories keep what it learned.");
+        assert_eq!(
+            group["history"],
+            "Past chats stay in Hermes Agent. Its memories keep what it learned."
+        );
     }
 
     #[test]
-    fn a_bot_brought_over_before_shows_only_whats_missing_and_is_up_to_date_with_nothing() {
+    fn a_bot_brought_over_before_shows_only_whats_missing_is_on_by_default_and_folds_when_up_to_date() {
         let mut plan = read(super::super::Source::Hermes, "hermes");
         let bot = &mut plan.bots[0];
         bot.existing = Some("bot_herald".into());
@@ -308,47 +508,106 @@ mod tests {
         }
         let said = bot.said();
         assert_eq!(said["state"], "update");
-        assert_eq!(said["selected"], false);
+        assert_eq!(said["selected"], true, "updates are on by default");
         assert_eq!(said["chips"], json!(["+2 memories", "+1 skill"]));
-        assert!(said.get("note").is_none(), "keys were said when it first came over");
-        for i in &mut bot.items {
+        assert!(
+            said.get("note").is_none(),
+            "keys were said when it first came over"
+        );
+        assert_eq!(group(&plan)["chooseTitle"], "Hermes Agent");
+        assert!(group(&plan).get("chooseHistory").is_none());
+
+        for i in &mut plan.bots[0].items {
             i.have = true;
         }
-        let said = bot.said();
-        assert_eq!((said["state"].clone(), said["chips"].clone()), (json!("upToDate"), json!([])));
+        let said = plan.bots[0].said();
+        assert_eq!(
+            (
+                said["state"].clone(),
+                said["selected"].clone(),
+                said["chips"].clone()
+            ),
+            (json!("upToDate"), json!(false), json!([]))
+        );
+        let folded = up_to_date(&[plan]).expect("folded");
+        assert_eq!(folded["count"], 1);
+        assert_eq!(folded["label"], "1 bot already in Kuvo");
     }
 
     #[test]
     fn an_openbot_transfers_chats_come_over_as_conversations() {
         let plan = read(super::super::Source::OpenBot, "openbot-transfer.zip");
         let bot = &plan.bots[0];
-        let chats: Vec<&super::super::Item> = bot.items.iter().filter(|i| i.kind == "chat").collect();
+        let chats: Vec<&super::super::Item> =
+            bot.items.iter().filter(|i| i.kind == "chat").collect();
         assert_eq!(chats.len(), 2);
-        let super::super::Content::Chat { id, messages } = &chats[0].content else { panic!("a chat") };
+        let super::super::Content::Chat { id, messages } = &chats[0].content else {
+            panic!("a chat")
+        };
         assert_eq!((id.as_str(), chats[0].name.as_str()), ("t-water", "Watering plan"));
-        assert_eq!(messages, &vec![
-            (true, "When should I water the tomatoes?".to_owned(), 1_794_873_600_000),
-            (false, "Tuesdays, early in the morning.".to_owned(), 1_794_873_660_000),
-        ]);
-        assert_eq!(chats[1].state, State::Skipped, "a chat that may hold a secret stays behind");
-        assert!(!bot.items.iter().any(|i| i.kind == "history"), "its past chats come over instead");
-        assert_eq!(bot.said()["chips"], json!(["Persona", "1 memory", "1 skill", "1 schedule", "1 integration", "1 chat"]));
-        assert_eq!(group(&plan)["history"], "Past chats come over as conversations.");
+        assert_eq!(
+            messages,
+            &vec![
+                (
+                    true,
+                    "When should I water the tomatoes?".to_owned(),
+                    1_794_873_600_000
+                ),
+                (
+                    false,
+                    "Tuesdays, early in the morning.".to_owned(),
+                    1_794_873_660_000
+                ),
+            ]
+        );
+        assert_eq!(
+            chats[1].state,
+            State::Skipped,
+            "a chat that may hold a secret stays behind"
+        );
+        assert!(
+            !bot.items.iter().any(|i| i.kind == "history"),
+            "its past chats come over instead"
+        );
+        assert_eq!(
+            bot.said()["chips"],
+            json!(["Persona", "1 memory", "1 skill", "1 schedule", "1 integration", "1 chat"])
+        );
+        assert_eq!(
+            group(&plan)["history"],
+            "Past chats come over as conversations."
+        );
     }
 
     #[test]
     fn a_bot_keyed_in_any_script_has_a_preview_key() {
-        assert_eq!(super::super::wire(super::super::Source::Hermes, "日本語のボットのプロフィール"), "hermes-日本語のボットのプロフィール");
-        assert_eq!(super::super::wire(super::super::Source::OpenClaw, "abcdefghijklmnopqrstuvwxyz"), "open-claw-abcdefghijklmnop");
+        assert_eq!(
+            super::super::wire(super::super::Source::Hermes, "日本語のボットのプロフィール"),
+            "hermes-日本語のボットのプロフィール"
+        );
+        assert_eq!(
+            super::super::wire(super::super::Source::OpenClaw, "abcdefghijklmnopqrstuvwxyz"),
+            "open-claw-abcdefghijklmnop"
+        );
     }
 
     #[test]
     fn everyday_words_are_not_taken_for_secrets_but_tokens_are() {
         let s = super::super::read::Secrets::default();
-        for plain in ["Make a task-list for the week.", "Ask-me-anything night.", "Aizawa sent the risk-free plan.", "Use the bearer of good news."] {
+        for plain in [
+            "Make a task-list for the week.",
+            "Ask-me-anything night.",
+            "Aizawa sent the risk-free plan.",
+            "Use the bearer of good news.",
+        ] {
             assert!(s.clean(plain), "{plain}");
         }
-        for secret in ["Use Bearer fixture-only-token for the shed lock.", "key sk-proj-abcdefghijklmnopqrst", "AIzaSyA1234567890abcdefghij", "token: abc"] {
+        for secret in [
+            "Use Bearer fixture-only-token for the shed lock.",
+            "key sk-proj-abcdefghijklmnopqrst",
+            "AIzaSyA1234567890abcdefghij",
+            "token: abc",
+        ] {
             assert!(!s.clean(secret), "{secret}");
         }
     }
@@ -366,7 +625,8 @@ mod tests {
         let folder = tempfile::tempdir().expect("folder");
         let path = folder.path().join("notes.zip");
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).expect("zip"));
-        zip.start_file("notes.txt", zip::write::SimpleFileOptions::default()).expect("entry");
+        zip.start_file("notes.txt", zip::write::SimpleFileOptions::default())
+            .expect("entry");
         std::io::Write::write_all(&mut zip, b"Nothing to import.").expect("text");
         zip.finish().expect("written");
         assert_eq!(
@@ -376,18 +636,30 @@ mod tests {
     }
 
     #[test]
-    fn still_to_do_names_each_key_and_channel_once_with_every_bot_and_ticks_off_when_all_are_done() {
-        let needs = vec![
-            ("bot_herald".to_owned(), "Herald".to_owned(), KEY, "OPENAI_API_KEY".to_owned(), true),
-            ("bot_herald".to_owned(), "Herald".to_owned(), CHANNEL, "Telegram".to_owned(), false),
-            ("bot_sage".to_owned(), "Sage".to_owned(), KEY, "OPENAI_API_KEY".to_owned(), true),
-        ];
+    fn run_words_match_the_approved_titles_and_subtitles() {
+        let working = run_words(true, 5, 3, &[], false, false, None);
+        assert_eq!(working.title, "Bringing 5 bots over…");
         assert_eq!(
-            json!(todo(&needs)),
-            json!([
-                {"id":"key:OPENAI_API_KEY","kind":"key","name":"OPENAI_API_KEY","title":"Add OPENAI_API_KEY to Vault","line":"Herald, Sage","action":"Add","state":"done","bots":["bot_herald","bot_sage"]},
-                {"id":"channel:Telegram","kind":"channel","name":"Telegram","title":"Reconnect Telegram","line":"Herald","action":"Connect","state":"todo","bots":["bot_herald"]},
-            ])
+            working.subtitle,
+            "You can keep using Kuvo. Bots appear in your sidebar as they finish."
         );
+        let done = run_words(false, 5, 5, &[], true, false, None);
+        assert_eq!(done.title, "All 5 bots are in Kuvo");
+        assert_eq!(
+            done.subtitle,
+            "Open a bot to start talking, or add what’s still needed below."
+        );
+        assert_eq!(
+            done.first_run_note.as_deref(),
+            Some("Some still need a key. You’ll see it in their chat.")
+        );
+        let partial = run_words(false, 5, 4, &["Quill".into()], true, false, None);
+        assert_eq!(partial.title, "4 of 5 bots are in Kuvo");
+        assert_eq!(
+            partial.subtitle,
+            "Quill didn’t come over. You can try it again below."
+        );
+        let one = run_words(false, 1, 1, &[], true, false, Some("Herald"));
+        assert_eq!(one.title, "Herald is in Kuvo");
     }
 }
