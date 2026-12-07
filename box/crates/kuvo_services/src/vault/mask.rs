@@ -53,6 +53,10 @@ impl Hidden {
     }
 }
 
+/// The longest value made into all of its forms (a file's text past this is hidden as written
+/// and as base64).
+const MOST_EXPANDED: usize = 64 * 1024;
+
 /// Every form of every value is found in one pass over the output; where two overlap, the
 /// longest wins, so one value that contains another is hidden under the item it came from.
 pub fn mask(text: String, hidden: &[Hidden]) -> String {
@@ -61,13 +65,26 @@ pub fn mask(text: String, hidden: &[Hidden]) -> String {
         if units(entry.value.expose()) < 4 {
             continue;
         }
-        if entry.exact {
-            forms.push((Zeroizing::new(entry.value.expose().to_owned()), entry.item.as_str()));
+        // (A form longer than the output can't be in it; a long value is hidden in the forms
+        // that matter, not made into thousands of pieces.)
+        if entry.exact || entry.value.expose().len() > MOST_EXPANDED {
+            if entry.value.expose().len() <= text.len() {
+                forms.push((Zeroizing::new(entry.value.expose().to_owned()), entry.item.as_str()));
+            }
+            if !entry.exact {
+                let encoded = Zeroizing::new(STANDARD.encode(entry.value.expose()));
+                for form in [encoded.to_string(), wrapped(&encoded, 64), wrapped(&encoded, 76)] {
+                    if form.len() <= text.len() {
+                        forms.push((Zeroizing::new(form), entry.item.as_str()));
+                    }
+                }
+            }
             continue;
         }
         forms.extend(
             forms_of(entry.value.expose())
                 .into_iter()
+                .filter(|form| form.len() <= text.len())
                 .map(|form| (form, entry.item.as_str())),
         );
     }
@@ -206,6 +223,19 @@ mod tests {
                 assert_eq!(shown, "before\n[vault: Notes]\nafter");
             }
         }
+    }
+
+    /// A long value (a big file's text) is still hidden as written and as base64, without being
+    /// made into every form.
+    #[test]
+    fn a_long_value_is_hidden_as_written_and_as_base64() {
+        let long: String = (0..MOST_EXPANDED + 10).map(|n| char::from(b'a' + (n % 26) as u8)).collect();
+        let hidden = [Hidden::new("Big file", Secret::new(long.clone()))];
+        let encoded = STANDARD.encode(&long);
+        for printed in [long.clone(), encoded.clone(), wrapped(&encoded, 76)] {
+            assert_eq!(mask(format!("<{printed}>"), &hidden), "<[vault: Big file]>");
+        }
+        assert_eq!(mask("short output".into(), &hidden), "short output");
     }
 
     /// A value inside another is hidden under the longer one's item, and a form made from a

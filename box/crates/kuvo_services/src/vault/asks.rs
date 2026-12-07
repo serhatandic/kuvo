@@ -43,6 +43,9 @@ pub(super) struct Question {
     pub command: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub item_names: Vec<String>,
+    /// Of those, the ones that ask themselves: what Always Allow lets it use from now on.
+    #[serde(skip)]
+    pub asking_names: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub need: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

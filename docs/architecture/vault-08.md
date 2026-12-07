@@ -367,8 +367,10 @@ that look at its ending work. A variable in `files` gets such a path for a
 key's or note's text, as `<variable>.txt`. The copies go when the command ends,
 fails, times out or is stopped, and the folder is emptied when the box starts,
 after a restart in the middle. Two items, or one item under two variables, work;
-an SSH key, a sign-in kept for signing in only (one whose switch was never set
-counts as on, as the browser's own saves are) and an integration's own token are
+an SSH key, a sign-in kept for signing in only (one whose switch isn't stored as
+off counts as on: earlier versions stored "off" as unset, so such a sign-in shows
+on again until the person turns it off; until now it changed nothing in a real
+home) and an integration's own token are
 refused, each with its reason. An item kept only on another computer is refused
 with that computer's name ("kept only on Desk, so a command on this computer
 can't use it"), one that hasn't arrived yet with "try again in a moment"; neither
@@ -387,15 +389,26 @@ which runs `check` on the command text): Settings › Permissions' Blocks and th
 project's, the agent's and the conversation's own rules. A Block or deny rule
 refuses it in every mode ("Settings › Permissions don't let this command run.",
 noted as refused, `blocked`); an Allow rule for every part of it skips the mode's
-ask; a rule that asks, asks. Otherwise the conversation's mode as applied
+ask; a rule of the conversation's that asks, asks (in Full Access, Settings' own
+Asks First rules are kept as allows, as for the agent's commands). A subagent's
+command goes by the mode and rules of the conversation it works for (its role's
+own rules aren't read). Otherwise the conversation's mode as applied
 (`metadata.kuvo.applied`) decides: Full Access runs it as the items' own rules
 say; Ask First, Accept Edits, Auto, or a mode that can't be read ask the person
-every time. There is one card per command, never two: the vault's use card,
+every time. Before a card, a command with a character that would hide part of it
+(a carriage return, a terminal code, a direction mark) or a line over 400
+characters is refused, so the card shows all of it. There is one card per
+command, never two: the vault's use card,
 titled with the agent and every item, with `why` as its message and the whole
-command as its `command` (the app draws it folded, with a button that shows it
-whole). One yes covers running the command and using those items for it; Always
-Allow is offered only where an item itself asks, and is about the items, never
-about asking for commands. No refuses all of it. The mode and Blocks as they are
+command as its `command` (the app wraps its long lines, each wrapped row hanging
+a little, and folds it by the rows it draws, with a button that shows it whole).
+One yes covers running the command and using those items for it; Always Allow is
+offered only where an item itself asks, and is about those items, never about
+asking for commands. The app sends Always Allow (on this card and the vault's
+other cards) only after the same check that showing a value asks (Touch ID,
+Windows Hello), or at once where the computer has none; the box takes it only
+from the app on this computer or one paired with it, never from an agent. An app older than this card shows its title and why,
+not the command. No refuses all of it. The mode and Blocks as they are
 when it runs count: a Block that comes while the card is open still refuses.
 Plan mode no longer exists in the box (a conversation stored as Plan runs as
 Build), so nothing refuses for it.
@@ -452,8 +465,11 @@ for bots on computers that advertise `vault.run`.
   it was allowed; never a value, the command's text or its output. The box's log
   and the replay ledger (`run/owned-data/mutations`) hold only the masked answer.
 - **Hiding in output.** The whole output (stdout and stderr, at most 4 MB kept)
-  is masked once it ends, every form of every value found in one pass (longest
-  first), so a value split across chunks is still found. Each value is hidden as
+  is masked once it ends, every form of every value found in one pass (the
+  leftmost match, the longest where several start there), so a value split across
+  chunks is still found. A form longer than the output isn't looked for; a value
+  over 64 KB (a big file's text) is hidden as written and as base64 only, and a
+  file that isn't text as its bytes read. Each value is hidden as
   written, in standard, unpadded and URL-safe base64 (also of the value with a
   line break, and wrapped at 64 and 76 columns as `base64` and `openssl base64`
   print it), hex, URL and JSON escapes, and line by line for values of several
@@ -467,5 +483,6 @@ for bots on computers that advertise `vault.run`.
   only the app on its own computer; `vault_run` answers with masked output
   only, and an app reaching this box over the relay gets no value from it.
 - **Limits left.** Nothing caps how many commands run at once (each keeps up to
-  4 MB of output); `integration_credential` knows an integration's token by its
+  4 MB of output), and a program a command left running keeps its output's two
+  reader threads until it ends; `integration_credential` knows an integration's token by its
   name, as before.

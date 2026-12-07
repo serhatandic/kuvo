@@ -810,6 +810,7 @@ mod keys_files_notes {
         let bots = [Who::Bot { bot: "bot_one".into() }, Who::Bot { bot: "bot_two".into() }];
         let named = vault.add_for(given(json!({"kind":"key","name":"Two bots'","values":{"value":"test-only"}})), 3, Some("mac".into()), Some(&bots)).unwrap();
         let token = vault.add_logged(given(json!({"kind":"key","name":"Marketplace · github · 0123456789abcdef","values":{"token":"test-only"}})), 4, Some("mac".into())).unwrap();
+        let chosen_token = vault.add_for(given(json!({"kind":"key","name":"Marketplace · linear · 0123456789abcdef","values":{"token":"test-only"}})), 4, Some("mac".into()), Some(&[Who::Everyone { everyone: true }])).unwrap();
         let grants = vault.grants().unwrap();
         let of = |item: &Item| grants.iter().filter(|grant| grant.item == item.id).map(|grant| (grant.who.clone(), grant.how)).collect::<Vec<_>>();
         let my_bots = vec![(Who::Bots { bots: true }, How::Own)];
@@ -818,7 +819,7 @@ mod keys_files_notes {
         }
         assert!(of(&only_you).is_empty());
         assert!(of(&named) == bots.iter().map(|who| (who.clone(), How::Own)).collect::<Vec<_>>());
-        assert!(of(&token).is_empty() && !token.for_agents());
+        assert!(of(&token).is_empty() && of(&chosen_token).is_empty() && !token.for_agents());
         assert!(key.for_commands() && kept.for_commands() && note.for_commands());
     }
 }

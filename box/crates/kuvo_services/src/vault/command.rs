@@ -39,6 +39,8 @@ const MOST_VARIABLE: usize = if cfg!(windows) { 30_000 } else { 120_000 };
 /// How long a command's output is still read once it has ended (a program it left running may
 /// keep its output open).
 const OUTPUT_AFTER: Duration = Duration::from_secs(2);
+/// The longest line of a command the app's card shows whole.
+const LINE_SHOWN: usize = 400;
 
 struct Wanted {
     variable: String,
@@ -76,14 +78,7 @@ impl Resident {
         }
 
         let started = Instant::now();
-        // (The program's name only, past any `NAME=value` before it: never the command's text.)
-        let program = command
-            .split_whitespace()
-            .find(|word| !word.contains('='))
-            .filter(|word| !word.contains(['$', '`', '"', '\'']))
-            .and_then(|word| Path::new(word).file_name()?.to_str())
-            .map(|name| one_line(name, 60))
-            .unwrap_or_default();
+        let program = program_of(command);
         let place = Where {
             program: Some(program),
             why: Some(why.trim().into()),
@@ -118,8 +113,12 @@ impl Resident {
                     if !item.for_commands() {
                         return Err(Error::refused(403, "Use SSH keys through Kuvo’s SSH agent, not through a command."));
                     }
-                    let field = field_of(&item, field.as_deref())?.into();
+                    let field: String = field_of(&item, field.as_deref())?.into();
                     let as_file = *as_file || item.kind == Kind::File && field == "file";
+                    // (Before anyone is asked: a value no variable can hold goes in `files`.)
+                    if !as_file && local.vault.values(&item.id)?.get(&field).is_some_and(|value| !fits_variable(value.expose())) {
+                        return Err(Error::refused(400, format!("“{}” is too long for a variable, or holds a character one can't: name it in `files` instead.", item.name)));
+                    }
                     Ok(Wanted { variable: variable.clone(), item, field, as_file })
                 }).collect::<Result<Vec<_>>>()
             })
@@ -144,7 +143,12 @@ impl Resident {
             Ok(asks) => asks,
         };
         if mode_asks || !asking.is_empty() {
+            // (The card shows the command as it runs: nothing hidden on it, no line cut short.)
+            if let Some(why) = unshowable(command) {
+                return Ok(Answer::failure(why));
+            }
             let mut question = self.broker.question(AskKind::Use, caller);
+            question.asking_names = asking.iter().map(|item| item.name.clone()).collect();
             question.always &= !asking.is_empty();
             let named = asking.first().or(items.first());
             question.item = named.map(|item| item.id.clone());
@@ -216,7 +220,7 @@ impl Resident {
                     prepare_file(scratch.path(), wanted, &bytes, &mut hidden)?.into_os_string()
                 } else {
                     let env_value = OsString::from(value.expose());
-                    if value.expose().contains('\0') || value.expose().len() > MOST_VARIABLE {
+                    if !fits_variable(value.expose()) {
                         return Err(Error::refused(400, format!("“{}” is too long for a variable, or holds a character one can't: name it in `files` instead.", wanted.item.name)));
                     }
                     hidden.push(Hidden::new(wanted.item.name.clone(), value));
@@ -277,7 +281,8 @@ impl Resident {
     /// Block refuses (`Err`, noted for each item), an Allow rule for it skips the mode's ask.
     async fn command_standing(&self, caller: &Identity, items: &[Item], place: &Where, command: &str) -> Result<std::result::Result<bool, String>> {
         use kuvo_agents::permissions::{ConfigLocation, Standing, command_standing};
-        let (applied, rules) = self.broker.reader.conduct(&caller.session).await.unwrap_or_default();
+        // (A subagent works under its conversation's mode and rules.)
+        let (applied, rules) = self.broker.reader.conduct(&caller.root).await.unwrap_or_default();
         let location = if self.broker.desktop { ConfigLocation::Desktop } else { ConfigLocation::Machine };
         let folder = caller.folder.as_ref().filter(|folder| folder.is_dir()).unwrap_or(&self.broker.account);
         let standing = command_standing(&self.broker.home, location, folder, &rules, command).await;
@@ -341,6 +346,37 @@ fn paused_use(local: &mut Local, used: &[(Item, Allowed)], caller: &Identity) ->
         }
     }
     Ok(None)
+}
+
+/// The program a command runs, for the activity: the name of its first word past any
+/// `NAME=value`, none where that word holds a quote, `$` or backtick. Never the command's text.
+fn program_of(command: &str) -> String {
+    command
+        .split_whitespace()
+        .find(|word| !word.contains('='))
+        .filter(|word| !word.contains(['$', '`', '"', '\'']))
+        .and_then(|word| Path::new(word).file_name()?.to_str())
+        .map(|name| one_line(name, 60))
+        .unwrap_or_default()
+}
+
+/// Whether one variable can hold `value` on this system.
+fn fits_variable(value: &str) -> bool {
+    !value.contains('\0') && value.len() <= MOST_VARIABLE
+}
+
+/// Why a command can't be put to the person as it is: a character that would hide part of it
+/// on the card (a carriage return, a terminal code, a direction mark), or a line too long to show
+/// whole.
+fn unshowable(command: &str) -> Option<String> {
+    let hides = |c: char| (c.is_control() && c != '\n' && c != '\t')
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}');
+    if command.contains(hides) {
+        return Some("The command has a character that would hide part of it when the user is asked (a carriage return, a terminal code or a direction mark). Write it without one.".into());
+    }
+    command.lines().any(|line| line.chars().count() > LINE_SHOWN).then(|| {
+        format!("A line of the command is longer than the {LINE_SHOWN} characters the user is shown. Break it over lines, or put it in a script file first.")
+    })
 }
 
 /// Why `name` can't be used on this computer: kept only on another one, not here yet, or not in
@@ -431,7 +467,9 @@ fn prepare_file(
     kuvo_store::files::write_secret(&file, bytes)
         .map_err(|error| Error::disk("Couldn't prepare the vault's file.", error))?;
     let item = &wanted.item.name;
-    hidden.push(Hidden::new(item.clone(), Secret::new(String::from_utf8_lossy(bytes).into_owned())));
+    // (A file that isn't text is hidden only as its bytes read, not made into text's forms.)
+    let text = std::str::from_utf8(bytes).is_ok();
+    hidden.push(Hidden { item: item.clone(), value: Secret::new(String::from_utf8_lossy(bytes).into_owned()), exact: !text });
     // (A file's own bytes, as base64 or hex: forms of the text above don't cover a binary file.)
     let encoded = Zeroizing::new(STANDARD.encode(bytes));
     for value in [encoded.to_string(), mask::wrapped(&encoded, 76), mask::wrapped(&encoded, 64), hex::encode(bytes)] {

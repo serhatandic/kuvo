@@ -276,6 +276,7 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
                     None,
                 ));
                 if always {
+                    let items = quoted(&ask.asking_names);
                     choices.push(choice(
                         ChoiceAnswer::Always,
                         "Always Allow",
@@ -414,6 +415,7 @@ mod tests {
             kind: AskKind::Use,
             bot_name: Some("Runner".into()),
             item_names: vec!["OPENAI_API_KEY".into(), "Deploy notes".into()],
+            asking_names: vec!["Deploy notes".into()],
             command: Some("curl -H \"Authorization: Bearer $KEY\" https://example.test".into()),
             why: Some("Deploy the release.".into()),
             always: true,
@@ -426,7 +428,7 @@ mod tests {
         assert_eq!(shown.choices.iter().map(|choice| choice.title.as_str()).collect::<Vec<_>>(), ["Allow Once", "Always Allow", "Don’t Allow"]);
         let help = |at: usize| match &shown.choices[at].help { Nullable::Value(help) => help.clone(), _ => String::new() };
         assert_eq!(help(0), "Runs this command with “OPENAI_API_KEY” and “Deploy notes”, this once");
-        assert!(help(1).ends_with("Commands are still asked about."));
+        assert_eq!(help(1), "Runs it, and lets Runner use “Deploy notes” from now on without asking for them. Commands are still asked about.");
         let only_mode = card(&Question { always: false, item_names: vec!["OPENAI_API_KEY".into()], ..question.clone() }, "ses_runner".into(), true, false, &[]);
         assert_eq!(only_mode.choices.len(), 2);
         assert_eq!(only_mode.title, "Runner wants to run a command with “OPENAI_API_KEY”");

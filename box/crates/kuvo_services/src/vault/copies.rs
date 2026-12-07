@@ -1093,7 +1093,7 @@ impl Fleet {
         if matches!(&edit, Edit::Add(_, Some(_))) && !setup.main_here {
             let main = decode_exact::<32>(&setup.primary).ok_or_else(offline)?;
             let view = self.peers.view();
-            if view.lacks(&main, CHOSEN) {
+            if !view.advertises(&main, CHOSEN) {
                 let name = view.roster.member(&main).map(|member| member.name.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| "Your main computer".into());
                 return Err(Error::refused(409, format!("{name} can take who may use it as it’s added once its Kuvo Code updates, which it does by itself. Add it now without choosing, then choose who may use it.")));
             }
