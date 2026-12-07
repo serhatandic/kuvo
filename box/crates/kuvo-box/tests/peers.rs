@@ -4894,10 +4894,11 @@ async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart()
                 rows.iter().any(|row| row["key"] == main_key && row["reach"] == "connected")) { break; }
             tokio::task::yield_now().await;
         }
-        // While recovery cannot commit, don't publish a partial queue or say
-        // that the request itself is invalid.
-        let (code, refused) = request(&a, "GET", &item, None, true).await;
-        assert_eq!(code, 503, "{refused}");
+        // While recovery cannot commit, a read shows the queue as its pending copy
+        // makes it: the whole item, never a partial queue or a refusal.
+        let (code, shown) = request(&a, "GET", &item, None, true).await;
+        assert_eq!(code, 200, "{shown}");
+        assert_eq!((&shown["item"]["title"], &shown["item"]["status"]), (&json!("Before restart"), &json!("todo")), "{shown}");
         // The main answers a request it cannot yet take, not an away computer.
         // A relation edit cannot be staged as an offline draft.
         let (code, refused) = request(&b, "PATCH", &item,
