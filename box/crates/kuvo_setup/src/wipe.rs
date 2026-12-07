@@ -916,44 +916,21 @@ fn parent(path: &Path) -> io::Result<&Path> {
 /// starts once this process has exited. Its own copy is deleted by the next box to start.
 #[cfg(windows)]
 pub fn hand_over(home: &Path) -> io::Result<bool> {
-    use std::os::windows::process::CommandExt as _;
     let Some(root) = boundary(home)? else {
         return Ok(false);
     };
-    let receipts = parent(&root)?.join(".kuvo-code-removal-receipts");
-    files::create_private_dirs(&receipts)?;
-    files::private_folder(&receipts)?;
-    let eraser = receipts.join(format!("{ERASER}{}", std::process::id()));
-    fs::create_dir_all(&eraser)?;
-    let program = std::env::current_exe()?;
-    for entry in fs::read_dir(parent(&program)?)? {
-        let path = entry?.path();
-        if path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
-        {
-            fs::copy(&path, eraser.join(path.file_name().unwrap_or_default()))?;
-        }
-    }
-    let copy = eraser.join("kuvo-box.exe");
-    fs::copy(&program, &copy)?;
-    let mut command = std::process::Command::new(copy);
-    command
-        .arg("wipe-member")
-        .env("KUVO_HOME", &root)
-        .env(AFTER, std::process::id().to_string())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    use windows_sys::Win32::System::Threading::{
-        CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, DETACHED_PROCESS,
-    };
-    // Outlive this process's job when it allows that; a test harness may not.
-    let flags = CREATE_NO_WINDOW | DETACHED_PROCESS;
-    command
-        .creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB)
-        .spawn()
-        .or_else(|_| command.creation_flags(flags).spawn())?;
+    let account = parent(&root)?;
+    let copy = crate::leaving::copy_outside(&std::env::current_exe()?, &account.join(".kuvo-code-removal-receipts"))?;
+    let env = std::env::vars_os()
+        .chain([
+            ("KUVO_HOME".into(), root.as_os_str().to_owned()),
+            (AFTER.into(), std::process::id().to_string().into()),
+        ])
+        .collect();
+    let mut spawn = kuvo_os::process::Spawn::new(copy, env);
+    spawn.args = vec!["wipe-member".into()];
+    spawn.cwd = Some(account.to_owned());
+    crate::leaving::start_outside(&spawn, "kuvo-wipe")?;
     Ok(true)
 }
 

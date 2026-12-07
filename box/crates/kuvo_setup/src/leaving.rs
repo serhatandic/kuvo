@@ -777,60 +777,51 @@ pub fn hand_over(home: &Path, job: &Job) -> io::Result<()> {
 /// Starts this program outside Kuvo's folders to carry a removal out.
 fn start_worker(home: &Path, args: &[&str]) -> io::Result<()> {
     let program = std::env::current_exe()?;
+    let account = home.parent().ok_or_else(|| io::Error::other(NOT_HERE))?;
+    #[cfg(windows)]
+    let account = &kuvo_os::platform::windows_conventional_path(account).unwrap_or_else(|| account.to_owned());
+    #[cfg(windows)]
+    let program = copy_outside(&program, &account.join(RECEIPTS))?;
     // (Kuvo's own variables stay with the resident; the worker reads only its home's.)
-    let env: kuvo_os::platform::Environment = std::env::vars_os()
+    let env = std::env::vars_os()
         .filter(|(name, _)| {
             let name = name.to_string_lossy();
             !name.starts_with("KUVO_") || name.starts_with("KUVO_TEST_")
         })
         .chain([("KUVO_HOME".into(), home.as_os_str().to_owned())])
         .collect();
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW};
-        let account = home.parent().ok_or_else(|| io::Error::other(NOT_HERE))?;
-        let account = kuvo_os::platform::windows_conventional_path(account).unwrap_or_else(|| account.to_owned());
-        let receipts = account.join(RECEIPTS);
-        files::create_private_dirs(&receipts)?;
-        files::private_folder(&receipts)?;
-        let eraser = receipts.join(format!("eraser-{}", std::process::id()));
-        fs::create_dir_all(&eraser)?;
-        let folder = program.parent().ok_or_else(|| io::Error::other(NOT_HERE))?;
-        for entry in fs::read_dir(folder)? {
-            let path = entry?.path();
-            if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dll")) {
-                fs::copy(&path, eraser.join(path.file_name().unwrap_or_default()))?;
-            }
+    let mut spawn = kuvo_os::process::Spawn::new(program, env);
+    spawn.args = args.iter().map(Into::into).collect();
+    spawn.cwd = Some(account.to_owned());
+    start_outside(&spawn, "kuvo-remove")
+}
+
+/// Starts a program that outlives this one, and holds nothing of it: given its log, which is in
+/// Kuvo's folder, it would keep Windows from moving the folder it's there to erase.
+pub(crate) fn start_outside(spawn: &kuvo_os::process::Spawn, name: &str) -> io::Result<()> {
+    let mut worker = spawn.spawn_recoverable(&format!("{name}-{}", std::process::id()))?;
+    worker.leave_running_on_drop();
+    Ok(())
+}
+
+/// A copy of this program in `receipts`, a folder of this process's own: Windows doesn't erase a
+/// folder a program runs from.
+#[cfg(windows)]
+pub(crate) fn copy_outside(program: &Path, receipts: &Path) -> io::Result<PathBuf> {
+    files::create_private_dirs(receipts)?;
+    files::private_folder(receipts)?;
+    let eraser = receipts.join(format!("eraser-{}", std::process::id()));
+    fs::create_dir_all(&eraser)?;
+    let folder = program.parent().ok_or_else(|| io::Error::other(NOT_HERE))?;
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dll")) {
+            fs::copy(&path, eraser.join(path.file_name().unwrap_or_default()))?;
         }
-        let copy = eraser.join("kuvo-box.exe");
-        fs::copy(&program, &copy)?;
-        let mut command = Command::new(copy);
-        command
-            .args(args)
-            .env_clear()
-            .envs(env)
-            .current_dir(account)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        // Outlive this process's job when it allows that, as the wipe's eraser does. (A console
-        // that isn't shown, which what it runs uses too: with none, each would open its own.)
-        command
-            .creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
-            .spawn()
-            .or_else(|_| command.creation_flags(CREATE_NO_WINDOW).spawn())?;
-        Ok(())
     }
-    #[cfg(not(windows))]
-    {
-        let mut spawn = kuvo_os::process::Spawn::new(program, env);
-        spawn.args = args.iter().map(Into::into).collect();
-        spawn.cwd = home.parent().map(Path::to_owned);
-        let mut worker = spawn.spawn_recoverable("kuvo-remove")?;
-        worker.leave_running_on_drop();
-        Ok(())
-    }
+    let copy = eraser.join("kuvo-box.exe");
+    fs::copy(program, &copy)?;
+    Ok(copy)
 }
 
 /// Where the worker notes a removal that stopped after its resident had gone, read by the next
