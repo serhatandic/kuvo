@@ -5929,6 +5929,11 @@ impl Workspace {
         self.whats_new
     }
 
+    /// Whether Help is being read (What's New may come with it).
+    pub fn reading_help(&self) -> bool {
+        self.help_asking
+    }
+
     /// Shows What's New over the window, and tells the box it was shown for this version.
     pub fn show_whats_new(&mut self, cx: &mut Context<Self>) {
         let Some(help) = &self.help else { return };

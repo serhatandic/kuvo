@@ -1166,6 +1166,16 @@ impl StandIn {
         self.state().areas.computers_alone = true;
     }
 
+    /// This computer's Kuvo updated to `version` (its box started again on it).
+    pub fn here_kuvo(&self, version: &str) {
+        self.state().areas.here_kuvo = Some(version.to_owned());
+    }
+
+    /// Its box is from before the usage note (`false`: it says it, as now).
+    pub fn analytics_before_note(&self, before: bool) {
+        self.state().settings.analytics_before_note = before;
+    }
+
     /// The setup's account (#5112), as the box holds it.
     pub fn cloud(&self, cloud: cloud::Cloud) {
         self.state().areas.cloud = Some(cloud);

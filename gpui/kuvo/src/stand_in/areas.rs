@@ -10,6 +10,8 @@ use super::{DAY, HOUR, MINUTE};
 /// How the stand-in answers for the areas.
 #[derive(Clone, Debug, Default)]
 pub struct Areas {
+    /// This computer's Kuvo, where it isn't `HERE_KUVO` (it updated under the app).
+    pub here_kuvo: Option<String>,
     /// A first run: no bots, chats, other computers or accounts.
     pub empty: bool,
     /// Its computers' Kuvo describes removing Kuvo from them (`remove-kuvo`).
@@ -591,6 +593,11 @@ fn listed(areas: &Areas) -> Vec<Value> {
         .filter(|computer| !areas.removed.iter().any(|key| computer["key"] == json!(key)))
         .map(|mut computer| {
             computer["reachTitles"] = reach_titles();
+            if computer["here"] == json!(true)
+                && let Some(kuvo) = &areas.here_kuvo
+            {
+                computer["kuvo"] = json!(kuvo);
+            }
             // (Removing waits while the old app is open on the Mac, saying so.)
             if areas.old_app {
                 let name = computer["name"].as_str().unwrap_or_default().to_owned();
