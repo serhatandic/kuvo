@@ -58,8 +58,9 @@ pub enum Entry {
     /// nothing there (the user, 11-17: no "Worked for" line).
     TurnEnd { id: String, line: String, danger: bool },
     /// One of the box's notes that woke the agent and has no card (a late answer of yours, or an older
-    /// box's word that a session was still working): its `line`, in the box's words, a line of what happened. The agent's turn
-    /// after it is a reply of its own.
+    /// box's word that a session was still working), or what it had left running, which ended and began
+    /// a turn: its `line`, in the box's words, a line of what happened. The agent's turn after it is a
+    /// reply of its own.
     Note { id: String, line: String },
     /// A run under way, after what it has said so far.
     Working { title: String },
@@ -160,6 +161,8 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
     let mut summarizing: Option<String> = None;
     // The group the agent's steps go on in: until anything else shows.
     let mut group: Option<usize> = None;
+    // Whether its last turn is over: what began the next one shows.
+    let mut over = false;
     // Its to-do lists' rows, where its box folds them: each after the message it last changed in
     // (those before the newest, and the newest once it's folded).
     let mut plans: Vec<Rc<kuvo_box::todo_list::Plan>> = match conversation.plan.take() {
@@ -174,6 +177,7 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
     };
     for message in std::mem::take(&mut conversation.messages) {
         let revision = conversation.revision(message.id());
+        let begins = std::mem::replace(&mut over, matches!(message, Message::Idle { .. }));
         if let Message::Assistant(step) = message {
             let here: Vec<_> = plans.iter().filter(|plan| plan.at == step.id).cloned().collect();
             plans.retain(|plan| plan.at != step.id);
@@ -193,6 +197,8 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
             Message::User(user) if !user.news().is_empty() || user.unread_news().is_some() => Some(Entry::Message(Box::new(message))),
             Message::User(user) if user.is_box_note() => user.note_line().map(|line| Entry::Note { id: user.id.clone(), line }),
             Message::User(_) => Some(Entry::Message(Box::new(message))),
+            // What it had left running ended, and it went on by itself: that line, and a reply of its own.
+            Message::Synthetic(note) if begins => note.began_turn().map(|line| Entry::Note { id: note.id.clone(), line }),
             Message::System(note) if !note.text.trim().is_empty() => Some(Entry::Message(Box::new(message))),
             Message::Shell(_) => Some(Entry::Message(Box::new(message))),
             Message::Other { kind, raw, .. } if kind == "compaction" => {
@@ -2934,6 +2940,35 @@ mod tests {
         assert_eq!(ends, [None, Some(2), Some(2), None, Some(5), Some(5), None, Some(7)]);
         // (The line is never your words to copy.)
         assert_eq!(copyable(&rows[3]), None);
+    }
+
+    /// A command it left running ended after its reply, and it went on by itself: that line shows, and
+    /// what it says then is a reply of its own. One that ends while it works, and a notice of its
+    /// agent's, part nothing.
+    #[test]
+    fn a_turn_begun_by_what_it_left_running_is_a_reply_of_its_own() {
+        let idle = |id: &str, at: f64| json!({ "type": "idle", "id": id, "time": { "created": at }, "outcome": "succeeded" });
+        let ended = |id: &str, at: f64| json!({ "type": "synthetic", "id": id, "time": { "created": at }, "text": "A command left running in the background stopped.", "metadata": { "source": "agent" } });
+        let notice = |id: &str, at: f64| json!({ "type": "synthetic", "id": id, "time": { "created": at }, "text": "You've used 60% of your weekly Claude limit.", "metadata": { "kuvo": { "notice": true } } });
+        let says = |id: &str, at: f64, words: &str| step(id, at, json!([{ "type": "text", "text": words }]));
+        let (rows, _) = entries(conversation(
+            json!([
+                { "type": "user", "id": "u1", "time": { "created": 1 }, "text": "How do they do it?" },
+                says("a1", 2.0, "I'm reading it."),
+                ended("s0", 3.0),
+                says("a2", 4.0, "Here's how."),
+                idle("i1", 5.0),
+                ended("s1", 6.0),
+                says("a3", 7.0, "I stopped that one myself."),
+                idle("i2", 8.0),
+                notice("n1", 9.0),
+            ]),
+            false,
+            None,
+        ));
+        assert_eq!(keys(&rows), ["u1", "a1", "a2", "s1", "a3"]);
+        assert_eq!(rows[3], Entry::Note { id: "s1".into(), line: "A command left running in the background stopped.".into() });
+        assert_eq!(reply_ends(&rows), [None, Some(2), Some(2), None, Some(4)]);
     }
 
     #[test]

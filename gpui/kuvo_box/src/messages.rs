@@ -322,6 +322,16 @@ pub struct Note {
     pub metadata: Option<Value>,
 }
 
+impl Note {
+    /// Its words, where it's what the agent had left running (`source`: its own, or a shell's), which
+    /// ended and began a turn. A notice (`kuvo.notice`) never begins one.
+    pub fn began_turn(&self) -> Option<String> {
+        let source = self.metadata.as_ref()?.get("source")?.as_str()?;
+        let line = self.text.trim();
+        (matches!(source, "agent" | "shell") && !line.is_empty()).then(|| line.to_owned())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ShellOutput {
     pub output: String,
