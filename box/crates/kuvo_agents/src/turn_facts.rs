@@ -206,14 +206,17 @@ impl TurnFacts {
         }
     }
 
-    fn chosen_model(&self) -> &str {
+    fn chosen_model(&self) -> (&str, bool) {
         let mut best: Option<(&str, u64)> = None;
         for (model, output) in &self.reported_models {
             if best.is_none_or(|(_, top)| *output > top) {
                 best = Some((model.as_str(), *output));
             }
         }
-        best.map_or(self.model.id.as_str(), |(model, _)| model)
+        match best {
+            Some((model, _)) => (model, true),
+            None => (self.model.id.as_str(), false),
+        }
     }
 
     fn flush_auto_approvals(&mut self) {
@@ -281,10 +284,12 @@ impl TurnFacts {
         for (tool, calls) in &self.tools {
             kuvo_telemetry::record(ToolUsed { agent, tool: Some(*tool), calls: Count::new(*calls) });
         }
+        let (model_name, reported) = self.chosen_model();
+        let model = if reported { Model::reported(model_name) } else { Model::priced(model_name) };
         kuvo_telemetry::record(TurnFinished {
             agent,
             provider: Some(provider),
-            model: Some(Model::priced(self.chosen_model())),
+            model: Some(model),
             started_by: self.started_by,
             end: Some(end),
             cause,
@@ -535,8 +540,10 @@ mod tests {
                         _ => None,
                     });
                     let (analytics, _) = Analytics::start(folder, config);
-                    // Exact-name pricer matching the box's production pricer contract (no fuzzy/alias matches).
-                    analytics.price_with(Arc::new(|model, [input, _, _, output]| {
+                    // Pricer matching the box's production contract: exact/dated lookup for picked
+                    // ids; exact/dated plus explicit alias rules (never `default`/`auto` or fuzzy)
+                    // for agent-reported models.
+                    analytics.price_with(Arc::new(|model, reported, [input, _, _, output]| {
                         let rates: HashMap<&str, (f64, f64)> = HashMap::from([
                             ("claude-opus-5-5", (4.0, 20.0)),
                             ("claude-opus-4-6", (5.0, 25.0)),
@@ -546,9 +553,14 @@ mod tests {
                             ("gpt-6-sol", (2.0, 10.0)),
                             ("grok-4.7", (2.0, 6.0)),
                         ]);
-                        let (in_rate, out_rate) = rates.get(model)?;
+                        let canonical = if reported && model == "cursor-grok-4.7-high" {
+                            "grok-4.7"
+                        } else {
+                            model
+                        };
+                        let (in_rate, out_rate) = rates.get(canonical)?;
                         let cost = (input as f64 * in_rate + output as f64 * out_rate) / 1_000_000.0;
-                        Some((model.to_owned(), Some(cost)))
+                        Some((canonical.to_owned(), Some(cost)))
                     }));
                     analytics.change(None, true).await.unwrap();
                     analytics.install();
@@ -761,6 +773,30 @@ mod tests {
         assert_eq!(turn["properties"]["agent"], "codex");
         assert_eq!(turn["properties"]["model"], "gpt-6-sol");
         assert_eq!(turn["properties"]["cost_usd"], 0.4);
+
+        // Cursor picked as `default`, reporting `cursor-grok-4.7-high` -> resolved via reported flag.
+        h.events.lock().unwrap().clear();
+        let input = turn_input("cursor", "default");
+        let mut facts = TurnFacts::new("ses_cursor_reported", &input);
+        let mut cursor = crate::cursor::projection::Projection::default();
+        for event in cursor.update(&json!({
+            "type": "turn-ended",
+            "model": "cursor-grok-4.7-high",
+            "usage": { "inputTokens": 100_000, "outputTokens": 50_000 }
+        })) {
+            facts.heard(&event);
+        }
+        let (end_events, _) = cursor.finish_result(&json!({}), false, "default", 0);
+        for event in end_events {
+            facts.heard(&event);
+        }
+        facts.finish(Some(&Outcome::Succeeded), false);
+        h.analytics.flush().await;
+        let captured = h.events.lock().unwrap().clone();
+        let turn = captured.iter().find(|e| e["name"] == "turn_finished").unwrap();
+        assert_eq!(turn["properties"]["agent"], "cursor");
+        assert_eq!(turn["properties"]["model"], "grok-4.7");
+        assert_eq!(turn["properties"]["cost_usd"], 0.5);
     }
 
     #[tokio::test]

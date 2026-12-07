@@ -104,6 +104,32 @@ test("only catalog values get to OpenPanel, never private content or the source 
   assert.deepEqual(deps().db.all("SELECT * FROM rate_counters"), []);
 });
 
+test("model allowlist accepts new maker family names, rejects made-up/slashed names and custom-provider models", async () => {
+  const response = await send([
+    event("turn_finished", { provider: "google", model: "gemini-4-neon" }),
+    event("turn_finished", { provider: "anthropic", model: "claude-haiku-5-5" }),
+    event("turn_finished", { provider: "alibaba", model: "qwen4-coder" }),
+    event("turn_finished", { provider: "openai", model: "made-up-model-9" }),
+    event("turn_finished", { provider: "anthropic", model: "claude-5/private" }),
+    event("turn_finished", { provider: "anthropic", model: "acme/claude-5" }),
+    event("turn_finished", { provider: "custom", model: "gemini-4-neon" }),
+    event("turn_finished", { provider: "custom", model: "other" }),
+  ], "198.51.100.78");
+  assert.equal(response.status, 202);
+  assert.deepEqual(response.json, { accepted: 8, dropped: 0, dropped_properties: 4 });
+  const expected = [
+    payload("turn_finished", { provider: "google", model: "gemini-4-neon" }),
+    payload("turn_finished", { provider: "anthropic", model: "claude-haiku-5-5" }),
+    payload("turn_finished", { provider: "alibaba", model: "qwen4-coder" }),
+    payload("turn_finished", { provider: "openai" }),
+    payload("turn_finished", { provider: "anthropic" }),
+    payload("turn_finished", { provider: "anthropic" }),
+    payload("turn_finished", { provider: "custom" }),
+    payload("turn_finished", { provider: "custom", model: "other" }),
+  ];
+  assert.deepEqual(delivered.map((v) => v.body), expected);
+});
+
 test("event times are retained within seven days and clamped outside that window", async () => {
   const result = await send([event("box_started", { start_ms: 1 }, START - 8 * DAY), event("box_started", { start_ms: 2 }, START + DAY), event("box_started", { start_ms: 3 }, START - HOUR)]);
   assert.equal(result.status, 202);

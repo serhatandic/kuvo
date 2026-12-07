@@ -65,14 +65,16 @@ pub(super) fn start(home: &Path) -> Option<Analytics> {
     Some(analytics)
 }
 
-/// Exact price-list lookup for telemetry: never sends an alias or prices from a loose fuzzy match.
+/// Price-list lookup for telemetry: reported names may go through hand-written alias rules to an
+/// exact-listed entry (allowing a trailing 8-digit date), picked ids are exact/dated only, generic
+/// words like `default`/`auto` and loose fuzzy matches never price.
 fn pricer(prices: std::path::PathBuf) -> kuvo_telemetry::send::Pricer {
     let book = std::sync::OnceLock::new();
-    Arc::new(move |model: &str, [input, cached, written, output]: [u64; 4]| {
+    Arc::new(move |model: &str, reported: bool, [input, cached, written, output]: [u64; 4]| {
         let pricing = book
             .get_or_init(|| kuvo_services::usage::pricing::Pricing::load(Some(&prices)).ok())
             .as_ref()?;
-        let (listed, rates) = pricing.exact_listed(model)?;
+        let (listed, rates) = pricing.telemetry_listed(model, reported)?;
         let tokens = kuvo_services::usage::pricing::Tokens {
             input,
             output,
@@ -570,7 +572,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pricer_only_prices_exact_listed_models_never_aliases() {
+    async fn pricer_applies_alias_rules_only_to_reported_models_strips_dates_and_rejects_generic_words() {
         let (events, url) = capture_server().await;
         let home = tempfile::tempdir().unwrap();
         let (analytics, _) = Analytics::start(home.path().join("run/analytics"), test_config(&url));
@@ -581,26 +583,33 @@ mod tests {
             catalog::{Agent, Provider, StartedBy, TurnEnd, TurnFinished},
             values::{Model, Tokens},
         };
-        analytics.record(TurnFinished {
-            agent: Some(Agent::Claude),
-            provider: Some(Provider::Anthropic),
-            model: Some(Model::priced("opus")),
+        let turn = |agent: Agent, provider: Provider, model: Model| TurnFinished {
+            agent: Some(agent),
+            provider: Some(provider),
+            model: Some(model),
             started_by: Some(StartedBy::User),
             end: Some(TurnEnd::Completed),
             tokens_input: Tokens::new(100_000),
             tokens_output: Tokens::new(50_000),
             ..Default::default()
-        });
-        analytics.record(TurnFinished {
-            agent: Some(Agent::Claude),
-            provider: Some(Provider::Anthropic),
-            model: Some(Model::priced("claude-opus-5-5")),
-            started_by: Some(StartedBy::User),
-            end: Some(TurnEnd::Completed),
-            tokens_input: Tokens::new(100_000),
-            tokens_output: Tokens::new(50_000),
-            ..Default::default()
-        });
+        };
+        // 1. Picked alias `opus` (agent silent) -> `other`, no cost (never fuzzy-matched).
+        analytics.record(turn(Agent::Claude, Provider::Anthropic, Model::priced("opus")));
+        // 2. Cursor-reported name -> goes through hand-written alias rules to `grok-4.7`.
+        analytics.record(turn(Agent::Cursor, Provider::Cursor, Model::reported("cursor-grok-4.7-high")));
+        // 3. Cursor prose router label -> goes through alias rules to `claude-opus-5-5`.
+        analytics.record(turn(Agent::Cursor, Provider::Cursor, Model::reported("Opus 5.5 (Auto Balanced)")));
+        // 4. Same Cursor alias when only picked (not reported) -> `other`, no cost.
+        analytics.record(turn(Agent::Cursor, Provider::Cursor, Model::priced("cursor-grok-4.7-high")));
+        // 5. Dated model name where only the undated name is listed -> drops `-YYYYMMDD`.
+        analytics.record(turn(
+            Agent::Claude,
+            Provider::Anthropic,
+            Model::reported("claude-sonnet-5-5-20261201"),
+        ));
+        // 6. Generic words `default` and `auto` stay `other` with no cost even when reported.
+        analytics.record(turn(Agent::Cursor, Provider::Cursor, Model::reported("default")));
+        analytics.record(turn(Agent::Cursor, Provider::Cursor, Model::reported("auto")));
         analytics.flush().await;
 
         let turns: Vec<_> = events
@@ -610,11 +619,27 @@ mod tests {
             .filter(|event| event["name"] == "turn_finished")
             .cloned()
             .collect();
-        assert_eq!(turns.len(), 2);
+        assert_eq!(turns.len(), 7);
         assert_eq!(turns[0]["properties"]["model"], "other");
         assert!(turns[0]["properties"].get("cost_usd").is_none());
-        assert_eq!(turns[1]["properties"]["model"], "claude-opus-5-5");
-        assert_eq!(turns[1]["properties"]["cost_usd"], 1.4);
+
+        assert_eq!(turns[1]["properties"]["model"], "grok-4.7");
+        assert_eq!(turns[1]["properties"]["cost_usd"], 0.5);
+
+        assert_eq!(turns[2]["properties"]["model"], "claude-opus-5-5");
+        assert_eq!(turns[2]["properties"]["cost_usd"], 1.4);
+
+        assert_eq!(turns[3]["properties"]["model"], "other");
+        assert!(turns[3]["properties"].get("cost_usd").is_none());
+
+        assert_eq!(turns[4]["properties"]["model"], "claude-sonnet-5-5");
+        assert_eq!(turns[4]["properties"]["cost_usd"], 0.7);
+
+        assert_eq!(turns[5]["properties"]["model"], "other");
+        assert!(turns[5]["properties"].get("cost_usd").is_none());
+
+        assert_eq!(turns[6]["properties"]["model"], "other");
+        assert!(turns[6]["properties"].get("cost_usd").is_none());
     }
 
     #[tokio::test]

@@ -162,10 +162,13 @@ pub type Inventory =
 
 /// The box's own price list: a model's name as the list has it and, for these tokens (input,
 /// cached, cache-written, output), what they'd cost; `None` for a model it doesn't list.
-pub type Pricer = std::sync::Arc<dyn Fn(&str, [u64; 4]) -> Option<(String, Option<f64>)> + Send + Sync>;
+/// `reported` is `true` when the agent itself reported the model name (allowing hand-written alias
+/// rules); `false` when it is only the picked id (exact price-list names only).
+pub type Pricer =
+    std::sync::Arc<dyn Fn(&str, bool, [u64; 4]) -> Option<(String, Option<f64>)> + Send + Sync>;
 
 enum Msg {
-    Event(Outgoing),
+    Event(Outgoing, Option<(String, bool)>),
     Pricer(Pricer),
     Pause(Duration),
     Inventory(Inventory),
@@ -255,8 +258,17 @@ impl Analytics {
 
     pub fn record(&self, event: impl Into<Event>) {
         let event = event.into();
+        let pricing = match &event {
+            Event::TurnFinished(turn) => {
+                turn.model.as_ref().map(|model| (model.raw().to_owned(), model.is_reported()))
+            }
+            _ => None,
+        };
         let at = now_ms();
-        let _ = self.tx.send(Msg::Event(Outgoing { name: event.name().into(), at, properties: event.properties() }));
+        let _ = self.tx.send(Msg::Event(
+            Outgoing { name: event.name().into(), at, properties: event.properties() },
+            pricing,
+        ));
     }
 
     /// Events from the app: taken only when every one is one of the app's on the list.
@@ -270,7 +282,7 @@ impl Analytics {
         let taken = events.len();
         for (name, mut properties) in events {
             properties.insert("surface".into(), "desktop".into());
-            let _ = self.tx.send(Msg::Event(Outgoing { name, at: now_ms(), properties }));
+            let _ = self.tx.send(Msg::Event(Outgoing { name, at: now_ms(), properties }, None));
         }
         Ok(taken)
     }
@@ -433,7 +445,7 @@ impl Sender {
                     self.send().await;
                     return;
                 }
-                Some(Msg::Event(event)) => self.take(event),
+                Some(Msg::Event(event, pricing)) => self.take(event, pricing),
                 Some(Msg::Pause(length)) => {
                     let bucket = [100, 500, 2000, 10_000]
                         .iter()
@@ -498,7 +510,7 @@ impl Sender {
         }
         self.status.send_replace(status);
         for event in std::mem::take(&mut self.held) {
-            self.take(event);
+            self.take(event, None);
         }
     }
 
@@ -586,7 +598,7 @@ impl Sender {
         let _ = self.store.keep_queue(&[]);
     }
 
-    fn take(&mut self, mut event: Outgoing) {
+    fn take(&mut self, mut event: Outgoing, pricing: Option<(String, bool)>) {
         if !self.sending() {
             return;
         }
@@ -620,7 +632,7 @@ impl Sender {
             event.properties.insert(key.into(), value);
         }
         if event.name == "turn_finished" {
-            self.price(&mut event.properties);
+            self.price(&mut event.properties, pricing);
         }
         // The last wall: nothing unlisted goes, whatever made it.
         if let Err(error) = catalog::check(&event.name, &event.properties) {
@@ -647,12 +659,22 @@ impl Sender {
     }
 
     /// A turn's model goes by its name on the price list, priced here; any other as `other`.
-    fn price(&self, properties: &mut Map<String, Value>) {
-        let model = properties.get("model").and_then(Value::as_str).unwrap_or("other").to_owned();
+    fn price(&self, properties: &mut Map<String, Value>, input: Option<(String, bool)>) {
+        let (model, reported) = match input {
+            Some((raw, reported)) => (raw, reported),
+            None => (
+                properties.get("model").and_then(Value::as_str).unwrap_or("other").to_owned(),
+                false,
+            ),
+        };
         let custom = properties.get("provider").and_then(Value::as_str) == Some("custom");
         let number = |key: &str| properties.get(key).and_then(Value::as_u64).unwrap_or(0);
         let tokens = ["tokens_input", "tokens_cached", "tokens_cache_written", "tokens_output"].map(number);
-        let priced = self.pricer.as_ref().filter(|_| !custom && model != "other").and_then(|price| price(&model, tokens));
+        let priced = self
+            .pricer
+            .as_ref()
+            .filter(|_| !custom && model != "other")
+            .and_then(|price| price(&model, reported, tokens));
         let (name, cost) = match priced {
             Some((name, cost)) if crate::values::Kind::Model.check(&json!(name)) => (name, cost),
             _ => ("other".into(), None),
@@ -745,14 +767,14 @@ impl Sender {
             events.push(read().await);
         }
         for event in events {
-            self.take(Outgoing { name: event.name().into(), at: now_ms(), properties: event.properties() });
+            self.take(Outgoing { name: event.name().into(), at: now_ms(), properties: event.properties() }, None);
         }
     }
 
     async fn change(&mut self, enabled: Option<bool>, noted: bool) -> std::io::Result<()> {
         if enabled == Some(false) && self.sending() {
             let event = Event::from(AnalyticsPreferenceChanged { enabled: Some(false) });
-            self.take(Outgoing { name: event.name().into(), at: now_ms(), properties: event.properties() });
+            self.take(Outgoing { name: event.name().into(), at: now_ms(), properties: event.properties() }, None);
             self.send().await;
         }
         let (kept, was_noted, pending_off) = match &self.local {
@@ -786,7 +808,7 @@ impl Sender {
         self.refresh();
         if enabled == Some(true) && !was && self.sending() && was_noted {
             let event = Event::from(AnalyticsPreferenceChanged { enabled: Some(true) });
-            self.take(Outgoing { name: event.name().into(), at: now_ms(), properties: event.properties() });
+            self.take(Outgoing { name: event.name().into(), at: now_ms(), properties: event.properties() }, None);
         }
         written
     }

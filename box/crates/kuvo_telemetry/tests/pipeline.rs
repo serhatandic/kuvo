@@ -248,7 +248,7 @@ async fn a_marker_in_anything_private_never_goes_out() {
     let (capture, url) = Capture::start(&[]).await;
     let home = tempfile::tempdir().unwrap();
     let analytics = noted(home.path().join("analytics"), config(&url, 0)).await;
-    analytics.price_with(Arc::new(|model, _| (model == "claude-haiku-5-5").then(|| ("claude-haiku-5-5".into(), Some(0.01)))));
+    analytics.price_with(Arc::new(|model, _, _| (model == "claude-haiku-5-5").then(|| ("claude-haiku-5-5".into(), Some(0.01)))));
     // Words a person wrote reach the box's mapping functions: each gives back only a listed word.
     let error = format!("Error at /Users/{MARKER}/project/{MARKER}.rs: {MARKER} prompt failed with network");
     analytics.record(TurnFinished {
@@ -293,7 +293,7 @@ async fn a_turn_is_priced_by_the_box_and_named_only_from_its_price_list() {
     let (capture, url) = Capture::start(&[]).await;
     let home = tempfile::tempdir().unwrap();
     let analytics = noted(home.path().join("analytics"), config(&url, 0)).await;
-    analytics.price_with(Arc::new(|model, [input, _, _, output]| {
+    analytics.price_with(Arc::new(|model, _, [input, _, _, output]| {
         (model == "claude-haiku-5-5").then(|| ("claude-haiku-5-5".into(), Some((input + output) as f64 / 1_000_000.0)))
     }));
     analytics.record(TurnFinished {

@@ -237,25 +237,45 @@ fn model_shape(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-._/".contains(&b))
 }
 
-/// A model name. Build it only from a name found on the price list, which holds public
-/// model names alone; anything else goes out as `other`.
+/// A model name. Build it from what an agent reported (`reported`) or what was picked (`priced`);
+/// the box's price list resolves it before sending, and anything unlisted goes out as `other`.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Model(String);
+pub struct Model {
+    name: String,
+    reported: bool,
+}
 
 impl Model {
     pub fn priced(name: &str) -> Self {
         let name = name.to_ascii_lowercase();
-        Self(if model_shape(&name) { name } else { "other".into() })
+        Self { name: if model_shape(&name) { name } else { "other".into() }, reported: false }
+    }
+    /// A model name reported by the agent itself alongside token usage. Keeps the trimmed raw name
+    /// so hand-written alias rules in the box's price list can resolve agent-specific labels before
+    /// sending; `Prop::json` and the sender still enforce `model_shape` (falling back to `other`).
+    pub fn reported(name: &str) -> Self {
+        let trimmed = name.trim();
+        let ok = !trimmed.is_empty()
+            && trimmed.len() <= 128
+            && !trimmed.bytes().any(|b| b.is_ascii_control());
+        Self { name: if ok { trimmed.to_owned() } else { "other".into() }, reported: true }
     }
     pub fn other() -> Self {
-        Self("other".into())
+        Self { name: "other".into(), reported: false }
+    }
+    pub(crate) fn raw(&self) -> &str {
+        &self.name
+    }
+    pub(crate) fn is_reported(&self) -> bool {
+        self.reported
     }
 }
 
 impl Prop for Model {
     const KIND: Kind = Kind::Model;
     fn json(&self) -> Value {
-        self.0.clone().into()
+        let lower = self.name.to_ascii_lowercase();
+        if model_shape(&lower) { lower } else { "other".into() }.into()
     }
 }
 
