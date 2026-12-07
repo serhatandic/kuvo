@@ -57,11 +57,6 @@ pub struct Plan {
     pub line: String,
     /// Activity's count.
     pub count: String,
-    /// The rows the dock draws (`items[from..to]`), and the line under them.
-    pub from: usize,
-    pub to: usize,
-    #[serde(default)]
-    pub more: Option<String>,
     #[serde(rename = "blockedWord")]
     pub blocked_word: String,
     /// The message its transcript row follows.
@@ -75,14 +70,6 @@ pub struct Plan {
     /// The lists before it, oldest first, each one row in the transcript at its own `at`.
     #[serde(default)]
     pub earlier: Vec<Plan>,
-}
-
-impl Plan {
-    /// The dock's rows, as the box picked them.
-    pub fn docked(&self) -> &[Item] {
-        let to = self.to.min(self.items.len());
-        &self.items[self.from.min(to)..to]
-    }
 }
 
 /// Reads a page's `plan`; one this client can't read is none, never the page lost over it.

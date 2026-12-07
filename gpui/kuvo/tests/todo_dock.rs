@@ -7,9 +7,10 @@
 //! list is the box's (`box/crates/kuvo_engine/src/plan.rs`, `box/test/fixtures/todos`). Clicks and
 //! keys go through the window.
 
-use gpui::{Bounds, Entity, Focusable as _, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Focusable as _, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size};
 use kuvo::conversation::{ConversationView, PLAN_ENDS_AFTER, read_now};
 use kuvo::stand_in::{Replies, StandIn};
+use kuvo::todo_list::{DOCK_MAX_HEIGHT, ROW_HEIGHT};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
 use kuvo_box::follow::ConversationUpdate;
@@ -69,7 +70,49 @@ fn read_again(stand_in: &StandIn, view: &Entity<ConversationView>, cx: &mut Visu
 
 /// The dock rows drawn, in order (`plan-dock-item-<n>`).
 fn dock_rows(cx: &mut VisualTestContext) -> usize {
-    (0..10).take_while(|n| shown(cx, &format!("plan-dock-item-{n}"))).count()
+    (0..40).take_while(|n| shown(cx, &format!("plan-dock-item-{n}"))).count()
+}
+
+fn scroll_wheel(cx: &mut VisualTestContext, position: gpui::Point<Pixels>, delta_y: f32) {
+    cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), px(delta_y))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+}
+
+/// Adds enough messages to make the conversation behind the dock scrollable.
+fn fill_conversation(stand_in: &StandIn) {
+    for n in 0..24 {
+        let created = NOW - (30 - n) as f64 * 10_000.0;
+        stand_in.add_message(
+            HERE,
+            json!({
+                "type": "assistant",
+                "id": format!("msg_fill_{n}"),
+                "time": { "created": created, "completed": created + 1000.0 },
+                "agent": "build",
+                "finish": "stop",
+                "content": [{ "type": "text", "text": format!("Line {n} of the conversation behind the to-do card, with enough height to scroll.") }],
+            }),
+        );
+    }
+}
+
+/// A list of `total` items with `running` in progress (earlier ones done, later ones pending).
+fn states_at(total: usize, running: usize) -> Vec<&'static str> {
+    (0..total)
+        .map(|n| {
+            if n < running {
+                "done"
+            } else if n == running {
+                "in_progress"
+            } else {
+                "pending"
+            }
+        })
+        .collect()
 }
 
 /// A list as a box says it: `states` each item's (`done`, `in_progress`, `pending`), and how it's
@@ -153,16 +196,148 @@ fn a_click_on_its_header_or_cmd_shift_t_folds_the_dock_to_one_line(cx: &mut Test
 }
 
 #[gpui::test]
-fn a_long_list_draws_five_rows_and_counts_the_rest(cx: &mut TestAppContext) {
+fn three_six_and_thirty_item_lists_scroll_inside_without_moving_the_chat(cx: &mut TestAppContext) {
+    // 3 items: fits without scrolling, no scrollbar, no fade, no "+N more".
+    {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.set_running(HERE, true);
+        stand_in.set_plan(HERE, Some(plan(&["done", "in_progress", "pending"], true, "dock", false)));
+        let (_, view, cx) = open(cx, stand_in.clone());
+
+        assert_eq!(dock_rows(cx), 3);
+        assert!(!shown(cx, "plan-dock-more"), "the '+N more' line is gone");
+        assert!(!shown(cx, "plan-dock-scrollbar"), "short list needs no scrollbar");
+        assert!(!shown(cx, "plan-dock-fade-bottom"), "short list needs no fade");
+        let list = bounds(cx, "plan-dock-list").unwrap();
+        assert!((f32::from(list.size.height) - 3. * ROW_HEIGHT).abs() < 1., "height fits 3 rows: {:?}", list.size.height);
+        assert_eq!(view.read_with(cx, |view, _| view.plan_scroll_offset()), px(0.));
+    }
+
+    // 6 items: all 6 rows in the card, capped height, scrollbar + fade, wheel scrolls inside and
+    // never scrolls the conversation behind it.
+    {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        fill_conversation(&stand_in);
+        stand_in.set_running(HERE, true);
+        stand_in.set_plan(HERE, Some(plan(&states_at(6, 1), true, "dock", false)));
+        let (_, view, cx) = open(cx, stand_in.clone());
+
+        assert_eq!(dock_rows(cx), 6, "every item is in the open card");
+        assert!(!shown(cx, "plan-dock-more"), "the '+N more' line is gone");
+        assert!(shown(cx, "plan-dock-scrollbar"), "shows scrollbar");
+        assert!(shown(cx, "plan-dock-fade-bottom"), "shows fade when more below");
+        let list = bounds(cx, "plan-dock-list").unwrap();
+        assert!((f32::from(list.size.height) - DOCK_MAX_HEIGHT).abs() < 1., "capped height: {:?}", list.size.height);
+        let item5_before = bounds(cx, "plan-dock-item-5").unwrap();
+        assert!(item5_before.bottom() > list.bottom() + px(1.), "sixth item starts clipped at the bottom");
+
+        let chat_before = view.read_with(cx, |view, _| view.list().list_state().logical_scroll_top());
+        scroll_wheel(cx, list.center(), -80.);
+        assert!(view.read_with(cx, |view, _| view.plan_scroll_offset()) < px(0.), "wheel scrolled the dock");
+        let item5_after = bounds(cx, "plan-dock-item-5").unwrap();
+        assert!(item5_after.bottom() <= list.bottom() + px(1.), "sixth item scrolled fully into view");
+        assert!(!shown(cx, "plan-dock-fade-bottom"), "bottom fade clears at the end");
+        // Scrolling further past the bottom never scrolls the conversation behind it.
+        scroll_wheel(cx, list.center(), -400.);
+        scroll_wheel(cx, list.center(), 400.);
+        let chat_after = view.read_with(cx, |view, _| view.list().list_state().logical_scroll_top());
+        assert_eq!(chat_after, chat_before, "scrolling the dock never scrolls the conversation behind it");
+    }
+
+    // 30 items: opens with the running item and the done one before it in view; keyboard reaches
+    // the last item.
+    {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        fill_conversation(&stand_in);
+        stand_in.set_running(HERE, true);
+        stand_in.set_plan(HERE, Some(plan(&states_at(30, 10), true, "dock", false)));
+        let (_, view, cx) = open(cx, stand_in.clone());
+
+        assert_eq!(dock_rows(cx), 30, "every item is in the open card");
+        let list = bounds(cx, "plan-dock-list").unwrap();
+        let done_before = bounds(cx, "plan-dock-item-9").unwrap();
+        let running = bounds(cx, "plan-dock-item-10").unwrap();
+        assert!(done_before.top() >= list.top() - px(1.) && done_before.bottom() <= list.bottom() + px(1.), "done item before running is in view");
+        assert!(running.top() >= list.top() - px(1.) && running.bottom() <= list.bottom() + px(1.), "running item is in view");
+        assert!(shown(cx, "plan-dock-scrollbar") && shown(cx, "plan-dock-fade-bottom") && shown(cx, "plan-dock-fade-top"));
+
+        // Focus the list and reach the last item with the keyboard.
+        click(cx, "plan-dock-list");
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        let last = bounds(cx, "plan-dock-item-29").unwrap();
+        assert!(last.top() >= list.top() - px(1.) && last.bottom() <= list.bottom() + px(1.), "keyboard reached the last item");
+        assert!(!shown(cx, "plan-dock-fade-bottom"), "bottom fade clears at the end");
+
+        // Home returns to top; repeated PageDown / Down also reaches the last item.
+        cx.simulate_keystrokes("home");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.plan_scroll_offset()), px(0.));
+        for _ in 0..8 {
+            cx.simulate_keystrokes("pagedown");
+            cx.run_until_parked();
+        }
+        let last = bounds(cx, "plan-dock-item-29").unwrap();
+        assert!(last.top() >= list.top() - px(1.) && last.bottom() <= list.bottom() + px(1.), "pagedown reaches the last item");
+    }
+}
+
+#[gpui::test]
+fn the_list_follows_the_running_item_unless_scrolled_away_or_hovered(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_running(HERE, true);
-    stand_in.set_plan(HERE, Some(plan(&["in_progress", "pending", "pending", "pending", "pending", "pending", "pending"], true, "dock", false)));
-    let (_, _view, cx) = open(cx, stand_in.clone());
+    stand_in.set_plan(HERE, Some(plan(&states_at(30, 5), true, "dock", false)));
+    let (_, view, cx) = open(cx, stand_in.clone());
 
-    assert_eq!(dock_rows(cx), 5);
-    assert!(shown(cx, "plan-dock-more"));
-    let more = bounds(cx, "plan-dock-more").unwrap();
-    assert!(more.origin.y > bounds(cx, "plan-dock-item-4").unwrap().origin.y, "under the rows");
+    let list = bounds(cx, "plan-dock-list").unwrap();
+    let initial = view.read_with(cx, |view, _| view.plan_scroll_offset());
+    assert_eq!(initial, px(-4. * ROW_HEIGHT), "opens at item 4 (done before 5)");
+
+    // Running item advances to 8: follows automatically.
+    stand_in.set_plan(HERE, Some(plan(&states_at(30, 8), true, "dock", false)));
+    read_again(&stand_in, &view, cx);
+    let followed = view.read_with(cx, |view, _| view.plan_scroll_offset());
+    assert_eq!(followed, px(-7. * ROW_HEIGHT), "follows to item 7 (done before 8)");
+    let item7 = bounds(cx, "plan-dock-item-7").unwrap();
+    let item8 = bounds(cx, "plan-dock-item-8").unwrap();
+    assert!(item7.top() >= list.top() - px(1.) && item8.bottom() <= list.bottom() + px(1.));
+
+    // Pointer on the dock: running item advances to 10, list does NOT move.
+    cx.simulate_mouse_move(list.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    stand_in.set_plan(HERE, Some(plan(&states_at(30, 10), true, "dock", false)));
+    read_again(&stand_in, &view, cx);
+    assert_eq!(view.read_with(cx, |view, _| view.plan_scroll_offset()), followed, "stays put while hovered");
+
+    // Pointer moves away: next running-item change resumes following.
+    cx.simulate_mouse_move(point(px(10.), px(10.)), None, Modifiers::default());
+    cx.run_until_parked();
+    stand_in.set_plan(HERE, Some(plan(&states_at(30, 12), true, "dock", false)));
+    read_again(&stand_in, &view, cx);
+    let resumed = view.read_with(cx, |view, _| view.plan_scroll_offset());
+    assert_eq!(resumed, px(-11. * ROW_HEIGHT), "follows again once pointer leaves");
+
+    // User scrolls away: running item advances to 16, list stays where the user scrolled.
+    scroll_wheel(cx, list.center(), -200.);
+    let user_offset = view.read_with(cx, |view, _| view.plan_scroll_offset());
+    assert!((user_offset - resumed).abs() > px(10.), "user scrolled away");
+    // Move pointer off so only scrolled-away is pausing follow.
+    cx.simulate_mouse_move(point(px(10.), px(10.)), None, Modifiers::default());
+    cx.run_until_parked();
+    stand_in.set_plan(HERE, Some(plan(&states_at(30, 16), true, "dock", false)));
+    read_again(&stand_in, &view, cx);
+    assert_eq!(view.read_with(cx, |view, _| view.plan_scroll_offset()), user_offset, "does not follow while scrolled away");
+}
+
+#[gpui::test]
+fn a_finished_long_list_in_the_conversation_opens_every_item(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_plan(HERE, Some(plan(&["done"; 8], false, "row", false)));
+    let (_, _view, cx) = open(cx, stand_in.clone());
+    let row = row_of(&["done"; 8]);
+    assert!(shown(cx, &row));
+    click(cx, &row);
+    assert!((0..8).all(|n| shown(cx, &format!("{row}-item-{n}"))), "every finished item opens, none cut off");
 }
 
 #[gpui::test]

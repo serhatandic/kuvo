@@ -712,8 +712,7 @@ OpenCode's `todowrite`, Gemini's `write_todos`, Cursor's `todo_write`) and Kuvo'
 - `items`: `{title, active, state, blocked?}`, `state` one of `pending`, `in_progress`, `done`. A
   blocked item is drawn pending, with `blockedWord` after its words. Nothing is under way once
   the turn stops, fails or asks you something.
-- `shows`: `dock` (over the composer, `title` as its header, `items[from..to]` as its rows, `more`
-  under them) or `row` (one row in the transcript after the message `at`, in `row`'s words, that
+- `shows`: `dock` (over the composer, `title` as its header, every item in a scrollable list) or `row` (one row in the transcript after the message `at`, in `row`'s words, that
   opens to the list; `ended` when every item is done). Never both. A client that saw the list end
   may keep the dock a few seconds first.
 - `stale`: offer a × that sends `POST kuvo/agents/api/session/<id>/plan/dismiss {plan: id}`.
