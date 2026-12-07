@@ -106,6 +106,19 @@ impl Store {
         Ok((identity, true))
     }
 
+    /// The UTC day (`YYYY-MM-DD`) this computer's `identity.json` was made, when it exists and
+    /// its timestamp can be read.
+    pub fn identity_created_day(&self) -> Option<String> {
+        let meta = fs::metadata(self.path("identity.json")).ok()?;
+        let at = match (meta.created().ok(), meta.modified().ok()) {
+            (Some(created), Some(modified)) => created.min(modified),
+            (Some(at), None) | (None, Some(at)) => at,
+            (None, None) => return None,
+        };
+        let ms = u64::try_from(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis()).ok()?;
+        Some(utc_day_from_ms(ms))
+    }
+
     pub fn local(&self) -> Local {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -253,5 +266,81 @@ pub fn trim_queue(queue: &mut Vec<Outgoing>, now: u64) {
     let mut total: usize = queue.iter().map(Outgoing::size).sum();
     while total > QUEUE_BYTES && !queue.is_empty() {
         total -= queue.remove(0).size();
+    }
+}
+
+/// UTC calendar date (`YYYY-MM-DD`) for `ms` milliseconds since the Unix epoch.
+pub fn utc_day_from_ms(ms: u64) -> String {
+    let z = (ms / DAY_MS) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Today's UTC date (`YYYY-MM-DD`).
+pub fn today_utc() -> String {
+    utc_day_from_ms(crate::send::now_ms())
+}
+
+/// Parse a strict `YYYY-MM-DD` UTC date into whole days since 1970-01-01. Rejects timestamps,
+/// non-dates and invalid calendar days (e.g. Feb 29 on a non-leap year).
+pub fn parse_utc_day(day: &str) -> Option<i64> {
+    let bytes = day.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let y: i64 = day[0..4].parse().ok()?;
+    let m: u32 = day[5..7].parse().ok()?;
+    let d: u32 = day[8..10].parse().ok()?;
+    if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || d == 0 {
+        return None;
+    }
+    let y_adj = if m <= 2 { y - 1 } else { y };
+    let era = y_adj.div_euclid(400);
+    let yoe = y_adj.rem_euclid(400) as u64;
+    let mp = if m > 2 { m - 3 } else { m + 9 } as u64;
+    let doy = (153 * mp + 2) / 5 + u64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    let round = utc_day_from_ms(u64::try_from(days).ok()?.checked_mul(DAY_MS)?);
+    (round == day).then_some(days)
+}
+
+/// Whole weeks elapsed from a `YYYY-MM-DD` UTC date to `now_ms`. Returns `None` when the date is
+/// invalid or lies after `now_ms`'s UTC day.
+pub fn whole_weeks_since(created_day: &str, now_ms: u64) -> Option<u64> {
+    let start = parse_utc_day(created_day)?;
+    let today = (now_ms / DAY_MS) as i64;
+    let days = u64::try_from(today.checked_sub(start)?).ok()?;
+    Some(days / 7)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utc_day_and_whole_weeks_handle_calendar_boundaries_and_reject_bad_dates() {
+        assert_eq!(utc_day_from_ms(0), "1970-01-01");
+        assert_eq!(parse_utc_day("1970-01-01"), Some(0));
+        assert_eq!(parse_utc_day("2024-02-29"), Some(19_782));
+        assert_eq!(utc_day_from_ms(19_782 * DAY_MS), "2024-02-29");
+        assert_eq!(parse_utc_day("2026-02-29"), None);
+        assert_eq!(parse_utc_day("2026-12-07T00:00:00Z"), None);
+        assert_eq!(parse_utc_day("2026-13-01"), None);
+
+        let start = parse_utc_day("2026-11-09").unwrap() as u64 * DAY_MS;
+        assert_eq!(whole_weeks_since("2026-11-09", start), Some(0));
+        assert_eq!(whole_weeks_since("2026-11-09", start + 6 * DAY_MS), Some(0));
+        assert_eq!(whole_weeks_since("2026-11-09", start + 7 * DAY_MS), Some(1));
+        assert_eq!(whole_weeks_since("2026-11-09", start + 28 * DAY_MS), Some(4));
+        assert_eq!(whole_weeks_since("2026-11-09", start - DAY_MS), None);
     }
 }

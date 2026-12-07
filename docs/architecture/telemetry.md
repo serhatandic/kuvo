@@ -94,12 +94,18 @@ limits. That costs us some noise in the totals, never anyone's data. The server 
   else it's yours.
 - **Stalls** name Kuvo's own steps under way (`kuvo_telemetry::steps`): handling a route,
   starting a turn, taking its snapshot, the setup's owner, a round of wake-ups.
-- **The switch** is the setup's (`setupAnalytics`: on or off, the note shown, and the setup's random ID), kept
+- **The switch** is the setup's (`setupAnalytics`: on or off, the note shown, the setup's random ID,
+  and the UTC date `setupSince` that ID was made — date only, never a time), kept
   the way the time zone is. Any computer can change it: a member passes the change to the main
   computer as a forwarded act. A computer whose release doesn't read the kind (it doesn't
   advertise `analytics`) is sent the replica without it, since a released one drops a whole
-  replica holding a kind it doesn't know; readers here skip kinds they don't know. Until the
-  setup's value reaches a computer, its own switch (`run/analytics/switch.json`) holds; turning
+  replica holding a kind it doesn't know; readers here skip kinds they don't know, and older boxes
+  that know `setupAnalytics` skip fields added later (`setupSince`). Setups from before
+  `setupSince` existed have no date until the main computer first runs a newer version and sets it
+  from when its `run/analytics/identity.json` was made (or today if unreadable); computers without
+  the date yet omit `setup_weeks` on `daily_summary` (never 0). Joining another setup adopts that
+  setup's date, and standalone computers outside a setup use their own `identity.json` date. Until
+  the setup's value reaches a computer, its own switch (`run/analytics/switch.json`) holds; turning
   it off always works there first. Missing is on; unreadable is off.
 - **A pending "off":** turning it off on a computer is kept there as pending (`pendingOff` in
   `switch.json`) until the setup has it, so an "off" made while the main computer can't be

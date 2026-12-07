@@ -165,6 +165,8 @@ numbers! {
     Percent(f64) "percent of one core" 25_600.0;
     /// How long Kuvo had been running.
     Minutes(u64) "minutes" 527_040;
+    /// Whole weeks since the setup's random ID was made.
+    Weeks(u64) "weeks" 520;
 }
 
 impl Prop for bool {

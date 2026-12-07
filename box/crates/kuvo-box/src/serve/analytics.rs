@@ -107,13 +107,15 @@ fn switch_of(shared: SharedAnalytics) -> SetupSwitch {
             enabled: kept.enabled,
             noted: kept.noted,
             setup_id: kept.setup_id,
+            setup_since: kept.setup_since,
             revision: kept.revision,
         },
         SharedAnalytics::Unreadable => SetupSwitch::Unreadable,
     }
 }
 
-/// This computer's own switch, offered to the setup where it has no value yet.
+/// This computer's own switch, offered to the setup where it has no value yet (or when the main
+/// computer backfills the setup's date for a setup created before `setupSince` existed).
 fn local(analytics: &Analytics) -> SetupAnalytics {
     let status = analytics.status();
     let setup_id = status
@@ -121,7 +123,13 @@ fn local(analytics: &Analytics) -> SetupAnalytics {
         .map(|identity| identity.setup)
         .or_else(|| kuvo_telemetry::store::random_id().ok())
         .unwrap_or_default();
-    SetupAnalytics { enabled: status.enabled, noted: status.noted, setup_id, revision: 0 }
+    let setup_since = Some(
+        analytics
+            .store()
+            .identity_created_day()
+            .unwrap_or_else(kuvo_telemetry::store::today_utc),
+    );
+    SetupAnalytics { enabled: status.enabled, noted: status.noted, setup_id, setup_since, revision: 0 }
 }
 
 /// How soon a pending "off" is passed to the main computer again after it couldn't take it, at
@@ -251,9 +259,15 @@ pub(super) fn follow(analytics: Analytics, mut setup: SetupHandle) -> tokio::tas
         let mut seen = setup.analytics();
         let mut logged: Option<u64> = None;
         loop {
-            // A note shown here before the setup kept a value: the setup takes it (on the main
-            // computer; a member waits for the main's value).
-            if setup.analytics() == SharedAnalytics::Local && analytics.status().noted {
+            // A note shown here before the setup kept a value, or an older setup value without
+            // `setupSince`: the main computer fills it in (a member is a local no-op here and waits
+            // for the main's value).
+            let needs_setup_value = match setup.analytics() {
+                SharedAnalytics::Local => analytics.status().noted,
+                SharedAnalytics::Kept(kept) => kept.setup_since.is_none(),
+                SharedAnalytics::Unreadable => false,
+            };
+            if needs_setup_value {
                 let _ = setup.change_analytics(None, false, local(&analytics)).await;
             }
             analytics.setup_switch(switch_of(setup.analytics()));
@@ -771,5 +785,33 @@ mod tests {
         assert_eq!(steps[0]["properties"]["step"], "health_failed");
         assert_eq!(steps[0]["properties"]["from_version"], "0.8.0-beta.61");
         assert_eq!(steps[0]["properties"]["to_version"], "0.8.0-beta.62");
+    }
+
+    #[tokio::test]
+    async fn local_setup_since_reads_identity_file_date_else_today() {
+        let (_events, url) = capture_server().await;
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("run/analytics");
+        let (analytics, _) = Analytics::start(folder.clone(), test_config(&url));
+
+        // Before identity.json exists: falls back to today (UTC YYYY-MM-DD).
+        assert_eq!(local(&analytics).setup_since, Some(kuvo_telemetry::store::today_utc()));
+
+        // When identity.json exists with an older date: reads that date.
+        analytics.store().identity().unwrap();
+        let day = "2026-10-05";
+        let ts = std::time::UNIX_EPOCH
+            + std::time::Duration::from_millis(
+                kuvo_telemetry::store::parse_utc_day(day).unwrap() as u64
+                    * kuvo_telemetry::store::DAY_MS
+                    + 3_600_000,
+            );
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(folder.join("identity.json"))
+            .unwrap()
+            .set_modified(ts)
+            .unwrap();
+        assert_eq!(local(&analytics).setup_since, Some(day.into()));
     }
 }

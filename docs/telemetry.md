@@ -141,6 +141,7 @@ Once a day: memory and processor use, pauses and counts.
 | `tool_calls` | a count, 0 to 10000000 |
 | `routines` | a count, 0 to 10000000 |
 | `notifications` | a count, 0 to 10000000 |
+| `setup_weeks` | weeks, 0 to 520 |
 
 ### `daily_inventory`
 

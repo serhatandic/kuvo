@@ -66,7 +66,8 @@ pub enum SetupSwitch {
     /// Outside a setup, or not reached here yet: this computer's own holds.
     Local,
     /// `revision`: which of the main computer's changes to the setup's value this is.
-    Kept { enabled: bool, noted: bool, setup_id: String, revision: u64 },
+    /// `setup_since`: the UTC date (`YYYY-MM-DD`) the setup's random ID was made, when known.
+    Kept { enabled: bool, noted: bool, setup_id: String, setup_since: Option<String>, revision: u64 },
     Unreadable,
 }
 
@@ -731,19 +732,29 @@ impl Sender {
     /// Once a day: the summary and the inventory, then a fresh day.
     async fn day(&mut self) {
         let daily = std::mem::take(&mut self.daily);
-        let day = Duration::from_millis(now_ms().saturating_sub(daily.last));
-        self.daily.last = now_ms();
+        let now = now_ms();
+        let day = Duration::from_millis(now.saturating_sub(daily.last));
+        self.daily.last = now;
         if !self.sending() {
             return;
         }
         let _ = self.store.keep_daily(&self.daily);
-        use crate::values::{Count, Mb, Percent};
+        use crate::values::{Count, Mb, Percent, Weeks};
         let mut memory = daily.memory_mb.clone();
         memory.sort_unstable();
         let mut cpu = daily.cpu_percent.clone();
         cpu.sort_by(f64::total_cmp);
         let count = |key: &str| Count::new(daily.counts.get(key).copied().unwrap_or(0));
         let pauses = |i: usize| Count::new(daily.pauses[i]);
+        let setup_since = match &self.setup {
+            SetupSwitch::Kept { setup_since, .. } => setup_since.clone(),
+            SetupSwitch::Local => self.store.identity_created_day(),
+            SetupSwitch::Unreadable => None,
+        };
+        let setup_weeks = setup_since
+            .as_deref()
+            .and_then(|date| store::whole_weeks_since(date, now))
+            .and_then(Weeks::new);
         let summary = catalog::DailySummary {
             memory_mb_median: memory.get(memory.len() / 2).copied().and_then(Mb::new),
             memory_mb_max: memory.last().copied().and_then(Mb::new),
@@ -761,6 +772,7 @@ impl Sender {
             tool_calls: count("tool_calls"),
             routines: count("routines"),
             notifications: count("notifications"),
+            setup_weeks,
         };
         let mut events = vec![Event::from(summary)];
         if let Some(read) = self.inventory.clone() {
