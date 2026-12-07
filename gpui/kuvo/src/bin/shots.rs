@@ -1188,6 +1188,33 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-vault-import-why", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_import_why) },
     Screen { slug: "settings-vault-import-denied", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault-narrow", width: 760., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    // The Vault page (#5656): each approved picture as the app draws it, then states beyond them.
+    Screen { slug: "vault6-01-three-items", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-02-twenty-four-items", width: 1280.0, height: 2900.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-03-empty", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-04-add-menu", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-05-add-api-key", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-06-add-api-key-from-ask", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-07-who-can-use-only-some", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-08-add-file", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-09-add-note", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-10-import-choose", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-11-import-pick", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-12-import-done", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-13-import-encrypted", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-14-backup-password", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-15-backup-done", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-16-restore-password-wrong", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-17-restore-preview", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-18-restore-done", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-x-two-hundred", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-x-narrow", width: 760.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-x-long-names", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-x-file-too-big", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-x-file-empty", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-x-import-refused", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-x-backup-shown", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-x-mismatch", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "market-servers-narrow", width: 760., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_list) },
     // Settings › Agents (`kuvo/settings/agents`), as the real box answered it: the built-in agents
     // and yours with how each is used, Claude Code's to import, one's editor and New Agent's.
@@ -2986,6 +3013,155 @@ fn vault_add(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
             sheet.set_text("username", "me@example.com", cx);
             sheet.set_text("password", "abc", cx);
         });
+    }
+}
+/// The Vault page's form for `action` on `row` (Add…'s kinds among them), opened as a click would.
+fn vault6_form(w: &mut Workspace, row: &str, action: &str, window: &mut Window, cx: &mut Context<Workspace>) -> Option<gpui::Entity<kuvo::settings::form::FormSheet>> {
+    let view = settings(w, "vault", window, cx);
+    let row = w.client().settings_page("vault").ok()?.row(row)?.clone();
+    let found = row.actions.iter().chain(&row.add).chain(row.add.iter().flat_map(|add| &add.menu)).chain(&row.empty_actions).find(|each| each.id == action)?.clone();
+    let form = found.form.clone()?;
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("vault", &row), action: found.id.clone(), form: form.into() }, cx));
+    view.read(cx).form().cloned()
+}
+
+/// The Vault's own sheet, opened on this computer (import, backup, restore).
+fn vault6_sheet(w: &mut Workspace, which: Option<kuvo::settings::vault_sheets::Which>, window: &mut Window, cx: &mut Context<Workspace>) -> Option<gpui::Entity<kuvo::settings::vault_sheets::VaultSheet>> {
+    let view = settings(w, "vault", window, cx);
+    if let Some(which) = which {
+        let client = view.read(cx).client().cloned()?;
+        // (A made-up backup of 24 KB in a Documents folder of the shots' own, read for its size.)
+        let chosen = matches!(which, kuvo::settings::vault_sheets::Which::Restore).then(|| {
+            let path = std::env::temp_dir().join("kuvo-shots-vault6/Documents/kuvo-vault-2026-12-07.kuvobackup");
+            if let Some(folder) = path.parent() {
+                let _ = std::fs::create_dir_all(folder);
+            }
+            let _ = std::fs::write(&path, vec![7u8; 24 * 1024]);
+            path
+        });
+        view.update(cx, |view, cx| view.show_vault_sheet(client, which, chosen, cx));
+    }
+    view.read(cx).vault_sheet().cloned()
+}
+
+/// Step `step` toward the Vault picture `shot`; whether there's another after it.
+fn vault6_then(shot: &str, step: usize, w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> bool {
+    use kuvo::settings::vault_sheets::Which;
+    let n = shot.split('-').next().unwrap_or_default();
+    match (n, step) {
+        ("05" | "07", 1) => {
+            if let Some(form) = vault6_form(w, "items", "add-key", window, cx) {
+                form.update(cx, |form, cx| {
+                    form.set_text("name", "Stripe Live", cx);
+                    form.set_text("value", "sk_live_made_up_0000000000004xK9", cx);
+                    if shot == "07-who-can-use-only-some" {
+                        form.pick("who", serde_json::json!("some"), cx);
+                        form.toggle_many("bots", "bot_mira", cx);
+                        form.toggle_many("bots", "bot_captain", cx);
+                    }
+                });
+            }
+            false
+        }
+        ("06", 1) => {
+            if let Some(form) = vault6_form(w, "ask-q_herald0001", "give", window, cx) {
+                form.update(cx, |form, cx| form.set_text("value", "sk-made-up-0000000000herald", cx));
+            }
+            false
+        }
+        ("08" | "x", 1) if matches!(shot, "08-add-file" | "x-file-too-big" | "x-file-empty") => {
+            if let Some(form) = vault6_form(w, "items", "add-file", window, cx) {
+                form.update(cx, |form, cx| match shot {
+                    "x-file-too-big" => form.chose_file("file", "staging-dump.sql", vec![7u8; 720_000], cx),
+                    "x-file-empty" => form.chose_file("file", "empty.env", Vec::new(), cx),
+                    _ => form.chose_file("file", "staging.env", b"API_URL=https://staging.example\nMADE_UP=1\n".repeat(12), cx),
+                });
+            }
+            false
+        }
+        ("09", 1) => {
+            if let Some(form) = vault6_form(w, "items", "add-note", window, cx) {
+                form.update(cx, |form, cx| {
+                    form.set_text("name", "GitHub Recovery Codes", cx);
+                    form.set_text("text", "8a4c-91f0  2b7e-55d1\n0c3f-a8e2  6d19-f4b7\n93ae-1c60  e7d2-0b45", cx);
+                    form.pick("onlyHere", serde_json::json!(true), cx);
+                });
+            }
+            false
+        }
+        ("10" | "11" | "12" | "13" | "x", 1) if !matches!(shot, "x-two-hundred" | "x-narrow" | "x-long-names" | "x-mismatch" | "x-backup-shown") => {
+            vault6_sheet(w, Some(Which::Import), window, cx);
+            shot != "10-import-choose"
+        }
+        ("11" | "12" | "13" | "x", 2) => {
+            let path = match shot {
+                "13-import-encrypted" => "/made-up/bitwarden-encrypted.json",
+                "x-import-refused" => "/made-up/broken-export.txt",
+                _ => "/made-up/1Password-export.1pux",
+            };
+            if let Some(sheet) = vault6_sheet(w, None, window, cx) {
+                sheet.update(cx, |sheet, cx| sheet.read_export(path.into(), cx));
+            }
+            matches!(n, "11" | "12")
+        }
+        ("11" | "12", 3) => {
+            if let Some(sheet) = vault6_sheet(w, None, window, cx) {
+                sheet.update(cx, |sheet, cx| {
+                    for id in ["i_cloudflare", "i_figma", "i_linear", "i_namecheap", "i_oldstaging", "i_posthog", "i_stripe"] {
+                        sheet.tick(id, cx);
+                    }
+                });
+            }
+            n == "12"
+        }
+        ("12", 4) => {
+            if let Some(sheet) = vault6_sheet(w, None, window, cx) {
+                sheet.update(cx, |sheet, cx| sheet.press(cx));
+            }
+            false
+        }
+        ("14" | "15" | "x", 1) if matches!(shot, "14-backup-password" | "15-backup-done" | "x-mismatch" | "x-backup-shown") => {
+            if let Some(sheet) = vault6_sheet(w, Some(Which::Backup), window, cx) {
+                sheet.update(cx, |sheet, cx| {
+                    sheet.type_in("password", "made-up horse battery", cx);
+                    sheet.type_in("confirm", if shot == "x-mismatch" { "made-up horse batter" } else { "made-up horse battery" }, cx);
+                    if shot == "x-mismatch" {
+                        sheet.press(cx);
+                    }
+                    if shot == "x-backup-shown" {
+                        sheet.show_or_hide(cx);
+                    }
+                });
+            }
+            n == "15"
+        }
+        ("15", 2) => {
+            if let Some(sheet) = vault6_sheet(w, None, window, cx) {
+                sheet.update(cx, |sheet, cx| sheet.save_at("/made-up/Documents/kuvo-vault-2026-12-07.kuvobackup".into(), "made-up horse battery".into(), cx));
+            }
+            false
+        }
+        ("16" | "17" | "18", 1) => {
+            vault6_sheet(w, Some(Which::Restore), window, cx);
+            true
+        }
+        ("16" | "17" | "18", 2) => {
+            if let Some(sheet) = vault6_sheet(w, None, window, cx) {
+                let password = if n == "16" { "made-up horse batery" } else { kuvo::stand_in::settings::vault::BACKUP_PASSWORD };
+                sheet.update(cx, |sheet, cx| {
+                    sheet.type_in("password", password, cx);
+                    sheet.press(cx);
+                });
+            }
+            n == "18"
+        }
+        ("18", 3) => {
+            if let Some(sheet) = vault6_sheet(w, None, window, cx) {
+                sheet.update(cx, |sheet, cx| sheet.press(cx));
+            }
+            false
+        }
+        _ => false,
     }
 }
 /// A server's sign-in the box leads, under way.
@@ -5359,6 +5535,22 @@ fn main() -> anyhow::Result<()> {
                     }
                 });
             }
+            if let Some(shot) = screen.slug.strip_prefix("vault6-") {
+                stand_in.show_vault();
+                let which = match shot {
+                    "02-twenty-four-items" | "06-add-api-key-from-ask" => "many",
+                    "03-empty" => "empty",
+                    _ => "three",
+                };
+                stand_in.with_vault(|vault| {
+                    vault.drawn(which);
+                    match shot {
+                        "x-two-hundred" => vault.with_items(197),
+                        "x-long-names" | "x-narrow" => vault.with_items(3),
+                        _ => {}
+                    }
+                });
+            }
             if screen.slug == "compaction-running" { stand_in.running_compaction(); }
             if screen.slug == "activity-foreground-command" {
                 stand_in.set_background("ses_signup", serde_json::json!({
@@ -6325,6 +6517,20 @@ fn main() -> anyhow::Result<()> {
                 });
             })?;
             cx.run_until_parked();
+            // The Vault page's pictures (#5656): the steps that lead to each, each read in turn.
+            if let Some(shot) = screen.slug.strip_prefix("vault6-") {
+                for step in 1..10 {
+                    let mut more = false;
+                    cx.update_window(any, |root, window, cx| {
+                        let workspace = root.downcast::<Workspace>().expect("the workspace");
+                        workspace.update(cx, |w, cx| more = vault6_then(shot, step, w, window, cx));
+                    })?;
+                    cx.run_until_parked();
+                    if !more {
+                        break;
+                    }
+                }
+            }
             if let Some(step) = screen.slug.strip_prefix("todo5627-").or_else(|| screen.slug.strip_prefix("todo5675-")) {
                 let reader = BoxClient::new(agents.clone());
                 cx.update_window(any, |root, _, cx| {
@@ -6646,6 +6852,8 @@ fn main() -> anyhow::Result<()> {
                 "remove993-menu" => Some(gpui::point(px(1126.), px(542.))),
                 // Appearance › Light theme: its menu (#5268).
                 "themes1202-trying" => Some(gpui::point(px(1037.), px(267.))),
+                // The Vault's Add… (#5656).
+                "vault6-04-add-menu" => Some(gpui::point(px(1128.), px(191.))),
                 _ => None,
             } {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};

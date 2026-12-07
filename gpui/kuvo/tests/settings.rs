@@ -3400,3 +3400,315 @@ fn an_edit_on_another_computers_old_data_is_refused_and_the_page_refreshes(cx: &
     assert_ne!(sent[0]["was"], sent[1]["was"]);
     assert_eq!(sent[1]["value"], json!(true));
 }
+
+// MARK: The Vault page (#5656): one list of items, Add… for each kind with who may use it chosen
+// as it's added, and import, backup and restore in sheets of their own on the computer whose Vault
+// it is. The box says what each row shows; these tests look at what the app draws and sends.
+
+/// A computer whose box draws the whole Vault page, as `which` (`three`, `many`, `empty`).
+fn vault_page<'a>(cx: &'a mut TestAppContext, which: &str) -> (StandIn, Entity<Workspace>, &'a mut VisualTestContext, Entity<SettingsView>) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.with_vault(|vault| vault.drawn(which));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    cx.simulate_resize(size(px(1280.), px(3000.)));
+    let view = section(&workspace, cx, "vault");
+    (stand_in, workspace, cx, view)
+}
+
+/// What the stand-in's Vault was sent, in order: the row, the action, its values.
+fn vault_sends(stand_in: &StandIn) -> Vec<(String, String, serde_json::Value)> {
+    stand_in.with_vault(|vault| vault.sent.clone())
+}
+
+#[gpui::test]
+fn the_vault_lists_its_items_in_one_list_with_only_what_isnt_the_default(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx, view) = vault_page(cx, "three");
+    let rows = view.read_with(cx, |view, _| view.page_rows());
+    let items: Vec<&String> = rows.iter().filter(|key| key.starts_with("row-item-")).collect();
+    assert_eq!(items, ["row-item-v_github0001", "row-item-v_deploy0001", "row-item-v_openai0001"]);
+    // Each its kind's icon, its one quiet line, and only what isn't as usual.
+    assert!(shown(cx, "row-item-v_github0001-icon") && shown(cx, "row-item-v_openai0001-icon"));
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-item-v_github0001")).as_deref(), Some("github.com · octo@example.com"));
+    assert!(!shown(cx, "row-item-v_github0001-tags") && shown(cx, "row-item-v_openai0001-tags"));
+    // Three items: neither a search nor filters, and no count.
+    assert!(!shown(cx, "row-items-field") && !shown(cx, "row-items-chip-0") && !shown(cx, "row-items-heading-count"));
+    // Integration tokens: one folded line, opened to show where each is kept.
+    assert!(shown(cx, "row-integration-tokens") && !shown(cx, "row-integration-github-k1"));
+    click(cx, "row-integration-tokens");
+    assert!(shown(cx, "row-integration-github-k1"));
+    // Backup: one row, its two buttons.
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-backup")).as_deref(), Some("Last backup: Nov 28"));
+    assert!(shown(cx, "row-backup-restore") && shown(cx, "row-backup-back-up"));
+    // Add…: a menu of the kinds, then importing.
+    click(cx, "row-items-heading-add");
+    for kind in ["Sign-in", "API Key", "SSH Key", "File", "Note", "Import from a Password Manager…"] {
+        assert!(shown(cx, &format!("menu-item-{kind}")), "{kind} in Add…");
+    }
+}
+
+#[gpui::test]
+fn many_items_are_counted_filtered_and_searched_and_what_waits_shows_its_bot(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx, view) = vault_page(cx, "many");
+    let items = |view: &Entity<SettingsView>, cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.page_rows().into_iter().filter(|key| key.starts_with("row-item-")).count());
+    assert_eq!(items(&view, cx), 24);
+    assert!(shown(cx, "row-items-heading-count"));
+    // Files only.
+    click(cx, "row-items-chip-4");
+    assert_eq!(items(&view, cx), 3);
+    click(cx, "row-items-chip-0");
+    assert_eq!(items(&view, cx), 24);
+    // Searched.
+    click(cx, "row-items-field");
+    cx.simulate_input("stripe");
+    assert_eq!(items(&view, cx), 2);
+    // What waits for you, each with its bot's face; a refused token said on the folded line.
+    assert!(shown(cx, "row-ask-q_herald0001-face") && shown(cx, "row-ask-q_herald0001-give"));
+    assert!(shown(cx, "row-paused-bot_ranger-let-go-on"));
+    assert!(shown(cx, "row-integration-tokens-badge"));
+}
+
+#[gpui::test]
+fn an_empty_vault_says_what_its_for_and_offers_add_import_and_restore(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx, view) = vault_page(cx, "empty");
+    assert!(view.read_with(cx, |view, _| view.row_detail("row-items-empty")).is_some_and(|words| words.starts_with("Keep website sign-ins, API keys")));
+    assert!(shown(cx, "row-items-empty-add") && shown(cx, "row-items-empty-import-from-a-password-manager") && shown(cx, "row-items-empty-restore-a-backup"));
+    assert!(!shown(cx, "row-backup"), "nothing to back up yet");
+    assert!(!shown(cx, "row-items-heading-add"), "one Add…: the first step's");
+}
+
+#[gpui::test]
+fn an_api_key_is_added_for_my_bots_by_default(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx, view) = vault_page(cx, "three");
+    click(cx, "row-items-heading-add");
+    click(cx, "menu-item-API Key");
+    assert!(shown(cx, "settings-form") && shown(cx, "settings-form-who-bots"));
+    assert!(!shown(cx, "settings-form-bots-picks"), "My Bots: no faces to pick");
+    click(cx, "settings-form-name-field");
+    cx.simulate_input("RESEND_API_KEY");
+    click(cx, "settings-form-value-field");
+    cx.simulate_input("re_made_up_0001");
+    // Each check got the key as dots.
+    assert!(stand_in.with_vault(|vault| vault.checked.iter().all(|values| values["value"].as_str().is_none_or(|sent| sent.chars().all(|letter| letter == '•')))));
+    click(cx, "settings-form-submit");
+    let sent = vault_sends(&stand_in);
+    assert_eq!((sent[0].0.as_str(), sent[0].1.as_str()), ("items", "add-key"));
+    assert_eq!((sent[0].2["who"].as_str(), sent[0].2["value"].as_str()), (Some("bots"), Some("re_made_up_0001")));
+    assert!(!shown(cx, "settings-form"));
+    assert!(view.read_with(cx, |view, _| view.page_rows()).iter().any(|key| view.read_with(cx, |view, _| view.row_detail(key)).is_some() && key.starts_with("row-item-v_added")));
+}
+
+#[gpui::test]
+fn a_key_can_be_added_for_only_some_bots_by_their_faces(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx, _view) = vault_page(cx, "three");
+    click(cx, "row-items-heading-add");
+    click(cx, "menu-item-API Key");
+    click(cx, "settings-form-name-field");
+    cx.simulate_input("Stripe Live");
+    click(cx, "settings-form-value-field");
+    cx.simulate_input("sk_live_made_up_4xK9");
+    click(cx, "settings-form-who-some");
+    assert!(shown(cx, "settings-form-bots-picks"));
+    // None picked yet: it can't be saved.
+    click(cx, "settings-form-submit");
+    assert!(vault_sends(&stand_in).is_empty());
+    click(cx, "settings-form-bots-bot_mira");
+    click(cx, "settings-form-bots-bot_captain");
+    click(cx, "settings-form-submit");
+    let sent = vault_sends(&stand_in);
+    assert_eq!(sent[0].2["who"], json!("some"));
+    assert_eq!(sent[0].2["bots"], json!(["bot_mira", "bot_captain"]));
+}
+
+#[gpui::test]
+fn give_on_a_bots_ask_opens_the_key_sheet_with_its_name_and_only_that_bot(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx, view) = vault_page(cx, "many");
+    click(cx, "row-ask-q_herald0001-give");
+    assert!(shown(cx, "settings-form-from"), "who asked, under its title");
+    assert_eq!(form_text(&view, cx, "name").as_deref(), Some("OPENAI_API_KEY"));
+    let values = view.read_with(cx, |view, cx| view.form().map(|form| form.read(cx).values(cx))).unwrap();
+    assert_eq!((values["who"].clone(), values["bots"].clone()), (json!("some"), json!(["bot_herald"])));
+    click(cx, "settings-form-value-field");
+    cx.simulate_input("sk-made-up-herald");
+    click(cx, "settings-form-submit");
+    let sent = vault_sends(&stand_in);
+    assert_eq!((sent[0].0.as_str(), sent[0].1.as_str()), ("ask-q_herald0001", "give"));
+    assert!(!shown(cx, "row-ask-q_herald0001"), "given: it waits no more");
+}
+
+#[gpui::test]
+fn a_file_is_added_named_for_itself_and_one_too_big_or_empty_is_said_before_save(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx, view) = vault_page(cx, "three");
+    click(cx, "row-items-heading-add");
+    click(cx, "menu-item-File");
+    let form = view.read_with(cx, |view, _| view.form().cloned()).unwrap();
+    let staging = b"API_URL=https://staging.example\n".to_vec();
+    form.update(cx, |form, cx| form.chose_file("file", "staging.env", staging.clone(), cx));
+    cx.run_until_parked();
+    assert_eq!(form_text(&view, cx, "name").as_deref(), Some("staging.env"), "named for its file");
+    form.update(cx, |form, cx| form.chose_file("file", "too-big.bin", vec![7u8; 720_000], cx));
+    assert!(form_words(&view, cx).contains(&("file".into(), "That file is too big for the Vault (at most about 700 KB).".into())));
+    form.update(cx, |form, cx| form.chose_file("file", "empty.txt", Vec::new(), cx));
+    assert!(form_words(&view, cx).contains(&("file".into(), "That file is empty.".into())));
+    form.update(cx, |form, cx| form.chose_file("file", "staging.env", staging, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "settings-form-file-choose"), "Replace… on its card");
+    click(cx, "settings-form-submit");
+    let sent = vault_sends(&stand_in);
+    assert_eq!(sent[0].1, "add-file");
+    assert_eq!(sent[0].2["file"]["name"], json!("staging.env"));
+}
+
+#[gpui::test]
+fn a_note_is_added_with_its_text_kept_only_here(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx, _view) = vault_page(cx, "three");
+    click(cx, "row-items-heading-add");
+    click(cx, "menu-item-Note");
+    assert!(shown(cx, "settings-form-line"));
+    click(cx, "settings-form-name-field");
+    cx.simulate_input("GitHub Recovery Codes");
+    click(cx, "settings-form-text-field");
+    cx.simulate_input("8a4c-91f0");
+    click(cx, "settings-form-onlyHere-switch");
+    click(cx, "settings-form-submit");
+    let sent = vault_sends(&stand_in);
+    assert_eq!((sent[0].1.as_str(), sent[0].2["text"].as_str(), sent[0].2["onlyHere"].as_bool()), ("add-note", Some("8a4c-91f0"), Some(true)));
+}
+
+/// A click outside a sheet with something typed in it doesn't throw it away; one with nothing
+/// typed goes.
+#[gpui::test]
+fn a_click_outside_a_sheet_keeps_what_was_typed(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx, _view) = vault_page(cx, "three");
+    click(cx, "row-items-heading-add");
+    click(cx, "menu-item-API Key");
+    cx.simulate_click(gpui::point(px(1240.), px(1500.)), Modifiers::default());
+    cx.run_until_parked();
+    assert!(!shown(cx, "settings-form"), "nothing typed: it goes");
+    click(cx, "row-items-heading-add");
+    click(cx, "menu-item-API Key");
+    click(cx, "settings-form-name-field");
+    cx.simulate_input("OPENAI_API_KEY");
+    cx.simulate_click(gpui::point(px(1240.), px(1500.)), Modifiers::default());
+    cx.run_until_parked();
+    assert!(shown(cx, "settings-form"), "something typed: it stays");
+}
+
+#[gpui::test]
+fn an_import_picks_sign_ins_adds_them_for_who_was_chosen_and_says_what_couldnt_be(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx, view) = vault_page(cx, "three");
+    click(cx, "row-items-heading-add");
+    click(cx, "menu-item-Import from a Password Manager…");
+    let sheet = view.read_with(cx, |view, _| view.vault_sheet().cloned()).expect("the import sheet");
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "choose");
+    sheet.update(cx, |sheet, cx| sheet.read_export("/made-up/1Password-export.1pux".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "pick");
+    // Nothing ticked; one already in the Vault can't be.
+    sheet.update(cx, |sheet, cx| {
+        sheet.tick("i_github", cx);
+        for id in ["i_cloudflare", "i_figma", "i_linear", "i_namecheap", "i_oldstaging", "i_posthog", "i_stripe"] {
+            sheet.tick(id, cx);
+        }
+        sheet.pick_who("bot_mira", cx);
+    });
+    cx.run_until_parked();
+    assert!(shown(cx, "vault-import-add"));
+    click(cx, "vault-import-add");
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "imported");
+    let calls = stand_in.with_vault(|vault| vault.calls.clone());
+    let add = calls.iter().find(|(route, _)| route == "POST kuvo/vault/import/add").expect("added");
+    assert_eq!(add.1["ids"].as_array().unwrap().len(), 7, "GitHub is in the Vault already");
+    assert_eq!(add.1["who"], json!([{ "bot": "bot_mira" }]), "who may use them goes with the add");
+    assert!(shown(cx, "vault-import-failed") && shown(cx, "vault-import-trash"));
+    assert_eq!(view.read_with(cx, |view, cx| view.vault_sheet().map(|sheet| sheet.read(cx).step_name())), Some("imported"));
+}
+
+#[gpui::test]
+fn closing_an_import_forgets_what_was_read_and_an_encrypted_export_says_how_to_export_one(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx, view) = vault_page(cx, "three");
+    view.update(cx, |view, cx| view.open_vault_sheet("vault-import", cx));
+    let sheet = view.read_with(cx, |view, _| view.vault_sheet().cloned()).unwrap();
+    sheet.update(cx, |sheet, cx| sheet.read_export("/made-up/bitwarden-encrypted.json".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "encrypted");
+    assert!(shown(cx, "vault-import-help"));
+    sheet.update(cx, |sheet, cx| sheet.read_export("/made-up/1Password-export.1pux".into(), cx));
+    cx.run_until_parked();
+    click(cx, "vault-sheet-x");
+    assert!(view.read_with(cx, |view, _| view.vault_sheet().is_none()));
+    assert!(stand_in.with_vault(|vault| vault.calls.iter().any(|(route, body)| route == "POST kuvo/vault/import/forget" && body["token"] == json!("t_import0001"))));
+}
+
+#[gpui::test]
+fn a_backup_asks_its_you_first_wants_its_password_twice_and_never_keeps_it(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx, view) = vault_page(cx, "three");
+    let asked = seeing(cx, kuvo::confirm_you::Answer::No);
+    click(cx, "row-backup-back-up");
+    assert_eq!(asked.lock().unwrap().as_slice(), ["back up the Vault"]);
+    assert!(view.read_with(cx, |view, _| view.vault_sheet().is_none()), "not you: no sheet");
+    seeing(cx, kuvo::confirm_you::Answer::Yes);
+    click(cx, "row-backup-back-up");
+    let sheet = view.read_with(cx, |view, _| view.vault_sheet().cloned()).expect("the backup sheet");
+    // Keyboard only: typed in the first, Tab past its eye to the second.
+    click(cx, "vault-backup-password");
+    cx.simulate_input("made-up");
+    cx.simulate_keystrokes("tab tab");
+    cx.simulate_input("x");
+    assert!(shown(cx, "vault-backup-mismatch"), "Tab went to the second field");
+    // One typed, the other not: Return gets nowhere.
+    sheet.update(cx, |sheet, cx| {
+        sheet.type_in("password", "made-up backup pass", cx);
+        sheet.type_in("confirm", "", cx);
+        sheet.press(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "password");
+    // One eye shows both.
+    assert!(shown(cx, "vault-password-show"));
+    // A second that can't become the first is said as it's typed; Return gets nowhere.
+    sheet.update(cx, |sheet, cx| sheet.type_in("confirm", "made-up backup pax", cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "vault-backup-mismatch"), "said as it's typed");
+    sheet.update(cx, |sheet, cx| {
+        sheet.type_in("confirm", "made-up backup pas", cx);
+        sheet.press(cx);
+    });
+    cx.run_until_parked();
+    assert!(shown(cx, "vault-backup-mismatch"));
+    sheet.update(cx, |sheet, cx| {
+        sheet.type_in("confirm", "made-up backup pass", cx);
+        sheet.save_at("/made-up/kuvo-vault-2026-12-07.kuvobackup".into(), "made-up backup pass".into(), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "saved");
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-backup")).as_deref(), Some("Last backup: today"), "the page behind says so at once");
+    let calls = stand_in.with_vault(|vault| vault.calls.clone());
+    let backup = calls.iter().find(|(route, _)| route == "POST kuvo/vault/backup").unwrap();
+    assert_eq!(backup.1["password"], json!(19), "the stand-in keeps its length, as the test reads it");
+}
+
+#[gpui::test]
+fn a_restore_with_a_wrong_password_keeps_its_file_then_says_what_it_adds_and_adds_it(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx, view) = vault_page(cx, "three");
+    let client = view.read_with(cx, |view, _| view.client().cloned()).unwrap();
+    view.update(cx, |view, cx| view.show_vault_sheet(client, kuvo::settings::vault_sheets::Which::Restore, Some("/made-up/kuvo-vault-2026-12-07.kuvobackup".into()), cx));
+    let sheet = view.read_with(cx, |view, _| view.vault_sheet().cloned()).unwrap();
+    sheet.update(cx, |sheet, cx| {
+        sheet.type_in("password", "not it", cx);
+        sheet.press(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(sheet.read_with(cx, |sheet, _| (sheet.step_name(), sheet.problem())), ("restore", Some("That password didn’t open this backup. Try again.".to_owned())));
+    assert!(shown(cx, "vault-restore-wrong") && shown(cx, "vault-restore-file"), "said under the field; the file stays chosen");
+    sheet.update(cx, |sheet, cx| {
+        sheet.type_in("password", kuvo::stand_in::settings::vault::BACKUP_PASSWORD, cx);
+        sheet.press(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "preview");
+    assert!(shown(cx, "vault-restore-what"));
+    sheet.update(cx, |sheet, cx| sheet.press(cx));
+    cx.run_until_parked();
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "restored");
+    assert!(stand_in.with_vault(|vault| vault.calls.iter().any(|(route, _)| route == "POST kuvo/vault/backup/restore")));
+}

@@ -23,6 +23,7 @@ mod rows;
 mod search;
 pub mod shortcuts;
 pub mod sign_in;
+pub mod vault_sheets;
 
 use std::{collections::HashMap, time::Duration};
 
@@ -43,6 +44,7 @@ use crate::updates::Updates;
 pub use rows::{Act, At, Block, Control, Leading, Levels, Meter, Notice, Push, Row, Shared, Tone, UpdateAct};
 pub use old_sign_ins::OldSignIns;
 use form::{FormEvent, FormSheet};
+use vault_sheets::{VaultSheet, VaultSheetEvent};
 
 /// How soon a section the box says is waiting on its coding agents' restart is read again.
 const AGENTS_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
@@ -274,6 +276,9 @@ pub struct SettingsView {
     /// A form the box asked to be filled in, as a sheet, and what it says as it ends.
     form: Option<Entity<FormSheet>>,
     form_events: Option<Subscription>,
+    /// The Vault's own sheet open (import, backup, restore), and what it says.
+    vault_sheet: Option<Entity<VaultSheet>>,
+    vault_sheet_events: Option<Subscription>,
     /// The fields an address is pasted back in under a flow, by row key.
     codes: HashMap<String, (Entity<TextField>, Subscription)>,
     /// The confirm asks for the keyboard as it opens (Escape cancels it).
@@ -485,6 +490,8 @@ impl SettingsView {
             sign_in_closed: None,
             form: None,
             form_events: None,
+            vault_sheet: None,
+            vault_sheet_events: None,
             codes: HashMap::new(),
             confirm_focus: cx.focus_handle(),
             focus_confirm: false,
@@ -1278,11 +1285,18 @@ impl SettingsView {
                     for block in blocks {
                         match block {
                             Block::Group(label, words, rows) => {
-                                items.push(Item::Group { label, words });
+                                // (A group whose heading is its own row draws none over it.)
+                                if !(label.is_empty() && words.is_empty() && rows.first().is_some_and(|row| row.layout == rows::Layout::Heading)) {
+                                    items.push(Item::Group { label, words });
+                                }
                                 // (Offline: its changes are off, quietly; the line says why.)
                                 let rows: Vec<Row> = if writes { rows } else { rows.into_iter().map(Row::without_changes).collect() };
-                                let count = rows.len();
-                                items.extend(rows.into_iter().enumerate().map(|(ix, row)| Item::Row { row: Box::new(row), first: ix == 0, last: ix + 1 == count }));
+                                // (A card's edges are its card rows': a heading, what's over the card
+                                // and a card of its own aren't in it.)
+                                let carded = |row: &Row| matches!(row.layout, rows::Layout::Beside | rows::Layout::Bare);
+                                let first = rows.iter().position(carded);
+                                let last = rows.iter().rposition(carded);
+                                items.extend(rows.into_iter().enumerate().map(|(ix, row)| Item::Row { row: Box::new(row), first: Some(ix) == first, last: Some(ix) == last }));
                             }
                             Block::Note { key, words, busy, warning } => items.push(Item::Note { key, words, busy, warning }),
                             Block::Keys(groups) => {
@@ -2206,6 +2220,13 @@ impl SettingsView {
                     self.expanded.push(key);
                 }
             }
+            Act::Narrow { key, filter } => {
+                self.list_filters.insert(key, filter);
+            }
+            Act::Sheet(name) => {
+                self.open_vault_sheet(&name, cx);
+                return;
+            }
             Act::Analytics(enabled) => {
                 let home = self.home.clone();
                 self.set_busy("row-share-usage", if enabled { "Turning on…" } else { "Turning off…" });
@@ -2583,6 +2604,90 @@ impl SettingsView {
 
     /// Opens a form the box asked to be filled in: done, the page is the box's answer; a folder
     /// field's Choose… opens the page's picker for it.
+    /// The Vault's own sheet on this computer, by its name. Back Up asks Touch ID first (as showing
+    /// a value does); Restore asks for the file first; nothing opens where either is cancelled.
+    pub fn open_vault_sheet(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(which) = vault_sheets::Which::of(name) else { return };
+        let Some(client) = self.client.clone() else { return };
+        match which {
+            // (The same check as showing a value: one approval lasts a while; where this computer
+            // has no check, it goes on; one that can't ask now says so.)
+            vault_sheets::Which::Backup => {
+                use crate::confirm_you::Answer;
+                let seeing = crate::confirm_you::SeeValues::of(cx);
+                let ask = move || seeing.map_or(Answer::NoCheck, |seeing| seeing.check("back up the Vault"));
+                let then = move |this: &mut SettingsView, answer: Answer, cx: &mut Context<SettingsView>| match answer {
+                    Answer::Yes | Answer::NoCheck => this.show_vault_sheet(client, which, None, cx),
+                    Answer::CantAsk => {
+                        this.problem = Some("Couldn’t check that it’s you, so the backup wasn’t started.".into());
+                        cx.notify();
+                    }
+                    Answer::No => {}
+                };
+                if !self.live {
+                    then(self, ask(), cx);
+                    return;
+                }
+                cx.spawn(async move |this, cx| {
+                    let answer = cx.background_executor().spawn(async move { ask() }).await;
+                    this.update(cx, |this, cx| then(this, answer, cx)).ok();
+                })
+                .detach();
+            }
+            vault_sheets::Which::Restore if self.live => {
+                let picked = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) });
+                cx.spawn(async move |this, cx| {
+                    let Ok(Ok(Some(paths))) = picked.await else { return };
+                    let Some(path) = paths.into_iter().next() else { return };
+                    this.update(cx, |this, cx| this.show_vault_sheet(client, which, Some(path), cx)).ok();
+                })
+                .detach();
+            }
+            _ => self.show_vault_sheet(client, which, None, cx),
+        }
+    }
+
+    /// The Vault's sheet shown (a backup to restore already chosen, where it's Restore).
+    pub fn show_vault_sheet(&mut self, client: BoxClient, which: vault_sheets::Which, chosen: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
+        let bots = self.vault_bots();
+        let sheet = cx.new(|cx| {
+            let mut sheet = VaultSheet::new(client, self.live, which, bots, cx);
+            if let Some(path) = chosen {
+                sheet.chose_backup(path, cx);
+            }
+            sheet
+        });
+        self.vault_sheet_events = Some(cx.subscribe(&sheet, |this: &mut SettingsView, _, event: &VaultSheetEvent, cx| {
+            match event {
+                VaultSheetEvent::Closed => {
+                    this.vault_sheet = None;
+                    this.vault_sheet_events = None;
+                }
+                VaultSheetEvent::Changed => this.read_section("vault", cx),
+            }
+            cx.notify();
+        }));
+        self.vault_sheet = Some(sheet);
+        cx.notify();
+    }
+
+    /// The box of the computer shown, where there's one.
+    pub fn client(&self) -> Option<&BoxClient> {
+        self.client.as_ref()
+    }
+
+    /// The Vault's sheet open, if one is.
+    pub fn vault_sheet(&self) -> Option<&Entity<VaultSheet>> {
+        self.vault_sheet.as_ref()
+    }
+
+    /// Your bots, as the Vault's add sheets offer them (who may use what's imported).
+    fn vault_bots(&self) -> vault_sheets::Bots {
+        let Some(Reading::Ready(page)) = self.pages.get("vault") else { return vault_sheets::Bots::default() };
+        let who = page.row("items").and_then(|items| items.add.as_ref()).and_then(|add| add.menu.iter().find_map(|kind| kind.form.as_ref()?.fields.iter().find(|field| field.id == "who").cloned()));
+        vault_sheets::Bots { bots: who.and_then(|who| who.many).map(|many| many.choices.into_iter().map(|choice| (choice.id, choice.title)).collect()).unwrap_or_default() }
+    }
+
     pub(crate) fn open_form(&mut self, at: At, action: String, form: kuvo_box::settings_pages::Form, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
         let was = form.revision.clone().unwrap_or_else(|| at.revision.clone());

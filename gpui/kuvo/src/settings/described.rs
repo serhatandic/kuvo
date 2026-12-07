@@ -6,7 +6,10 @@ use kuvo_box::areas::Level;
 use kuvo_box::settings_pages::{Action, Can, Kind, Page, Row as Described, Tone as Said};
 use serde_json::{Value, json};
 
-use super::rows::{Act, At, Block, Control, FlowDrawn, Layout, Meter, Part, Push, Row, Tone};
+use super::rows::{Act, At, Block, Chip, Control, FlowDrawn, Layout, Leading, Meter, MenuPick, Part, Push, Row, Step, Style, Tone};
+
+/// This app's own sheets a row may offer by name (the Vault's, on its own computer).
+pub const SHEETS: [&str; 3] = ["vault-import", "vault-backup", "vault-restore"];
 
 /// What draws a row whose kind this app has nothing for yet.
 const NEWER: &str = "A newer Kuvo changes this";
@@ -54,7 +57,8 @@ pub struct ListCache {
 /// what they were built from.
 struct Built {
     stamp: Stamp,
-    rows: Vec<(Row, String)>,
+    /// Each row, the words a search finds it by, and the filter it's under.
+    rows: Vec<(Row, String, Option<String>)>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -71,7 +75,7 @@ struct Stamp {
 /// `described`'s items as rows, built once for the page as it's drawn and kept for its search.
 fn list_rows(described: &Described, drawing: &Drawing) -> std::rc::Rc<Built> {
     let stamp = Stamp { section: drawing.section.to_owned(), page: drawing.page_stamp, busy: drawing.busy.to_vec(), replacing: drawing.replacing.to_vec(), expanded: drawing.expanded.to_vec(), here: drawing.here, confirms: drawing.confirms };
-    let build = || Built { rows: described.items.iter().map(|item| (row(item, drawing), format!("{}\n{}", item.title, item.line.as_deref().unwrap_or_default()).to_lowercase())).collect(), stamp: stamp.clone() };
+    let build = || Built { rows: described.items.iter().map(|item| (row(item, drawing), format!("{}\n{}", item.title, item.line.as_deref().unwrap_or_default()).to_lowercase(), item.filter.clone())).collect(), stamp: stamp.clone() };
     let Some(cache) = drawing.lists else { return std::rc::Rc::new(build()) };
     let id = format!("{}/{}", drawing.section, described.id);
     if let Some(built) = cache.borrow().lists.get(&id).filter(|built| built.stamp == stamp) {
@@ -86,6 +90,29 @@ fn list_rows(described: &Described, drawing: &Drawing) -> std::rc::Rc<Built> {
 
 pub fn key(id: &str) -> String {
     format!("row-{id}")
+}
+
+/// Where a list's chosen filter is kept, by the list's id.
+pub fn filter_key(id: &str) -> String {
+    format!("row-{id}-filter")
+}
+
+/// A list drawn as a group's own, its title the heading with its Add… beside it (a menu of
+/// kinds), its filters and search over its card, and a card of first steps while it's empty.
+fn headed(described: &Described) -> bool {
+    described.count.is_some() || !described.filters.is_empty() || !described.empty_actions.is_empty() || described.add.as_ref().is_some_and(|add| !add.menu.is_empty())
+}
+
+/// One of a row's actions as a step: a button as the box styles it, its menu where it has one.
+fn step(described: &Described, action: &Action, drawing: &Drawing) -> Step {
+    let style = match action.style.as_deref() {
+        Some("primary") => Style::Primary,
+        Some("quiet") => Style::Quiet,
+        _ => Style::Normal,
+    };
+    let picks = action.menu.iter().map(|each| MenuPick { label: each.title.clone(), icon: each.icon.as_deref().map(super::rows::icon_named), act: push(described, each, drawing).act, divider: each.divider }).collect::<Vec<_>>();
+    let act = if picks.is_empty() { push(described, action, drawing).act } else { None };
+    Step { label: action.title.clone(), style, act, picks }
 }
 
 /// The page's blocks: each group a card, a list's items rows of its own, then the page's notes.
@@ -121,6 +148,54 @@ pub fn blocks(page: &Page, drawing: &Drawing) -> Vec<Block> {
                 rows.push(row(described, drawing));
                 continue;
             }
+            // A folded list: its one line, its items under it once it's opened.
+            if described.folded {
+                let open = drawing.expanded.contains(&key(&described.id));
+                let mut line = Row::new(key(&described.id), described.title.clone(), described.line.clone().unwrap_or_default(), Control::Fold { open, act: Act::Expand(key(&described.id)) });
+                line.badge = described.badge.as_ref().map(|badge| (badge.words.clone(), badge.tone));
+                line.aside = described.aside.clone();
+                rows.push(line);
+                if open {
+                    rows.extend(list_rows(described, drawing).rows.iter().map(|(row, ..)| row.clone()));
+                }
+                continue;
+            }
+            if headed(described) {
+                // Its title as the group's heading, how many beside it, its Add… at the end.
+                let heading = if label.is_empty() { described.title.clone() } else { std::mem::take(&mut label) };
+                // (Empty with first steps of its own: Add… is among them, not here too.)
+                let empty_with_steps = described.items.is_empty() && !described.empty_actions.is_empty();
+                let mut top = Row::new(format!("{}-heading", key(&described.id)), heading, String::new(), Control::Steps(described.add.iter().filter(|_| !empty_with_steps).map(|add| step(described, add, drawing)).collect()));
+                top.layout = Layout::Heading;
+                top.aside = described.count.filter(|_| !described.items.is_empty()).map(|count| count.to_string());
+                rows.push(top);
+                if described.items.is_empty() {
+                    let mut alone = Row::new(format!("{}-empty", key(&described.id)), String::new(), described.empty.clone().unwrap_or_default(), Control::Steps(described.empty_actions.iter().map(|action| step(described, action, drawing)).collect()));
+                    alone.layout = Layout::Alone;
+                    rows.push(alone);
+                    continue;
+                }
+                let query = drawing.filters.get(&key(&described.id)).cloned().unwrap_or_default();
+                let chosen = drawing.filters.get(&filter_key(&described.id)).cloned().filter(|chosen| described.filters.iter().any(|filter| filter.id == *chosen)).unwrap_or_else(|| "all".into());
+                if described.search.is_some() || !described.filters.is_empty() {
+                    let mut above = match &described.search {
+                        Some(search) => Row::new(key(&described.id), String::new(), String::new(), Control::Field { unit: None, lines: None, masked: false, value: query.clone(), placeholder: search.placeholder.clone(), revision: String::new(), save: Act::Filter, more: Vec::new(), browse: None, picks: Vec::new(), busy: None }),
+                        None => Row::new(format!("{}-filters", key(&described.id)), String::new(), String::new(), Control::None),
+                    };
+                    above.layout = Layout::Above;
+                    above.chips = described.filters.iter().map(|filter| Chip { label: filter.title.clone(), on: filter.id == chosen, act: Act::Narrow { key: filter_key(&described.id), filter: filter.id.clone() } }).collect();
+                    rows.push(above);
+                }
+                let query_lower = query.trim().to_lowercase();
+                let before = rows.len();
+                rows.extend(list_rows(described, drawing).rows.iter()
+                    .filter(|(_, words, filter)| (query_lower.is_empty() || words.contains(&query_lower)) && (chosen == "all" || filter.as_deref() == Some(chosen.as_str())))
+                    .map(|(row, ..)| row.clone()));
+                if rows.len() == before {
+                    rows.push(Row::new(format!("{}-empty", key(&described.id)), String::new(), described.search.as_ref().map(|search| search.empty.replace("{query}", &query)).unwrap_or_default(), Control::None));
+                }
+                continue;
+            }
             // A list alone in a group with no heading (or whose heading matches the group) names the group; else it heads its items.
             let mut adds = described.add.as_ref().map(|add| push(described, add, drawing));
             // (An add that makes sure it's you first says why it can't be pressed here, under it.)
@@ -146,7 +221,7 @@ pub fn blocks(page: &Page, drawing: &Drawing) -> Vec<Block> {
             let list_matches = described.title.to_lowercase().contains(&query_lower);
             let built = list_rows(described, drawing);
             let before = rows.len();
-            rows.extend(built.rows.iter().filter(|(_, words)| query_lower.is_empty() || list_matches || words.contains(&query_lower)).map(|(row, _)| row.clone()));
+            rows.extend(built.rows.iter().filter(|(_, words, _)| query_lower.is_empty() || list_matches || words.contains(&query_lower)).map(|(row, ..)| row.clone()));
             if rows.len() == before {
                 rows.push(Row::new(format!("{}-empty", key(&described.id)), String::new(), if query.is_empty() { described.empty.clone().unwrap_or_else(|| "None yet.".into()) } else { described.search.as_ref().map(|search| search.empty.replace("{query}", &query)).unwrap_or_default() }, Control::None));
             }
@@ -332,7 +407,15 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
     }
     drawn.badge = described.badge.as_ref().map(|badge| (badge.words.clone(), badge.tone));
     if let Some(route) = &described.logo {
-        drawn = drawn.leading(super::rows::Leading::Logo { route: route.clone(), name: described.title.clone() });
+        drawn = drawn.leading(Leading::Logo { route: route.clone(), name: described.title.clone() });
+    } else if let Some(face) = &described.face {
+        drawn = drawn.leading(Leading::Face { bot: face.bot.clone(), look: face.look.clone() });
+    } else if let Some(icon) = &described.icon {
+        drawn = drawn.leading(Leading::Icon(super::rows::icon_named(icon)));
+    }
+    drawn.tags = described.tags.clone();
+    if drawn.aside.is_none() {
+        drawn.aside = described.aside.clone();
     }
     drawn.notice = described.notice.as_ref().map(|notice| (notice.words.clone(), if notice.tone == Said::Warning { Tone::Warning } else { Tone::Quiet }));
     drawn.flow = described.flow.as_ref().map(|flow| {
@@ -379,6 +462,7 @@ fn push(described: &Described, action: &Action, drawing: &Drawing) -> Push {
         (None, None) if action.copies.is_some() => action.copies.clone().map(Act::Copy),
         (None, None) if action.sheet.as_deref() == Some("remove-kuvo") => Some(Act::RemoveKuvo),
         (None, None) if action.sheet.as_deref() == Some("cancel-sandbox") => Some(Act::CancelSandbox),
+        (None, None) if let Some(sheet) = action.sheet.as_deref().filter(|sheet| SHEETS.contains(sheet)) => Some(Act::Sheet(sheet.to_owned())),
         (None, None) => Some(match &action.form {
             Some(form) => Act::Form { at: At::of(drawing.section, described), action: action.id.clone(), form: form.clone().into() },
             None => Act::Do { at: At::of(drawing.section, described), action: action.id.clone(), confirm: action.confirm.clone(), asked: false },

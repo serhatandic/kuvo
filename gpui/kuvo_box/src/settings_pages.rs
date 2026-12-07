@@ -164,6 +164,52 @@ pub struct Action {
     /// computer whose page it is (`kuvo/removal`).
     #[serde(default)]
     pub sheet: Option<String>,
+    /// What it offers in turn, as a menu under its button (Add…'s kinds): each one of these.
+    #[serde(default, deserialize_with = "crate::accounts::readable")]
+    pub menu: Vec<Action>,
+    /// An icon drawn beside its words in a menu, by name (the set a section's icon is from).
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// In a menu: a line drawn above it, setting it apart.
+    #[serde(default)]
+    pub divider: bool,
+}
+
+/// A bot as a row or a choice draws it: its id, and how it looks (its face).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Face {
+    pub bot: String,
+    #[serde(flatten)]
+    pub look: crate::areas::Look,
+}
+
+/// Who asked for what a form adds, drawn under its title: their name and face, and what they did.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct From {
+    pub title: String,
+    #[serde(default)]
+    pub line: String,
+    #[serde(default)]
+    pub face: Option<Face>,
+}
+
+/// Picks of several, drawn under a `choice` while it's `on` (some of your bots, by their faces):
+/// sent as `id`, the list of the picked ones' ids.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Many {
+    pub id: String,
+    pub on: String,
+    #[serde(default)]
+    pub value: Vec<String>,
+    #[serde(default, deserialize_with = "crate::accounts::readable")]
+    pub choices: Vec<Choice>,
+}
+
+/// One of a list's filters: its items whose `filter` is its id (`all`: every one).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Filter {
+    pub id: String,
+    pub title: String,
 }
 
 /// A form an action asks to be filled in first: its sheet's title, its button's words, its fields
@@ -180,6 +226,12 @@ pub struct Form {
     /// theirs: the row's).
     #[serde(default)]
     pub revision: Option<String>,
+    /// A line under its title, on what it's for.
+    #[serde(default)]
+    pub line: Option<String>,
+    /// Who asked for what it adds.
+    #[serde(default)]
+    pub from: Option<From>,
 }
 
 /// What a form's field is drawn as; one this client doesn't know is `Unknown` (its title is drawn,
@@ -239,6 +291,9 @@ pub struct Field {
     /// It lets something use what's yours from now on: a client makes sure it's you first.
     #[serde(default)]
     pub verified: bool,
+    /// A `choice`'s picks of several, drawn under it while one of its choices is chosen.
+    #[serde(default)]
+    pub many: Option<Many>,
 }
 
 impl Field {
@@ -283,6 +338,12 @@ pub struct Shows {
 pub struct FileWords {
     pub choose: String,
     pub none: String,
+    /// Its button once a file is chosen (none: `choose`'s words).
+    #[serde(default)]
+    pub replace: Option<String>,
+    /// What it says before a file is chosen, where one can be dropped on it.
+    #[serde(default)]
+    pub drop: Option<String>,
 }
 
 /// Whether `route` is the vault's values route for one item (`kuvo/vault/items/v_<10>/values`),
@@ -489,6 +550,9 @@ pub struct Choice {
     /// first.
     #[serde(default)]
     pub verified: bool,
+    /// The bot it is, where it's one: drawn by its face.
+    #[serde(default)]
+    pub face: Option<Face>,
     /// The model it is, where it's one: a client draws its model picker for the field.
     #[serde(default)]
     pub model: Option<crate::models::Starred>,
@@ -641,6 +705,34 @@ pub struct Row {
     pub notice: Option<Notice>,
     #[serde(default)]
     pub flow: Option<Flow>,
+    /// An icon drawn before its title, by name (the set a section's icon is from): what kind of
+    /// thing it is.
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// The bot it's about, drawn by its face before its title.
+    #[serde(default)]
+    pub face: Option<Face>,
+    /// Quiet words before its control, each apart (only what isn't as usual: "Asks first").
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Quiet words at its end, before its control.
+    #[serde(default)]
+    pub aside: Option<String>,
+    /// A list's item: which of the list's filters it's under.
+    #[serde(default)]
+    pub filter: Option<String>,
+    /// A list's: its filters, "all" first.
+    #[serde(default, deserialize_with = "crate::accounts::readable")]
+    pub filters: Vec<Filter>,
+    /// A list's: how many it holds, beside its title.
+    #[serde(default)]
+    pub count: Option<u64>,
+    /// A list's: folded to its one line (its title), opened to show its items.
+    #[serde(default)]
+    pub folded: bool,
+    /// A list's: what it offers while it has nothing, under its `empty` words.
+    #[serde(default, rename = "emptyActions", deserialize_with = "crate::accounts::readable")]
+    pub empty_actions: Vec<Action>,
 }
 
 impl Row {

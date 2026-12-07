@@ -170,6 +170,210 @@ impl BoxClient {
     }
 }
 
+/// Sign-ins read from a password manager's export file on this computer (`vault.import`).
+pub const IMPORT: &str = "vault.import";
+/// The vault saved to one password-protected file, and restored from one (`vault.backup`).
+pub const BACKUP: &str = "vault.backup";
+
+/// What a vault route refused, as it said it: its words, and its code where it gave one
+/// (`encrypted_export`, `wrong_password`), with the app an encrypted export is from, by its id
+/// and its name, and how to export one that works, in that app's words (a heading and a line).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    pub message: String,
+    pub code: Option<String>,
+    pub source: Option<String>,
+    pub source_name: Option<String>,
+    pub help: Option<(String, String)>,
+}
+
+/// A vault route's answer, or its refusal in its own words; what didn't reach the box, an error.
+pub type Answered<T> = Result<std::result::Result<T, Said>>;
+
+/// One sign-in in an export, as the box read it (never its password).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Found {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub site: Option<String>,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub already_in_vault: bool,
+    #[serde(default)]
+    pub duplicate_in_file: bool,
+}
+
+/// What was left out of an export: its cards, identities, notes and the rest.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftOut {
+    #[serde(default)]
+    pub cards: u64,
+    #[serde(default)]
+    pub identities: u64,
+    #[serde(default)]
+    pub total: u64,
+}
+
+/// An export file read: its sign-ins, kept by the box under `token` until they're added or
+/// forgotten.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Read {
+    pub token: String,
+    #[serde(default)]
+    pub source_name: String,
+    #[serde(default)]
+    pub items: Vec<Found>,
+    #[serde(default)]
+    pub skipped: LeftOut,
+}
+
+/// One that couldn't be added, by name, and the box's reason.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Failed {
+    #[serde(default)]
+    pub name: String,
+    pub reason: String,
+}
+
+/// What an import or a restore added (each by name), and what it couldn't.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Added {
+    #[serde(default, deserialize_with = "names")]
+    pub added: Vec<String>,
+    #[serde(default, deserialize_with = "names")]
+    pub already_in_vault: Vec<String>,
+    #[serde(default)]
+    pub failed: Vec<Failed>,
+}
+
+/// A list of things each with a `name` (or names alone), as their names.
+fn names<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Vec<String>, D::Error> {
+    let list: Vec<Value> = Deserialize::deserialize(deserializer)?;
+    Ok(list.into_iter().filter_map(|each| each.as_str().map(str::to_owned).or_else(|| each.get("name").and_then(Value::as_str).map(str::to_owned))).collect())
+}
+
+/// A backup saved: where, how many items, its size, and those it couldn't hold (kept only on
+/// another computer).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Saved {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub items: u64,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default, deserialize_with = "names")]
+    pub excluded: Vec<String>,
+}
+
+/// How many of each kind a backup holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ByKind {
+    #[serde(default)]
+    pub sign_ins: u64,
+    #[serde(default)]
+    pub api_keys: u64,
+    #[serde(default)]
+    pub ssh_keys: u64,
+    #[serde(default)]
+    pub files: u64,
+    #[serde(default)]
+    pub notes: u64,
+}
+
+/// A backup opened with its password: what restoring it would do, kept by the box under `token`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Opened {
+    pub token: String,
+    #[serde(default)]
+    pub created_at: Option<f64>,
+    #[serde(default)]
+    pub computer: Option<String>,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub to_add: u64,
+    #[serde(default)]
+    pub already_in_vault: u64,
+    #[serde(default)]
+    pub will_rename: u64,
+    #[serde(default)]
+    pub only_here_count: u64,
+    #[serde(default)]
+    pub by_kind: ByKind,
+}
+
+/// The answer to `request`: what it came to, or the box's refusal in its words.
+fn answered<T: serde::de::DeserializeOwned>(client: &BoxClient, request: &Request) -> Answered<T> {
+    let response = client.send(request)?;
+    if response.is_success() {
+        return serde_json::from_slice(&response.body).map(Ok).map_err(|error| Error::BadAnswer(format!("The answer couldn't be read: {error}")));
+    }
+    let body: Value = serde_json::from_slice(&response.body).unwrap_or_default();
+    let refusal = crate::Refusal::from_answer(response.status, &response.body);
+    // (Not the box's word on it: no route, or one that didn't say.)
+    if response.status == 404 && body.get("code").is_none() {
+        return Err(Error::Refused(refusal));
+    }
+    let text = |key: &str| body[key].as_str().map(str::to_owned);
+    let help = body["help"]["title"].as_str().zip(body["help"]["line"].as_str()).map(|(title, line)| (title.to_owned(), line.to_owned()));
+    Ok(Err(Said { message: refusal.message, code: text("code"), source: text("source"), source_name: text("sourceName"), help }))
+}
+
+impl BoxClient {
+    /// The export file at `path` on this computer, read by the box (only the app on its own
+    /// computer is answered).
+    pub fn read_export(&self, path: &str) -> Answered<Read> {
+        answered(self, &Request::post("kuvo/vault/import/read", json!({ "path": path })))
+    }
+
+    /// The sign-ins picked (`ids`) added, with who may use them (`who`: the add's list; none, My
+    /// Bots) given with each, never after it.
+    pub fn add_from_export(&self, token: &str, ids: &[String], who: Option<Value>, ask_first: bool) -> Answered<Added> {
+        let mut body = json!({ "token": token, "ids": ids, "askFirst": ask_first });
+        if let Some(who) = who {
+            body["who"] = who;
+        }
+        answered(self, &Request::post("kuvo/vault/import/add", body))
+    }
+
+    /// What was read from an export forgotten at once (its sheet closed).
+    pub fn forget_export(&self, token: &str) -> Result<()> {
+        let _: Value = self.value(&Request::post("kuvo/vault/import/forget", json!({ "token": token })))?;
+        Ok(())
+    }
+
+    /// The vault saved at `path`, locked with `password`.
+    pub fn back_up_vault(&self, path: &str, password: &str) -> Answered<Saved> {
+        answered(self, &Request::post("kuvo/vault/backup", json!({ "path": path, "password": password })))
+    }
+
+    /// The backup at `path` opened with `password`: what restoring it would do.
+    pub fn open_backup(&self, path: &str, password: &str) -> Answered<Opened> {
+        answered(self, &Request::post("kuvo/vault/backup/open", json!({ "path": path, "password": password })))
+    }
+
+    /// The backup opened restored: its items added beside what's in the vault.
+    pub fn restore_backup(&self, token: &str) -> Answered<Added> {
+        answered(self, &Request::post("kuvo/vault/backup/restore", json!({ "token": token })))
+    }
+
+    /// A backup opened and not restored, forgotten at once.
+    pub fn forget_backup(&self, token: &str) -> Result<()> {
+        let _: Value = self.value(&Request::post("kuvo/vault/backup/forget", json!({ "token": token })))?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

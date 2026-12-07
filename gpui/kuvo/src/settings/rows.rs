@@ -74,6 +74,11 @@ pub fn icon_named(name: &str) -> IconName {
         "folder" => IconName::Folder,
         "bell" => IconName::Bell,
         "file" => IconName::File,
+        "key" => IconName::Key,
+        "note" => IconName::Note,
+        "download" => IconName::Download,
+        "lock" => IconName::Lock,
+        "terminal-window" => IconName::TerminalWindow,
         "message" => IconName::Message,
         "pencil" => IconName::Pencil,
         "mic" => IconName::Mic,
@@ -168,8 +173,13 @@ pub enum Act {
     /// Opens an integration's sheet in Marketplace › Integrations, by its id (the Vault's
     /// Integration Tokens are managed there), at one computer's row where it names one.
     Integration { id: String, computer: Option<String> },
-    /// Opens or closes what a row keeps folded (a meter's breakdown), by its key.
+    /// Opens or closes what a row keeps folded (a meter's breakdown, a folded list), by its key.
     Expand(String),
+    /// Shows only a list's items under one of its filters (by the list's key; `all`: every one).
+    Narrow { key: String, filter: String },
+    /// One of this app's own sheets a row offers, by its name (the Vault's import, backup and
+    /// restore), for the computer shown.
+    Sheet(String),
     /// Goes to a place in Settings (`mod.rs`, its keys): another section, or the other side.
     Go(String),
     /// Bringing Kuvo 0.7's saved sign-ins over, on the Vault of the Mac that has them.
@@ -212,6 +222,7 @@ impl Act {
                 | Act::Code { .. }
                 | Act::TakeAction(_)
                 | Act::OldSignIns(_)
+                | Act::Sheet(_)
         )
     }
 }
@@ -336,6 +347,10 @@ pub enum Control {
     Parts { parts: Vec<Part>, actions: Vec<Push>, busy: Option<String>, open: bool, expand: Act },
     /// It opens something: a section, a page.
     Opens(Act),
+    /// Buttons, some opening a menu of what they offer (Add…'s kinds), each as the box styles it.
+    Steps(Vec<Step>),
+    /// A folded list's line: open or not, and what opens or folds it.
+    Fold { open: bool, act: Act },
     /// A change on its way.
     Busy(String),
     /// Windows of use, each with its share and when it starts over.
@@ -352,6 +367,43 @@ pub struct Levels {
     pub choices: Vec<(String, String)>,
     pub held: Option<String>,
     pub at: At,
+}
+
+/// A button that may open a menu (its picks) instead of doing one thing, and how it looks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub label: String,
+    pub style: Style,
+    /// None, with no picks: drawn, and not pressed.
+    pub act: Option<Act>,
+    pub picks: Vec<MenuPick>,
+}
+
+/// How a step's button looks: as the rest, the one to press, or quiet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Style {
+    #[default]
+    Normal,
+    Primary,
+    Quiet,
+}
+
+/// One of a step's menu: its words, its icon, what picking it does (none: it can't be picked
+/// here), and whether a line sets it apart above it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuPick {
+    pub label: String,
+    pub icon: Option<IconName>,
+    pub act: Option<Act>,
+    pub divider: bool,
+}
+
+/// A list's filter, drawn as a chip: its words, whether it's on, and what picking it does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chip {
+    pub label: String,
+    pub on: bool,
+    pub act: Act,
 }
 
 /// One part of a whole, as drawn: its name, its words, its share of the whole (0 to 1), and what
@@ -373,6 +425,12 @@ pub enum Layout {
     /// On the page itself, full width, no card: a group's one multi-line field (under the group's
     /// title and words), or a whole by its parts.
     Bare,
+    /// The group's own heading: its title, a count beside it, its control (Add…) at the end.
+    Heading,
+    /// Over its card, not in it: a list's filters, then its search.
+    Above,
+    /// A card of its own with words, its buttons under them (a list with nothing in it yet).
+    Alone,
 }
 
 /// A flow the box leads for a row, as drawn under it.
@@ -404,6 +462,10 @@ pub enum Leading {
     /// A picture the box keeps (an integration's), by its route; its name's first letter until
     /// it's read, or where there's none.
     Logo { route: String, name: String },
+    /// What kind of thing it is, as an icon in a tile.
+    Icon(IconName),
+    /// A bot, by its face.
+    Face { bot: String, look: kuvo_box::areas::Look },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -425,11 +487,15 @@ pub struct Row {
     pub layout: Layout,
     /// Words before its control (an `actions` row's size), quieter.
     pub aside: Option<String>,
+    /// Quiet words before its control, each apart: only what isn't as usual.
+    pub tags: Vec<String>,
+    /// A list's filters, before its search (drawn over its card).
+    pub chips: Vec<Chip>,
 }
 
 impl Row {
     pub fn new(key: impl Into<String>, title: impl Into<String>, detail: impl Into<String>, control: Control) -> Row {
-        Row { key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), tone: Tone::Quiet, why: None, control, badge: None, notice: None, flow: None, layout: Layout::Beside, aside: None }
+        Row { key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), tone: Tone::Quiet, why: None, control, badge: None, notice: None, flow: None, layout: Layout::Beside, aside: None, tags: Vec::new(), chips: Vec::new() }
     }
 
     pub(super) fn leading(mut self, leading: Leading) -> Row {
@@ -490,6 +556,13 @@ impl Row {
                 Control::Parts { parts, actions, busy, open, expand }
             }
             Control::Opens(act) if act.changes_computer() => Control::None,
+            Control::Steps(mut steps) => {
+                for step in &mut steps {
+                    off(&mut step.act);
+                    step.picks.iter_mut().for_each(|pick| off(&mut pick.act));
+                }
+                Control::Steps(steps)
+            }
             Control::Thing { mut buttons, mut menu, switch, busy } => {
                 pushes(&mut buttons);
                 pushes(&mut menu);
@@ -523,6 +596,7 @@ impl Row {
             Control::Segments(choices) => choices.iter().any(|choice| on(&choice.1)),
             Control::Parts { actions, .. } => any(actions),
             Control::Opens(act) => act.changes_computer(),
+            Control::Steps(steps) => steps.iter().any(|step| on(&step.act) || step.picks.iter().any(|pick| on(&pick.act))),
             Control::Thing { buttons, menu, switch, .. } => any(buttons) || any(menu) || switch.as_ref().is_some_and(|(_, act)| on(act)),
             _ => false,
         };
