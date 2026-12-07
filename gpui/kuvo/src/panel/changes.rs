@@ -89,7 +89,7 @@ impl EventEmitter<ChangesEvent> for ChangesView {}
 
 impl ChangesView {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> ChangesView {
-        let message = cx.new(|cx| TextField::new(cx).placeholder("Commit message").multi_line(1, 5).submits_on_enter(false));
+        let message = cx.new(|cx| TextField::new(cx).within("the commit message").placeholder("Commit message").multi_line(1, 5).submits_on_enter(false));
         let subscription = cx.subscribe(&message, |this: &mut ChangesView, _, event: &TextFieldEvent, cx| {
             if matches!(event, TextFieldEvent::Changed) {
                 if matches!(this.said, Some(CommitSaid::Failed(_))) {

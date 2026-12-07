@@ -1203,6 +1203,9 @@ impl QueueView {
                     self.draft.labels = vec![id.clone()];
                 }
                 self.created = None;
+                for field in [&self.title, &self.body] {
+                    field.update(cx, |field, _| field.set_within(Some("New Item".into())));
+                }
                 self.open_sheet(Sheet::New, Some(self.title.focus_handle(cx)));
             }
             Act::New => {}
@@ -1389,6 +1392,13 @@ impl QueueView {
         }
         if self.sheet.is_some() {
             self.body_composer.update(cx, |composer, cx| composer.clear_attachments(cx));
+            // (What's left in them isn't a person's any more: they let it go, or it was made.)
+            for field in [&self.title, &self.body] {
+                field.update(cx, |field, cx| {
+                    field.set_within(None);
+                    field.set_text(field.text().to_owned(), cx);
+                });
+            }
         }
         self.sheet = None;
         self.picker = None;

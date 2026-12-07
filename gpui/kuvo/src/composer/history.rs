@@ -22,6 +22,7 @@ use kuvo_box::recall::Recalled;
 use kuvo_ui::text_field::PastEdge;
 
 use super::{Composer, Note};
+use crate::unsent::Written;
 
 /// Its conversation's messages, as its box says them.
 #[derive(Clone)]
@@ -59,6 +60,21 @@ pub(super) struct Browsing {
     at: usize,
     list: Vec<Earlier>,
     kept: Kept,
+}
+
+impl Browsing {
+    /// What was being written before, and whether the message shown, now `words`, is as it was sent.
+    pub(super) fn before(&self, words: &str) -> (Written, bool) {
+        let Kept { text, pasted, attached, quotes, names, .. } = &self.kept;
+        let before = Written {
+            words: text.clone(),
+            pasted: pasted.iter().map(|part| (part.start, part.end)).collect(),
+            files: attached.clone(),
+            names: names.clone(),
+            quotes: quotes.iter().map(|quote| (quote.text.clone(), quote.response.clone())).collect(),
+        };
+        (before, self.list.get(self.at).is_some_and(|shown| shown.words == words))
+    }
 }
 
 pub(super) struct Kept {
@@ -241,7 +257,7 @@ impl Composer {
 
     /// `text` in the field, with what was pasted in it marked (where the field holds it as it is);
     /// the mention list a word in it would open stays shut until it changes.
-    fn put_text(&mut self, text: String, pasted: Vec<Range<usize>>, at_start: bool, cx: &mut Context<Self>) {
+    pub(super) fn put_text(&mut self, text: String, pasted: Vec<Range<usize>>, at_start: bool, cx: &mut Context<Self>) {
         self.list_dismissed = Some(text.clone());
         self.field.update(cx, |field, cx| {
             if at_start { field.set_text_at_start(text.clone(), cx) } else { field.set_text(text.clone(), cx) }

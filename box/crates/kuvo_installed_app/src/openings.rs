@@ -4,8 +4,8 @@
 //! - `open`: the app that's open, once its window is drawn. That's what proves a new version.
 //! - `openings`: while a new version proves itself (`previous` is there), that a version began, ended or
 //!   restarts. It tells one that doesn't open from one that nobody opened. Written before anything that
-//!   could fail: a program that can't draw can still write a line. The updater alone reads them, decides,
-//!   and takes them away.
+//!   could fail: a program that can't draw can still write a line. The updater reads them, decides, and
+//!   takes them away; the launcher only reads them.
 
 use std::{
     fs, io,
@@ -119,6 +119,29 @@ impl App {
             return Vec::new();
         }
         text.lines().filter_map(Note::read).collect()
+    }
+
+    /// Whether the version that proves itself ended twice without having opened. The launcher opens the one
+    /// before it then, also where no updater runs that would go back.
+    pub(crate) fn crashes(&self) -> bool {
+        let (Some(current), Some(_)) = (self.current(), self.previous()) else { return false };
+        if self.open().is_some_and(|(version, _)| version == current) {
+            return false;
+        }
+        let notes = self.openings();
+        let gone = |note: &Note| matches!(note, Note::Began { version, id, .. } if *version == current && !notes.contains(&Note::Ended { id: *id }) && !self.runs(*id));
+        notes.iter().filter(|note| gone(note)).count() >= 2
+    }
+
+    #[cfg(windows)]
+    fn runs(&self, id: u32) -> bool {
+        self.running().is_ok_and(|running| running.contains(&id))
+    }
+
+    #[cfg(unix)]
+    fn runs(&self, id: u32) -> bool {
+        // SAFETY: signal 0 only asks whether the process is there.
+        libc::pid_t::try_from(id).is_ok_and(|id| id > 0 && unsafe { libc::kill(id, 0) } == 0)
     }
 
     /// Takes them away, once it's decided.

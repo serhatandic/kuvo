@@ -308,9 +308,10 @@ impl BotsView {
         });
         let personality_name = cx.new(|cx| TextField::new(cx).tab_stop().placeholder("Name"));
         let personality_description = cx.new(|cx| TextField::new(cx).tab_stop().multi_line(4, 10).placeholder("Description"));
-        let new_name = cx.new(|cx| TextField::new(cx).bare().tab_stop().placeholder("Give your bot a name"));
+        let new_name = cx.new(|cx| TextField::new(cx).within("New Bot").bare().tab_stop().placeholder("Give your bot a name"));
         let new_job = cx.new(|cx| {
             TextField::new(cx)
+                .within("New Bot")
                 .bare()
                 .tab_stop()
                 .multi_line(3, 6)

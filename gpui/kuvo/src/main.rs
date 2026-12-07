@@ -122,7 +122,7 @@ fn main() {
             })
             .detach();
         }
-        if let Some(restarts) = std::env::current_exe().ok().zip(your_settings()).filter(|_| cfg!(not(target_os = "macos")) && !stand_in()).and_then(|(own, settings)| kuvo::reopen::Restarts::of(own, settings.parent()?.to_owned(), reopened.clone())) {
+        if let Some(restarts) = std::env::current_exe().ok().zip(your_settings()).filter(|_| cfg!(not(target_os = "macos")) && !stand_in()).and_then(|(own, settings)| kuvo::reopen::Restarts::of(own, settings.parent()?.to_owned())) {
             cx.set_global(restarts);
         }
         bind_keys(cx);
@@ -132,6 +132,10 @@ fn main() {
         kuvo::confirm_you::init(cx);
         // Your settings, kept in the app's own folder (none for the made-up box: kept while it runs).
         kuvo::yours::init(if stand_in() { None } else { your_settings() }, cx);
+        // What's typed and not sent, there again as the app is opened again.
+        if let Some(folder) = (!stand_in()).then(your_settings).flatten().and_then(|settings| Some(settings.parent()?.to_owned())) {
+            kuvo::unsent::init(folder, reopened.as_ref().map(|reopened| (reopened.at(), reopened.written.clone())), cx);
+        }
         // Pictures pasted into a composer, kept beside your settings to attach.
         if let Some(folder) = (!stand_in()).then(your_settings).flatten().and_then(|settings| settings.parent().map(|folder| folder.join("Pasted"))) {
             cx.set_global(kuvo::pasted::PastedFolder(folder));

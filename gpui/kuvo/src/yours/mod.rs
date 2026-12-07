@@ -38,6 +38,7 @@ const RETIRED_ACTIVITY: &str = "activity";
 
 /// The file's key for whether the first Quit's note was seen.
 const QUIT_NOTE_SEEN: &str = "quitNoteSeen";
+const WENT_BACK_SEEN: &str = "wentBackSeen";
 
 /// Light, dark, or as the system is (following it as it changes), as picked in Appearance. Each
 /// shows the theme picked for it ([`Appearance::light_theme`], [`Appearance::dark_theme`]).
@@ -398,6 +399,8 @@ pub struct Yours {
     pub privacy: Privacy,
     /// The first Quit's note was seen on this device (`quit_note`).
     pub quit_note_seen: bool,
+    /// The version whose card, that it didn't open, was closed.
+    pub went_back_seen: Option<String>,
     /// First run completed on this desktop device.
     pub welcomed: bool,
 }
@@ -426,6 +429,7 @@ pub enum Change {
     /// Notifications while Kuvo is in front too, or not.
     InFront(bool),
     QuitNoteSeen,
+    WentBackSeen(String),
     Welcomed,
     QueueOpened(String, f64, usize),
 }
@@ -489,6 +493,7 @@ impl Change {
             Change::QueueOpened(computer, at, count) => { yours.queue_opened_count.insert(computer.clone(), count); yours.queue_last_opened.insert(computer, at); }
             Change::Welcomed => yours.welcomed = true,
             Change::QuitNoteSeen => yours.quit_note_seen = true,
+            Change::WentBackSeen(version) => yours.went_back_seen = Some(version),
         }
     }
 }
@@ -522,7 +527,7 @@ impl Store {
         let file = file.unwrap_or_default();
         let value = Value::Object(file.clone());
         let quit_note_seen = value.get(QUIT_NOTE_SEEN).and_then(Value::as_bool).unwrap_or(false);
-        let now = Yours { welcomed: value.get("welcomed").and_then(Value::as_bool).unwrap_or(false), queue_opened_count: page(&value, "queueOpenedCount"), queue_last_opened: page(&value, "queueLastOpened"), appearance: page(&value, "appearance"), general: page(&value, "general"), panel: page(&value, "panel"), sidebar_width: page(&value, "sidebarWidth"), notifications: value.get("notifications").map(Notifications::read).unwrap_or_default(), privacy: page(&value, "privacy"), quit_note_seen };
+        let now = Yours { welcomed: value.get("welcomed").and_then(Value::as_bool).unwrap_or(false), queue_opened_count: page(&value, "queueOpenedCount"), queue_last_opened: page(&value, "queueLastOpened"), appearance: page(&value, "appearance"), general: page(&value, "general"), panel: page(&value, "panel"), sidebar_width: page(&value, "sidebarWidth"), notifications: value.get("notifications").map(Notifications::read).unwrap_or_default(), privacy: page(&value, "privacy"), quit_note_seen, went_back_seen: value.get(WENT_BACK_SEEN).and_then(Value::as_str).map(str::to_owned) };
         let place: Place = page(&value, "place");
         Store { path, now, place: place.into(), file: file.into(), problem: None.into() }
     }
@@ -594,6 +599,9 @@ impl Store {
         }
         if self.now.quit_note_seen {
             file.insert(QUIT_NOTE_SEEN.into(), Value::Bool(true));
+        }
+        if let Some(version) = &self.now.went_back_seen {
+            file.insert(WENT_BACK_SEEN.into(), Value::from(version.as_str()));
         }
         let Some(path) = &self.path else { return Ok(()) };
         let text = serde_json::to_string_pretty(&*file).map_err(|error| error.to_string())?;

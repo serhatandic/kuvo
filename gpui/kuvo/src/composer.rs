@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::model_picker::{Catalog, ModelPicker, approval_icon};
+use crate::unsent::Written;
 
 use kuvo_box::approval::{Approval, Here, Picked, Shown};
 use kuvo_box::client::DraftReceiptStatus;
@@ -326,6 +327,8 @@ pub struct Composer {
     on: Option<String>,
     runs_on_menu: PopoverMenuHandle,
     target: Target,
+    /// The computer a new conversation's words are kept for ([`Composer::set_new_on`]).
+    new_on: Option<String>,
     field: Entity<TextField>,
     field_held: bool,
     /// Whether the conversation has a run under way (Send turns to Stop with nothing written).
@@ -489,20 +492,17 @@ pub struct Composer {
 
 impl EventEmitter<ComposerEvent> for Composer {}
 
-/// Every composer there is, so what's written in one can be found ([`unsent_but`]).
+/// Every composer there is, so what's written in one can be found ([`would_lose`]).
 #[derive(Default)]
 struct Composers(Vec<gpui::WeakEntity<Composer>>);
 
 impl gpui::Global for Composers {}
 
-/// Whether anything is written and not sent, or on its way to its box with its files, in any composer;
-/// beside the words and files of `carried` ([`Composer::written`]).
-pub(crate) fn unsent_but(carried: &[gpui::EntityId], window: &Window, cx: &App) -> bool {
-    cx.try_global::<Composers>().is_some_and(|all| all.0.iter().filter_map(gpui::WeakEntity::upgrade).any(|composer| {
-        let carried = carried.contains(&composer.entity_id());
-        let composer = composer.read(cx);
-        composer.holds_more() || !carried && composer.holds_words(window, cx)
-    }))
+/// What would be lost if the app went now, in any composer: where each is, where that has a name. What's
+/// kept on disk isn't ([`crate::unsent`]).
+pub(crate) fn would_lose(window: &Window, cx: &App) -> Vec<Option<SharedString>> {
+    let all = cx.try_global::<Composers>().into_iter().flat_map(|all| all.0.iter().filter_map(gpui::WeakEntity::upgrade));
+    all.filter(|composer| composer.read(cx).loses(window, cx)).map(|composer| composer.read(cx).field.read(cx).named_in()).collect()
 }
 
 impl Focusable for Composer {
@@ -524,26 +524,93 @@ impl Composer {
         Self::make(client, target, folder, read, None, cx)
     }
 
-    /// What's written and added here, for the app to come back with ([`Self::write_again`]).
-    pub(crate) fn written(&self, cx: &App) -> crate::reopen::Written {
-        crate::reopen::Written { words: self.text(cx), files: self.attached.clone() }
+    /// Whose words these are, as they're kept on disk ([`crate::unsent`]); none for an item's description or
+    /// a comment.
+    fn whose(&self) -> Option<String> {
+        match &self.target {
+            _ if self.item_editor => None,
+            Target::Session { id, .. } => Some(id.clone()),
+            Target::Group { id } => Some(format!("group:{id}")),
+            Target::New(StartIn::Side(main)) => Some(format!("side:{main}")),
+            Target::New(_) => self.new_on.as_deref().map(crate::unsent::new_on),
+        }
     }
 
-    pub(crate) fn write_again(&mut self, written: &crate::reopen::Written, cx: &mut Context<Self>) {
-        self.restore(&written.words, &[], cx);
-        self.attach(written.files.iter().filter(|file| file.exists()).cloned(), cx);
+    /// A new conversation on `computer`, as the window knows it: what was typed for one is there again.
+    pub(crate) fn set_new_on(&mut self, computer: &str, cx: &mut Context<Self>) {
+        self.new_on = Some(computer.to_owned());
+        self.take_kept(cx);
     }
 
-    /// Whether something here isn't at its box yet, or would be lost beside its words and files.
-    fn holds_more(&self) -> bool {
-        let on_its_way = self.sending || self.on_its_way.is_some() || !self.to_go.is_empty() || self.files_coming.is_some() || self.outgoing.iter().any(|outgoing| !outgoing.taken && !outgoing.arrived);
-        on_its_way || !self.quotes.is_empty() || self.reply.is_some() || self.editing.is_some()
+    fn take_kept(&mut self, cx: &mut Context<Self>) {
+        let id = cx.entity_id();
+        if let Some(written) = self.whose().and_then(|whose| crate::unsent::take(&whose, id, cx)) {
+            self.write_again(written, cx);
+        }
+    }
+
+    fn keep(&self, cx: &mut Context<Self>) {
+        if crate::unsent::kept(cx)
+            && let Some(whose) = self.whose()
+        {
+            let (id, written) = (cx.entity_id(), self.written(cx));
+            crate::unsent::keep(&whose, id, written, cx);
+        }
+    }
+
+    /// What's typed and added here that its box doesn't have: what waits to go, then what's written. A
+    /// message being changed is there with its changes, after what was written before.
+    pub fn written(&self, cx: &App) -> Written {
+        let field = self.field.read(cx);
+        let pairs = |quotes: &[Quote]| quotes.iter().map(|quote| (quote.text.clone(), quote.response.clone())).collect::<Vec<_>>();
+        let mut now = Written {
+            words: field.text().to_owned(),
+            pasted: field.pasted().into_iter().map(|part| (part.start, part.end)).collect(),
+            files: self.attached.clone(),
+            names: self.sent_names(&self.attached),
+            quotes: pairs(&self.quotes),
+        };
+        if let Some(reply) = &self.reply {
+            let response = reply.field.read(cx).text().to_owned();
+            if !response.trim().is_empty() {
+                now.quotes.push((reply.text.clone(), response));
+            }
+            now.files.extend(reply.attached.iter().cloned());
+            now.names.extend(self.sent_names(&reply.attached));
+        }
+        let mut parts: Vec<Written> = self.to_go.iter().map(|going| Written { words: going.text.clone(), pasted: Vec::new(), files: going.files.clone(), names: going.names.clone(), quotes: pairs(&going.quotes) }).collect();
+        let (before, unchanged) = match (&self.editing, &self.browsing) {
+            (Some(editing), _) => editing.before(&now.words),
+            (None, Some(browsing)) => browsing.before(&now.words),
+            (None, None) => (Written::default(), false),
+        };
+        parts.push(before);
+        if !unchanged {
+            parts.push(now);
+        }
+        Written::joined(parts)
+    }
+
+    fn write_again(&mut self, written: Written, cx: &mut Context<Self>) {
+        let Written { words, pasted, files, names, quotes } = written;
+        self.put_text(words, pasted.into_iter().map(|(from, to)| from..to).collect(), false, cx);
+        self.attach_as(files.into_iter().filter(|file| file.exists()), names, cx);
+        self.set_quotes(quotes.into_iter().map(|(text, response)| Quote { text, response }).collect(), cx);
+        cx.notify();
+    }
+
+    /// Whether something here would be gone with the app.
+    fn loses(&self, window: &Window, cx: &App) -> bool {
+        if self.whose().is_some() && crate::unsent::kept(cx) {
+            return self.sending || self.files_coming.is_some();
+        }
+        self.sending || !self.to_go.is_empty() || self.files_coming.is_some() || !self.quotes.is_empty() || self.reply.is_some() || self.editing.is_some() || self.holds_words(window, cx)
     }
 
     /// Whether words or files are here that aren't sent.
     fn holds_words(&self, window: &Window, cx: &App) -> bool {
         // (An item's description shows what's kept: it's being changed while it has the keyboard.)
-        let shows_kept = self.item_editor && self.item_selector == "item-composer" && !self.field.focus_handle(cx).is_focused(window);
+        let shows_kept = self.item_editor && self.item_selector == "item-composer" && self.field.read(cx).named_in().is_none() && !self.field.focus_handle(cx).is_focused(window);
         !shows_kept && (!self.text(cx).trim().is_empty() || !self.attached.is_empty())
     }
 
@@ -554,7 +621,9 @@ impl Composer {
 
     /// The same, for a comment or a reply on an item's page: `lines` tall at first.
     pub fn item_comment(client: BoxClient, lines: usize, placeholder: &'static str, cx: &mut Context<Self>) -> Composer {
-        Self::make(client, Target::New(StartIn::Chat), None, false, Some((lines, placeholder)), cx)
+        let composer = Self::make(client, Target::New(StartIn::Chat), None, false, Some((lines, placeholder)), cx);
+        composer.field.update(cx, |field, _| field.set_within(Some("your comment".into())));
+        composer
     }
 
     fn make(client: BoxClient, target: Target, folder: Option<String>, read: bool, item: Option<(usize, &'static str)>, cx: &mut Context<Self>) -> Composer {
@@ -620,7 +689,7 @@ impl Composer {
                 }
             }
         });
-        let this = cx.weak_entity();
+        let (this, id) = (cx.weak_entity(), cx.entity_id());
         let composers = cx.default_global::<Composers>();
         composers.0.retain(|composer| composer.upgrade().is_some());
         composers.0.push(this);
@@ -641,6 +710,7 @@ impl Composer {
             on: None,
             runs_on_menu: PopoverMenuHandle::default(),
             target,
+            new_on: None,
             field,
             field_held: false,
             running: false,
@@ -720,6 +790,9 @@ impl Composer {
             _send_with: send_with,
             _previews: watching,
         };
+        cx.observe_self(|this, cx| this.keep(cx)).detach();
+        cx.on_release(move |_, cx| crate::unsent::let_go(id, cx)).detach();
+        composer.take_kept(cx);
         // A group chat has no model of its own to pick: its bots each have theirs.
         if read && !matches!(composer.target, Target::Group { .. }) {
             composer.read_models(cx);

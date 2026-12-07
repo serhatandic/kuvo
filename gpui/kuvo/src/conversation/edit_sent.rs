@@ -87,7 +87,7 @@ impl ConversationView {
         // marks are taken only where the field holds its words as they are; else its box moves
         // them itself, nothing being said of them unless something's pasted.)
         let field = cx.new(|cx| {
-            let mut field = TextField::new(cx).multi_line(1, 10).bare().submits_on_enter(returns(cx)).marks_pastes(kuvo_box::parts::is_long_paste);
+            let mut field = TextField::new(cx).within("the message you’re changing").multi_line(1, 10).bare().submits_on_enter(returns(cx)).marks_pastes(kuvo_box::parts::is_long_paste);
             field.set_text(parts.words.clone(), cx);
             if field.text() == parts.words {
                 field.set_pasted(parts.pasted.iter().map(|pasted| pasted.range()));

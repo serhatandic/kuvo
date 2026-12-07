@@ -159,8 +159,8 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, cx: &m
                 .child(div().flex_1())
                 // The setup's update where the box says one (it takes the old chip's place), else
                 // the old chip for a box from before it.
-                .children(fleet_chip(workspace, cx))
-                .children(workspace.fleet().is_none().then(|| update_chip(workspace, cx)).flatten())
+                // While a newer app waits for a restart, its button stands in their place.
+                .children(crate::restart::button(cx).map(|button| buttons(button).into_any_element()).or_else(|| fleet_chip(workspace, cx)).or_else(|| workspace.fleet().is_none().then(|| update_chip(workspace, cx)).flatten()))
                 .children(more_menu)
                 .children(bot_settings.map(buttons))
                 .child(notifications_bell(workspace, cx))

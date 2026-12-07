@@ -969,6 +969,10 @@ impl Render for Launch {
         if let Stage::Open(home) = &self.stage {
             return div().size_full().child(home.clone()).into_any_element();
         }
+        if self.live && matches!(self.stage, Stage::ReinstallOffered | Stage::Stopped { .. } | Stage::Said { .. } | Stage::Allow { .. }) {
+            // (The app is open, whatever its computer's Kuvo is at: that's no reason to go back.)
+            window.on_next_frame(|_, _| crate::reopen::is_open());
+        }
         if std::mem::take(&mut self.wants_focus) {
             window.focus(&self.focus, cx);
         }
