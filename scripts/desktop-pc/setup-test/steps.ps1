@@ -89,8 +89,9 @@ function SetupWindow($Process) { [Windows]::Of($Process.Id) -contains 'Kuvo Setu
 
 # Everything of the account's that names Kuvo: files and folders, registry keys and values, tasks and
 # credentials. (Windows' own notes of which programs were run aren't an app's to clear: the setup's
-# own name is in them, and theirs alone are left out.)
-$windowsOwn = '\\(AppCompatFlags|UserAssist|MuiCache|FeatureUsage|BagMRU|RecentDocs|BackgroundActivityModerator|SessionInfo|ApplicationAssociationToasts)(\\|$)'
+# own name is in them, and theirs alone are left out. So is its list of what was opened lately, links too.)
+$windowsOwn = '\\(AppCompatFlags|UserAssist|MuiCache|FeatureUsage|BagMRU|RecentDocs|BackgroundActivityModerator|SessionInfo|ApplicationAssociationToasts|RunMRU|JumplistData|TileProperties|UFH)(\\|$)'
+$recent = "$env:APPDATA\Microsoft\Windows\Recent"
 # (The account's own name isn't Kuvo's.)
 function Names([string]$Text) { $Text.Replace('kuvo-setup-test', '') -like '*kuvo*' }
 function OfKuvo {
@@ -100,6 +101,7 @@ function OfKuvo {
     while ($folders.Count) {
         $folder = $folders.Pop()
         foreach ($item in (Get-ChildItem -LiteralPath $folder -Force -ErrorAction SilentlyContinue)) {
+            if ($item.FullName -eq $recent) { continue }
             if (Names $item.Name) { $found.Add("file $($item.FullName)"); continue }
             if ($item.PSIsContainer -and !($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $folders.Push($item.FullName) }
         }
@@ -150,6 +152,7 @@ function Turn([string]$Words, [string]$Session) {
     Ask POST "kuvo/sessions/$Session/send" @{ id = "msg_$([guid]::NewGuid().ToString('N'))"; words = $Words } | Out-Null
     Until "the turn '$Words' to finish" { $now = Ask GET "kuvo/sessions/$Session/open?limit=40"; (Heard) -gt $heard -and $now.running -eq $false -and $now.data[0].type -eq 'idle' -and $now.data[0].outcome -eq 'succeeded' } 90 | Out-Null
     Same (Heard) ($heard + 1) 'the turns its agent heard'
+    Until "nothing of '$Words' to be at work still" { @((Ask GET 'kuvo/work/background').sessions.PSObject.Properties.Name) -notcontains $Session } 20 | Out-Null
 }
 
 # The setup, run as it's clicked: its window comes, Kuvo opens, and the window goes.
