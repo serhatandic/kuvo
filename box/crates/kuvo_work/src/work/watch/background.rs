@@ -110,6 +110,37 @@ impl Running {
                 .any(|each| since(each.since, each.order.as_ref()))
     }
 
+    /// Whether any of it started at `at` or since (none: whenever), and before `before` (in its
+    /// run's order, where both say one).
+    pub fn started_between(
+        &self,
+        at: Option<u64>,
+        order: Option<&WorkOrder>,
+        before: u64,
+        before_order: Option<&WorkOrder>,
+    ) -> bool {
+        let after = |started: u64, seen: Option<&WorkOrder>| match (order, seen) {
+            (Some(order), Some(seen)) if order.0 == seen.0 => seen.1 >= order.1,
+            _ => at.is_none_or(|at| started >= at),
+        };
+        let earlier = |started: u64, seen: Option<&WorkOrder>| match (before_order, seen) {
+            (Some(before), Some(seen)) if before.0 == seen.0 => seen.1 < before.1,
+            _ => started < before,
+        };
+        let within = |started: u64, seen: Option<&WorkOrder>| after(started, seen) && earlier(started, seen);
+        self.commands
+            .iter()
+            .any(|each| within(each.started, each.order.as_ref()))
+            || self
+                .subagents
+                .iter()
+                .any(|each| within(each.since, each.order.as_ref()))
+            || self
+                .tasks
+                .iter()
+                .any(|each| within(each.since, each.order.as_ref()))
+    }
+
     /// What `session` left running now, as its coding agent says, that still counts; none for
     /// nothing.
     pub async fn left_by(engine: &kuvo_engine::BotEngine, session: &str) -> Option<Running> {

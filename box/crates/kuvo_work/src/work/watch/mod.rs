@@ -48,6 +48,8 @@ const NOTE_MEMORY: u64 = 30 * 86_400_000;
 // How long a finish waits while its session's conversation can't be read, before it's told without
 // its report.
 const UNREAD_MOST: u64 = 30 * 60_000;
+/// The most requests told on their own at one look, before the latest (`Watch::finish_earlier`).
+const EARLIER_MOST: usize = 8;
 pub(super) const EVENTS: &[&str] = &[
     "session.inbox.delivered",
     "session.execution.started",
@@ -844,19 +846,138 @@ impl Watcher {
         known: Option<LastReply>,
     ) {
         let id = session["id"].as_str().unwrap_or_default();
-        let gate = {
-            let mut finishing = self.inner.finishing.lock().expect("finishing");
-            finishing.entry(id.to_owned()).or_default().clone()
-        };
+        let gate = self.finish_gate(id);
         {
             let _one = gate.lock().await;
+            // (A request the starter followed with another is told first, each on its own.)
+            let known = self.finish_earlier_ones(engine, session, starter, known).await;
             self.finish_now(engine, session, starter, known).await;
         }
+        self.finish_gate_done(id, gate);
+    }
+
+    /// The gate one look at `id`'s finish at a time goes through.
+    fn finish_gate(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut finishing = self.inner.finishing.lock().expect("finishing");
+        finishing.entry(id.to_owned()).or_default().clone()
+    }
+
+    fn finish_gate_done(&self, id: &str, gate: Arc<tokio::sync::Mutex<()>>) {
         drop(gate);
         let mut finishing = self.inner.finishing.lock().expect("finishing");
         if finishing.get(id).is_some_and(|gate| Arc::strong_count(gate) == 1) {
             finishing.remove(id);
         }
+    }
+
+    /// Each request the starter followed with another, told on its own (`finish_earlier`), within
+    /// the session's finish gate. `known` back, where none was told.
+    async fn finish_earlier_ones(
+        &self,
+        engine: &BotEngine,
+        session: &Value,
+        starter: &str,
+        known: Option<LastReply>,
+    ) -> Option<LastReply> {
+        let mut known = known;
+        let mut earlier = 0;
+        while earlier < EARLIER_MOST
+            && self
+                .finish_earlier(engine, session, starter, known.clone())
+                .await
+        {
+            known = None;
+            earlier += 1;
+        }
+        known
+    }
+
+    /// Before a failure is told: each request the starter followed with another, told on its own
+    /// first, where the turn that failed is the latest (one that failed before the next request's
+    /// turn began is that request's: the next is under way).
+    pub(super) async fn finish_earlier_before_failure(
+        &self,
+        engine: &BotEngine,
+        session: &Value,
+        starter: &str,
+        last: Option<&LastReply>,
+    ) {
+        if last.is_none_or(|last| last.under_way) {
+            return;
+        }
+        let id = session["id"].as_str().unwrap_or_default();
+        let gate = self.finish_gate(id);
+        {
+            let _one = gate.lock().await;
+            self.finish_earlier_ones(engine, session, starter, last.cloned())
+                .await;
+        }
+        self.finish_gate_done(id, gate);
+    }
+
+    /// A request of the starter's that it followed with another, written after that one's turn had
+    /// ended (`turns::Request::earlier`): told on its own, with its own report, where its finish
+    /// isn't waiting already and nothing it left running before the next was written holds it.
+    /// (Held, they stay one request, told as the last of them ends, as they always were.) Whether
+    /// it was told.
+    async fn finish_earlier(
+        &self,
+        engine: &BotEngine,
+        session: &Value,
+        starter: &str,
+        known: Option<LastReply>,
+    ) -> bool {
+        let id = session["id"].as_str().unwrap_or_default();
+        let last = match known {
+            Some(known) => Some(known),
+            None => turns::last_reply(engine, id).await,
+        };
+        if is_archived(session) || self.stays_stopped(id, last.as_ref()) {
+            return false;
+        }
+        let was = self.kept().session_told(id);
+        let Some(last) = last else {
+            return false;
+        };
+        let request = turns::request_of(engine, id, starter, &last, &was).await;
+        let Some(earlier) = request.and_then(|request| request.earlier) else {
+            return false;
+        };
+        if was.answered(&earlier.id, earlier.at, false) {
+            return false;
+        }
+        // Its finish waited on what it left running: the next was written after that was over
+        // only where the turn its end began came before it.
+        let held_then = self.kept().waited(id).is_some()
+            && !earlier.turns.first().is_some_and(|turn| turn.left);
+        if held_then {
+            return false;
+        }
+        let still = background::Running::left_by(engine, id).await;
+        let order = earlier.order.as_ref();
+        if held::holds_before(still.as_ref(), earlier.at, order, earlier.before.as_ref())
+            || self.own_wake_holds(id, earlier.at).await
+        {
+            return false;
+        }
+        self.kept().let_go_of(id);
+        let serving = still
+            .as_ref()
+            .map(background::Running::services_words)
+            .unwrap_or_default();
+        let line = self.work().finished_line(session, earlier.report(), &serving);
+        self.tell(starter, line, false);
+        if let Some(bot) = works_for(session) {
+            self.work().records.note_oversight(bot, id, "finished");
+        }
+        self.note_told(
+            id,
+            Note {
+                at: Some(now()),
+                ..Note::answering(Some(*earlier))
+            },
+        );
+        true
     }
 
     async fn finish_now(
@@ -1029,6 +1150,10 @@ impl Watcher {
         {
             return self.note_told(id, noted(reply, turn));
         }
+        // (A request of the starter's before the one that failed, done before it began: its own
+        // report first.)
+        self.finish_earlier_before_failure(engine, session, starter, last.as_ref())
+            .await;
         let line = self.failed_line_of(engine, session, error).await;
         self.kept().let_go_of(id);
         self.tell(starter, line, false);

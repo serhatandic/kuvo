@@ -33,6 +33,24 @@ pub fn holds(still: Option<&Running>, asked: Option<u64>, order: Option<&WorkOrd
     asked.is_none_or(|asked| work.started_since(asked, order))
 }
 
+/// Whether what a session left running holds the finish of a request it was given before another
+/// (`turns::Request::earlier`), asked at `asked` and followed by the next at `before`: only what
+/// began between them does (what began since is the next one's).
+pub fn holds_before(
+    still: Option<&Running>,
+    asked: Option<u64>,
+    order: Option<&WorkOrder>,
+    before: Option<&(u64, Option<WorkOrder>)>,
+) -> bool {
+    let Some(work) = still.and_then(Running::awaited) else {
+        return false;
+    };
+    let Some((before, before_order)) = before else {
+        return holds(Some(&work), asked, order);
+    };
+    work.started_between(asked, order, *before, before_order.as_ref())
+}
+
 /// How far a file's time may fall short of a request's (a file system that keeps whole seconds).
 const FILE_TIME_SLACK: u64 = 1_000;
 

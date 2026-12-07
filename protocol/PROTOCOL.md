@@ -925,7 +925,14 @@ and another ask names its own news. Other computers receive the same Activity fa
   request of the starter's (its task, or its `send_message` to the session) is answered once: a
   `[Session finished]` with the request's last reply of 200 characters or more (a shorter last
   word after it is added; with none that long, its last), kept in `run/work/wakes.json` until
-  it's sent. A failure or a stop answers it too. Turns the session begins by itself (what it left
+  it's sent. A turn begun only by what it left running ending never stands in for a reply of the
+  request's own turns: what it says comes after the report, marked `(Later, after something it
+  had left running ended, it said:)`. A message of the starter's that waited for the session's
+  turn to end (not one written into that turn) is a request of its own, told with its own report;
+  where what the first left running still held it then, both are told together, the first's
+  report first, then `(After your next message:)` and what came since. A failure or a stop answers
+  it too. Kuvo begins no turn for what ended that Claude Code already handed its model: one that
+  ended in a turn under way before Claude Code asked the model again (`status: requesting`). Turns the session begins by itself (what it left
   running ending, a timer), the user's own and other agents' messages never wake the starter; a `send_message` from the session to its starter isn't
   delivered (the tool says why), and the session is told so in its own instructions
   (`kuvo.started`). A question from its question tool reaches the starter at once, every part, and

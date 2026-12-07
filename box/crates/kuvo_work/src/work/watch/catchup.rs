@@ -408,6 +408,8 @@ impl Watcher {
             self.note_told(id, noted(reply, last.turn.clone()));
             return Ok(());
         }
+        self.finish_earlier_before_failure(engine, data, starter, Some(&last))
+            .await;
         let line = self.failed_line_of(engine, data, None).await;
         self.tell(starter, line, false);
         // (Its failure answers the request it worked on, as while the box runs.)

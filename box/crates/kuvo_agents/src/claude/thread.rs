@@ -1874,6 +1874,38 @@ impl Actor {
         }
     }
 
+    /// Claude Code asked the model again in a turn under way (its main conversation's, `sequence`):
+    /// what ended before that went to the model with it, as Claude Code hands what ended over with
+    /// its next request without a message of its own. Its agent has it: no turn is begun for it
+    /// after this one. (Claude Code keeps what it hasn't handed over yet for a turn of its own.)
+    async fn went_with_request(&mut self, sequence: u64) -> io::Result<()> {
+        if self.running.is_none() && !self.own.as_ref().is_some_and(Own::spoke) {
+            return Ok(());
+        }
+        let ids: Vec<String> = self
+            .pending_completions
+            .iter()
+            .filter(|pending| pending.sequence < sequence)
+            .filter_map(|pending| pending.message["task_id"].as_str().map(str::to_owned))
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.pending_completions.retain(|pending| {
+            pending.message["task_id"]
+                .as_str()
+                .is_none_or(|id| !ids.iter().any(|handed| handed == id))
+        });
+        for id in &ids {
+            self.tasks.mark_handling(id);
+        }
+        if let Some(pipe) = &mut self.pipe {
+            let meta = pipe.task_meta(self.tasks.snapshot(), Some(sequence));
+            pipe.input.note(meta).await?;
+        }
+        Ok(())
+    }
+
     fn offer_pending(&mut self, after: Option<u64>) {
         let pending = std::mem::take(&mut self.pending_completions);
         if let Some(first) = pending.first() {
@@ -2451,6 +2483,9 @@ impl Actor {
                     {
                         self.native_notifications.remove(id);
                     }
+                }
+                if unseen && asks_the_model(&message) {
+                    self.went_with_request(sequence).await?;
                 }
                 if (unseen || checkpoint.is_none())
                     && self.tasks.frame(&message)
@@ -3931,6 +3966,14 @@ fn main_turn_frame(message: &Value) -> bool {
             )
             || message["subtype"] == "turn_starting" && message["mode"] == "task-notification")
         || native_notification_for(message, "")
+}
+
+/// Claude Code beginning a request of the model in its main conversation (`status: requesting`).
+fn asks_the_model(message: &Value) -> bool {
+    !message["parent_tool_use_id"].is_string()
+        && message["type"] == "system"
+        && message["subtype"] == "status"
+        && message["status"] == "requesting"
 }
 
 fn native_notification_for(message: &Value, id: &str) -> bool {
