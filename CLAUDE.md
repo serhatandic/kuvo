@@ -35,6 +35,7 @@ Every session reads this file first (`AGENTS.md` and `GEMINI.md` link here). Rul
 - `docs/architecture/agent-accounts.md`: coding-agent sign-ins and accounts.
 - `docs/architecture/windows.md`: the Windows plan (WSL2 and native).
 - `docs/architecture/windows-app.md`: the app installed on Windows: `KuvoSetup.exe`, its layout, switching versions, uninstalling.
+- `docs/architecture/linux-app.md`: the app on Linux: the one command that installs it, a server too, its layout, how a version is switched and removed, and how a release reaches kuvo.run/install.sh.
 - `docs/architecture/rust-box.md`: the box rewritten in Rust: shape, contract, switch-over and phase plan.
 - `docs/telemetry.md`: the published list of what Kuvo sends (written from `kuvo_telemetry`); `docs/architecture/telemetry.md`, how it's sent.
 - `docs/architecture/security.md`: what's public, who could attack it, what protects it, and the open gaps.

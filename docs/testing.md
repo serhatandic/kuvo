@@ -230,6 +230,10 @@ For an exact rerun, place Node's `--test-name-pattern=…` before the area name.
 
 `scripts/desktop-pc/test-windows-setup.sh KuvoSetup-x64.exe [newer]` runs a built setup for real on the Windows build host, in an account made for the run: install, a turn, links, repair, update and both uninstalls, comparing everything of the account's that names Kuvo before and after. The steps (`setup-test/steps.ps1`) don't know whose desktop they run on; `setup-test/session.ps1` does.
 
+### The Linux installer
+
+`scripts/desktop-pc/test-linux-release.sh` makes a release signed with a test key (run it for two versions), and `scripts/desktop-pc/test-install.sh <release> <newer> <test key's public half>` runs their `install.sh` for real on Linux, in WSL or a container: install, repair, update, an older one refused, cut and changed downloads, no network, no space, and both uninstalls with this computer's Kuvo running. Only the app and crontab are stand-ins, and GitHub is a web server on that computer.
+
 ### The thin client
 
 `protocol/conformance/thin-client.mjs` is a client with no rules of its own: it reaches one box as

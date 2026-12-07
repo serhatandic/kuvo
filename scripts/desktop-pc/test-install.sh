@@ -1,40 +1,185 @@
-#!/bin/sh
-# Exercise the real installer with a disposable home and a stand-in package.
-set -eu
-root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd -P)
-mkdir -p "$root/.claude"
-work=$(mktemp -d "$root/.claude/linux-install.XXXXXXXX")
-trap 'rm -rf -- "$work"' EXIT HUP INT TERM
-export HOME="$work/home with spaces" XDG_DATA_HOME="$work/data" XDG_CONFIG_HOME="$work/config"
-mkdir -p "$HOME/.kuvo-code" "$work/package/box-release"
-printf 'history\n' > "$HOME/.kuvo-code/history"
-printf '#!/bin/sh\nprintf "%%s\\n" "$@"\n' > "$work/package/kuvo"
-printf '#!/bin/sh\nexit 0\n' > "$work/package/box-release/kuvo-install"
-printf '{}' > "$work/package/box-release/boxes.json"
-cp "$root/mac/AppIcon.icon/Assets/artwork-light.png" "$work/package/kuvo.png"
-cp "$root/gpui/scripts/linux/install.sh" "$work/package/install.sh"
-chmod +x "$work/package/kuvo" "$work/package/box-release/kuvo-install"
-sh "$work/package/install.sh"
-test "$("$HOME/.local/bin/kuvo" 'kuvo-code://open?session=ses_1')" = 'kuvo-code://open?session=ses_1'
-grep -Fx 'MimeType=x-scheme-handler/kuvo-code;' "$XDG_DATA_HOME/applications/run.kuvo.code.desktop"
-grep -Fx "Exec=\"$HOME/.local/share/kuvo/kuvo\" %u" "$XDG_DATA_HOME/applications/run.kuvo.code.desktop"
-sh "$work/package/install.sh"
-sh "$HOME/.local/share/kuvo/install.sh" --uninstall
-test ! -e "$HOME/.local/share/kuvo"
-test ! -L "$HOME/.local/bin/kuvo"
-test ! -e "$XDG_DATA_HOME/applications/run.kuvo.code.desktop"
-test ! -e "$XDG_DATA_HOME/icons/hicolor/512x512/apps/run.kuvo.code.png"
-test "$(cat "$HOME/.kuvo-code/history")" = history
-printf 'other app\n' > "$HOME/.local/bin/kuvo"
-if sh "$work/package/install.sh"; then echo 'Replaced somebody else’s launcher' >&2; exit 1; fi
-test "$(cat "$HOME/.local/bin/kuvo")" = 'other app'
-# A home whose path needs no quoting gets an Exec without quotes: xdg-open, where no desktop
-# opens links itself, takes the quotes for part of the program's name (#5081).
-export HOME="$work/plain-home" XDG_DATA_HOME="$work/plain-data"
-mkdir -p "$HOME"
-sh "$work/package/install.sh"
-grep -Fx "Exec=$HOME/.local/share/kuvo/kuvo %u" "$XDG_DATA_HOME/applications/run.kuvo.code.desktop"
-if command -v xdg-open >/dev/null 2>&1 && command -v update-desktop-database >/dev/null 2>&1; then
-    test "$(env -u XDG_CURRENT_DESKTOP -u DESKTOP_SESSION -u GNOME_DESKTOP_SESSION_ID -u KDE_FULL_SESSION DISPLAY=:9 XDG_DATA_DIRS="$XDG_DATA_HOME" xdg-open 'kuvo-code://open?session=ses_1')" = 'kuvo-code://open?session=ses_1'
-fi
-sh "$HOME/.local/share/kuvo/install.sh" --uninstall
+#!/bin/bash
+# Tests a Linux release as a person gets it: its own install.sh, run as `curl … | sh` runs it, with a
+# web server on this computer in place of GitHub. Real: the script, its downloads, the box's program
+# and its signature check, this computer's Kuvo (its keeper and all), and the launcher. Stand-ins: the
+# app, which notes how it was opened, and crontab.
+#
+#   test-install.sh <release> <newer release> [<test key's public half>]
+#
+# Each is a folder as scripts/desktop-pc/test-linux-release.sh makes it. Run on Linux, WSL included, as
+# an ordinary user with python3 and curl. Everything happens in a home folder of its own, deleted at
+# the end; the account's own Kuvo and crontab are never reached.
+set -euo pipefail
+(($# >= 2)) && [[ $(uname -s) == Linux && $(id -u) != 0 ]] || { awk 'NR > 1 && /^set -/ { exit } NR > 1' "$0" >&2; exit 2; }
+here=$(cd "$(dirname "$0")" && pwd -P)
+work=$(mktemp -d /tmp/kuvo-install.XXXXXXXX)
+site=$work/site
+mkdir -p "$site"
+cp -R "$(cd "$1" && pwd -P)" "$site/old"
+cp -R "$(cd "$2" && pwd -P)" "$site/new"
+processor=$(uname -m)
+file=Kuvo-linux-$processor.tar.gz
+key=${3:-}
+server=
+home=
+stop_kuvo() {
+    # Only what this test's own home started, by the numbers it noted itself.
+    for each in "$work"/home*/.kuvo-code; do
+        [[ ! -x "$each/bin/kuvo-start" ]] || HOME=$(dirname "$each") sh "$each/bin/kuvo-start" off >/dev/null 2>&1 || true
+    done
+}
+trap 'status=$?; set +e; stop_kuvo; [[ -z "$server" ]] || kill "$server"; ((status == 0)) || { echo "--- the last thing said:"; cat "$work/said"; }; rm -rf -- "$work"' EXIT
+fail() { echo "FAILED: $*" >&2; exit 1; }
+step() { printf '  %s\n' "$*"; }
+python3 -I "$here/install-test/server.py" "$site" "$work/port" & server=$!
+for _ in {1..50}; do [[ -s "$work/port" ]] && break; sleep .1; done
+port=$(cat "$work/port")
+# The released script, with only where it downloads from changed.
+script() { sed "s|^    from='.*'\$|    from='http://127.0.0.1:${2:-$port}/$1'|" "$site/${1#cut/}/install.sh" > "$work/install-${1//\//-}.sh"; }
+for each in old new cut/new; do script "$each"; done
+old=$(sed -n "s/^    version='\(.*\)'\$/\1/p" "$site/old/install.sh") new=$(sed -n "s/^    version='\(.*\)'\$/\1/p" "$site/new/install.sh")
+[[ -n "$old" && -n "$new" && "$old" != "$new" ]] || fail 'two versions are needed'
+
+# A home folder of its own, with a name a menu entry has to quote.
+fresh_home() {
+    home="$work/home $1"
+    mkdir -p "$home/tools" "$home/projects/site" "$home/.claude" "$home/.local/bin"
+    echo mine > "$home/projects/site/index.html"
+    echo '{}' > "$home/.claude/.credentials.json"
+    printf '#!/bin/sh\n' > "$home/.local/bin/claude"
+    # (crontab, for this home alone.)
+    printf '#!/bin/sh\ntable="$(dirname "$0")/table"\ncase "$1" in -l) [ -f "$table" ] || { echo "no crontab for you" >&2; exit 1; }; cat "$table" ;; -) cat > "$table" ;; esac\n' > "$home/tools/crontab"
+    chmod +x "$home/tools/crontab" "$home/.local/bin/claude"
+    app="$home/.local/share/kuvo"
+}
+environment() {
+    env -i PATH="${TOOLS:+$TOOLS:}/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$home" USER="$(id -un)" LANG=C.UTF-8 TERM=dumb DISPLAY="${SCREEN-:99}" \
+        KUVO_TEST_UNINSTALL_TOOLS="$home/tools" KUVO_TEST_WSL_DESKTOP=1 ${key:+KUVO_TEST_RELEASE_KEY="$key"} "$@"
+}
+# What `curl … | sh -s -- <arguments>` does; what it ends with has to be the number given first.
+run() {
+    local want=$1 which=$2 got=0
+    shift 2
+    environment setsid -w sh -s -- "$@" < "$work/install-$which.sh" > "$work/said" 2>&1 || got=$?
+    [[ $got == "$want" ]] || fail "install-$which.sh $*: ended with $got, not $want"
+    [[ ! -e "$home/.kuvo-code-install" ]] || fail 'its download folder is still there'
+}
+typed() {
+    local want=$1 which=$2 got=0 answers=()
+    shift 2
+    while [[ "$1" != -- ]]; do answers+=("$1"); shift; done
+    shift
+    environment python3 -I "$here/install-test/typed.py" "${answers[@]}" -- sh -c 'cat "$0" | sh -s -- "$@"' "$work/install-$which.sh" "$@" > "$work/said" 2>&1 || got=$?
+    [[ $got == "$want" ]] || fail "install-$which.sh $*: ended with $got, not $want"
+}
+said() { grep -qF -- "$1" "$work/said" || fail "it didn’t say: $1"; }
+opens() { [[ "$(cat "$app/current")" == "v_$1" ]] || fail "current is $(cat "$app/current"), not $1"; rm -f "$home/opened"; environment "$home/.local/bin/kuvo" kuvo-code://open; [[ "$(cat "$home/opened")" == "$1 kuvo-code://open" ]] || fail "Kuvo $1 didn’t open"; }
+# Opened by the installer, which doesn't wait for it.
+was_opened() { for _ in {1..50}; do grep -qx "$1 " "$home/opened" 2>/dev/null && return; sleep .1; done; fail "the installer didn’t open Kuvo $1"; }
+nothing_installed() { [[ ! -e "$app" && ! -e "$home/.kuvo-code" && ! -e "$home/opened" && ! -L "$home/.local/bin/kuvo" && ! -e "$home/.local/share/applications/run.kuvo.code.desktop" ]] || fail 'something was installed'; }
+theirs_stays() { [[ "$(cat "$home/projects/site/index.html")" == mine && -f "$home/.claude/.credentials.json" && -x "$home/.local/bin/claude" ]] || fail 'something of the person’s went'; }
+# Sets this computer's Kuvo up, as the app does when it first opens.
+set_up() { environment sh "$app/versions/$(cat "$app/current")/box-release/kuvo-install" new > "$work/said" 2>&1 || fail 'Kuvo couldn’t be set up'; said '"result":"done"'; said '"started":true'; echo kept > "$home/.kuvo-code/box/my-settings"; }
+
+echo 'A script that’s cut short runs nothing'
+fresh_home cut
+length=$(wc -c < "$work/install-new.sh")
+# (The last bytes one by one: that's where the call is.)
+for at in $(seq 1 1499 "$length") $(seq $((length - 40)) $((length - 2))); do
+    head -c "$at" "$work/install-new.sh" | environment sh -s -- > "$work/said" 2>&1 || true
+    nothing_installed
+    [[ ! -e "$site/asked" ]] || fail "cut at $at, it downloaded something"
+done
+
+echo 'A download that isn’t what was published installs nothing'
+nothing_listens=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+script new "$nothing_listens"; run 1 new; said 'Check that this computer is online'; nothing_installed; step 'no network'
+script new
+run 1 cut-new; said 'The download was cut short'; nothing_installed; step 'cut in the middle'
+cp -R "$site/new" "$site/byte"
+python3 -I - "$site/byte/$file" <<'PYTHON'
+import sys
+with open(sys.argv[1], "r+b") as file:
+    file.seek(0, 2); middle = file.tell() // 2; file.seek(middle); byte = file.read(1)[0]; file.seek(middle); file.write(bytes([byte ^ 1]))
+PYTHON
+script byte; run 1 byte; said 'isn’t the file Kuvo published'; nothing_installed; step 'one byte of the archive changed'
+# One byte of the signed manifest, in an archive whose own SHA-256 the script names.
+mkdir "$work/open" && cp -R "$site/new" "$site/manifest" && tar -xzf "$site/new/$file" -C "$work/open"
+python3 -I - "$work/open/kuvo/box-release/boxes.json" <<'PYTHON'
+import base64, json, sys
+signed = json.load(open(sys.argv[1])); manifest = base64.b64decode(signed["manifest"])
+assert manifest.count(b'"kuvo":"box/1"') == 1
+at = manifest.index(b'"sha256":"') + len(b'"sha256":"')
+changed = bytearray(manifest); changed[at] = ord("0") if changed[at] != ord("0") else ord("1")
+signed["manifest"] = base64.b64encode(bytes(changed)).decode(); json.dump(signed, open(sys.argv[1], "w"))
+PYTHON
+tar -czf "$site/manifest/$file" -C "$work/open" kuvo
+script manifest
+python3 -I - "$work/install-manifest.sh" "$site/manifest/$file" "$site/new/$file" <<'PYTHON'
+import hashlib, sys
+script, changed, before = sys.argv[1:]
+text = open(script).read(); changed, before = open(changed, "rb").read(), open(before, "rb").read()
+for old, new in ((hashlib.sha256(before).hexdigest(), hashlib.sha256(changed).hexdigest()), (f"bytes='{len(before)}'", f"bytes='{len(changed)}'")):
+    assert text.count(old) == 1; text = text.replace(old, new)
+open(script, "w").write(text)
+PYTHON
+run 1 manifest; said 'This copy of Kuvo is damaged'; nothing_installed; step 'one byte of the signed manifest changed'
+run 1 manifest --server; said 'damaged'; nothing_installed; step 'the same, for a server'
+mkdir "$work/full"
+printf '#!/bin/sh\nprintf "Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/sda1 1000000 950000 50000 95%% /\\n"\n' > "$work/full/df"; chmod +x "$work/full/df"
+rm -f "$site/asked"; TOOLS=$work/full run 1 new; said 'MB free in your home folder, and there’s 51 MB'; nothing_installed; [[ ! -e "$site/asked" ]] || fail 'it downloaded all the same'; step 'no space'
+
+echo 'Install, again, update, and an older one refused'
+fresh_home app
+run 0 old; said "Kuvo $old is installed."; was_opened "$old"; opens "$old"
+grep -qxF "Exec=\"$app/kuvo\" %u" "$home/.local/share/applications/run.kuvo.code.desktop" || fail 'its menu entry'
+step 'installed'
+set_up; step 'this computer’s Kuvo set up and running'
+rm "$app/versions/v_$old/kuvo"; run 0 old; said "Kuvo $old is installed again."; opens "$old"; step 'again: repaired'
+# (The app open, as a person has it.)
+environment cp "$(command -v sleep)" "$app/versions/v_$old/kuvo.real" && mv "$app/versions/v_$old/kuvo.real" "$app/versions/v_$old/kuvo"
+environment "$app/versions/v_$old/kuvo" 300 & open=$!
+run 0 new; said "Kuvo was updated from $old to $new."; was_opened "$new"
+! kill -0 "$open" 2>/dev/null || fail 'the old version is still open'
+wait "$open" 2>/dev/null || true
+opens "$new"; [[ "$(ls "$app/versions")" == "v_$new" ]] || fail 'the old version is still there'; step 'updated, with the app open'
+run 3 old; said "A newer Kuvo ($new) is installed here"; opens "$new"; step 'an older one refused'
+run 1 cut-new; run 1 byte; opens "$new"; step 'a bad download leaves the one that’s there'
+[[ -f "$home/.kuvo-code/box/my-settings" ]] || fail 'its data went'
+! environment sh "$app/versions/v_$new/box-release/kuvo-install" new > "$work/said" 2>&1 || fail 'a second Kuvo was set up'
+run 0 new --server; said 'is running on this server'; step 'and --server where Kuvo is set up leaves it running'
+
+echo 'Uninstall'
+run 1 new --uninstall; said '--keep-data'; opens "$new"; step 'with no one to ask, it says how'
+typed 0 new 'Enter to cancel: =' -- --uninstall; said 'Remove Kuvo, Keep Data'; said 'All Data'; said 'Nothing was removed.'; opens "$new"; step 'cancelled'
+typed 0 new 'Enter to cancel: =1' -- --uninstall; said 'Kuvo was removed from'
+[[ ! -e "$app" && ! -L "$home/.local/bin/kuvo" && -f "$home/.kuvo-code/box/my-settings" && ! -s "$home/tools/table" ]] || fail 'Keep Data'
+theirs_stays; step 'Keep Data'
+rm -f "$home/opened"; run 0 new; was_opened "$new"; set_up; step 'installed again, with the data that was kept'
+git init -q "$home/projects/app" && git -C "$home/projects/app" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m first
+git -C "$home/projects/app" worktree add -q "$home/.kuvo-code/data/opencode/worktree/p/tree" 2> /dev/null && echo work > "$home/.kuvo-code/data/opencode/worktree/p/tree/unsaved"
+run 1 new --uninstall --all-data; said 'uncommitted changes'; [[ -f "$home/.kuvo-code/data/opencode/worktree/p/tree/unsaved" ]] || fail 'uncommitted work went unasked'; step 'uncommitted work isn’t erased unasked'
+typed 0 new 'Enter to cancel: =2' 'Enter to cancel: =yes' -- --uninstall; said 'Kuvo was removed from'
+left=$(find "$home" -iname '*kuvo*' -not -path "$home/projects/*")
+[[ -z "$left" ]] || fail "All Data left: $left"
+[[ -d "$home/projects/app/.git" ]] || fail 'the project went'; theirs_stays; step 'All Data'
+run 0 new --uninstall; said 'Kuvo isn’t installed here.'
+run 0 new; run 0 new --uninstall --all-data; [[ ! -e "$app" && ! -e "$home/.kuvo-code" ]] || fail 'the app alone'; step 'an app that never set Kuvo up'
+
+echo 'What isn’t Kuvo’s is left alone'
+fresh_home theirs
+echo 'another program' > "$home/.local/bin/kuvo"
+run 0 new; said 'is another program’s, and stays'
+run 0 new --uninstall --keep-data
+[[ "$(cat "$home/.local/bin/kuvo")" == 'another program' && ! -e "$app" ]] || fail 'somebody else’s ~/.local/bin/kuvo'; step 'somebody else’s ~/.local/bin/kuvo'
+mkdir -p "$app"; echo notes > "$app/notes"; run 1 new; said 'isn’t Kuvo’s'; [[ "$(cat "$app/notes")" == notes ]] || fail 'somebody else’s folder'; step 'somebody else’s ~/.local/share/kuvo'
+
+echo 'A server'
+fresh_home server
+run 1 new --server; said 'no terminal here'; nothing_installed; step 'with no terminal to type the code in'
+typed 1 new 'Setup code: =not-a-code' 'Setup code: =kuvo-add-1.AAAA' 'Setup code: =' -- --server; said 'Enter the installer code'
+[[ ! -e "$home/.local/share/kuvo" && ! -e "$home/.kuvo-code/bin" ]] || fail 'a wrong code installed something'; step 'a wrong code installs nothing'
+echo 'Where it can’t be installed'
+SCREEN= ; if [[ ! -d /usr/share/xsessions && ! -d /usr/share/wayland-sessions ]]; then run 1 new; said '--server'; step 'no desktop: it says how to add a server'; fi; unset SCREEN
+run 2 new --serve; run 2 new --all-data; step 'asked wrongly'
+echo 'All passed.'

@@ -6,6 +6,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo installs on Linux with one command: `curl -fsSL https://kuvo.run/install.sh | sh`. It downloads Kuvo for your computer (x64 or ARM64), checks it, adds it to your apps and opens it, without sudo. Run it again to update or repair Kuvo; your sessions and settings stay. If your system lacks something Kuvo needs, it names it, with the command that adds it.
+- A Linux server without a screen joins your computers with the same command and `--server`: you type the setup code in the terminal, and Kuvo goes on running after you sign out.
+- Removing Kuvo on Linux, with `--uninstall` or with Remove Kuvo in the app, now takes the app away too. You choose to keep Kuvo's data or erase it; your project folders and your own coding agents are never touched.
 - Kuvo installs on Windows 11 like any app: download `KuvoSetup-x64.exe` (or `KuvoSetup-arm64.exe`), run it, and Kuvo opens, with no administrator and no questions. It's in the Start menu and in Installed apps. Run the setup again to update or repair Kuvo; your sessions and settings stay, and it never goes back to an older version without asking.
 - Uninstalling Kuvo on Windows, from Installed apps or with Remove Kuvo in the app, removes it whole: Kuvo stops, and the app, its Start menu entry, its links and the key it kept in Credential Manager go. You choose to keep Kuvo's data or erase it too. Your projects, coding agents and their sign-ins stay.
 - Installing Kuvo again on Windows or Linux after Remove Kuvo, Keep Data goes on with the sessions and settings that were kept. Before, it set them aside and started anew.

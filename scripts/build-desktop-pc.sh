@@ -108,14 +108,7 @@ if ((binary_only)); then
     exit 0
 fi
 if [[ "$target" == linux-* ]]; then
-    cp "$work/source/gpui/scripts/linux/install-unpacked.sh" "$work/kuvo/install.sh"
-    cp "$work/source/box/crates/kuvo_installed_app/src/linux/launcher.sh" "$work/kuvo/launcher"
-    printf '%s\n' "$commit" > "$work/kuvo/built-from"
-    sips -Z 512 "$work/source/mac/AppIcon.icon/Assets/artwork-light.png" --out "$work/kuvo/kuvo.png" >/dev/null
-    chmod 755 "$work/kuvo/kuvo" "$work/kuvo/install.sh" "$work/kuvo/launcher"
-    chmod 644 "$work/kuvo/kuvo.png" "$work/kuvo/built-from"
-    # (No owners, and nothing only a Mac knows.)
-    tar --no-xattrs --no-mac-metadata --format ustar --uid 0 --gid 0 --uname "" --gname "" -czf "$work/$name.$ext" -C "$work" kuvo
+    "$here/desktop-pc/linux-archive.sh" "$work/source" "$work/kuvo" "$commit" "$work/$name.$ext"
 else
     (cd "$work" && zip -qr "$name.$ext" kuvo)
 fi

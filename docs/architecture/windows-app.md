@@ -26,7 +26,7 @@ What Windows knows of it, all in the account's own part of the registry and Star
 | `kuvo-code://` links | `HKCU\Software\Classes\kuvo-code` (`kuvo --register-links`) |
 | The app's device key | Credential Manager, `run.kuvo.code.desktop:<Kuvo's folder>/link-identity` |
 
-`box/crates/kuvo_installed_app` is the only code that knows this layout. The setup, the launcher, the app and the box all use it.
+`box/crates/kuvo_installed_app` is the only code that knows this layout, which is [Linux's](linux-app.md) too. The setup, the launcher, the app and the box all use it.
 
 **Rules**
 
