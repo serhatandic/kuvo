@@ -20,8 +20,8 @@ Every session reads this file first (`AGENTS.md` and `GEMINI.md` link here). Rul
 - Keep developer-only compilers, release staging and reference copies under `~/.kuvo-code-build/`, not in the running app's temporary folder (its launchers clear old entries).
 - **Built files are never hand-edited (strict):** `answers.json`, `features.json`. Generated bundles and vectors never go in git. Run `scripts/build-built.sh`. A feature name is one line, in order, in `FEATURES`.
 - **Never push, tag or open a PR (strict).** Commit tested work to your branch; the lead merges and pushes on the user's word. No GitHub polling.
-- **Commits:** small, plain messages; no Co-Authored-By or AI lines; no personal paths or secrets (the repo will be open source).
-- **The repo holds what an open-source reader needs.** Working notes, drafts and shots stay in `.claude/`, which is ignored: never force-add it.
+- **Commits:** small, plain messages; no Co-Authored-By or AI lines; no personal paths or secrets (the repo is public).
+- **The repo holds what a public reader needs.** Working notes, drafts and shots stay in `.claude/`, which is ignored: never force-add it.
 - **Changelog:** a line under Unreleased in `CHANGELOG.md` for anything people would notice.
 - **Brand:** ask the user before icons, logos, colors or taglines.
 - **The website** (`../kuvo-web`) changes only in tasks about it, and is deployed only on the user's word.
