@@ -16,6 +16,11 @@ actions!(app_menu, [About, Hide, HideOthers, ShowAll, Minimize, Zoom, BringAllTo
 
 /// The menu's own keys (the rest are bound where their actions are answered).
 pub fn bind_keys(cx: &mut App) {
+    // (A Mac's: hiding apps is the Mac's own, and elsewhere the window's buttons minimize it. Off a
+    // Mac they'd be Ctrl+H and Ctrl+M, a terminal's Backspace and Return.)
+    if !cfg!(target_os = "macos") {
+        return;
+    }
     cx.bind_keys([
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("cmd-alt-h", HideOthers, None),

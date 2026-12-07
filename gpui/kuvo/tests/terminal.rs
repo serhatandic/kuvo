@@ -20,6 +20,10 @@ use serde_json::json;
 
 const NOW: f64 = 1_794_650_000_000.0;
 const FOLDER: &str = "/Users/sam/Projects/website";
+/// Copy and Paste in a terminal: ⌘C and ⌘V on a Mac, Ctrl+C and Ctrl+V elsewhere (Ctrl+C with
+/// nothing selected still the shell's).
+const COPY: &str = if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" };
+const PASTE: &str = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
 
 /// A terminal on its own in a window, the keys going to it, as the panel shows one.
 fn open<'a>(cx: &'a mut TestAppContext, stand_in: &StandIn) -> (Entity<TerminalView>, &'a mut VisualTestContext) {
@@ -103,6 +107,20 @@ fn typing_sends_the_keys_as_a_shell_reads_them(cx: &mut TestAppContext) {
     assert_eq!(stand_in.pty_typed("pty_1").last().map(String::as_str), Some("\x1bOA"));
 }
 
+/// Off a Mac the app's ⌘ shortcuts are Control ones, and a terminal leaves the Control keys to
+/// the shell (#5081: Ctrl+Q quit the app, and Ctrl+H, Ctrl+M were the Mac's Hide and Minimize).
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn off_a_mac_the_control_keys_are_the_shells_in_a_terminal(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_view, cx) = open(cx, &stand_in);
+    cx.simulate_keystrokes("ctrl-q ctrl-h ctrl-m ctrl-c");
+    assert_eq!(stand_in.pty_typed("pty_1"), ["\x11", "\x08", "\r", "\x03"]);
+    // (What leaves them to the shell is no shortcut of its own in Settings › Keyboard.)
+    let shortcuts = cx.update(|_, cx| kuvo::settings::shortcuts::read(cx));
+    assert!(shortcuts.iter().all(|row| row.title != "Shortcut"), "{shortcuts:?}");
+}
+
 #[gpui::test]
 fn the_shells_questions_are_answered_so_its_prompt_doesnt_wait(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -118,12 +136,12 @@ fn pasting_goes_to_the_shell_marked_as_a_paste_where_it_asked(cx: &mut TestAppCo
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_view, cx) = open(cx, &stand_in);
     cx.write_to_clipboard(ClipboardItem::new_string("echo one\necho two".into()));
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes(PASTE);
     assert_eq!(stand_in.pty_typed("pty_1"), ["echo one\recho two"]);
     // A shell that asks for bracketed paste gets the paste marked, so its lines don't run as they land.
     stand_in.pty_print("pty_1", b"\x1b[?2004h$ ");
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes(PASTE);
     assert_eq!(stand_in.pty_typed("pty_1").last().map(String::as_str), Some("\x1b[200~echo one\recho two\x1b[201~"));
 }
 
@@ -180,15 +198,15 @@ fn dragging_across_a_line_and_pressing_cmd_c_copies_it(cx: &mut TestAppContext) 
     cx.simulate_mouse_down(point(grid.left() + px(1.), y), MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(point(grid.right() - px(1.), y), MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(point(grid.right() - px(1.), y), MouseButton::Left, Modifiers::default());
-    cx.simulate_keystrokes("cmd-c");
+    cx.simulate_keystrokes(COPY);
     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("hello world"));
-    assert!(stand_in.pty_typed("pty_1").is_empty(), "⌘C is the app's, never a key to the shell");
+    assert!(stand_in.pty_typed("pty_1").is_empty(), "Copy is the app's, never a key to the shell");
 
     // A double click takes the word.
     let first = point(grid.left() + px(1.), y);
     cx.simulate_event(MouseDownEvent { position: first, modifiers: Modifiers::default(), button: MouseButton::Left, click_count: 2, first_mouse: false });
     cx.simulate_event(MouseUpEvent { position: first, modifiers: Modifiers::default(), button: MouseButton::Left, click_count: 2 });
-    cx.simulate_keystrokes("cmd-c");
+    cx.simulate_keystrokes(COPY);
     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("hello"));
 }
 

@@ -21,6 +21,8 @@ pub(super) fn put(root: &Path, shown: &ShownFile, bytes: &[u8]) -> io::Result<Pa
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing session ID"))?;
     let name = Path::new(&shown.path)
         .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| local_name(name, cfg!(windows)))
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing file name"))?;
     let mut key = Sha256::new();
     key.update(shown.computer.as_deref().unwrap_or("").as_bytes());
@@ -39,7 +41,11 @@ pub(super) fn put(root: &Path, shown: &ShownFile, bytes: &[u8]) -> io::Result<Pa
         directories.mode(0o700);
     }
     directories.create(&folder)?;
-    let path = folder.join(name);
+    let path = folder.join(&name);
+    // (Never anywhere but its own folder, whatever its name said.)
+    if path.parent() != Some(folder.as_path()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Not a file name"));
+    }
     // An app may have edited its copy. Reuse only the bytes this request actually received.
     if !path
         .symlink_metadata()
@@ -55,9 +61,46 @@ pub(super) fn put(root: &Path, shown: &ShownFile, bytes: &[u8]) -> io::Result<Pa
             super::quarantine(&file)?;
         }
     }
+    #[cfg(windows)]
+    super::mark_from_elsewhere(&path)?;
     // Track use on the directory so a cache hit leaves the document's timestamp alone.
-    File::open(folder)?.set_modified(SystemTime::now())?;
+    used_at(&folder, SystemTime::now())?;
     Ok(path)
+}
+
+/// Notes when a copy's folder was last used, as its own modified time.
+fn used_at(folder: &Path, when: SystemTime) -> io::Result<()> {
+    #[cfg(not(windows))]
+    let opened = File::open(folder)?;
+    // (Windows opens a folder only where it's asked to, and to change its time, for that.)
+    #[cfg(windows)]
+    let opened = {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES};
+        File::options().access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(folder)?
+    };
+    opened.set_modified(when)
+}
+
+/// A file name from another computer as this one keeps it. On Windows, where a name another
+/// system allows can name a drive (`C:x.dll`), a device (`NUL.txt`) or a stream: each character
+/// Windows doesn't take in a name becomes `_`, its trailing dots and spaces go, and a device's
+/// name gets a `_` before it.
+pub(super) fn local_name(name: &str, windows: bool) -> String {
+    if !windows {
+        return name.to_owned();
+    }
+    // (A name from a Windows computer, read elsewhere, may still hold its folders.)
+    let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let mut kept: String = name.chars().map(|ch| if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '_' } else { ch }).collect();
+    kept.truncate(kept.trim_end_matches(['.', ' ']).len());
+    let stem = kept.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+    if device {
+        kept.insert(0, '_');
+    }
+    if kept.is_empty() { "file".to_owned() } else { kept }
 }
 
 pub(super) fn prune(root: &Path, keep: Option<&Path>) {
@@ -156,6 +199,26 @@ mod tests {
     use super::*;
     use kuvo_box::shown_files::FileKind;
 
+    /// A file another computer shows is kept by a name Windows reads as a file in its own folder:
+    /// never a drive (`C:version.dll` would land beside the app), a device or a stream (#5081).
+    #[test]
+    fn a_file_from_another_computer_keeps_to_its_own_folder_on_windows() {
+        for (said, kept) in [
+            ("C:version.dll", "C_version.dll"),
+            ("NUL.txt", "_NUL.txt"),
+            ("com1", "_com1"),
+            ("report.txt:hidden", "report.txt_hidden"),
+            ("notes. . ", "notes"),
+            (r"..\..\evil.exe", "evil.exe"),
+            ("..", "file"),
+            ("plan <v2>?.md", "plan _v2__.md"),
+            ("console.log", "console.log"),
+        ] {
+            assert_eq!(local_name(said, true), kept, "{said}");
+        }
+        assert_eq!(local_name("C:version.dll", false), "C:version.dll", "elsewhere a name is as it was");
+    }
+
     #[test]
     fn reuses_one_copy_per_source_version_and_prunes_old_or_excess_copies() {
         let root = tempfile::tempdir().unwrap();
@@ -174,19 +237,23 @@ mod tests {
         let current = put(root, &shown, b"new").unwrap();
         assert_eq!(put(root, &shown, b"new").unwrap(), current);
         assert_ne!(old, current);
+        // Windows: marked as from elsewhere, and again where a copy used again lost its mark.
+        #[cfg(windows)]
+        {
+            let mut mark = current.as_os_str().to_owned();
+            mark.push(":Zone.Identifier");
+            assert!(fs::read_to_string(&mark).unwrap().contains("ZoneId=3"));
+            fs::remove_file(&mark).unwrap();
+            assert_eq!(put(root, &shown, b"new").unwrap(), current);
+            assert!(fs::read_to_string(&mark).unwrap().contains("ZoneId=3"));
+        }
         fs::write(&current, b"edited").unwrap();
         assert_eq!(put(root, &shown, b"new").unwrap(), current);
         assert_eq!(fs::read(&current).unwrap(), b"new");
         let overflow = put(root, &shown, b"overflow").unwrap();
         let now = SystemTime::now();
-        File::open(old.parent().unwrap())
-            .unwrap()
-            .set_modified(now - MAX_AGE - Duration::from_secs(1))
-            .unwrap();
-        File::open(overflow.parent().unwrap())
-            .unwrap()
-            .set_modified(now - Duration::from_secs(60))
-            .unwrap();
+        used_at(old.parent().unwrap(), now - MAX_AGE - Duration::from_secs(1)).unwrap();
+        used_at(overflow.parent().unwrap(), now - Duration::from_secs(60)).unwrap();
         prune_at(root, None, now, u64::MAX);
         assert!(!old.exists());
         assert!(overflow.exists());

@@ -56,11 +56,7 @@ async fn facts(ctx: &Context) -> Result<Facts, Refusal> {
     })).collect()
     });
     let title = computer_title(ctx).await;
-    let where_ = match title.as_str() {
-        "This Mac" => "this Mac".into(),
-        "This Computer" => "this computer".into(),
-        _ => title,
-    };
+    let where_ = super::pages::in_words(&title);
     Ok(Facts {
         config,
         models,

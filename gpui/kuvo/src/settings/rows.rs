@@ -598,7 +598,7 @@ pub struct YoursFacts<'a> {
     /// Why the last change couldn't be kept, where it couldn't.
     pub problem: Option<&'a str>,
     /// Where System Settings shows this app's notifications.
-    pub notification_settings: &'a str,
+    pub notification_settings: Option<&'a str>,
     /// How the app stands with updating itself (none: this app has no updater, as in tests that
     /// set none). Sparkle keeps these settings itself, so they aren't in `yours`.
     pub updates: Option<&'a UpdateFacts>,
@@ -619,7 +619,7 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
             let default = "Default text editor";
             let mut choices = vec![(default.to_owned(), None, None, Some(Act::Yours(Change::Editor(None))), picked.is_none())];
             choices.extend(facts.editors.iter().map(|editor| (editor.name.clone(), None, None, Some(Act::Yours(Change::Editor(Some(editor.id.clone())))), picked == Some(editor))));
-            let editor = Row::new("row-editor", "Open code and text in", "From Files, for a file on this Mac.", Control::Menu { shown: Some(picked.map_or(default, |editor| &editor.name).to_owned()), choices });
+            let editor = Row::new("row-editor", "Open code and text in", format!("From Files, for a file on {}.", crate::launch::in_words(crate::launch::HERE)), Control::Menu { shown: Some(picked.map_or(default, |editor| &editor.name).to_owned()), choices });
             use crate::yours::PanelStart;
             let start = facts.yours.panel.starts_with;
             let panel = Row::new(
@@ -632,7 +632,7 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
             use crate::yours::SendWith;
             let key = facts.yours.general.send_with;
             let send = Row::new(
-                "row-send-with", "Send with", "The other one adds a line. ⇧Return adds one too.",
+                "row-send-with", "Send with", if cfg!(target_os = "macos") { "The other one adds a line. ⇧Return adds one too." } else { "The other one adds a line. Shift+Enter adds one too." },
                 Control::Menu { shown: Some(key.title().into()), choices: SendWith::ALL.iter().map(|each| (each.title().into(), None, None, Some(Act::Yours(Change::SendWith(*each))), *each == key)).collect() },
             );
             vec![Block::Group("Writing".into(), String::new(), vec![send]), Block::Group("Opening".into(), String::new(), vec![editor, panel])]
@@ -645,7 +645,7 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
             let theme = Row::new(
                 "row-theme",
                 "Light or dark",
-                "Follow System turns with the system’s light and dark. ⌘⇧L switches between them.",
+                kuvo_ui::button::keys_said("Follow System turns with the system’s light and dark. ⌘⇧L switches between them.".into()).to_string(),
                 Control::Segments(modes.iter().map(|(mode, label)| ((*label).to_owned(), Some(Act::Yours(Change::Theme(*mode))), *mode == picked)).collect()),
             );
             // A theme for each: the one picked shows while the app is light (or dark).
@@ -721,12 +721,18 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                 kind("row-notify-needs-you", "A session needs you", "A question, or a permission to give.", NoticeKind::NeedsYou),
                 kind("row-notify-bots", "Bots and group chats", "A bot’s report, or news in a group chat.", NoticeKind::Bots),
             ];
-            let how = vec![
+            let mut how = vec![
                 Row::new("row-notify-in-front", "Notify while Kuvo is in front", "Off: none while you’re using Kuvo.", yours_switch(now.in_front(), Change::InFront)),
                 Row::new("row-notify-sound", "Play a sound", "", yours_switch(now.sound, Change::Sound)),
-                Row::new("row-notify-dock", "Count on the Dock icon", "What waits for you.", yours_switch(now.dock, Change::Dock)),
-                Row::new("row-notify-system", "System notification settings", "How they look, or to allow them again.", Control::Buttons(vec![Push::new("Open", Act::Open(facts.notification_settings.to_owned()))])),
             ];
+            // (Only a Mac has a Dock to count on; a system with no notification settings of its
+            // own to open has no row for them.)
+            if cfg!(target_os = "macos") {
+                how.push(Row::new("row-notify-dock", "Count on the Dock icon", "What waits for you.", yours_switch(now.dock, Change::Dock)));
+            }
+            if let Some(opens) = facts.notification_settings {
+                how.push(Row::new("row-notify-system", "System notification settings", "How they look, or to allow them again.", Control::Buttons(vec![Push::new("Open", Act::Open(opens.to_owned()))])));
+            }
             vec![Block::Group("Tell me when".into(), "In Kuvo is the bell at the window’s top right.".into(), kinds), Block::Group("How".into(), String::new(), how)]
         }
         _ => Vec::new(),

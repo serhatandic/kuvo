@@ -49,10 +49,14 @@ impl PtyInfo {
         self.status != "exited"
     }
 
-    /// The shell's name, as the engine says what runs in it (`zsh` for `/bin/zsh`); none where it
-    /// didn't say.
+    /// The shell's name, as the engine says what runs in it (`zsh` for `/bin/zsh`, `bash` for a
+    /// PC's `C:\…\bash.exe`); none where it didn't say.
     pub fn shell(&self) -> Option<String> {
-        let name = self.command.rsplit('/').next().unwrap_or("").trim();
+        let name = self.command.rsplit(['/', '\\']).next().unwrap_or("").trim();
+        let name = match name.len().checked_sub(4) {
+            Some(stem) if name.is_char_boundary(stem) && name[stem..].eq_ignore_ascii_case(".exe") => &name[..stem],
+            _ => name,
+        };
         (!name.is_empty()).then(|| name.to_owned())
     }
 
@@ -276,6 +280,17 @@ impl BoxClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tab is named by its shell alone, a PC's too (#5081: Git Bash's tab read
+    /// "C:\\Program Files\\Git\\bin…").
+    #[test]
+    fn a_terminals_tab_says_its_shells_name_wherever_it_runs() {
+        let named = |command: &str| PtyInfo { id: "pty_1".into(), title: String::new(), command: command.into(), args: vec![], cwd: String::new(), status: String::new(), exit_code: None }.shell();
+        assert_eq!(named("/bin/zsh").as_deref(), Some("zsh"));
+        assert_eq!(named(r"C:\Program Files\Git\bin\bash.exe").as_deref(), Some("bash"));
+        assert_eq!(named(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.EXE").as_deref(), Some("powershell"));
+        assert_eq!(named("").as_deref(), None);
+    }
 
     #[test]
     fn a_new_terminal_is_asked_for_in_its_folder_as_the_engine_takes_it() {

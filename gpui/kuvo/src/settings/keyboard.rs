@@ -235,8 +235,11 @@ fn stroke(keys: &str, cx: &App) -> AnyElement {
     div().flex().items_center().gap(space::S1).children(clusters).into_any_element()
 }
 
-/// A key as macOS draws one: a rounded square, filled, a firmer edge at its foot.
+/// A key as macOS draws one: a rounded square, filled, a firmer edge at its foot. Off a Mac, by
+/// the name the system's keyboards give it (Ctrl, Shift, Enter).
 fn cap(key: String, cx: &App) -> AnyElement {
+    // (A held key alone is "Ctrl+" said off a Mac: its cap is "Ctrl". The "+" key stays "+".)
+    let key = if cfg!(target_os = "macos") || key == "+" { key } else { kuvo_ui::button::keys_off_the_mac(&key).trim_end_matches('+').to_owned() };
     let c = cx.theme().colors.clone();
     let word = key.chars().count() > 2;
     div()

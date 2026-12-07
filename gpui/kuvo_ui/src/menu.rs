@@ -1173,7 +1173,8 @@ pub fn tooltip_frame(text: SharedString, shortcut: Option<SharedString>, cx: &Ap
             .shadow(theme.elevated_shadow())
             .text_ui(TypeSize::Caption)
             .text_color(c.text)
-            .child(text)
+            // (Keys in its words as this system writes them: "⌘⌫" is "Ctrl+Backspace" off a Mac.)
+            .child(crate::button::keys_said(text))
             .children(shortcut.map(|k| keycap(k, c.border_strong, c.text_muted))),
     )
 }

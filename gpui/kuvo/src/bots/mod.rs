@@ -361,7 +361,7 @@ impl BotsView {
             form: Form::default(),
             wants_focus: None,
             sheet_focus: cx.focus_handle(),
-            this_box: "This Mac".into(),
+            this_box: crate::launch::HERE.into(),
             now: None,
             items: Vec::new(),
             loading_control: None,

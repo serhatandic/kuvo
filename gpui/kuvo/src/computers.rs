@@ -392,7 +392,7 @@ impl ComputersView {
             confirm: None,
             confirm_focus: cx.focus_handle(),
             focus_confirm: false,
-            this_box: "This Mac".into(),
+            this_box: crate::launch::HERE.into(),
             this_kind: String::new(),
             this_mac,
             shown: Shown::All,
@@ -1074,10 +1074,22 @@ impl ComputersView {
         named || stuck
     }
 
+    /// The computer whose box answers here, as a title: the one you're on as its box words it
+    /// ("This PC"); another's window has only its kind to go by, never this computer's own.
+    fn here_title(&self, computer: &Computer) -> String {
+        if self.this_mac && self.this_box.starts_with("This ") {
+            self.this_box.clone()
+        } else if system(computer) == "mac" {
+            "This Mac".into()
+        } else {
+            "This computer".into()
+        }
+    }
+
     /// The quiet tag after a computer's name: the one you're on, or a sandbox's plan.
     fn tag(&self, computer: &Computer, cx: &App) -> Option<String> {
         if computer.here {
-            return Some(if system(computer) == "mac" { "This Mac".into() } else { "This computer".into() });
+            return Some(self.here_title(computer));
         }
         // (A plan that ended has no plan to name: its line says so.)
         let sandbox = computer.sandbox.as_ref().filter(|sandbox| sandbox.banner.is_none())?;
@@ -1140,7 +1152,8 @@ impl ComputersView {
             }
         }
         if computer.here {
-            return if system(computer) == "mac" { "Connected · the Mac you’re on".into() } else { "Connected · the computer you’re on".into() };
+            let title = self.here_title(computer);
+            return format!("Connected · the {} you’re on", title.strip_prefix("This ").unwrap_or(&title));
         }
         let words = if computer.title.is_empty() { computer.reach_title(&computer.reach) } else { computer.title.clone() };
         match (computer.reach.as_str(), computer.last_seen) {

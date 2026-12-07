@@ -160,7 +160,7 @@ fn stamp(now: SystemTime) -> String {
 }
 
 /// How far this computer's clock is ahead of UTC at `seconds`, in seconds.
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 pub fn utc_offset(seconds: i64) -> i64 {
     let time: libc::time_t = seconds as libc::time_t;
     let mut parts: libc::tm = unsafe { std::mem::zeroed() };
@@ -169,7 +169,7 @@ pub fn utc_offset(seconds: i64) -> i64 {
     if found.is_null() { 0 } else { parts.tm_gmtoff as i64 }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(unix))]
 pub fn utc_offset(_seconds: i64) -> i64 {
     0
 }

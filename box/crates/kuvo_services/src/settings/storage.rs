@@ -59,11 +59,7 @@ fn sessions_words(n: usize) -> String {
 
 pub async fn read(ctx: &Context) -> Value {
     let title = computer_title(ctx).await;
-    let where_ = match title.as_str() {
-        "This Mac" => "this Mac",
-        "This Computer" => "this computer",
-        other => other,
-    };
+    let where_ = super::pages::in_words(&title);
     // (A search reads the sizes last measured, and starts no measuring.)
     let (sizes, measuring, problem) = if ctx.searching { (super::sizes::kept(&ctx.settings.home), false, None) } else { ctx.settings.measurement.read(&ctx.settings.home, false) };
     // (Never measured, a search has no meter to find: it isn't measuring.)

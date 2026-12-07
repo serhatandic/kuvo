@@ -418,9 +418,7 @@
       "Count on the Dock icon"
     ],
     "platforms": [
-      "mac",
-      "linux",
-      "windows"
+      "mac"
     ]
   },
   {

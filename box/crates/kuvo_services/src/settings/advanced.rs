@@ -53,11 +53,7 @@ async fn diagnostics(ctx: &Context) -> String {
 
 pub async fn read(ctx: &Context) -> Value {
     let title = computer_title(ctx).await;
-    let where_ = match title.as_str() {
-        "This Mac" => "this Mac".to_owned(),
-        "This Computer" => "this computer".to_owned(),
-        other => other.to_owned(),
-    };
+    let where_ = super::pages::in_words(&title);
     let here = from_here(ctx);
     let opens = |id: &str, words: &str, path: &std::path::Path| match address(path) {
         Some(address) if here => json!({"id": id, "title": words, "opens": address}),

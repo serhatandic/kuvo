@@ -429,7 +429,7 @@ pub fn register_helper_stop(routes: &mut kuvo_server::Registry, home: Home, mac:
             if !matches!(call.request.caller, Caller::Local(Transport::Http { .. })) {
                 return Err(Refusal::new(
                     http::StatusCode::FORBIDDEN,
-                    "Kuvo on this Mac is stopped only on this Mac.",
+                    format!("Kuvo on this {kind} is stopped only on this {kind}.", kind = kuvo_os::platform::KIND_NAME),
                 ));
             }
             if !cfg!(target_os = "macos") || !mac {

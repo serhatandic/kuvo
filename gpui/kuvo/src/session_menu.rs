@@ -613,7 +613,7 @@ impl Render for RenamePopover {
                             .flex_1()
                             .text_ui(TypeSize::Caption)
                             .text_color(c.text_faint)
-                            .child("Return to rename"),
+                            .child(if cfg!(target_os = "macos") { "Return to rename" } else { "Enter to rename" }),
                     )
                     .child(
                         Button::new("rename-cancel", "Cancel")

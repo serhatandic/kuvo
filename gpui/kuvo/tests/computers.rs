@@ -10,11 +10,12 @@ use kuvo::stand_in::areas::BackupSample;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::{Workspace, held_words};
 use kuvo_box::BoxClient;
+use kuvo_box::transport::{Closer, Request, Response, Stream, Transport};
 use kuvo_ui::{Appearance, Theme};
 
 const NOW: f64 = 1_794_650_000_000.0;
 
-fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, Entity<ComputersView>, &mut VisualTestContext) {
+fn open(cx: &mut TestAppContext, stand_in: impl Transport + 'static) -> (Entity<Workspace>, Entity<ComputersView>, &mut VisualTestContext) {
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
@@ -82,6 +83,55 @@ fn only_this_mac_is_listed_with_a_way_to_add_a_machine(cx: &mut TestAppContext) 
     assert_eq!(said(&page, cx, "work-ses_limits").map(|(title, _)| title).as_deref(), Some("Plan limits"));
     click(cx, "work-ses_limits");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Sessions);
+}
+
+/// A Linux server's box, asked from this computer: the stand-in, its own row a server's.
+struct Server(StandIn);
+
+impl Transport for Server {
+    fn send(&self, request: &Request) -> kuvo_box::Result<Response> {
+        let mut answer = self.0.send(request)?;
+        if request.method == "GET"
+            && request.route() == "kuvo/computers"
+            && let Ok(mut said) = serde_json::from_slice::<serde_json::Value>(&answer.body)
+        {
+            for row in said["computers"].as_array_mut().into_iter().flatten().filter(|row| row["here"] == true) {
+                row["kind"] = "machine".into();
+                row["system"] = "Ubuntu 24.04".into();
+                row["systemType"] = "linux".into();
+            }
+            answer.body = said.to_string().into_bytes();
+        }
+        Ok(answer)
+    }
+
+    fn open(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> kuvo_box::Result<Stream> {
+        self.0.open(request, hold)
+    }
+
+    fn here(&self) -> bool {
+        false
+    }
+
+    fn streams(&self) -> bool {
+        self.0.streams()
+    }
+
+    fn describe(&self) -> String {
+        self.0.describe()
+    }
+}
+
+/// A window showing another computer's box never calls that one by this computer's kind: on a Mac,
+/// a Linux server read "This Mac" (#5081).
+#[gpui::test]
+fn another_computers_window_doesnt_call_it_this_mac_or_this_pc(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    let (_workspace, page, cx) = open(cx, Server(stand_in));
+    assert_eq!(said(&page, cx, "computers-row-key_stand_in").map(|(tag, _)| tag).as_deref(), Some("This computer"));
+    click(cx, "computers-row-this");
+    assert_eq!(said(&page, cx, "computer-head-line").map(|(line, _)| line).as_deref(), Some("Connected · the computer you’re on"));
 }
 
 /// Add a Machine, start to end: reached from the sidebar's row and the page's button; a host the

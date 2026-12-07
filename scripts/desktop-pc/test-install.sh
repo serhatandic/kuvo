@@ -28,3 +28,13 @@ test "$(cat "$HOME/.kuvo-code/history")" = history
 printf 'other app\n' > "$HOME/.local/bin/kuvo"
 if sh "$work/package/install.sh"; then echo 'Replaced somebody else’s launcher' >&2; exit 1; fi
 test "$(cat "$HOME/.local/bin/kuvo")" = 'other app'
+# A home whose path needs no quoting gets an Exec without quotes: xdg-open, where no desktop
+# opens links itself, takes the quotes for part of the program's name (#5081).
+export HOME="$work/plain-home" XDG_DATA_HOME="$work/plain-data"
+mkdir -p "$HOME"
+sh "$work/package/install.sh"
+grep -Fx "Exec=$HOME/.local/share/kuvo/kuvo %u" "$XDG_DATA_HOME/applications/run.kuvo.code.desktop"
+if command -v xdg-open >/dev/null 2>&1 && command -v update-desktop-database >/dev/null 2>&1; then
+    test "$(env -u XDG_CURRENT_DESKTOP -u DESKTOP_SESSION -u GNOME_DESKTOP_SESSION_ID -u KDE_FULL_SESSION DISPLAY=:9 XDG_DATA_DIRS="$XDG_DATA_HOME" xdg-open 'kuvo-code://open?session=ses_1')" = 'kuvo-code://open?session=ses_1'
+fi
+sh "$HOME/.local/share/kuvo/install.sh" --uninstall

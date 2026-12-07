@@ -62,7 +62,47 @@ impl BoxInfo {
         self.kind == "mac"
     }
 
+    /// "this Mac", "this PC": this computer in a sentence, as its box says it (`thisComputer`).
+    pub fn this_words(&self) -> &str {
+        match &self.this_computer {
+            Some(this) => &this.called,
+            // COMPAT: a box before #5629 says no `thisComputer`: a Mac's is "this Mac", any other's
+            // "this computer". Goes once every box says it.
+            None if self.is_mac() => "this Mac",
+            None => "this computer",
+        }
+    }
+
+    /// "This Mac", "This PC": this computer as a title or a row names it.
+    pub fn this_title(&self) -> String {
+        match self.this_words().strip_prefix("this ") {
+            Some(kind) => format!("This {kind}"),
+            None => self.this_words().to_owned(),
+        }
+    }
+
     pub fn has(&self, feature: &str) -> bool {
         self.features.iter().any(|name| name == feature)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(said: serde_json::Value) -> BoxInfo {
+        serde_json::from_value(said).unwrap()
+    }
+
+    /// This computer is called as its box words it ("This PC"), and as before by a box that
+    /// doesn't word it yet (#5081).
+    #[test]
+    fn this_computer_is_called_as_its_box_says() {
+        let pc = info(serde_json::json!({"kind": "machine", "name": "DESKTOP-1", "thisComputer": {"called": "this PC", "starting": "Setting up this PC…", "failed": "Couldn’t start"}}));
+        assert_eq!((pc.this_title().as_str(), pc.this_words()), ("This PC", "this PC"));
+        let older_mac = info(serde_json::json!({"kind": "mac", "name": "Studio"}));
+        assert_eq!(older_mac.this_title(), "This Mac");
+        let older_machine = info(serde_json::json!({"kind": "machine", "name": "lab"}));
+        assert_eq!(older_machine.this_title(), "This computer");
     }
 }

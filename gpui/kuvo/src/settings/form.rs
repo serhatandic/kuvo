@@ -31,7 +31,7 @@ const MOST_SEGMENTS: usize = 4;
 
 /// Why what a secret keeps isn't shown here: showing it makes sure it's you first (Touch ID, or
 /// the computer's password, as the old Mac app did), which this app can't ask for on this computer.
-const KEPT_ELSEWHERE: &str = "Seeing what’s kept needs Touch ID or your computer’s password, which this app can’t ask for here yet.";
+const KEPT_ELSEWHERE: &str = if cfg!(target_os = "macos") { "Seeing what’s kept needs Touch ID or your computer’s password, which this app can’t ask for here yet." } else { "Seeing what’s kept needs your computer’s password, which this app can’t ask for here yet." };
 
 /// What's said when a form changed since it opened: sent again, it would put back what changed.
 const OPEN_AGAIN: &str = "It changed since you opened it. Close this and open it again to see it as it is now.";
