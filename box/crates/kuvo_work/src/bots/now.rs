@@ -99,10 +99,14 @@ impl Facts for &Value {
 }
 
 /// What each bot's sessions come to, by bot, from the session list's facts: how many are at work
-/// and wait on you, and with neither when the newest last changed; how many at work think and how
-/// many are blocked, what blocked the newest, and when the newest turn you haven't read ended
-/// (`seen`: when you last saw each bot). Archived sessions and copies not this box's own aren't
-/// counted.
+/// and wait on you, and with neither when the newest last changed; how many at work think, whether
+/// the bot's own conversation is blocked and by what, and when the newest turn you haven't read
+/// ended (`seen`: when you last saw each bot). Archived sessions and copies not this box's own
+/// aren't counted.
+///
+/// Only the bot's own conversation blocks it, where its last turn stopped on an error or a limit
+/// you haven't seen and it hasn't run since: a session it started that failed is its to deal with
+/// (it's woken for it) and shows on that session's row, and one retrying is still at work.
 pub fn counts<F: Facts>(
     sessions: impl IntoIterator<Item = F>,
     seen: &HashMap<String, i64>,
@@ -149,7 +153,9 @@ pub fn counts<F: Facts>(
             _ => None,
         };
         if let Some(by) = blocked
-            && (flag("retrying") || news)
+            && facts.kind() == "bot"
+            && !running
+            && news
         {
             now.blocked = Some(now.blocked.unwrap_or(0) + 1);
             if newest_blocked
@@ -171,18 +177,18 @@ pub fn counts<F: Facts>(
     bots
 }
 
-/// The one state a bot is in at `at` (ms), the first that holds.
+/// The one state a bot is in at `at` (ms), the first that holds: at work beats stopped.
 pub fn state(counts: &Counts, rest: Rest, at: i64) -> State {
     if counts.asking > 0 {
         State::NeedsYou
-    } else if counts.blocked.unwrap_or(0) > 0 {
-        State::Blocked
     } else if counts.working > 0 {
         if counts.thinking.unwrap_or(0) >= counts.working {
             State::Thinking
         } else {
             State::Working
         }
+    } else if counts.blocked.unwrap_or(0) > 0 {
+        State::Blocked
     } else if counts.unseen.is_some() {
         State::Done
     } else if rest.paused
@@ -193,6 +199,16 @@ pub fn state(counts: &Counts, rest: Rest, at: i64) -> State {
         State::Asleep
     } else {
         State::Idle
+    }
+}
+
+/// A bot's `now` as another computer told it: where a box from before at work beat stopped (Kuvo
+/// Code beta.61 and earlier) says one at work is blocked, it's at work.
+pub fn at_work_first(now: &mut Value) {
+    let count = |name: &str| now[name].as_u64().unwrap_or(0);
+    let (working, thinking) = (count("working"), count("thinking"));
+    if now["state"] == "blocked" && count("asking") == 0 && working > 0 {
+        now["state"] = Value::from(if thinking >= working { "thinking" } else { "working" });
     }
 }
 
@@ -241,6 +257,84 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn state_named(name: &str) -> State {
+        match name {
+            "idle" => State::Idle,
+            "working" => State::Working,
+            "thinking" => State::Thinking,
+            "needsYou" => State::NeedsYou,
+            "blocked" => State::Blocked,
+            "done" => State::Done,
+            "asleep" => State::Asleep,
+            other => panic!("no state {other}"),
+        }
+    }
+
+    /// Every case of `box/test/fixtures/bot-states.json` (PROTOCOL.md's vectors).
+    #[test]
+    fn a_bots_state_is_as_its_vectors_say() {
+        let vectors: Value =
+            serde_json::from_str(include_str!("../../../../test/fixtures/bot-states.json")).unwrap();
+        for case in vectors["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let counts = match case.get("counts") {
+                Some(given) => {
+                    let count = |field: &str| given[field].as_u64();
+                    Counts {
+                        working: count("working").unwrap(),
+                        asking: count("asking").unwrap(),
+                        finished: given["finished"].as_i64(),
+                        waking: given["waking"].as_bool(),
+                        thinking: count("thinking"),
+                        blocked: count("blocked"),
+                        blocked_by: given["blockedBy"].as_str().map(|by| match by {
+                            "limit" => BlockedBy::Limit,
+                            _ => BlockedBy::Error,
+                        }),
+                        unseen: given["unseen"].as_i64(),
+                    }
+                }
+                None => {
+                    let seen: HashMap<String, i64> =
+                        serde_json::from_value(case["seen"].clone()).unwrap();
+                    let rows = case["sessions"].as_object().unwrap();
+                    counts(rows.values(), &seen)
+                        .remove(case["bot"].as_str().unwrap())
+                        .unwrap_or_default()
+                }
+            };
+            let rest = Rest {
+                paused: case["rest"]["paused"] == true,
+                wakes: case["rest"]["wakes"].as_f64(),
+            };
+            let at = case["at"].as_i64().unwrap();
+            let mut told = Told::default();
+            if let Some(before) = case.get("before") {
+                told.states.insert(
+                    "bot".into(),
+                    (state_named(before["state"].as_str().unwrap()), before["since"].as_i64().unwrap()),
+                );
+            }
+            let now = told.now_of("bot", counts, rest, at);
+            assert_eq!(serde_json::to_value(&now).unwrap(), case["expect"]["now"], "{name}");
+            assert_eq!(json!(turns(rest, at)), case["expect"]["turns"], "{name}: turns");
+        }
+    }
+
+    #[test]
+    fn a_bot_at_work_another_computer_told_blocked_is_at_work() {
+        // (As a box from beta.61 and earlier says it: blocked first.)
+        let mut told = json!({"working": 2, "asking": 0, "thinking": 1, "blocked": 1, "blockedBy": "error", "state": "blocked", "since": 5});
+        at_work_first(&mut told);
+        assert_eq!(told["state"], "working");
+        let mut thinking = json!({"working": 1, "asking": 0, "thinking": 1, "blocked": 1, "state": "blocked", "since": 5});
+        at_work_first(&mut thinking);
+        assert_eq!(thinking["state"], "thinking");
+        let mut stopped = json!({"working": 0, "asking": 0, "blocked": 1, "blockedBy": "limit", "state": "blocked", "since": 5});
+        at_work_first(&mut stopped);
+        assert_eq!(stopped["state"], "blocked");
+    }
 
     #[test]
     fn a_bots_state_is_the_first_that_holds() {

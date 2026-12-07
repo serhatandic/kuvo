@@ -820,8 +820,9 @@ feed: a bot's conversation also gets its bot's sessions at work and those that e
 (`finished`). A client draws these as sent; only for a box that doesn't send them does it keep
 its older reading.
 
-- A bot's `state` is the first of these that holds: `needsYou`; `blocked` (stopped on an error or
-  a limit and not seen since); `thinking`; `working`; `done` (a turn ended that you haven't seen);
+- A bot's `state` is the first of these that holds: `needsYou`; `thinking`; `working`; `blocked`
+  (its own conversation's last turn stopped on an error or a limit, not seen and not run since; a
+  session it started that failed counts as `done`); `done` (a turn ended that you haven't seen);
   `asleep`; `idle`. Vectors: `vectors/bot-states.json`.
 - A bot shows offline while its computer's `reach` is `away`: that's the client's to show. Seen
   (`POST kuvo/bots/<id>/seen`) clears `done` and `blocked` on every client.

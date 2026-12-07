@@ -154,7 +154,9 @@ impl Elsewhere {
             Standing::Live => {}
         }
         if let Some(activity) = &self.activity {
-            said.insert("now".into(), json!(activity.now));
+            let mut now = json!(activity.now);
+            super::now::at_work_first(&mut now);
+            said.insert("now".into(), now);
             if let Some(paused) = activity.paused {
                 said.insert("paused".into(), json!(paused));
             }
