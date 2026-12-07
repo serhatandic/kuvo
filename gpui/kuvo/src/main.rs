@@ -348,11 +348,11 @@ fn uninstall() -> i32 {
 
 #[cfg(target_os = "linux")]
 fn forget_key() -> i32 {
-    use kuvo_box::link::{Keeper as _, Kept};
     let Some(home) = kuvo_box::place::home_folder() else { return 1 };
-    let keeper = linux_keeper(&home, kuvo_box::install::REAL_ROOT, kuvo_box::install::REAL_APP);
-    keeper.forget();
-    i32::from(keeper.read() != Kept::Nothing)
+    // (It's named after the home folder as that was written: through a link, maybe, or as it is.)
+    let real = home.canonicalize().ok().filter(|real| *real != home);
+    let forgotten = [Some(home), real].into_iter().flatten().all(|home| linux_keeper(&home, kuvo_box::install::REAL_ROOT, kuvo_box::install::REAL_APP).forget_kept());
+    i32::from(!forgotten)
 }
 
 #[cfg(target_os = "linux")]

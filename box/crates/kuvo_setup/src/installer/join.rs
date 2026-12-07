@@ -210,6 +210,21 @@ pub async fn join_ssh(home: &Home, name: String, input: &str) -> Result<Joined, 
     join_and_reinstall(home, name, input, true, None).await
 }
 
+/// Joins the Kuvo whose data Remove Kuvo kept, with what it has. It left its setup then, and may have
+/// stopped before its main computer said it had heard so: that isn't waited for, as it's added again.
+pub async fn join_kept(home: &Home, name: String, input: &str) -> Result<Joined, Error> {
+    let files = Files::new(home.root().to_owned());
+    let previous: Option<Value> = files.read(LINK)?;
+    if let Some(value) = &previous
+        && value["localUnlink"]["completed"] == true
+    {
+        let mut link: Link = serde_json::from_value(value.clone()).map_err(|_| Error::Invalid("installer link"))?;
+        link.extra.shift_remove("localUnlink");
+        SavedLink { files: &files, previous }.write(&link)?;
+    }
+    join(home, name, input).await
+}
+
 /// Join a fresh rental using the computer key that was bound to its broker claim.
 /// This is only the identity of the computer, not an account/provider bearer.
 pub async fn join_rental(home: &Home, name: String, input: &str, expected_setup: &str, key: [u8; 32]) -> Result<Joined, Error> {

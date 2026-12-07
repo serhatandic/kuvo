@@ -52,5 +52,5 @@ for processor in x86_64 aarch64; do
     fi
     scripts/desktop-pc/linux-archive.sh "$root" "$work/$processor/kuvo" "$commit" "$out/Kuvo-linux-$processor.tar.gz"
 done
-scripts/linux-installer.py "$out" ${from:+--from "$from"}
+scripts/linux-installer.py "$out" --stand-in ${from:+--from "$from"}
 ls -l "$out"

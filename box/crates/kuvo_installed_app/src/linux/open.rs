@@ -12,7 +12,11 @@ impl App {
     /// The app's programs that run now, each by its number and its program's path. (The box's own
     /// programs in a version's folder aren't the app.)
     pub fn running(&self) -> Vec<(u32, PathBuf)> {
-        let folder = self.folder.canonicalize().unwrap_or_else(|_| self.folder.clone());
+        // (By the folder it's in, which is there also once the app isn't.)
+        let folder = match (self.folder.parent().map(Path::canonicalize), self.folder.file_name()) {
+            (Some(Ok(parent)), Some(name)) => parent.join(name),
+            _ => self.folder.clone(),
+        };
         let mut running = Vec::new();
         for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
             let Some(id) = entry.file_name().to_str().and_then(|name| name.parse().ok()) else { continue };

@@ -8,6 +8,10 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -81,7 +85,9 @@ fn install(release: &Path, older: bool) -> Result<(), Stopped> {
     let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
     let entries = Entries::new(&home, data.as_deref());
     let unversioned = std::fs::read(app.folder().join(RELEASE).join("boxes.json")).ok().and_then(|envelope| claimed_version(&envelope));
-    let installed = put(&app, &entries, &release, &version, unversioned.as_deref(), older).map_err(failure)?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let _watching = watch(&stop)?;
+    let installed = put(&app, &entries, &release, &version, unversioned.as_deref(), older, &stop).map_err(failure)?;
     // (The version that's open ends, so the new one opens in its place.)
     let open = app.is_open();
     let closed = app.close(CLOSING)?;
@@ -90,7 +96,9 @@ fn install(release: &Path, older: bool) -> Result<(), Stopped> {
     say(&installed, &version, &app, &home);
     if open && !closed {
         println!("Kuvo is still open. Close it and open it again for the new version.");
-    } else if open || has_a_screen() {
+    } else if open && !has_a_screen() {
+        println!("Kuvo was open there, and was closed. Open it again for the new version.");
+    } else if has_a_screen() {
         match opened(&app) {
             Ok(()) => println!("Opening Kuvo…"),
             Err(error) => println!("Kuvo couldn’t be opened from here ({error}). Open it from your apps."),
@@ -110,6 +118,24 @@ fn checked(release: &Path, account: &Account, home: &Path) -> Result<String, Sto
     Ok(SignedRelease::verify(&envelope, &keys).map_err(damaged)?.version().to_owned())
 }
 
+/// Sets `stop` where the person stops this (Ctrl-C, or its terminal closed), so what it had done is
+/// undone. For as long as what's given back is there.
+fn watch(stop: &Arc<AtomicBool>) -> io::Result<tokio::runtime::Runtime> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let runtime = crate::runtime()?;
+    let inside = runtime.enter();
+    for kind in [SignalKind::interrupt(), SignalKind::terminate(), SignalKind::hangup()] {
+        let (mut asked, stop) = (signal(kind)?, stop.clone());
+        runtime.spawn(async move {
+            if asked.recv().await.is_some() {
+                stop.store(true, Ordering::Relaxed);
+            }
+        });
+    }
+    drop(inside);
+    Ok(runtime)
+}
+
 fn failure(failure: Failure) -> Stopped {
     match failure {
         Failure::Newer(there) => Stopped(format!("A newer Kuvo ({there}) is installed here, so nothing was changed. To go back to this one anyway, run: curl -fsSL https://kuvo.run/install.sh | sh -s -- --older"), 3),
@@ -117,6 +143,7 @@ fn failure(failure: Failure) -> Stopped {
         Failure::Broke(_, error) if error.kind() == io::ErrorKind::StorageFull || error.kind() == io::ErrorKind::QuotaExceeded => {
             stopped("There isn’t enough space for Kuvo on this disk. Free some up, then run this again. Nothing was changed.")
         }
+        Failure::Broke(_, error) if error.kind() == io::ErrorKind::Interrupted => Stopped("Stopped. Nothing was changed.".into(), 130),
         Failure::Broke(what, error) => stopped(format!("Kuvo’s install couldn’t {what}: {error}. Nothing was changed.")),
     }
 }

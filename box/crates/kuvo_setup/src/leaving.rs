@@ -40,6 +40,8 @@ mod app;
 pub use app::{Changing, hand_over_app, remove_app_alone};
 #[cfg(unix)]
 mod linux_app;
+#[cfg(unix)]
+pub use linux_app::Changing;
 
 /// The job the resident leaves for its worker, in `run/removing.json`.
 pub const JOB: &str = "run/removing.json";
@@ -387,7 +389,7 @@ pub fn give_up(home: &Path, job: &Job, problem: &str) -> bool {
     let note = serde_json::json!({"choice": job.choice, "problems": [format!("{problem}{left}")]});
     if !home.join("run").is_dir() {
         // (Its folder moved aside and not all deleted: noted beside it, for who waits to hear.)
-        #[cfg(windows)]
+        #[cfg(not(target_os = "macos"))]
         if let Some(account) = home.parent()
             && let Err(error) = Files::new(account.join(RECEIPTS)).write(FAILED_BESIDE, &note)
         {
@@ -419,7 +421,10 @@ pub fn finish(places: &Places, choice: Choice, backup: Option<&Value>, startup: 
     let in_keyring = linux_app::in_keyring(places);
     let mut report = carry_out(places, choice, backup, startup).inspect_err(|_| startable(&places.home))?;
     #[cfg(unix)]
-    linux_app::remove(places, in_keyring, &mut report);
+    {
+        linux_app::remove(places, in_keyring, &mut report);
+        linux_app::note_left(places, &report);
+    }
     #[cfg(windows)]
     {
         app::decided(&places.home);
@@ -522,7 +527,7 @@ fn erase_home(places: &Places) -> io::Result<()> {
         files::create_private_dirs(&receipts)?;
         let detached = places.detached();
         files::replace_synced(&places.home, &detached)?;
-        files::remove_tree_synced(&detached)?;
+        files::remove_tree_synced(&detached).map_err(|error| io::Error::new(error.kind(), format!("Some of Kuvo’s files couldn’t be deleted: {error}")))?;
         if fs::symlink_metadata(&places.home).is_ok() || fs::symlink_metadata(&detached).is_ok() {
             return Err(io::Error::other("Kuvo’s folder couldn’t be erased whole."));
         }
@@ -980,7 +985,6 @@ pub(crate) fn copy_outside(program: &Path, receipts: &Path) -> io::Result<PathBu
 pub const FAILED: &str = "run/removal-failed.json";
 
 /// The same, in the receipts, where the folder itself had gone.
-#[cfg(windows)]
 const FAILED_BESIDE: &str = "removal-failed.json";
 
 /// What stopped the last removal here, in its words, where one did.
@@ -990,7 +994,7 @@ pub fn failed(home: &Path) -> Option<String> {
         noted["problems"][0].as_str().map(str::to_owned)
     };
     let noted = read(Files::new(home.to_owned()), FAILED);
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     let noted = noted.or_else(|| read(Files::new(home.parent()?.join(RECEIPTS)), FAILED_BESIDE));
     noted
 }
@@ -998,7 +1002,7 @@ pub fn failed(home: &Path) -> Option<String> {
 /// Forgets why the last one stopped, as another begins: it's never read as this one's.
 pub fn forget_failed(home: &Path) {
     let _ = files::remove_file_synced(&home.join(FAILED));
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     if let Some(account) = home.parent() {
         let _ = files::remove_file_synced(&account.join(RECEIPTS).join(FAILED_BESIDE));
     }

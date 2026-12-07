@@ -31,6 +31,11 @@ impl App {
         remove_folder(&self.aside())
     }
 
+    /// The app as it was set aside to be removed: what of it is still open.
+    pub fn removed(&self) -> Self {
+        Self::at(self.aside())
+    }
+
     /// The app's folder once it's going.
     pub fn aside(&self) -> PathBuf {
         self.folder.with_extension("removed")

@@ -1,5 +1,5 @@
 // A setup's main computer and its relay, for a server to join (the conformance bench's: a real box, an
-// in-memory relay). Writes a setup code to <folder>/code, then keeps <folder>/computers with what its
+// in-memory relay). Writes a setup code to <folder>/code (a new one once that's deleted), and keeps <folder>/computers with what its
 // Computers lists: each one's name and how it's reached. Ends with its input.
 //   KUVO_BOX_BIN=<kuvo-box> node main-computer.mjs <folder>
 import fs from "node:fs";
@@ -23,11 +23,15 @@ const { computer, leases } = await bench({ after: (cleanup) => cleanups.push(cle
 const main = await computer("main");
 const ask = main.connect(await main.start().ready());
 const setup = (await ask("GET", "kuvo/setup")).json;
-const invite = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
-if (invite.status !== 201) throw new Error(invite.text);
+const code = async () => {
+  const invite = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  if (invite.status !== 201) throw new Error(invite.text);
+  write("code", `${invite.json.code}\n`);
+};
 await until(() => leases.leaseFor(setup.setup), "The main computer never claimed its setup on the relay.");
-write("code", `${invite.json.code}\n`);
+await code();
 while (!ending) {
+  if (!fs.existsSync(path.join(folder, "code"))) await code();
   const listed = (await ask("GET", "kuvo/computers").catch(() => undefined))?.json?.computers ?? [];
   write("computers", listed.map((each) => `${each.name} ${each.here ? "here" : each.reach}\n`).join(""));
   await new Promise((resolve) => setTimeout(resolve, 500));

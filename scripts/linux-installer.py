@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Writes a release's install.sh, the script https://kuvo.run/install.sh hands out, beside its files.
 
-    scripts/linux-installer.py <folder> [--from <address>] [--only x86_64|aarch64]
+    scripts/linux-installer.py <folder> [--from <address>] [--only x86_64|aarch64] [--stand-in]
 
 <folder> holds Kuvo-linux-x86_64.tar.gz and Kuvo-linux-aarch64.tar.gz as scripts/build-desktop-pc.sh
 makes them. Their version (the one their box release is signed for), sizes and SHA-256 are written into
 gpui/scripts/linux/install.sh, so a release is these three files and no web page names any of them
 (docs/architecture/linux-app.md). Both have to be there, of one version and built from one commit;
---only writes one for a single processor, for a test.
+--only writes one for a single processor, and --stand-in takes a script in place of the app: for a test.
+Ends with 3 where the two archives aren't one release's.
 
 <address> is where the two archives are downloaded from: the release's own tag, whose files never
 change, by default. Never the channel's (`beta`), where they'd change one at a time.
@@ -21,15 +22,16 @@ PROGRAMS = ("kuvo/kuvo", "kuvo/box-release/kuvo-install-bin")
 FILES = (*PROGRAMS, "kuvo/launcher", "kuvo/kuvo.png", "kuvo/install.sh", "kuvo/built-from", "kuvo/box-release/boxes.json", "kuvo/box-release/kuvo-install")
 
 
-def read(archive, processor):
+def read(archive, processor, stand_in):
     """What one archive is: its version, the commit it's built from, its sizes and SHA-256."""
-    found, unpacked = {}, 0
+    found, unpacked, server = {}, 0, 0
     with tarfile.open(archive, "r:gz") as packed:
         for entry in packed:
             name = entry.name.rstrip("/")
             if not (entry.isfile() or entry.isdir()) or name.startswith("/") or ".." in name.split("/") or name.split("/")[0] != "kuvo":
                 sys.exit(f"{archive.name} holds something an install can't take: {entry.name}")
             unpacked += entry.size
+            server += entry.size if name.startswith("kuvo/box-release/") else 0
             if name in FILES:
                 executable = name in PROGRAMS
                 if executable and not entry.mode & 0o100:
@@ -40,12 +42,13 @@ def read(archive, processor):
             sys.exit(f"{archive.name} has no {name}")
     for name in PROGRAMS:
         header = found[name]
-        # (A test's stand-in for the app is a script.)
-        if header[:4] == b"\x7fELF" and int.from_bytes(header[18:20], "little") != PROCESSORS[processor]:
-            sys.exit(f"{archive.name}: {name} is another processor's")
+        if stand_in and name == "kuvo/kuvo" and header[:2] == b"#!":
+            continue
+        if header[:4] != b"\x7fELF" or int.from_bytes(header[18:20], "little") != PROCESSORS[processor]:
+            sys.exit(f"{archive.name}: {name} isn't a program for Linux on {processor}")
     manifest = json.loads(base64.b64decode(json.loads(found["kuvo/box-release/boxes.json"])["manifest"]))
     data = archive.read_bytes()
-    return {"version": manifest["version"], "commit": found["kuvo/built-from"].decode().strip(), "sum": hashlib.sha256(data).hexdigest(), "bytes": len(data), "unpacked": unpacked}
+    return {"version": manifest["version"], "commit": found["kuvo/built-from"].decode().strip(), "sum": hashlib.sha256(data).hexdigest(), "bytes": len(data), "unpacked": unpacked, "server": server}
 
 
 def main():
@@ -53,18 +56,20 @@ def main():
     asked.add_argument("folder", type=pathlib.Path)
     asked.add_argument("--from", dest="address")
     asked.add_argument("--only", choices=PROCESSORS)
+    asked.add_argument("--stand-in", action="store_true")
     asked = asked.parse_args()
-    files = {processor: read(asked.folder / f"Kuvo-linux-{processor}.tar.gz", processor) for processor in ([asked.only] if asked.only else PROCESSORS)}
+    files = {processor: read(asked.folder / f"Kuvo-linux-{processor}.tar.gz", processor, asked.stand_in) for processor in ([asked.only] if asked.only else PROCESSORS)}
     for what in ("version", "commit"):
         if len({each[what] for each in files.values()}) != 1:
-            sys.exit(f"The archives aren't one release's: each has its own {what} ({', '.join(each[what] for each in files.values())})")
+            print(f"The archives aren't one release's: each has its own {what} ({', '.join(each[what] for each in files.values())})", file=sys.stderr)
+            sys.exit(3)
     version = next(iter(files.values()))["version"]
     address = asked.address or f"{RELEASES}/v{version}"
     if not re.fullmatch(r"\d+\.\d+\.\d+(-[A-Za-z0-9.-]+)?", version) or not re.fullmatch(r"https?://[A-Za-z0-9.:/_-]+", address):
         sys.exit(f"Not a release's version or address: {version}, {address}")
     said = {"VERSION": version, "FROM": address.rstrip("/")}
     for processor in PROCESSORS:
-        for what in ("sum", "bytes", "unpacked"):
+        for what in ("sum", "bytes", "unpacked", "server"):
             said[f"{what}_{processor}".upper()] = str(files[processor][what]) if processor in files else ("" if what == "sum" else "0")
     text = TEMPLATE.read_text()
     for name, value in said.items():

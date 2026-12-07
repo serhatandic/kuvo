@@ -36,7 +36,7 @@ fn uninstall(given: Option<Choice>) -> Done<()> {
     let places = Places::for_account().map_err(broke)?;
     let alone = places.only_the_app().map_err(broke)?;
     let unfinished = places.unfinished().map_err(broke)?;
-    if alone && !unfinished && !places.app_goes() && !places.home.exists() {
+    if alone && !unfinished && !places.app_goes() && !places.app_left() && !places.home.exists() {
         println!("Kuvo isn’t installed here.");
         return Ok(());
     }
@@ -63,9 +63,8 @@ fn uninstall(given: Option<Choice>) -> Done<()> {
     // (Asked from here, not from the app: it would only show a Kuvo that's going.)
     places.close_app().map_err(|error| error.to_string())?;
     println!("Removing Kuvo…");
-    let mut problems = Vec::new();
-    if alone {
-        problems = places.remove_app_alone().map_err(broke)?.problems;
+    let mut problems = if alone {
+        places.remove_app_alone(choice).map_err(broke)?.problems
     } else if let Some(running) = &running {
         let mut asked = json!({"choice": choice});
         if let Some(discard) = discard {
@@ -73,22 +72,35 @@ fn uninstall(given: Option<Choice>) -> Done<()> {
         }
         runtime.block_on(running.ask(Some(asked)))?;
         runtime.block_on(running.until_it_stops())?;
-        places.wait_ended(choice, REMOVING).map_err(|error| error.to_string())?;
+        ended(&places, choice)?
     } else {
         leaving::forget_failed(&places.home);
         let job = Job { choice, after: 0, backup: None, left_setup: false, format_version: 1 };
         leaving::hand_over(&places.home, &job).map_err(broke)?;
-        places.wait_ended(choice, REMOVING).map_err(|error| error.to_string())?;
-    }
+        ended(&places, choice)?
+    };
     if places.app_goes() && problems.is_empty() {
         problems.push("The app is still here. Run this again to remove it.".into());
     }
     let done = &sheet["done"][word(choice)];
-    println!("{}. {}", text(&done["title"]), if alone { format!("Nothing of it is left on this {}.", kuvo_os::platform::KIND_NAME) } else { text(&done["line"]).to_owned() });
     if !problems.is_empty() {
-        return Err(problems.join("\n"));
+        return Err(format!("{}, but not all of it:\n  {}", text(&done["title"]), problems.join("\n  ")));
     }
+    println!("{}. {}", text(&done["title"]), if alone && !places.home.exists() { format!("Nothing of it is left on this {}.", kuvo_os::platform::KIND_NAME) } else { text(&done["line"]).to_owned() });
     Ok(())
+}
+
+/// Waits until the worker is done; what it couldn't take away, in words.
+fn ended(places: &Places, choice: Choice) -> Done<Vec<String>> {
+    let stopped = match places.wait_ended(choice, REMOVING) {
+        Ok(left) => return Ok(left),
+        Err(stopped) => stopped,
+    };
+    // (Its folder was set aside and couldn't all be deleted: what's left is tried from here, and said.)
+    if choice == Choice::All && places.only_the_app().map_err(broke)? {
+        return Ok(places.remove_app_alone(choice).map_err(broke)?.problems);
+    }
+    Err(stopped.to_string())
 }
 
 fn broke(error: impl std::fmt::Display) -> String {
@@ -111,7 +123,7 @@ fn word(choice: Choice) -> &'static str {
 fn chosen(sheet: &Value, given: Option<Choice>, alone: bool, mut terminal: Option<&mut Terminal>) -> Done<Option<(Choice, Option<u64>)>> {
     // (With only the app here there's one thing to do, and nothing of anyone's to lose.)
     let choice = match given {
-        _ if alone && (given.is_some() || terminal.is_none()) => Choice::All,
+        None if alone && terminal.is_none() => Choice::All,
         Some(given) => given,
         None => {
             let Some(terminal) = terminal.as_mut() else {

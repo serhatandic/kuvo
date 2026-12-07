@@ -2,7 +2,7 @@
 # A server added with one command, for real: an ordinary account on a system without a screen runs the
 # release's own install.sh with --server in a terminal, types the setup code of a main computer, and
 # becomes one of its computers. Then it's run again, with cron too, started again after it was stopped,
-# and removed. Nothing is a stand-in but GitHub and the relay, both on this computer.
+# removed with its data kept and added again with that, and removed whole. Nothing is a stand-in but GitHub and the relay, both on this computer.
 #
 #   test-server-install.sh <release> <kuvo-box> [<folder for what the terminal showed>]
 #
@@ -54,6 +54,20 @@ for each in box.pid keeper-updater-owner serve.json; do ! number=$(note "$each")
 for _ in {1..60}; do runs || break; sleep .5; done; ! runs || fail 'it didn’t stop'
 run started -- --server; said 'is running on this server'; runs || fail 'it wasn’t started'; listed connected
 echo '  stopped, and started again by the script'
+# (What a computer that lost its power leaves: numbers that are other programs' by now.)
+crontab -u sam -r; for each in box.pid keeper-updater-owner serve.json; do ! number=$(note "$each") || kill "$number" || true; done
+for _ in {1..60}; do runs || break; sleep .5; done; ! runs || fail 'it didn’t stop'
+as sam sh -c "echo $$ > '$home/.kuvo-code/run/agents.pid'"
+run lost-power -- --server; said 'is running on this server'; runs || fail 'it said it runs, and it doesn’t'; listed connected
+echo '  started again after its power was lost'
+as sam sh -c "echo kept > '$home/.kuvo-code/box/my-settings'"
+run kept 'Enter to cancel: =1' -- --uninstall; said 'Kuvo was removed from'; ! runs || fail 'it runs on'
+for _ in {1..40}; do ! grep -q "^$(uname -n) " "$work/main/computers" && break; sleep .5; done
+! grep -q "^$(uname -n) " "$work/main/computers" || fail 'it’s still one of the main computer’s'
+rm "$work/main/code"; for _ in {1..100}; do [[ -s "$work/main/code" ]] && break; sleep .2; done
+run added-again "Setup code: =$(cat "$work/main/code")" -- --server; said 'its data kept'; said 'it’s one of your computers now'
+listed connected; [[ $(cat "$home/.kuvo-code/box/my-settings") == kept && ! -e "$home/.kuvo-code/trash" ]] || fail 'its data was set aside'
+echo '  removed with its data kept, and added again with it'
 run removed 'Enter to cancel: =2' -- --uninstall; said 'Kuvo was removed from'
 ! grep -q "^$(uname -n) " "$work/main/computers" || { sleep 5; ! grep -q "^$(uname -n) " "$work/main/computers" || fail 'it’s still one of the main computer’s'; }
 left=$(find "$home" /tmp -user sam -iname '*kuvo*' 2> /dev/null); [[ -z "$left" ]] || fail "it left $left"

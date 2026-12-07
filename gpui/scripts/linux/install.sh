@@ -33,6 +33,7 @@ kuvo_install() {
     }
     has() { command -v "$1" >/dev/null 2>&1; }
 
+    nothing='Nothing was installed.'
     doing=app older='' choice=''
     for word in "$@"; do
         case "$word" in
@@ -52,8 +53,8 @@ kuvo_install() {
         *) stop 'This installs Kuvo on Linux. Kuvo for other systems is at https://kuvo.run/download.' ;;
     esac
     case "$(uname -m)" in
-        x86_64 | amd64) processor=x86_64 sum='@SUM_X86_64@' bytes='@BYTES_X86_64@' unpacked='@UNPACKED_X86_64@' ;;
-        aarch64 | arm64) processor=aarch64 sum='@SUM_AARCH64@' bytes='@BYTES_AARCH64@' unpacked='@UNPACKED_AARCH64@' ;;
+        x86_64 | amd64) processor=x86_64 sum='@SUM_X86_64@' bytes='@BYTES_X86_64@' unpacked='@UNPACKED_X86_64@' server='@SERVER_X86_64@' ;;
+        aarch64 | arm64) processor=aarch64 sum='@SUM_AARCH64@' bytes='@BYTES_AARCH64@' unpacked='@UNPACKED_AARCH64@' server='@SERVER_AARCH64@' ;;
         *) stop "Kuvo doesn’t run on this processor ($(uname -m)). It needs a 64-bit Intel, AMD or ARM one." ;;
     esac
     [ -n "${HOME:-}" ] && [ -d "$HOME" ] && [ -w "$HOME" ] || stop 'Your home folder wasn’t found, or can’t be written to. Kuvo is installed there.'
@@ -75,9 +76,19 @@ kuvo_install() {
         fi
     fi
 
+    [ "$doing" != uninstall ] || nothing='Nothing was removed.'
+
     work=$HOME/.kuvo-code-install
     # A process's number and when it started: a number alone may be another's by now.
     when() { cut -d ' ' -f 22 "/proc/$1/stat" 2>/dev/null || :; }
+    # Whether the folder $1 is a running install's.
+    owned() {
+        owner='' started=''
+        [ ! -f "$1/owner" ] || read -r owner started <"$1/owner" || :
+        case "$owner" in '' | *[!0-9]*) return 1 ;; esac
+        [ -n "$started" ] && [ "$(when "$owner")" = "$started" ]
+    }
+    busy() { stop "Kuvo is being installed here already. Wait until that’s done, then run this again."; }
     # One install at a time, in a folder of its own that's gone when it ends. One whose owner was
     # killed is cleared away.
     take_folder() {
@@ -85,20 +96,23 @@ kuvo_install() {
         until mkdir -m 700 "$work" 2>/dev/null; do
             [ -d "$work" ] && [ ! -L "$work" ] || stop "Kuvo couldn’t make the folder $work."
             tries=$((tries + 1))
-            owner='' started=''
-            [ ! -f "$work/owner" ] || read -r owner started <"$work/owner" || :
-            case "$owner" in
-                '' | *[!0-9]*) [ "$tries" -gt 2 ] || { sleep 1; continue; } ;;
-                *) [ -z "$started" ] || [ "$(when "$owner")" != "$started" ] || stop 'Kuvo is being installed here already. Wait until that’s done, then run this again.' ;;
-            esac
+            ! owned "$work" || busy
+            # (One that was just made has no owner yet.)
+            [ -n "$owner" ] || [ "$tries" -gt 2 ] || { sleep 1; continue; }
             [ "$tries" -lt 9 ] || stop "Kuvo couldn’t clear the folder $work. Delete it, then run this again."
-            ! mv "$work" "$work.$$" 2>/dev/null || rm -rf -- "$work.$$"
+            mv "$work" "$work.$$" 2>/dev/null || continue
+            # (Another that cleared it first may have made its own there meanwhile: it gets that back.)
+            if owned "$work.$$"; then
+                [ -e "$work" ] || mv "$work.$$" "$work"
+                busy
+            fi
+            rm -rf -- "$work.$$"
         done
         trap 'rm -rf -- "$work"' EXIT
         trap 'exit 130' HUP INT TERM
         printf '%s %s\n' "$$" "$(when "$$")" >"$work/owner" || no_space
     }
-    no_space() { stop "There isn’t enough space for Kuvo in your home folder. Free some up, then run this again. Nothing was installed."; }
+    no_space() { stop "There isn’t enough space for Kuvo in your home folder. Free some up, then run this again. $nothing"; }
     # The kilobytes free where the download goes.
     free_here() { LC_ALL=C df -Pk "$work" | sed -n '2s/.*[[:space:]]\([0-9][0-9]*\)[[:space:]][[:space:]]*[0-9-]*%*[[:space:]].*/\1/p'; }
     megabytes() { echo $((($1 + 999999) / 1000000)); }
@@ -108,7 +122,7 @@ kuvo_install() {
         else openssl dgst -sha256 -r
         fi <"$1" | cut -c 1-64
     }
-    unreachable() { stop "Kuvo couldn’t be downloaded. Check that this computer is online and reaches $(printf '%s' "$from" | cut -d / -f 3), then run this again. Nothing was installed."; }
+    unreachable() { stop "Kuvo couldn’t be downloaded. Check that this computer is online and reaches $(printf '%s' "$from" | cut -d / -f 3), then run this again. $nothing"; }
 
     # Downloads this release's file, checks it, and unpacks what's named out of it into $work/kuvo.
     # Nothing in it is opened before its SHA-256 is the one written above.
@@ -120,13 +134,18 @@ kuvo_install() {
         has curl || has wget || stop 'This needs curl or wget, and neither is on this computer. Add one with your system’s software manager, then run this again.'
         [ -n "$sum" ] || stop "Kuvo $version isn’t published for this processor ($processor)."
         take_folder
-        # (The download, what's in it, and that again where it's installed; and room for Kuvo to set
-        # itself up.)
-        needed=$((bytes + 2 * unpacked + 300000000))
+        # (The download and what's taken out of it; that again where it's installed, with room for
+        # Kuvo to set itself up.)
+        case "$doing" in
+            app) needed=$((bytes + 2 * unpacked + 300000000)) ;;
+            server) needed=$((bytes + 2 * server + 300000000)) ;;
+            *) needed=$((bytes + server)) ;;
+        esac
+        [ "$doing" != server ] || [ ! -e "$HOME/.kuvo-code/bin" ] || needed=$((bytes + server))
         free=$(free_here)
         case "$free" in
             '' | *[!0-9]*) ;;
-            *) [ $((free / 1000 * 1024)) -ge $((needed / 1000)) ] || stop "Kuvo needs $(megabytes "$needed") MB free in your home folder, and there’s $((free * 1024 / 1000000)) MB. Free some up, then run this again. Nothing was installed." ;;
+            *) [ $((free / 1000 * 1024)) -ge $((needed / 1000)) ] || stop "Kuvo needs $(megabytes "$needed") MB free in your home folder, and there’s $((free * 1024 / 1000000)) MB. Free some up, then run this again. $nothing" ;;
         esac
         file=Kuvo-linux-$processor.tar.gz
         say "Downloading Kuvo $version ($(megabytes "$bytes") MB)…"
@@ -134,22 +153,39 @@ kuvo_install() {
         if has curl; then
             case "$from" in https:*) only='=https' ;; *) only='=http' ;; esac
             if [ -t 2 ]; then shown=--progress-bar; else shown=-sS; fi
-            curl -fL "$shown" --proto "$only" --retry 2 --connect-timeout 20 --speed-limit 1 --speed-time 60 -o "$work/$file" "$from/$file" </dev/null || got=$?
+            fetch() { curl -fL "$shown" --proto "$only" --connect-timeout 20 --speed-limit 1 --speed-time 60 "$@" "$from/$file" </dev/null; }
+            case "$(command -v curl)" in
+                # (Ubuntu's snap of it can't write into a hidden folder, only into a pipe.)
+                */snap/*)
+                    { fetch || echo $? >"$work/got"; } | cat >"$work/$file" || got=23
+                    [ ! -f "$work/got" ] || read -r got <"$work/got"
+                    ;;
+                *) fetch --retry 2 -o "$work/$file" || got=$? ;;
+            esac
         else
             wget -q -T 60 -t 3 -O "$work/$file" "$from/$file" </dev/null || got=$?
+            # (Said as curl says it: the server answered with an error.)
+            [ "$got" != 8 ] || got=22
         fi
         there=0
         [ ! -f "$work/$file" ] || there=$(wc -c <"$work/$file" | tr -d ' ')
         if [ "$got" != 0 ] || [ "$there" != "$bytes" ]; then
             case "$(free_here)" in [0-9] | [0-9][0-9] | [0-9][0-9][0-9]) no_space ;; esac
-            [ "$there" = 0 ] || [ "$there" -gt "$bytes" ] || stop 'The download was cut short, so it was thrown away. Run this again. Nothing was installed.'
+            case "$got" in
+                22) stop "$(printf '%s' "$from" | cut -d / -f 3) answered, but didn’t hand out Kuvo’s download. Run this again in a while. $nothing" ;;
+                23) stop "Kuvo’s download couldn’t be written into $work. $nothing" ;;
+            esac
+            [ "$there" = 0 ] || [ "$there" -gt "$bytes" ] || stop "The download was cut short, so it was thrown away. Run this again. $nothing"
             [ "$there" -gt "$bytes" ] || unreachable
         fi
-        [ "$(sum_of "$work/$file")" = "$sum" ] || stop 'The download isn’t the file Kuvo published, so it was thrown away. Nothing was installed. Run this again; if it happens again, please tell us: https://github.com/serhatandic/kuvo/issues'
-        tar -xzof "$work/$file" -C "$work" "$@" </dev/null 2>"$work/said" || no_space
+        [ "$(sum_of "$work/$file")" = "$sum" ] || stop "The download isn’t the file Kuvo published, so it was thrown away. $nothing Run this again; if it happens again, please tell us: https://github.com/serhatandic/kuvo/issues"
+        if ! tar -xzof "$work/$file" -C "$work" "$@" </dev/null 2>"$work/said"; then
+            case "$(free_here)" in [0-9] | [0-9][0-9] | [0-9][0-9][0-9] | [0-9][0-9][0-9][0-9]) no_space ;; esac
+            stop "Kuvo’s download couldn’t be unpacked: $(tail -n 1 "$work/said"). $nothing"
+        fi
         rm -f -- "$work/$file"
         program=$work/kuvo/box-release/kuvo-install-bin
-        [ "$("$program" selftest </dev/null 2>/dev/null)" = ok ] || stop "Programs can’t be run from your home folder ($HOME) on this computer, and Kuvo is installed there. Nothing was installed."
+        [ "$("$program" selftest </dev/null 2>/dev/null)" = ok ] || stop "Programs can’t be run from your home folder ($HOME) on this computer, and Kuvo needs that. $nothing"
     }
 
     case "$doing" in
@@ -170,8 +206,10 @@ kuvo_server() {
     download kuvo/box-release
     installer=$work/kuvo/box-release/kuvo-install
     answer=$(sh "$installer" status </dev/null | tail -n 1) || :
-    case "$(kuvo_said verdict)" in
-        machine)
+    kept=$(kuvo_said kept)
+    case "$(kuvo_said verdict)-$kept" in
+        # (Or it was being removed, and that stopped before it left your other computers.)
+        machine-* | fresh-member)
             say 'Kuvo is set up here already. Checking it…'
             answer=$(sh "$installer" again </dev/null | tail -n 1) || :
             [ "$(kuvo_said result)" = done ] || stop "$(kuvo_said message)"
@@ -179,7 +217,7 @@ kuvo_server() {
             kuvo_note
             return
             ;;
-        fresh) ;;
+        fresh-*) ;;
         *)
             message=$(kuvo_said message)
             stop "${message:-Kuvo couldn’t tell what’s on this computer. Nothing was installed.}"
@@ -188,6 +226,7 @@ kuvo_server() {
     # (The code is typed, never an argument or a variable, which other people on this computer can see.
     # The script itself comes in on standard input.)
     { true </dev/tty; } 2>/dev/null || stop 'There’s no terminal here to type the setup code in. Run this in one; over SSH, with ssh -t.'
+    [ -z "$kept" ] || say 'Kuvo was removed here and its data kept. It goes on with that: its sessions, bots and settings.'
     say 'In Kuvo on another of your computers, choose Add a Computer for a setup code.'
     tries=0
     while :; do
@@ -204,6 +243,7 @@ kuvo_server() {
         tries=$((tries + 1))
         [ "$(kuvo_said result)" = refused ] && [ "$tries" -lt 3 ] || exit 1
     done
+    [ -z "$kept" ] || version=$(kuvo_said version)
     say "Kuvo $version is running on this server, and it’s one of your computers now: $(uname -n)."
     aside=$(kuvo_said setAside)
     [ -z "$aside" ] || say "  What an earlier Kuvo kept here is in $aside."
@@ -225,7 +265,7 @@ kuvo_note() {
 # Removing Kuvo is the box's: the program that's installed here does it, or one downloaded for it.
 kuvo_uninstall() {
     app=$HOME/.local/share/kuvo
-    if [ ! -d "$app" ] && [ ! -d "$HOME/.kuvo-code" ] && [ ! -d "$HOME/.kuvo-code-removal-receipts" ]; then
+    if [ ! -d "$app" ] && [ ! -d "$app.removed" ] && [ ! -d "$HOME/.kuvo-code" ] && [ ! -d "$HOME/.kuvo-code-removal-receipts" ]; then
         say 'Kuvo isn’t installed here.'
         return
     fi

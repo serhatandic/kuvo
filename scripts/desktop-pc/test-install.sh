@@ -35,8 +35,8 @@ python3 -I "$here/install-test/server.py" "$site" "$work/port" & server=$!
 for _ in {1..50}; do [[ -s "$work/port" ]] && break; sleep .1; done
 port=$(cat "$work/port")
 # The released script, with only where it downloads from changed.
-script() { sed "s|^    from='.*'\$|    from='http://127.0.0.1:${2:-$port}/$1'|" "$site/${1#cut/}/install.sh" > "$work/install-${1//\//-}.sh"; }
-for each in old new cut/new; do script "$each"; done
+script() { sed "s|^    from='.*'\$|    from='http://127.0.0.1:${2:-$port}/$1'|" "$site/${1#*/}/install.sh" > "$work/install-${1//\//-}.sh"; }
+for each in old new cut/new slow/new; do script "$each"; done
 old=$(sed -n "s/^    version='\(.*\)'\$/\1/p" "$site/old/install.sh") new=$(sed -n "s/^    version='\(.*\)'\$/\1/p" "$site/new/install.sh")
 [[ -n "$old" && -n "$new" && "$old" != "$new" ]] || fail 'two versions are needed'
 
@@ -53,7 +53,7 @@ fresh_home() {
     app="$home/.local/share/kuvo"
 }
 environment() {
-    env -i PATH="${TOOLS:+$TOOLS:}/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$home" USER="$(id -un)" LANG=C.UTF-8 TERM=dumb DISPLAY="${SCREEN-:99}" \
+    env -i PATH="${ONLY:-${TOOLS:+$TOOLS:}/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin}" HOME="$home" USER="$(id -un)" LANG=C.UTF-8 TERM=dumb DISPLAY="${SCREEN-:99}" \
         KUVO_TEST_UNINSTALL_TOOLS="$home/tools" KUVO_TEST_WSL_DESKTOP=1 ${key:+KUVO_TEST_RELEASE_KEY="$key"} "$@"
 }
 # What `curl … | sh -s -- <arguments>` does; what it ends with has to be the number given first.
@@ -128,6 +128,32 @@ run 1 manifest --server; said 'damaged'; nothing_installed; step 'the same, for 
 mkdir "$work/full"
 printf '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "/dev/sda1 1000000 950000 50000 95%% /"\n' > "$work/full/df"; chmod +x "$work/full/df"
 rm -f "$site/asked"; TOOLS=$work/full run 1 new; said 'MB free in your home folder, and there’s 51 MB'; nothing_installed; [[ ! -e "$site/asked" ]] || fail 'it downloaded all the same'; step 'no space'
+script new; sed "s|/new'\$|/nowhere'|" "$work/install-new.sh" > "$work/install-nowhere.sh"; run 1 nowhere; said 'didn’t hand out'; nothing_installed; step 'a server that answers without the file'
+# Every tool but curl, and Ubuntu's snap of curl, which can't write into a hidden folder.
+mkdir -p "$work/no-curl" "$work/snap/bin"
+for each in /usr/local/bin/* /usr/bin/* /bin/*; do [[ ${each##*/} == curl || -e "$work/no-curl/${each##*/}" ]] || ln -s "$each" "$work/no-curl/${each##*/}"; done
+printf '#!/bin/bash\nfor each; do case "$each" in */.*) echo "curl: (23) Failure writing output to destination" >&2; exit 23 ;; esac; done\nexec %s "$@"\n' "$(command -v curl)" > "$work/snap/bin/curl"; chmod +x "$work/snap/bin/curl"
+fresh_home wget; ONLY=$work/no-curl run 0 new; said "Kuvo $new is installed."; step 'with wget, where there’s no curl'
+fresh_home snap; TOOLS=$work/snap/bin run 0 new; said "Kuvo $new is installed."; step 'with Ubuntu’s snap of curl'
+
+echo 'An install that’s stopped leaves nothing, and one at a time goes on'
+# Started as a terminal starts it, in a group of its own, which Ctrl-C goes to.
+# (bash has what it starts beside itself ignore Ctrl-C.)
+started() {
+    rm -f "$work/group"
+    environment python3 -I -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.setsid(); open(sys.argv[1], "w").write(str(os.getpid())); os.execvp("sh", ["sh", "-s", "--"])' "$work/group" < "$work/install-$1.sh" > "$work/said" 2>&1 & stopping=$!
+    until [[ -s "$work/group" ]]; do sleep .05; done
+}
+press() { local ended=0; kill "-$1" -- "-$(cat "$work/group")"; wait "$stopping" 2> /dev/null || ended=$?; [[ $1 == KILL || $ended == 130 ]] || fail "stopped, it ended with $ended"; }
+fresh_home stopped
+started slow-new; until [[ -s "$home/.kuvo-code-install/$file" ]]; do sleep .05; done
+run_busy=0; environment sh -s -- < "$work/install-new.sh" > "$work/busy" 2>&1 || run_busy=$?
+[[ $run_busy == 1 ]] && grep -q 'being installed here already' "$work/busy" || fail 'a second one went on'
+press INT; nothing_installed; [[ ! -e "$home/.kuvo-code-install" ]] || fail 'its download is still there'; step 'stopped in its download, with a second one refused'
+started new; until compgen -G "$app/versions/*.new" > /dev/null; do kill -0 "$stopping" 2> /dev/null || fail 'it was done too soon to stop'; done
+press INT; nothing_installed; [[ ! -e "$home/.kuvo-code-install" && ! -e "$home/.local/share/run.kuvo.code.changing" ]] || fail 'something of it is left'; step 'stopped as it copied its files'
+started slow-new; until [[ -s "$home/.kuvo-code-install/$file" ]]; do sleep .05; done; press KILL
+run 0 new; said "Kuvo $new is installed."; step 'killed, and cleared away by the next one'
 
 echo 'Install, again, update, and an older one refused'
 fresh_home app
@@ -166,7 +192,14 @@ typed 0 new 'Enter to cancel: =2' 'Enter to cancel: =yes' -- --uninstall; said '
 left=$(find "$home" -iname '*kuvo*' -not -path "$home/projects/*")
 [[ -z "$left" ]] || fail "All Data left: $left"
 [[ -d "$home/projects/app/.git" ]] || fail 'the project went'; theirs_stays; step 'All Data'
+# What a person put there that Kuvo may not delete: said, and never "nothing is left".
+rm -f "$home/opened"; run 0 new; was_opened "$new"; set_up; mkdir -p "$home/.kuvo-code/locked/in"; echo x > "$home/.kuvo-code/locked/in/file"; chmod 500 "$home/.kuvo-code/locked/in"
+run 1 new --uninstall --all-data; said 'but not all of it'; said 'stays'; ! grep -q 'is gone' "$work/said" || fail 'it said all of it is gone'
+[[ ! -e "$app" && ! -e "$home/.kuvo-code" ]] || fail 'the rest is still there'
+chmod -R u+w "$home/.kuvo-code-removal-receipts"; run 0 new --uninstall; left=$(find "$home" -iname '*kuvo*' -not -path "$home/projects/*"); [[ -z "$left" ]] || fail "the second time left: $left"; step 'what can’t be deleted is said, and goes the next time'
 run 0 new --uninstall; said 'Kuvo isn’t installed here.'
+run 0 new; mkdir -p "$home/.kuvo-code/desktop"; echo mine > "$home/.kuvo-code/desktop/settings.json"; run 0 new --uninstall --keep-data
+[[ ! -e "$app" && -f "$home/.kuvo-code/desktop/settings.json" ]] || fail 'the app alone, its settings kept'
 run 0 new; run 0 new --uninstall --all-data; [[ ! -e "$app" && ! -e "$home/.kuvo-code" ]] || fail 'the app alone'; step 'an app that never set Kuvo up'
 
 echo 'What isn’t Kuvo’s is left alone'

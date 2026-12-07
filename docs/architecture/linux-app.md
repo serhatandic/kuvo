@@ -40,7 +40,7 @@ What the desktop knows of it, all naming the launcher, never a version:
 - `current` is replaced in one rename. Nothing else says which version opens.
 - The launcher reads `current` each time it's run and becomes that version's program. Where that isn't there it's `previous`'s. It decides nothing else, so it rarely changes.
 - Nothing Kuvo keeps for a person is in this folder. Deleting it loses no session and no setting.
-- One thing at a time changes it (`App::lock`: `~/.local/share/run.kuvo.code.changing`, there only meanwhile).
+- One thing at a time changes it: an install, an update, or a removal of Kuvo from its start to its end (`App::lock`: `~/.local/share/run.kuvo.code.changing`, there only meanwhile).
 
 An app from before versions (its program at `~/.local/share/kuvo/kuvo`) is taken over by the next install. Its program is replaced by the launcher last, so it opens as it did until the new version can.
 
@@ -75,6 +75,7 @@ The script needs a shell, `curl` or `wget`, `tar`, `gzip` and the basic tools ev
 | 2 | asked wrongly |
 | 3 | a newer Kuvo is installed (`--older` installs this one all the same) |
 | 4 | inside WSL (from an unpacked archive), where the app isn't supported: WSL is added from Kuvo on Windows |
+| 130 | stopped (Ctrl-C, or its terminal closed); what was there is as it was |
 
 ## A server
 
@@ -82,7 +83,9 @@ The script needs a shell, `curl` or `wget`, `tar`, `gzip` and the basic tools ev
 
 Kuvo starts again after a restart through the account's crontab. Where cron isn't running, the script says so, with the command that turns it on.
 
-Run again where Kuvo is set up (`kuvo-install again`), it puts Kuvo's files right and starts it where it isn't running, and has it look for an update. It never puts its own release over it: the computers of a setup update together.
+After Remove Kuvo, Keep Data it goes on with what was kept: the kept Kuvo is joined with the code and started, and its release isn't put over it either.
+
+Run again where Kuvo is set up (`kuvo-install again`), it puts Kuvo's files right and starts it where it doesn't answer, and has it look for an update. It never puts its own release over it: the computers of a setup update together.
 
 ## Switching versions
 
@@ -99,7 +102,7 @@ The menu entry names no version, so nothing else changes. It takes `App::lock` w
 
 `--uninstall` is Remove Kuvo's own sheet in the terminal, with the same two choices and the same words, described and carried out by the box (`kuvo-box uninstall-linux`): it asks this computer's Kuvo where it runs (`kuvo/removal`), and otherwise does the same from the program that's installed. `--uninstall --keep-data` and `--uninstall --all-data` ask nothing. All Data is still refused while a worktree of Kuvo's has changes that aren't committed, unless a person says yes to that.
 
-The removal takes the app away on either choice, whoever asks: the script, Remove Kuvo in the app, or another computer. What works without Kuvo stays: coding agents' programs and their sign-ins, projects and git. After Keep Data, installing again goes on with the kept sessions and settings.
+The removal takes the app away on either choice, whoever asks: the script, Remove Kuvo in the app, or another computer. What works without Kuvo stays: coding agents' programs and their sign-ins, projects and git. An app that's open as Kuvo is removed has two minutes to be closed, then it's ended. Where something couldn't be taken away, the script names it and ends with 1, and running it again goes on with that. After Keep Data, installing again goes on with the kept sessions and settings.
 
 ## Building and testing
 

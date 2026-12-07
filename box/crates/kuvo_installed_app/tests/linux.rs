@@ -8,12 +8,16 @@ use std::{
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::Command as Run,
+    sync::atomic::AtomicBool,
 };
 
 use kuvo_installed_app::{
     App,
     linux::{Command, Entries, Failure, Installed, put},
 };
+
+/// No one stops it.
+static GO_ON: AtomicBool = AtomicBool::new(false);
 
 struct Account {
     _root: tempfile::TempDir,
@@ -56,7 +60,7 @@ impl Account {
     }
 
     fn put(&self, version: &str) -> Result<Installed, Failure> {
-        put(&self.app(), &self.entries(), &self.release(version), version, None, false)
+        put(&self.app(), &self.entries(), &self.release(version), version, None, false, &GO_ON)
     }
 
     /// What opens as a person opens it, by the `kuvo` command.
@@ -126,7 +130,7 @@ fn an_older_version_is_refused_and_put_there_only_where_its_asked_for() {
     account.put("0.8.1").unwrap();
     assert!(matches!(account.put("0.8.0"), Err(Failure::Newer(there)) if there == "0.8.1"));
     assert_eq!(account.opens(), "0.8.1 kuvo-code://x y");
-    put(&account.app(), &account.entries(), &account.release("0.8.0"), "0.8.0", None, true).unwrap();
+    put(&account.app(), &account.entries(), &account.release("0.8.0"), "0.8.0", None, true, &GO_ON).unwrap();
     assert_eq!(account.opens(), "0.8.0 kuvo-code://x y");
 }
 
@@ -152,12 +156,12 @@ fn an_app_from_before_versions_is_taken_over_and_opens_at_every_step() {
     // (An update that can't finish leaves it as it was.)
     let broken = account.release("0.8.1");
     fs::remove_file(broken.join("kuvo.png")).unwrap();
-    assert!(matches!(put(&app, &account.entries(), &broken, "0.8.1", Some("0.8.0"), false), Err(Failure::Broke(..))));
+    assert!(matches!(put(&app, &account.entries(), &broken, "0.8.1", Some("0.8.0"), false, &GO_ON), Err(Failure::Broke(..))));
     assert_eq!(account.opens(), "0.8.0 kuvo-code://x y");
     // (Nor does an older one go over it.)
-    assert!(matches!(put(&app, &account.entries(), &account.release("0.7.9"), "0.7.9", Some("0.8.0"), false), Err(Failure::Newer(_))));
+    assert!(matches!(put(&app, &account.entries(), &account.release("0.7.9"), "0.7.9", Some("0.8.0"), false, &GO_ON), Err(Failure::Newer(_))));
 
-    let done = put(&app, &account.entries(), &account.release("0.8.1"), "0.8.1", Some("0.8.0"), false).unwrap();
+    let done = put(&app, &account.entries(), &account.release("0.8.1"), "0.8.1", Some("0.8.0"), false, &GO_ON).unwrap();
     assert_eq!(done.before.as_deref(), Some("0.8.0"));
     app.tidy();
     assert_eq!(account.opens(), "0.8.1 kuvo-code://x y");
@@ -203,11 +207,100 @@ fn an_install_that_was_cut_short_is_finished_by_the_next_one() {
     assert_eq!(account.versions(), ["v_0.8.1"]);
     assert!(!app.folder().join("current.new").exists());
 
-    // The first install, with only its folder made.
-    let fresh = Account::new();
-    fs::create_dir_all(fresh.app().folder()).unwrap();
-    fresh.put("0.8.0").unwrap();
-    assert_eq!(fresh.opens(), "0.8.0 kuvo-code://x y");
+    // The first install, at each step of making its folder.
+    for left in [&[][..], &[".kuvo-desktop-install.new"], &[".kuvo-desktop-install"], &[".kuvo-desktop-install", "versions/v_0.8.0.new/kuvo"]] {
+        let fresh = Account::new();
+        fs::create_dir_all(fresh.app().folder()).unwrap();
+        for file in left {
+            let file = fresh.app().folder().join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "").unwrap();
+        }
+        fresh.put("0.8.0").unwrap();
+        assert_eq!(fresh.opens(), "0.8.0 kuvo-code://x y", "{left:?}");
+        assert_eq!(fresh.versions(), ["v_0.8.0"]);
+    }
+}
+
+/// Ctrl-C, or its terminal closed.
+#[test]
+fn an_install_that_is_stopped_puts_back_what_was_there() {
+    let account = Account::new();
+    let stopped = AtomicBool::new(true);
+    let stop = |version: &str| put(&account.app(), &account.entries(), &account.release(version), version, None, false, &stopped);
+    assert!(matches!(stop("0.8.0"), Err(Failure::Broke(_, error)) if error.kind() == std::io::ErrorKind::Interrupted));
+    assert!(!account.app().folder().exists() && account.all().iter().all(|path| path.is_dir()), "{:?}", account.all());
+    account.put("0.8.0").unwrap();
+    assert!(stop("0.8.1").is_err());
+    assert_eq!(account.opens(), "0.8.0 kuvo-code://x y");
+    assert_eq!(account.versions(), ["v_0.8.0"]);
+}
+
+/// An update that fails as it's switched to (the launcher can't be replaced) leaves the version that was
+/// there, and its menu entry where that was.
+#[test]
+fn an_update_that_fails_as_its_switched_to_leaves_the_one_before() {
+    let account = Account::new();
+    let app = account.app();
+    account.put("0.8.0").unwrap();
+    fs::remove_file(app.launcher()).unwrap();
+    fs::create_dir_all(app.launcher().join("in-the-way")).unwrap();
+    let elsewhere = Entries::new(&account.home, Some(&account.home.join("data")));
+    assert!(matches!(put(&app, &elsewhere, &account.release("0.8.1"), "0.8.1", None, false, &GO_ON), Err(Failure::Broke(..))));
+    assert_eq!(app.current().as_deref(), Some("0.8.0"));
+    assert!(app.opens().is_some());
+    assert_eq!(account.versions(), ["v_0.8.0"]);
+    assert!(account.entries().menu().is_file() && !elsewhere.menu().exists());
+    assert!(app.remove(&elsewhere).is_empty());
+    assert!(!account.entries().menu().exists(), "it’s still known where its menu entry is");
+}
+
+/// A home folder reached through a link: an older install's `kuvo` command is spelled that way.
+#[test]
+fn the_command_is_kuvos_own_however_its_home_is_written() {
+    let account = Account::new();
+    account.put("0.8.0").unwrap();
+    let linked = account.home.with_file_name("linked");
+    std::os::unix::fs::symlink(&account.home, &linked).unwrap();
+    let command = account.home.join(".local/bin/kuvo");
+    fs::remove_file(&command).unwrap();
+    std::os::unix::fs::symlink(linked.join(".local/share/kuvo/kuvo"), &command).unwrap();
+    assert_eq!(account.put("0.8.1").unwrap().command, Command::Ours(command.clone()));
+    assert!(account.app().remove(&account.entries()).is_empty());
+    assert!(fs::symlink_metadata(&command).is_err(), "it goes with the app");
+}
+
+/// The app that's open as it's removed goes on, and is known until it's closed; one installed meanwhile
+/// is another.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_app_that_is_open_as_its_removed_is_still_known() {
+    use std::time::Duration;
+    let account = Account::new();
+    let app = account.app();
+    account.put("0.8.0").unwrap();
+    let program = app.version_folder("0.8.0").join("kuvo");
+    fs::remove_file(&program).unwrap();
+    // (A whole program, which waits for its input: this test's own.)
+    fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    let mut open = Run::new(&program).args(["--ignored", "--exact", "waits"]).spawn().unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while !app.is_open() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(app.is_open() && !app.removed().is_open());
+    assert!(app.remove(&account.entries()).is_empty());
+    assert!(!app.is_open() && app.removed().is_open(), "it’s open still, though its files are gone");
+    let reaped = std::thread::spawn(move || open.wait().unwrap());
+    assert!(app.removed().close(Duration::from_secs(10)).unwrap());
+    assert!(!reaped.join().unwrap().success());
+}
+
+/// What the test above runs as the app.
+#[test]
+#[ignore = "run by another test"]
+fn waits() {
+    std::thread::sleep(std::time::Duration::from_secs(60));
 }
 
 #[test]
@@ -215,7 +308,7 @@ fn a_first_install_that_fails_leaves_nothing() {
     let account = Account::new();
     let broken = account.release("0.8.0");
     fs::remove_file(broken.join("launcher")).unwrap();
-    assert!(matches!(put(&account.app(), &account.entries(), &broken, "0.8.0", None, false), Err(Failure::Broke(..))));
+    assert!(matches!(put(&account.app(), &account.entries(), &broken, "0.8.0", None, false, &GO_ON), Err(Failure::Broke(..))));
     assert!(account.all().iter().all(|path| path.is_dir()) && !account.app().folder().exists(), "{:?}", account.all());
     // (After the version is in its place too: a menu entry that can't be written.)
     fs::create_dir_all(account.entries().menu()).unwrap();
@@ -250,12 +343,12 @@ fn the_launcher_opens_the_version_before_where_the_current_one_isnt_there() {
 fn the_menu_entry_is_found_again_where_it_was_written() {
     let account = Account::new();
     let elsewhere = Entries::new(&account.home, Some(&account.home.join("data")));
-    put(&account.app(), &elsewhere, &account.release("0.8.0"), "0.8.0", None, false).unwrap();
+    put(&account.app(), &elsewhere, &account.release("0.8.0"), "0.8.0", None, false, &GO_ON).unwrap();
     assert!(elsewhere.menu().is_file() && !account.entries().menu().exists());
     account.put("0.8.1").unwrap();
     assert!(account.entries().menu().is_file() && !elsewhere.menu().exists() && !elsewhere.picture().exists());
     // (Removed by something that has no such setting, like the box.)
-    put(&account.app(), &elsewhere, &account.release("0.8.2"), "0.8.2", None, false).unwrap();
+    put(&account.app(), &elsewhere, &account.release("0.8.2"), "0.8.2", None, false, &GO_ON).unwrap();
     assert!(account.app().remove(&account.entries()).is_empty());
     assert!(!elsewhere.menu().exists() && !elsewhere.picture().exists());
 }

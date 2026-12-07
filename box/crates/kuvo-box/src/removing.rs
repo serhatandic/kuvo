@@ -49,7 +49,9 @@ pub fn run(home: &Home) -> Outcome {
             #[cfg(unix)]
             {
                 drop(removing);
-                Places::for_account()?.after_the_app(job.choice)?;
+                let places = Places::for_account()?;
+                places.after_the_app(job.choice)?;
+                places.forget_noted();
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -64,6 +66,10 @@ pub fn run(home: &Home) -> Outcome {
                 && let Err(error) = crate::runtime()?.block_on(shell_kept::start(home))
             {
                 eprintln!("Starting Kuvo again: {error}");
+            }
+            #[cfg(unix)]
+            if !startable {
+                Places::for_account()?.forget_noted();
             }
             #[cfg(not(unix))]
             let _ = startable;
@@ -87,9 +93,11 @@ fn hold(home: &Home) -> io::Result<std::fs::File> {
 fn remove(home: &Home, job: &Job) -> io::Result<leaving::Report> {
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut places = Places::for_home(home.root())?;
-    // (Windows: no setup puts the app back while it's being taken away.)
+    // (No install puts the app back while it's being taken away.)
     #[cfg(windows)]
     let _changing = places.changing();
+    #[cfg(unix)]
+    let _changing = places.changing()?;
     // (The resident answers its client first, then goes when the keeper is told.)
     wait_gone(job.after, Duration::from_secs(5));
     #[cfg(unix)]

@@ -248,7 +248,7 @@ fn with_the_app(scratch: &Scratch) -> kuvo_installed_app::App {
     use kuvo_installed_app::linux::{Entries, put};
     let release = scratch.account.join("unpacked");
     for (file, text) in [
-        ("kuvo", "#!/bin/sh\necho \"app $* HOME=$HOME\" >> \"$HOME/tools.log\"\n"),
+        ("kuvo", "#!/bin/sh\necho \"app $* HOME=$HOME\" >> \"$HOME/tools.log\"\n[ ! -e \"$HOME/locked\" ]\n"),
         ("launcher", "#!/bin/sh\n"),
         ("kuvo.png", "picture"),
         ("box-release/boxes.json", "{}"),
@@ -257,7 +257,7 @@ fn with_the_app(scratch: &Scratch) -> kuvo_installed_app::App {
         fs::set_permissions(release.join(file), fs::Permissions::from_mode(0o755)).unwrap();
     }
     let app = kuvo_installed_app::App::in_home(&scratch.account);
-    put(&app, &Entries::new(&scratch.account, None), &release, "0.8.0", None, false).unwrap();
+    put(&app, &Entries::new(&scratch.account, None), &release, "0.8.0", None, false, &std::sync::atomic::AtomicBool::new(false)).unwrap();
     write(&scratch.home().join("desktop/identity-keyring"), "secret-service");
     app
 }
@@ -307,16 +307,55 @@ fn on_linux_an_app_with_no_kuvo_behind_it_is_removed_alone() {
     let scratch = Scratch::new();
     let app = with_the_app(&scratch);
     let places = scratch.places(Platform::Linux);
-    assert!(places.remove_app_alone().is_err() && app.installed(), "it's removed with its Kuvo");
+    assert!(places.remove_app_alone(Choice::All).is_err() && app.installed(), "it's removed with its Kuvo");
     for entry in fs::read_dir(scratch.home()).unwrap() {
         let entry = entry.unwrap();
         if entry.file_name() != "desktop" {
             fs::remove_dir_all(entry.path()).unwrap();
         }
     }
-    let report = places.remove_app_alone().unwrap();
+    assert!(places.remove_app_alone(Choice::Keep).unwrap().problems.is_empty());
+    assert!(!app.folder().exists() && scratch.home().join("desktop").is_dir(), "its settings are kept where that’s asked");
+    with_the_app(&scratch);
+    let report = places.remove_app_alone(Choice::All).unwrap();
     assert!(report.problems.is_empty(), "{report:?}");
     assert!(!app.folder().exists() && !scratch.home().exists());
+}
+
+/// What a removal couldn't take away is heard by who waits for it, on either choice, and the note of it
+/// goes; meanwhile nothing else changes the app.
+#[test]
+fn on_linux_what_couldnt_be_removed_is_told_to_who_waits() {
+    for choice in [Choice::Keep, Choice::All] {
+        let scratch = Scratch::new();
+        let app = with_the_app(&scratch);
+        write(&scratch.account.join("locked"), "the keyring");
+        let places = scratch.places(Platform::Linux);
+        let removing = places.changing().unwrap();
+        assert!(app.lock(std::time::Duration::ZERO).unwrap().is_none(), "an install waits");
+        leaving::finish(&places, choice, None, &mut || Ok(())).unwrap();
+        assert!(places.wait_ended(choice, std::time::Duration::ZERO).is_err(), "it isn’t over while its worker is at it");
+        drop(removing);
+        let left = places.wait_ended(choice, std::time::Duration::from_secs(5)).unwrap();
+        assert!(matches!(&left[..], [one] if one.contains("app’s key")), "{left:?}");
+        assert!(!scratch.account.join(".kuvo-code-removal-receipts").exists());
+    }
+}
+
+/// An All Data that stopped with Kuvo's folder set aside is finished from outside it, with the keys it
+/// hadn't got to.
+#[test]
+fn on_linux_an_erase_that_was_cut_short_is_finished_with_its_keys() {
+    let scratch = Scratch::new();
+    let app = with_the_app(&scratch);
+    let aside = scratch.account.join(".kuvo-code-removal-receipts/erase-removal-1");
+    fs::create_dir_all(aside.parent().unwrap()).unwrap();
+    fs::rename(scratch.home(), &aside).unwrap();
+    let places = scratch.places(Platform::Linux);
+    assert!(places.remove_app_alone(Choice::All).unwrap().problems.is_empty());
+    assert!(!app.folder().exists() && !aside.parent().unwrap().exists());
+    let asked = scratch.asked();
+    assert!(asked.contains("secret-tool clear service kuvo-vault vault kuvo-vault-") && asked.contains("app --forget-key"), "{asked}");
 }
 
 #[test]

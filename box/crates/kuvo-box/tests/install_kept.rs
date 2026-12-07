@@ -42,6 +42,13 @@ fn installing_again_goes_on_with_the_data_that_was_kept() {
         if off {
             fs::write(home.run().join("off"), "").unwrap();
         }
+        // (What a server's installer asks before it says whether a code is needed.)
+        #[cfg(target_os = "linux")]
+        {
+            let refused = support::box_command_with(home.root(), &user).args([INSTALL, "join"]).arg(user.join("no-release-is-needed")).arg(".kuvo-code").stdin(std::process::Stdio::null()).output().unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&refused.stdout).unwrap()["result"], "refused", "{refused:?}");
+            assert!(!home.root().join("trash").exists(), "a wrong code sets nothing aside");
+        }
         let answer = installed(&user);
         assert_eq!(answer["result"], "done", "{answer}");
         assert!(home.root().join("agents/sessions/ses_kept/session.json").is_file(), "its sessions are where they were");

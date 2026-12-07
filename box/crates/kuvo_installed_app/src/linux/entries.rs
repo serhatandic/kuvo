@@ -62,7 +62,19 @@ impl Entries {
 
     /// Whether the `kuvo` command opens `app`.
     fn opens(&self, app: &App) -> bool {
-        fs::read_link(self.command()).is_ok_and(|program| program == app.launcher())
+        let here = |program: &Path| program.parent().and_then(|folder| folder.canonicalize().ok());
+        // (An older install wrote the home folder as the account has it, maybe through a link.)
+        fs::read_link(self.command()).is_ok_and(|program| {
+            program == app.launcher() || program.is_absolute() && program.file_name() == app.launcher().file_name() && here(&program).is_some_and(|folder| Some(folder) == here(&app.launcher()))
+        })
+    }
+
+    /// Takes the menu entry and its picture away, and tells the desktop.
+    pub(super) fn forget_menu(&self) {
+        for path in [self.menu(), self.picture()] {
+            let _ = fs::remove_file(path);
+        }
+        self.refresh();
     }
 
     /// Writes them for `app`. Another program's `kuvo` stays, and the app is opened from its menu.

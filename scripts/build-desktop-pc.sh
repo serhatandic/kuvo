@@ -120,8 +120,17 @@ if [[ "$target" == linux-* ]]; then
     rm -f -- "$out/install.sh"
     if [[ ! -f "$out/Kuvo-linux-$other.tar.gz" ]]; then
         printf 'No install.sh yet: it needs Kuvo-linux-%s.tar.gz too.\n' "$other" | tee -a "$log"
-    elif ! "$here/linux-installer.py" "$out" 2>&1 | tee -a "$log"; then
-        printf 'No install.sh yet: build the other processor again.\n' | tee -a "$log"
+    else
+        # (The commit's own, like the archives.)
+        set +e
+        "$work/source/scripts/linux-installer.py" "$out" 2>&1 | tee -a "$log"
+        status=${PIPESTATUS[0]}
+        set -e
+        case "$status" in
+            0) ;;
+            3) printf 'No install.sh yet: build the other processor again.\n' | tee -a "$log" ;;
+            *) exit "$status" ;;
+        esac
     fi
 fi
 # What a person downloads on Windows, as it's published.
