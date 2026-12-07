@@ -3330,7 +3330,9 @@ mod work {
                     && sender == key(1)
                     && let Some(agents) = envelope.0.get("agents")
                     && agents["at"] == NOW + 601_000 {
-                    assert_eq!(agents["list"], json!([]));
+                    // (Its own conversation list isn't read yet, so it announces none: an
+                    // empty one would make the other computer drop its copy.)
+                    assert_eq!(agents.get("list"), None, "{agents}");
                     break;
                 }
             }
