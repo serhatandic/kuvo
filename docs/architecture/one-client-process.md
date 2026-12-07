@@ -3,7 +3,7 @@
 Work Queue #924 · see [Small computers](small-computer.md) for the resource budget.
 
 Each enabled computer has one resident box server for local HTTP, SSH and paired
-relay clients. The keeper or Kuvo Helper starts it. The resident also owns box services, including usage, Insights, artifacts, Library, voice and Work Queue sign-in. The engine and browser run on demand. The agent holders retain their independent lifetimes.
+relay clients. The keeper or Kuvo Helper starts it. The resident also owns box services, including usage, Insights, artifacts, Library, voice and Work Queue sign-in. OpenCode and the browser run on demand. The agent holders retain their independent lifetimes.
 
 | Entry | Current owner and contract |
 | --- | --- |
@@ -53,6 +53,6 @@ both SSH pipes, and the keeper and Helper cutover.
 
 6. Finish mixed-release pilot checks in both directions on Mac and Linux:
    reconnect, lease changes, accepted receipts and two-computer moves, trial
-   rollback, and engine, bridge and holder continuity across active and new turns.
-   Include a shared sandboxed Codex holder and a separate bridge handover.
-7. The current resident release folds in box services and supervises engine demand. The keeper retains explicit worker start and stop, transitions between releases, and crash recovery. Compatibility launches remain available for older releases. Retire those paths after the rollback window and repeat repair, downgrade and continuity checks against supported releases.
+   rollback, and OpenCode and holder continuity across active and new turns.
+   Include a shared sandboxed Codex holder.
+7. The current resident release folds in box services and supervises OpenCode demand. The keeper retains explicit worker start and stop, transitions between releases, and crash recovery. Compatibility launches remain available for older releases. Retire those paths after the rollback window and repeat repair, downgrade and continuity checks against supported releases.

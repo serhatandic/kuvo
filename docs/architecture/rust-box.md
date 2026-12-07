@@ -16,7 +16,7 @@ user's own betas left, and does the move from older releases itself.
 Why: the box's own memory and CPU use (the resident alone is 240 MiB PSS when idle, see
 [small computer](small-computer.md)). Rust is also the desktop's language, so the two can share
 types, rules and test vectors. Native Windows needs process ownership, named pipes, locked files
-and durability rules that the [Windows trial](windows.md) showed Bun handles badly. The result is
+and durability rules that a Windows trial showed Bun handles badly. The result is
 one small program on each computer.
 
 ## 1. Shape
@@ -84,8 +84,7 @@ Separate, unchanged programs: OpenCode, unmodified and started on demand; Chrome
 agents' own CLIs; Kuvo Helper on a Mac. The relay service (`relay/`) isn't part of this rewrite.
 
 **Budget:** the resident at most 40 MiB PSS idle, a holder at most 3 MiB, and the whole box
-without the engine at most 50 MiB. The binary is at most 20 MB stripped. Both are checked with
-`scripts/small-computer-check.sh`. Phase 0.4's info-only resident measured 1.38 MiB physical
+without the engine at most 50 MiB. The binary is at most 20 MB stripped. Phase 0.4's info-only resident measured 1.38 MiB physical
 footprint on macOS, 1.16 MiB PSS on Linux, and 0.58 MiB private working set on native Windows.
 
 ### Phase 0.4 measurements
@@ -473,9 +472,8 @@ parallel.
 Totals by phase: 0: 21 · 1: 39 · 2: 54 · 3: 18 · 4: 64 · 5: 46 · 6: 36 · 7: 24 · 8: 22 · 9: 30.
 **The total is 354 hours.** By lane: A 100, B 100, C 74, D 80. Lanes A and B are the longest chains.
 
-During the port, TypeScript fixes landed with route scenarios or conformance tests. Windows sessions 4–11 in
-[windows.md](windows.md) are replaced by 0.4, 1.3, 7.1 and 8.1–8.2. The native box is the Rust
-box.
+During the port, TypeScript fixes landed with route scenarios or conformance tests. The native Windows box is the
+Rust box.
 
 ### 4.8 Idle work
 

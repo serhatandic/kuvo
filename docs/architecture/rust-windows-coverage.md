@@ -1,6 +1,6 @@
 # Native Windows coverage for the Rust box
 
-This maps native checks 13–26 in [Kuvo on Windows](windows.md#sessions-in-order) and the
+This maps native checks 13–26 in the November Windows plan and the
 cases handed to 8.1 by the other Rust maps. Native Windows has no TypeScript reference box.
 The Rust keeper's existing cross-platform scenarios still exercise selector, rollback and
 process ownership on all three systems. The live native trial used Windows 11 Pro x64 build

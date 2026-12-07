@@ -9,9 +9,10 @@ for session rules and [How Kuvo works](docs/architecture/how-kuvo-works.md) for 
 current architecture. Keep the desktop native and put shared behavior in the box:
 
 - **Native first.** Build the desktop UI in GPUI.
-- **The engine stays opencode, unmodified.** Kuvo Code changes how working with
-  an agent looks and feels. Changes to how the agent itself behaves (its tools,
-  prompts or providers) belong in [opencode](https://github.com/anomalyco/opencode).
+- **OpenCode stays unmodified.** It is one of the coding agents, the computer's own
+  install, run through its server. Kuvo Code changes how working with an agent looks
+  and feels. Changes to how the agent itself behaves (its tools, prompts or
+  providers) belong in [opencode](https://github.com/anomalyco/opencode).
 - **Few dependencies.** Lean on the system frameworks.
 
 The desktop app lives in `gpui/`. Its box runs in `box/`, with Kuvo Helper on
@@ -27,11 +28,11 @@ From the repository root, `scripts/build-desktop-app.sh` packages the desktop ap
 and `scripts/build-dmg.sh` makes the disk image. See [GPUI local runs](gpui/README.md)
 and [releases](docs/releases.md).
 
-A release carries the five built native programs and resources in `box/resources`.
+A release carries the six built native programs and resources in `box/resources`.
 `scripts/rust-release.sh <version> <bridge-folder>` stages them and the unchanged
 signed transition artifact. `scripts/box-release.sh --rust-pack` packs each target
 with the keeper, catalogs, and Kuvo Helper on Macs. `scripts/private-feed.sh build`
-is the single release path; it signs the manifest with the locally provisioned box
+is the single release path (made locally, no CI; test releases are "beta"); it signs the manifest with the locally provisioned box
 key, whose public pins live in `box/crates/kuvo_keeper/src/manifest.rs`.
 See [releases](docs/releases.md).
 
@@ -130,21 +131,19 @@ uses numpy, OpenCV and Xcode.
 
 ### The coding agents
 
-Claude Code, Codex, Cursor, Grok and Antigravity run beside the engine, the way
+Claude Code, Codex, Cursor, Grok, Antigravity and OpenCode are coding agents, the way
 maker built it, signed in
-as you. The Rust box owns the agents bridge in its agent crates. It serves
-the engine-shaped session, message, event, permission, question, model and
-sign-in API. The box routes sessions by their agent metadata (`kuvoAgent`) and
-retains `kuvo/agents/api/…` for compatible readers.
+as you. The Rust box runs them in `box/crates/kuvo_agents` (OpenCode through its server, in
+`src/opencode`). The box routes sessions by their agent metadata (`kuvoAgent`).
 
-- **Claude Code**: the Claude Agent SDK, with your `claude` and its sign-in.
+- **Claude Code**: your `claude`, over its command line (stream-json), with its sign-in.
 - **Codex**: `codex app-server`, JSON-RPC over stdio.
-- **Cursor**: Cursor's SDK, signed in through it; its sign-in and agents in `agents/cursor`.
-- **Grok** and **Antigravity**: the Agent Client Protocol (`acp.ts`); Antigravity's agent is
-  downloaded from Google, checked against its pinned SHA-256, into `agents/antigravity`.
+- **Cursor**: Cursor's SDK (`@cursor/sdk`), in a small pinned Bun sidecar; its sign-in and agents in `agents/cursor`.
+- **Grok** and **Antigravity**: the Agent Client Protocol (`kuvo_agents/src/acp`).
+- **OpenCode**: the computer's own install, run through its server.
 
-The SDKs are installed from npm the first time each is needed (`runtime/<agent>`), at the
-versions in the agents' files. The release ships the native program; upgrades from the previous implementation use a stored signed bridge pack.
+Cursor's SDK is installed from npm the first time it is needed (`runtime/<agent>`), at the
+version in the agents' files.
 
 ### Dependencies
 
@@ -157,7 +156,8 @@ or assets and commit its updated notices.
 
 1. Work on a branch in a separate worktree and keep commits focused. Follow
    [CLAUDE.md](CLAUDE.md) for design decisions, tests, and handover.
-2. Run focused local checks. AI review passes run only when requested.
+2. Run focused local checks only, never full suites (the lead runs those before a beta). One AI
+   review pass only where a mistake could lose someone's data or break updates; none elsewhere.
 3. For changes people notice, add a line under Unreleased in [CHANGELOG.md](CHANGELOG.md)
    and update the matching site docs in a separate local commit. See
    [the docs map](docs/docs-map.md).
