@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { request, until, write } from "./adapter.mjs";
+import { boxBinary, request, until, write } from "./adapter.mjs";
+import { bench } from "./bench.mjs";
 import { provider as claude, result, scriptedClaude, streams } from "./claude.mjs";
 
 const headers = { "x-kuvo-from": "app" };
@@ -105,5 +106,65 @@ test("a bot shows it stopped only where its own conversation did, never while it
     throw new Error([error.message, harness.log()].join("\n"), { cause: error });
   } finally {
     await harness.close();
+  }
+});
+
+// Your other computer shows the bot as its own computer says it (`elsewhere` in `kuvo/bots`): a
+// session it started that failed doesn't make it stopped there either, and at work beats stopped,
+// even where its own computer is from before that (Kuvo Code beta.61, as KUVO_LEAD_BIN): Studio runs
+// KUVO_LEAD_BIN (this build by default), Lab this build.
+const leadFile = process.env.KUVO_LEAD_BIN || process.env.KUVO_BOX_BIN;
+const lead = fs.existsSync(leadFile ?? "") ? boxBinary(leadFile) : null;
+const leadIsThis = !process.env.KUVO_LEAD_BIN || process.env.KUVO_LEAD_BIN === process.env.KUVO_BOX_BIN;
+
+test("another computer shows a bot as stopped only as its own computer does, and at work first", { timeout: 180000, skip: !lead && "no box to run" }, async t => {
+  const { computer, leases } = await bench(t, { agents: true });
+  const studio = await computer("Studio", lead);
+  const lab = await computer("Lab");
+  const id = "bot_far1", own = "ses_botfar1", work = "ses_farWork";
+  const folder = path.join(studio.home, "bots", id);
+  const at = "2026-10-01T09:00:00Z";
+  write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id, name: "Far", job: "Reads the news", look: { color: "sky", shape: "gem", face: "wink" }, created: at, updated: at }));
+  write(path.join(folder, "session"), own);
+  write(path.join(folder, "MEMORY.md"), "# Far's memory\n");
+  studio.agents.seed(own, { title: "Far", directory: folder });
+  const project = path.join(studio.home, "projects", "far-work");
+  fs.mkdirSync(project, { recursive: true });
+  studio.agents.seed(work, { title: "Far's work", directory: project, metadata: { kuvo: { bot: id } } });
+  const main = studio.connect(await studio.start().ready());
+  const setup = await main("GET", "kuvo/setup");
+  assert.equal(setup.status, 200, setup.text);
+  const invite = await main("POST", "kuvo/computers/add/code", {}, headers);
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
+  const joined = await lab.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const ask = lab.connect(await lab.start().ready());
+  const seen = {};
+  const here = async () => (seen.here = (await main("GET", "kuvo/bots", undefined, headers)).json?.bots?.find(each => each.id === id)?.now);
+  const there = async () => (seen.there = (await ask("GET", "kuvo/bots", undefined, headers)).json?.elsewhere?.find(each => each.id === id)?.now);
+  const told = why => () => `${why}: ${JSON.stringify(seen)}`;
+  await until(there, told("Lab never listed Far"), 90000, 250);
+  const said = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
+  const send = (session, words) => main("POST", `kuvo/sessions/${session}/send`, { id: `msg_${words.replace(/\W/g, "")}`, words, delivery: "steer" }, headers);
+
+  // A session it started fails: its row says so; the bot is done, here and there.
+  studio.agents.script("Break the build", [said("Trying."), { error: { code: -32603, message: "Something broke." } }]);
+  assert.equal((await send(work, "Break the build")).status, 200);
+  await until(async () => (seen.row = (await main("GET", "kuvo/sessions/list", undefined, headers)).json?.sessions?.[work])?.blocked === "error", told("Its row never said it stopped"), 30000, 100);
+  if (leadIsThis) {
+    await until(async () => (await here())?.state === "done", told("Studio didn't show Far done"), 30000, 100);
+    await until(async () => (await there())?.state === "done", told("Lab didn't show Far done"), 60000, 250);
+  }
+
+  // Its own conversation at work: at work here and there, whatever Studio's box ranks first.
+  studio.agents.script("Keep at it", [said("On it."), { until: "far-goes-on" }, said("Done.")]);
+  assert.equal((await send(own, "Keep at it")).status, 200);
+  const atWork = now => ["working", "thinking"].includes(now?.state);
+  try {
+    if (leadIsThis) await until(async () => atWork(await here()), told("Studio didn't show Far at work"), 30000, 100);
+    await until(async () => atWork(await there()), told("Lab didn't show Far at work"), 60000, 250);
+  } finally {
+    studio.agents.go("far-goes-on");
   }
 });
