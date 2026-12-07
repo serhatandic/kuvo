@@ -823,7 +823,7 @@ its older reading.
 - A bot's `state` is the first of these that holds: `needsYou`; `thinking`; `working`; `blocked`
   (its own conversation's last turn stopped on an error or a limit, not seen and not run since; a
   session it started that failed counts as `done`); `done` (a turn ended that you haven't seen);
-  `asleep`; `idle`. Vectors: `vectors/bot-states.json`.
+  `asleep`; `idle`. Vectors: `box/test/fixtures/bot-states.json`.
 - A bot shows offline while its computer's `reach` is `away`: that's the client's to show. Seen
   (`POST kuvo/bots/<id>/seen`) clears `done` and `blocked` on every client.
 

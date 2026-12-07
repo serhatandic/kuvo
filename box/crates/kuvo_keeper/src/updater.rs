@@ -5,6 +5,7 @@ use std::{fs, io, path::Path, time::Duration};
 
 use kuvo_store::{files, home::Home};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{
     fleet::{self, Candidate, Fetcher},
@@ -188,9 +189,17 @@ struct FeedFailure {
     channel: String,
     since: i64,
     unreachable: bool,
-    /// Why its last check failed (none: a keeper from before said no why).
+    /// Why its last check failed (none: a keeper from before said no why). Kept as it was
+    /// written, so a cause a newer keeper names that this one doesn't know reads as none, and the
+    /// record is still read (`FeedFailure::cause`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    cause: Option<FeedCause>,
+    cause: Option<Value>,
+}
+
+impl FeedFailure {
+    fn cause(&self) -> Option<FeedCause> {
+        serde_json::from_value(self.cause.clone()?).ok()
+    }
 }
 
 /// Why a feed check failed.
@@ -251,7 +260,7 @@ pub fn feed_trouble(home: &Home, keys: &[String]) -> Option<FeedTrouble> {
         .filter(|failure| failure.channel == channel.url && failure.unreachable)
         .map(|failure| FeedTrouble {
             since: failure.since,
-            cause: failure.cause,
+            cause: failure.cause(),
             host: reqwest::Url::parse(&failure.channel)
                 .ok()
                 .and_then(|url| url.host_str().map(str::to_owned)),
@@ -293,7 +302,7 @@ fn record_feed_access(
         channel: url.into(),
         since,
         unreachable: now.saturating_sub(since) >= UNREACHABLE_MS,
-        cause,
+        cause: cause.map(|cause| serde_json::to_value(cause).expect("a cause is JSON")),
     };
     files::write_secret(&path, &serde_json::to_vec(&failure)?)
 }
@@ -962,8 +971,9 @@ mod tests {
         );
     }
 
-    /// Why a feed check failed, from a real request: a host name that can't be looked up (`.invalid`
-    /// never resolves), a port nothing listens on, and a feed that answers with an error.
+    /// Why a feed check failed, from a real request: a host name that can't be looked up, a port
+    /// nothing listens on, and a feed that answers with an error. And a cause a newer keeper names
+    /// reads as none, its record still read.
     #[tokio::test]
     async fn a_failed_check_says_why() {
         use super::FeedCause;
@@ -983,10 +993,28 @@ mod tests {
                 FeedCause::of(&error)
             }
         };
-        assert_eq!(
-            cause("http://kuvo-feed.invalid/boxes.json").await,
-            Some(FeedCause::Lookup)
-        );
+        // (A name lookup that fails, as the system's does, at once: no real DNS asked.)
+        struct NoName;
+        impl reqwest::dns::Resolve for NoName {
+            fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+                Box::pin(async {
+                    Err(std::io::Error::other(
+                        "failed to lookup address information: nodename nor servname provided, or not known",
+                    )
+                    .into())
+                })
+            }
+        }
+        let unnamed = reqwest::Client::builder()
+            .dns_resolver(std::sync::Arc::new(NoName))
+            .build()
+            .unwrap();
+        let error = unnamed
+            .get("http://feed.example.ts.net/boxes.json")
+            .send()
+            .await
+            .unwrap_err();
+        assert_eq!(FeedCause::of(&error), Some(FeedCause::Lookup), "{error:?}");
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = closed.local_addr().unwrap().port();
         drop(closed);
@@ -1005,5 +1033,17 @@ mod tests {
             cause(answering).await,
             Some(FeedCause::Answer { status: 503 })
         );
+        let newer: super::FeedFailure = serde_json::from_value(serde_json::json!({
+            "channel": "https://feed.example/boxes.json", "since": 1, "unreachable": true,
+            "cause": { "kind": "proxy" },
+        }))
+        .unwrap();
+        assert_eq!((newer.unreachable, newer.cause()), (true, None));
+        let known: super::FeedFailure = serde_json::from_value(serde_json::json!({
+            "channel": "https://feed.example/boxes.json", "since": 1, "unreachable": true,
+            "cause": { "kind": "answer", "status": 503 },
+        }))
+        .unwrap();
+        assert_eq!(known.cause(), Some(FeedCause::Answer { status: 503 }));
     }
 }

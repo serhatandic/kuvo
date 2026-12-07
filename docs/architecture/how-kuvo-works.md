@@ -121,7 +121,8 @@ retry routes no longer coordinate releases; the authenticated installer repair r
 for older installations. A computer that cannot reach its feed is still up to date while it
 runs the newest version any of its computers has; once one has a newer version, it can't update
 and says why its last check failed (the name lookup, the connection, the time or the feed's
-answer, `feedProblem` in its update facts).
+answer, `feedProblem` in its update facts). So a computer that's alone, or a setup whose computers
+all can't reach the feed, isn't told a newer version exists: none of them knows of one.
 
 `GET kuvo/computers` and its events include `setupUpdate` with the setup's state,
 version, away and behind computers, an optional setup-wide `reason`, and a

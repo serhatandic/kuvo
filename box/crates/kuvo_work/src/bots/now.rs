@@ -104,16 +104,18 @@ impl Facts for &Value {
 /// ended (`seen`: when you last saw each bot). Archived sessions and copies not this box's own
 /// aren't counted.
 ///
-/// Only the bot's own conversation blocks it, where its last turn stopped on an error or a limit
-/// you haven't seen and it hasn't run since: a session it started that failed is its to deal with
-/// (it's woken for it) and shows on that session's row, and one retrying is still at work.
-pub fn counts<F: Facts>(
-    sessions: impl IntoIterator<Item = F>,
+/// Only the bot's own conversation (`own`: each bot's, by its id) blocks it, where its last turn
+/// stopped on an error or a limit you haven't seen and it hasn't run since: a session it started
+/// that failed is its to deal with (it's woken for it) and shows on that session's row, and one
+/// retrying is still at work.
+pub fn counts<'a, F: Facts>(
+    sessions: impl IntoIterator<Item = (&'a str, F)>,
     seen: &HashMap<String, i64>,
+    own: &HashMap<String, String>,
 ) -> BTreeMap<String, Counts> {
     let mut bots: BTreeMap<String, Counts> = BTreeMap::new();
     let mut newest_blocked: HashMap<String, i64> = HashMap::new();
-    for facts in sessions {
+    for (id, facts) in sessions {
         let flag = |name: &str| facts.fact(name) == Some(&Value::Bool(true));
         let Some(bot) = facts.fact("bot").and_then(Value::as_str) else {
             continue;
@@ -153,7 +155,7 @@ pub fn counts<F: Facts>(
             _ => None,
         };
         if let Some(by) = blocked
-            && facts.kind() == "bot"
+            && own.get(bot).is_some_and(|own| own == id)
             && !running
             && news
         {
@@ -299,7 +301,13 @@ mod tests {
                     let seen: HashMap<String, i64> =
                         serde_json::from_value(case["seen"].clone()).unwrap();
                     let rows = case["sessions"].as_object().unwrap();
-                    counts(rows.values(), &seen)
+                    // (Its own conversation: the one in its folder, `kind` bot, as its bot.json names it.)
+                    let own: HashMap<String, String> = rows
+                        .iter()
+                        .filter(|(_, row)| row["kind"] == "bot")
+                        .map(|(id, row)| (row["bot"].as_str().unwrap().to_owned(), id.clone()))
+                        .collect();
+                    counts(rows.iter().map(|(id, row)| (id.as_str(), row)), &seen, &own)
                         .remove(case["bot"].as_str().unwrap())
                         .unwrap_or_default()
                 }
@@ -346,7 +354,11 @@ mod tests {
             "ses_e": {"facts": {"kind": "project", "bot": "bot_cy", "updated": 3, "archived": true}},
         });
         let seen = HashMap::from([("bot_ben".to_owned(), 8)]);
-        let counts = counts(sessions.as_object().unwrap().values().map(|row| &row["facts"]), &seen);
+        let counts = counts(
+            sessions.as_object().unwrap().iter().map(|(id, row)| (id.as_str(), &row["facts"])),
+            &seen,
+            &HashMap::new(),
+        );
         let ada = &counts["bot_ada"];
         assert_eq!(
             (ada.working, ada.thinking, ada.unseen),

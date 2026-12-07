@@ -340,8 +340,11 @@ impl Status {
         // (Up to date, whatever its own feed check says, where it runs the newest version any of
         // its computers knows of: a failed check isn't a failed update.)
         let up_to_date = !behind(running.as_deref(), newest.as_deref());
+        // (A failed check says no version and no release it went to: a rollback or a release that
+        // didn't switch says one.)
         let failed_check = body["last"]["result"] == "failed"
             && body["last"].get("from").is_none()
+            && body["last"].get("to").is_none()
             && body["last"]["version"].is_null();
         if up_to_date && failed_check && updater::feed_failing(&self.home, &keys) {
             body["last"] = Value::Null;

@@ -222,7 +222,7 @@ fn a_refused_key_keeps_the_sheet_open_with_the_boxs_words(cx: &mut TestAppContex
     assert!(shown(cx, "add-key-modal"), "it stays open");
     assert_eq!(sheet.read_with(cx, |sheet, _| sheet.problem().map(str::to_owned)), Some(why.to_owned()), "with the box's words");
     assert!(shown(cx, "add-key-problem"), "drawn");
-    assert_eq!(bodies(&stand_in, "POST", "kuvo/vault/items").len(), 2, "asked with who, and once more without (as for an older main computer), both refused");
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/vault/items").len(), 1, "never again without who: that would give it to more bots than were chosen");
     assert!(shown(cx, "import-need-open-claw-herald-key:OPENAI_API_KEY"), "Herald still needs it");
     assert!(shown(cx, "import-need-open-claw-sage-key:OPENAI_API_KEY"), "Sage too");
     // Changing the key takes the words away; taken once the Vault takes it.
