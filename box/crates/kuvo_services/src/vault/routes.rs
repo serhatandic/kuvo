@@ -47,6 +47,7 @@ pub struct Resident {
     /// Who keeps an integration's token that another computer sent here (#5571): this computer's
     /// Marketplace, which seals it in this vault as if it had been entered here.
     token_keeper: OnceLock<TokenKeeper>,
+    pub(super) imports: Arc<super::import::Imports>,
 }
 
 /// Keeps a token another computer sent for integration `app` (its credential `name`), answering
@@ -170,6 +171,7 @@ impl Resident {
             fleet: OnceLock::new(),
             peers: OnceLock::new(),
             token_keeper: OnceLock::new(),
+            imports: super::import::Imports::new(),
         })
     }
 
@@ -212,7 +214,7 @@ impl Resident {
         self.add_item(by, given).await
     }
 
-    async fn add_item(self: &Arc<Self>, by: String, mut given: Map<String, Value>) -> Result<Value> {
+    pub(super) async fn add_item(self: &Arc<Self>, by: String, mut given: Map<String, Value>) -> Result<Value> {
         let who = chosen_who(given.remove("who"))?;
         if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed()) {
             return fleet.edit(self, by, super::copies::Edit::Add(given, who)).await;
@@ -234,7 +236,7 @@ impl Resident {
         self.keep_grant_with_scope(id, who, how, now, activity, false).await
     }
 
-    async fn keep_grant_with_scope(self: &Arc<Self>, id: &str, who: Who, how: Option<How>, now: u64, activity: Vec<Entry>, replace_scope: bool) -> Result<Vec<Grant>> {
+    pub(super) async fn keep_grant_with_scope(self: &Arc<Self>, id: &str, who: Who, how: Option<How>, now: u64, activity: Vec<Entry>, replace_scope: bool) -> Result<Vec<Grant>> {
         if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed())
             && let Some(catalogue) = fleet.catalogue()?
             && catalogue.items.iter().any(|item| item.id == id) {
@@ -383,6 +385,7 @@ impl Resident {
     pub fn register(self: &Arc<Self>, routes: &mut Registry) {
         super::ask_routes::register(self, routes);
         super::fill::register(self, routes);
+        super::import::register(self, routes);
         super::tools::register(self, routes);
         self.route::<get_kuvo_vault::Spec>(routes, |local, request, _, verified| {
             local.client_as(request, verified)?;
@@ -695,7 +698,7 @@ fn chosen_who(given: Option<Value>) -> Result<Option<Vec<Who>>> {
     Ok(Some(chosen))
 }
 
-fn who(value: &Value) -> Option<Who> {
+pub(super) fn who(value: &Value) -> Option<Who> {
     if let Some(bot) = value.get("bot").and_then(Value::as_str).filter(|bot| {
         bot.strip_prefix("bot_")
             .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric()))
@@ -734,7 +737,7 @@ impl Local {
         }
     }
 
-    fn require_unlocked(&self) -> Result<()> {
+    pub(super) fn require_unlocked(&self) -> Result<()> {
         if self.vault.locked() {
             Err(self.vault.locked_error())
         } else {

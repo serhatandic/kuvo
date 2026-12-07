@@ -486,3 +486,11 @@ for bots on computers that advertise `vault.run`.
   4 MB of output), and a program a command left running keeps its output's two
   reader threads until it ends; `integration_credential` knows an integration's token by its
   name, as before.
+
+## Import from a password manager's export
+
+`vault.import` adds three local-only routes for picking website sign-ins out of an unencrypted export file on the computer where the file lives. Like `GET kuvo/vault/items/:id/values`, all three answer only the authenticated app on the same computer (`on_this_computer`) and refuse relay or SSH callers with 403 (`code: "local_only"`). No password ever leaves the box in an answer, log, activity entry, disk file, or telemetry.
+
+- `POST kuvo/vault/import/read` with `{path}` reads the file on this computer (50 MiB file limit, 100 MiB uncompressed ZIP limit, path-traversal and zip-bomb checks, up to 50,000 logins). Format detection is by content, not only extension: Bitwarden/Vaultwarden (`.json`, `.csv`), 1Password (`.1pux`, `.csv`), and Proton Pass (`.zip`, `.json`, `.csv`). Archived and trashed items are left out. Returns `{token, source, sourceName, format, items:[{id, name, site?, sites, username?, alreadyInVault, duplicateInFile}], skipped:{cards, identities, notes, other, archivedOrTrashed, total}, leftOutFields:{totp, notes, customFields}}`. Encrypted exports return 400 with `code: "encrypted_export"` and `source` (`"bitwarden"` or `"proton-pass"`) so the app can show format-specific export help.
+- `POST kuvo/vault/import/add` with `{token, ids, who?, askFirst?, onlyHere?}` adds the chosen sign-ins through the vault's normal setup-wide add path, defaulting `who` to `[{bots:true}]` and `askFirst` to `false` (`how: "own"`). Multiple usable web URLs on a login are kept in `sites`; non-web URIs such as `androidapp://` are skipped. Returns `{added:[{sourceId, id, name, site, username?}], failed:[{sourceId, name, reason}]}`; one bad item never stops the rest. A successful add immediately wipes and drops the staged preview.
+- `POST kuvo/vault/import/forget` with `{token}` immediately wipes and drops the staged preview (`200 {}`). Staged logins live only in zeroized memory (`Zeroizing<String>`) and expire automatically after 10 minutes or when the box stops.
