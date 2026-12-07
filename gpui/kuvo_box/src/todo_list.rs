@@ -55,16 +55,12 @@ pub struct Plan {
     /// The sidebar's count ("3/5"), and the line with what it's doing.
     pub short: String,
     pub line: String,
-    /// Activity's count.
-    pub count: String,
     #[serde(rename = "blockedWord")]
     pub blocked_word: String,
     /// The message its transcript row follows.
     pub at: String,
     /// The transcript row's words.
     pub row: String,
-    /// What it's called where only its count shows (Activity).
-    pub name: String,
     /// The dock's ×, said on it.
     pub dismiss: String,
     /// The lists before it, oldest first, each one row in the transcript at its own `at`.
@@ -76,4 +72,40 @@ pub struct Plan {
 pub(crate) fn readable<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Plan>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_plan_with_and_without_beta_61_fields() {
+        let without = json!({
+            "id": "msg_1/call_1",
+            "items": [{ "title": "Step 0", "active": "Doing step 0", "state": "in_progress" }],
+            "done": 0,
+            "total": 1,
+            "shows": "dock",
+            "ended": false,
+            "stale": false,
+            "title": "0 of 1 · Doing step 0",
+            "short": "0/1",
+            "line": "0/1 · Doing step 0",
+            "blockedWord": "(blocked)",
+            "at": "msg_1",
+            "row": "Plan · 0 of 1 done",
+            "dismiss": "Put the list away",
+        });
+        let a: Plan = serde_json::from_value(without.clone()).expect("plan without beta.61 fields");
+
+        let mut with = without;
+        with["count"] = json!("0 of 1");
+        with["name"] = json!("Plan");
+        with["from"] = json!(0);
+        with["to"] = json!(1);
+        with["more"] = json!(null);
+        let b: Plan = serde_json::from_value(with).expect("plan with beta.61 fields");
+        assert_eq!(a, b);
+    }
 }

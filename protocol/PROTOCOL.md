@@ -717,7 +717,8 @@ OpenCode's `todowrite`, Gemini's `write_todos`, Cursor's `todo_write`) and Kuvo'
   may keep the dock a few seconds first.
 - `stale`: offer a × that sends `POST kuvo/agents/api/session/<id>/plan/dismiss {plan: id}`.
 - `short` ("3/5") is the sidebar's while it runs, with `line` ("3/5 · Running tests") under the
-  pointer; a list row says them as `plan` and `planLine`. `count` is Activity's.
+  pointer; a list row says them as `plan` and `planLine`. `count`, `name`, `from`, `to` and `more`
+  are kept on `plan` for older apps (beta.61); current apps ignore them.
 - `earlier`: the lists before it, oldest first, each one row at its own `at`. A new list begins
   when one is written whose items don't go on from the open one (or that one was all done).
 - `session.plan.updated` on its events says to read the page again.

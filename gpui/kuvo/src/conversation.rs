@@ -2928,8 +2928,6 @@ impl ConversationView {
         if plan.as_ref().is_none_or(|now| Some(&now.id) != self.plan_put_away.as_ref()) {
             self.plan_put_away = None;
         }
-        let count = plan.as_ref().map(|plan| (plan.name.clone(), plan.count.clone()));
-        self.bars.update(cx, |bars, cx| bars.plan_changed(count, cx));
         self.plan = plan;
         let Some(docked) = self.docked_plan().cloned() else {
             self.plan_hovered = false;

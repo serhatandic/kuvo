@@ -132,14 +132,11 @@ fn plan(states: &[&str], running: bool, shows: &str, stale: bool) -> Value {
         (None, _, true) => format!("{done} of {total}"),
         (None, _, false) => format!("{done} of {total} done"),
     };
-    let to = total.min(5);
     json!({
         "id": format!("{AT}/call_{done}_{total}"), "items": items, "done": done, "total": total,
         "shows": shows, "ended": ended, "stale": stale, "title": title,
         "short": format!("{done}/{total}"), "line": match &doing { Some(doing) => format!("{done}/{total} · {doing}"), None => format!("{done}/{total}") },
-        "count": format!("{done} of {total}"), "from": 0, "to": to,
-        "more": (total > to).then(|| format!("… +{} more", total - to)),
-        "blockedWord": "(blocked)", "at": AT, "row": format!("Plan · {done} of {total} done"), "name": "Plan", "dismiss": "Put the list away",
+        "blockedWord": "(blocked)", "at": AT, "row": format!("Plan · {done} of {total} done"), "dismiss": "Put the list away",
     })
 }
 
@@ -407,7 +404,7 @@ fn a_list_the_next_turn_left_behind_folds_to_its_row(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_sidebar_says_how_far_a_running_list_is_and_activity_its_count(cx: &mut TestAppContext) {
+fn the_sidebar_says_how_far_a_running_list_is_and_activity_ignores_it(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_running(HERE, true);
     stand_in.set_facts(HERE, |facts| {
@@ -415,14 +412,20 @@ fn the_sidebar_says_how_far_a_running_list_is_and_activity_its_count(cx: &mut Te
         facts["planLine"] = json!("3/5 · Running tests");
     });
     stand_in.set_plan(HERE, Some(plan(&["done", "done", "done", "in_progress", "pending"], true, "dock", false)));
-    let (workspace, view, cx) = open(cx, stand_in.clone());
+    let (workspace, _view, cx) = open(cx, stand_in.clone());
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
     assert!(shown(cx, &format!("session-said-{HERE}-3/5")), "how far it is, where the time would be");
     assert!(!shown(cx, &format!("session-said-{HERE}-3/5 · Running tests")), "what it's doing only under the pointer: the title keeps its room");
 
-    let bars = view.read_with(cx, |view, _| view.bars().clone());
-    assert_eq!(bars.read_with(cx, |bars, _| bars.plan_count().map(str::to_owned)).as_deref(), Some("3 of 5"), "Activity has the count alone");
+    // A to-do list alone does not light up the top-bar Activity button or add a Plan row.
+    assert!(shown(cx, "conversation-activity-button"));
+    assert!(!shown(cx, "conversation-activity-running"), "top bar button does not light up for a to-do list alone");
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "conversation-activity-popover"));
+    assert!(!shown(cx, "activity-plan"), "no Plan row in the Activity popover");
+    assert!(!shown(cx, "activity-plan-count"), "no Plan count in the Activity popover");
+    assert!(shown(cx, "activity-empty"), "popover with only a to-do list stays empty");
 }
 
 #[test]
