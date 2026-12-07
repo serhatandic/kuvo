@@ -6,7 +6,8 @@
 //!   a file only this account can read (0600 in the 0700 vault folder). A box
 //!   started at boot has no session keyring, and `kuvo-box` changes with each
 //!   update, so a Keychain item it made would ask the user again after one.
-//!   The file is refused if its owner or permissions change.
+//!   The file is refused if its owner or permissions change, or it has a second
+//!   name (a hard link).
 //! - A vault whose key an earlier version put in the Keychain or the Secret
 //!   Service keeps opening from there; nothing is moved.
 //!
@@ -28,6 +29,10 @@ const KEEP_FAILED: &str =
     "The vault's key couldn't be kept on this computer. Your vault hasn't been changed.";
 
 pub(super) const NOT_PRIVATE: &str = "The vault's key file on this computer can be read by another account, or belongs to one, so Kuvo won't use it. Your vault hasn't been changed.";
+
+/// A key file with a second name (a hard link) could be read through that name wherever it is,
+/// so it isn't used. Kuvo never makes one (`write_new_alone`; a draft of its own is cleared).
+pub(super) const LINKED: &str = "The vault's key file on this computer has another name somewhere (a hard link), so Kuvo won't use it. Your vault hasn't been changed. Delete that other link, and the vault opens again.";
 
 type Bytes = Zeroizing<Vec<u8>>;
 
@@ -260,7 +265,7 @@ impl Store {
             Kind::File(_) => {
                 kuvo_store::files::private_folder(&self.folder)
                     .and_then(|()| {
-                        kuvo_store::files::write_new(&self.folder.join(KEY_FILE), key.as_ref())
+                        kuvo_store::files::write_new_alone(&self.folder.join(KEY_FILE), key.as_ref())
                     })
                     .map_err(|error| Error::disk(KEEP_FAILED, error))?;
                 // Only a key this account alone can read is used.
@@ -282,16 +287,45 @@ impl Store {
         if !private(&file, false) || !private(&folder, true) {
             return Err(Error::refused(503, NOT_PRIVATE));
         }
+        let file = if links(&file) > 1 { self.drop_own_drafts(&file)? } else { file };
         // What's opened must be the entry just checked, not a link put there since.
         let mut opened = std::fs::File::open(&path).map_err(unreadable_file)?;
         let open = opened.metadata().map_err(unreadable_file)?;
         if !private(&open, false) || !same_entry(&file, &open) {
             return Err(Error::refused(503, NOT_PRIVATE));
         }
+        if links(&open) > 1 {
+            return Err(Error::refused(503, LINKED));
+        }
         let mut bytes = Zeroizing::new(Vec::with_capacity(32));
         io::Read::read_to_end(&mut opened, &mut bytes).map_err(unreadable_file)?;
         Ok(Some(bytes))
     }
+
+    /// An earlier version published the key by linking its write's draft to `unlock.key`, then
+    /// removing the draft: a box stopped in between left the draft as a second name in the vault's
+    /// own folder. That one is Kuvo's, so it goes; any other link stays, and the file is refused.
+    fn drop_own_drafts(&self, file: &std::fs::Metadata) -> Result<std::fs::Metadata> {
+        for entry in std::fs::read_dir(&self.folder).map_err(unreadable_file)?.flatten() {
+            if kuvo_store::files::is_write_draft(&entry.file_name())
+                && entry.path().symlink_metadata().is_ok_and(|draft| draft.file_type().is_file() && same_entry(&draft, file))
+            {
+                std::fs::remove_file(entry.path()).map_err(unreadable_file)?;
+            }
+        }
+        self.folder.join(KEY_FILE).symlink_metadata().map_err(unreadable_file)
+    }
+}
+
+/// How many names the file has.
+#[cfg(unix)]
+fn links(meta: &std::fs::Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::nlink(meta)
+}
+
+#[cfg(not(unix))]
+fn links(_: &std::fs::Metadata) -> u64 {
+    1
 }
 
 /// Owned by this account and closed to everyone else; never a link.
@@ -926,6 +960,54 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         std::fs::rename(folder.join("elsewhere"), &file).unwrap();
         assert_eq!(value(&mut reopened(home.path(), file_way(&fake)), &id), "fixture-value");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_file_with_a_second_name_is_refused_until_that_link_goes() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Fake::new(Mode::Unavailable);
+        let mut vault = Vault::open_with_key(home.path(), file_way(&fake));
+        let id = make_with_item(&mut vault);
+        drop(vault);
+        let folder = home.path().join("box/vault");
+        let file = folder.join(KEY_FILE);
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().nlink(), 1, "Kuvo's own save leaves one name");
+        let before: Vec<_> = ["key.json", "items.json", KEY_FILE].iter().map(|f| std::fs::read(folder.join(f)).unwrap()).collect();
+
+        // Linked from somewhere a process running as the account could read (a project).
+        let elsewhere = home.path().join("project");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let link = elsewhere.join("copy");
+        std::fs::hard_link(&file, &link).unwrap();
+        let mut locked = reopened(home.path(), file_way(&fake));
+        assert!(locked.locked());
+        assert_eq!(locked.locked_why(), Some(LINKED));
+        assert_eq!(locked.values(&id).err().unwrap().status, 423);
+        drop(locked);
+        let after: Vec<_> = ["key.json", "items.json", KEY_FILE].iter().map(|f| std::fs::read(folder.join(f)).unwrap()).collect();
+        assert_eq!(before, after, "the vault stays as it was");
+        assert!(link.exists(), "Kuvo leaves another link where it is");
+
+        std::fs::remove_file(&link).unwrap();
+        assert_eq!(value(&mut reopened(home.path(), file_way(&fake)), &id), "fixture-value");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_draft_an_earlier_version_left_linked_to_the_key_file_is_cleared_and_the_vault_opens() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Fake::new(Mode::Unavailable);
+        let mut vault = Vault::open_with_key(home.path(), file_way(&fake));
+        let id = make_with_item(&mut vault);
+        drop(vault);
+        let folder = home.path().join("box/vault");
+        // An earlier version stopped between linking its draft to the key file and removing it.
+        let draft = folder.join(".kuvo-write-a1b2c3");
+        std::fs::hard_link(folder.join(KEY_FILE), &draft).unwrap();
+        assert_eq!(value(&mut reopened(home.path(), file_way(&fake)), &id), "fixture-value");
+        assert!(!draft.exists());
     }
 
     #[test]

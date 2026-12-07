@@ -195,6 +195,18 @@ pub fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
     fs::hard_link(from, to)
 }
 
+/// `publish_new` that never gives the file a second name, even for a moment: renamed into place
+/// only where nothing is there yet. A file system that can't rename that way (an old kernel, some
+/// network shares) gets the link, which the caller's draft drops at once.
+pub fn publish_new_alone(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    match place_exclusive(from, to) {
+        Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)) => {}
+        placed => return placed,
+    }
+    fs::hard_link(from, to)
+}
+
 pub fn remove_file(path: &Path) -> io::Result<()> {
     fs::remove_file(path)
 }

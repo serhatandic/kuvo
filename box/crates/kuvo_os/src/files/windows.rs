@@ -288,6 +288,11 @@ pub fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
     retry(None, || move_file(&from, &to, 0))
 }
 
+/// Windows' `publish_new` already moves the file into place, without a second name.
+pub fn publish_new_alone(from: &Path, to: &Path) -> io::Result<()> {
+    publish_new(from, to)
+}
+
 pub fn remove_file(path: &Path) -> io::Result<()> {
     retry(None, || fs::remove_file(path))
 }

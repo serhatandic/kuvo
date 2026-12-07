@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- On Linux and a Mac without Kuvo Helper, the Vault no longer opens with a key file that has a second name somewhere (a hard link): it stays locked and unchanged, and Settings › Vault says to delete that other link.
 - A Vault item kept only on another computer can be edited and deleted from here: that computer makes the change, and its value never comes here to do it. If that computer isn't answering, the Vault says so and leaves the item as it was.
 - Kuvo no longer says a rented sandbox never sleeps: it rests when idle and wakes by itself when there's work.
 - A coding agent that isn't installed on a computer offers only Install in Accounts, no longer Remove.

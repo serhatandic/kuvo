@@ -29,7 +29,10 @@ rely on:
 - Linux, and a Mac without Kuvo Helper: a new vault's key goes in
   `box/vault/unlock.key`, 0600 in the 0700 vault folder, owned by the box's
   account. The box refuses the file, and says why, if its owner or permissions
-  change or it's a link. Such a box is started at boot (cron), outside any
+  change, it's a link, or it has a second name (a hard link, readable wherever
+  that name is): the vault stays locked and unchanged until that link is
+  deleted. Kuvo never makes one itself: the key file is moved into place, never
+  linked, and a draft an earlier version left linked to it is cleared. Such a box is started at boot (cron), outside any
   login session: it has no Secret Service or session bus, and on a Mac its
   default keychain is the System keychain. `kuvo-box` is ad-hoc signed and
   changes with each update, so a Keychain item it made would ask the user
