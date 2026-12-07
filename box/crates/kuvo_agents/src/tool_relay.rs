@@ -258,11 +258,25 @@ struct State {
     native_calls: HashMap<(String, String, String), CancellationToken>,
     integrations: integrations::IntegrationSessions,
     /// Where the conversations' to-do lists are read, for the one reminder a long turn that left
-    /// its list untouched gets (`kuvo_store::todos::untouched_note`), and the list each
-    /// conversation was last reminded of (where it last changed).
+    /// its list untouched gets (`kuvo_store::todos::untouched_note`), and what each conversation's
+    /// list was seen as.
     todos: Option<crate::session_store::SessionStore>,
-    todo_reminded: HashMap<String, i64>,
+    todo_seen: HashMap<String, TodoSeen>,
 }
+
+/// A conversation's to-do list as its tools last saw it: when (it's read at most every
+/// `TODO_CHECKED_EVERY`), in which turn (the place its previous turn ended), what its open items
+/// were, how many of the turn's steps had gone by when they last changed, and whether it was
+/// reminded since.
+struct TodoSeen {
+    checked: std::time::Instant,
+    turn: Option<i64>,
+    items: Option<String>,
+    from: usize,
+    reminded: bool,
+}
+
+const TODO_CHECKED_EVERY: Duration = Duration::from_secs(15);
 
 #[derive(Default, Deserialize, Serialize)]
 struct Record {
@@ -343,19 +357,47 @@ impl ToolRelay {
     /// list changes.
     async fn todo_reminder(&self, session: &str) -> Option<String> {
         use kuvo_store::todos;
-        let store = self.state().todos.clone()?;
+        let store = {
+            let state = self.state();
+            // (Read at most so often: a browser's run of calls doesn't read the transcript each time.)
+            if state.todo_seen.get(session).is_some_and(|seen| seen.checked.elapsed() < TODO_CHECKED_EVERY) {
+                return None;
+            }
+            state.todos.clone()?
+        };
         let (rows, ends, worked) = store.todo_rows(session).await.ok()??;
-        let open = todos::open(&rows)?;
-        // (This turn's steps since the list last changed: from its change, or its turn's start.)
-        let since = ends.iter().copied().max().unwrap_or(open.changed).max(open.changed);
-        if worked.iter().filter(|at| **at > since).count() < todos::STEPS_UNTOUCHED {
-            return None;
-        }
+        let open = todos::open(&rows);
+        // This turn's steps (after its previous turn's end), each as many times as it took tools.
+        let turn = ends.iter().copied().max();
+        let steps: Vec<i64> = worked.into_iter().filter(|at| turn.is_none_or(|turn| *at > turn)).collect();
+        let items = open.as_ref().map(todos::Open::signature);
         let mut state = self.state();
-        if state.todo_reminded.get(session) == Some(&open.changed) {
+        let seen = state.todo_seen.entry(session.to_owned()).or_insert(TodoSeen {
+            checked: std::time::Instant::now(),
+            turn: None,
+            items: None,
+            from: 0,
+            reminded: false,
+        });
+        seen.checked = std::time::Instant::now();
+        if seen.turn != turn || seen.items.is_none() || seen.items != items {
+            // A new turn, or the list seen first or changed: counted from where it last changed
+            // in this turn (its steps before that row; a list brought up to date in place, in one
+            // row, counts from there), else from the turn's start; once seen, from now.
+            let first = seen.turn != turn || seen.items.is_none();
+            seen.from = match &open {
+                Some(open) if first && turn.is_none_or(|turn| open.changed > turn) => steps.iter().filter(|at| **at < open.changed).count(),
+                Some(_) if first => 0,
+                _ => steps.len(),
+            };
+            seen.turn = turn;
+            seen.items = items;
+            seen.reminded = false;
+        }
+        if open.is_none() || seen.reminded || steps.len().saturating_sub(seen.from) < todos::STEPS_UNTOUCHED {
             return None;
         }
-        state.todo_reminded.insert(session.to_owned(), open.changed);
+        seen.reminded = true;
         Some(todos::untouched_note())
     }
 

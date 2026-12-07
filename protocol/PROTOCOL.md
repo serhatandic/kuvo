@@ -728,11 +728,14 @@ OpenCode's `todowrite`, Gemini's `write_todos`, Cursor's `todo_write`) and Kuvo'
 - The box keeps it from going stale: a card on screen is never older than the last turn that did
   any work. Every turn's message reaches the agent with its open items ahead of it (where it
   stands, how long ago it changed) and one line asking it to bring the list up to date, every
-  agent alike; never kept in the transcript. A turn that takes 20 tool steps with items open and
-  the list untouched gets that line once more, in one of Kuvo's own tools' answers. A turn that
-  took a tool step and ended without changing the list folds it to `row` as it ends; one that only
-  answered in words leaves it. The agent's next update brings it back. A client reads only
-  `shows`.
+  agent alike (at most 10 items, each on one line); never kept in the transcript. A turn that
+  takes 20 tool steps (`STEPS_UNTOUCHED`) with items open and the list untouched gets that line
+  once more, in one of Kuvo's own tools' answers (to whatever calls them for the conversation, a
+  subagent of its agent too), and not again until the list changes; the step keeps no trace of
+  it. A turn that took a tool step and ended without changing the list folds it to `row` as it
+  ends; one that only answered in words leaves it. The agent's next update brings it back. A list
+  put away with × is still the agent's: it's still said ahead of each message until the agent
+  drops or finishes it. A client reads only `shows`.
 
 ### A computer that isn't answering
 

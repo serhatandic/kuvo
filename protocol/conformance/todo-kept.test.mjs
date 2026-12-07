@@ -71,11 +71,18 @@ test("Claude Code hears its open list ahead of the next message, and nothing of 
     await claude.prompt(id, "Next");
     const rows = await claude.idles(id, 2);
     assert.equal(said().at(-1), `${OPEN}\n\nNext`);
+    // Another agent's message is a turn like yours: the list ahead of it too.
+    claude.script("From the lead", [...streams("$UUID", [{ type: "text", text: "Heard." }]), result(["$UUID"])]);
+    const sent = await request(claude.listener, "POST", "kuvo/agent-tools", { name: "send_message", arguments: { to: id, text: "From the lead", delivery: "now" }, session: other }, headers);
+    assert.equal(sent.status, 200, sent.text);
+    assert.equal(sent.json.isError ?? false, false, sent.json.text);
+    await claude.idles(id, 3);
+    assert.ok(said().at(-1).startsWith(`${OPEN}\n\n`) && said().at(-1).includes("From the lead"), said().at(-1));
     // A conversation without a list: nothing added.
     await claude.prompt(plain, "Next");
     await claude.idles(plain, 1);
     assert.equal(said().at(-1), "Next");
-    await noteKeptNowhere(claude.listener, id, rows, other);
+    await noteKeptNowhere(claude.listener, id, await claude.rows(id), other);
   } catch (error) {
     throw new Error([error.message, claude.log()].join("\n"), { cause: error });
   } finally {
@@ -99,9 +106,8 @@ test("Codex hears its open list ahead of the next message, and its transcript ke
     const rows = await codex.idles(id, 2);
     const heard = codex.sent("turn/start").map(message => message.params.input.filter(part => part.type === "text").map(part => part.text).join("\n"));
     assert.ok(!heard[0].includes("to-do list"), heard[0]);
-    // (Codex's plan says no time a step was changed at: none said.)
-    assert.ok(heard.at(-1).startsWith("<system-reminder>\nYour to-do list has these items open:\n- In progress: Check that telemetry arrives"), heard.at(-1));
-    assert.ok(heard.at(-1).endsWith(`${KEEP_UP}\n</system-reminder>\n\nNext`), heard.at(-1));
+    // (Its plan, brought up to date in place in one step, changed at the latest as that step ended.)
+    assert.equal(heard.at(-1), `${OPEN}\n\nNext`);
     assert.ok(!JSON.stringify(rows).includes("Your to-do list"), JSON.stringify(rows).slice(0, 1500));
   } catch (error) {
     throw new Error([error.message, codex.log()].join("\n"), { cause: error });
@@ -126,8 +132,8 @@ test("an ACP agent (Grok) hears its open list ahead of the next message, and its
     const rows = await acp.idles(id, 2);
     const heard = acp.sent("session/prompt").map(message => message.params.prompt.filter(part => part.type === "text").map(part => part.text).join("\n"));
     assert.ok(!heard[0].includes("to-do list"), heard[0]);
-    assert.ok(heard.at(-1).startsWith("<system-reminder>\nYour to-do list has these items open:\n- In progress: Check that telemetry arrives"), heard.at(-1));
-    assert.ok(heard.at(-1).includes(`${KEEP_UP}\n</system-reminder>\n\nnext ${id}`), heard.at(-1));
+    assert.ok(heard.at(-1).startsWith(`${OPEN}\n\n`), heard.at(-1));
+    assert.ok(heard.at(-1).endsWith(`next ${id}`), heard.at(-1));
     assert.ok(!JSON.stringify(rows).includes("Your to-do list"), JSON.stringify(rows).slice(0, 1500));
   } catch (error) {
     throw new Error([error.message, acp.log()].join("\n"), { cause: error });
@@ -155,7 +161,10 @@ test("a long turn is reminded once; a working turn without an update folds the c
     const words = (text) => [...streams("$UUID", [{ type: "text", text }]), result(["$UUID"])];
     claude.script("Start", [...write(1, "in_progress"), ...words("On it.")]);
     claude.script("Only answer", words("It's going fine."));
-    claude.script("Keep working", [...Array.from({ length: 21 }, (_, n) => command(n)).flat(), { until: "long-turn-ends" }, ...words("Done for now.")]);
+    // (One of its steps is a Kuvo tool whose answer carried the reminder, as Claude Code keeps it.)
+    const kuvoTool = [...streams("$UUID", [{ type: "tool_use", id: "toolu_k1", name: "mcp__kuvo__list_projects", input: {} }]),
+      toolResult("toolu_k1", `No projects yet.\n\n<system-reminder>\n${KEEP_UP}\n</system-reminder>`)];
+    claude.script("Keep working", [...Array.from({ length: 21 }, (_, n) => command(n)).flat(), ...kuvoTool, { until: "long-turn-ends" }, ...words("Done for now.")]);
     claude.script("Bring it up to date", [...write(2, "completed"), ...words("Ticked.")]);
     const shows = async () => (await planOf(claude.listener, id))?.shows;
 
@@ -172,7 +181,7 @@ test("a long turn is reminded once; a working turn without an update folds the c
     let steps = [];
     await until(async () => {
       steps = (await claude.rows(id)).filter(row => row.type === "assistant").flatMap(row => row.content.filter(part => part.type === "tool"));
-      return steps.length >= 21;
+      return steps.length >= 22;
     }, () => `The long turn's steps never came: ${steps.length}`, 30000, 100);
     const relay = JSON.parse(fs.readFileSync(path.join(claude.home, "run/agents/relay.json"), "utf8"));
     assert.ok(relay.keys[id], "Its agent holds no key to Kuvo's tools.");
@@ -192,7 +201,9 @@ test("a long turn is reminded once; a working turn without an update folds the c
     } finally {
       claude.go("long-turn-ends");
     }
-    await claude.idles(id, 3);
+    const kept = await claude.idles(id, 3);
+    assert.ok(!JSON.stringify(kept).includes(KEEP_UP), "the reminder was kept with its tool's step");
+    assert.ok(JSON.stringify(kept).includes("No projects yet."), "the tool's own answer is kept");
     // It did work and didn't bring the list up to date: the card folds into its row.
     assert.equal(await shows(), "row", "a working turn without an update left the card up");
 
