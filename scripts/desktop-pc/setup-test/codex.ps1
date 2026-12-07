@@ -15,6 +15,8 @@ while ($null -ne ($line = $heard.ReadLine())) {
         'thread/start' { Say @{ id = $asked.id; result = @{ thread = @{ id = [guid]::NewGuid().ToString() } } } }
         'thread/resume' { Say @{ id = $asked.id; result = @{ thread = @{ id = $asked.params.threadId } } } }
         'model/list' { Say @{ id = $asked.id; result = @{ data = @(@{ id = 'gpt-test'; model = 'gpt-test'; displayName = 'GPT Test'; isDefault = $true; hidden = $false; supportedReasoningEfforts = @() }); nextCursor = $null } } }
+        # (Nothing left running: without a list, the conversation would go on being called at work.)
+        'thread/backgroundTerminals/list' { Say @{ id = $asked.id; result = @{ data = @(); nextCursor = $null } } }
         'turn/start' {
             $turns++
             $turn = "turn-$turns-$PID"; $thread = $asked.params.threadId

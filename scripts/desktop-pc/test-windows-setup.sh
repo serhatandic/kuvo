@@ -25,16 +25,23 @@ run() { on_pc "powershell -NoProfile -ExecutionPolicy Bypass -File $scripts\\$*"
 finish() {
     status=$?
     if run "account.ps1 remove $folder"; then
-        on_pc "rmdir /s /q $scripts" || true
+        if [[ -z "$saved" ]] || run "rules.ps1 compare $scripts\\rules.txt"; then on_pc "rmdir /s /q $scripts" || true; else status=1; fi
     else
         echo "The test account may still be on the PC. There, run: powershell -ExecutionPolicy Bypass -File $scripts\\account.ps1 remove $folder, then delete $scripts." >&2
         status=1
     fi
     exit "$status"
 }
+# (A run that found rules gone left their list here, and it's the only one: it stays until they're back.)
+if on_pc "if not exist $scripts\\rules.txt exit 1"; then
+    run "rules.ps1 compare $scripts\\rules.txt" || { echo "An earlier run left these. Put them back, or delete $scripts on the PC." >&2; exit 1; }
+fi
+saved=
 on_pc "if exist $scripts rmdir /s /q $scripts" && on_pc "mkdir $scripts"
 trap finish EXIT
 scp -q "${ssh_args[@]}" "$here"/setup-test/* "$host:C:/ProgramData/kuvo-setup-test-scripts/"
+run "rules.ps1 save $scripts\\rules.txt"
+saved=1
 run "account.ps1 make $folder"
 on_pc "copy /y $scripts\\codex.* $folder\\shared >nul"
 scp -q "${ssh_args[@]}" "$1" "$host:C:/ProgramData/kuvo-setup-test/shared/KuvoSetup.exe"

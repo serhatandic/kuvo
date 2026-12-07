@@ -251,7 +251,7 @@ kuvo_server() {
     say "Kuvo $version is running on this server, and it’s one of your computers now: $(uname -n)."
     aside=$(kuvo_said setAside)
     [ -z "$aside" ] || say "  What an earlier Kuvo kept here is in $aside."
-    say '  It goes on after you sign out.'
+    say '  It keeps running after you sign out.'
     say "  Remove it with: $script -s -- --uninstall"
     kuvo_note
 }

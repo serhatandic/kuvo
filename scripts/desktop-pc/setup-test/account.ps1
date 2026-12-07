@@ -23,7 +23,8 @@ function Remove-TestAccount {
         if (!$userProfile) { break }
         try { $userProfile | Remove-CimInstance } catch { Start-Sleep -Seconds 1 }
     }
-    Get-ScheduledTask | Where-Object { $_.TaskName -like "*$sid*" } | Unregister-ScheduledTask -Confirm:$false
+    # (Windows' own for it are in a folder named after it.)
+    Get-ScheduledTask | Where-Object { "$($_.TaskPath)$($_.TaskName)" -like "*$sid*" } | Unregister-ScheduledTask -Confirm:$false
     # (The account goes last: without it, what's left of its profile wouldn't be found again.)
     if (Get-CimInstance Win32_UserProfile | Where-Object SID -eq $sid) { throw "The test account's profile is still in use ($sid). Run this again." }
     Remove-LocalUser -SID $user.SID

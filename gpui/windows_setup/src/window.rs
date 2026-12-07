@@ -4,7 +4,8 @@
 //! accent colour, and in the account's contrast theme where it has one.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
+    rc::Rc,
     sync::{
         Arc, Mutex,
         atomic::{AtomicIsize, AtomicU8, AtomicU32, Ordering},
@@ -206,6 +207,8 @@ fn swapped(colour: u32) -> u32 {
     (colour & 0xff) << 16 | colour & 0xff00 | colour >> 16 & 0xff
 }
 
+/// The window's state. Windows calls back in from most of what's done to a window (the bar moves, so
+/// everything is drawn, at once), so nothing holds it alone: each part is read and set in a moment.
 struct Window {
     window: HWND,
     instance: HINSTANCE,
@@ -214,24 +217,24 @@ struct Window {
     bar: HWND,
     buttons: [HWND; 2],
     /// The button the pointer's over.
-    over: Option<HWND>,
-    fonts: [HFONT; 2],
-    icon: HICON,
-    back: HBRUSH,
-    colours: Colours,
-    dpi: i32,
-    shows: Shows,
+    over: Cell<Option<HWND>>,
+    fonts: Cell<[HFONT; 2]>,
+    icon: Cell<HICON>,
+    back: Cell<HBRUSH>,
+    colours: Cell<Colours>,
+    dpi: Cell<i32>,
+    shows: RefCell<Shows>,
     /// It was asked to cancel: the window goes once it has.
-    cancelling: bool,
+    cancelling: Cell<bool>,
     follower: Follower,
-    answers: Box<dyn Answers>,
+    answers: RefCell<Box<dyn Answers>>,
 }
 
 thread_local! {
-    static WINDOW: RefCell<Option<Window>> = const { RefCell::new(None) };
+    static WINDOW: RefCell<Option<Rc<Window>>> = const { RefCell::new(None) };
 }
 
-/// What to do once the window's own state isn't being used any more (what follows calls back in).
+/// What to do once a message is heard.
 enum Then {
     Nothing,
     Press(u16),
@@ -271,7 +274,7 @@ pub fn run(shows: Shows, follower: Follower, answers: Box<dyn Answers>) -> windo
             SetWindowSubclass(control, Some(drawn), 1, 0).ok()?;
         }
         let dpi = GetDpiForWindow(window) as i32;
-        WINDOW.set(Some(Window { window, instance, title, line, bar, buttons, over: None, fonts: Default::default(), icon: HICON::default(), back: HBRUSH::default(), colours: Colours::now(), dpi, shows, cancelling: false, follower: follower.clone(), answers }));
+        WINDOW.set(Some(Rc::new(Window { window, instance, title, line, bar, buttons, over: Cell::default(), fonts: Cell::default(), icon: Cell::default(), back: Cell::default(), colours: Cell::new(Colours::now()), dpi: Cell::new(dpi), shows: RefCell::new(shows), cancelling: Cell::new(false), follower: follower.clone(), answers: RefCell::new(answers) })));
         with(|state| {
             state.dressed();
             state.laid_out(true);
@@ -295,39 +298,42 @@ pub fn run(shows: Shows, follower: Follower, answers: Box<dyn Answers>) -> windo
     }
 }
 
-/// Uses the window's state; none before there's a window, or while it's being used already (a call
-/// that came back in, which then gets Windows' own answer).
-fn with<T>(act: impl FnOnce(&mut Window) -> T) -> Option<T> {
-    WINDOW.with(|window| window.try_borrow_mut().ok()?.as_mut().map(act))
+/// Uses the window's state, also in a call that came back in while it's used; none before there's a
+/// window.
+fn with<T>(act: impl FnOnce(&Window) -> T) -> Option<T> {
+    let window = WINDOW.with_borrow(Clone::clone);
+    window.as_deref().map(act)
 }
 
 impl Window {
     fn px(&self, size: i32) -> i32 {
-        (size * self.dpi + 48) / 96
+        (size * self.dpi.get() + 48) / 96
     }
 
     /// The fonts, icon and colours for how the window's shown now.
-    fn dressed(&mut self) {
-        // SAFETY: this window's own objects, each let go before another takes its place.
+    fn dressed(&self) {
+        let colours = self.colours.get();
+        // SAFETY: this window's own objects, each let go once another has taken its place.
         unsafe {
-            for font in self.fonts {
+            let font = |size: i32, weight: FONT_WEIGHT, face: PCWSTR| CreateFontW(-self.px(size), 0, 0, 0, weight.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, u32::from(DEFAULT_PITCH.0), face);
+            let fonts = [font(20, FW_SEMIBOLD, w!("Segoe UI Variable Display")), font(14, FW_NORMAL, w!("Segoe UI Variable Text"))];
+            let size = self.px(ICON);
+            let icon = LoadImageW(Some(self.instance), PCWSTR(1 as _), IMAGE_ICON, size, size, LR_DEFAULTCOLOR).map(|icon| HICON(icon.0)).unwrap_or_default();
+            let back = self.back.replace(CreateSolidBrush(COLORREF(swapped(colours.back))));
+            let (fonts_before, icon_before) = (self.fonts.replace(fonts), self.icon.replace(icon));
+            for (control, font) in [(self.title, 0), (self.line, 1), (self.buttons[0], 1), (self.buttons[1], 1)] {
+                SendMessageW(control, WM_SETFONT, Some(WPARAM(fonts[font].0 as usize)), Some(LPARAM(1)));
+            }
+            for font in fonts_before {
                 let _ = DeleteObject(font.into());
             }
-            let font = |size: i32, weight: FONT_WEIGHT, face: PCWSTR| CreateFontW(-self.px(size), 0, 0, 0, weight.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, u32::from(DEFAULT_PITCH.0), face);
-            self.fonts = [font(20, FW_SEMIBOLD, w!("Segoe UI Variable Display")), font(14, FW_NORMAL, w!("Segoe UI Variable Text"))];
-            for (control, font) in [(self.title, 0), (self.line, 1), (self.buttons[0], 1), (self.buttons[1], 1)] {
-                SendMessageW(control, WM_SETFONT, Some(WPARAM(self.fonts[font].0 as usize)), Some(LPARAM(1)));
+            let _ = DeleteObject(back.into());
+            if !icon_before.is_invalid() {
+                let _ = DestroyIcon(icon_before);
             }
-            if !self.icon.is_invalid() {
-                let _ = DestroyIcon(self.icon);
-            }
-            let size = self.px(ICON);
-            self.icon = LoadImageW(Some(self.instance), PCWSTR(1 as _), IMAGE_ICON, size, size, LR_DEFAULTCOLOR).map(|icon| HICON(icon.0)).unwrap_or_default();
-            let _ = DeleteObject(self.back.into());
-            self.back = CreateSolidBrush(COLORREF(swapped(self.colours.back)));
-            let dark = BOOL::from(self.colours.dark);
+            let dark = BOOL::from(colours.dark);
             let _ = DwmSetWindowAttribute(self.window, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const dark).cast(), size_of::<BOOL>() as u32);
-            for (what, colour) in [(DWMWA_CAPTION_COLOR, self.colours.back), (DWMWA_TEXT_COLOR, self.colours.text)] {
+            for (what, colour) in [(DWMWA_CAPTION_COLOR, colours.back), (DWMWA_TEXT_COLOR, colours.text)] {
                 let colour = COLORREF(swapped(colour));
                 let _ = DwmSetWindowAttribute(self.window, what, (&raw const colour).cast(), size_of::<COLORREF>() as u32);
             }
@@ -339,7 +345,7 @@ impl Window {
         // SAFETY: the window's own drawing, borrowed and given back.
         unsafe {
             let dc = GetDC(Some(self.window));
-            let was = SelectObject(dc, self.fonts[font].into());
+            let was = SelectObject(dc, self.fonts.get()[font].into());
             let mut room = RECT { right: width, ..Default::default() };
             let mut words: Vec<u16> = words.encode_utf16().collect();
             DrawTextW(dc, &mut words, &mut room, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
@@ -351,13 +357,14 @@ impl Window {
 
     /// Puts what it shows in its place, and the window round it. `first`: in the middle of the
     /// screen; after that it stays round its own middle.
-    fn laid_out(&mut self, first: bool) {
-        let (title, line, buttons): (&str, &str, &[(String, u16)]) = match &self.shows {
+    fn laid_out(&self, first: bool) {
+        let shows = self.shows.borrow().clone();
+        let (title, line, buttons): (&str, &str, &[(String, u16)]) = match &shows {
             Shows::Work { title, line, .. } => (title, line, &[]),
             Shows::Said { title, body, buttons } => (title, body, buttons),
             Shows::Gone => return,
         };
-        let at_work = matches!(self.shows, Shows::Work { .. });
+        let at_work = matches!(shows, Shows::Work { .. });
         let (width, edge) = (self.px(WIDTH), self.px(EDGE));
         let left = edge + self.px(ICON + 16);
         let room = width - left - edge;
@@ -400,7 +407,7 @@ impl Window {
                 right -= wide + self.px(8);
             }
             let mut outer = RECT { right: width, bottom: height, ..Default::default() };
-            let _ = AdjustWindowRectExForDpi(&mut outer, WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, false, WINDOW_EX_STYLE(0), self.dpi as u32);
+            let _ = AdjustWindowRectExForDpi(&mut outer, WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, false, WINDOW_EX_STYLE(0), self.dpi.get() as u32);
             let (wide, high) = (outer.right - outer.left, outer.bottom - outer.top);
             let mut around = RECT::default();
             if first {
@@ -419,7 +426,7 @@ impl Window {
 
     /// The button Return presses.
     fn first_button(&self) -> Option<HWND> {
-        match &self.shows {
+        match &*self.shows.borrow() {
             Shows::Said { buttons, .. } => buttons.len().checked_sub(1).map(|ix| self.buttons[ix]),
             _ => None,
         }
@@ -427,13 +434,14 @@ impl Window {
 
     /// What the button `control` asks for.
     fn asked(&self, control: HWND) -> Option<u16> {
-        let Shows::Said { buttons, .. } = &self.shows else { return None };
+        let shows = self.shows.borrow();
+        let Shows::Said { buttons, .. } = &*shows else { return None };
         let ix = self.buttons.iter().position(|each| *each == control)?;
         buttons.get(buttons.len().checked_sub(ix + 1)?).map(|(_, asks)| *asks)
     }
 
     /// Takes in what the setup's thread says.
-    fn followed(&mut self) -> Then {
+    fn followed(&self) -> Then {
         let said = self.follower.0.shows.lock().unwrap_or_else(|error| error.into_inner()).take();
         // SAFETY: this window's own bar.
         unsafe {
@@ -441,7 +449,7 @@ impl Window {
             let _ = InvalidateRect(Some(self.bar), None, false);
         }
         let Some(shows) = said else {
-            if matches!(self.shows, Shows::Work { done: false, .. }) && self.follower.settled() {
+            if matches!(*self.shows.borrow(), Shows::Work { done: false, .. }) && self.follower.settled() {
                 self.close_button(false);
             }
             return Then::Nothing;
@@ -449,8 +457,8 @@ impl Window {
         if shows == Shows::Gone {
             return Then::Close;
         }
-        self.shows = shows;
-        self.cancelling = false;
+        self.shows.replace(shows);
+        self.cancelling.set(false);
         self.laid_out(false);
         self.close_button(true);
         self.bar_on(true);
@@ -475,13 +483,13 @@ impl Window {
 
     /// Closing it cancels what's at work, and the window stays until everything is put back. What
     /// can't be cancelled any more takes a moment, and goes on.
-    fn closing(&mut self) -> Then {
-        match &mut self.shows {
+    fn closing(&self) -> Then {
+        match &mut *self.shows.borrow_mut() {
             Shows::Work { title, line, done: false } => {
-                if self.cancelling || !self.follower.cancel() {
+                if self.cancelling.get() || !self.follower.cancel() {
                     return Then::Nothing;
                 }
-                self.cancelling = true;
+                self.cancelling.set(true);
                 (*title, *line) = ("Cancelling…".into(), "Putting everything back as it was.".into());
             }
             _ => return Then::Close,
@@ -497,14 +505,15 @@ impl Window {
         unsafe {
             let mut paint = PAINTSTRUCT::default();
             let dc = BeginPaint(self.window, &mut paint);
-            FillRect(dc, &paint.rcPaint, self.back);
+            FillRect(dc, &paint.rcPaint, self.back.get());
             let size = self.px(ICON);
-            let _ = DrawIconEx(dc, self.px(EDGE), self.px(EDGE), self.icon, size, size, 0, None, DI_NORMAL);
+            let _ = DrawIconEx(dc, self.px(EDGE), self.px(EDGE), self.icon.get(), size, size, 0, None, DI_NORMAL);
             let _ = EndPaint(self.window, &paint);
         }
     }
 
     fn paint_bar(&self) {
+        let colours = self.colours.get();
         // SAFETY: as above, for the bar's own window.
         unsafe {
             let mut paint = PAINTSTRUCT::default();
@@ -513,13 +522,13 @@ impl Window {
             let _ = GetClientRect(self.bar, &mut all);
             let at = SendMessageW(self.bar, PBM_GETPOS, None, None).0 as i32;
             buffered(dc, all, |dc| {
-                FillRect(dc, &all, self.back);
+                FillRect(dc, &all, self.back.get());
                 let (wide, high) = (all.right as f32, all.bottom as f32);
                 let thin = self.px(1) as f32;
-                rounded(dc, 0., (high - thin) / 2., wide, thin, thin / 2., self.colours.track, None);
+                rounded(dc, 0., (high - thin) / 2., wide, thin, thin / 2., colours.track, None);
                 let done = wide * at as f32 / WHOLE as f32;
                 if done >= high {
-                    rounded(dc, 0., 0., done, high, high / 2., self.colours.accent, None);
+                    rounded(dc, 0., 0., done, high, high / 2., colours.accent, None);
                 }
             });
             let _ = EndPaint(self.bar, &paint);
@@ -529,8 +538,8 @@ impl Window {
     fn paint_button(&self, item: &DRAWITEMSTRUCT) {
         let first = self.first_button() == Some(item.hwndItem);
         let is = |state: ODS_FLAGS| item.itemState.0 & state.0 != 0;
-        let (pressed, over) = (is(ODS_SELECTED), self.over == Some(item.hwndItem));
-        let c = &self.colours;
+        let (pressed, over) = (is(ODS_SELECTED), self.over.get() == Some(item.hwndItem));
+        let c = self.colours.get();
         let (mut fill, edge, text) = if first { (c.accent, c.accent, c.on_accent) } else { (if over { c.button_over } else { c.button }, c.button_edge, c.text) };
         // (Windows' own buttons fade toward what's behind them: a little under the pointer, more pressed.)
         if first && (pressed || over) {
@@ -543,7 +552,7 @@ impl Window {
         unsafe {
             let all = item.rcItem;
             buffered(item.hDC, all, |dc| {
-                FillRect(dc, &all, self.back);
+                FillRect(dc, &all, self.back.get());
                 let (wide, high, round) = (all.right as f32, all.bottom as f32, self.px(4) as f32);
                 rounded(dc, 0., 0., wide, high, round, fill, Some(edge));
                 // (The ring shows where the keyboard is, once it's used.)
@@ -553,7 +562,7 @@ impl Window {
                 }
                 let mut label = [0u16; 128];
                 let length = GetWindowTextW(item.hwndItem, &mut label) as usize;
-                let was = SelectObject(dc, self.fonts[1].into());
+                let was = SelectObject(dc, self.fonts.get()[1].into());
                 SetBkMode(dc, TRANSPARENT);
                 SetTextColor(dc, COLORREF(swapped(text)));
                 let mut room = all;
@@ -629,7 +638,7 @@ unsafe extern "system" fn drawn(control: HWND, message: u32, w: WPARAM, l: LPARA
         WM_ERASEBKGND => return LRESULT(1),
         WM_MOUSEMOVE | WM_MOUSELEAVE if !bar => {
             let over = (message == WM_MOUSEMOVE).then_some(control);
-            if with(|state| std::mem::replace(&mut state.over, over) != over).unwrap_or_default() {
+            if with(|state| state.over.replace(over) != over).unwrap_or_default() {
                 // SAFETY: this window's own button.
                 unsafe {
                     let _ = InvalidateRect(Some(control), None, false);
@@ -659,13 +668,14 @@ unsafe extern "system" fn heard(window: HWND, message: u32, w: WPARAM, l: LPARAM
             None
         }
         WM_CTLCOLORSTATIC => with(|state| {
-            let colour = if l.0 == state.title.0 as isize || matches!(state.shows, Shows::Said { .. }) { state.colours.text } else { state.colours.quiet };
+            let colours = state.colours.get();
+            let colour = if l.0 == state.title.0 as isize || matches!(*state.shows.borrow(), Shows::Said { .. }) { colours.text } else { colours.quiet };
             // SAFETY: the text's own drawing, as Windows asks for its colours.
             unsafe {
                 SetTextColor(HDC(w.0 as _), COLORREF(swapped(colour)));
-                SetBkColor(HDC(w.0 as _), COLORREF(swapped(state.colours.back)));
+                SetBkColor(HDC(w.0 as _), COLORREF(swapped(colours.back)));
             }
-            answer = Some(LRESULT(state.back.0 as isize));
+            answer = Some(LRESULT(state.back.get().0 as isize));
             Then::Nothing
         }),
         WM_DRAWITEM => with(|state| {
@@ -700,13 +710,13 @@ unsafe extern "system" fn heard(window: HWND, message: u32, w: WPARAM, l: LPARAM
             with(Window::closing)
         }
         WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => with(|state| {
-            state.colours = Colours::now();
+            state.colours.set(Colours::now());
             state.dressed();
             state.laid_out(false);
             Then::Nothing
         }),
         WM_DPICHANGED => with(|state| {
-            state.dpi = (w.0 & 0xffff) as i32;
+            state.dpi.set((w.0 & 0xffff) as i32);
             // SAFETY: where Windows wants the window at its new scale, alive until this is answered.
             let at = unsafe { *(l.0 as *const RECT) };
             // SAFETY: this window's own place.
@@ -723,13 +733,13 @@ unsafe extern "system" fn heard(window: HWND, message: u32, w: WPARAM, l: LPARAM
         }
         _ => None,
     };
-    // (What's asked for is done with the window's state let go: it may show something at once.)
+    // (What's asked for comes last: it may show something at once.)
     match then {
         Some(Then::Press(asks)) => {
-            let answers = with(|state| std::mem::replace(&mut state.answers, Box::new(Nobody)));
+            let answers = with(|state| state.answers.replace(Box::new(Nobody)));
             if let Some(mut answers) = answers {
                 answers.pressed(asks);
-                with(|state| state.answers = answers);
+                with(|state| state.answers.replace(answers));
             }
         }
         Some(Then::Close) => {

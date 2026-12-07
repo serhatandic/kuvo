@@ -29,5 +29,7 @@ fn main() {
         fs::write(&file, script).unwrap();
         embed_resource::compile_for(&file, [program], embed_resource::ParamsIncludeDirs([&from])).manifest_required().unwrap();
     }
+    // (The tests open the setup's window, whose controls are Windows' newer ones only with its manifest.)
+    embed_resource::compile_for_tests(out.join("KuvoSetup.rc"), embed_resource::ParamsIncludeDirs([&from])).manifest_required().unwrap();
     println!("cargo::rerun-if-changed=resources");
 }
