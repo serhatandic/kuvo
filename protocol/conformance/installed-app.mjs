@@ -93,6 +93,9 @@ export async function releases(t) {
 
 /** A computer whose Kuvo runs `version` with its own keeper, and has the app of `version` installed. */
 export async function computer(t, { version = "0.8.0", app: installed = version, agents = false, binary = boxBinary(), env: more = {} } = {}) {
+  // (Before the bench's own, which takes the folder away: on Windows nothing in it may be open by then.)
+  let ends = () => {};
+  t.after(() => ends());
   const { computer: make, relay } = await bench(t);
   const here = await make("App updates");
   const home = path.join(here.env.HOME, ".kuvo-code");
@@ -173,13 +176,17 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
     feed.files.set("/boxes.json", signed(version, apps === undefined ? { url: `${feed.url}/app-${version}.tar.gz`, sha256: digest(bytes), size: bytes.length, unpacked } : apps, switchAt));
   };
   const look = () => write(path.join(run, "keeper-check-now"), "");
-  t.after(async () => {
+  ends = async () => {
     write(path.join(run, "off"), "");
-    for (const child of opened) if (child.exitCode === null) child.kill("SIGKILL");
+    for (const child of opened) {
+      if (child.exitCode !== null || child.signalCode !== null) continue;
+      child.kill("SIGKILL");
+      await once(child, "exit");
+    }
     await keeper?.stop();
     await stopPids([...residents]);
     await stopFixtureHolders(home);
-  });
+  };
   start();
   await on(version);
   return { home, run, env, app, feed, offer, look, on, open, say, start, powerGoes, log, signed, relay,

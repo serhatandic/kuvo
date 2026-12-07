@@ -255,6 +255,10 @@ async fn go_on_from(client: &reqwest::Client, place: &Place, pack: &AppPack, fil
     }
     // (An answer that's whole and isn't the pack: a page in its place. Asked again at once, it'd be the same.)
     if *have < pack.size {
+        // (And nothing of it is gone on from.)
+        file.set_len(0)?;
+        file.seek(SeekFrom::Start(0))?;
+        *have = 0;
         return Err(Problem::Said("Kuvo’s new version couldn’t be downloaded: the server sent something else. It’s tried again by itself.".into()));
     }
     Ok(())

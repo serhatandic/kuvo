@@ -80,6 +80,12 @@ ConvertTo-Json -Compress @{ x = $r.L; y = $r.T; width = $r.Rr - $r.L; height = $
 
 /** A computer with built apps, whose app shows Settings › Updates as it opens. */
 async function withApps(t, options) {
+  // (Before what takes the folder away.)
+  let folder;
+  t.after(async () => {
+    for (const one of folder ? running(folder) : []) { try { process.kill(one.pid, "SIGKILL"); } catch {} }
+    if (folder) await until(() => !running(folder).length, "the apps are gone", 15000, 500);
+  });
   // (The real times: two minutes to open, a minute between tries.)
   const pc = await computer(t, { version: released, ...options, env: { KUVO_TEST_APP_PROVES: "", KUVO_TEST_APP_RETRIES: "", KUVO_TEST_APP_SETTLES: "" } });
   write(path.join(pc.home, "desktop/settings.json"), JSON.stringify({ welcomed: true, quitNoteSeen: true, place: { computers: { nearest: { area: "settings", settings: "yours/updates", picked: { settings: "yours/updates" } } } } }));
@@ -92,7 +98,7 @@ async function withApps(t, options) {
     return one;
   };
   const shots = process.env.KUVO_CONFORMANCE_SHOTS;
-  t.after(() => { for (const one of running(pc.app.folder)) { try { process.kill(one.pid, "SIGKILL"); } catch {} } });
+  folder = pc.app.folder;
   return { ...pc, opens, windowsOf,
     /** Opens it as its menu entry does. */
     launch() { spawn(path.join(pc.app.folder, windows ? "Kuvo.exe" : "kuvo"), [], { env, cwd: user, detached: true, stdio: "ignore" }).unref(); },
