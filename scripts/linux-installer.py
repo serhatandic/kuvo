@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Writes a release's install.sh, the script https://kuvo.run/install.sh hands out, beside its files.
+
+    scripts/linux-installer.py <folder> [--from <address>] [--only x86_64|aarch64]
+
+<folder> holds Kuvo-linux-x86_64.tar.gz and Kuvo-linux-aarch64.tar.gz as scripts/build-desktop-pc.sh
+makes them. Their version (the one their box release is signed for), sizes and SHA-256 are written into
+gpui/scripts/linux/install.sh, so a release is these three files and no web page names any of them
+(docs/architecture/linux-app.md). Both have to be there, of one version and built from one commit;
+--only writes one for a single processor, for a test.
+
+<address> is where the two archives are downloaded from: the release's own tag, whose files never
+change, by default. Never the channel's (`beta`), where they'd change one at a time.
+"""
+import argparse, base64, hashlib, json, pathlib, re, sys, tarfile
+
+RELEASES = "https://github.com/serhatandic/kuvo/releases/download"
+TEMPLATE = pathlib.Path(__file__).resolve().parent.parent / "gpui/scripts/linux/install.sh"
+PROCESSORS = {"x86_64": 0x3E, "aarch64": 0xB7}
+PROGRAMS = ("kuvo/kuvo", "kuvo/box-release/kuvo-install-bin")
+FILES = (*PROGRAMS, "kuvo/launcher", "kuvo/kuvo.png", "kuvo/install.sh", "kuvo/built-from", "kuvo/box-release/boxes.json", "kuvo/box-release/kuvo-install")
+
+
+def read(archive, processor):
+    """What one archive is: its version, the commit it's built from, its sizes and SHA-256."""
+    found, unpacked = {}, 0
+    with tarfile.open(archive, "r:gz") as packed:
+        for entry in packed:
+            name = entry.name.rstrip("/")
+            if not (entry.isfile() or entry.isdir()) or name.startswith("/") or ".." in name.split("/") or name.split("/")[0] != "kuvo":
+                sys.exit(f"{archive.name} holds something an install can't take: {entry.name}")
+            unpacked += entry.size
+            if name in FILES:
+                executable = name in PROGRAMS
+                if executable and not entry.mode & 0o100:
+                    sys.exit(f"{archive.name}: {name} can't be run")
+                found[name] = packed.extractfile(entry).read(64 if executable else -1)
+    for name in FILES:
+        if name not in found:
+            sys.exit(f"{archive.name} has no {name}")
+    for name in PROGRAMS:
+        header = found[name]
+        # (A test's stand-in for the app is a script.)
+        if header[:4] == b"\x7fELF" and int.from_bytes(header[18:20], "little") != PROCESSORS[processor]:
+            sys.exit(f"{archive.name}: {name} is another processor's")
+    manifest = json.loads(base64.b64decode(json.loads(found["kuvo/box-release/boxes.json"])["manifest"]))
+    data = archive.read_bytes()
+    return {"version": manifest["version"], "commit": found["kuvo/built-from"].decode().strip(), "sum": hashlib.sha256(data).hexdigest(), "bytes": len(data), "unpacked": unpacked}
+
+
+def main():
+    asked = argparse.ArgumentParser(usage=__doc__)
+    asked.add_argument("folder", type=pathlib.Path)
+    asked.add_argument("--from", dest="address")
+    asked.add_argument("--only", choices=PROCESSORS)
+    asked = asked.parse_args()
+    files = {processor: read(asked.folder / f"Kuvo-linux-{processor}.tar.gz", processor) for processor in ([asked.only] if asked.only else PROCESSORS)}
+    for what in ("version", "commit"):
+        if len({each[what] for each in files.values()}) != 1:
+            sys.exit(f"The archives aren't one release's: each has its own {what} ({', '.join(each[what] for each in files.values())})")
+    version = next(iter(files.values()))["version"]
+    address = asked.address or f"{RELEASES}/v{version}"
+    if not re.fullmatch(r"\d+\.\d+\.\d+(-[A-Za-z0-9.-]+)?", version) or not re.fullmatch(r"https?://[A-Za-z0-9.:/_-]+", address):
+        sys.exit(f"Not a release's version or address: {version}, {address}")
+    said = {"VERSION": version, "FROM": address.rstrip("/")}
+    for processor in PROCESSORS:
+        for what in ("sum", "bytes", "unpacked"):
+            said[f"{what}_{processor}".upper()] = str(files[processor][what]) if processor in files else ("" if what == "sum" else "0")
+    text = TEMPLATE.read_text()
+    for name, value in said.items():
+        if text.count(f"'@{name}@'") != 1:
+            sys.exit(f"gpui/scripts/linux/install.sh should name @{name}@ once")
+        text = text.replace(f"'@{name}@'", f"'{value}'")
+    if re.search(r"@[A-Z0-9_]+@", text):
+        sys.exit("gpui/scripts/linux/install.sh names something this doesn't write")
+    written = asked.folder / "install.sh"
+    new = written.with_name("install.sh.new")
+    new.write_text(text)
+    new.chmod(0o755)
+    new.replace(written)
+    print(f"{written}: Kuvo {version}, from {said['FROM']}")
+
+
+main()

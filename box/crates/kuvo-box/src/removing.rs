@@ -27,7 +27,7 @@ pub fn run(home: &Home) -> Outcome {
     };
     // (Another that's at it already goes on, with its notes.)
     #[cfg(unix)]
-    let _removing = leaving::hold(home.root())?;
+    let removing = hold(home)?;
     #[cfg(unix)]
     let keeper = shell_kept::here(home).then(|| shell_kept::keeper(home));
     let result = remove(home, &job);
@@ -45,6 +45,12 @@ pub fn run(home: &Home) -> Outcome {
                 eprintln!("Stopping Kuvo’s keeper: {error}");
             }
             println!("{}", serde_json::to_string(&report)?);
+            // (It's removed: what waits for that goes on, and so does a new install.)
+            #[cfg(unix)]
+            {
+                drop(removing);
+                Places::for_account()?.after_the_app(job.choice)?;
+            }
             Ok(ExitCode::SUCCESS)
         }
         Err(error) => {
@@ -62,6 +68,18 @@ pub fn run(home: &Home) -> Outcome {
             #[cfg(not(unix))]
             let _ = startable;
             Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
+/// The removal's mark, held. (Whoever looks whether one is under way holds it for a moment.)
+#[cfg(unix)]
+fn hold(home: &Home) -> io::Result<std::fs::File> {
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        match leaving::hold(home.root()) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+            held => return held,
         }
     }
 }

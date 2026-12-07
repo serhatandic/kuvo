@@ -46,6 +46,9 @@ tokio-util = "0.7"
 tempfile = "3"
 tar = "0.4"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+kuvo_installed_app = { path = "../kuvo_installed_app" }
+
 [dev-dependencies]
 rusqlite = "0.37"
 flate2 = "1"

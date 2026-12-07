@@ -47,6 +47,21 @@ pub fn install_rescue(home: &Home) -> io::Result<Option<bool>> {
     edit(home, Change::Rescue)
 }
 
+/// Whether this computer's cron runs, and so starts Kuvo again after a restart.
+#[cfg(target_os = "linux")]
+pub fn runs() -> bool {
+    let there = CRONTABS.iter().any(|file| std::path::Path::new(file).is_file());
+    // (systemd's own stand-in for cron has no program that stays.)
+    let by_systemd = ["/usr/lib/systemd/system-generators/systemd-crontab-generator", "/lib/systemd/system-generators/systemd-crontab-generator"];
+    there
+        && (by_systemd.iter().any(|file| std::path::Path::new(file).is_file())
+            || fs::read_dir("/proc").into_iter().flatten().flatten().any(|process| {
+                fs::read_to_string(process.path().join("comm")).is_ok_and(|name| matches!(name.trim(), "cron" | "crond" | "fcron" | "dcron"))
+            }))
+}
+
+const CRONTABS: [&str; 3] = ["/usr/bin/crontab", "/usr/sbin/crontab", "/bin/crontab"];
+
 fn edit(home: &Home, change: Change) -> io::Result<Option<bool>> {
     let account = Account::current()?;
     let mut env: Environment = std::env::vars_os().collect();
@@ -57,7 +72,7 @@ fn edit(home: &Home, change: Change) -> io::Result<Option<bool>> {
         return Ok(None);
     }
     let executable = if profile == account.home.canonicalize()? {
-        ["/usr/bin/crontab", "/usr/sbin/crontab", "/bin/crontab"]
+        CRONTABS
             .into_iter()
             .map(PathBuf::from)
             .find(|file| file.is_file())

@@ -6,8 +6,9 @@
 //! the keys Kuvo keeps for itself outside its folder, and either keeps `~/.kuvo-code` for a
 //! reinstall (Keep Data) or erases it with what Kuvo left beside it (All Data).
 //!
-//! On Windows the app goes too, with all Windows knows of it (`leaving/app.rs`): its own uninstall
-//! (Installed apps, `Kuvo.exe --uninstall`) is this removal, asked from a window of its own.
+//! On Windows and Linux the app goes too, with all the system knows of it (`leaving/app.rs`,
+//! `leaving/linux_app.rs`): its own uninstall (Installed apps, `Kuvo.exe --uninstall`; on Linux
+//! `install.sh --uninstall`) is this removal, asked from outside the app.
 //!
 //! What works without Kuvo stays (#5626): project folders and their branches, and the coding
 //! agents' programs on the computer's PATH (even one Kuvo Code's Install put there) and their own
@@ -37,6 +38,8 @@ use crate::storage::Files;
 mod app;
 #[cfg(windows)]
 pub use app::{Changing, hand_over_app, remove_app_alone};
+#[cfg(unix)]
+mod linux_app;
 
 /// The job the resident leaves for its worker, in `run/removing.json`.
 pub const JOB: &str = "run/removing.json";
@@ -121,8 +124,8 @@ pub struct Places {
     real: bool,
     /// A scratch home's stand-ins for `security`, `secret-tool` and `defaults`.
     tools: Option<PathBuf>,
-    /// The app, as it's installed for this account (never for a scratch one).
-    #[cfg(windows)]
+    /// The app, where it would be installed for this account: Windows' (never for a scratch one) and
+    /// Linux's.
     app: Option<kuvo_installed_app::App>,
     /// How long another program may hold something open in the folder before its erase is given up.
     #[cfg(windows)]
@@ -167,6 +170,8 @@ impl Places {
             .and_then(|tools| tools.canonicalize().ok())
             .filter(|tools| tools.starts_with(&account));
         Ok(Self {
+            #[cfg(unix)]
+            app: linux_app_of(&account, platform),
             home: account.join(".kuvo-code"),
             tmp: if real { PathBuf::from(if platform == Platform::Mac { "/private/tmp" } else { "/tmp" }) } else { account.join("tmp") },
             account,
@@ -181,12 +186,19 @@ impl Places {
         })
     }
 
-    /// Whether the app is installed here and goes with Kuvo (Windows').
+    /// Whether the app is installed here and goes with Kuvo (Windows' and Linux's).
     pub fn app_goes(&self) -> bool {
-        #[cfg(windows)]
-        return self.app.as_ref().is_some_and(kuvo_installed_app::App::installed);
-        #[cfg(not(windows))]
-        false
+        self.app.as_ref().is_some_and(kuvo_installed_app::App::installed)
+    }
+
+    /// Whether an All Data here was cut short, with some of what it erases still there.
+    pub fn unfinished(&self) -> io::Result<bool> {
+        detached(&self.receipts()).map(|folders| !folders.is_empty())
+    }
+
+    /// Whether this computer has only the app, and no Kuvo it set up.
+    pub fn only_the_app(&self) -> io::Result<bool> {
+        only_the_apps(&self.home)
     }
 
     /// A scratch account's places, for a test: never the account's real home folder.
@@ -201,6 +213,8 @@ impl Places {
         }
         let tools = account.join("tools");
         Ok(Self {
+            #[cfg(unix)]
+            app: linux_app_of(&account, platform),
             home: account.join(".kuvo-code"),
             tmp: account.join("tmp"),
             tools: Some(tools),
@@ -243,7 +257,8 @@ impl Places {
         ]
     }
 
-    /// What Kuvo keeps beside its folder: SSH's sockets, an add's reservation, the wipe's lock.
+    /// What Kuvo keeps beside its folder: SSH's sockets, an add's reservation, the wipe's lock, and
+    /// what an install that was killed had downloaded.
     pub fn beside(&self) -> Vec<PathBuf> {
         let mut beside = vec![
             self.account.join(".kuvo-ssh"),
@@ -251,6 +266,7 @@ impl Places {
             self.account.join(".kuvo-code-adding"),
             self.account.join(".kuvo-code-adding.lock"),
             self.account.join(".kuvo-code-wipe.lock"),
+            self.account.join(".kuvo-code-install"),
         ];
         if let Some(uid) = kuvo_os::platform::effective_user_id() {
             beside.push(self.tmp.join(format!("kuvo-ssh-{uid}")));
@@ -293,8 +309,7 @@ pub fn facts(places: &Places, home_bytes: Option<u64>) -> Facts {
     for path in places.mac_folders().iter().chain(&places.beside()) {
         bytes += size_of(path);
     }
-    #[cfg(windows)]
-    if let Some(app) = &places.app {
+    if let Some(app) = places.app.as_ref().filter(|app| app.installed()) {
         bytes += size_of(app.folder());
     }
     Facts { bytes }
@@ -397,11 +412,14 @@ pub fn give_up(home: &Path, job: &Job, problem: &str) -> bool {
 
 /// Carries the removal out once nothing of Kuvo's runs here: the startup entries first (by
 /// `startup`), then the sign-ins outside the folder, then the folder kept (Keep) or erased with
-/// what's beside it (All), and last, on Windows, the app. `backup`: the verified pre-wipe backup
+/// what's beside it (All), and last, on Windows and Linux, the app. `backup`: the verified pre-wipe backup
 /// point, where backups are on.
 pub fn finish(places: &Places, choice: Choice, backup: Option<&Value>, startup: Startup) -> io::Result<Report> {
-    #[cfg_attr(not(windows), allow(unused_mut))]
+    #[cfg(unix)]
+    let in_keyring = linux_app::in_keyring(places);
     let mut report = carry_out(places, choice, backup, startup).inspect_err(|_| startable(&places.home))?;
+    #[cfg(unix)]
+    linux_app::remove(places, in_keyring, &mut report);
     #[cfg(windows)]
     {
         app::decided(&places.home);
@@ -510,6 +528,46 @@ fn erase_home(places: &Places) -> io::Result<()> {
         }
         files::remove_tree_synced(&receipts)
     }
+}
+
+/// The app where it would be installed on Linux; a Mac's isn't Kuvo's to remove.
+#[cfg(unix)]
+fn linux_app_of(account: &Path, platform: Platform) -> Option<kuvo_installed_app::App> {
+    matches!(platform, Platform::Linux | Platform::Wsl).then(|| kuvo_installed_app::App::in_home(account))
+}
+
+/// Whether nothing in Kuvo's folder is a Kuvo's: the app's own settings at most, and what setting it
+/// up had staged. (None there: nothing is.)
+fn only_the_apps(home: &Path) -> io::Result<bool> {
+    let entries = match fs::read_dir(home) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let name = entry?.file_name();
+        if name != "desktop" && name != "updates" {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Kuvo's folders put aside to be deleted, this removal's and what's left of an earlier one's.
+fn detached(receipts: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(receipts) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with(DETACHED) {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
 }
 
 /// Removes a file, link or folder; whether there was one.
@@ -730,7 +788,13 @@ fn forget_mac_preferences(places: &Places, report: &mut Report) {
 
 /// Runs a tool for at most 20 seconds; its exit code.
 fn run(tool: &Path, args: &[&str]) -> io::Result<i32> {
-    let mut child = Command::new(tool).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let mut command = Command::new(tool);
+    command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    run_for_a_while(command)
+}
+
+fn run_for_a_while(mut command: Command) -> io::Result<i32> {
+    let mut child = command.spawn()?;
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         if let Some(status) = child.try_wait()? {
@@ -798,8 +862,11 @@ pub fn taken_up(home: &Path) -> io::Result<()> {
 /// open: the app's own lock says it there.)
 #[cfg(unix)]
 pub fn hold(home: &Path) -> io::Result<fs::File> {
-    kuvo_store::locks::try_file_lock(&home.join("run/.removing.lock"))
+    kuvo_store::locks::try_file_lock(&home.join(WORKING))
 }
+
+#[cfg(unix)]
+const WORKING: &str = "run/.removing.lock";
 
 /// Whether a worker is removing the Kuvo in `home` now.
 pub fn under_way(home: &Path) -> io::Result<bool> {

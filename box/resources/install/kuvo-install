@@ -1,11 +1,12 @@
 #!/bin/sh
 # Installs this computer's box from the release an app carries (protocol/PROTOCOL.md, "Installing
 # this computer's box"): run from the folder that holds it, beside `boxes.json` and the pack.
-#   sh kuvo-install status|new|move|join [--app <bundle>] [--root <name>]
+#   sh kuvo-install status|new|move|join|again [--app <bundle>] [--root <name>]
 #     status   what this computer holds (a verdict), and what to run next
 #     new      a new box, made in its home and started
 #     join     install and enter a code from one of your devices
 #     move     the old app's box and data moved into its home
+#     again    (Linux) a computer that has Kuvo already: put right, started, and looking for updates
 #   --app <bundle>   the app that runs it (a Mac's: its bundle says whose folder holds the old data)
 #   --root <name>    the box's home in your home folder (default .kuvo-code; a demo copy's own)
 # The native installer checks signed release media and makes or moves the home.
@@ -17,7 +18,7 @@
 set -u
 
 usage() {
-    echo "Usage: sh kuvo-install status|new|move|join [--app <bundle>] [--root <name>]" >&2
+    echo "Usage: sh kuvo-install status|new|move|join|again [--app <bundle>] [--root <name>]" >&2
     exit 2
 }
 # (Its words hold no quotes or backslashes, so they're JSON as they are.)
@@ -30,7 +31,7 @@ refuse() {
     exit 1
 }
 VERB=${1:-}
-case "$VERB" in status | new | move | join | released-machine) shift ;; *) usage ;; esac
+case "$VERB" in status | new | move | join | again | released-machine) shift ;; *) usage ;; esac
 APP="" ROOT=.kuvo-code IDENTITY="" HOLD=""
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -125,7 +126,7 @@ if [ "$SYSTEM" = darwin ] && [ -x "$D/kuvo-install-bin" ]; then
 fi
 if [ "$SYSTEM" = linux ] && [ -x "$D/kuvo-install-bin" ]; then
     case "$VERB" in
-        status | new | move) exec "$D/kuvo-install-bin" install-linux "$VERB" "$D" "$ROOT" ;;
+        status | new | move | again) exec "$D/kuvo-install-bin" install-linux "$VERB" "$D" "$ROOT" ;;
         join) printf '%s\n' "$JOIN_CODE" | "$D/kuvo-install-bin" install-linux join "$D" "$ROOT"; exit $? ;;
     esac
 fi

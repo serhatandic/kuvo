@@ -170,6 +170,14 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
         );
         return Ok(1);
     }
+    #[cfg(target_os = "linux")]
+    if verb == InstallVerb::Again {
+        return match verdict {
+            Verdict::Machine => again(&home, &profile, scratch),
+            Verdict::Fresh => Ok(answer("refused", verdict, "Kuvo isn't set up on this computer yet.", 1)),
+            _ => Ok(refuse_new(verdict)),
+        };
+    }
     if verdict != Verdict::Fresh {
         return Ok(refuse_new(verdict));
     }
@@ -280,6 +288,8 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     if !start {
         value["message"] = "It's made, and starts by itself only in ~/.kuvo-code.".into();
     }
+    #[cfg(target_os = "linux")]
+    note_cron(&mut value);
     println!("{value}");
     Ok(0)
 }
@@ -311,6 +321,45 @@ fn take_up_again(home: &Home, profile: &Path, scratch: bool) -> Result<u8, Box<d
             files::write_secret(&marks[0], b"")?;
             Ok(answer("failed", Verdict::Fresh, &format!("Kuvo's data is here, but Kuvo couldn't be started: {error}. Try again."), 1))
         }
+    }
+}
+
+/// The installer run again where Kuvo is set up: its files put right and Kuvo started, where it isn't
+/// running, and it looks for an update now. It updates itself, with the rest of its setup, so the
+/// release the installer brought is never put over it.
+#[cfg(target_os = "linux")]
+fn again(home: &Home, profile: &Path, scratch: bool) -> Result<u8, Box<dyn std::error::Error>> {
+    let stopped = check_stopped(home).is_ok();
+    if stopped {
+        if let Err(error) = super::repair(home) {
+            eprintln!("Checking Kuvo's files: {error}");
+        }
+        for mark in ["paused", "stopped"] {
+            files::remove_file_synced(&home.run().join(mark))?;
+        }
+    }
+    // (Also where it runs: its line in cron may have gone, or cron may be new here.)
+    let start = starts(home, scratch)?;
+    if stopped && start && let Err(error) = start_keeper(home, profile, scratch) {
+        return Ok(answer("failed", Verdict::Machine, &format!("Kuvo is set up on this computer, but couldn't be started: {error}. Try again."), 1));
+    }
+    kuvo_keeper::updater::request_check(home)?;
+    let version = kuvo_keeper::fleet::installed(home)?.0;
+    let mut value = json!({"result":"done","verdict":Verdict::Machine,"version":version,"started":stopped && start});
+    note_cron(&mut value);
+    println!("{value}");
+    Ok(0)
+}
+
+/// What a person does for Kuvo to start again after a restart, where that isn't seen to already.
+#[cfg(target_os = "linux")]
+fn note_cron(value: &mut serde_json::Value) {
+    // (WSL 2 starts at Windows sign-in.)
+    if Platform::current() != Platform::Wsl
+        && let Some((note, command)) = crate::linux_system::cron_words("this computer")
+    {
+        value["note"] = note.into();
+        value["command"] = command.into();
     }
 }
 
