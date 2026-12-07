@@ -223,11 +223,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     let staged = Home::new(install.join(STAGED))?;
     regular(staged.root(), true)?;
     let saved = Attempt::read(&marker)?;
-    if let Some(attempt) = &saved {
-        if attempt.selection != selected.to_string() {
-            return Err(io::Error::other("A different installation is still pending.").into());
-        }
-    } else {
+    if saved.is_none() {
         let verdict = install::judge(&home, None, PLATFORM, None)?.verdict;
         if verdict != Verdict::Fresh {
             return Ok(refuse_new(verdict));
@@ -240,7 +236,13 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     let code = (verb == InstallVerb::Join)
         .then(|| super::read_installer_input(4098))
         .transpose()?;
-    let mut attempt = prepare(&home, &staged, &marker, &signed, source, &envelope, saved)?;
+    // (One that can't be right makes nothing. A pending install's may be past its time: it's claimed.)
+    if let Some(code) = &code
+        && let Err(error) = kuvo_setup::installer::check_join_code(code, saved.is_some())
+    {
+        return Ok(answer("refused", Verdict::Fresh, &error.to_string(), 1));
+    }
+    let mut attempt = prepare(&home, &staged, &marker, &signed, source, &envelope, saved, &selected)?;
     if verb == InstallVerb::Hold {
         println!("{}", json!({"result":"held","verdict":"fresh"}));
         return Ok(0);
@@ -501,6 +503,7 @@ fn start_keeper(home: &Home, profile: &Path, scratch: bool) -> io::Result<()> {
     runtime.block_on(wait_for_resident(home))
 }
 
+#[expect(clippy::too_many_arguments, reason = "one release, and where it goes")]
 fn prepare(
     home: &Home,
     staged: &Home,
@@ -509,13 +512,18 @@ fn prepare(
     source: &Path,
     envelope: &[u8],
     saved: Option<Attempt>,
+    selected: &Release,
 ) -> Result<Attempt, Box<dyn std::error::Error>> {
     let _move = layout::lock_for_move(home, Duration::from_secs(3))?;
     layout::inspect(home)?;
     let mut attempt = if let Some(attempt) = saved
         && !(attempt.start_failed && check_stopped(home).is_ok())
     {
-        attempt
+        if attempt.selection == selected.to_string() {
+            attempt
+        } else {
+            bring_release(home, staged, marker, signed, source, envelope, attempt)?
+        }
     } else {
         check_stopped(home)?;
         files::remove_tree_synced(staged.root())?;
@@ -602,6 +610,41 @@ fn prepare(
     staging::select_initial(home, &selection)?;
     layout::publish(home)?;
     prepare_launch(home)?;
+    Ok(attempt)
+}
+
+/// An install that was left unfinished goes on with the release the installer brings now, in place of
+/// the one it had (a newer one came out meanwhile). What it did besides (the person's files set aside,
+/// the code it claimed) stays.
+fn bring_release(
+    home: &Home,
+    staged: &Home,
+    marker: &Path,
+    signed: &SignedRelease,
+    source: &Path,
+    envelope: &[u8],
+    mut attempt: Attempt,
+) -> Result<Attempt, Box<dyn std::error::Error>> {
+    check_stopped(home)?;
+    files::remove_tree_synced(staged.root())?;
+    attempt.selection = staging::prepare_install_selection(staged, signed, source, envelope)?.to_string();
+    // (Once the person's own are set aside, these are the unfinished install's. Gone before the new one
+    // is noted: cut short here, it begins again from what it finds.)
+    if attempt.preserved {
+        for put in ["engine", "versions"] {
+            files::remove_tree_synced(&home.root().join(put))?;
+        }
+        let bin = home.bin();
+        match fs::symlink_metadata(&bin) {
+            Ok(there) if there.is_dir() => files::remove_tree_synced(&bin)?,
+            Ok(_) => files::remove_file_synced(&bin)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        #[cfg(windows)]
+        files::remove_file_synced(&home.root().join(kuvo_keeper::SELECTOR))?;
+    }
+    attempt.write(marker)?;
     Ok(attempt)
 }
 

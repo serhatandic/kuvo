@@ -34,6 +34,7 @@ pub use checks::*;
 
 const KIND: ComputerKind = ComputerKind::Machine;
 const NO_CODE: &str = "Enter the installer code shown on your device.";
+const EXPIRED: &str = "This installer code has expired. Get a new code from your setup.";
 const RETRY: &str = "Your main computer didn't finish adding this computer. Check that it’s online and run the installer again with the same code.";
 const OFFLINE: &str =
     "Couldn't connect to your setup's relay. Run the installer again with the same code.";
@@ -235,6 +236,16 @@ async fn join_and_reinstall(
 
 pub fn validate_join_code(input: &str) -> Result<(), Error> {
     read_join_code(input).map(|_| ())
+}
+
+/// The same before an install makes anything, for a code whose time is over too. `claimed`: it may be
+/// this computer's already, from an install that wasn't finished, and then its time doesn't count.
+pub fn check_join_code(input: &str, claimed: bool) -> Result<(), Error> {
+    let (code, _) = read_join_code(input)?;
+    if !claimed && code.expires <= lease::wall() {
+        return Err(refused(EXPIRED));
+    }
+    Ok(())
 }
 
 fn read_join_code(input: &str) -> Result<(Code, Host), Error> {

@@ -23,7 +23,7 @@ use crate::{
 
 pub(crate) use join::open_staged_home_at;
 pub use join::{
-    Joined, cancellation_receipts, join, join_rental, join_ssh, open_staged_home, validate_join_code,
+    Joined, cancellation_receipts, check_join_code, join, join_rental, join_ssh, open_staged_home, validate_join_code,
 };
 
 /// Existing enrolled identity for a rental's restart; callers must also verify its broker record.

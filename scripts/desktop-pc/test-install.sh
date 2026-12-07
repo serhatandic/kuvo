@@ -182,6 +182,14 @@ fresh_home server
 run 1 new --server; said 'no terminal here'; nothing_installed; step 'with no terminal to type the code in'
 typed 1 new 'Setup code: =not-a-code' 'Setup code: =kuvo-add-1.AAAA' 'Setup code: =' -- --server; said 'Enter the installer code'
 [[ ! -e "$home/.local/share/kuvo" && ! -e "$home/.kuvo-code/bin" ]] || fail 'a wrong code installed something'; step 'a wrong code installs nothing'
+# (A code as a setup makes one, whose relay is where nothing listens.)
+code() { python3 -I -c 'import base64, json, sys; print("kuvo-add-1." + base64.urlsafe_b64encode(json.dumps({"expires": int(sys.argv[1]), "setup": "set_" + "a" * 22, "relay": "ws://127.0.0.1:" + sys.argv[2], "address": "A" * 22, "primary": "A" * 43, "token": "t" * 32}).encode()).decode().rstrip("="))' "$1" "$nothing_listens"; }
+typed 1 new "Setup code: =$(code 1000)" 'Setup code: =' -- --server; said 'This installer code has expired'
+[[ ! -e "$home/.kuvo-code/bin" ]] || fail 'an old code installed something'; step 'a code whose time is over installs nothing'
+later=$((($(date +%s) + 900) * 1000))
+typed 1 old "Setup code: =$(code "$later")" -- --server; said 'relay'
+typed 1 new "Setup code: =$(code "$later")" -- --server; said 'relay'; step 'one that couldn’t join is gone on with by the next release'
+run 0 new --uninstall --all-data; [[ ! -e "$home/.kuvo-code" ]] || fail 'the unfinished server'; step 'and removed whole'
 echo 'Where it can’t be installed'
 SCREEN= ; if [[ ! -d /usr/share/xsessions && ! -d /usr/share/wayland-sessions ]]; then run 1 new; said '--server'; step 'no desktop: it says how to add a server'; fi; unset SCREEN
 run 2 new --serve; run 2 new --all-data; step 'asked wrongly'

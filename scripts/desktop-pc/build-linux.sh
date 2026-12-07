@@ -37,7 +37,9 @@ binary="$CARGO_TARGET_DIR/$triple/release/kuvo"
 if [[ "$target" == linux-arm64 ]]; then
     # Fail before publishing if the ELF is for the wrong platform or has unresolved
     # shared libraries in the installed Ubuntu ARM64 multiarch environment.
-    LC_ALL=C readelf -h "$binary" | tee /dev/stderr | grep -Eq 'Machine: *AArch64'
+    header=$(LC_ALL=C readelf -h "$binary")
+    printf '%s\n' "$header"
+    grep -Eq 'Machine: *AArch64' <<< "$header"
     LC_ALL=C readelf -d "$binary"
     qemu-aarch64 /lib/ld-linux-aarch64.so.1 --list "$binary"
 fi
