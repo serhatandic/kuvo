@@ -91,6 +91,8 @@ function SetupWindow($Process) { [Windows]::Of($Process.Id) -contains 'Kuvo Setu
 # credentials. (Windows' own notes of which programs were run aren't an app's to clear: the setup's
 # own name is in them, and theirs alone are left out.)
 $windowsOwn = '\\(AppCompatFlags|UserAssist|MuiCache|FeatureUsage|BagMRU|RecentDocs|BackgroundActivityModerator|SessionInfo|ApplicationAssociationToasts)(\\|$)'
+# (The account's own name isn't Kuvo's.)
+function Names([string]$Text) { $Text.Replace('kuvo-setup-test', '') -like '*kuvo*' }
 function OfKuvo {
     $found = New-Object Collections.Generic.List[string]
     # (Never through a link or a junction: some lead back into the profile.)
@@ -98,13 +100,16 @@ function OfKuvo {
     while ($folders.Count) {
         $folder = $folders.Pop()
         foreach ($item in (Get-ChildItem -LiteralPath $folder -Force -ErrorAction SilentlyContinue)) {
-            if ($item.Name -like '*kuvo*' -and $item.Name -notlike '*kuvo-setup-test*') { $found.Add("file $($item.FullName)"); continue }
+            if (Names $item.Name) { $found.Add("file $($item.FullName)"); continue }
             if ($item.PSIsContainer -and !($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $folders.Push($item.FullName) }
         }
     }
-    foreach ($line in (& reg.exe query HKCU /s /f kuvo 2>$null)) { if ($line -like 'HKEY_*') { $key = $line } elseif ($line -notmatch '^\s+\S') { continue }; if ($key -notmatch $windowsOwn -and $line -notlike '*kuvo-setup-test*' -or $line -like '*\.kuvo-code*') { $found.Add("registry $key | $($line.Trim())") } }
-    foreach ($task in (Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { "$($_.TaskName) $($_.Actions.Execute)" -like '*kuvo*' -and "$($_.Principal.UserId) $($_.TaskName)" -match "$sid|kuvo-setup-test" })) { $found.Add("task $($task.TaskName)") }
-    foreach ($line in (& cmdkey.exe /list)) { if ($line -like '*kuvo*' -and $line -notlike '*kuvo-setup-test\*') { $found.Add("credential $($line.Trim())") } }
+    foreach ($line in (& reg.exe query HKCU /s /f kuvo 2>$null)) {
+        if ($line -like 'HKEY_*') { $key = $line; $value = '' } elseif ($line -match '^\s+\S') { $value = $line.Trim() } else { continue }
+        if ((Names "$key $value") -and $key -notmatch $windowsOwn) { $found.Add("registry $key | $value") }
+    }
+    foreach ($task in (Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { (Names "$($_.TaskName) $($_.Actions.Execute)") -and "$($_.Principal.UserId) $($_.TaskName)" -match "$sid|kuvo-setup-test" })) { $found.Add("task $($task.TaskName)") }
+    foreach ($line in (& cmdkey.exe /list)) { if (Names $line) { $found.Add("credential $($line.Trim())") } }
     $found | Sort-Object -Unique
 }
 function NothingLeft([string[]]$Before, [string[]]$But = @()) {
@@ -299,6 +304,12 @@ try {
     }
     Step 'uninstalled with all its data, nothing of Kuvo is left' {
         KeepKeys
+        # (What it looks for is there to be found.)
+        $there = @(OfKuvo | Where-Object { $_ -notin $before })
+        foreach ($known in "file $app", "file $kuvo", "file $shortcut", 'registry *\Uninstall\run.kuvo.code *', 'registry *\Classes\kuvo-code\*', "task Kuvo $sid *", "task Kuvo rescue $sid *", "credential *$appKey") {
+            if (!($there -like $known)) { throw "The look for what's left doesn't find $known, among:`n  $($there -join "`n  ")" }
+        }
+        "Kuvo's here before it's uninstalled:`n  $($there -join "`n  ")" | Out-Host
         $said = & $uninstall '--all-data'
         NothingLeft $before
         foreach ($gone in $kuvo, $app, $shortcut, $entry, $links) { if (Test-Path $gone) { throw "$gone is still there." } }
