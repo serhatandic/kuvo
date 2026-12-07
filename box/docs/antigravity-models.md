@@ -18,8 +18,8 @@ Evidence under `google3/cloud/developer_experience/antigravity_extensions/acp_se
 - `get_available_models` calls `fetch_available_models` on the OAuth path and
   passes `supports_third_party_models(client)` to that parser.
 
-Kuvo sends `clientInfo.name = "kuvo-code"` (both sign-in in
-`src/agents/agents/antigravity.ts` and ordinary ACP initialization). Thus this
+Kuvo sends `clientInfo.name = "kuvo-code"` (ACP initialization, in
+`box/crates/kuvo_agents/src/acp/wire.rs`). Thus this
 agent version does not expose Claude/GPT models to Kuvo. No client identity
 spoofing or speculative model IDs were added.
 
@@ -32,5 +32,5 @@ Quota reading is independent: `retrieveUserQuotaSummary` supplies exact
 unambiguous weekly bucket in the `Gemini 4 Argon` group. Existing windows remain
 independent and now explicitly name Gemini, Claude and GPT, and Gemini 4 Argon.
 The legacy fallback supplies only the short pools; missing weekly data is not
-invented. `limits-rows.ts` preserves all window titles and pairs overview rings
+invented. `box/crates/kuvo_services/src/usage/limits_view.rs` preserves all window titles and pairs overview rings
 within the pool closest to a limit. No protocol shape or feature gate changed.

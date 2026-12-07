@@ -50,7 +50,8 @@ pub fn init(cx: &mut App) {
             updates.update(cx, |updates, cx| updates.check(cx));
         }
     });
-    let updates = crate::updates::Updates::get(cx).is_some_and(|updates| updates.read(cx).facts().updates());
+    // (Where its computer's Kuvo updates it, a check has no window of its own: that's in Settings › Updates.)
+    let updates = crate::updates::Updates::get(cx).is_some_and(|updates| updates.read(cx).facts().updates() && !updates.read(cx).facts().automatic);
     cx.set_global(Shown { updates, library: false });
     cx.set_menus(menus_for(updates, false));
 }

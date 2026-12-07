@@ -6,6 +6,7 @@ use std::{
     fs, io,
     path::Path,
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 /// How a system adds software.
@@ -81,10 +82,33 @@ pub enum Lacks {
     Other,
 }
 
+/// How long a loader has to list what a program needs.
+const LISTS: Duration = Duration::from_secs(90);
+
+/// What `command` says, which is little; it's ended where it goes on for longer than `most`.
+fn output_within(command: &mut Command, most: Duration) -> io::Result<std::process::Output> {
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let until = Instant::now() + most;
+    while child.try_wait()?.is_none() {
+        if Instant::now() > until {
+            let _ = child.kill();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.wait_with_output()
+}
+
 /// What the app's `program` lacks here, asked of the system's own loader, which lists what it would
 /// load and starts nothing.
 pub fn lacks(program: &Path) -> io::Result<Option<Lacks>> {
-    let asked = Command::new(program).env("LD_TRACE_LOADED_OBJECTS", "1").env("LC_ALL", "C").stdin(Stdio::null()).output();
+    // (Where a loader doesn't know that, the program only says its version and ends.)
+    let mut command = Command::new(program);
+    command.arg(kuvo_app_update::ASKED).env("LD_TRACE_LOADED_OBJECTS", "1").env("LC_ALL", "C").stdin(Stdio::null());
+    for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("KUVO_")) {
+        command.env_remove(name);
+    }
+    let asked = output_within(&mut command, LISTS);
     let said = match asked {
         Ok(said) => said,
         // (Its loader isn't here: another C library's system; or it's another processor's.)
@@ -127,6 +151,18 @@ pub fn lacks_words(lacks: &Lacks, packages: Option<Packages>) -> String {
     }
 }
 
+/// The same in a sentence, of a new version that isn't taken for it: for Settings, and for any computer
+/// that reads this one's.
+pub fn lacks_line(lacks: &Lacks, packages: Option<Packages>) -> String {
+    let Lacks::Libraries(names) = lacks else {
+        return "Kuvo’s new version needs a newer Linux than this one.".into();
+    };
+    let (some, them) = if names.len() == 1 { ("a library", "it") } else { ("libraries", "them") };
+    let add = packages.and_then(|packages| names.iter().map(|name| packages.library(name)).collect::<Option<Vec<_>>>().map(|all| packages.add(&all)));
+    let how = add.map_or_else(|| format!("Once you’ve added {them}, Kuvo goes on by itself."), |add| format!("To add {them}: {add}. Kuvo then goes on by itself."));
+    format!("Kuvo’s new version needs {some} this computer doesn’t have: {}. {how}", names.join(", "))
+}
+
 /// What to do for Kuvo to start again after a restart, where this system's cron doesn't run to start
 /// it; none where it does.
 pub fn cron_words(here: &str) -> Option<(String, String)> {
@@ -162,6 +198,11 @@ mod tests {
             assert!(words.ends_with(command) && words.contains("  libxkbcommon-x11.so.0\n"), "{words}");
         }
         assert!(lacks_words(&lacks, Packages::of("ID=gentoo\n")).contains("software manager"));
+        assert_eq!(
+            lacks_line(&lacks, Packages::of("ID=debian\n")),
+            "Kuvo’s new version needs libraries this computer doesn’t have: libxkbcommon-x11.so.0, libvulkan.so.1. To add them: sudo apt install libxkbcommon-x11-0 libvulkan1. Kuvo then goes on by itself."
+        );
+        assert!(lacks_line(&Lacks::Newer, None).contains("newer Linux"));
         // (A library Kuvo has no package for: never half a command.)
         let other = Lacks::Libraries(vec!["libxcb.so.1".into(), "libelse.so.3".into()]);
         assert!(!lacks_words(&other, Some(Packages::Apt)).contains("sudo"));

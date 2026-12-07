@@ -328,6 +328,8 @@ pub struct Workspace {
     /// Each conversation's composer, kept with its draft (and any send on its way) while you're
     /// in another.
     composers: HashMap<String, (Entity<Composer>, Subscription)>,
+    /// What was written in conversations' composers before the app restarted, until each is opened.
+    written_before: std::collections::BTreeMap<String, crate::reopen::Written>,
     /// Where the landing view starts a new session: the newest project's, set as the list is first
     /// read and again as the landing view opens (so it doesn't move while you write), unless one's
     /// been picked.
@@ -698,6 +700,7 @@ impl Workspace {
             open: Open::Landing,
             landing,
             composers: HashMap::new(),
+            written_before: Default::default(),
             landing_place: None,
             landing_picked: false,
             started: HashMap::new(),
@@ -2747,8 +2750,38 @@ impl Workspace {
             composer.set_computer(asked, cx);
             composer.set_session_on(computer, named, cx);
         });
+        if let Some(written) = self.written_before.remove(session) {
+            composer.update(cx, |composer, cx| composer.write_again(&written, cx));
+        }
         self.composers.insert(session.to_owned(), (composer.clone(), subscription));
         composer
+    }
+
+    /// What's written and not sent, by conversation ("" for a new one's), for the app to come back with.
+    pub fn written(&self, cx: &App) -> std::collections::BTreeMap<String, crate::reopen::Written> {
+        let open = self.composers.iter().map(|(session, (composer, _))| (session.as_str(), composer)).chain([("", &self.landing)]);
+        let mut written = self.written_before.clone();
+        written.extend(open.map(|(session, composer)| (session.to_owned(), composer.read(cx).written(cx))));
+        written.retain(|_, written| !written.words.trim().is_empty() || !written.files.is_empty());
+        written
+    }
+
+    /// The composers [`Self::written`] holds the words of.
+    pub(crate) fn carried(&self) -> Vec<gpui::EntityId> {
+        self.composers.values().map(|(composer, _)| composer.entity_id()).chain([self.landing.entity_id()]).collect()
+    }
+
+    /// Puts back what was written before the app restarted: in each conversation as it's opened.
+    pub fn written_before(&mut self, mut written: std::collections::BTreeMap<String, crate::reopen::Written>, cx: &mut Context<Self>) {
+        if let Some(new) = written.remove("") {
+            self.landing.update(cx, |landing, cx| landing.write_again(&new, cx));
+        }
+        for (session, (composer, _)) in &self.composers {
+            if let Some(words) = written.remove(session) {
+                composer.update(cx, |composer, cx| composer.write_again(&words, cx));
+            }
+        }
+        self.written_before = written;
     }
 
     /// A new chat, in no project (the + at Chats): the new session's page, set to start there.

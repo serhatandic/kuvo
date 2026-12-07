@@ -13,9 +13,8 @@ use std::{
 use kuvo_installed_app::{
     App, PROGRAM,
     entry::{self, Entry},
-    links, registry,
-    removal::remove_folder,
-    shortcut, version,
+    links, registry, shortcut, version,
+    versions::{CARRIED_LAUNCHER, NEW, OLD, beside, discard, patiently, remove_folder},
 };
 
 use crate::{
@@ -23,8 +22,6 @@ use crate::{
     system,
 };
 
-/// The launcher, as a version carries it.
-const CARRIED_LAUNCHER: &str = "launcher.exe";
 /// How long the open app has to close once it's asked to.
 const CLOSING: Duration = Duration::from_secs(20);
 /// What's left free beside the app itself: it sets up this PC's Kuvo as it first opens.
@@ -166,7 +163,7 @@ pub fn install(app: &App, payload: &Payload, older: bool, windows: &dyn Windows,
 fn put(app: &App, payload: &Payload, first: bool, changes: &mut Changes, windows: &dyn Windows, follow: &mut dyn Follow) -> Done<()> {
     let making = doing("make Kuvo’s folder");
     changes.make(&app.versions()).map_err(&making)?;
-    finish_interrupted(app).map_err(&making)?;
+    app.finish_interrupted().map_err(&making)?;
     let needed = payload.bytes + if first { ROOM } else { 0 };
     let free = system::free_bytes(app.folder()).map_err(&making)?;
     if free < needed {
@@ -207,10 +204,10 @@ fn put(app: &App, payload: &Payload, first: bool, changes: &mut Changes, windows
     patiently(|| fs::rename(&new, &whole)).map_err(&placing)?;
     changes.made.push(Change::Version(whole.clone()));
     for file in [app.launcher(), app.folder().join("previous"), app.folder().join("current")] {
-        changes.made.push(Change::Rubbish(being_written(&file)));
+        changes.made.push(Change::Rubbish(beside(&file, NEW)));
         changes.file(file).map_err(&placing)?;
     }
-    put_launcher(app, &whole.join(CARRIED_LAUNCHER)).map_err(&placing)?;
+    app.put_launcher(&whole.join(CARRIED_LAUNCHER)).map_err(&placing)?;
     app.select(payload.version, None).map_err(&placing)?;
     follow.at(0.95);
     changes.made.push(Change::Links(windows.links()));
@@ -227,25 +224,6 @@ fn put(app: &App, payload: &Payload, first: bool, changes: &mut Changes, windows
     windows.write_entry(&entry).map_err(doing("add Kuvo to Installed apps"))?;
     follow.at(1.);
     Ok(())
-}
-
-/// Where a file of the app's is written before it takes its place.
-fn being_written(file: &Path) -> PathBuf {
-    let mut name = file.file_name().unwrap_or_default().to_owned();
-    name.push(".new");
-    file.with_file_name(name)
-}
-
-/// The launcher this version carries in the app's own folder, in one step; left alone where it's the
-/// same one.
-fn put_launcher(app: &App, carried: &Path) -> io::Result<()> {
-    if fs::read(app.launcher()).ok() == Some(fs::read(carried)?) {
-        return Ok(());
-    }
-    let new = being_written(&app.launcher());
-    fs::copy(carried, &new)?;
-    fs::File::options().write(true).open(&new)?.sync_all()?;
-    patiently(|| fs::rename(&new, app.launcher()))
 }
 
 /// The app registers its own links, as it does when it opens.
@@ -265,69 +243,6 @@ fn register_links(program: &Path) -> io::Result<()> {
             None => std::thread::sleep(Duration::from_millis(20)),
         }
     }
-}
-
-/// A file that was just written or closed may be held a moment by a virus scan: asked for again
-/// for a few seconds before it's a failure.
-fn patiently<T>(mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    let until = Instant::now() + Duration::from_secs(10);
-    loop {
-        match act() {
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(32) => {
-                if Instant::now() >= until {
-                    return Err(error);
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            done => return done,
-        }
-    }
-}
-
-const NEW: &str = ".new";
-const OLD: &str = ".old";
-const GONE: &str = ".gone";
-
-/// A version's folder under another name, while it's being put there or taken away. A version under
-/// its own name, or set aside (`.old`), is always whole; one that's half there is `.new` or `.gone`.
-fn beside(folder: &Path, what: &str) -> PathBuf {
-    let mut name = folder.file_name().unwrap_or_default().to_owned();
-    name.push(what);
-    folder.with_file_name(name)
-}
-
-/// Takes a whole version away: out of its place in one step, then its files. Where that step can't
-/// be done it's all still there.
-fn discard(version: &Path) -> io::Result<()> {
-    let gone = beside(version, GONE);
-    remove_folder(&gone)?;
-    match patiently(|| fs::rename(version, &gone)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound && !version.exists() => return Ok(()),
-        moved => moved?,
-    }
-    remove_folder(&gone)
-}
-
-/// A setup that was killed (the PC lost power) can leave a version half there, or one set aside with
-/// nothing in its place: the first goes, the second goes back. So does what a removal left.
-fn finish_interrupted(app: &App) -> io::Result<()> {
-    remove_folder(&app.aside())?;
-    for file in [app.launcher(), app.folder().join("previous"), app.folder().join("current")] {
-        match fs::remove_file(being_written(&file)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-    }
-    for left in fs::read_dir(app.versions())? {
-        let left = left?.path();
-        let name = left.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        if let Some(whole) = name.strip_suffix(OLD).map(|whole| left.with_file_name(whole)) {
-            if whole.exists() { discard(&left)? } else { fs::rename(&left, whole)? }
-        } else if name.ends_with(NEW) || name.ends_with(GONE) {
-            remove_folder(&left)?;
-        }
-    }
-    Ok(())
 }
 
 /// Only the version just installed stays, once it's all in place. (What can't go now, the next
@@ -416,7 +331,7 @@ fn put_back(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if fs::read(path).is_ok_and(|now| now == bytes) {
         return Ok(());
     }
-    let new = being_written(path);
+    let new = beside(path, NEW);
     fs::write(&new, bytes)?;
     fs::File::options().write(true).open(&new)?.sync_all()?;
     patiently(|| fs::rename(&new, path))
@@ -433,6 +348,8 @@ fn gone(removed: io::Result<()>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::{cell::{Cell, RefCell}, collections::BTreeMap};
+
+    use kuvo_installed_app::versions::GONE;
 
     use super::*;
 
@@ -635,16 +552,16 @@ mod tests {
             fs::create_dir(&half).unwrap();
             fs::write(half.join("box"), "half").unwrap();
         }
-        fs::write(being_written(&pc.app.launcher()), "half").unwrap();
+        fs::write(beside(&pc.app.launcher(), NEW), "half").unwrap();
         // Between the two renames of a repair: nothing is in its place.
         fs::rename(&whole, beside(&whole, OLD)).unwrap();
         // An older setup doesn't take it for a PC with no Kuvo.
         let older = pc.install(&packed("0.8.0", "older"), false).unwrap_err();
         assert!(matches!(older.failure, Failure::Newer(there) if there == "0.8.1"));
-        finish_interrupted(&pc.app).unwrap();
+        pc.app.finish_interrupted().unwrap();
         assert_eq!(fs::read_to_string(pc.app.opens().unwrap()).unwrap(), "0.8.1 installed");
         assert_eq!(fs::read_dir(pc.app.versions()).unwrap().count(), 1);
-        assert!(!being_written(&pc.app.launcher()).exists());
+        assert!(!beside(&pc.app.launcher(), NEW).exists());
         pc.install(&packed("0.8.0", "older"), true).unwrap();
         assert_eq!(fs::read_to_string(pc.app.opens().unwrap()).unwrap(), "0.8.0 older");
     }

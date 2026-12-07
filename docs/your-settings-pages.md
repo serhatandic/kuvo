@@ -4,8 +4,8 @@ Your settings are the desktop app's own, on one device (Settings' left side, "Yo
 computer's settings belong to its box (`kuvo/settings/<id>`, drawn by `described.rs`): never put one
 of those here. All paths are in `gpui/kuvo/src`.
 
-1. **The list entry**: `settings/rows.rs`. Move the page's `listed(...)` line from `YOURS_LATER` to
-   `YOURS` (keep its id, icon and search keywords; add words people would search for).
+1. **The list entry**: `settings/rows.rs`. Add the page's `listed(...)` line to `YOURS` (its id, icon and
+   search keywords: add words people would search for).
 2. **The store keys**: `yours/mod.rs`. One typed struct per page, `#[serde(default)]`, with its
    defaults. Add it as a field of `Yours`, read it in `Store::read` (`page(&value, "<id>")`) and
    write it in `Store::write` (the `pages` list): one JSON object per page, keyed by its id. Add a

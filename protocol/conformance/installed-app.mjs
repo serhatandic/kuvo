@@ -1,0 +1,198 @@
+// A computer that has the installed app of Windows or Linux, and the releases it's offered: for
+// app-updates.test.mjs, whose app is a stand-in, and app-updates-real.test.mjs, whose app is a built one.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import fs from "node:fs";
+import { createServer } from "node:http";
+import path from "node:path";
+import { gzipSync } from "node:zlib";
+
+import { boxBinary, boxCommand, readJSON, request, until, windowsRuntimeFiles, write } from "./adapter.mjs";
+import { bench } from "./bench.mjs";
+import { claudeEnvironment, stopFixtureHolders, stopPids } from "./claude.mjs";
+import { digest, encode, envelope, keypair, releaseProgram, target } from "./install-media.mjs";
+
+export const windows = process.platform === "win32";
+export const exe = windows ? ".exe" : "";
+export const program = `kuvo${exe}`, carriedLauncher = `launcher${exe}`;
+const engine = "2.2.6";
+const root = new URL("../../", import.meta.url);
+
+// MARK: What a release is
+
+/** An archive of `files` ({name: bytes}), each a plain file, as a release's are. */
+export function tar(files) {
+  const blocks = [];
+  for (const [name, bytes] of Object.entries(files)) {
+    const header = Buffer.alloc(512);
+    header.write(name, 0);
+    header.write("0000755\0" + "0000000\0" + "0000000\0" + bytes.length.toString(8).padStart(11, "0") + "\0" + "00000000000\0" + "        " + "0", 100);
+    header.write("ustar\0" + "00", 257);
+    header.write([...header].reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, "0") + "\0 ", 148);
+    blocks.push(header, bytes, Buffer.alloc((512 - bytes.length % 512) % 512));
+  }
+  return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]), { level: 1 });
+}
+
+const packs = new Map();
+/** The box's pack of `version`: the box under test (or `binary`), named as that release. */
+export function boxPack(version, binary = boxBinary()) {
+  if (!packs.has(version) || packs.get(version).binary !== binary.file) {
+    const files = { [`bin/kuvo-box${exe}`]: fs.readFileSync(releaseProgram(binary)), "bin/box-version": Buffer.from(version + "\n"),
+      ...Object.fromEntries(Object.entries(windowsRuntimeFiles(binary)).map(([name, bytes]) => [name.startsWith("bin/") ? name : `bin/${name}`, Buffer.from(bytes)])) };
+    const record = encode({ kuvo: "box/1", version, launch: "rust", engine, files: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, digest(bytes)])) });
+    packs.set(version, { binary: binary.file, files: { "box.json": record, ...files }, bytes: tar({ "box.json": record, ...files }) });
+  }
+  return packs.get(version);
+}
+
+/** The app's files in `version`, which opens as `opens` says (`stays`, `crashes`, `lies`, `fails`). Built
+ *  ones are taken from KUVO_CONFORMANCE_APPS/<version>, where that version's are there. */
+export function appFiles(version, opens = "stays") {
+  const built = process.env.KUVO_CONFORMANCE_APPS && path.join(process.env.KUVO_CONFORMANCE_APPS, version);
+  if (built && fs.existsSync(built)) return Object.fromEntries(fs.readdirSync(built).map(name => [name, fs.readFileSync(path.join(built, name))]));
+  const standIn = process.env.KUVO_CONFORMANCE_APP_BIN;
+  assert.ok(standIn, "Set KUVO_CONFORMANCE_APP_BIN to the built kuvo-app-stand-in.");
+  return {
+    [program]: Buffer.concat([fs.readFileSync(standIn), Buffer.from(`\nstand-in ${version} ${opens}\n`)]),
+    [carriedLauncher]: windows ? Buffer.from(`launcher ${version}`) : Buffer.concat([fs.readFileSync(new URL("box/crates/kuvo_installed_app/src/linux/launcher.sh", root)), Buffer.from(`# ${version}\n`)]),
+    ...(windows ? {} : { "kuvo.png": Buffer.from("a picture"), "kuvo-install": fs.readFileSync(new URL("box/resources/install/kuvo-install", root)) }),
+  };
+}
+
+/** GitHub's stand-in: what it's told to have, what it was asked for, and how it misbehaves. */
+export async function releases(t) {
+  const files = new Map(), asked = [];
+  const faults = new Map();
+  const server = createServer((req, res) => {
+    const bytes = files.get(req.url);
+    asked.push({ url: req.url, range: req.headers.range });
+    if (!bytes) return res.writeHead(404).end();
+    const from = Number(/^bytes=(\d+)-$/.exec(req.headers.range ?? "")?.[1] ?? 0);
+    const fault = faults.get(req.url);
+    if (fault?.status) return res.writeHead(fault.status).end();
+    if (fault?.page) return res.writeHead(200, { "content-type": "text/html" }).end(fault.page);
+    const sent = bytes.subarray(from);
+    res.writeHead(from ? 206 : 200, { "content-length": sent.length, ...(from ? { "content-range": `bytes ${from}-${bytes.length - 1}/${bytes.length}` } : {}) });
+    if (fault?.cutAfter !== undefined) {
+      faults.delete(req.url);
+      return res.write(sent.subarray(0, fault.cutAfter), () => res.socket.destroySoon());
+    }
+    if (fault?.holdAfter !== undefined) return res.write(sent.subarray(0, fault.holdAfter));
+    res.end(sent);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  return { url, files, asked, faults, times: name => asked.filter(one => one.url === name).length };
+}
+
+// MARK: A computer with the app
+
+/** A computer whose Kuvo runs `version` with its own keeper, and has the app of `version` installed. */
+export async function computer(t, { version = "0.8.0", app: installed = version, agents = false, binary = boxBinary(), env: more = {} } = {}) {
+  // (Before the bench's own, which takes the folder away: on Windows nothing in it may be open by then.)
+  let ends = () => {};
+  t.after(() => ends());
+  const { computer: make, relay } = await bench(t);
+  const here = await make("App updates");
+  const home = path.join(here.env.HOME, ".kuvo-code");
+  fs.renameSync(here.home, home);
+  const run = path.join(home, "run");
+  const folder = path.join(here.env.HOME, "Programs", "Kuvo");
+  const key = keypair(), feed = await releases(t);
+  const own = boxPack(version, binary), hash = digest(own.bytes);
+  const pack = of => ({ url: `${feed.url}/box-${of}.tar.gz`, sha256: digest(boxPack(of, of === version ? binary : undefined).bytes) });
+  const signed = (version, apps, switchAt = new Date(0).toISOString()) => encode(envelope({ kuvo: "box/1", version, engine, spreads: true, launch: "rust", switchAt,
+    pack: pack(version), packs: { [target]: pack(version) }, ...(apps ? { apps: { [target]: apps } } : {}) }, key));
+  // The release it runs, as its keeper left it.
+  const release = `versions/${version}-${hash.slice(0, 12)}`;
+  for (const [name, bytes] of Object.entries(own.files)) write(path.join(home, release, name), bytes, { mode: 0o700 });
+  fs.mkdirSync(path.join(home, release, "bin/opencode-plugins"), { recursive: true });
+  write(path.join(home, release, "pack"), own.bytes);
+  write(path.join(home, release, "boxes.json"), signed(version));
+  write(path.join(home, "active-release"), `${release}/bin\n`);
+  write(path.join(home, "folder-version.json"), '{"version":23}\n');
+  const app = {
+    folder,
+    versions: () => fs.existsSync(path.join(folder, "versions")) ? fs.readdirSync(path.join(folder, "versions")).sort() : [],
+    current: () => fs.existsSync(path.join(folder, "current")) ? fs.readFileSync(path.join(folder, "current"), "utf8").trim() : undefined,
+    previous: () => fs.existsSync(path.join(folder, "previous")) ? fs.readFileSync(path.join(folder, "previous"), "utf8").trim() : undefined,
+    launcher: () => fs.readFileSync(path.join(folder, windows ? "Kuvo.exe" : "kuvo")),
+    journal: () => fs.existsSync(path.join(folder, "update.json")) ? readJSON(path.join(folder, "update.json")) : {},
+    /** As a setup puts a version there. */
+    put(version, opens) {
+      const files = appFiles(version, opens);
+      for (const [name, bytes] of Object.entries(files)) write(path.join(folder, "versions", `v_${version}`, name), bytes, { mode: 0o700 });
+      write(path.join(folder, windows ? "Kuvo.exe" : "kuvo"), files[carriedLauncher], { mode: 0o700 });
+      if (!windows) write(path.join(folder, ".kuvo-desktop-install"), path.join(here.env.HOME, ".local/share"));
+      fs.rmSync(path.join(folder, "previous"), { force: true });
+      write(path.join(folder, "current"), `v_${version}\n`);
+    },
+  };
+  if (installed) app.put(installed);
+  const env = { ...(agents ? claudeEnvironment(binary, home, here.env, { turns: true }) : here.env), KUVO_SANDBOX: "off",
+    KUVO_TEST_RELEASE_FEED: `${feed.url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_APP_FOLDER: folder,
+    KUVO_TEST_APP_PROVES: "4000", KUVO_TEST_APP_RETRIES: "600000", KUVO_TEST_APP_SETTLES: "0", ...more, HOME: here.env.HOME, KUVO_HOME: home };
+  let keeper;
+  const residents = new Set(), opened = [], logs = [];
+  const start = () => { keeper = boxCommand(binary, home, env, relay, ["keep"], {}, "pipe"); };
+  const log = () => [...logs, keeper?.log(), JSON.stringify(app.journal()), app.versions().join(" "), ...["update.json", "keeper.log"].map(name => {
+    const file = path.join(run, name);
+    return fs.existsSync(file) ? `${name}: ${fs.readFileSync(file, "utf8").slice(-3000)}` : "";
+  })].join("\n");
+  const on = async version => until(async () => {
+    try {
+      const record = readJSON(path.join(run, "serve.json"));
+      const said = await request(record, "GET", "kuvo/update");
+      if (said.status !== 200 || said.json.version !== version || fs.existsSync(path.join(run, "previous"))) return false;
+      residents.add(record.pid);
+      return record;
+    } catch { return false; }
+  }, () => `Kuvo ${version} should run and be confirmed\n${log()}`, 120000, 50);
+  /** The power goes: everything of Kuvo's is gone at once. The app's own windows stay, as a test's. */
+  const powerGoes = async () => {
+    for (const pid of [keeper.child.pid, readJSON(path.join(run, "serve.json")).pid]) { try { process.kill(pid, "SIGKILL"); } catch {} }
+    await keeper.exited;
+    logs.push(keeper.log());
+  };
+  /** Opens the app as its launcher does; it's read from the same files. */
+  const open = (which = app.current()) => {
+    const program_ = path.join(folder, "versions", which, program);
+    const child = spawn(program_, [], { stdio: ["pipe", "pipe", "inherit"], env: here.env });
+    const exited = once(child, "exit");
+    const one = { pid: child.pid, version: which.slice(2), exited, ended: () => child.exitCode !== null || child.signalCode !== null,
+      began: () => once(child.stdout, "data"), close: async () => { child.stdin.end(); await exited; } };
+    opened.push(child);
+    return one;
+  };
+  const say = async (record, one) => request(record, "POST", "kuvo/box/app", { version: one.version, process: one.pid }, { "x-kuvo-from": "app" });
+  const offer = (version, { opens, files = appFiles(version, opens), bytes = tar(files), apps, switchAt } = {}) => {
+    const unpacked = Object.values(files).reduce((sum, file) => sum + file.length, 0);
+    feed.files.set(`/box-${version}.tar.gz`, boxPack(version).bytes);
+    feed.files.set(`/app-${version}.tar.gz`, bytes);
+    feed.files.set("/boxes.json", signed(version, apps === undefined ? { url: `${feed.url}/app-${version}.tar.gz`, sha256: digest(bytes), size: bytes.length, unpacked } : apps, switchAt));
+  };
+  const look = () => write(path.join(run, "keeper-check-now"), "");
+  ends = async () => {
+    write(path.join(run, "off"), "");
+    for (const child of opened) {
+      if (child.exitCode !== null || child.signalCode !== null) continue;
+      child.kill("SIGKILL");
+      await once(child, "exit");
+    }
+    await keeper?.stop();
+    await stopPids([...residents]);
+    await stopFixtureHolders(home);
+  };
+  start();
+  await on(version);
+  return { home, run, env, app, feed, offer, look, on, open, say, start, powerGoes, log, signed, relay,
+    app_: async record => (await request(record, "GET", "kuvo/box/app")).json?.update,
+    becomes: (version, why = "") => until(() => app.current() === `v_${version}`, () => `the app should open as ${version} ${why}\n${log()}`, 60000) };
+}
+
+export const settled = (pc, why) => until(() => !pc.app.previous() && !pc.app.journal().trial, () => `${why}\n${pc.log()}`, 30000);
+

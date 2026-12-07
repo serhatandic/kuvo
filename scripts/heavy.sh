@@ -61,7 +61,7 @@
 # as it ran, so one in an older checkout couldn't start beside it): kinds run side by side.
 #
 #   scripts/heavy.sh --holds <kind>   whether this runs inside such a job already (exit 0), for
-#                                     a script that takes its turn itself (scripts/test-app.sh)
+#                                     a script that takes its turn itself
 #
 #   KUVO_HEAVY_PRIORITY=high  go before the normal jobs waiting in line (normal, the default)
 #   KUVO_HEAVY_WAIT=0   don't wait: say what it would wait for (a job running, or one in line before
@@ -91,7 +91,7 @@
 # heavy.sh exits 124. The clock starts when the command does: not while it waits in line for its
 # slot (for as long as that takes), nor while it waits for room on the Mac. Generous, per kind: mac 45
 # minutes, mac-build 90 (a build, a package's tests), box 40 (the
-# box's and the bridge's suites, which may go together), rust and rust-box 90, pc 60, lokum 30.
+# box's suites), rust and rust-box 90, pc 60, lokum 30.
 #
 #   KUVO_HEAVY_LIMIT    this job's limit instead: 90m, 600s, 2h, or plain minutes; 0 for none
 #

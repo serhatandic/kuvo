@@ -14,7 +14,9 @@ export KUVO_APP_VERSION="$version"
 if [[ ! -f "$source/.commit" || $(cat "$source/.commit") != "$commit" ]]; then
     rm -rf -- "$source"
     mkdir -p "$source"
-    tar -xzf "$windows_base/source.tar.gz" -C "$source"
+    # (-m: as new as now. With their commit's time, what changed since the last commit built here may be
+    # older than that build, and Cargo would keep the old one's.)
+    tar -xmzf "$windows_base/source.tar.gz" -C "$source"
     printf '%s\n' "$commit" > "$source/.commit"
 fi
 cd "$source/gpui"

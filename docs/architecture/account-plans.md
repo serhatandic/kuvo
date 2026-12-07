@@ -11,8 +11,7 @@ a normal Computers announcement includes it.
 A release resident talks to the live service at `https://api.kuvo.run`. A debug resident talks to
 nothing, except a loopback service (`http://127.0.0.1` only) named by `KUVO_TEST_ACCOUNT_URL` from a
 scratch home. While the service's sales are paused (`sales: paused` in availability), nothing can be
-bought, the licence included; clients show the prices as not on sale yet and keep the waitlist. The account routes are implemented by the Rust resident only;
-the TypeScript implementation remains unchanged.
+bought, the licence included; clients show the prices as not on sale yet and keep the waitlist.
 
 ## App routes
 
@@ -102,32 +101,11 @@ the subscription snapshot does not hold up the ordinary local/peer inventory, an
 failures retain its last successful value. A device that is signed out does not cause an automatic
 purchase or a request to sign in.
 
-## Service work to wire later
+## Tests
 
-The current `account/src/app.ts` supplies the existing sign-in, sessions, availability, holds
-creation/release, subscriptions, portal, licence and waitlist routes. The stand-in supplies the
-additional agreed fields/behaviours needed by the selected screens:
-
-- availability's sizes and sandboxLimit, and subscription name, region, computerKey and lifecycle;
-- GET /v1/holds/:id for checkout status, including a licence checkout's requestId, and cancellation of
-  that pending licence checkout;
-- cancelling the separately paid work licence once an included plan has been paid;
-- provisioning/joining, actual compute sizes, renewal failure and pausing, and checkout browser-return
-  wiring.
-
-The stand-in provisions and pays only when a scenario explicitly advances its fixture. No card,
-real account or live provisioning is involved.
-
-## Scenario proof
-
-Build the resident and run the local account scenario (the fixture supplies the loopback URL):
-
-```sh
-scripts/cargo-box.sh build -p kuvo-box
-KUVO_BOX_BIN=box/target/debug/kuvo-box scripts/heavy.sh box node --test protocol/conformance/account-plans.test.mjs
-```
-
-Set `KUVO_TEST_OLDER_ACCOUNT_BOX` to a previously built Rust resident that does not advertise
-`account.plans` to additionally test fallback ownership and transfer on its upgrade. The new routes
-are deliberately not added to the frozen TypeScript resident; the shared shape additions are
+`protocol/conformance/account-plans.test.mjs` runs against a local stand-in account service (the
+fixture supplies the loopback URL); it provisions and pays only when a scenario advances its
+fixture, so no card, real account or live provisioning is involved. Set
+`KUVO_TEST_OLDER_ACCOUNT_BOX` to a previously built resident that does not advertise
+`account.plans` to also test fallback ownership and transfer on its upgrade. The new routes are
 optional on old Computers answers.

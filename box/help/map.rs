@@ -809,6 +809,16 @@ impl Scanner<'_> {
     }
 }
 
+/// Whether a condition holds only where the app's updates come by themselves (`facts.automatic`), or only
+/// where they don't.
+fn automatic(condition: &Expr) -> Option<bool> {
+    match condition {
+        Expr::Binary(both) if matches!(both.op, syn::BinOp::And(_)) => automatic(&both.left).or_else(|| automatic(&both.right)),
+        Expr::Unary(not) if matches!(not.op, syn::UnOp::Not(_)) => automatic(&not.expr).map(|automatic| !automatic),
+        Expr::Field(field) if matches!(&field.member, syn::Member::Named(name) if name == "automatic") => Some(true),
+        _ => None,
+    }
+}
 fn cfg_condition(e: &Expr) -> Option<Meta> {
     let Expr::Macro(m) = e else { return None };
     if !m.mac.path.is_ident("cfg") {
@@ -898,17 +908,21 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         self.function(node.sig.ident.to_string(), &node.attrs, &node.block);
     }
     fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
-        // Only Sparkle's release build can supply app update controls. The other
-        // platforms draw the same settings page but don't have a desktop updater.
-        let updater_gate = self.source.ends_with("/settings/rows.rs")
-            && self.function == "updates"
-            && matches!(&*node.cond, Expr::MethodCall(call) if call.method == "updates")
-            || self.source.ends_with("/app_menu.rs")
-                && matches!(self.function.as_str(), "menus_for" | "title_bar_items")
-                && matches!(&*node.cond, Expr::Path(path) if path.path.is_ident("updates"));
-        if updater_gate {
+        // What's chosen about the app's updates is Sparkle's, on a Mac; elsewhere they come with the
+        // computer's own Kuvo (`automatic`), and only the page says so, not the menu.
+        let in_menu = self.source.ends_with("/app_menu.rs")
+            && matches!(self.function.as_str(), "menus_for" | "title_bar_items")
+            && matches!(&*node.cond, Expr::Path(path) if path.path.is_ident("updates"));
+        let automatic = if in_menu {
+            Some(false)
+        } else if self.source.ends_with("/settings/rows.rs") && self.function == "updates" {
+            automatic(&node.cond)
+        } else {
+            None
+        };
+        if let Some(automatic) = automatic {
             let old = self.platforms.clone();
-            self.platforms.retain(|system| *system == "mac");
+            self.platforms.retain(|system| (*system == "mac") != automatic);
             self.visit_block(&node.then_branch);
             self.platforms = old;
             if let Some((_, other)) = &node.else_branch {

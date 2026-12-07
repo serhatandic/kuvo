@@ -11,8 +11,11 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use super::{CARRIED_LAUNCHER, Command, Entries, MARK, PICTURE, RELEASE};
-use crate::{App, CURRENT, PREVIOUS, PROGRAM, version};
+use super::{Command, Entries};
+use crate::{
+    App, CURRENT, PREVIOUS, PROGRAM, version,
+    versions::{CARRIED_LAUNCHER, MARK, NEW, OLD, PICTURE, RELEASE, beside, discard},
+};
 
 /// Why it isn't installed. What was there before is there still.
 #[derive(Debug)]
@@ -64,7 +67,7 @@ pub fn put(app: &App, entries: &Entries, release: &Path, version: &str, unversio
         fs::create_dir_all(app.folder()).and_then(|()| mark()).map_err(&making)?;
     }
     fs::create_dir_all(app.versions()).map_err(&making)?;
-    finish_interrupted(app).map_err(&making)?;
+    app.finish_interrupted().map_err(&making)?;
 
     let whole = app.version_folder(version);
     let new = beside(&whole, NEW);
@@ -107,16 +110,9 @@ impl App {
     /// Takes away what this version replaced: the other versions, and what an app from before
     /// versions left. One that's still open stays whole, and goes the next time.
     pub fn tidy(&self) {
-        let open: Vec<PathBuf> = self.running().into_iter().filter_map(|(_, program)| program.parent().map(Path::to_owned)).collect();
-        let keeps = [self.current(), self.previous()].map(|version| version.map(|version| self.version_folder(&version)));
-        let folder = self.versions().canonicalize().unwrap_or_else(|_| self.versions());
-        for other in fs::read_dir(self.versions()).into_iter().flatten().flatten() {
-            let path = other.path();
-            if !keeps.contains(&Some(path.clone())) && !open.contains(&folder.join(other.file_name())) {
-                let _ = discard(&path);
-            }
-        }
-        if self.current().is_some() && !open.iter().any(|program| Some(program.as_path()) == folder.parent()) {
+        self.tidy_versions();
+        let folder = self.folder.canonicalize().unwrap_or_else(|_| self.folder.clone());
+        if self.current().is_some() && !self.running().iter().any(|(_, program)| program.parent() == Some(&folder)) {
             let _ = fs::remove_dir_all(self.folder.join(RELEASE));
             for file in [PICTURE, "install.sh"] {
                 let _ = fs::remove_file(self.folder.join(file));
@@ -173,7 +169,7 @@ impl Drop for Undo<'_> {
         if let Some((kept, whole)) = &self.aside {
             let _ = fs::rename(kept, whole);
         }
-        let _ = finish_interrupted(self.app);
+        let _ = self.app.finish_interrupted();
     }
 }
 
@@ -240,55 +236,4 @@ fn write_beside(path: &Path, bytes: &[u8], mode: u32) -> io::Result<PathBuf> {
 
 fn sync_folder(folder: &Path) -> io::Result<()> {
     File::open(folder)?.sync_all()
-}
-
-const NEW: &str = ".new";
-const OLD: &str = ".old";
-const GONE: &str = ".gone";
-
-/// A path under another name, while what's there is being put there or taken away. A version under
-/// its own name, or set aside (`.old`), is always whole; one that's half there is `.new` or `.gone`.
-fn beside(path: &Path, what: &str) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_owned();
-    name.push(what);
-    path.with_file_name(name)
-}
-
-/// Takes a whole version away: out of its place in one step, then its files.
-fn discard(version: &Path) -> io::Result<()> {
-    let gone = beside(version, GONE);
-    remove_folder(&gone)?;
-    match fs::rename(version, &gone) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        moved => moved.and_then(|()| remove_folder(&gone)),
-    }
-}
-
-pub(super) fn remove_folder(folder: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(folder) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        done => done,
-    }
-}
-
-/// An install that was killed can leave a version half there, or one set aside with nothing in its
-/// place: the first goes, the second goes back. So does what a removal left.
-fn finish_interrupted(app: &App) -> io::Result<()> {
-    remove_folder(&app.aside())?;
-    for file in [app.launcher(), app.folder().join(CURRENT), app.folder().join(PREVIOUS), app.folder().join(MARK)] {
-        match fs::remove_file(beside(&file, NEW)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-    }
-    for left in fs::read_dir(app.versions())? {
-        let left = left?.path();
-        let name = left.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        if let Some(whole) = name.strip_suffix(OLD).map(|whole| left.with_file_name(whole)) {
-            if whole.exists() { discard(&left)? } else { fs::rename(&left, whole)? }
-        } else if name.ends_with(NEW) || name.ends_with(GONE) {
-            remove_folder(&left)?;
-        }
-    }
-    Ok(())
 }

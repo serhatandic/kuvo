@@ -1,6 +1,6 @@
 # Kuvo's GPUI client
 
-Kuvo Code's current macOS desktop app. The box owns behavior. GPUI reads its
+Kuvo Code's current desktop app, for macOS, Linux and Windows. The box owns behavior. GPUI reads its
 facts and sends actions through its routes. See [How Kuvo works](../docs/architecture/how-kuvo-works.md).
 
 - `kuvo/`: the app (binary `kuvo`, named Kuvo): the sidebar, a conversation, the composer and the

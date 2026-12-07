@@ -14,9 +14,9 @@
   <img src="docs/images/screenshot-light.webp" alt="Kuvo Code with bots, a group chat, chats and a project in the sidebar, and a finished session beside the changes it made" width="100%">
 </picture>
 
-Kuvo Code is a native macOS harness for coding agents that works with any
-model. Its engine is [opencode](https://github.com/anomalyco/opencode),
-unmodified. The GPUI desktop app in `gpui/` brings together sessions by
+Kuvo Code is a native harness for coding agents that works with any
+model, on macOS, Linux and Windows. [opencode](https://github.com/anomalyco/opencode),
+unmodified, is one of its coding agents. The GPUI desktop app in `gpui/` brings together sessions by
 project, Git changes you can inspect, and a side
 panel with files, terminals and a browser the agent can use too.
 
@@ -60,12 +60,13 @@ or start with free models that need no account.
 
 ## Getting started
 
-Kuvo Code needs a Mac with Apple silicon and macOS 26 or later.
+On a Mac, Kuvo Code needs Apple silicon and macOS 26 or later. Linux and Windows
+have their own installers ([Linux](docs/architecture/linux-app.md),
+[Windows](docs/architecture/windows-app.md)).
 
 1. Use the current maintainer build or [build from source](#build-from-source).
    The first GPUI release is still in [release verification](docs/releases.md).
-2. Open the packaged app. It installs the local box and verifies the engine
-   download before it runs.
+2. Open the packaged app. It installs the local box.
 3. Open **Accounts** (⇧⌘K) to sign in or add an API key, or start with the
    free models.
 4. Open a project folder (⌘O) and tell the agent what to build. It can read,
@@ -77,22 +78,20 @@ side panel and the usage menu.
 
 ## How it works
 
-- **The engine is opencode itself**: the official, signed `@opencode/cli`
-  binary, unmodified. Kuvo Code downloads the version it's written against,
-  checks its checksum and its code signature, and keeps it in
-  the box’s `~/.kuvo-code/engine` directory.
-- **A private server runs in the background**, `opencode serve --stdio --port 0`
-  with a random password. Kuvo Helper starts the local box, whose keeper runs the
-  engine and the coding agents' bridge even when the app is closed. The desktop
-  app connects to the box and follows its event stream to show live transcripts.
-- **Every computer runs the same box.** Its engine versions, sessions,
+- **opencode is one coding agent**, unmodified: the computer's own install,
+  which the box runs through its server when a conversation needs it.
+- **A box runs in the background** on every computer. On a Mac, Kuvo Helper
+  starts it; its keeper runs the coding agents even when the app is closed. The
+  desktop app connects to the box and follows its event stream to show live
+  transcripts.
+- **Every computer runs the same box.** Its sessions,
   settings, agents and browser live in `~/.kuvo-code`. On macOS, Kuvo
   Helper provides Keychain access. Linux keeps vault secrets encrypted in
   the box home. The legacy Application Support box is a 0.7 import source.
-- **Claude Code, Codex, Cursor, Grok and Antigravity** run beside opencode
-  through the box's agents bridge. Sign in on the computer where they run.
+- **Claude Code, Codex, Cursor, Grok and Antigravity** run beside opencode,
+  each as its maker built it. Sign in on the computer where they run.
   A conversation can hand over to another agent.
-- **Remote access** uses paired relay or addressed SSH. Boxes exchange
+- **Remote access** uses the paired relay; SSH is only for adding a computer. Boxes exchange
   end-to-end encrypted peer messages without the desktop. Their sessions,
   scheduled wake-ups and group chats keep running with the desktop closed.
 - **The agent's browser** is Chrome for Testing on its box. The box installs

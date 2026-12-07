@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use crate::{
     Release, SELECTOR,
-    manifest::{ReleaseRef, SignedRelease, local_target},
+    manifest::{AppPack, ReleaseRef, SignedRelease, local_target},
     prepare_command::version_order,
     read_record, read_state, retirement, staging, update_status,
 };
@@ -132,6 +132,24 @@ impl Candidate {
 
     pub fn pack_digest(&self, target: &str) -> Option<&str> {
         Some(self.signed.pack_for(target).ok()?.sha256.as_str())
+    }
+
+    /// The desktop app's pack for this computer, where the release has one.
+    pub fn app(&self) -> Option<AppPack> {
+        self.signed.app_for(local_target().ok()?)
+    }
+
+    /// This computer's own pack of this release as it's kept here, checked against its signed
+    /// manifest, and the name it's published under; none where it isn't kept here.
+    pub fn held(&self, home: &Home, keys: &[String]) -> io::Result<Option<(File, String)>> {
+        let local = self.local()?;
+        let name = self.signed.pack_for(local_target()?)?.filename()?;
+        let Some(mut held) = HeldPack::find(home, keys, &local.version, Some(&local.sha256))?
+        else {
+            return Ok(None);
+        };
+        staging::verify_pack(&mut held.file, &local.sha256)?;
+        Ok(Some((held.file, name)))
     }
 
     pub fn local(&self) -> io::Result<ReleaseRef> {
@@ -1045,6 +1063,43 @@ mod tests {
         assert_eq!(pins.len(), 2);
         let fixture = STANDARD.encode(SigningKey::from_bytes(&[10; 32]).verifying_key().as_bytes());
         assert_eq!(update_keys(Some(&fixture)), vec![fixture]);
+    }
+
+    #[test]
+    fn a_release_names_the_app_for_each_target_and_one_it_cant_name_never_stops_the_box() {
+        let signer = SigningKey::from_bytes(&[7; 32]);
+        let key = [STANDARD.encode(signer.verifying_key().as_bytes())];
+        let here = crate::manifest::local_target().unwrap();
+        let release = |apps: Option<Value>| {
+            let mut body = json!({"kuvo": "box/1", "version": "0.8.1", "engine": "2.2.6", "spreads": true,
+                "launch": "rust", "pack": pack("box"), "packs": {here: pack(here)}});
+            if let Some(apps) = apps {
+                body["apps"] = apps;
+            }
+            Candidate::verify(signed(&signer, &body), &key).expect("the box takes it")
+        };
+        let app = json!({"url": "https://example.invalid/app.tar.gz", "sha256": "cd".repeat(32), "size": 31_000_000, "unpacked": 58_000_000});
+        let taken = release(Some(json!({here: app}))).app().expect("its app");
+        assert_eq!((taken.sha256, taken.size), ("cd".repeat(32), 31_000_000));
+        assert_eq!(release(None).app(), None, "a release from before apps");
+        assert_eq!(release(Some(json!({"another-target": app}))).app(), None);
+        let with = |field: &str, value: Value| {
+            let mut app = app.clone();
+            app[field] = value;
+            json!({here: app})
+        };
+        for wrong in [
+            json!("apps"),
+            json!({here: "app"}),
+            with("sha256", json!("short")),
+            with("size", json!(0)),
+            with("size", json!(u64::MAX)),
+            with("size", json!("31")),
+            with("unpacked", json!(0)),
+            with("url", json!("file:///etc/passwd")),
+        ] {
+            assert_eq!(release(Some(wrong.clone())).app(), None, "{wrong}");
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@
   "about": "What agents ask for while they browse (kuvo/asks), group chats (kuvo/groups) and the coding agents (kuvo/agents/…, kuvo/sessions/<id>/agents), as each box answers for its own.",
   "retired": {
     "kuvo/named": "No desktop caller; the merged lists supply mentions.",
-    "group chats while the coding agents' bridge isn't running": "Groups belong to the resident, not a separate bridge (rust-box.md, section 5).",
+    "group chats while the coding agents' bridge isn't running": "Groups belong to the resident, not a separate bridge.",
     "the coding agents' routes while their bridge isn't running": "There is no separately restartable bridge.",
     "carrying a conversation on with the coding agents: what can't be is said": "The old kuvo/sessions/:id/agents conversion route has no desktop caller; native agent carrying is covered by the row 4.6 scenarios."
   },

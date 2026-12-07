@@ -3,7 +3,8 @@
 # For Windows with its box release, that's the app's folder (a zip) and KuvoSetup-x64.exe or
 # KuvoSetup-arm64.exe, the setup people download. For Linux, it's Kuvo-linux-x86_64.tar.gz or
 # Kuvo-linux-aarch64.tar.gz; and once both are in the output folder, built from one commit and
-# carrying one release, the install.sh that downloads them (scripts/linux-installer.py).
+# carrying one release, the install.sh that downloads them (scripts/linux-installer.py). For each, also
+# the pack installed apps are updated from, app-<version>-<target>.tar.gz (scripts/app-pack.mjs).
 set -euo pipefail
 export COPYFILE_DISABLE=1
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -113,6 +114,9 @@ else
     (cd "$work" && zip -qr "$name.$ext" kuvo)
 fi
 mv "$work/$name.$ext" "$out/$name.$ext"
+# What an installed app becomes this version from: named in the signed manifest by `sign-box.mjs --apps`.
+pack=$(node "$here/app-pack.mjs" "$pack_target" "$version" "$work/kuvo" "$out" "$commit")
+wc -c "$pack" | tee -a "$log"
 # What a person downloads on Linux, as it's published: the same archive, and the script for it.
 if [[ "$target" == linux-* ]]; then
     case "$target" in linux-x64) processor=x86_64 other=aarch64 ;; *) processor=aarch64 other=x86_64 ;; esac

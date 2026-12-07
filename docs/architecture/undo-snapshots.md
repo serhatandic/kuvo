@@ -42,3 +42,9 @@ When files are no longer kept, stage still records the conversation cutoff,
 leaves files alone and returns the warning and availability flags. A staged
 file revert pins the store while restoring; Redo cannot silently claim success
 if its saved tree has expired. Requests go to the conversation's own computer.
+
+## Rules for restore and worktrees
+
+- A restore never replays work: schedules come back paused, and pending spools and agent inboxes stay held for the user to keep or discard, so a restored copy never answers or runs twice.
+- A restored Work Queue item that a newer departure receipt (here or on another computer) says was handed off stays held with its files; a backup must never reactivate a handed-off item.
+- A worktree's checkout is kept while any session runs in it (held native turns count as busy). When its last conversation is archived, staged and unstaged edits are kept as one commit from a private temporary index under `refs/kuvo/worktrees`; Restore leaves files unstaged, and deleting the last conversation drops the ref.

@@ -323,11 +323,11 @@
     },
     "GET kuvo/box/app": {
       "area": "box",
-      "description": "This Mac's desktop app as its box knows it: where it is, whether it's open or updating."
+      "description": "This computer's desktop app as its box knows it: where a Mac's is, whether it's open or updating; on Windows and Linux, how its update stands (`update`)."
     },
     "POST kuvo/box/app": {
       "area": "box",
-      "description": "The desktop app registers itself and its version with this Mac's box."
+      "description": "The desktop app registers itself and its version with its computer's box. On Windows and Linux it says so (`version`, `process`) once its window is drawn, which proves a new version."
     },
     "POST kuvo/box/app/open": {
       "area": "box",

@@ -812,6 +812,37 @@ pub fn pack_files(bytes: &[u8], names: &[&str]) -> io::Result<Vec<Option<Vec<u8>
     Ok(found)
 }
 
+/// Takes programs out of a verified pack into `folder`, each by its name in the pack and the one it
+/// gets there; all of them have to be in it. Streamed, as a program is large.
+pub fn take_out(pack: impl Read, programs: &[(&str, &str)], folder: &Path) -> io::Result<()> {
+    let mut archive = tar::Archive::new(GzDecoder::new(pack).take(MAX_EXPANDED));
+    let mut left: Vec<_> = programs.to_vec();
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let raw = entry.path_bytes().into_owned();
+        let name = String::from_utf8_lossy(&raw);
+        let name = name.strip_prefix("./").unwrap_or(&name);
+        let Some(found) = left.iter().position(|(wanted, _)| *wanted == name) else {
+            continue;
+        };
+        if !entry.header().entry_type().is_file() {
+            return Err(damaged());
+        }
+        let (_, to) = left.swap_remove(found);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o755);
+        if io::copy(&mut entry, &mut options.open(folder.join(to))?)? != entry.size() {
+            return Err(damaged());
+        }
+        if left.is_empty() {
+            return Ok(());
+        }
+    }
+    Err(damaged())
+}
+
 fn safe_component(part: &str) -> bool {
     // Use one spelling on every platform, including Windows' alternate streams
     // and device names, where an apparently relative path can escape the draft.

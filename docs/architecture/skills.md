@@ -34,7 +34,7 @@ directory. Kuvo's permission and tool policies still apply to a turn.
 `marketplace.skills.add-to-kuvo`) takes `{folder}`, an absolute path to a skill
 folder in another coding agent's recognized skill roots on this computer. It
 reads a bounded regular-file package and installs a copy into the shared
-library, refuses a name clash, and leaves the original alone. The existing
+library, refuses a name clash, and leaves the original alone. A GitHub skill's preview and its install use the same exact commit, even if the default branch moves between them. A catalog refresh that fails validation keeps the last good catalog; the cache is replaced only after the new one parses. The existing
 preview/install flow also supports explicit import of folders or GitHub packages.
 
 ## The editor (Rust box, `marketplace.skills.editor`)

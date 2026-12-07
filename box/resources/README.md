@@ -1,7 +1,7 @@
 # Box resources
 
 These are the platform scripts and data used by the native box and release
-packager. The frozen implementation retains its old copies until it is removed.
+packager.
 
 The browser configuration is the native browser's tool schemas and page
 scripts, not a runnable browser bundle. The wire fixtures are captured examples

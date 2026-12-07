@@ -2,6 +2,8 @@
 // "Updates"), and prints boxes.json: the manifest and its signature, in one file, so the two
 // can't come from different releases.
 //   KUVO_BOX_SIGNING_KEY=<PEM> node scripts/sign-box.mjs <version> <pack> <pack's URL> <box.json>
+//   … node scripts/sign-box.mjs --schedule <boxes.json>          signs it again as published now
+//   … node scripts/sign-box.mjs --apps <boxes.json> <address> <app pack>…   names the installed apps
 // For a Rust release, add one --target <triple> <pack> <URL> for each target.
 // Or pass --rust-packs in place of <box.json> to check and sign all the named
 // target archives beside the primary native pack.
@@ -22,20 +24,20 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { gunzipSync } from "node:zlib";
 import { newerVersion } from "./release-version.mjs";
 
 const targetNames = [
   "aarch64-apple-darwin", "x86_64-apple-darwin",
   "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-pc-windows-gnullvm", "aarch64-pc-windows-gnullvm",
 ];
-// Publishing re-signs the already checked manifest after its packs are
-// uploaded, directly before exposing the feed. The pack bytes do not change.
-if (process.argv[2] === "--schedule") {
-  if (process.argv.length !== 4 || !process.env.KUVO_BOX_SIGNING_KEY) throw new Error("Give the signed manifest and its release signing key.");
+/** A signed manifest's body, once it's checked that the release key signed it; and how to sign it again. */
+function signedAlready(file) {
+  if (!process.env.KUVO_BOX_SIGNING_KEY) throw new Error("Give the release signing key.");
   const signingKey = crypto.createPrivateKey(process.env.KUVO_BOX_SIGNING_KEY);
   if (signingKey.asymmetricKeyType !== "ed25519") throw new Error("The release key must be Ed25519.");
   const publicKey = crypto.createPublicKey(signingKey);
-  const signed = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+  const signed = JSON.parse(fs.readFileSync(file, "utf8"));
   const bytes = Buffer.from(signed.manifest, "base64");
   const raw = publicKey.export({ type: "spki", format: "der" }).subarray(-32);
   if (!raw.equals(Buffer.from(signed.key, "base64")) ||
@@ -44,13 +46,75 @@ if (process.argv[2] === "--schedule") {
   }
   const body = JSON.parse(bytes);
   if (body.kuvo !== "box/1") throw new Error("That is not a box release.");
+  return { body, print() {
+    const manifest = Buffer.from(JSON.stringify(body));
+    const signature = crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), manifest]), signingKey);
+    process.stdout.write(JSON.stringify({ manifest: manifest.toString("base64"), signature: signature.toString("base64"), key: raw.toString("base64url") }) + "\n");
+  } };
+}
+// Publishing re-signs the already checked manifest after its packs are
+// uploaded, directly before exposing the feed. The pack bytes do not change.
+if (process.argv[2] === "--schedule") {
+  if (process.argv.length !== 4) throw new Error("Give the signed manifest and its release signing key.");
+  const { body, print } = signedAlready(process.argv[3]);
   const published = new Date();
   body.released = published.toISOString();
   body.switchAt = new Date(published.getTime() + 15 * 60_000).toISOString();
-  const manifest = Buffer.from(JSON.stringify(body));
-  const signature = crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), manifest]), signingKey);
-  process.stdout.write(JSON.stringify({ manifest: manifest.toString("base64"), signature: signature.toString("base64"), key: raw.toString("base64url") }) + "\n");
+  print();
   process.exit(0);
+}
+// The installed apps of Windows and Linux are built after the box release they carry is signed, so
+// they're named in it afterwards: `--apps <signed boxes.json> <the folder the packs are at, as an
+// address> <app-<version>-<target>.tar.gz>…` (scripts/app-pack.mjs makes them). All four, from one commit;
+// with `--some` after it, fewer. A computer whose app isn't named keeps the one it has.
+if (process.argv[2] === "--apps") {
+  const some = process.argv.includes("--some");
+  const [file, at, ...packs] = process.argv.slice(3).filter(one => one !== "--some");
+  if (!file || !at || !packs.length) throw new Error("Give the signed manifest, the address its app packs are at, and the packs.");
+  const folder = new URL(at.endsWith("/") ? at : `${at}/`);
+  if (folder.protocol !== "https:" && !(folder.protocol === "http:" && folder.hostname === "127.0.0.1")) throw new Error("App packs are downloaded over HTTPS.");
+  const { body, print } = signedAlready(file);
+  const apps = {}, commits = new Set();
+  for (const pack of packs) {
+    const name = path.basename(pack);
+    const target = targetNames.find(target => name === `app-${body.version}-${target}.tar.gz`);
+    if (!target || target.includes("apple") || !body.packs?.[target] || apps[target]) throw new Error(`${name} isn't an app of ${body.version} for a system it's for.`);
+    const data = fs.readFileSync(pack);
+    const unpacked = appIn(name, target, gunzipSync(data));
+    // (As a box reads it, box/crates/kuvo_keeper/src/manifest.rs: anything else is passed over there.)
+    if (data.length > 300_000_000 || unpacked > 1_000_000_000) throw new Error(`${name} is larger than a computer takes.`);
+    commits.add(fs.readFileSync(`${pack}.built-from`, "utf8").trim());
+    apps[target] = { url: new URL(name, folder).href, sha256: crypto.createHash("sha256").update(data).digest("hex"), size: data.length, unpacked };
+  }
+  if (commits.size > 1) throw new Error(`These apps aren't from one commit: ${[...commits].join(", ")}.`);
+  const missing = targetNames.filter(target => !target.includes("apple") && !apps[target]);
+  if (missing.length && !some) throw new Error(`No app for ${missing.join(", ")}.`);
+  body.apps = apps;
+  print();
+  process.exit(0);
+}
+/** Checks that an archive is `target`'s app and nothing else. What its files take together. */
+function appIn(name, target, bytes) {
+  const files = new Map();
+  for (let at = 0; bytes[at];) {
+    const text = (from, to) => bytes.toString("latin1", at + from, at + to).replace(/\0.*$/s, "");
+    const size = parseInt(text(124, 136), 8);
+    if (text(156, 157) !== "0" || files.has(text(0, 100))) throw new Error(`${name} doesn't hold what an app is.`);
+    files.set(text(0, 100), bytes.subarray(at + 512, at + 512 + size));
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+  const windows = target.includes("windows"), arm = target.startsWith("aarch64");
+  const parts = windows ? ["kuvo.exe", "launcher.exe"] : ["kuvo", "launcher", "kuvo.png", "kuvo-install"];
+  if (!isDeepStrictEqual([...files.keys()].sort(), parts.sort())) throw new Error(`${name} doesn't hold what an app is.`);
+  for (const program of windows ? ["kuvo.exe", "launcher.exe"] : ["kuvo"]) {
+    const file = files.get(program);
+    const start = windows && file.length > 64 ? file.readUInt32LE(0x3c) : 0;
+    const right = windows
+      ? file.toString("latin1", 0, 2) === "MZ" && file.length > start + 6 && file.toString("latin1", start, start + 4) === "PE\0\0" && file.readUInt16LE(start + 4) === (arm ? 0xaa64 : 0x8664)
+      : file.length > 20 && file.toString("latin1", 0, 4) === "\x7fELF" && file.readUInt16LE(18) === (arm ? 0xb7 : 0x3e);
+    if (!right) throw new Error(`${program} in ${name} isn't a program for ${target}.`);
+  }
+  return [...files.values()].reduce((sum, file) => sum + file.length, 0);
 }
 const [version, pack, url, boxFile, ...options] = process.argv.slice(2);
 if (!version || !pack || !url || !boxFile || !process.env.KUVO_BOX_SIGNING_KEY) {

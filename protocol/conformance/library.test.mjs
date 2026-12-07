@@ -1,4 +1,4 @@
-// Library and Artifacts conformance (rust-box.md row 5.5a):
+// Library and Artifacts conformance:
 // The box answers the routes, bytes, diffs, streams, and format refusals.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";

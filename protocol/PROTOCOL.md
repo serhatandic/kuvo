@@ -113,7 +113,7 @@ shown (each view keeps its last state), and a read that failed because the link 
   after 15 s, plus 1 s for each 64 KB it sent that hasn't been answered yet. A ping is answered at
   once.
 - `h` carries `x-opencode-directory`, `content-type`, `idempotency-key` and `upgrade`. The box adds
-  the engine's password itself.
+  OpenCode's password itself.
 - **Paths.** A route is picked by its path before `?`; methods can be any case. Each path part and
   query value is percent-decoded once and encoded again (RFC 3986), and empty parts are dropped.
   The box answers `403` for a fragment, a space at either end, a bad escape, a backslash or control
@@ -121,9 +121,9 @@ shown (each view keeps its last state), and a read that failed because the link 
 - **Shapes.** Every answer from a box's own routes matches its shape in the Rust protocol schema: only the named
   fields, and a nullable field sent as `null`, never left out. A refusal is JSON (`{message}`, or
   `{}`), never an empty body. A `kuvo/…` route the box doesn't have answers `404 {}`.
-- `api/…` goes to the engine, and `kuvo/agents/…` to the coding agents' bridge, on the same paths
+- `api/…` goes to OpenCode's API, and `kuvo/agents/…` to the coding agents, on the same paths
   (`503` while `kuvo/info`'s `agents` is false). Sessions on the coding agents carry
-  `metadata.kuvoAgent`. A new session on one of their providers is made there, never on the engine.
+  `metadata.kuvoAgent`. A new session on one of their providers is made there, never on OpenCode.
 - **Sockets.** A request with `h.upgrade = "websocket"`, to a route that's a socket, has an
   empty body. The box answers `res` with `s: 101` once the socket is open, or with another status
   and `end: true`. After that, each `data` frame for that `id` is one socket message, either way: text, or binary
@@ -143,7 +143,7 @@ The full rules are in [Message delivery](../docs/architecture/message-delivery.m
 - A change to a waiting message (Edit, Remove, `?arriving=1`) is answered once a try or a hand-off
   to the agent that's out has been answered, or the message has arrived, within a bounded wait.
   A client offers a busy answer again only when the box is next heard from, never on a timer.
-- A box takes an id once (`link/server/sent-once.ts`: `idempotency-key` on `…/prompt`,
+- A box takes an id once (`box/crates/kuvo_engine/src/typed.rs`: `idempotency-key` on `…/prompt`,
   `kuvo/sessions/<id>/send`, `…/queue/add`). A repeat waits for a send still on its way, gets the
   same answer for an hour after one that went, and is tried again after one refused or never
   delivered. A message taken out of the queue is forgotten, so Undo can add it back under its id.
@@ -267,7 +267,7 @@ Computers in a setup update one after another, and a box meets clients and peers
 - `kuvo/info`'s `features` names what a box answers. A client checks a name before it shows
   anything that needs it, and never compares `app` or `bridge` versions.
 - A name never changes meaning, and a client ignores names it doesn't know. A named route can
-  still refuse for now, with a message to show: `503` while the engine or bridge is down, or `409`
+  still refuse for now, with a message to show: `503` while OpenCode or the coding agents are down, or `409`
   for a machine's settings routes until its settings are its own.
 - Peer mail is gated by the peer's features too (`work-queue.forward`, `bots.held` and others). Such
   mail waits until the peer's list names the feature.
@@ -329,7 +329,7 @@ copy on, and no clock decides anything.
   from and has a higher `n`. At equal `n`, the copy whose bytes' SHA-256 sorts first wins, so every
   box keeps the same one. A box that sees its own document further on than it knew moves its count
   past it.
-- **Kinds** (`shared/documents.ts`): `peers` (the main's roster, with `setup {id, epoch, primary}`),
+- **Kinds** (`box/crates/kuvo_setup/src/document.rs`): `peers` (the main's roster, with `setup {id, epoch, primary}`),
   `phones` (device grants, "Pairing"), `personalities`, `setup-shared`, `setup-checkpoint` and
   `leadership` (legacy). A member takes `peers` only from its setup's main, and never at a lower
   epoch.
@@ -365,7 +365,7 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   settings, personalities, labels and your starred models, then signs and publishes the accepted snapshot. Members verify
   it, keep it for the next main, and forward setup-wide changes to the main. When authority is stale
   or can't be reached, the operation waits or is refused. An unverified change is never applied.
-  `shared/data-declarations.ts` declares the data kinds and their owners.
+  `box/crates/kuvo_store/src/declarations.rs` declares the data kinds and their owners.
 - **Join code** (`POST kuvo/computers/add/code`): the relay, the main's relay identity and a
   private 192-bit token (only its hash is stored), bound to the setup and epoch, unused for 15
   minutes at most. After a lost answer, the joining computer retries with the same code for 24 h. A
@@ -393,7 +393,7 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   relay for every other computer. SSH is for setup and recovery of computers, not app requests.
   So `kuvo/computers` rows no longer say `via`; a client treats a missing one as nothing to show.
   Older clients' `route-to` remains compatible: Noise IK (prologue `kuvo-ssh v1`), paired devices only.
-- An older authority model (standby, ranks) is still read (`setup/takeover.ts`) until a setup
+- An older authority model (standby, ranks) is still read (`box/crates/kuvo_setup/src/actor/predecessor.rs`) until a setup
   converts.
 
 ## Data owners
@@ -486,7 +486,7 @@ sent to the box that lists `to`.
 
 - **Receiver.** It drops a letter over a day old, and delivers each `id` once (at most 20 in ten
   minutes from one box), never to a subagent, a seat or an archived conversation. It answers
-  `delivered {id, ok, why?, retry?, answer?, lives?}`: `retry` is "not now" (engine starting, bridge
+  `delivered {id, ok, why?, retry?, answer?, lives?}`: `retry` is "not now" (OpenCode starting, an agent
   down, a move under way), `lives` where the conversation lives now.
 - **Sender.** It takes `delivered` only from the box it sent to, and resends each minute for two
   days of online time. A letter that finally fails is told to its sender once, never sent again.
@@ -556,7 +556,7 @@ The box of the computer it lives on gives that memory to whichever agent runs it
 
 ### The queue
 
-Every box carries its sessions' queues itself, the engine's and the bridge's alike, the same for
+Every box carries its sessions' queues itself, OpenCode's and the coding agents' alike, the same for
 every client, and with no client connected.
 
 - When a run ends well, the next waiting message goes 1.5 s later, unless the queue is paused. A
@@ -564,7 +564,7 @@ every client, and with no client connected.
   Now or a message of yours sent as `steer` unpauses it; a letter, a wake-up or a note doesn't.
 - **A restart isn't a Stop.** A run cut short by a restart ends `interrupted` with
   `reason: "restart"`, and neither holds nor pauses the queue.
-- Order: `held` (in its order), then the engine's next step, then its queue, then what waits on the
+- Order: `held` (in its order), then OpenCode's next step, then its queue, then what waits on the
   box. While the queue is paused, what the box sends on its own waits on the box.
 - **Your message while a command runs** (a `user` message without a box note) moves what the agent
   waits on, a command or a foreground subagent, to the background after 3 s, so it reads you now.
@@ -907,7 +907,7 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
 - **What the box writes in.** The box's own messages to an agent (its sessions' news, a late answer of yours) are user messages marked `metadata.kuvo.note {from, line}`. A
   client shows the `line` as a line of what happened, never as your bubble, and leaves it out of
   Find, copy, export and history. Sessions' news (`metadata.kuvo.news`) and wake-up cards
-  (`metadata.kuvo.wake`) are drawn as given. Engine and bridge notes (`synthetic`) show nothing.
+  (`metadata.kuvo.wake`) are drawn as given. OpenCode and agent notes (`synthetic`) show nothing.
 - **Subagents.** A subagent's session is a session: read it, `steer` it, `…/interrupt` it. Never
   interrupt one to change its model. A coding agent's subagent says how it takes messages in
   `metadata.kuvo.messages.via`: `direct`, `parent` (relayed through its parent), or `none`.
@@ -963,38 +963,37 @@ and another ask names its own news. Other computers receive the same Activity fa
   finish is told once more. Nothing is told meanwhile: `list_sessions` shows it waiting on what it
   left running (not on its own wake-up).
   (`[Session still working]` came only from older boxes.)
-  The process list and output read the same shell on its box. The bridge validates the session
+  The process list and output read the same shell on its box. The box validates the session
   when resolving a shell by ID after it leaves the active list. Claude Code supplies a live SDK
   tail and a final output file. Codex reports liveness through its terminal list and output
   through command events. The terminal list supplies neither an exit code nor past output.
   Grok reports background tasks through ACP. Antigravity tracks background timers as subagent
-  work. Cursor reports subagents within a turn. The bridge's final `session.idle` clears the
+  work. Cursor reports subagents within a turn. The agent's final `session.idle` clears the
   session's turn from Activity. Any remaining background work counts separately.
 
 ## The coding agents' state
 
 The Rust resident runs the coding-agent adapters directly, starting agent processes as needed.
-There is no shared bridge restarting/down state: failures are reported by the affected request
+There is no shared restarting/down state: failures are reported by the affected request
 or conversation. On resident replacement, the agent holders and OpenCode server can keep running;
 the next resident takes them up again. Clients reconnect to the resident as usual.
 
 ## Updates
 
-- **Releases.** A box takes only releases signed by a key pinned in `kuvo-link.js` (`UPDATE_KEYS`).
+- **Releases.** A box takes only releases signed by a key pinned in `kuvo_keeper` (`UPDATE_KEYS`, `manifest.rs`).
   `boxes.json` is `{manifest, signature, key}`: an Ed25519 signature over `"kuvo-box v1\n"`
   followed by the manifest's bytes. The pack's `box.json` lists each file's SHA-256. A box holds the newest signed release and passes it on to its peers
   (`release` mail, in 30,000-byte parts), checked against the signed hash.
-- **Prepared everywhere, switched together** (`update.fleet`). The main picks the target. Each
-  computer prepares it beside the running release, checks the staged pieces, and reports `staged`
-  or `cannot`. The main switches once every reachable computer is ready, or five minutes after the
-  first one is; away computers catch up when they're back. The switch is one rename. If the new
-  release doesn't start and answer within two minutes, the old one comes back. Running turns and
-  background work are let finish first. Staging, or being behind, never blocks ordinary work. Rows
-  carry the box's `line` and `phase` (`getting-ready`, `ready`, `switching`, `done`, `off`), which
-  only move forward.
-- **Update All (Rust).** `POST kuvo/update {"now":true}` on any computer prioritizes a known
-  non-failed signed release under the same preparation barrier; without one it checks the feed.
-  A member forwards the request to the main. Draw the optional `setupUpdate.reason` and
+- **Each computer switches by itself.** Its keeper prepares the newest signed release beside the
+  running one, checks the staged pieces, and switches at the release's signed time (`switchAt`), or
+  as soon as it's prepared after it. No main picks the target and nothing waits for the others;
+  away computers catch up when they're back. The switch is one rename. If the new release doesn't
+  start and answer within two minutes, the old one comes back. Running turns and background work
+  are let finish first. Staging, or being behind, never blocks ordinary work. Rows carry the box's
+  `line` and `phase` (`getting-ready`, `ready`, `switching`, `done`, `off`), which only move
+  forward. `update.fleet` is still advertised for older computers' barrier flow.
+- **Update All (Rust).** `POST kuvo/update {"now":true}` on any computer asks its keeper for a fresh
+  feed check; it can't advance a release's signed switch time. Draw the optional `setupUpdate.reason` and
   `setupUpdate.behindReasons[key]` from Computers, rather than deriving a reason from versions.
   Per-computer update fields remain for older clients.
 - **Never** in another folder than `~/.kuvo-code`. Never while the engine is stopped on purpose, or
@@ -1005,10 +1004,16 @@ the next resident takes them up again. Clients reconnect to the resident as usua
 - **The health judge.** An update on trial is confirmed after five minutes of `kuvo/info` answering
   with every feature it had, every server answering, and nothing restarting more than three times.
   A piece failing three looks rolls the code back (never the data), and that version rests a day.
-- **The bridge while it works.** The keeper starts a compatible new bridge as a standby. If every
-  active turn can transfer, the old bridge hands them over (`run/agents/handover.json`), and the new
-  one replays them into the same sessions. Turns that can't transfer wait for a quiet moment. A
-  restart never cuts a turn.
+- **The coding agents while it works.** Each agent's process runs under a holder that outlives
+  the resident. The new resident takes the holders up where they are (`run/agents-handover.json`
+  the resident making way writes there the turns that go on, with what they were asking and what was approved), so a restart never cuts a turn.
+
+- **The installed app (Windows, Linux).** The box updates it with itself ([how](../docs/architecture/updates-unstoppable.md#the-installed-app)).
+  `apps` in the manifest is optional, and a reader passes over an entry it can't read. The app posts
+  its version and process to `kuvo/box/app` once its window is drawn, with `x-kuvo-from: app`: that's
+  what proves a new version, so a client posts it only then. `update.waiting` in the answer is the
+  version that opens once the app restarts. `appCheck` on this computer's own row changes when the
+  app should ask again.
 
 ### OpenCode program updates
 
@@ -1029,19 +1034,6 @@ The SSH copy settings phase may say `openCodeSignIns: false`: the receiving box 
 OpenCode installation for that copy. Older senders omit it and retain the original ready
 handshake; older receivers ignore it.
 
-### A new engine (legacy TypeScript boxes only)
-
-Two engines never run on one box's data, and a turn can't move between engines, so a newer engine
-takes over between turns. The release check makes sure the previous engine can open what the new one
-wrote (`downgradeSafe`). The swap waits for a quiet half minute. Failing that, it holds new turns
-during the night window or after a day, and stops holding after half an hour. While it holds, sends
-to the engine wait on the box and are never dropped. A new engine that fails goes back where that's
-safe. For a versioned release with a different engine, new engine turns wait while existing turns
-and background commands finish, for at most five minutes. If not quiet, the waiting work goes to
-the current engine and the release tries again no sooner than a minute later. Once switched, the
-saved inbox and waiting work go in order after the keeper confirms the release or restores the
-previous one. A compatible engine stays running across the release switch.
-
 ## The usage note
 
 - `GET kuvo/analytics` says when the first-launch usage note is due (`noteDue`) and gives its
@@ -1056,7 +1048,7 @@ previous one. A compatible engine stays running across the release switch.
 
 - Each box tells only its own news, once, and words every notice itself. No client words a box's
   news.
-- What counts as news (`link/notices/news.ts`): a reply to you; any question, permission or
+- What counts as news (`box/crates/kuvo_work/src/notices`): a reply to you; any question, permission or
   failure; and what an agent sends on purpose (`notify_user`). Wake-ups, watches and
   replies to another agent never count, though they still leave the conversation unread.
 - Words: one short sentence, never a command line, a path or code. Bodies are cut at a word to 100
@@ -1137,12 +1129,10 @@ and removals to it by peer mail, and the main checks the asker again before it s
 - The routes keep the wire name `phones`; a grant's `kind` is `desktop` (or `phone`). A removal
   names its pairing, so an older pairing id can't revoke a newer one. A committed removal closes the
   device's sessions, and reaches away members with the setup's membership.
-- `kuvo-link.js uninstall` first has the main revoke this computer's desktop key, and reports the
+- `kuvo-box uninstall` first has the main revoke this computer's desktop key, and reports the
   uninstall unfinished until that revocation and the cleanup are confirmed.
 
 ## Windows box primitives (#699)
-
-The plan is in [windows.md](../docs/architecture/windows.md).
 
 - **WSL.** A WSL 2 box is a Linux box (Linux paths, process records, Unix sockets), which knows
   it's in WSL by the kernel release (`microsoft-standard`, `WSL2`). `kuvo/info`, `kuvo/computers`
@@ -1169,8 +1159,8 @@ The plan is in [windows.md](../docs/architecture/windows.md).
 
 ## This computer's box
 
-A box keeps itself running with no client. Its keeper (`bin/kuvo-start keep`) starts the engine,
-the coding agents' bridge and the link again when they end, unless they were stopped on purpose
+A box keeps itself running with no client. Its keeper (`bin/kuvo-start keep`) starts the resident box
+again when it ends, unless it was stopped on purpose
 (`run/stopped`). On a Mac, Kuvo Helper (`mac/helper`, which holds no box logic) runs
 `serve --resident`, keeps the box's keys in the Keychain, and shows Kuvo in the menu bar
 (`kuvo/box/at-work`) for as long as it runs the box. The desktop app reads `run/serve.json` and talks
@@ -1178,7 +1168,7 @@ to the box on loopback ([one client process](../docs/architecture/one-client-pro
 
 - `box/kind` says `mac` or `machine`; anything else counts as a machine.
 - A box that an earlier Kuvo Code installed in the app's folder moves itself into `~/.kuvo-code`
-  (`box.rehome`, `kuvo-link.js rehome`). The box decides and does each step, journalled so the move
+  (`box.rehome`, `kuvo-box rehome`). The box decides and does each step, journalled so the move
   can be cut short and resumed. The app only shows it.
 - `kuvo-install status|new|move|update`, which a release carries, is how the app learns what a
   computer holds and puts a box there. It decides nothing itself. Windows has no shell for it: the
@@ -1190,7 +1180,7 @@ to the box on loopback ([one client process](../docs/architecture/one-client-pro
   `kuvo-box uninstall-linux`, which asks the same `kuvo/removal`): both speak to a person, not a client.
 - A server that hangs (it doesn't answer, sleeps and uses under 2% of a CPU, at every look for ten
   minutes) is stopped and started again by whatever keeps it, at most three times in six hours.
-- The engine writes a session's metadata whole. So every writer reads it, changes only its own keys
+- OpenCode writes a session's metadata whole. So every writer reads it, changes only its own keys
   and writes it back, taking its turn by a lock folder per session (`run/notes`).
 
 ## Per area
@@ -1251,7 +1241,7 @@ What a client must know that the routes don't say.
 - **Vault.** Each box keeps its own vault, and nothing is synced. No answer an agent can get holds a
   value: the box fills an item into a page, a command's environment or a temporary file. The vault's
   files are signed and counted by generation; one that goes back pauses agents' use.
-- **Artifacts and the Library.** The coding agents' bridge on each box keeps what agents made and
+- **Artifacts and the Library.** Each box keeps what agents made and
   what was handed to you. The box passes those routes on as they are.
 - **Kuvo Account plans.** `kuvo/account/availability` decides what is on sale: with `sales: paused`
   nothing can be bought (the licence too) and the waitlist stays; a plan or licence with
@@ -1367,7 +1357,7 @@ What a client must know that the routes don't say.
 
 ## The browser
 
-**A machine's browser** is Chrome for Testing, pinned by `kuvo-link.js`. It's fetched only from
+**A machine's browser** is Chrome for Testing, pinned in the box (`box/resources/browser`). It's fetched only from
 Google's bucket, over HTTPS with no redirects. Pinned builds have their size and SHA-256 checked
 before unpacking. The Rust box also follows Google's Stable list at startup and daily; the pin stays
 its minimum and fallback. A verified update is prepared beside the current build and selected on

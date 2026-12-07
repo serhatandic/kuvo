@@ -125,6 +125,18 @@ impl App {
         running_in(&self.folder)
     }
 
+    /// The versions that are open, by their folders' names.
+    pub(crate) fn open_versions(&self) -> Vec<std::ffi::OsString> {
+        let own = std::env::current_exe().ok();
+        self.running()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(program_of)
+            .chain(own)
+            .filter_map(|program| Some(program.parent()?.file_name()?.to_owned()))
+            .collect()
+    }
+
     /// Waits until no version of this app runs; whether that came within `limit`.
     pub fn wait_closed(&self, limit: Duration) -> io::Result<bool> {
         let until = Instant::now() + limit;

@@ -1,4 +1,4 @@
-// The one switch from the TypeScript beta to the Rust box on one computer (rust-box.md §4): the
+// The one switch from the TypeScript beta to the Rust box on one computer: the
 // reference box runs the current beta's golden home with a coding agent's turn under way, the
 // switch stops it and saves the home, and the Rust box's first start takes the home over as it
 // lies. What the app sees is the same, the running turn ends once, and a cut-short first start

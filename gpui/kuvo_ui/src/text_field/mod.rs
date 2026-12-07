@@ -284,6 +284,7 @@ pub struct FieldLink {
 /// A text field. Create it with `cx.new(|cx| TextField::new(cx))`, then render the entity.
 pub struct TextField {
     focus: FocusHandle,
+    counted_by_owner: bool,
     content: String,
     placeholder: SharedString,
     selection: Range<usize>,
@@ -344,9 +345,35 @@ impl Focusable for TextField {
     }
 }
 
+/// Every field there is, so what's written in one can be found ([`anything_written`]).
+#[derive(Default)]
+struct Fields(Vec<gpui::WeakEntity<TextField>>, usize);
+
+impl gpui::Global for Fields {}
+
+/// Whether a person wrote something in a field that its owner hasn't taken since (by setting its text): it's
+/// nowhere else. What's only looked for (a search, a filter) doesn't count, nor a field whose owner says
+/// itself what's written ([`TextField::counted_by_owner`]).
+pub fn anything_written(cx: &App) -> bool {
+    cx.try_global::<Fields>().is_some_and(|fields| fields.0.iter().filter_map(gpui::WeakEntity::upgrade).any(|field| {
+        let field = field.read(cx);
+        let looks_for = ["Search", "Filter"].iter().any(|word| field.placeholder.starts_with(word));
+        !field.counted_by_owner && !looks_for && !field.undo.is_empty() && !field.content.trim().is_empty()
+    }))
+}
+
 impl TextField {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let this = cx.weak_entity();
+        let fields = cx.default_global::<Fields>();
+        // (Those that are gone go now and then, not each time.)
+        if fields.0.len() >= fields.1 {
+            fields.0.retain(|field| field.upgrade().is_some());
+            fields.1 = 2 * fields.0.len() + 64;
+        }
+        fields.0.push(this);
         Self {
+            counted_by_owner: false,
             focus: cx.focus_handle(),
             content: String::new(),
             placeholder: SharedString::default(),
@@ -423,6 +450,12 @@ impl TextField {
 
     pub fn placeholder_text(&self) -> &str {
         &self.placeholder
+    }
+
+    /// Its owner says itself whether what's written in it is kept elsewhere ([`anything_written`]).
+    pub fn counted_by_owner(mut self) -> Self {
+        self.counted_by_owner = true;
+        self
     }
 
     pub fn placeholder(mut self, text: impl Into<SharedString>) -> Self {

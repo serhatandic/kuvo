@@ -1,9 +1,7 @@
 # Rented computers on boat.dev
 
-Design · 3 December 2026 · #5065. Keep boat for the EU-first launch. Rentals are
-normal Linux computers, not command sandboxes. See [account plans](account-plans.md) and
-[provider research](kuvo-code://open?session=ses_23d0ed31f000ZCmSJwZqpndOp6)
-(`notes/research/sandbox-providers-1203.md` in the research session's workspace).
+Rentals are normal Linux computers on boat.dev, not command sandboxes. See
+[account plans](account-plans.md).
 
 **Make and join.** When Creem confirms payment, the account service reconciles one
 durable rental with one boat machine (recover incomplete creates before retrying).
@@ -77,21 +75,16 @@ authenticated broker allows own-rental claims/heartbeats/deadlines and setup-aut
 wakes. Host-enforced networking blocks other tenants, the broader account/control APIs
 and direct SMTP/25 even for guest root.
 
-**Updates.** Never wake just to update. On wake refresh stale announcements (#5507),
+**Updates.** Never wake just to update. On wake refresh stale announcements,
 prepare the latest signed release and switch/roll back through the existing keeper
 and fleet rules at a safe point; jitter catch-up downloads, skip intermediate releases.
 
-**Built (12-06).** A real boat client from boat's API reference, on only with every setting valid and
-`BOAT_LIVE=1`; admin grants so the owner rents through the normal flow without paying; the
-template build (`account/boat-template/`); the broker host; and the acceptance checklist, all in
-[the account README](../../account/README.md#rented-computers-on-boatdev).
+**Built.** A real boat client, on only with every setting valid and `BOAT_LIVE=1`; admin grants so
+the owner rents through the normal flow without paying; the template build
+(`account/boat-template/`); the broker host; and the acceptance checklist, all in
+[the account README](../../account/README.md#rented-computers-on-boatdev). Existing
+Computers/session screens draw these states; boxes supply them.
 
-**Build in order (engineering days).** Codex: (1) account reconciliation, claims,
-enrollment and isolation (4–6); (2) box activity, stop/lease and wake delivery incl.
-relay custody (5–7); (3) deadlines, updates and cost alarms (4–6);
-(4) real-component scenarios and boat test-account lifecycle/limit tests (3–5).
-Claude: existing Computers/session screens draw these states (1–2), after picked
-light/dark drafts. User supplies account/env setup later. Before sales confirm with
-boat **stopped disk retention/refresh and snapshot restore**, **extra-start charges
-and quotas** ([limits](https://docs.boat.dev/limits)), **host-enforced tenant isolation**;
-also commercial approvals and plan disk sizes.
+**To confirm with boat before sales:** stopped-disk retention/refresh and snapshot restore,
+extra-start charges and quotas ([limits](https://docs.boat.dev/limits)), and host-enforced tenant
+isolation.

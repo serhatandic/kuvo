@@ -27,6 +27,11 @@ impl App {
         running
     }
 
+    /// The versions that are open, by their folders' names.
+    pub(crate) fn open_versions(&self) -> Vec<std::ffi::OsString> {
+        self.running().iter().filter_map(|(_, program)| Some(program.parent()?.file_name()?.to_owned())).collect()
+    }
+
     pub fn is_open(&self) -> bool {
         !self.running().is_empty()
     }

@@ -1,4 +1,4 @@
-//! Git, Changes, worktrees and projects (rust-box.md row 6.3).
+//! Git, Changes, worktrees and projects.
 
 mod actions;
 mod branches;

@@ -55,6 +55,7 @@ pub mod quote_reply;
 pub mod reduce_motion;
 pub mod read_all;
 pub mod remove_kuvo;
+pub mod reopen;
 pub mod remove_project;
 pub mod rail;
 pub mod session_card;
