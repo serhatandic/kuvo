@@ -15,7 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 
-import { boxBinary, launch, openLine, readJSON, request, until, write } from "./adapter.mjs";
+import { boxBinary, holdWindowsFile, launch, openLine, readJSON, request, until, write } from "./adapter.mjs";
 import { canUse, headers, heldClaude, result, seedSession, transcript } from "./claude.mjs";
 import { digest, encode, envelope, target } from "./install-media.mjs";
 import { appFiles, boxPack, carriedLauncher, computer, exe, program, settled, tar, windows } from "./installed-app.mjs";
@@ -150,6 +150,8 @@ for (const [name, wrong, words, fix] of [
   ["has a byte changed", (pc, bytes) => { const changed = Buffer.from(bytes); changed[changed.length >> 1] ^= 1; pc.feed.files.set("/app-0.8.1.tar.gz", changed); }, /was damaged on its way here/, (pc, bytes) => pc.feed.files.set("/app-0.8.1.tar.gz", bytes)],
   ["is a page in its place, whatever is asked for", pc => pc.feed.faults.set("/app-0.8.1.tar.gz", { page: "<p>Blocked here" }), /the server sent something else/, pc => pc.feed.faults.delete("/app-0.8.1.tar.gz")],
   ["finds no room on the disk", pc => write(path.join(pc.run, "test-app-free"), "1000000"), /isn’t enough space on this disk.*\d+ MB more/, pc => fs.rmSync(path.join(pc.run, "test-app-free"))],
+  // (On Windows a folder's own mark doesn't stop anything: what's held there is below.)
+  ...(windows ? [] : [["can't be put in the app's folder", pc => fs.chmodSync(path.join(pc.app.folder, "versions"), 0o500), /can’t be written to/, pc => fs.chmodSync(path.join(pc.app.folder, "versions"), 0o700)]]),
 ]) {
   test(`an app's pack that ${name} never holds its computer's update up, says why, and is taken once it can be`, { timeout: 240000 }, async t => {
     const pc = await computer(t);
@@ -401,6 +403,27 @@ for (const step of ["before it stays", "after it stays", "before going back", "b
     if (stays) assert.equal(said, undefined); else assert.match(said, /^Kuvo 0\.8\.1 didn’t open/);
   });
 }
+
+test("a file of the old version that something holds doesn't hold the update up, and the version goes once it's let go of", { timeout: 300000, skip: windows ? false : "Only Windows keeps what's held." }, async t => {
+  const pc = await computer(t);
+  const letGo = await holdWindowsFile(t, path.join(pc.app.folder, "versions/v_0.8.0", carriedLauncher), path.join(pc.run, "held"), pc.env);
+  pc.offer("0.8.1");
+  pc.look();
+  const box = await pc.on("0.8.1");
+  await pc.becomes("0.8.1");
+  const opened = pc.open();
+  await opened.began();
+  await pc.say(box, opened);
+  await settled(pc, "it opened");
+  assert.ok(pc.app.versions().includes("v_0.8.0"), "held");
+  // (Nothing is in the way of a setup meanwhile: the app's lock is free.)
+  const holder = launch(process.env.KUVO_CONFORMANCE_APP_BIN, ["--hold", pc.app.folder], pc.env, pc.home, "pipe");
+  await until(() => holder.log().includes("held"), () => holder.log(), 3000);
+  holder.child.stdin.end();
+  await holder.exited;
+  await letGo();
+  await until(() => pc.app.versions().length === 1, () => `one version: ${pc.app.versions()}`, 90000);
+});
 
 // MARK: Someone else changes the app
 
