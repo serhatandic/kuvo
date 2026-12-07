@@ -2623,27 +2623,31 @@ fn the_vault_lists_integration_tokens_and_each_opens_its_integration(cx: &mut Te
     assert!(vault_sent(&stand_in).is_empty(), "nothing sent to the vault");
 }
 
-/// Opened from a Vault row whose computer is low in a long sheet, in a short window, the sheet
-/// scrolls so that computer's row is in view (#5638).
+/// Opened from a Vault row whose computer is low in a long sheet (eight computers: more rows than
+/// the sheet shows), the sheet scrolls so that computer's row is in view, its action on it (#5638).
 #[gpui::test]
 fn the_sheet_opened_from_a_vault_row_scrolls_to_its_computer(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.show_vault();
     stand_in.marketplace_sample(kuvo::stand_in::marketplace::Sample::InUse);
-    stand_in.marketplace_fleet(kuvo::stand_in::marketplace::Layout::Five);
-    stand_in.marketplace_sign_in_refused("sentry", "lokum-key");
+    stand_in.marketplace_fleet(kuvo::stand_in::marketplace::Layout::Eight);
+    // (Refused, each row says why on a second line: more than the sheet shows.)
+    for computer in ["mini-local-key", "lokum-tailscale-key", "hetzner-key", "studio-key", "build-1-key", "build-2-key", "air-key"] {
+        stand_in.marketplace_sign_in_refused("sentry", computer);
+    }
     let (workspace, cx) = open(cx, stand_in.clone());
-    cx.simulate_resize(size(px(1280.), px(330.)));
     // (As its row in the Vault opens it: the first test clicks one.)
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.marketplace().update(cx, |view, cx| view.open_integration("sentry", Some("lokum-key"), window, cx));
+        workspace.marketplace().update(cx, |view, cx| view.open_integration("sentry", Some("air-key"), window, cx));
         workspace.show_area(Area::Marketplace, window, cx);
     });
     cx.run_until_parked();
     let body = bounds(cx, "market-sheet-body").expect("Sentry's sheet");
-    let row = bounds(cx, "market-signins-row-lokum-key").expect("lokum's row");
-    assert!(row.top() >= body.top() && row.bottom() <= body.bottom(), "lokum's row {row:?} in the sheet's view {body:?}");
-    assert!(shown(cx, "market-signin-lokum-key-try-again"), "its Try Again on it");
+    let first = bounds(cx, "market-signins-row-here-key").expect("this computer's row");
+    let row = bounds(cx, "market-signins-row-air-key").expect("air's row");
+    assert!(first.top() < body.top(), "the sheet is scrolled: its first row {first:?} is above its view {body:?}");
+    assert!(row.top() >= body.top() && row.bottom() <= body.bottom(), "air's row {row:?} in the sheet's view {body:?}");
+    assert!(shown(cx, "market-signin-air-key-try-again"), "its Try Again on it");
 }
 
 /// On a Mac, Always Allow asks Touch ID or the Mac's password after its confirmation, and goes only
