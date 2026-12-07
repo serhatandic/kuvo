@@ -1130,7 +1130,7 @@ mod form_field_tests {
         assert_eq!(form.fields[0].shows, Some(Shows { route: "/kuvo/things/1/shown".into(), field: "password".into(), reason: None, local: false }));
         assert!(!form.fields[0].multi && form.fields[1].multi);
         assert!(form.fields[2].secret && !form.fields[3].secret);
-        assert_eq!(form.fields[4].file, Some(FileWords { choose: "Choose…".into(), none: "No file".into() }));
+        assert_eq!(form.fields[4].file, Some(FileWords { choose: "Choose…".into(), none: "No file".into(), replace: None, drop: None }));
         // (A box from before these fields: none of them, and the field reads as it did.)
         let name = &form.fields[5];
         assert!(!name.multi && !name.secret && !name.verified && name.shows.is_none() && name.file.is_none());
