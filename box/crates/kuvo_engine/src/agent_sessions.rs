@@ -350,9 +350,9 @@ pub trait AgentSessionSource: Send + Sync {
     }
 
     /// The agent's rows of a conversation that may hold its to-do steps, oldest first, each with
-    /// its place, and the places of its turns' ends after the first (`crate::plan`); none where it
-    /// isn't kept here.
-    fn todo_rows<'a>(&'a self, _id: &'a str) -> AgentCall<'a, Option<(Vec<(i64, Value)>, Vec<i64>)>> {
+    /// its place, the places of its turns' ends after the first, and of its rows with a tool step
+    /// after the first (`crate::plan`); none where it isn't kept here.
+    fn todo_rows<'a>(&'a self, _id: &'a str) -> AgentCall<'a, Option<(Vec<(i64, Value)>, Vec<i64>, Vec<i64>)>> {
         Box::pin(async { Ok(None) })
     }
 

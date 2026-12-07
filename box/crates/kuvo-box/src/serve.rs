@@ -188,6 +188,7 @@ pub async fn run(
     };
     if let Some((runtime, _)) = &resident_agents {
         agents::tools::take_up(&tools, runtime).await;
+        tools.set_sessions(runtime.sessions().clone());
     }
     steps.push(("agents", std::time::Instant::now()));
     let served = features::advertised(

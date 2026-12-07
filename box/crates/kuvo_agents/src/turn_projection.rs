@@ -1426,8 +1426,19 @@ fn keep_output(before: &Value, after: &mut Value) {
 }
 
 fn outputs(content: Vec<ToolOutput>) -> Vec<Value> {
+    // (The one reminder of its to-do list a long turn gets in a Kuvo tool's answer is the agent's
+    // alone: never kept with the step, however its agent joins the answer's parts.)
+    let reminder = kuvo_store::todos::untouched_note();
     content
         .into_iter()
+        .filter_map(|output| match output {
+            ToolOutput::Text(text) if text.contains(&reminder) => {
+                let text = text.replace(&reminder, "");
+                let text = text.trim_end();
+                (!text.is_empty()).then(|| ToolOutput::Text(text.to_owned()))
+            }
+            output => Some(output),
+        })
         .map(|output| match output {
             ToolOutput::Text(text) => json!({"type":"text","text":text}),
             ToolOutput::File { uri, mime, name } => {

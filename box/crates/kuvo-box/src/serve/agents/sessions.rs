@@ -482,7 +482,7 @@ impl AgentSessionSource for Inventory {
         Some(waiting)
     }
 
-    fn todo_rows<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<(Vec<(i64, Value)>, Vec<i64>)>> {
+    fn todo_rows<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<(Vec<(i64, Value)>, Vec<i64>, Vec<i64>)>> {
         Box::pin(async move { self.store.todo_rows(id).await })
     }
 

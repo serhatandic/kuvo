@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The to-do card over the composer stays true. Each time an agent or bot starts on a message, Kuvo reminds it of its open to-do items and asks it to bring the list up to date, with one more reminder in a long stretch of work. If it still works on without updating the list, the card folds away into the conversation until the agent updates it again. A turn that only answers keeps the card. Before, a card could go on showing old items for two more turns.
 - Bring Your Bots Over: when the Vault refuses a key you add (it changed, or its files were changed outside Kuvo), the Add Key sheet stays open and says why. Before, it closed as if the key were saved, and the bots still had none.
 - After an update, the note about anonymous usage data now shows without quitting and reopening Kuvo, once What's New is closed. Before, an app that opened while Kuvo on the computer was still finishing its update never showed it until the next launch. Whether Kuvo shows in the menu bar is read again then too.
 - A computer that can't reach Kuvo's release feed no longer shows "can't update" while it runs the newest version your computers have. It says so only once another of your computers has a newer version, and then says why: it can't look up the feed's address (check its DNS settings), can't connect or gets no answer in time (check its internet connection), or the feed answered with an error (it tries again by itself).

@@ -257,7 +257,26 @@ struct State {
     native: Option<Arc<dyn NativeTools>>,
     native_calls: HashMap<(String, String, String), CancellationToken>,
     integrations: integrations::IntegrationSessions,
+    /// Where the conversations' to-do lists are read, for the one reminder a long turn that left
+    /// its list untouched gets (`kuvo_store::todos::untouched_note`), and what each conversation's
+    /// list was seen as.
+    todos: Option<crate::session_store::SessionStore>,
+    todo_seen: HashMap<String, TodoSeen>,
 }
+
+/// A conversation's to-do list as its tools last saw it: when (it's read at most every
+/// `TODO_CHECKED_EVERY`), in which turn (the place its previous turn ended), what its open items
+/// were, how many of the turn's steps had gone by when they last changed, and whether it was
+/// reminded since.
+struct TodoSeen {
+    checked: std::time::Instant,
+    turn: Option<i64>,
+    items: Option<String>,
+    from: usize,
+    reminded: bool,
+}
+
+const TODO_CHECKED_EVERY: Duration = Duration::from_secs(15);
 
 #[derive(Default, Deserialize, Serialize)]
 struct Record {
@@ -325,6 +344,61 @@ impl ToolRelay {
     /// one sequence; zero is reserved for the resident's engine.
     pub fn allocate_holder(&self) -> Holder {
         self.0.next_holder.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Reads the conversations' to-do lists from `store`: a long turn that leaves an open list
+    /// untouched is reminded once, in one of Kuvo's own tools' answers.
+    pub fn set_sessions(&self, store: crate::session_store::SessionStore) {
+        self.state().todos = Some(store);
+    }
+
+    /// What one of Kuvo's own tools adds to its answer to `session`: once, where its turn has taken
+    /// `STEPS_UNTOUCHED` tool steps with items open and its list untouched; not again until the
+    /// list changes.
+    async fn todo_reminder(&self, session: &str) -> Option<String> {
+        use kuvo_store::todos;
+        let store = {
+            let state = self.state();
+            // (Read at most so often: a browser's run of calls doesn't read the transcript each time.)
+            if state.todo_seen.get(session).is_some_and(|seen| seen.checked.elapsed() < TODO_CHECKED_EVERY) {
+                return None;
+            }
+            state.todos.clone()?
+        };
+        let (rows, ends, worked) = store.todo_rows(session).await.ok()??;
+        let open = todos::open(&rows);
+        // This turn's steps (after its previous turn's end), each as many times as it took tools.
+        let turn = ends.iter().copied().max();
+        let steps: Vec<i64> = worked.into_iter().filter(|at| turn.is_none_or(|turn| *at > turn)).collect();
+        let items = open.as_ref().map(todos::Open::signature);
+        let mut state = self.state();
+        let seen = state.todo_seen.entry(session.to_owned()).or_insert(TodoSeen {
+            checked: std::time::Instant::now(),
+            turn: None,
+            items: None,
+            from: 0,
+            reminded: false,
+        });
+        seen.checked = std::time::Instant::now();
+        if seen.turn != turn || seen.items.is_none() || seen.items != items {
+            // A new turn, or the list seen first or changed: counted from where it last changed
+            // in this turn (its steps before that row; a list brought up to date in place, in one
+            // row, counts from there), else from the turn's start; once seen, from now.
+            let first = seen.turn != turn || seen.items.is_none();
+            seen.from = match &open {
+                Some(open) if first && turn.is_none_or(|turn| open.changed > turn) => steps.iter().filter(|at| **at < open.changed).count(),
+                Some(_) if first => 0,
+                _ => steps.len(),
+            };
+            seen.turn = turn;
+            seen.items = items;
+            seen.reminded = false;
+        }
+        if open.is_none() || seen.reminded || steps.len().saturating_sub(seen.from) < todos::STEPS_UNTOUCHED {
+            return None;
+        }
+        seen.reminded = true;
+        Some(todos::untouched_note())
     }
 
     pub fn set_timing(&self, timing: RelayTiming) {
@@ -901,7 +975,16 @@ impl ToolRelay {
                             return json!({"jsonrpc":"2.0","id":id,"result":result});
                         }
                         let initializing = message["method"] == "initialize";
+                        let call = message["method"] == "tools/call";
                         let mut answer = native.request(caller.as_deref(), session != ENGINE_SESSION, message, cancel.clone(), progress).await;
+                        if call
+                            && let Some(caller) = caller.as_deref()
+                            && answer["result"]["content"].is_array()
+                            && let Some(note) = relay.todo_reminder(caller).await
+                            && let Some(content) = answer["result"]["content"].as_array_mut()
+                        {
+                            content.push(json!({"type": "text", "text": note}));
+                        }
                         if initializing && !exclusive && answer["result"].is_object() {
                             answer["result"]["capabilities"]["tools"]["listChanged"] = json!(true);
                             let note = answer["result"]["instructions"].as_str().unwrap_or_default();

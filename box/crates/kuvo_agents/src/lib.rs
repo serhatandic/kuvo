@@ -51,3 +51,10 @@ pub mod turn_sink;
 pub mod turn_told;
 
 pub(crate) mod skills;
+
+/// Now, in ms, as a conversation's to-do note says how long ago its items changed.
+pub(crate) fn todo_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
+}
