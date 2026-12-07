@@ -243,8 +243,9 @@ async fn carry_out(ctx: &Context, choice: Choice) -> Result<(), String> {
         Choice::All => leaving::prepare_backup(&home, ctx.settings.setup.clone()).await.map_err(|error| format!("The backup before removing couldn’t be made: {error}"))?,
         Choice::Keep => None,
     };
+    let left_setup = setup_facts(ctx).0;
     leave_setup(ctx).await?;
-    let job = Job { choice, after: std::process::id(), backup, format_version: 1 };
+    let job = Job { choice, after: std::process::id(), backup, left_setup, format_version: 1 };
     leaving::hand_over(&home, &job).map_err(|error| format!("Kuvo couldn’t start removing itself: {error}"))
 }
 
@@ -379,8 +380,8 @@ pub mod while_stopped {
     pub use super::refusal;
 
     /// What removing the stopped Kuvo in `home` does. `only_app`: no Kuvo was set up there, so
-    /// there's only the app to take away.
-    pub async fn describe(home: &Path, only_app: bool) -> Value {
+    /// there's only the app to take away; `unfinished`: and what an All Data that was cut short left.
+    pub async fn describe(home: &Path, only_app: bool, unfinished: bool) -> Value {
         let name = hostname::get().ok().map(|name| name.to_string_lossy().into_owned()).filter(|name| !name.is_empty()).unwrap_or_else(|| "this computer".into());
         let shown = crate::config::shown_root(home);
         let mut answer = json!({
@@ -393,7 +394,12 @@ pub mod while_stopped {
             "done": done_here(&name, &shown),
         });
         if only_app {
-            answer["choices"] = json!([{"id": "all", "title": "Remove Kuvo", "line": format!("Removes the app. Kuvo keeps nothing else on this {}.", kuvo_os::platform::KIND_NAME)}]);
+            let line = if unfinished {
+                "Finishes the removal that was cut short: erases what’s left of Kuvo’s data, and removes the app.".to_owned()
+            } else {
+                format!("Removes the app. Kuvo keeps nothing else on this {}.", kuvo_os::platform::KIND_NAME)
+            };
+            answer["choices"] = json!([{"id": "all", "title": "Remove Kuvo", "line": line}]);
             return answer;
         }
         let places = match Places::for_home(home) {

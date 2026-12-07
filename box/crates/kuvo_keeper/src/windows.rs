@@ -48,10 +48,8 @@ impl StartupTask {
     pub fn forget(home: &Path) -> io::Result<()> {
         let parent = home.parent().ok_or_else(|| io::Error::other("Kuvo needs a local Windows folder"))?;
         let canonical = parent.canonicalize()?.join(home.file_name().unwrap_or_default());
-        for rescue in [true, false] {
-            Self::at(&canonical, rescue)?.remove()?;
-        }
-        Ok(())
+        let [rescue, own] = [true, false].map(|rescue| Self::at(&canonical, rescue)?.remove());
+        rescue.and(own)
     }
 
     fn at(canonical: &Path, rescue: bool) -> io::Result<Self> {

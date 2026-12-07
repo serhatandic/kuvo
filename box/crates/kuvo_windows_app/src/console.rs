@@ -7,15 +7,17 @@ use std::io::Write as _;
 use windows::{
     Win32::{
         Foundation::{CloseHandle, GENERIC_WRITE},
-        Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_WRITE, OPEN_EXISTING},
+        Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_WRITE, FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType, OPEN_EXISTING},
         System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE, WriteConsoleW},
     },
     core::w,
 };
 
+/// Whether the output goes to a file or a pipe. (One that's a terminal's may be another program's,
+/// and isn't this one's to write to until it has joined it.)
 fn sent_somewhere() -> bool {
-    // SAFETY: a plain question.
-    unsafe { GetStdHandle(STD_OUTPUT_HANDLE) }.is_ok_and(|output| !output.is_invalid() && !output.0.is_null())
+    // SAFETY: plain questions.
+    unsafe { GetStdHandle(STD_OUTPUT_HANDLE).is_ok_and(|output| !output.is_invalid() && !output.0.is_null() && matches!(GetFileType(output), FILE_TYPE_DISK | FILE_TYPE_PIPE)) }
 }
 
 /// Joins the terminal this was run from, so what this runs can say its words there too.

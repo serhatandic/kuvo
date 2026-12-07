@@ -192,12 +192,11 @@ fn put(app: &App, payload: &Payload, first: bool, changes: &mut Changes, windows
     if !follow.settle() {
         return Err(Failure::Cancelled);
     }
-    if !app.running().map_err(doing("see whether Kuvo is open"))?.is_empty() {
-        if !app.close(CLOSING).map_err(doing("close Kuvo"))? {
-            return Err(Failure::Open);
-        }
-        changes.closed = true;
+    let open = app.is_open().map_err(doing("see whether Kuvo is open"))?;
+    if !app.close(CLOSING).map_err(doing("close Kuvo"))? {
+        return Err(Failure::Open);
     }
+    changes.closed = open;
     follow.at(0.92);
     let placing = doing("put the new version in its place");
     if whole.exists() {
@@ -395,12 +394,12 @@ impl Changes {
         for change in self.made.into_iter().rev() {
             let undone = match change {
                 // (Only where it's empty: nothing that isn't this setup's goes.)
-                Change::Made(folder) => fs::remove_dir(folder),
+                Change::Made(folder) => patiently(|| fs::remove_dir(&folder)),
                 Change::Rubbish(path) if path.is_dir() => remove_folder(&path),
                 Change::Rubbish(path) => patiently(|| gone(fs::remove_file(&path))),
                 Change::Version(folder) => discard(&folder),
                 Change::Aside { kept, whole } => patiently(|| fs::rename(&kept, &whole)),
-                Change::File { path, before: Some(bytes) } => patiently(|| fs::write(&path, &bytes)),
+                Change::File { path, before: Some(bytes) } => put_back(&path, &bytes),
                 Change::File { path, before: None } => patiently(|| gone(fs::remove_file(&path))),
                 Change::Links(before) => windows.put_links_back(before.as_deref()),
                 Change::Entry(Some(before)) => windows.write_entry(&before),
@@ -410,6 +409,17 @@ impl Changes {
         }
         all
     }
+}
+
+/// A file as it was, in one step; left alone where it's so already.
+fn put_back(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if fs::read(path).is_ok_and(|now| now == bytes) {
+        return Ok(());
+    }
+    let new = being_written(path);
+    fs::write(&new, bytes)?;
+    fs::File::options().write(true).open(&new)?.sync_all()?;
+    patiently(|| fs::rename(&new, path))
 }
 
 /// One that isn't there is gone.

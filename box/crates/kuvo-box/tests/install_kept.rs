@@ -16,10 +16,11 @@ fn installed(user: &Path) -> Value {
     serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"))
 }
 
-/// Kuvo as Keep Data leaves it, and as it is once taking it up again was cut short.
+/// Kuvo as Keep Data leaves it, as it is once taking it up again was cut short, and as its removal
+/// leaves it where the computer was turned off before anything went.
 #[test]
 fn installing_again_goes_on_with_the_data_that_was_kept() {
-    for cut_short in [false, true] {
+    for (note, off) in [("removed", true), ("removed", false), ("removing", true), ("removal-asked", true)] {
         let scratch = tempfile::tempdir().unwrap();
         let user = scratch.path().canonicalize().unwrap();
         let user = kuvo_os::platform::windows_conventional_path(&user).unwrap_or(user);
@@ -33,19 +34,19 @@ fn installing_again_goes_on_with_the_data_that_was_kept() {
             (if cfg!(windows) { "bin/kuvo-box.exe" } else { "bin/kuvo-start" }, "".to_owned()),
             ("agents/sessions/ses_kept/session.json", "{}".to_owned()),
             ("run/link.json", "{}".to_owned()),
-            ("run/removed.json", json!({"choice": "keep", "removed": [], "signedOut": [], "kept": [], "problems": []}).to_string()),
+            (&format!("run/{note}.json"), json!({"choice": "keep", "after": 1, "removed": [], "signedOut": [], "kept": [], "problems": []}).to_string()),
         ] {
             fs::create_dir_all(home.root().join(file).parent().unwrap()).unwrap();
             fs::write(home.root().join(file), text).unwrap();
         }
-        if !cut_short {
+        if off {
             fs::write(home.run().join("off"), "").unwrap();
         }
         let answer = installed(&user);
         assert_eq!(answer["result"], "done", "{answer}");
         assert!(home.root().join("agents/sessions/ses_kept/session.json").is_file(), "its sessions are where they were");
         assert!(!home.root().join("trash").exists(), "nothing was set aside");
-        assert!(!home.run().join("off").exists() && !home.run().join("removed.json").exists());
+        assert!(!home.run().join("off").exists() && !home.run().join(format!("{note}.json")).exists());
         // (It's an installed Kuvo again: another install leaves it alone.)
         assert_eq!(installed(&user)["result"], "refused");
     }

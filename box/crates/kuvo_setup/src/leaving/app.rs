@@ -25,6 +25,24 @@ pub(super) const HELD: Duration = Duration::from_secs(30);
 /// The folders of Kuvo's that its own programs run from. (A person may run theirs from a worktree.)
 const PROGRAMS: [&str; 7] = ["bin", "versions", "engine", "rescue", "browser", "agents", "run"];
 
+/// In the receipts from when a worker is started until what it was asked is done, or isn't. (The app
+/// itself goes after that.)
+const WORKING: &str = "working";
+
+fn working(home: &Path) -> Option<std::path::PathBuf> {
+    Some(home.parent()?.join(super::RECEIPTS).join(WORKING))
+}
+
+pub(super) fn begins(home: &Path) -> io::Result<()> {
+    working(home).map_or(Ok(()), |file| fs::write(file, ""))
+}
+
+pub(super) fn decided(home: &Path) {
+    if let Some(file) = working(home) {
+        let _ = files::remove_file_synced(&file);
+    }
+}
+
 impl Places {
     /// Moves Kuvo's folder aside, to be deleted: Windows does that only while nothing in it is open.
     /// What Kuvo stopped lets go in a moment, and a program of Kuvo's own that still runs there is
@@ -63,8 +81,8 @@ impl Places {
             // (Looked at before why it stopped, which is noted before its job goes.)
             let done = match choice {
                 Choice::Keep => super::noted_kept(&self.home) && ![super::JOB, super::ASKED].iter().any(|mark| self.home.join(mark).exists()),
-                Choice::All => self.only_the_app()? && detached(&self.receipts())?.is_empty(),
-            };
+                Choice::All => self.only_the_app()? && !self.unfinished()?,
+            } && !working(&self.home).is_some_and(|file| file.exists());
             if let Some(problem) = super::failed(&self.home) {
                 return Err(io::Error::other(problem));
             }
@@ -76,6 +94,13 @@ impl Places {
             }
             std::thread::sleep(Duration::from_millis(300));
         }
+    }
+}
+
+impl Places {
+    /// Whether an All Data here was cut short, with some of what it erases still there.
+    pub fn unfinished(&self) -> io::Result<bool> {
+        detached(&self.receipts()).map(|folders| !folders.is_empty())
     }
 }
 
@@ -193,15 +218,14 @@ pub fn remove_app_alone(places: &Places) -> io::Result<Report> {
     if !places.only_the_app()? {
         return Err(io::Error::other("Kuvo is set up on this PC: it’s removed with it."));
     }
+    // (Where one of these can't be done, the app stays, to uninstall it again.)
+    if places.app.is_some() {
+        kuvo_keeper::windows::StartupTask::forget(&places.home)
+            .map_err(|error| io::Error::new(error.kind(), format!("Kuvo’s startup entries couldn’t be removed: {error}. Uninstall Kuvo again to finish.")))?;
+    }
+    clear_detached(&places.receipts())?;
+    decided(&places.home);
     let mut report = Report { choice: Some(Choice::All), ..Report::default() };
-    if places.app.is_some()
-        && let Err(error) = kuvo_keeper::windows::StartupTask::forget(&places.home)
-    {
-        report.problems.push(format!("Kuvo’s startup entries couldn’t be removed: {error}"));
-    }
-    if let Err(error) = clear_detached(&places.receipts()) {
-        report.problems.push(error.to_string());
-    }
     // (It looks again whether Kuvo was set up here meanwhile, and leaves that.)
     remove(places, Choice::All, &mut report);
     Ok(report)

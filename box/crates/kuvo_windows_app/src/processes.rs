@@ -138,17 +138,36 @@ impl App {
     }
 
     /// Asks the app's windows to close, as their close button does.
-    fn ask_to_close(ids: &[u32]) {
-        for window in windows_of(ids) {
+    fn ask_to_close(windows: &[HWND]) {
+        for window in windows {
             // SAFETY: a window's own close message; one that has gone is fine.
-            let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+            let _ = unsafe { PostMessageW(Some(*window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
         }
     }
 
-    /// Closes the app, and waits until nothing of it runs; whether that came within `limit`.
+    /// Whether the app itself is open (not only its launcher).
+    pub fn is_open(&self) -> io::Result<bool> {
+        running_in(&self.versions()).map(|running| !running.is_empty())
+    }
+
+    /// Closes the app, and waits until nothing of it runs; whether that came within `limit`. Each
+    /// window is asked once, one that comes meanwhile too.
     pub fn close(&self, limit: Duration) -> io::Result<bool> {
-        Self::ask_to_close(&self.running()?);
-        self.wait_closed(limit)
+        let until = Instant::now() + limit;
+        let mut asked = Vec::new();
+        loop {
+            let running = self.running()?;
+            if running.is_empty() {
+                return Ok(true);
+            }
+            let new: Vec<HWND> = windows_of(&running).into_iter().filter(|window| !asked.contains(window)).collect();
+            Self::ask_to_close(&new);
+            asked.extend(new);
+            if Instant::now() >= until {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     /// Closes the app's other windows from one of its own, and waits for them; whether they went
@@ -156,7 +175,7 @@ impl App {
     pub fn close_windows(&self, limit: Duration) -> io::Result<bool> {
         let until = Instant::now() + limit;
         let open: Vec<u32> = self.running()?.into_iter().filter(|id| window_of(*id).is_some()).collect();
-        Self::ask_to_close(&open);
+        Self::ask_to_close(&windows_of(&open));
         while self.running()?.iter().any(|id| open.contains(id)) {
             if Instant::now() >= until {
                 return Ok(false);

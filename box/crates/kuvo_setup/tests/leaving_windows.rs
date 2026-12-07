@@ -7,6 +7,7 @@
 
 use std::{
     fs,
+    os::windows::fs::OpenOptionsExt as _,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -58,7 +59,7 @@ fn all_data_removes_nothing_while_another_program_holds_the_folder() {
     assert!(!asked, "its startup entries stay");
     assert!(home.join("box/settings.json").is_file() && !home.join("run/off").exists());
     // (And that's what its uninstall says, once it's noted.)
-    let job = leaving::Job { choice: Choice::All, after: 0, backup: None, format_version: 1 };
+    let job = leaving::Job { choice: Choice::All, after: 0, backup: None, left_setup: false, format_version: 1 };
     assert!(leaving::give_up(&home, &job, &error.to_string()));
     let said = places.wait_ended(Choice::All, Duration::from_secs(5)).unwrap_err();
     assert_eq!(said.to_string(), error.to_string());
@@ -87,7 +88,12 @@ fn a_removal_cut_short_is_finished_by_the_next() {
     fs::create_dir(&receipts).unwrap();
     fs::rename(&home, receipts.join("erase-removal-1")).unwrap();
     assert!(places.wait_ended(Choice::All, Duration::ZERO).is_err());
-    assert!(places.only_the_app().unwrap());
+    assert!(places.only_the_app().unwrap() && places.unfinished().unwrap());
+    // (What can't be deleted yet isn't called done, and the app would stay.)
+    let held = fs::OpenOptions::new().read(true).share_mode(1).open(receipts.join("erase-removal-1/box/settings.json")).unwrap();
+    let error = leaving::remove_app_alone(&places).unwrap_err();
+    assert!(error.to_string().contains("Uninstall Kuvo again to finish"), "{error}");
+    drop(held);
     leaving::remove_app_alone(&places).unwrap();
     places.wait_ended(Choice::All, Duration::ZERO).unwrap();
     assert_eq!(fs::read_dir(&receipts).unwrap().count(), 0);

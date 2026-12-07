@@ -136,10 +136,13 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     let marker = install.join(JOURNAL);
     let judgement = install::judge(&home, None, PLATFORM, None)?;
     let pending = Attempt::read(&marker)?.is_some() && judgement.verdict != Verdict::Waits;
+    if verb != InstallVerb::Status && kuvo_setup::leaving::under_way(home.root())? {
+        return Ok(answer("waits", Verdict::Waits, "Kuvo is being removed from this computer. Wait until that’s done, then try again.", 4));
+    }
     // (Its data was kept for this, and it doesn't run yet, also where taking it up was cut short.)
     let resumes = !pending
         && judgement.verdict == Verdict::Machine
-        && kuvo_setup::leaving::kept(home.root())
+        && kuvo_setup::leaving::resumes(home.root())
         && check_stopped(&home).is_ok();
     let verdict = if pending || resumes {
         Verdict::Fresh
@@ -182,7 +185,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
         return Ok(code);
     }
     // (A join begins a new Kuvo here; anything else goes on with the one whose data was kept.)
-    if !pending && verb == InstallVerb::New && kuvo_setup::leaving::kept(home.root()) {
+    if !pending && verb == InstallVerb::New && kuvo_setup::leaving::resumes(home.root()) {
         return take_up_again(&home, &profile, scratch);
     }
     let envelope = staging::read_release(&source.join("boxes.json"), staging::MAX_ENVELOPE)?;
@@ -281,7 +284,8 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     Ok(0)
 }
 
-/// Starts the Kuvo that Remove Kuvo, Keep Data left here for a reinstall: its own version, with its
+/// Starts the Kuvo that Remove Kuvo, Keep Data left here for a reinstall, or one whose removal was
+/// cut short before anything went: its own version, with its
 /// sessions and settings, which the app's carried release then updates as it updates any.
 fn take_up_again(home: &Home, profile: &Path, scratch: bool) -> Result<u8, Box<dyn std::error::Error>> {
     #[cfg(windows)]
@@ -293,7 +297,7 @@ fn take_up_again(home: &Home, profile: &Path, scratch: bool) -> Result<u8, Box<d
     let started = starts(home, scratch).and_then(|start| if start { start_keeper(home, profile, scratch).map(|()| true) } else { Ok(false) });
     match started {
         Ok(started) => {
-            files::remove_file_synced(&home.root().join(kuvo_setup::leaving::KEPT))?;
+            kuvo_setup::leaving::taken_up(home.root())?;
             let judged = install::judge(home, None, PLATFORM, None)?;
             let mut value = json!({"result":"done","verdict":judged.verdict,"started":started,"status":judged.status});
             if !started {

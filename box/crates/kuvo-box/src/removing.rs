@@ -25,6 +25,9 @@ pub fn run(home: &Home) -> Outcome {
         eprintln!("No removal was asked on this computer.");
         return Ok(ExitCode::FAILURE);
     };
+    // (Another that's at it already goes on, with its notes.)
+    #[cfg(unix)]
+    let _removing = leaving::hold(home.root())?;
     #[cfg(unix)]
     let keeper = shell_kept::here(home).then(|| shell_kept::keeper(home));
     let result = remove(home, &job);
@@ -130,7 +133,12 @@ fn wait_gone(pid: u32, limit: Duration) {
 /// `kuvo-box remove-app`: the app taken off a PC that has no Kuvo set up.
 #[cfg(windows)]
 pub fn app_alone() -> Outcome {
-    let result = Places::for_account().and_then(|places| leaving::remove_app_alone(&places));
+    let places = Places::for_account()?;
+    let result = leaving::remove_app_alone(&places);
+    if let Err(error) = &result {
+        let job = Job { choice: leaving::Choice::All, after: 0, backup: None, left_setup: false, format_version: 1 };
+        leaving::give_up(&places.home, &job, &error.to_string());
+    }
     leaving::forget_worker(result.is_ok());
     println!("{}", serde_json::to_string(&result?)?);
     Ok(ExitCode::SUCCESS)

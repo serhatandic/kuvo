@@ -75,6 +75,9 @@ pub struct Job {
     /// The verified pre-wipe backup, where backups are turned on (All Data only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<Value>,
+    /// This computer has left your setup for this, which a removal that then stops doesn't undo.
+    #[serde(default)]
+    pub left_setup: bool,
     #[serde(default)]
     pub format_version: u8,
 }
@@ -365,7 +368,8 @@ fn startable(home: &Path) {
 /// Gives a removal up: why, where the next sheet reads it, and Kuvo able to start again. Whether
 /// its folder is still there to start.
 pub fn give_up(home: &Path, job: &Job, problem: &str) -> bool {
-    let note = serde_json::json!({"choice": job.choice, "problems": [problem]});
+    let left = if job.left_setup { " This computer has left your setup already." } else { "" };
+    let note = serde_json::json!({"choice": job.choice, "problems": [format!("{problem}{left}")]});
     if !home.join("run").is_dir() {
         // (Its folder moved aside and not all deleted: noted beside it, for who waits to hear.)
         #[cfg(windows)]
@@ -374,6 +378,8 @@ pub fn give_up(home: &Path, job: &Job, problem: &str) -> bool {
         {
             eprintln!("Removing Kuvo: why it stopped couldn’t be noted: {error}");
         }
+        #[cfg(windows)]
+        app::decided(home);
         return false;
     }
     let noted = Files::new(home.to_owned()).write(FAILED, &note);
@@ -384,6 +390,8 @@ pub fn give_up(home: &Path, job: &Job, problem: &str) -> bool {
         let _ = files::remove_file_synced(&home.join(done));
     }
     startable(home);
+    #[cfg(windows)]
+    app::decided(home);
     true
 }
 
@@ -395,7 +403,10 @@ pub fn finish(places: &Places, choice: Choice, backup: Option<&Value>, startup: 
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut report = carry_out(places, choice, backup, startup).inspect_err(|_| startable(&places.home))?;
     #[cfg(windows)]
-    app::remove(places, choice, &mut report);
+    {
+        app::decided(&places.home);
+        app::remove(places, choice, &mut report);
+    }
     Ok(report)
 }
 
@@ -449,14 +460,18 @@ fn carry_out(places: &Places, choice: Choice, backup: Option<&Value>, startup: S
                 #[cfg(windows)]
                 {
                     places.move_when_free()?;
-                    if let Err(error) = entries_go() {
-                        report.problems.push(error.to_string());
-                    }
+                    // (Said once the rest is done: the app stays then, to uninstall it again.)
+                    let entries = entries_go();
+                    added.forget(places, &mut report);
+                    erase_home(places)?;
+                    entries.map_err(|error| io::Error::new(error.kind(), format!("{error}. Uninstall Kuvo again to finish.")))
                 }
                 #[cfg(not(windows))]
-                entries_go()?;
-                added.forget(places, &mut report);
-                erase_home(places)
+                {
+                    entries_go()?;
+                    added.forget(places, &mut report);
+                    erase_home(places)
+                }
             })?;
             report.removed.push(places.home.clone());
             sign_out_vault(places, &vault, &mut report);
@@ -766,10 +781,43 @@ fn noted_kept(home: &Path) -> bool {
     report.is_some_and(|report| report.choice == Some(Choice::Keep))
 }
 
-/// Whether the Kuvo in `home` was removed with its data kept, and can be taken up again (also where
-/// that was begun and cut short: its note goes last).
-pub fn kept(home: &Path) -> bool {
-    noted_kept(home) && home.join("bin").join(if cfg!(windows) { "kuvo-box.exe" } else { "kuvo-start" }).exists()
+/// Whether the Kuvo in `home`, which doesn't run, is one to take up again: its data was kept for
+/// that, or its removal was cut short before anything went (the computer was turned off).
+pub fn resumes(home: &Path) -> bool {
+    let cut_short = [JOB, ASKED].iter().any(|mark| home.join(mark).exists());
+    (noted_kept(home) || cut_short) && home.join("bin").join(if cfg!(windows) { "kuvo-box.exe" } else { "kuvo-start" }).exists()
+}
+
+/// It's taken up: nothing says it was removed any more.
+pub fn taken_up(home: &Path) -> io::Result<()> {
+    forget_failed(home);
+    [JOB, ASKED, KEPT].iter().try_for_each(|mark| files::remove_file_synced(&home.join(mark)))
+}
+
+/// Held by the worker while it removes the Kuvo in `home`. (On Windows nothing in the folder may be
+/// open: the app's own lock says it there.)
+#[cfg(unix)]
+pub fn hold(home: &Path) -> io::Result<fs::File> {
+    kuvo_store::locks::try_file_lock(&home.join("run/.removing.lock"))
+}
+
+/// Whether a worker is removing the Kuvo in `home` now.
+pub fn under_way(home: &Path) -> io::Result<bool> {
+    #[cfg(unix)]
+    if home.join("run").is_dir() {
+        return match hold(home) {
+            Ok(_) => Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(true),
+            Err(error) => Err(error),
+        };
+    }
+    #[cfg(windows)]
+    if let Ok(places) = Places::for_home(home)
+        && let Some(app) = &places.app
+    {
+        return app.lock(Duration::ZERO).map(|lock| lock.is_none());
+    }
+    Ok(false)
 }
 
 /// Whether a removal was asked here and isn't done.
@@ -813,7 +861,11 @@ fn start_worker(home: &Path, args: &[&str]) -> io::Result<()> {
     #[cfg(windows)]
     let account = &kuvo_os::platform::windows_conventional_path(account).unwrap_or_else(|| account.to_owned());
     #[cfg(windows)]
-    let program = copy_outside(&program, &account.join(RECEIPTS))?;
+    let program = {
+        let copy = copy_outside(&program, &account.join(RECEIPTS))?;
+        app::begins(home)?;
+        copy
+    };
     // (Kuvo's own variables stay with the resident; the worker reads only its home's.)
     let env = std::env::vars_os()
         .filter(|(name, _)| {

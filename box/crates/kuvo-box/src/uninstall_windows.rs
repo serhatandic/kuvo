@@ -50,17 +50,19 @@ fn answer(asked: Asked, name: &Path) -> Result<Value, Box<dyn std::error::Error>
     if !nothing && Places::for_home(home.root())?.still_running()?.contains(&"server") {
         return Ok(json!({"running": true}));
     }
-    let sheet = crate::runtime()?.block_on(removal_while_stopped::describe(home.root(), nothing));
+    let unfinished = alone.unfinished()?;
+    let sheet = crate::runtime()?.block_on(removal_while_stopped::describe(home.root(), nothing, unfinished));
     let Asked::Remove(choice, discard) = asked else { return Ok(sheet) };
     if let Some(why) = removal_while_stopped::refusal(&sheet, choice, discard) {
         return Ok(json!({"result": "refused", "message": why}));
     }
     if nothing {
         leaving::hand_over_app(&alone)?;
+        alone.wait_ended(Choice::All, REMOVING)?;
         return Ok(json!({"result": "done"}));
     }
     leaving::forget_failed(home.root());
-    leaving::hand_over(home.root(), &Job { choice, after: 0, backup: None, format_version: 1 })?;
+    leaving::hand_over(home.root(), &Job { choice, after: 0, backup: None, left_setup: false, format_version: 1 })?;
     alone.wait_ended(choice, REMOVING)?;
     Ok(json!({"result": "done"}))
 }
