@@ -22,11 +22,13 @@
 #   scripts/rust-release.sh fetch-tools
 #       fetches only missing default cross-compilers, checking their pinned SHA-256.
 #
-#   BUILD_HOME   absolute path to developer files, outside the running box (default ~/.kuvo-code-build)
-#   OUT          where releases are staged (default ~/.kuvo-code-build/rust-release)
-#   LLVM_MINGW   existing llvm-mingw override for both Windows targets (default ~/.kuvo-code-build/tools/llvm-mingw-20261117-ucrt-macos-universal)
-#   ZIG          existing zig override, whose cc builds the Linux programs' C (default ~/.kuvo-code-build/tools/ziglang/zig);
-#                they link with the toolchain's rust-lld
+#   BUILD_HOME        absolute path to developer files, outside the running box (default ~/.kuvo-code-build)
+#   OUT               where releases are staged (default ~/.kuvo-code-build/rust-release)
+#   LLVM_MINGW        existing llvm-mingw override for both Windows targets (default ~/.kuvo-code-build/tools/llvm-mingw-20261117-ucrt-macos-universal)
+#   ZIG               existing zig override, whose cc builds the Linux programs' C (default ~/.kuvo-code-build/tools/ziglang/zig);
+#                     they link with the toolchain's rust-lld
+#   CARGO_BUILD_JOBS  Cargo parallel jobs for the release build (default 2, to fit 16 GB RAM under fat LTO)
+#   KUVO_HEAVY_LIMIT  heavy.sh lane time limit for the release build (default 5h)
 #
 # Self-tests: the Apple silicon program here; the Intel Mac one where Rosetta is installed. The
 # Linux and Windows programs aren't run here: say so, and they're run where they run (a lokum
@@ -175,6 +177,27 @@ fetch_tools() {
     fi
 }
 
+sh_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+# Write an executable wrapper atomically so concurrent runs never read a partial file
+# and an unchanged wrapper keeps its file untouched.
+write_wrapper() (
+    wrapper_dest=$1
+    shift
+    tmp=$(mktemp "$(dirname "$wrapper_dest")/.$(basename "$wrapper_dest").XXXXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    trap 'exit 130' INT TERM HUP
+    # shellcheck disable=SC2059 # (Callers pass a printf format string and its arguments.)
+    printf "$@" >"$tmp"
+    if [ -f "$wrapper_dest" ] && [ ! -L "$wrapper_dest" ] && [ -x "$wrapper_dest" ] && cmp -s "$tmp" "$wrapper_dest"; then
+        exit 0
+    fi
+    chmod 755 "$tmp"
+    mv -f "$tmp" "$wrapper_dest"
+)
+
 # The C compilers and linkers each target is built with, through wrappers in $1.
 toolchain() {
     tools=$1
@@ -182,25 +205,31 @@ toolchain() {
     sysroot=$(cd box && rustc --print sysroot)
     lld="$sysroot/lib/rustlib/aarch64-apple-darwin/bin/rust-lld"
     [ -x "$lld" ] || die "the toolchain has no rust-lld ($lld)."
+    mkdir -p "$tools/lld"
+    tools=$(cd "$tools" && pwd -P)
     # (rust-lld finds the toolchain's LLVM only with its lib folder named: set here, since macOS
     # drops DYLD_ variables on the way through /bin/sh. Named rust-lld, rustc gives it its flavor.)
-    mkdir "$tools/lld"
-    printf '#!/bin/sh\nexport DYLD_LIBRARY_PATH=%s\nexec %s "$@"\n' "'$sysroot/lib'" "'$lld'" >"$tools/lld/rust-lld"
+    write_wrapper "$tools/lld/rust-lld" \
+        '#!/bin/sh\nexport DYLD_LIBRARY_PATH=%s\nexec %s "$@"\n' \
+        "$(sh_quote "$sysroot/lib")" "$(sh_quote "$lld")"
     for arch in x86_64 aarch64; do
-        printf '#!/bin/sh\nexport ZIG_GLOBAL_CACHE_DIR=%s\nfor arg; do shift; case "$arg" in --target=*) ;; *) set -- "$@" "$arg" ;; esac; done\nexec %s cc -target %s-linux-musl "$@"\n' \
-            "'$tools/zig-cache'" "'$ZIG'" "$arch" >"$tools/$arch-musl-cc"
+        # shellcheck disable=SC2016 # (The wrapper script expands $arg and "$@" when run.)
+        write_wrapper "$tools/$arch-musl-cc" \
+            '#!/bin/sh\nexport ZIG_GLOBAL_CACHE_DIR=%s\nfor arg; do shift; case "$arg" in --target=*) ;; *) set -- "$@" "$arg" ;; esac; done\nexec %s cc -target %s-linux-musl "$@"\n' \
+            "$(sh_quote "$tools/zig-cache")" "$(sh_quote "$ZIG")" "$arch"
     done
-    printf '#!/bin/sh\nexport ZIG_GLOBAL_CACHE_DIR=%s\nexec %s ar "$@"\n' "'$tools/zig-cache'" "'$ZIG'" >"$tools/musl-ar"
-    chmod 755 "$tools/lld/rust-lld" "$tools"/*-musl-cc "$tools/musl-ar"
+    write_wrapper "$tools/musl-ar" \
+        '#!/bin/sh\nexport ZIG_GLOBAL_CACHE_DIR=%s\nexec %s ar "$@"\n' \
+        "$(sh_quote "$tools/zig-cache")" "$(sh_quote "$ZIG")"
     for arch in x86_64 aarch64; do
-        upper=$(printf '%s' "$arch" | tr a-z A-Z)
+        upper=$(printf '%s' "$arch" | tr '[:lower:]' '[:upper:]')
         export "CC_${arch}_unknown_linux_musl=$tools/$arch-musl-cc" "AR_${arch}_unknown_linux_musl=$tools/musl-ar"
         export "CFLAGS_${arch}_unknown_linux_musl=-fno-sanitize=all"
         export "CARGO_TARGET_${upper}_UNKNOWN_LINUX_MUSL_LINKER=$tools/lld/rust-lld"
         export "CARGO_TARGET_${upper}_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C linker-flavor=ld.lld"
     done
     for arch in x86_64 aarch64; do
-        upper=$(printf '%s' "$arch" | tr a-z A-Z)
+        upper=$(printf '%s' "$arch" | tr '[:lower:]' '[:upper:]')
         export "CC_${arch}_pc_windows_gnullvm=$LLVM_MINGW/bin/$arch-w64-mingw32-clang" "AR_${arch}_pc_windows_gnullvm=$LLVM_MINGW/bin/llvm-ar"
         export "CARGO_TARGET_${upper}_PC_WINDOWS_GNULLVM_LINKER=$LLVM_MINGW/bin/$arch-w64-mingw32-clang"
     done
@@ -232,20 +261,29 @@ release() {
     work=$(cd "$work" && pwd -P)
     trap 'rm -rf "$work" "$dest.partial"' EXIT
     trap 'exit 130' INT TERM HUP
-    mkdir "$work/tools" "$work/tmp"
-    export TMPDIR="$work/tmp"
+    # Cargo may start the shared sccache server, which keeps its initial TMPDIR for every
+    # later build on this Mac. Use the user's persistent system temporary folder, never
+    # $work (deleted on exit) or Kuvo's ephemeral agent TMPDIR.
+    cargo_tmp=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)
+    if [ -z "$cargo_tmp" ] || [ ! -d "$cargo_tmp" ]; then
+        cargo_tmp=/tmp
+    fi
+    export TMPDIR="$cargo_tmp"
     PATH="$(printf '%s\n' "$HOME"/.kuvo-code/tools/*/bin | tr '\n' ':')$PATH"
     export PATH
-    toolchain "$work/tools"
+    toolchain "$BUILD_HOME/tools/rust-release-wrappers"
     clean_checkout || die "building the generated files changed the checkout: commit them first."
 
     # One build, every target, in the box's lane; the commit compiled in as the release
     # pipeline's (build.rs reads GITHUB_SHA), and help for this exact release.
-    # No incremental caches for a release.
+    # No incremental caches for a release. Limit jobs to 2 by default so fat LTO across
+    # six targets fits 16 GB RAM, and give the lane 5 hours unless the caller set its own.
     set --
     for target in $TARGETS; do set -- "$@" --target "$target"; done
     target_dir=$(cd box && cargo metadata --format-version 1 --no-deps --locked | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
-    GITHUB_SHA="$commit" KUVO_APP_VERSION="$version" CARGO_INCREMENTAL=0 ./scripts/cargo-box.sh build --locked --release -p kuvo-box --bin kuvo-box --bin kuvo-starter -p kuvo_keeper --bin kuvo-keeper "$@"
+    CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-5h}" \
+        GITHUB_SHA="$commit" KUVO_APP_VERSION="$version" CARGO_INCREMENTAL=0 \
+        ./scripts/cargo-box.sh build --locked --release -p kuvo-box --bin kuvo-box --bin kuvo-starter -p kuvo_keeper --bin kuvo-keeper "$@"
     [ "$(git rev-parse HEAD)" = "$commit" ] && clean_checkout ||
         die "the checkout changed while it built: nothing staged."
 

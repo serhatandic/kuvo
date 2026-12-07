@@ -1,13 +1,50 @@
-"""Release tool preparation through the actual shell command, with only curl stood in.
+"""Release tool preparation and release build settings through the actual shell commands,
+with only network/compiler stand-ins on PATH.
 The real archives are checked separately by fetch-tools in an empty BUILD_HOME."""
+import json
 import os
 import platform
+import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = Path(__file__).resolve().with_name("rust-release.sh")
+TARGETS = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-pc-windows-gnullvm",
+    "aarch64-pc-windows-gnullvm",
+]
+TOOL_ENV_KEYS = [
+    "CC_x86_64_unknown_linux_musl",
+    "AR_x86_64_unknown_linux_musl",
+    "CFLAGS_x86_64_unknown_linux_musl",
+    "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER",
+    "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS",
+    "CC_aarch64_unknown_linux_musl",
+    "AR_aarch64_unknown_linux_musl",
+    "CFLAGS_aarch64_unknown_linux_musl",
+    "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER",
+    "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS",
+    "CC_x86_64_pc_windows_gnullvm",
+    "AR_x86_64_pc_windows_gnullvm",
+    "CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER",
+    "CC_aarch64_pc_windows_gnullvm",
+    "AR_aarch64_pc_windows_gnullvm",
+    "CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER",
+    "MACOSX_DEPLOYMENT_TARGET",
+]
+
+
+def write_executable(path: Path, body: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n" + body + "\n")
+    path.chmod(0o700)
 
 
 @unittest.skipUnless(platform.system() == "Darwin" and platform.machine() == "arm64",
@@ -20,16 +57,11 @@ class FetchTools(unittest.TestCase):
         self.tools = self.home / ".kuvo-code-build/tools"
         self.bin = self.home / "bin"
         self.bin.mkdir()
-        self.executable(self.bin / "curl", """
+        write_executable(self.bin / "curl", """
 printf called > "$HOME/downloaded"
 while [ "$1" != "-o" ]; do shift; done
 printf 'corrupt download' > "$2"
 """)
-
-    def executable(self, path, body):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("#!/bin/sh\n" + body + "\n")
-        path.chmod(0o700)
 
     def fetch(self):
         return subprocess.run(["sh", str(SCRIPT), "fetch-tools"], capture_output=True, text=True,
@@ -37,8 +69,12 @@ printf 'corrupt download' > "$2"
                                    "PATH": f"{self.bin}:/usr/bin:/bin"})
 
     def test_existing_pinned_tools_are_kept_without_downloading(self):
-        self.executable(self.tools / "ziglang/zig", "echo 0.17.1")
-        self.executable(self.tools / "llvm-mingw-20261117-ucrt-macos-universal/bin/x86_64-w64-mingw32-clang", "exit 0")
+        write_executable(self.tools / "ziglang/zig", "echo 0.17.1")
+        for arch in ("x86_64", "aarch64"):
+            write_executable(
+                self.tools / f"llvm-mingw-20261117-ucrt-macos-universal/bin/{arch}-w64-mingw32-clang",
+                "exit 0",
+            )
         result = self.fetch()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.home / "downloaded").exists())
@@ -54,7 +90,7 @@ printf 'corrupt download' > "$2"
 
     def test_an_older_default_zig_does_not_pass_the_pin(self):
         zig = self.tools / "ziglang/zig"
-        self.executable(zig, "echo 0.16.0")
+        write_executable(zig, "echo 0.16.0")
         result = self.fetch()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("is not 0.17.1", result.stderr)
@@ -62,5 +98,382 @@ printf 'corrupt download' > "$2"
         self.assertIn("0.16.0", zig.read_text())
 
 
+@unittest.skipUnless(platform.system() == "Darwin" and platform.machine() == "arm64",
+                     "release builds run on Apple silicon")
+class ReleaseBuild(unittest.TestCase):
+    def setUp(self):
+        node = shutil.which("node")
+        self.assertIsNotNone(node, "node is needed to check the signed bridge")
+        self.node_dir = str(Path(node).parent)
+
+        scratch = tempfile.TemporaryDirectory(prefix="kuvo-release-run.")
+        self.addCleanup(scratch.cleanup)
+        self.scratch = Path(scratch.name).resolve()
+        self.home = self.scratch / "home"
+        self.home.mkdir()
+        # Include a space in BUILD_HOME to verify wrapper quoting and path handling.
+        self.build_home = self.scratch / "build home"
+        self.out = self.scratch / "out"
+        self.heavy_dir = self.scratch / "heavy"
+        self.heavy_dir.mkdir()
+        self.target_dir = self.scratch / "target"
+        self.ephemeral_tmp = self.home / ".kuvo-code/run/agents/tmp/session"
+        self.ephemeral_tmp.mkdir(parents=True)
+
+        # Isolated clean git repo holding the real scripts under test.
+        self.repo = self.scratch / "repo"
+        (self.repo / "scripts").mkdir(parents=True)
+        (self.repo / "box").mkdir(parents=True)
+        for name in ("rust-release.sh", "cargo-box.sh", "cargo-worktree.sh", "heavy.sh", "release-version.mjs"):
+            shutil.copy2(ROOT / "scripts" / name, self.repo / "scripts" / name)
+        git_env = {
+            "HOME": str(self.home),
+            "PATH": "/usr/bin:/bin",
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.com",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.com",
+        }
+        subprocess.run(["git", "init", "-q"], cwd=self.repo, env=git_env, check=True)
+        subprocess.run(["git", "add", "."], cwd=self.repo, env=git_env, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "fixture"], cwd=self.repo, env=git_env, check=True)
+        self.commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=self.repo, env=git_env, text=True
+        ).strip()
+
+        # Signed TypeScript bridge fixture checked by the real check_bridge() function.
+        self.bridge = self.scratch / "bridge"
+        self.bridge.mkdir()
+        subprocess.run(
+            [
+                node,
+                "--input-type=module",
+                "-e",
+                """
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+const dir = process.argv[1];
+const packName = "box-0.8.0-beta.1.tar.gz";
+const packData = Buffer.from("fake-bridge-pack");
+fs.writeFileSync(path.join(dir, packName), packData);
+const sha256 = crypto.createHash("sha256").update(packData).digest("hex");
+const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+const pubDer = publicKey.export({ type: "spki", format: "der" });
+const key = pubDer.subarray(pubDer.length - 32).toString("base64url");
+const manifest = Buffer.from(JSON.stringify({
+  kuvo: "box/1",
+  version: "0.8.0-beta.1",
+  spreads: true,
+  pack: { url: `https://example.invalid/${packName}`, sha256, size: packData.length },
+}));
+const sig = crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\\n"), manifest]), privateKey);
+fs.writeFileSync(path.join(dir, "boxes.json"), JSON.stringify({
+  key,
+  manifest: manifest.toString("base64"),
+  signature: sig.toString("base64"),
+}));
+""",
+                str(self.bridge),
+            ],
+            check=True,
+        )
+
+        # Fake cross-compilers inside BUILD_HOME/tools and fake sysroot with rust-lld.
+        tools = self.build_home / "tools"
+        write_executable(
+            tools / "ziglang/zig",
+            """
+if [ "${1:-}" = version ]; then
+    echo 0.17.1
+    exit 0
+fi
+printf 'zig cache=%s args=%s\\n' "${ZIG_GLOBAL_CACHE_DIR:-}" "$*"
+""",
+        )
+        llvm = tools / "llvm-mingw-20261117-ucrt-macos-universal"
+        for arch in ("x86_64", "aarch64"):
+            write_executable(llvm / f"bin/{arch}-w64-mingw32-clang", "exit 0")
+            dll = llvm / f"{arch}-w64-mingw32/bin/libunwind.dll"
+            dll.parent.mkdir(parents=True, exist_ok=True)
+            dll.write_text(f"PE32+ executable ({arch})\\n")
+
+        self.sysroot = self.scratch / "sysroot"
+        write_executable(
+            self.sysroot / "lib/rustlib/aarch64-apple-darwin/bin/rust-lld",
+            'printf \'lld dyld=%s args=%s\\n\' "${DYLD_LIBRARY_PATH:-}" "$*"',
+        )
+
+        # Stand-ins on PATH for rustc, cargo, and file.
+        self.bin = self.scratch / "bin"
+        self.bin.mkdir()
+        write_executable(
+            self.bin / "rustc",
+            f"""
+if [ "${{1:-}}" = "--print" ] && [ "${{2:-}}" = "sysroot" ]; then
+    printf '%s\\n' "{self.sysroot}"
+    exit 0
+fi
+exit 1
+""",
+        )
+        write_executable(
+            self.bin / "file",
+            """
+[ "${1:-}" = "-b" ] && shift
+case "$1" in
+    *aarch64-apple-darwin*) echo "Mach-O 64-bit executable arm64" ;;
+    *x86_64-apple-darwin*) echo "Mach-O 64-bit executable x86_64" ;;
+    *x86_64-unknown-linux-musl*) echo "ELF 64-bit LSB executable, x86-64, statically linked" ;;
+    *aarch64-unknown-linux-musl*) echo "ELF 64-bit LSB executable, ARM aarch64, statically linked" ;;
+    *x86_64-pc-windows-gnullvm*) echo "PE32+ executable (console) x86-64" ;;
+    *aarch64-pc-windows-gnullvm*) echo "PE32+ executable (console) Aarch64" ;;
+    *) echo "data" ;;
+esac
+""",
+        )
+        write_executable(
+            self.bin / "cargo",
+            f"""
+exec /usr/bin/python3 - "$@" <<'PY'
+import json, os, pathlib, sys, time
+
+args = sys.argv[1:]
+target_dir = pathlib.Path({str(self.target_dir)!r})
+if args and args[0] == "metadata":
+    print(json.dumps({{"target_directory": str(target_dir)}}))
+    sys.exit(0)
+
+log_path = os.environ.get("TEST_CARGO_LOG")
+if log_path:
+    record = {{
+        "argv": args,
+        "env": dict(os.environ),
+    }}
+    pathlib.Path(log_path).write_text(json.dumps(record))
+
+sleep_for = float(os.environ.get("TEST_CARGO_SLEEP", "0"))
+if sleep_for > 0:
+    time.sleep(sleep_for)
+
+if os.environ.get("TEST_CARGO_FAIL") == "1":
+    sys.exit(1)
+
+commit12 = os.environ["GITHUB_SHA"][:12]
+targets = []
+i = 0
+while i < len(args):
+    if args[i] == "--target" and i + 1 < len(args):
+        targets.append(args[i + 1])
+        i += 2
+    else:
+        i += 1
+
+for target in targets:
+    out_dir = target_dir / target / "release"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if "windows" in target:
+        for name in ("kuvo-box.exe", "kuvo-keeper.exe", "kuvo-starter.exe"):
+            (out_dir / name).write_text(f"stub {{commit12}}\\n")
+    else:
+        for name in ("kuvo-box", "kuvo-keeper"):
+            p = out_dir / name
+            p.write_text(f"#!/bin/sh\\n# {{commit12}}\\n[ \\"${{1:-}}\\" = selftest ] && echo ok\\n")
+            p.chmod(0o755)
+PY
+""",
+        )
+
+    def run_release(self, version: str, log_path: Path, extra_env=None):
+        env = {
+            "HOME": str(self.home),
+            "BUILD_HOME": str(self.build_home),
+            "OUT": str(self.out),
+            "TMPDIR": str(self.ephemeral_tmp),
+            "KUVO_HEAVY_DIR": str(self.heavy_dir),
+            "KUVO_HEAVY_CANONICAL": "",
+            "KUVO_HEAVY_MEMORY": "0",
+            "TEST_CARGO_LOG": str(log_path),
+            "PATH": f"{self.bin}:{self.node_dir}:/usr/bin:/bin",
+        }
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            ["sh", str(self.repo / "scripts/rust-release.sh"), version, str(self.bridge)],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+    def test_retry_reuses_same_tool_paths_and_wrappers_work_with_spaces(self):
+        log1 = self.scratch / "cargo-run1.json"
+        log2 = self.scratch / "cargo-run2.json"
+
+        # Simulate a failed first build followed by a retry.
+        r1 = self.run_release("0.9.0-beta.1", log1, extra_env={"TEST_CARGO_FAIL": "1"})
+        self.assertNotEqual(r1.returncode, 0)
+        r2 = self.run_release("0.9.0-beta.1", log2)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+
+        env1 = json.loads(log1.read_text())["env"]
+        env2 = json.loads(log2.read_text())["env"]
+        for key in TOOL_ENV_KEYS:
+            self.assertEqual(env1.get(key), env2.get(key), f"{key} changed between runs")
+
+        tools_root = str((self.build_home / "tools").resolve())
+        for key in (
+            "CC_x86_64_unknown_linux_musl",
+            "CC_aarch64_unknown_linux_musl",
+            "AR_x86_64_unknown_linux_musl",
+            "AR_aarch64_unknown_linux_musl",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER",
+            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER",
+        ):
+            path = Path(env2[key])
+            self.assertTrue(str(path).startswith(tools_root + os.sep), f"{key}={path} not under BUILD_HOME/tools")
+            self.assertTrue(path.is_file() and os.access(path, os.X_OK), f"{key}={path} missing or not executable")
+
+        # Run the generated wrappers to confirm quoting works with spaces in BUILD_HOME.
+        cc_out = subprocess.check_output(
+            [env2["CC_x86_64_unknown_linux_musl"], "--target=ignored", "-O2", "foo.c"], text=True
+        )
+        self.assertIn("cc -target x86_64-linux-musl -O2 foo.c", cc_out)
+        self.assertNotIn("--target=ignored", cc_out)
+        self.assertIn(f"cache={Path(env2['CC_x86_64_unknown_linux_musl']).parent}/zig-cache", cc_out)
+
+        ar_out = subprocess.check_output([env2["AR_x86_64_unknown_linux_musl"], "rcs", "liba.a"], text=True)
+        self.assertIn("ar rcs liba.a", ar_out)
+
+        lld_wrapper = Path(env2["CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER"])
+        self.assertIn(f"export DYLD_LIBRARY_PATH='{self.sysroot}/lib'\n", lld_wrapper.read_text())
+        lld_out = subprocess.check_output([str(lld_wrapper), "-flavor", "gnu"], text=True)
+        self.assertIn("args=-flavor gnu", lld_out)
+
+        # Already-staged version is still refused.
+        refused = self.run_release("0.9.0-beta.1", self.scratch / "cargo-refused.json")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("never replaced", refused.stderr)
+
+    def test_limits_reach_cargo_and_heavy_and_caller_values_win(self):
+        default_log = self.scratch / "cargo-default.json"
+        r_default = self.run_release("0.9.0-beta.1", default_log)
+        self.assertEqual(r_default.returncode, 0, r_default.stderr)
+        default_env = json.loads(default_log.read_text())["env"]
+        self.assertEqual(default_env.get("CARGO_BUILD_JOBS"), "2")
+        self.assertEqual(default_env.get("KUVO_HEAVY_LIMIT"), "5h")
+
+        override_log = self.scratch / "cargo-override.json"
+        r_override = self.run_release(
+            "0.9.0-beta.2",
+            override_log,
+            extra_env={"CARGO_BUILD_JOBS": "4", "KUVO_HEAVY_LIMIT": "2h"},
+        )
+        self.assertEqual(r_override.returncode, 0, r_override.stderr)
+        override_env = json.loads(override_log.read_text())["env"]
+        self.assertEqual(override_env.get("CARGO_BUILD_JOBS"), "4")
+        self.assertEqual(override_env.get("KUVO_HEAVY_LIMIT"), "2h")
+
+        # Prove KUVO_HEAVY_LIMIT actually governs heavy.sh (not ignored or overwritten).
+        timeout_log = self.scratch / "cargo-timeout.json"
+        r_timeout = self.run_release(
+            "0.9.0-beta.3",
+            timeout_log,
+            extra_env={"KUVO_HEAVY_LIMIT": "1s", "TEST_CARGO_SLEEP": "4"},
+        )
+        self.assertEqual(r_timeout.returncode, 124, r_timeout.stderr)
+        self.assertIn("ran past its time limit (1s)", r_timeout.stderr)
+
+    def test_no_path_handed_to_sccache_is_deleted_after_run(self):
+        log_path = self.scratch / "cargo-tmpdir.json"
+        res = self.run_release("0.9.0-beta.1", log_path)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        cargo_env = json.loads(log_path.read_text())["env"]
+
+        tmpdir = Path(cargo_env["TMPDIR"]).resolve()
+        self.assertTrue(tmpdir.is_dir(), f"TMPDIR handed to cargo was deleted: {tmpdir}")
+        self.assertFalse(
+            str(tmpdir).startswith(str(self.build_home.resolve())),
+            f"TMPDIR handed to cargo must not live in BUILD_HOME work dir: {tmpdir}",
+        )
+        self.assertNotEqual(
+            tmpdir,
+            self.ephemeral_tmp.resolve(),
+            f"TMPDIR handed to cargo must not inherit Kuvo's ephemeral agent TMPDIR: {tmpdir}",
+        )
+        # No path handed to cargo/sccache lives inside a deleted .release.* work folder.
+        for key, value in cargo_env.items():
+            self.assertNotIn("/.release.", value, f"{key} pointed into a deleted release work dir: {value}")
+        for key in (
+            "CC_x86_64_unknown_linux_musl",
+            "CC_aarch64_unknown_linux_musl",
+            "AR_x86_64_unknown_linux_musl",
+            "AR_aarch64_unknown_linux_musl",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER",
+            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER",
+        ):
+            self.assertTrue(Path(cargo_env[key]).is_file(), f"{key} was deleted after run: {cargo_env[key]}")
+        # No leftover .release.* temporary work directories after exit.
+        leftovers = list(self.build_home.glob(".release.*"))
+        self.assertEqual(leftovers, [], f"leftover release work dirs: {leftovers}")
+
+    def test_stale_wrappers_are_replaced_and_concurrent_runs_do_not_corrupt_them(self):
+        log1 = self.scratch / "cargo-stale.json"
+        res1 = self.run_release("0.9.0-beta.1", log1)
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+        env1 = json.loads(log1.read_text())["env"]
+        wrapper_paths = [
+            Path(env1["CC_x86_64_unknown_linux_musl"]),
+            Path(env1["CC_aarch64_unknown_linux_musl"]),
+            Path(env1["AR_x86_64_unknown_linux_musl"]),
+            Path(env1["CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER"]),
+        ]
+        originals = {p: p.read_text() for p in wrapper_paths}
+
+        # Overwrite wrappers with stale content to simulate an older script version.
+        for p in wrapper_paths:
+            p.write_text("#!/bin/sh\necho stale-wrapper\n")
+            p.chmod(0o755)
+
+        # Start two runs at once; both update wrappers before heavy.sh serializes Cargo.
+        log_a = self.scratch / "cargo-conc-a.json"
+        log_b = self.scratch / "cargo-conc-b.json"
+        env_base = {
+            "HOME": str(self.home),
+            "BUILD_HOME": str(self.build_home),
+            "OUT": str(self.out),
+            "TMPDIR": str(self.ephemeral_tmp),
+            "KUVO_HEAVY_DIR": str(self.heavy_dir),
+            "KUVO_HEAVY_CANONICAL": "",
+            "KUVO_HEAVY_MEMORY": "0",
+            "PATH": f"{self.bin}:{self.node_dir}:/usr/bin:/bin",
+        }
+        pa = subprocess.Popen(
+            ["sh", str(self.repo / "scripts/rust-release.sh"), "0.9.0-beta.2", str(self.bridge)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env={**env_base, "TEST_CARGO_LOG": str(log_a)},
+        )
+        pb = subprocess.Popen(
+            ["sh", str(self.repo / "scripts/rust-release.sh"), "0.9.0-beta.3", str(self.bridge)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env={**env_base, "TEST_CARGO_LOG": str(log_b)},
+        )
+        out_a, err_a = pa.communicate(timeout=30)
+        out_b, err_b = pb.communicate(timeout=30)
+        self.assertEqual(pa.returncode, 0, err_a)
+        self.assertEqual(pb.returncode, 0, err_b)
+
+        for p, expected in originals.items():
+            self.assertEqual(p.read_text(), expected, f"{p} was not replaced cleanly")
+            self.assertTrue(os.access(p, os.X_OK), f"{p} is not executable")
+            # No leftover temporary files from atomic writes.
+            temp_files = [f for f in p.parent.iterdir() if f.name.startswith(".")]
+            self.assertEqual(temp_files, [], f"leftover temp files in {p.parent}: {temp_files}")
+
+
 if __name__ == "__main__":
     unittest.main()
+
