@@ -50,6 +50,48 @@ pub enum How {
     Ask,
 }
 
+/// One permission chosen as an item is added: who may use it, and whether it asks first (on its
+/// own unless said). Written as the `who` it names, with `how` beside it where it asks:
+/// `{"bot":"bot_…"}`, `{"project":"/…","how":"ask"}`.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Choice {
+    #[serde(flatten)]
+    pub who: Who,
+    #[serde(default = "How::own", skip_serializing_if = "How::is_own")]
+    pub how: How,
+}
+
+impl Choice {
+    /// A bot by its id, a project by its absolute folder, or all bots or everyone.
+    fn well_formed(&self) -> bool {
+        match &self.who {
+            Who::Bot { bot } => bot.strip_prefix("bot_").is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric())),
+            Who::Project { project } => absolute_anywhere(project),
+            Who::Bots { bots } => *bots,
+            Who::Everyone { everyone } => *everyone,
+        }
+    }
+}
+
+/// A folder that's absolute on the computer that named it, whichever system reads it: a Mac's or
+/// Linux's (`/…`) or Windows' (`C:\…`, `\\server\…`). (The main may run another system.)
+fn absolute_anywhere(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with('/')
+        || path.starts_with("\\\\")
+        || bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/')
+}
+
+impl How {
+    fn own() -> Self {
+        Self::Own
+    }
+
+    fn is_own(&self) -> bool {
+        *self == Self::Own
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Grant {
     pub item: String,
@@ -67,11 +109,22 @@ impl Grant {
         item.for_agents().then(|| Self::own(item, Who::Bots { bots: true }, now))
     }
 
-    /// The grants `who` chose as an item was added (each of them may use it on its own), or its
-    /// default where nothing was chosen.
-    pub(super) fn chosen_for(item: &Item, who: Option<&[Who]>, now: u64) -> Vec<Self> {
-        match who {
-            Some(who) if item.for_agents() => who.iter().map(|who| Self::own(item, who.clone(), now)).collect(),
+    /// The grants chosen as an item was added (each with its own Asks First), or its default
+    /// where nothing was chosen. A project's names the computer it's on (`from`: in a setup, the
+    /// one that added it). A choice that isn't well formed gives nothing: it can only narrow.
+    pub(super) fn chosen_for(item: &Item, chosen: Option<&[Choice]>, now: u64, from: Option<&str>) -> Vec<Self> {
+        match chosen {
+            Some(chosen) if item.for_agents() => chosen
+                .iter()
+                .filter(|choice| choice.well_formed())
+                .map(|choice| Self {
+                    item: item.id.clone(),
+                    computer: matches!(choice.who, Who::Project { .. }).then(|| from.map(str::to_owned)).flatten(),
+                    who: choice.who.clone(),
+                    how: choice.how,
+                    at: now,
+                })
+                .collect(),
             Some(_) => Vec::new(),
             None => Self::default_for(item, now).into_iter().collect(),
         }
@@ -534,8 +587,9 @@ impl Vault {
         self.add_for(given, now, by, None)
     }
 
-    /// Adds an item; a person's add (`by`) also says who may use it: `who`, else My Bots.
-    pub(super) fn add_for(&mut self, mut given: Map<String, Value>, now: u64, by: Option<String>, who: Option<&[Who]>) -> Result<Item> {
+    /// Adds an item; a person's add (`by`) also says who may use it, in the same step: `who`
+    /// (`[]`: nobody but you), else My Bots.
+    pub(super) fn add_for(&mut self, mut given: Map<String, Value>, now: u64, by: Option<String>, who: Option<&[Choice]>) -> Result<Item> {
         let _writer = Writer::acquire(&self.home)?;
         self.recover_locked()?;
         let roster: Option<Vec<Item>> = self.read_for_change(File::Items)?;
@@ -559,7 +613,7 @@ impl Vault {
         if given.contains_key("generate") && given.get("values").and_then(Value::as_object).is_some_and(|fields| fields.contains_key("private_key")) { return Err(Error::refused(400, "Paste a key or generate one, not both.")); }
         items::merge(&mut values, items::changes(given.remove("values"), false)?);
         item.finish_values(&mut values, &given)?;
-        let chosen = if by.is_some() { Grant::chosen_for(&item, who, now) } else { Vec::new() };
+        let chosen = if by.is_some() { Grant::chosen_for(&item, who, now, None) } else { Vec::new() };
         let grants = if chosen.is_empty() { None } else {
             let mut grants: Vec<Grant> = self.read_for_change(File::Grants)?.unwrap_or_default();
             grants.extend(chosen);
@@ -807,10 +861,10 @@ mod keys_files_notes {
         let key = vault.add_logged(given(json!({"kind":"key","name":"OPENAI_API_KEY","values":{"value":"sk-test-only"}})), 2, Some("mac".into())).unwrap();
         let note = vault.add_logged(given(json!({"kind":"note","name":"Notes","values":{"text":"a note, test only"}})), 2, Some("mac".into())).unwrap();
         let only_you = vault.add_for(given(json!({"kind":"key","name":"Nobody's","values":{"value":"test-only"}})), 3, Some("mac".into()), Some(&[])).unwrap();
-        let bots = [Who::Bot { bot: "bot_one".into() }, Who::Bot { bot: "bot_two".into() }];
+        let bots = [Choice { who: Who::Bot { bot: "bot_one".into() }, how: How::Own }, Choice { who: Who::Bot { bot: "bot_two".into() }, how: How::Ask }];
         let named = vault.add_for(given(json!({"kind":"key","name":"Two bots'","values":{"value":"test-only"}})), 3, Some("mac".into()), Some(&bots)).unwrap();
         let token = vault.add_logged(given(json!({"kind":"key","name":"Marketplace · github · 0123456789abcdef","values":{"token":"test-only"}})), 4, Some("mac".into())).unwrap();
-        let chosen_token = vault.add_for(given(json!({"kind":"key","name":"Marketplace · linear · 0123456789abcdef","values":{"token":"test-only"}})), 4, Some("mac".into()), Some(&[Who::Everyone { everyone: true }])).unwrap();
+        let chosen_token = vault.add_for(given(json!({"kind":"key","name":"Marketplace · linear · 0123456789abcdef","values":{"token":"test-only"}})), 4, Some("mac".into()), Some(&[Choice { who: Who::Everyone { everyone: true }, how: How::Own }])).unwrap();
         let grants = vault.grants().unwrap();
         let of = |item: &Item| grants.iter().filter(|grant| grant.item == item.id).map(|grant| (grant.who.clone(), grant.how)).collect::<Vec<_>>();
         let my_bots = vec![(Who::Bots { bots: true }, How::Own)];
@@ -818,7 +872,7 @@ mod keys_files_notes {
             assert!(of(item) == my_bots, "{} goes to My Bots", item.name);
         }
         assert!(of(&only_you).is_empty());
-        assert!(of(&named) == bots.iter().map(|who| (who.clone(), How::Own)).collect::<Vec<_>>());
+        assert!(of(&named) == bots.iter().map(|choice| (choice.who.clone(), choice.how)).collect::<Vec<_>>(), "each with its own Asks First");
         assert!(of(&token).is_empty() && of(&chosen_token).is_empty() && !token.for_agents());
         assert!(key.for_commands() && kept.for_commands() && note.for_commands());
     }

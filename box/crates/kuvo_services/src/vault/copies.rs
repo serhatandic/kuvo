@@ -23,6 +23,7 @@ use zeroize::Zeroizing;
 
 use super::{
     Error, Grant, How, Item, Result, Values, Who, activity::Entry, crypto, routes::Resident,
+    store::Choice,
 };
 
 pub const FEATURE: &str = "vault.copies";
@@ -102,10 +103,11 @@ pub(super) struct Proposal {
     pub migrated_name: Option<String>,
     #[serde(default)]
     pub grants: Vec<Grant>,
-    /// Who may use a new item, chosen as it was added (each on its own); none: its default. Sent
-    /// only to a main that advertises `vault.run` (an older one would give its default instead).
+    /// Who may use a new item, chosen as it was added, each with its own Asks First (`[]`: nobody
+    /// but you); none: its default. Sent only to a main that advertises `vault.run` (an older one
+    /// would give its default instead, so it's refused before).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chosen: Option<Vec<Who>>,
+    pub chosen: Option<Vec<Choice>>,
     pub by: String,
 }
 
@@ -364,7 +366,7 @@ fn token() -> Result<String> {
 
 pub(super) enum Edit {
     /// A new item, and who may use it where that was chosen as it was added.
-    Add(Map<String, Value>, Option<Vec<Who>>),
+    Add(Map<String, Value>, Option<Vec<Choice>>),
     Change(String, Map<String, Value>),
     Remove(String),
 }
@@ -894,7 +896,7 @@ impl Fleet {
                         .cloned(),
                 );
             } else if proposal.before.is_none() {
-                catalogue.grants.extend(Grant::chosen_for(item, proposal.chosen.as_deref(), item.created));
+                catalogue.grants.extend(Grant::chosen_for(item, proposal.chosen.as_deref(), item.created, Some(from)));
             }
         } else {
             catalogue.items.retain(|item| item.id != proposal.id);
@@ -1085,19 +1087,34 @@ impl Fleet {
         .map_err(|_| offline())?
     }
 
+    /// The main computer's name where it's another computer older than `vault.run`: it would give
+    /// a new item its default (My Bots) instead of who was chosen, so nothing chosen goes to it.
+    fn main_without_chosen(&self, setup: &VaultSetup) -> Result<Option<String>> {
+        if setup.main_here {
+            return Ok(None);
+        }
+        let main = decode_exact::<32>(&setup.primary).ok_or_else(offline)?;
+        let view = self.peers.view();
+        Ok((!view.advertises(&main, CHOSEN)).then(|| {
+            view.roster.member(&main).map(|member| member.name.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| "Your main computer".into())
+        }))
+    }
+
+    /// The same, for this setup now: what a restore checks once before it adds anything.
+    pub(super) fn main_waiting_for_update(&self) -> Result<Option<String>> {
+        let setup = self.setup.vault_setup().ok_or_else(offline)?;
+        self.main_without_chosen(&setup)
+    }
+
     pub async fn edit(&self, resident: &Arc<Resident>, by: String, edit: Edit) -> Result<Value> {
         let _serial = self.serial.lock().await;
         let setup = self.setup.vault_setup().ok_or_else(offline)?;
+        // (Said first, before waiting on the main for anything.)
+        if matches!(&edit, Edit::Add(_, Some(_))) && let Some(name) = self.main_without_chosen(&setup)? {
+            return Err(Error::refused(409, format!("{name} can take who may use it as it’s added once its Kuvo Code updates, which it does by itself. Add it now without choosing, then choose who may use it.")));
+        }
         self.capable_setup(&setup)?;
         self.catalogue_available(resident, &setup).await?;
-        if matches!(&edit, Edit::Add(_, Some(_))) && !setup.main_here {
-            let main = decode_exact::<32>(&setup.primary).ok_or_else(offline)?;
-            let view = self.peers.view();
-            if !view.advertises(&main, CHOSEN) {
-                let name = view.roster.member(&main).map(|member| member.name.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| "Your main computer".into());
-                return Err(Error::refused(409, format!("{name} can take who may use it as it’s added once its Kuvo Code updates, which it does by itself. Add it now without choosing, then choose who may use it.")));
-            }
-        }
         let catalogue = Catalogue::of(&setup)?;
         let here = self.here()?;
         let setup_id = setup.id.clone();
@@ -1507,7 +1524,11 @@ impl Fleet {
                     if proposal.sender != here {
                         continue;
                     }
-                    if let Err(error) = self.ask(&setup, &proposal).await {
+                    // (An add that chose who may use it, kept from before the main changed to one
+                    // older than `vault.run`: that main would give its default, so it's dropped.)
+                    if proposal.chosen.is_some() && matches!(self.main_without_chosen(&setup), Ok(Some(_))) {
+                        blocking(resident, move |vault| vault.drop_fleet_pending(&proposal.id)).await?;
+                    } else if let Err(error) = self.ask(&setup, &proposal).await {
                         if error.status != 503 {
                             blocking(resident, move |vault| vault.drop_fleet_pending(&proposal.id))
                                 .await?;

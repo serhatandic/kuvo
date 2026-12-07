@@ -30,7 +30,8 @@ use kuvo_server::{Access, Refusal, Registry};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use self::formats::{ImportError, LeftOutFields, ParsedLogin, SkippedCounts, canonical_site};
+use self::formats::{ImportError, LeftOutFields, ParsedLogin, SkippedCounts};
+pub(super) use self::formats::canonical_site;
 use super::{
     Error, How, Item, Kind, Secret, Who,
     activity::{Action, Entry},
@@ -577,7 +578,7 @@ fn current_items(resident: &Resident, local: &mut super::routes::Local) -> super
         .collect())
 }
 
-fn normalized_username(username: Option<&str>) -> String {
+pub(super) fn normalized_username(username: Option<&str>) -> String {
     username
         .map(|u| u.trim().to_lowercase())
         .unwrap_or_default()
@@ -662,7 +663,7 @@ fn unique_name(base: &str, username: Option<&str>, existing: &HashSet<String>) -
     base
 }
 
-fn append_within_limit(base: &str, suffix: &str, limit: usize) -> String {
+pub(super) fn append_within_limit(base: &str, suffix: &str, limit: usize) -> String {
     let suffix_len = suffix.chars().count();
     let max_base = limit.saturating_sub(suffix_len);
     let prefix: String = base.chars().take(max_base).collect();

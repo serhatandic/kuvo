@@ -429,11 +429,18 @@ by accident; it is not a wall.
 
 **Adding one for named bots.** `POST kuvo/vault/items` accepts `who`: a list of
 `{bot}`, `{project}`, `{bots:true}` or `{everyone:true}`, each of which may use
-the new item on its own; `[]` is only the person. Without `who` the item gets the
+the new item on its own, or asks first with `"how":"ask"` beside it (named twice,
+it asks if either does); `[]` is only the person. Without `who` the item gets the
 default above, given by the main computer (a main older than `vault.run` gives an
-API key, file or note none). On one computer the grants are written with the
-item; in a setup they travel with the add to the main (`Proposal.chosen`, also
-for an only-here item) and are written with it there. A main older than
+API key, file or note none). This is the one way an item gets its permissions as
+it's added (a backup's restore uses it too). On one computer the grants are
+written with the item, in the same transaction; in a setup they travel with the
+add to the main (`Proposal.chosen`, each `{…who, how?}`, also for an only-here
+item) and are written with it there, a project's naming the computer that added
+it (its folder read as that computer writes it, `/…` or `C:\…`); a choice that
+isn't well formed gives nothing. A pending add kept across a restart is dropped,
+not sent, if the main has meanwhile become one older than `vault.run`. So an item nobody may use is
+never open to anyone, even for a moment, on any computer. A main older than
 `vault.run` would give its default instead, so an Add with `who` is refused
 plainly until it updates ("…add it now without choosing, then choose who may use
 it"); nothing is ever narrowed afterwards. An integration's own token gets no
@@ -494,3 +501,31 @@ for bots on computers that advertise `vault.run`.
 - `POST kuvo/vault/import/read` with `{path}` reads the file on this computer (50 MiB file limit, 100 MiB uncompressed ZIP limit, path-traversal and zip-bomb checks, up to 50,000 logins). Format detection is by content, not only extension: Bitwarden/Vaultwarden (`.json`, `.csv`), 1Password (`.1pux`, `.csv`), and Proton Pass (`.zip`, `.json`, `.csv`). Archived and trashed items are left out. Returns `{token, source, sourceName, format, items:[{id, name, site?, sites, username?, alreadyInVault, duplicateInFile}], skipped:{cards, identities, notes, other, archivedOrTrashed, total}, leftOutFields:{totp, notes, customFields}}`. Encrypted exports return 400 with `code: "encrypted_export"` and `source` (`"bitwarden"` or `"proton-pass"`) so the app can show format-specific export help.
 - `POST kuvo/vault/import/add` with `{token, ids, who?, askFirst?, onlyHere?}` adds the chosen sign-ins through the vault's normal setup-wide add path, defaulting `who` to `[{bots:true}]` and `askFirst` to `false` (`how: "own"`). Multiple usable web URLs on a login are kept in `sites`; non-web URIs such as `androidapp://` are skipped. Returns `{added:[{sourceId, id, name, site, username?}], failed:[{sourceId, name, reason}]}`; one bad item never stops the rest. A successful add immediately wipes and drops the staged preview.
 - `POST kuvo/vault/import/forget` with `{token}` immediately wipes and drops the staged preview (`200 {}`). Staged logins live only in zeroized memory (`Zeroizing<String>`) and expire automatically after 10 minutes or when the box stops.
+
+## Encrypted single-file Vault backup and restore
+
+`vault.backup` adds five local-only routes for saving a computer's Vault to one password-protected `.kuvobackup` file and restoring it without overwriting existing items. Like `vault.import`, all five answer only the authenticated app on this computer (`on_this_computer`) and refuse relay or SSH callers with 403 (`code: "local_only"`). No password, derived key, or vault value ever leaves the box in an answer, log, temporary file, or `backup-last.json`.
+
+- `POST kuvo/vault/backup` with `{path, password}` (at least 8 Unicode characters after NFC normalization; spaces at the ends are preserved) snapshots all locally available Vault items (sign-ins, API keys, SSH keys, files, notes, including `onlyHere` items, with their grants; excluding integration tokens), verifies Vault generations didn't change mid-read, writes ciphertext to a private `0600` temporary file beside `path`, reads it back and verifies decryption and item count, then atomically renames it into `path`. Returns `{path, items, size, createdAt, excluded:[{id, name, computer?}]}` where `excluded` lists items whose value lives only on another computer. A failed or cancelled backup leaves nothing behind and never disturbs an existing file.
+- `GET kuvo/vault/backup/last` returns `{last: {at, path, items, size} | null}` from `box/vault/backup-last.json` (never the password or anything derived from it).
+- `POST kuvo/vault/backup/open` with `{path, password}` authenticates and decrypts the file (256 MiB file limit, 512 MiB uncompressed JSON payload limit, up to 100,000 items), stages items in zeroized memory for 10 minutes (up to 4 staged previews, 2 concurrent Argon2id derivations), and returns `{token, createdAt, computer?, total, toAdd, alreadyInVault, willRename, onlyHereCount, byKind:{signIns, apiKeys, sshKeys, files, notes}}` with no values. Wrong password returns 400 `code: "wrong_password"`; corrupted or truncated files return 400 `code: "damaged_file"`; newer format versions return 400 `code: "unsupported_version"`.
+- `POST kuvo/vault/backup/restore` with `{token}` adds items through the Vault's normal path (creating a fresh Vault if none is made yet), installing each item's exact filtered grants with it, by the add's `who` path above (never temporarily granting default `My bots`). Where the main computer is older than `vault.run`, the restore adds nothing and answers once, 409 with `code: "main_needs_update"` ("Desk can take a restore once its Kuvo Code updates, which it does by itself. Restore again then."), keeping the opened backup. Items already present (same item id, sign-in with same canonical site and username, or same kind, name and values) stay untouched; items with the same name but different content are added under the next free name (`"Name (2)"`). `My bots` and `Every agent` grants, `Asks First`, and `Only on This Computer` are preserved; single bot and project grants are restored only where they exist on this setup (falling back to nobody if none exist). One bad item never stops the others. Returns `{added, alreadyInVault, failed}` and wipes staged secrets on completion.
+- `POST kuvo/vault/backup/forget` with `{token}` immediately wipes and drops the staged preview (`200 {}`).
+
+### `.kuvobackup` v1 file format
+
+```text
+[0..12]               Magic: "KUVOVAULTBK\0" (12 bytes)
+[12..14]              Format version: u16 big-endian (1)
+[14..16]              Header length N: u16 big-endian (2..=4096)
+[16..16+N]            Header JSON (UTF-8):
+                        {"kdf":"argon2id","mKiB":65536,"t":3,"p":1,
+                         "salt":"<16B base64url>","cipher":"aes-256-gcm",
+                         "nonce":"<12B base64url>","compression":"gzip"}
+[16+N..total-48]      Ciphertext: AES-256-GCM(key, nonce, AAD = bytes[0..16+N],
+                        gzip(UTF-8 JSON BackupPayload v1))
+[total-48..total-32]  AES-256-GCM authentication tag (16 bytes)
+[total-32..total]     SHA-256 integrity digest over bytes[0..total-32] (32 bytes)
+```
+
+Key derivation uses Argon2id v0x13 over the NFC-normalized password (default `mKiB = 65536`, `t = 3`, `p = 1`, random 16-byte salt). On read, KDF settings and salt length in the header are bounded before Argon2id runs (`mKiB` in `8192..=262144`, `t` in `1..=10`, `p` in `1..=4`, `mKiB >= 8 * p`, salt `16..=32` bytes) so crafted files cannot exhaust memory or CPU on small servers. The trailing SHA-256 covers only public bytes to tell file damage apart from a wrong password without revealing secret information; full header + ciphertext authenticity still rests on AES-256-GCM.

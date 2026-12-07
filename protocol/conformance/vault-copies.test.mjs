@@ -6,7 +6,7 @@ import { generateKeyPairSync } from "node:crypto";
 import path from "node:path";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
-import { relayAddress, until } from "./adapter.mjs";
+import { boxBinary, relayAddress, until } from "./adapter.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
 
 const VAULT = "kuvo/vault";
@@ -31,7 +31,7 @@ async function same(ask, id, value) {
   const answer = await ask("POST", `${VAULT}/items/${id}/same`, { values: { password: value } }, header);
   return answer.status === 200 && answer.json.same === true;
 }
-async function connect(t, bench, main, primary, name, old) {
+async function connect(t, bench, main, primary, name, old, { mainHears = true } = {}) {
   const other = await bench.computer(name);
   if (old) {
     const process = other.start();
@@ -48,7 +48,9 @@ async function connect(t, bench, main, primary, name, old) {
   const process = other.start();
   const ask = other.connect(await process.ready());
   const key = (await ask("GET", "kuvo/setup")).json.you.key;
-  for (const [from, to] of [[primary, key], [ask, main.key]]) {
+  // (A main older than beta.61 reads at most 300 feature names, fewer than a box announces now, so
+  // it never hears a member's: there only the member's hearing is waited for.)
+  for (const [from, to] of mainHears ? [[primary, key], [ask, main.key]] : [[ask, main.key]]) {
     await until(async () => (await from("GET", "kuvo/computers")).json?.computers?.some(row =>
       row.key === to && row.reach === "connected" && row.features?.includes("vault.copies")),
       `${name} did not hear the setup's vault capability`, 30000);
@@ -98,6 +100,25 @@ test("joined computers keep independent sealed copies, local-only items stay put
   assert.equal(grant.status, 200, grant.json?.message);
   await until(async () => (await primary("GET", VAULT + "/grants", undefined, header)).json.grants.some(entry =>
     entry.item === shared.id && entry.how === "ask" && entry.computer === b.key), "project grant was not kept by main", 30000);
+  // Who may use a new item is set with it, in one step (#5655, #5656): each choice with its own Asks
+  // First, a project's on the computer that added it; [] is nobody on every computer, never My Bots first.
+  const grantsOf = async (ask, id) => (await ask("GET", VAULT + "/grants", undefined, header)).json.grants.filter(entry => entry.item === id);
+  const chosen = await desktop.ask("POST", VAULT + "/items", { kind: "key", name: "Chosen key", values: { value: secret("chosen") },
+    who: [{ project: "/fixture-project", how: "ask" }, { bot: "bot_fixture1" }] });
+  assert.equal(chosen.status, 200, chosen.text);
+  const kept = await until(async () => {
+    const grants = await grantsOf(primary, chosen.json.item.id);
+    return grants.length ? grants : false;
+  }, "the chosen item never reached main", 30000);
+  assert.equal(kept.length, 2, JSON.stringify(kept));
+  assert.ok(kept.some(entry => entry.who.project === "/fixture-project" && entry.how === "ask" && entry.computer === b.key), JSON.stringify(kept));
+  assert.ok(kept.some(entry => entry.who.bot === "bot_fixture1" && entry.how === "own" && !entry.computer), JSON.stringify(kept));
+  const nobody = await desktop.ask("POST", VAULT + "/items", { kind: "note", name: "Nobody's note", values: { text: secret("nobody") }, who: [] });
+  assert.equal(nobody.status, 200, nobody.text);
+  for (const ask of [primary, b.ask]) {
+    await until(async () => (await listed(ask)).some(entry => entry.id === nobody.json.item.id), "the note never arrived", 30000);
+    assert.deepEqual(await grantsOf(ask, nobody.json.item.id), [], "a note nobody may use is open to no one");
+  }
   assert.ok((await b.ask("GET", VAULT + "/grants", undefined, header)).json.grants.some(entry =>
     entry.item === shared.id && entry.how === "ask" && entry.computer === b.key && entry.who.computerName === "devbox"));
 
@@ -268,4 +289,39 @@ test("joined computers keep independent sealed copies, local-only items stay put
   const local = b.other.connect(await offline.ready());
   assert.ok(await same(local, oldMain.id, secret("main-old")), "shared copy opens after restart without main");
   assert.ok(await same(local, olderPrivate.id, secret("old-private")), "local-only copy opens without main");
+});
+
+// A main computer older than `vault.run` (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN, a released kuvo-box
+// that keeps vault copies) would give a new item its default, My Bots: so an add that says who may
+// use it, even nobody, is refused plainly, and a restore says so once, before adding anything.
+test("an older main computer is never sent who may use a new item: an add and a restore are refused plainly", {
+  skip: !hasWire() || !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN, timeout: 180000,
+}, async t => {
+  const fixture = await bench(t);
+  const main = await fixture.computer("Main", boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN));
+  const started = main.start();
+  const primary = main.connect(await started.ready());
+  main.key = (await primary("GET", "kuvo/setup")).json.you.key;
+  const b = await connect(t, fixture, main, primary, "devbox", undefined, { mainHears: false });
+
+  const refused = await b.ask("POST", VAULT + "/items", { kind: "note", name: "Nobody's note", values: { text: secret("nobody") }, who: [] }, header);
+  assert.equal(refused.status, 409, refused.text);
+  assert.match(refused.json.message, /^Main can take who may use it as it’s added once its Kuvo Code updates/);
+  assert.ok(!(await listed(b.ask)).some(entry => entry.name === "Nobody's note"), "nothing was added");
+
+  // A restore of another computer's backup is refused once, before anything is added.
+  const source = await fixture.computer("Source");
+  const sourceAsk = source.connect(await source.start().ready());
+  await add(sourceAsk, "Backed-up login", secret("backed-up"));
+  const file = path.join(path.dirname(source.home), "source.kuvobackup");
+  const password = "fixture-backup-password";
+  const backed = await sourceAsk("POST", VAULT + "/backup", { path: file, password }, header);
+  assert.equal(backed.status, 200, backed.text);
+  const opened = await b.ask("POST", VAULT + "/backup/open", { path: file, password }, header);
+  assert.equal(opened.status, 200, opened.text);
+  const restore = await b.ask("POST", VAULT + "/backup/restore", { token: opened.json.token }, header);
+  assert.equal(restore.status, 409, restore.text);
+  assert.equal(restore.json.code, "main_needs_update");
+  assert.equal(restore.json.message, "Main can take a restore once its Kuvo Code updates, which it does by itself. Restore again then.");
+  assert.ok(!(await listed(b.ask)).some(entry => entry.name.startsWith("Backed-up login")), "nothing was restored");
 });

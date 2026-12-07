@@ -42,6 +42,8 @@ strip = "symbols"
 # Release packs are hashed and unpacked in debug test runs too; at debug speed a
 # debug-size executable takes most of a minute.
 [profile.dev.package]
+argon2 = { opt-level = 3 }
+blake2 = { opt-level = 3 }
 sha2 = { opt-level = 3 }
 miniz_oxide = { opt-level = 3 }
 zlib-rs = { opt-level = 3 }
