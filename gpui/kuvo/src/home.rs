@@ -280,6 +280,19 @@ impl Home {
         if let Some(reopened) = &restarts.reopened {
             self.workspace().clone().update(cx, |workspace, cx| workspace.written_before(reopened.written.clone(), cx));
         }
+        // (It was behind the others, and is again: it fills the screen once somebody comes to it.)
+        if let Some(reopened) = restarts.reopened.as_ref().filter(|reopened| !reopened.front)
+            && let Some(placed) = reopened.placed
+        {
+            crate::reopen::put_behind(window, placed.minimized);
+            let mut fills = placed.maximized || placed.full_screen;
+            let comes = cx.observe_window_activation(window, move |_, window, _| {
+                if window.is_window_active() && std::mem::take(&mut fills) {
+                    if placed.full_screen { window.toggle_fullscreen() } else { window.zoom_window() }
+                }
+            });
+            self._restart_follows.push(comes);
+        }
         let tried = restarts.reopened.map(|reopened| reopened.into);
         let used = self.used.clone();
         let keys = cx.observe_keystrokes(move |_, _, _, cx| used.set(cx.background_executor().now()));
@@ -301,6 +314,11 @@ impl Home {
             let mut pointer = None;
             loop {
                 cx.background_executor().timer(QUIET_LOOKS).await;
+                // (Asked beside the window: it may take a moment.)
+                let behind = this.update_in(cx, |_, window, _| !window.is_window_active()).unwrap_or(false);
+                if behind && !cx.background_spawn(async { crate::reopen::comes_back_quietly() }).await {
+                    continue;
+                }
                 let goes_on = this.update_in(cx, |this, window, cx| {
                     // (The pointer that moved was somebody's; where it rests is nobody's.)
                     let at = window.mouse_position();
@@ -327,7 +345,8 @@ impl Home {
     fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(restarts) = cx.try_global::<crate::reopen::Restarts>().cloned() else { return false };
         let Some(into) = crate::updates::Updates::get(cx).and_then(|updates| updates.read(cx).facts().ready.clone()) else { return false };
-        let mut noted = crate::reopen::Reopened::new(into, window.is_window_active(), Some(crate::reopen::Placed::of(window.window_bounds())));
+        let placed = crate::reopen::Placed { minimized: crate::reopen::is_minimized(window), ..crate::reopen::Placed::of(window.window_bounds()) };
+        let mut noted = crate::reopen::Reopened::new(into, window.is_window_active(), Some(placed));
         noted.written = self.workspace().read(cx).written(cx);
         match (restarts.go)(&noted, cx) {
             Ok(()) => true,

@@ -160,7 +160,7 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(1240.), px(820.)), cx);
         // (One that restarted is where it was, and in front only if it was.)
         let front = reopened.as_ref().is_none_or(|reopened| reopened.front);
-        let placed = reopened.as_ref().and_then(|reopened| reopened.placed?.bounds());
+        let placed = reopened.as_ref().and_then(|reopened| if front { reopened.placed } else { reopened.placed.map(kuvo::reopen::Placed::behind) }?.bounds());
         let options = WindowOptions {
             focus: front,
             // GPUI owns the custom title bar's hit testing, including double clicks on controls.
