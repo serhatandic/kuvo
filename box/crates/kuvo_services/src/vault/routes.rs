@@ -15,7 +15,7 @@ use super::{
     activity::{Action, Activity, Entry, Filter},
     client::Clients,
     helper::millis,
-    store::missing,
+    store::{Choice, missing},
 };
 
 pub(super) const CLIENTS_ONLY: &str = "Only the Kuvo app can do this.";
@@ -43,11 +43,12 @@ pub struct Resident {
     pub(super) changes: tokio::sync::watch::Sender<u64>,
     pub(super) broker: super::broker::Broker,
     pub(super) fleet: OnceLock<Arc<super::copies::Fleet>>,
-    peers: OnceLock<kuvo_peers::setup_lists::Reader>,
+    pub(super) peers: OnceLock<kuvo_peers::setup_lists::Reader>,
     /// Who keeps an integration's token that another computer sent here (#5571): this computer's
     /// Marketplace, which seals it in this vault as if it had been entered here.
     token_keeper: OnceLock<TokenKeeper>,
     pub(super) imports: Arc<super::import::Imports>,
+    pub(super) backups: Arc<super::backup::Backups>,
 }
 
 /// Keeps a token another computer sent for integration `app` (its credential `name`), answering
@@ -62,7 +63,7 @@ pub(super) struct Local {
     pub(super) vault: Vault,
     pub(super) activity: Activity,
     pub(super) clients: Clients,
-    bots: PathBuf,
+    pub(super) bots: PathBuf,
 }
 
 impl Resident {
@@ -172,6 +173,7 @@ impl Resident {
             peers: OnceLock::new(),
             token_keeper: OnceLock::new(),
             imports: super::import::Imports::new(),
+            backups: super::backup::Backups::new(),
         })
     }
 
@@ -215,9 +217,17 @@ impl Resident {
     }
 
     pub(super) async fn add_item(self: &Arc<Self>, by: String, mut given: Map<String, Value>) -> Result<Value> {
-        let who = chosen_who(given.remove("who"))?;
+        let chosen = chosen_who(given.remove("who"))?;
+        self.add_chosen(by, given, chosen).await
+    }
+
+    /// Adds an item with who may use it set in the same step, here and in every copy (`chosen`:
+    /// each with its own Asks First, `[]` nobody but you; none: its default), so it's never open
+    /// to anyone else even for a moment. A main computer older than `vault.run` would give its
+    /// default instead, so a choice sent to one is refused, plainly.
+    pub(super) async fn add_chosen(self: &Arc<Self>, by: String, given: Map<String, Value>, chosen: Option<Vec<Choice>>) -> Result<Value> {
         if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed()) {
-            return fleet.edit(self, by, super::copies::Edit::Add(given, who)).await;
+            return fleet.edit(self, by, super::copies::Edit::Add(given, chosen)).await;
         }
         let value = self.block(move |local| {
             if !local.vault.made() {
@@ -225,7 +235,7 @@ impl Resident {
                 local.vault.make()?;
             }
             local.require_unlocked()?;
-            let item = local.vault.add_for(given, millis(), Some(by), who.as_deref())?;
+            let item = local.vault.add_for(given, millis(), Some(by), chosen.as_deref())?;
             Ok(json!({"item":item.public()}))
         }).await?;
         self.vault_changed();
@@ -384,6 +394,7 @@ impl Resident {
 
     pub fn register(self: &Arc<Self>, routes: &mut Registry) {
         super::ask_routes::register(self, routes);
+        super::backup::register(self, routes);
         super::fill::register(self, routes);
         super::import::register(self, routes);
         super::tools::register(self, routes);
@@ -685,14 +696,20 @@ pub(super) fn body(request: &DispatchRequest) -> Map<String, Value> {
 
 /// Add's `who`: a list of `{bot}`, `{project}`, `{bots: true}` or `{everyone: true}`, each of
 /// which may then use the new item on its own (`[]`: only you). Absent: My Bots.
-fn chosen_who(given: Option<Value>) -> Result<Option<Vec<Who>>> {
+fn chosen_who(given: Option<Value>) -> Result<Option<Vec<Choice>>> {
     let Some(given) = given.filter(|given| !given.is_null()) else { return Ok(None) };
-    let refused = || Error::refused(400, "Say who may use it as a list, like [{\"bot\": \"bot_…\"}] ([] for only you).");
-    let mut chosen = Vec::new();
+    let refused = || Error::refused(400, "Say who may use it as a list, like [{\"bot\": \"bot_…\"}] ([] for only you), each with \"how\": \"ask\" where it asks first.");
+    let mut chosen: Vec<Choice> = Vec::new();
     for each in given.as_array().ok_or_else(refused)? {
-        let each = who(each).ok_or_else(refused)?;
-        if !chosen.contains(&each) {
-            chosen.push(each);
+        let who = who(each).ok_or_else(refused)?;
+        let how = match each.get("how") {
+            None | Some(Value::Null) => How::Own,
+            Some(how) => serde_json::from_value::<How>(how.clone()).map_err(|_| refused())?,
+        };
+        // (Named twice, it asks first if either says so.)
+        match chosen.iter_mut().find(|choice| choice.who == who) {
+            Some(choice) => if how == How::Ask { choice.how = How::Ask },
+            None => chosen.push(Choice { who, how }),
         }
     }
     Ok(Some(chosen))

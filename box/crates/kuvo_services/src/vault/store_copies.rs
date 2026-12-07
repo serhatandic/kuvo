@@ -791,27 +791,65 @@ mod scenarios {
     use super::*;
     use serde_json::json;
 
-    /// #5655: who an item is added for travels to the main with the add; an older computer's
-    /// add (no `chosen`) still means the default, and an older main reads a new one as before.
+    /// #5655, #5656: who an item is added for travels to the main with the add, each with its own
+    /// Asks First, and the main gives exactly that (a project on the computer that added it; `[]`:
+    /// nobody). An older computer's add (no `chosen`) still means the default.
     #[test]
     fn who_an_item_is_added_for_travels_with_the_add() {
         let fixture = tempfile::tempdir().unwrap();
         let mut vault = Vault::open_fixture(fixture.path());
         vault.make().unwrap();
         let given = json!({"kind":"key","name":"OPENAI_API_KEY","values":{"value":"test-only"}});
-        let bots = vec![Who::Bot { bot: "bot_one".into() }];
+        let chosen = vec![
+            Choice { who: Who::Bot { bot: "bot_one".into() }, how: How::Own },
+            Choice { who: Who::Project { project: "/work/app".into() }, how: How::Ask },
+        ];
         let proposal = vault.prepare_fleet_edit("setup-a", "here", &Catalogue::default(), "mac".into(),
-            Edit::Add(given.as_object().unwrap().clone(), Some(bots.clone()))).unwrap();
+            Edit::Add(given.as_object().unwrap().clone(), Some(chosen))).unwrap();
         let item = proposal.item.clone().unwrap();
         let sent = serde_json::to_value(&proposal).unwrap();
-        assert_eq!(sent["chosen"], json!([{"bot":"bot_one"}]));
+        assert_eq!(sent["chosen"], json!([{"bot":"bot_one"},{"project":"/work/app","how":"ask"}]));
         let read: Proposal = serde_json::from_value(sent.clone()).unwrap();
-        assert!(Grant::chosen_for(&item, read.chosen.as_deref(), 1).iter().map(|grant| (grant.who.clone(), grant.how)).eq([(bots[0].clone(), How::Own)]));
+        let given_by_main: Vec<_> = Grant::chosen_for(&item, read.chosen.as_deref(), 1, Some("computer-a")).into_iter()
+            .map(|grant| (grant.who, grant.how, grant.computer)).collect();
+        assert!(given_by_main == [
+            (Who::Bot { bot: "bot_one".into() }, How::Own, None),
+            (Who::Project { project: "/work/app".into() }, How::Ask, Some("computer-a".into())),
+        ]);
         let mut older = sent;
         older.as_object_mut().unwrap().remove("chosen");
         let read: Proposal = serde_json::from_value(older).unwrap();
         assert!(read.chosen.is_none());
-        assert!(Grant::chosen_for(&item, None, 1).iter().map(|grant| grant.who.clone()).eq([Who::Bots { bots: true }]));
+        assert!(Grant::chosen_for(&item, None, 1, Some("computer-a")).iter().map(|grant| grant.who.clone()).eq([Who::Bots { bots: true }]));
+    }
+
+    /// Restored from a backup with nobody allowed, a login, a note or a file is open to no one, in
+    /// the main's catalogue too: `[]` travels as itself, never as "nothing chosen". A choice that
+    /// isn't well formed (a bot that isn't a bot's id, a folder that isn't absolute, `bots: false`)
+    /// gives nothing, so it can only narrow.
+    #[test]
+    fn nobody_chosen_stays_nobody_and_a_malformed_choice_gives_nothing() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open_fixture(fixture.path());
+        vault.make().unwrap();
+        for given in [
+            json!({"kind":"login","name":"Fleet Bank","sites":["bank.example.test"],"onlyHere":true,"values":{"password":"test-only"}}),
+            json!({"kind":"note","name":"Fleet Note","values":{"text":"test-only"}}),
+            json!({"kind":"file","name":"Fleet Cert","fileName":"cert.pem","values":{"file":"dGVzdC1vbmx5"}}),
+        ] {
+            let proposal = vault.prepare_fleet_edit("setup-a", "here", &Catalogue::default(), "mac".into(),
+                Edit::Add(given.as_object().unwrap().clone(), Some(Vec::new()))).unwrap();
+            let sent = serde_json::to_value(&proposal).unwrap();
+            assert_eq!(sent["chosen"], json!([]));
+            let read: Proposal = serde_json::from_value(sent).unwrap();
+            assert!(Grant::chosen_for(proposal.item.as_ref().unwrap(), read.chosen.as_deref(), 1, Some("computer-a")).is_empty());
+        }
+        let item = Item::new(json!({"kind":"key","name":"K"}).as_object().unwrap(), &[], 1).unwrap();
+        let malformed: Vec<Choice> = serde_json::from_value(json!([{"bot":"robot"},{"bot":"bot_a-b"},{"project":"relative/app"},{"bots":false},{"everyone":false}])).unwrap();
+        assert!(Grant::chosen_for(&item, Some(&malformed), 1, Some("computer-a")).is_empty());
+        // (A project is read as its own computer names it: a Windows folder on a Mac main too.)
+        let elsewhere: Vec<Choice> = serde_json::from_value(json!([{"project":"C:\\work\\app"},{"project":"\\\\server\\share"},{"project":"/work/app","how":"ask"}])).unwrap();
+        assert_eq!(Grant::chosen_for(&item, Some(&elsewhere), 1, Some("computer-a")).len(), 3);
     }
 
     #[test]
