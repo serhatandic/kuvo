@@ -17,7 +17,15 @@ const ASKED_EVERY: Duration = Duration::from_secs(1);
 /// How long that's followed at most: a slow download goes on without the page saying so.
 const FOLLOWED: Duration = Duration::from_secs(15 * 60);
 /// How soon a Kuvo that didn't take that the app is open is told again: it starts, or it's an older one.
-const TOLD_AGAIN: [Duration; 4] = [Duration::from_secs(1), Duration::from_secs(5), Duration::from_secs(30), Duration::from_secs(300)];
+/// Often while a new version proves itself, which it has two minutes for.
+fn told_again(times: u32) -> Duration {
+    Duration::from_secs(match times {
+        0 => 1,
+        1..=2 => 5,
+        3..=20 => 10,
+        _ => 300,
+    })
+}
 
 #[derive(Clone)]
 pub struct Installed {
@@ -120,17 +128,15 @@ impl Updater for Installed {
         self.with(|said| said.kuvo = Some(kuvo.clone()));
         let this = self.clone();
         std::thread::spawn(move || {
-            let mut waits = TOLD_AGAIN.into_iter();
-            let mut wait = TOLD_AGAIN[0];
-            loop {
+            for times in 0.. {
                 let told = kuvo.app_opened(super::version(), std::process::id());
                 let taken = told.is_ok();
                 this.heard(told);
                 if taken {
-                    return;
+                    // (It stays: what it came back with isn't needed by another one any more.)
+                    return crate::reopen::came_back();
                 }
-                wait = waits.next().unwrap_or(wait);
-                std::thread::sleep(wait);
+                std::thread::sleep(told_again(times));
             }
         });
     }

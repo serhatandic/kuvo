@@ -108,24 +108,39 @@ test("native packs sign together with a separately signed stored bridge", t => {
     return JSON.parse(bytes);
   };
   fs.writeFileSync(signed, JSON.stringify(record));
-  const apps = targets.filter(target => !target.includes("apple")).map(target => {
-    const folder = path.join(root, `app-${target}`);
-    const files = target.includes("windows") ? ["kuvo.exe", "launcher.exe"] : ["kuvo", "launcher", "kuvo.png", "box-release/kuvo-install"];
-    for (const name of files) {
+  // (As far as a program says whose it is.)
+  const elf = target => Buffer.concat([Buffer.from("\x7fELF", "latin1"), Buffer.alloc(14), Buffer.from([target.startsWith("aarch64") ? 0xb7 : 0x3e, 0]), Buffer.from(target)]);
+  const pe = target => { const file = Buffer.alloc(0x50); file.write("MZ"); file.writeUInt32LE(0x40, 0x3c); file.write("PE\0\0", 0x40); file.writeUInt16LE(target.startsWith("aarch64") ? 0xaa64 : 0x8664, 0x44); return file; };
+  const commit = "0123456789abcdef0123456789abcdef01234567";
+  const packed = (target, { program = target, from = commit, to = release } = {}) => {
+    const folder = fs.mkdtempSync(path.join(root, "app-"));
+    const files = target.includes("windows") ? { "kuvo.exe": pe(program), "launcher.exe": pe(program) } : { kuvo: elf(program), launcher: "#!/bin/sh", "kuvo.png": "a picture", "box-release/kuvo-install": "#!/bin/sh" };
+    for (const [name, bytes] of Object.entries(files)) {
       fs.mkdirSync(path.dirname(path.join(folder, name)), { recursive: true });
-      fs.writeFileSync(path.join(folder, name), `${target} ${name}`);
+      fs.writeFileSync(path.join(folder, name), bytes);
     }
     fs.writeFileSync(path.join(folder, "built-from"), "not a part of it");
-    const pack = run(process.execPath, ["scripts/app-pack.mjs", target, version, folder, release]).trim();
-    assert.deepEqual(run("tar", ["-tzf", pack]).trim().split("\n"), files.map(name => path.basename(name)));
-    return { target, pack, unpacked: files.reduce((sum, name) => sum + `${target} ${name}`.length, 0) };
-  });
-  const { apps: named, ...rest } = again("--apps", signed, "https://test.invalid/v9", ...apps.map(app => app.pack));
+    const pack = run(process.execPath, ["scripts/app-pack.mjs", target, version, folder, to, from]).trim();
+    assert.deepEqual(run("tar", ["-tzf", pack]).trim().split("\n"), Object.keys(files).map(name => path.basename(name)));
+    return { target, pack, unpacked: Object.values(files).reduce((sum, bytes) => sum + bytes.length, 0) };
+  };
+  const apps = targets.filter(target => !target.includes("apple")).map(target => packed(target));
+  const all = apps.map(app => app.pack);
+  const { apps: named, ...rest } = again("--apps", signed, "https://test.invalid/v9", ...all);
   assert.deepEqual(rest, manifest, "nothing else in it changes");
   assert.deepEqual(named, Object.fromEntries(apps.map(({ target, pack, unpacked }) => [target, { url: `https://test.invalid/v9/app-${version}-${target}.tar.gz`, sha256: sum(pack), size: fs.statSync(pack).size, unpacked }])));
   assert.deepEqual(again("--schedule", signed).apps, named);
-  fs.copyFileSync(apps[0].pack, path.join(release, `app-9.0.0-${apps[0].target}.tar.gz`));
-  assert.throws(() => again("--apps", signed, "https://test.invalid", path.join(release, `app-9.0.0-${apps[0].target}.tar.gz`)), /isn't an app of 9.0.0-beta.1/);
+  // What isn't this release's apps is never signed.
+  const other = fs.mkdtempSync(path.join(root, "other-"));
+  const refused = (packs, why, at = "https://test.invalid", ...more) => assert.throws(() => again("--apps", signed, at, ...packs, ...more), why);
+  fs.copyFileSync(all[0], path.join(other, `app-9.0.0-${apps[0].target}.tar.gz`));
+  refused([path.join(other, `app-9.0.0-${apps[0].target}.tar.gz`)], /isn't an app of 9.0.0-beta.1/);
+  refused(all.slice(1), /No app for x86_64-unknown-linux-musl/);
+  assert.deepEqual(Object.keys(again("--apps", signed, "https://test.invalid", all[1], "--some").apps), [apps[1].target]);
+  refused([packed(apps[0].target, { from: "f".repeat(40), to: other }).pack, ...all.slice(1)], /aren't from one commit/);
+  refused([packed(apps[0].target, { program: "aarch64", to: other }).pack, ...all.slice(1)], /isn't a program for x86_64-unknown-linux-musl/);
+  refused([...all.slice(0, 3), packed(apps[3].target, { program: "x86_64", to: other }).pack], /isn't a program for aarch64-pc-windows-gnullvm/);
+  refused(all, /over HTTPS/, "http://test.invalid");
   // Drift one target's compatibility engine facts inside an otherwise valid archive.
   const windowsPack = path.join(release, `box-${version}-x86_64-pc-windows-gnullvm.tar.gz`);
   const before = fs.readFileSync(windowsPack);

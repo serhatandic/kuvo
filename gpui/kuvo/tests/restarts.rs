@@ -5,7 +5,7 @@
 
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
-use gpui::{Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext, px, size};
+use gpui::{AppContext as _, Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext, px, size};
 use kuvo::{
     Home,
     reopen::{Reopened, Restarts, Written},
@@ -186,6 +186,35 @@ fn restart_now_goes_with_what_was_written_and_the_app_comes_back_with_it(cx: &mu
     let went = app.went.borrow().clone();
     assert_eq!(went.len(), 1, "asked for, it doesn't wait");
     assert_eq!(went[0].written.get(""), Some(&Written { words: "half a thought".into(), files: vec![] }));
+}
+
+/// What isn't carried over is said before it's gone; and the app waits for it by itself.
+#[gpui::test]
+fn words_that_cant_come_back_hold_a_restart_up(cx: &mut TestAppContext) {
+    let mut app = open(cx, None);
+    // (A commit's message, a bot's instructions: any field a person wrote in, also where it's not in focus.)
+    let field = app.cx.update(|window, cx| {
+        let field = cx.new(|cx| kuvo_ui::TextField::new(cx).placeholder("Message"));
+        let search = cx.new(|cx| kuvo_ui::TextField::new(cx).placeholder("Search"));
+        for (field, words) in [(&search, "looked for"), (&field, "")] {
+            field.update(cx, |field, cx| gpui::EntityInputHandler::replace_text_in_range(field, None, words, window, cx));
+        }
+        (field, search)
+    });
+    assert!(!app.cx.update(|_, cx| kuvo_ui::text_field::anything_written(cx)), "a search isn't written");
+    app.cx.update(|window, cx| field.0.update(cx, |field, cx| gpui::EntityInputHandler::replace_text_in_range(field, None, "Fix the form", window, cx)));
+    app.cx.deactivate_window();
+    app.waits(Some("0.8.1"));
+    app.pass(600);
+    assert_eq!(app.went(), 0);
+    let loses = std::rc::Rc::new(std::cell::Cell::new(false));
+    let said = loses.clone();
+    app.cx.update(|_, cx| cx.defer(move |cx| said.set(kuvo::home::restart_loses(cx))));
+    app.cx.run_until_parked();
+    assert!(loses.get());
+    field.0.update(app.cx, |field, cx| field.set_text("", cx));
+    app.pass(6);
+    assert_eq!(app.went(), 1);
 }
 
 #[gpui::test]

@@ -2417,7 +2417,18 @@ impl SettingsView {
             Act::SetAutoArchiveDays(days) => self.change_archive("auto-archive-days", move |client| client.set_auto_archive_days(days), cx),
             Act::SetAutoArchiveMerged(on) => self.change_archive("auto-archive-merged", move |client| client.set_auto_archive_merged(on), cx),
             // (After this: the window it's pressed in is busy until then.)
-            Act::Update(UpdateAct::Restart) => cx.defer(crate::home::restart_now),
+            Act::Update(UpdateAct::Restart { asked }) => {
+                let this = cx.weak_entity();
+                cx.defer(move |cx| {
+                    if asked || !crate::home::restart_loses(cx) {
+                        return crate::home::restart_now(cx);
+                    }
+                    let _ = this.update(cx, |this, cx| {
+                        this.ask("Restart Kuvo?".into(), "Something you wrote isn’t sent or saved yet. It’s gone once Kuvo restarts.".into(), "Restart".into(), Act::Update(UpdateAct::Restart { asked: true }));
+                        cx.notify();
+                    });
+                });
+            }
             Act::Update(asked) => {
                 let Some((updates, _)) = self.updates.clone() else { return };
                 updates.update(cx, |updates, cx| match asked {
@@ -2425,7 +2436,7 @@ impl SettingsView {
                     UpdateAct::Checks(on) => updates.set_checks(on, cx),
                     UpdateAct::Downloads(on) => updates.set_downloads(on, cx),
                     UpdateAct::Betas(on) => updates.set_betas(on, cx),
-                    UpdateAct::Restart => {}
+                    UpdateAct::Restart { .. } => {}
                 });
                 // (What it says now, at once: the observer above goes after this.)
                 self.updates = Some((updates.clone(), updates.read(cx).facts().clone()));

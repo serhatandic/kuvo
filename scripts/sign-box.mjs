@@ -65,36 +65,56 @@ if (process.argv[2] === "--schedule") {
 }
 // The installed apps of Windows and Linux are built after the box release they carry is signed, so
 // they're named in it afterwards: `--apps <signed boxes.json> <the folder the packs are at, as an
-// address> <app-<version>-<target>.tar.gz>…` (scripts/app-pack.mjs makes them).
+// address> <app-<version>-<target>.tar.gz>…` (scripts/app-pack.mjs makes them). All four, from one commit;
+// with `--some` after it, fewer. A computer whose app isn't named keeps the one it has.
 if (process.argv[2] === "--apps") {
-  const [file, at, ...packs] = process.argv.slice(3);
+  const some = process.argv.includes("--some");
+  const [file, at, ...packs] = process.argv.slice(3).filter(one => one !== "--some");
   if (!file || !at || !packs.length) throw new Error("Give the signed manifest, the address its app packs are at, and the packs.");
+  const folder = new URL(at.endsWith("/") ? at : `${at}/`);
+  if (folder.protocol !== "https:" && !(folder.protocol === "http:" && folder.hostname === "127.0.0.1")) throw new Error("App packs are downloaded over HTTPS.");
   const { body, print } = signedAlready(file);
-  const apps = {};
+  const apps = {}, commits = new Set();
   for (const pack of packs) {
     const name = path.basename(pack);
     const target = targetNames.find(target => name === `app-${body.version}-${target}.tar.gz`);
-    if (!target || target.includes("apple") || !body.packs?.[target]) throw new Error(`${name} isn't an app of ${body.version} for a system it's for.`);
+    if (!target || target.includes("apple") || !body.packs?.[target] || apps[target]) throw new Error(`${name} isn't an app of ${body.version} for a system it's for.`);
     const data = fs.readFileSync(pack);
-    const listed = execFileSync("tar", ["-tvzf", path.resolve(pack)], { encoding: "utf8" }).trim().split("\n");
-    const parts = target.includes("windows") ? 2 : 4;
-    if (listed.length !== parts || listed.some(line => !line.startsWith("-"))) throw new Error(`${name} doesn't hold what an app is.`);
-    const unpacked = tarSizes(gunzipSync(data));
-    apps[target] = { url: new URL(name, at.endsWith("/") ? at : `${at}/`).href, sha256: crypto.createHash("sha256").update(data).digest("hex"), size: data.length, unpacked };
+    const unpacked = appIn(name, target, gunzipSync(data));
+    // (As a box reads it, box/crates/kuvo_keeper/src/manifest.rs: anything else is passed over there.)
+    if (data.length > 300_000_000 || unpacked > 1_000_000_000) throw new Error(`${name} is larger than a computer takes.`);
+    commits.add(fs.readFileSync(`${pack}.built-from`, "utf8").trim());
+    apps[target] = { url: new URL(name, folder).href, sha256: crypto.createHash("sha256").update(data).digest("hex"), size: data.length, unpacked };
   }
+  if (commits.size > 1) throw new Error(`These apps aren't from one commit: ${[...commits].join(", ")}.`);
+  const missing = targetNames.filter(target => !target.includes("apple") && !apps[target]);
+  if (missing.length && !some) throw new Error(`No app for ${missing.join(", ")}.`);
   body.apps = apps;
   print();
   process.exit(0);
 }
-/** What an archive's files take together. */
-function tarSizes(bytes) {
-  let sum = 0;
+/** Checks that an archive is `target`'s app and nothing else. What its files take together. */
+function appIn(name, target, bytes) {
+  const files = new Map();
   for (let at = 0; bytes[at];) {
-    const size = parseInt(bytes.toString("latin1", at + 124, at + 135), 8);
-    sum += size;
+    const text = (from, to) => bytes.toString("latin1", at + from, at + to).replace(/\0.*$/s, "");
+    const size = parseInt(text(124, 136), 8);
+    if (text(156, 157) !== "0" || files.has(text(0, 100))) throw new Error(`${name} doesn't hold what an app is.`);
+    files.set(text(0, 100), bytes.subarray(at + 512, at + 512 + size));
     at += 512 + Math.ceil(size / 512) * 512;
   }
-  return sum;
+  const windows = target.includes("windows"), arm = target.startsWith("aarch64");
+  const parts = windows ? ["kuvo.exe", "launcher.exe"] : ["kuvo", "launcher", "kuvo.png", "kuvo-install"];
+  if (!isDeepStrictEqual([...files.keys()].sort(), parts.sort())) throw new Error(`${name} doesn't hold what an app is.`);
+  for (const program of windows ? ["kuvo.exe", "launcher.exe"] : ["kuvo"]) {
+    const file = files.get(program);
+    const start = windows && file.length > 64 ? file.readUInt32LE(0x3c) : 0;
+    const right = windows
+      ? file.toString("latin1", 0, 2) === "MZ" && file.length > start + 6 && file.toString("latin1", start, start + 4) === "PE\0\0" && file.readUInt16LE(start + 4) === (arm ? 0xaa64 : 0x8664)
+      : file.length > 20 && file.toString("latin1", 0, 4) === "\x7fELF" && file.readUInt16LE(18) === (arm ? 0xb7 : 0x3e);
+    if (!right) throw new Error(`${program} in ${name} isn't a program for ${target}.`);
+  }
+  return [...files.values()].reduce((sum, file) => sum + file.length, 0);
 }
 const [version, pack, url, boxFile, ...options] = process.argv.slice(2);
 if (!version || !pack || !url || !boxFile || !process.env.KUVO_BOX_SIGNING_KEY) {

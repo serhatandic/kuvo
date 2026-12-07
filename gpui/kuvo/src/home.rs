@@ -119,16 +119,27 @@ pub const QUIET: Duration = Duration::from_secs(60);
 /// How often it's looked at whether it's a quiet moment, while a version waits for one.
 const QUIET_LOOKS: Duration = Duration::from_secs(5);
 
+/// How long after the window is there the app counts as open at the latest: a window nobody can see (the
+/// screen is locked, another one covers it) may not be asked to draw.
+const DRAWN_AT_MOST: Duration = Duration::from_secs(10);
+
 /// Restarts the app into the version that's ready, asked for (Settings › Updates): where it was, with
-/// what's written in its composers.
+/// what's written in its conversations.
 pub fn restart_now(cx: &mut App) {
-    for window in cx.windows() {
-        let home = window.downcast::<Home>().and_then(|window| window.entity(cx).ok()).or_else(|| window.downcast::<crate::launch::Launch>()?.read(cx).ok()?.home().cloned());
-        if let Some(home) = home {
-            window.update(cx, |_, window, cx| home.update(cx, |home, cx| home.restart(window, cx))).ok();
-            return;
-        }
-    }
+    with_home(cx, |home, window, cx| home.restart(window, cx));
+}
+
+/// Whether something that's written, or on its way, would be gone once the app restarted now.
+pub fn restart_loses(cx: &mut App) -> bool {
+    with_home(cx, |home, window, cx| crate::composer::unsent_but(&home.workspace().read(cx).carried(), window, cx) || kuvo_ui::text_field::anything_written(cx)).unwrap_or(false)
+}
+
+fn with_home<T>(cx: &mut App, act: impl FnOnce(&mut Home, &mut Window, &mut Context<Home>) -> T) -> Option<T> {
+    let (window, home) = cx.windows().into_iter().find_map(|window| {
+        let home = window.downcast::<Home>().and_then(|window| window.entity(cx).ok()).or_else(|| window.downcast::<crate::launch::Launch>()?.read(cx).ok()?.home().cloned())?;
+        Some((window, home))
+    })?;
+    window.update(cx, |_, window, cx| home.update(cx, |home, cx| act(home, window, cx))).ok()
 }
 
 /// How often this computer's box is asked again whether it's in the menu bar, while it hasn't said.
@@ -237,13 +248,25 @@ impl Home {
     fn follow_restarts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(updates) = crate::updates::Updates::get(cx) else { return };
         if self.live
+            && crate::reopen::has_screen()
             && let Some(nearest) = self.boxes.nearest()
         {
-            let updates = updates.clone();
+            let (updates, told) = (updates.clone(), std::rc::Rc::new(std::cell::Cell::new(false)));
+            let tell = move |cx: &mut App| {
+                if !told.replace(true) {
+                    updates.update(cx, |updates, cx| updates.opened(nearest.clone(), cx));
+                }
+            };
+            let drawn = tell.clone();
             window.on_next_frame(move |window, _| {
                 // (The frame after this one: this one is drawn by then.)
-                window.on_next_frame(move |_, cx| updates.update(cx, |updates, cx| updates.opened(nearest, cx)));
+                window.on_next_frame(move |_, cx| drawn(cx));
             });
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(DRAWN_AT_MOST).await;
+                cx.update(tell);
+            })
+            .detach();
         }
         // (What's said of its updates may have changed while nobody looked.)
         let asks = cx.observe_window_activation(window, |_, window, cx| {
@@ -297,7 +320,7 @@ impl Home {
     /// minute; nothing asks for an answer; and nothing is written that isn't sent, or on its way.
     pub fn is_quiet(&self, window: &Window, cx: &App) -> bool {
         let unused = !window.is_window_active() || cx.background_executor().now().duration_since(self.used.get()) >= QUIET;
-        unused && !crate::overlay::is_shown() && !cx.has_active_drag() && !crate::composer::anything_unsent(window, cx) && !kuvo_ui::text_field::written_in_focus(window, cx)
+        unused && !crate::overlay::is_shown() && !cx.has_active_drag() && !crate::composer::anything_unsent(window, cx) && !kuvo_ui::text_field::anything_written(cx)
     }
 
     /// Goes, to come back as the version that's ready. Whether it does.

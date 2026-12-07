@@ -2766,6 +2766,11 @@ impl Workspace {
         written
     }
 
+    /// The composers [`Self::written`] holds the words of.
+    pub(crate) fn carried(&self) -> Vec<gpui::EntityId> {
+        self.composers.values().map(|(composer, _)| composer.entity_id()).chain([self.landing.entity_id()]).collect()
+    }
+
     /// Puts back what was written before the app restarted: in each conversation as it's opened.
     pub fn written_before(&mut self, mut written: std::collections::BTreeMap<String, crate::reopen::Written>, cx: &mut Context<Self>) {
         if let Some(new) = written.remove("") {

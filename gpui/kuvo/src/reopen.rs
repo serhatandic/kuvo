@@ -7,7 +7,7 @@
 //! 2. That waits for it to be gone, opens the launcher, and stays until the box has decided: the new
 //!    version opened (it ends), or the app is the one before again (it opens that). It decides nothing. It
 //!    has what the box hasn't, the person's own session with its screen.
-//! 3. The app that opens takes what was noted, once.
+//! 3. The app that opens comes back with what was noted, and it's forgotten once that one proved itself.
 
 use std::{
     collections::BTreeMap,
@@ -19,7 +19,7 @@ use std::{
 };
 
 use gpui::{App, Bounds, Global, Pixels, WindowBounds, point, px, size};
-use kuvo_installed_app::App as InstalledApp;
+use kuvo_installed_app::{App as InstalledApp, openings::Note};
 use serde::{Deserialize, Serialize};
 
 /// What the app's program is asked to bring the app back: the process that goes follows.
@@ -115,13 +115,45 @@ impl Reopened {
         fs::rename(new, file)
     }
 
-    /// What was noted just now, which this app is to come back as; it's taken, and counts once.
-    pub fn take(folder: &Path) -> Option<Self> {
+    /// What was noted, which this app comes back as. It stays until this app proved that it's open, or is
+    /// closed ([`came_back`]): where it doesn't open, the one before it comes back with the same. Of what was
+    /// noted long ago only the words count.
+    pub fn read(folder: &Path) -> Option<Self> {
         let file = folder.join(FILE);
-        let noted: Self = serde_json::from_slice(&fs::read(&file).ok()?).ok().filter(|noted: &Self| now().saturating_sub(noted.at) < COUNTS.as_millis() as u64 && noted.at <= now() + 60_000)?;
-        fs::remove_file(file).ok()?;
+        let mut noted: Self = serde_json::from_slice(&fs::read(&file).ok()?).ok()?;
+        let _ = CAME_FROM.set((file.clone(), noted.at));
+        if now().saturating_sub(noted.at) >= COUNTS.as_millis() as u64 || noted.at > now() + 60_000 {
+            if noted.written.is_empty() {
+                let _ = fs::remove_file(file);
+                return None;
+            }
+            (noted.into, noted.front, noted.placed) = (String::new(), true, None);
+        }
         Some(noted)
     }
+}
+
+/// What this app came back with: where that's noted, and when it was.
+static CAME_FROM: std::sync::OnceLock<(PathBuf, u64)> = std::sync::OnceLock::new();
+
+/// This app is open, or closed by a person: what it came back with goes. (Not what it noted itself since, to
+/// restart again.)
+pub fn came_back() {
+    if let Some((file, at)) = CAME_FROM.get() {
+        forget(file, *at);
+    }
+}
+
+fn forget(file: &Path, at: u64) {
+    if fs::read(file).ok().and_then(|bytes| serde_json::from_slice::<Reopened>(&bytes).ok()).is_some_and(|noted| noted.at == at) {
+        let _ = fs::remove_file(file);
+    }
+}
+
+/// Whether there's a screen to open a window on. Without one the app draws nowhere, and that says nothing of
+/// its version.
+pub fn has_screen() -> bool {
+    !cfg!(target_os = "linux") || ["WAYLAND_DISPLAY", "DISPLAY"].iter().any(|name| std::env::var_os(name).is_some_and(|display| !display.is_empty()))
 }
 
 fn now() -> u64 {
@@ -219,8 +251,11 @@ pub fn bring_back(program: &Path, goes: u32) -> i32 {
                 return 0;
             }
         }
-        // (It went before it said that it's open: once more, as a person would.)
+        // (It went before it said that it's open: once more, as a person would. Not where a person closed it.)
         if gone && opened < 2 && app.previous().is_some() {
+            if was_closed(&app) {
+                return 0;
+            }
             opened += u32::from(open());
             seen = Instant::now();
         }
@@ -229,6 +264,16 @@ pub fn bring_back(program: &Path, goes: u32) -> i32 {
         }
         std::thread::sleep(Duration::from_millis(250));
     }
+}
+
+/// Whether the version that opens now was opened last and ended as it should.
+fn was_closed(app: &InstalledApp) -> bool {
+    let (notes, current) = (app.openings(), app.current());
+    let last = notes.iter().rev().find_map(|note| match note {
+        Note::Began { version, id, .. } if Some(version) == current.as_ref() => Some(*id),
+        _ => None,
+    });
+    last.is_some_and(|id| notes.contains(&Note::Ended { id }))
 }
 
 /// The app's programs that run, but for this one. (On Windows its launcher's too, for the moment it takes.)
@@ -245,17 +290,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_an_app_notes_as_it_goes_is_taken_once_and_only_soon_after() {
+    fn what_an_app_notes_as_it_goes_is_there_until_the_one_that_came_back_stays() {
         let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join(FILE);
         let place = Placed { x: 40., y: 60., width: 1200., height: 800., maximized: true, full_screen: false };
         let mut noted = Reopened::new("0.8.1", false, Some(place));
         noted.written.insert("ses_1".into(), Written { words: "half a thought".into(), files: vec!["/a/picture.png".into()] });
         noted.note(folder.path()).unwrap();
-        assert_eq!(Reopened::take(folder.path()), Some(noted.clone()));
-        assert_eq!(Reopened::take(folder.path()), None);
+        // The new version doesn't open: the one before it comes back with the same.
+        assert_eq!(Reopened::read(folder.path()), Some(noted.clone()));
+        assert_eq!(Reopened::read(folder.path()), Some(noted.clone()));
+        // It restarts again: what it came back with isn't what's noted now.
+        forget(&file, noted.at - 1);
+        assert!(file.exists());
+        forget(&file, noted.at);
+        assert_eq!(Reopened::read(folder.path()), None);
+        // Opened long after: the words are still there, and nothing else counts.
         noted.at -= COUNTS.as_millis() as u64 + 1;
         noted.note(folder.path()).unwrap();
-        assert_eq!(Reopened::take(folder.path()), None, "long ago");
+        let late = Reopened::read(folder.path()).unwrap();
+        assert_eq!((late.into.as_str(), late.front, late.placed, &late.written), ("", true, None, &noted.written));
+        noted.written.clear();
+        noted.note(folder.path()).unwrap();
+        assert_eq!(Reopened::read(folder.path()), None);
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_window_is_put_only_where_one_can_be() {
+        let place = Placed { x: 40., y: 60., width: 1200., height: 800., maximized: true, full_screen: false };
         assert!(matches!(place.bounds(), Some(WindowBounds::Maximized(_))));
         assert_eq!(Placed { width: f32::NAN, ..place }.bounds(), None);
         assert_eq!(Placed { x: 1e9, ..place }.bounds(), None);

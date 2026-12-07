@@ -80,7 +80,7 @@ fn main() {
     // An installed app that proves itself as a new version notes that it opens, before anything that could
     // fail; and one that restarted comes back as it was.
     #[cfg(not(target_os = "macos"))]
-    let (installed, reopened) = if stand_in() { (None, None) } else { (Opening::begin(), your_settings().and_then(|settings| kuvo::reopen::Reopened::take(settings.parent()?))) };
+    let (installed, reopened) = if stand_in() { (None, None) } else { (Opening::begin(), your_settings().and_then(|settings| kuvo::reopen::Reopened::read(settings.parent()?))) };
     #[cfg(target_os = "macos")]
     let reopened: Option<kuvo::reopen::Reopened> = None;
     // (Only the app that stays prunes its downloads: never a launch that hands over and ends.)
@@ -210,6 +210,9 @@ struct Opening(kuvo_installed_app::App);
 #[cfg(not(target_os = "macos"))]
 impl Opening {
     fn begin() -> Option<Self> {
+        if !kuvo::reopen::has_screen() {
+            return None;
+        }
         let own = std::env::current_exe().ok()?;
         let app = kuvo_installed_app::App::around(&own)?;
         let version = app.version_of(&own)?;
@@ -220,6 +223,7 @@ impl Opening {
     }
 
     fn end(&self) {
+        kuvo::reopen::came_back();
         let _ = self.0.note_ended();
     }
 }

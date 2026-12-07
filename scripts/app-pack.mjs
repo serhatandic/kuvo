@@ -1,11 +1,12 @@
 // Packs one system's app for updates: what an installed app on Windows or Linux becomes its new version
 // from (docs/architecture/updates-unstoppable.md, "The installed app").
-//   node scripts/app-pack.mjs <target> <version> <folder> <out>
+//   node scripts/app-pack.mjs <target> <version> <folder> <out> [<commit>]
 // <folder> is a version's as scripts/build-desktop-pc.sh puts it together: the app, the launcher it
 // carries, and on Linux its picture and box-release/kuvo-install. The computer's own Kuvo release isn't
 // in it: a computer has that already, and puts it in the version itself. Writes
 // <out>/app-<version>-<target>.tar.gz (the same bytes for the same files), which
-// `sign-box.mjs --apps` then names in the signed manifest. Kuvo takes a pack of these files and no others.
+// `sign-box.mjs --apps` then names in the signed manifest; and beside it the commit it was built from, as
+// those of one release are from one. Kuvo takes a pack of these files and no others.
 import fs from "node:fs";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
@@ -16,9 +17,9 @@ const targets = {
   "x86_64-unknown-linux-musl": linux, "aarch64-unknown-linux-musl": linux,
   "x86_64-pc-windows-gnullvm": windows, "aarch64-pc-windows-gnullvm": windows,
 };
-const [target, version, folder, out, ...more] = process.argv.slice(2);
-if (!targets[target] || !/^\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(version ?? "") || !folder || !out || more.length) {
-  console.error(`Usage: node scripts/app-pack.mjs <${Object.keys(targets).join("|")}> <version> <folder> <out>`);
+const [target, version, folder, out, commit, ...more] = process.argv.slice(2);
+if (!targets[target] || !/^\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(version ?? "") || !folder || !out || more.length || commit && !/^[0-9a-f]{40}$/.test(commit)) {
+  console.error(`Usage: node scripts/app-pack.mjs <${Object.keys(targets).join("|")}> <version> <folder> <out> [<commit>]`);
   process.exit(2);
 }
 const blocks = [];
@@ -36,5 +37,6 @@ for (const [name, mode] of Object.entries(targets[target])) {
 const file = path.join(out, `app-${version}-${target}.tar.gz`);
 fs.mkdirSync(out, { recursive: true });
 fs.writeFileSync(`${file}.new`, gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]), { level: 9 }));
+fs.writeFileSync(`${file}.built-from`, commit ? `${commit}\n` : "");
 fs.renameSync(`${file}.new`, file);
 console.log(file);

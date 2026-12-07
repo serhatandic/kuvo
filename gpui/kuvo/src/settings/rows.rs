@@ -234,8 +234,8 @@ pub enum UpdateAct {
     Checks(bool),
     Downloads(bool),
     Betas(bool),
-    /// Restarts the app into the version that's ready.
-    Restart,
+    /// Restarts the app into the version that's ready; `asked`: also where something written is gone then.
+    Restart { asked: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -899,7 +899,7 @@ fn updates(yours: &YoursFacts) -> Vec<Block> {
     let control = if !facts.updates() {
         Control::None
     } else if facts.automatic && facts.ready.is_some() {
-        Control::Buttons(vec![Push { label: "Restart".into(), act: Some(Act::Update(UpdateAct::Restart)) }])
+        Control::Buttons(vec![Push { label: "Restart".into(), act: Some(Act::Update(UpdateAct::Restart { asked: false })) }])
     } else {
         Control::Buttons(vec![Push { label: "Check Now".into(), act: (facts.can_check || facts.busy).then_some(Act::Update(UpdateAct::Check)) }])
     };

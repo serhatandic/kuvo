@@ -115,7 +115,7 @@ else
 fi
 mv "$work/$name.$ext" "$out/$name.$ext"
 # What an installed app becomes this version from: named in the signed manifest by `sign-box.mjs --apps`.
-pack=$(node "$here/app-pack.mjs" "$pack_target" "$version" "$work/kuvo" "$out")
+pack=$(node "$here/app-pack.mjs" "$pack_target" "$version" "$work/kuvo" "$out" "$commit")
 wc -c "$pack" | tee -a "$log"
 # What a person downloads on Linux, as it's published: the same archive, and the script for it.
 if [[ "$target" == linux-* ]]; then
