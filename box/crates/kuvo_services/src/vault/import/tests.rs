@@ -766,6 +766,13 @@ async fn routes_handle_partial_failures_duplicates_grants_concurrent_reads_and_n
     .await;
     assert!(act["entries"].is_array());
     assert!(!act_text.contains("pw-cloudflare-exact!"));
+    // Who may use it went with the add: it was never open to My Bots and narrowed afterwards,
+    // so its history is its add alone (no permission taken away or given after it).
+    let cf_history: Vec<&str> = act["entries"].as_array().unwrap().iter()
+        .filter(|entry| entry["item"] == cf_id)
+        .map(|entry| entry["what"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(cf_history, ["added"]);
 }
 
 #[tokio::test]
@@ -899,4 +906,24 @@ async fn relay_and_ssh_callers_are_refused_and_locked_and_paused_vaults_behave_p
     .await;
     assert_eq!(sl, 423);
     assert_eq!(jl["code"], "vault_locked");
+}
+
+/// An encrypted export is refused with the app it's from by name, and how to export one that
+/// works in that app's words, for the sheet to say (#5656).
+#[tokio::test]
+async fn an_encrypted_export_says_its_app_and_how_to_export_one_that_works() {
+    let dir = TempDir::new().unwrap();
+    let (_, dispatcher) = dispatch_with(dir.path());
+    let path = dir.path().join("bitwarden.json");
+    std::fs::write(&path, json!({ "encrypted": true, "passwordProtected": true, "salt": "fake", "kdfType": 0, "kdfIterations": 600000, "encKeyValidation_DO_NOT_EDIT": "2.fake", "data": "2.ciphertext" }).to_string()).unwrap();
+    let (status, body, _) = call_checked(&dispatcher, app_request(Method::POST, "kuvo/vault/import/read", json!({ "path": path }))).await;
+    assert_eq!(status, 400);
+    assert_eq!((body["code"].as_str(), body["source"].as_str(), body["sourceName"].as_str()), (Some("encrypted_export"), Some("bitwarden"), Some("Bitwarden")));
+    assert_eq!(body["help"]["title"], "How to export one from Bitwarden");
+    assert!(body["help"]["line"].as_str().unwrap().starts_with("Open Tools › Export Vault, choose .json"));
+    // Another refusal says neither.
+    let empty = dir.path().join("empty.json");
+    std::fs::write(&empty, "").unwrap();
+    let (_, body, _) = call_checked(&dispatcher, app_request(Method::POST, "kuvo/vault/import/read", json!({ "path": empty }))).await;
+    assert!(body.get("help").is_none() && body.get("sourceName").is_none());
 }
