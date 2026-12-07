@@ -75,7 +75,11 @@ pub fn stop_repair(home: &Home, grace: Duration) -> io::Result<()> {
     };
     let root = home.root().canonicalize()?;
     // (While its shell hasn't become it yet, it finds Kuvo marked off.)
-    let repair = AdoptedProcess::open(pid, None, |program| program.starts_with(&root) && program.file_name().is_some_and(|name| name.to_string_lossy().starts_with("kuvo-box")), None)?;
+    let repair = match AdoptedProcess::open(pid, None, |program| program.starts_with(&root) && program.file_name().is_some_and(|name| name.to_string_lossy().starts_with("kuvo-box")), None) {
+        // (Its note stays after it: the number may be another account's program by now.)
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => None,
+        repair => repair?,
+    };
     repair.map_or(Ok(()), |mut repair| repair.stop(grace))
 }
 

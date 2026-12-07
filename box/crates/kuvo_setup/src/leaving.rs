@@ -367,6 +367,9 @@ pub struct Report {
     pub kept: Vec<PathBuf>,
     /// What couldn't be done, in words.
     pub problems: Vec<String>,
+    /// The kept Kuvo is being added to a setup again: what its link says from here on is that one's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub joining: bool,
 }
 
 /// The startup entries' removal, as the keeper does it on each system.
@@ -855,6 +858,45 @@ fn noted_kept(home: &Path) -> bool {
 pub fn resumes(home: &Path) -> bool {
     let cut_short = [JOB, ASKED].iter().any(|mark| home.join(mark).exists());
     (noted_kept(home) || cut_short) && home.join("bin").join(if cfg!(windows) { "kuvo-box.exe" } else { "kuvo-start" }).exists()
+}
+
+/// What a Kuvo to take up again ([`resumes`]) is to your other computers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kept {
+    /// One of them: its removal stopped before it left, or it was added again and not started yet.
+    Member,
+    /// Added again, with what it brings or is given still to get through: its code finishes that.
+    Joining,
+    /// None of them: it's added again with a code.
+    Alone,
+}
+
+pub fn kept(home: &Path) -> Kept {
+    if kept_whole(home) {
+        // (Removed while it wasn't running, its link still names the setup it's no longer wanted in.)
+        Kept::Alone
+    } else if crate::installer::unfinished(home, true) {
+        Kept::Joining
+    } else if in_a_setup(home) {
+        Kept::Member
+    } else {
+        Kept::Alone
+    }
+}
+
+/// Whether its data is as Keep Data left it, with no one adding it again yet.
+pub(crate) fn kept_whole(home: &Path) -> bool {
+    let report: Option<Report> = Files::new(home.to_owned()).read(KEPT).ok().flatten();
+    report.is_some_and(|report| report.choice == Some(Choice::Keep) && !report.joining)
+}
+
+pub(crate) fn note_joining(home: &Path) -> Result<(), crate::Error> {
+    let files = Files::new(home.to_owned());
+    match files.read::<Report>(KEPT)? {
+        Some(report) => files.write(KEPT, &Report { joining: true, ..report }),
+        None => Ok(()),
+    }
 }
 
 /// It's taken up: nothing says it was removed any more.

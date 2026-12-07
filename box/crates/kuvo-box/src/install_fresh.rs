@@ -159,9 +159,9 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
             judgement.verb
         };
         let mut reply = json!({"verdict":verdict, "verb":suggested, "status":judgement.status});
-        // (Whether the Kuvo that's kept here is still one of your computers, or is to be added again.)
+        // (What the Kuvo that's kept here is to your other computers.)
         if !pending && verdict == Verdict::Fresh && kuvo_setup::leaving::resumes(home.root()) {
-            reply["kept"] = if kuvo_setup::leaving::in_a_setup(home.root()) { "member" } else { "alone" }.into();
+            reply["kept"] = json!(kuvo_setup::leaving::kept(home.root()));
         }
         super::install_wipe_offer(&mut reply, wipe.receipt());
         println!("{reply}");
@@ -180,7 +180,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     if verb == InstallVerb::Again {
         return match verdict {
             Verdict::Machine => again(&home, &profile, scratch),
-            Verdict::Fresh if !pending && kuvo_setup::leaving::resumes(home.root()) && kuvo_setup::leaving::in_a_setup(home.root()) => take_up_again(&home, &profile, scratch),
+            Verdict::Fresh if !pending && kuvo_setup::leaving::resumes(home.root()) && kuvo_setup::leaving::kept(home.root()) != kuvo_setup::leaving::Kept::Alone => take_up_again(&home, &profile, scratch),
             Verdict::Fresh => Ok(answer("refused", verdict, "Kuvo isn't set up on this computer yet.", 1)),
             _ => Ok(refuse_new(verdict)),
         };
@@ -207,7 +207,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
         #[cfg(target_os = "linux")]
         if verb == InstallVerb::Join {
             let code = super::read_installer_input(4098)?;
-            if let Err(error) = kuvo_setup::installer::check_join_code(&code, false) {
+            if let Err(error) = kuvo_setup::installer::check_join_code(&code, kuvo_setup::installer::unfinished(home.root(), false)) {
                 return Ok(answer("refused", Verdict::Fresh, &error.to_string(), 1));
             }
             let name = hostname::get()?.to_string_lossy().into_owned();

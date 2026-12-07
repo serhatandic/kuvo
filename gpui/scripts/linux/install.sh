@@ -210,11 +210,7 @@ kuvo_server() {
     case "$(kuvo_said verdict)-$kept" in
         # (Or it was being removed, and that stopped before it left your other computers.)
         machine-* | fresh-member)
-            say 'Kuvo is set up here already. Checking it…'
-            answer=$(sh "$installer" again </dev/null | tail -n 1) || :
-            [ "$(kuvo_said result)" = done ] || stop "$(kuvo_said message)"
-            say "Kuvo $(kuvo_said version) is running on this server. It updates itself along with your other computers, and is looking for an update now."
-            kuvo_note
+            kuvo_again
             return
             ;;
         fresh-*) ;;
@@ -226,14 +222,22 @@ kuvo_server() {
     # (The code is typed, never an argument or a variable, which other people on this computer can see.
     # The script itself comes in on standard input.)
     { true </dev/tty; } 2>/dev/null || stop 'There’s no terminal here to type the setup code in. Run this in one; over SSH, with ssh -t.'
-    [ -z "$kept" ] || say 'Kuvo was removed here and its data kept. It goes on with that: its sessions, bots and settings.'
-    say 'In Kuvo on another of your computers, choose Add a Computer for a setup code.'
+    if [ "$kept" = joining ]; then
+        say 'This server was being added to your computers, and that wasn’t finished. Type the same setup code again, or press Enter to go on without.'
+    else
+        [ -z "$kept" ] || say 'Kuvo was removed here and its data kept. It goes on with that: its sessions, bots and settings.'
+        say 'In Kuvo on another of your computers, choose Add a Computer for a setup code.'
+    fi
     tries=0
     while :; do
         printf 'Setup code: ' >/dev/tty
         code=''
         IFS= read -r code </dev/tty || :
-        [ -n "$code" ] || stop 'No code was typed, so nothing was installed.'
+        if [ -z "$code" ]; then
+            [ "$kept" = joining ] || stop 'No code was typed, so nothing was installed.'
+            kuvo_again
+            return
+        fi
         say 'Adding this server to your computers…'
         answer=$(printf '%s\n' "$code" | sh "$installer" join 2>"$work/said" | tail -n 1) || :
         code=''
@@ -249,6 +253,15 @@ kuvo_server() {
     [ -z "$aside" ] || say "  What an earlier Kuvo kept here is in $aside."
     say '  It goes on after you sign out.'
     say "  Remove it with: $script -s -- --uninstall"
+    kuvo_note
+}
+
+# Kuvo that's set up here already: put right, and started where it isn't running.
+kuvo_again() {
+    say 'Kuvo is set up here already. Checking it…'
+    answer=$(sh "$installer" again </dev/null | tail -n 1) || :
+    [ "$(kuvo_said result)" = done ] || stop "$(kuvo_said message)"
+    say "Kuvo $(kuvo_said version) is running on this server. It updates itself along with your other computers, and is looking for an update now."
     kuvo_note
 }
 

@@ -461,6 +461,17 @@ fn named(name: &str, prefix: &str) -> bool {
         .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric()))
 }
 
+/// Whether process `pid` is another account's: a number noted before the computer lost its power may be
+/// anything's by now, and Kuvo's own are this account's.
+fn anothers(pid: u32) -> bool {
+    let Some(own) = kuvo_os::platform::effective_user_id() else { return false };
+    // (Linux only: `Uid:` with the real one, then the effective one. What can't be read counts as Kuvo's.)
+    std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .ok()
+        .and_then(|status| status.lines().find_map(|line| line.strip_prefix("Uid:")?.split_whitespace().next()?.parse::<u32>().ok()))
+        .is_some_and(|user| user != own)
+}
+
 pub(crate) fn live_processes(files: &Files) -> Result<Vec<&'static str>, Error> {
     let mut running = Vec::new();
     for (file, role) in PROCESSES {
@@ -479,6 +490,7 @@ pub(crate) fn live_processes(files: &Files) -> Result<Vec<&'static str>, Error> 
             && ProcessIdentity::read(pid)
                 .map_err(|source| at(&files.path(file), source))?
                 .is_some()
+            && !anothers(pid)
         {
             running.push(*role);
         }

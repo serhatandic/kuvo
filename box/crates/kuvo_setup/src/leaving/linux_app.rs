@@ -42,6 +42,9 @@ pub struct Changing {
     _lock: Option<Lock>,
 }
 
+/// (The app, which could have forgotten it later, goes all the same: a keyring may stay locked for good.)
+const DELETE_KEY: &str = "Delete “Kuvo device identity” in your desktop’s passwords app.";
+
 /// The app's key and the app itself, once Kuvo's folder is kept or erased ([`Changing`] held).
 pub(super) fn remove(places: &Places, in_keyring: bool, report: &mut Report) {
     let Some(app) = places.app.as_ref().filter(|app| app.installed()) else { return };
@@ -49,8 +52,8 @@ pub(super) fn remove(places: &Places, in_keyring: bool, report: &mut Report) {
     if in_keyring {
         match app.opens().map(|program| forget_key(&program, places)) {
             Some(Ok(())) => report.signed_out.push("This computer’s app key".into()),
-            Some(Err(error)) => report.problems.push(format!("The app’s key in the keyring stays: {error}")),
-            None => report.problems.push("The app’s key in the keyring stays.".into()),
+            Some(Err(error)) => report.problems.push(format!("The app’s key in the keyring stays: {error}. {DELETE_KEY}")),
+            None => report.problems.push(format!("The app’s key in the keyring stays. {DELETE_KEY}")),
         }
     }
     let problems = app.remove(&Entries::new(&places.account, None));
@@ -94,10 +97,20 @@ fn forget_key(program: &Path, places: &Places) -> io::Result<()> {
 impl Places {
     /// Waits for an install that's under way, then holds off any other, and any other removal.
     pub fn changing(&self) -> io::Result<Changing> {
-        let Some(app) = &self.app else { return Ok(Changing { _lock: None }) };
-        match app.lock(SETTING_UP)? {
-            Some(lock) => Ok(Changing { _lock: Some(lock) }),
+        match self.lock(SETTING_UP)? {
+            Some(changing) => Ok(changing),
             None => Err(io::Error::new(io::ErrorKind::WouldBlock, "Kuvo is being installed or removed here already. Wait until that’s done, then try again.")),
+        }
+    }
+
+    /// None where something else holds it still after `limit`.
+    fn lock(&self, limit: Duration) -> io::Result<Option<Changing>> {
+        let Some(app) = &self.app else { return Ok(Some(Changing { _lock: None })) };
+        match app.lock(limit) {
+            Ok(lock) => Ok(lock.map(|lock| Changing { _lock: Some(lock) })),
+            // (Where this account can't write in the app's place, there's no app and no install makes one.)
+            Err(error) if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) && !app.installed() => Ok(Some(Changing { _lock: None })),
+            Err(error) => Err(error),
         }
     }
 
@@ -108,10 +121,7 @@ impl Places {
         let mut idle = 0;
         loop {
             // (Its worker holds this from before it changes anything until the app has gone too.)
-            let working = match &self.app {
-                Some(app) => app.lock(Duration::ZERO)?.is_none(),
-                None => false,
-            };
+            let working = self.lock(Duration::ZERO)?.is_none();
             let done = match choice {
                 Choice::Keep => super::noted_kept(&self.home) && ![super::JOB, super::ASKED].iter().any(|mark| self.home.join(mark).exists()),
                 Choice::All => self.only_the_app()? && !self.unfinished()?,

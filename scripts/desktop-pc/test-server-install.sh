@@ -68,6 +68,16 @@ rm "$work/main/code"; for _ in {1..100}; do [[ -s "$work/main/code" ]] && break;
 run added-again "Setup code: =$(cat "$work/main/code")" -- --server; said 'its data kept'; said 'it’s one of your computers now'
 listed connected; [[ $(cat "$home/.kuvo-code/box/my-settings") == kept && ! -e "$home/.kuvo-code/trash" ]] || fail 'its data was set aside'
 echo '  removed with its data kept, and added again with it'
+# (The same while it isn't running, with numbers of its own that are another account's programs by now:
+# its other computers aren't told, and it's added again with a code all the same.)
+crontab -u sam -r || true; for each in box.pid keeper-updater-owner serve.json; do ! number=$(note "$each") || kill "$number" || true; done
+for _ in {1..60}; do runs || break; sleep .5; done; ! runs || fail 'it didn’t stop'
+as sam sh -c "for each in link.pid repair.pid box.pid; do echo $$ > '$home/.kuvo-code/run/'\$each; done"
+run kept-stopped 'Enter to cancel: =1' -- --uninstall; said 'Kuvo was removed from'; ! runs || fail 'it runs on'
+rm "$work/main/code"; for _ in {1..100}; do [[ -s "$work/main/code" ]] && break; sleep .2; done
+run added-after "Setup code: =$(cat "$work/main/code")" -- --server; said 'its data kept'; said 'it’s one of your computers now'
+listed connected; [[ $(cat "$home/.kuvo-code/box/my-settings") == kept && ! -e "$home/.kuvo-code/trash" ]] || fail 'its data was set aside'
+echo '  the same while it wasn’t running'
 run removed 'Enter to cancel: =2' -- --uninstall; said 'Kuvo was removed from'
 ! grep -q "^$(uname -n) " "$work/main/computers" || { sleep 5; ! grep -q "^$(uname -n) " "$work/main/computers" || fail 'it’s still one of the main computer’s'; }
 left=$(find "$home" /tmp -user sam -iname '*kuvo*' 2> /dev/null); [[ -z "$left" ]] || fail "it left $left"

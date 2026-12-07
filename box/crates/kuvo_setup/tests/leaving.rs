@@ -342,6 +342,48 @@ fn on_linux_what_couldnt_be_removed_is_told_to_who_waits() {
     }
 }
 
+/// A server's account whose `~/.local/share` is root's: no app can be there, and Kuvo is removed.
+#[test]
+fn on_linux_kuvo_is_removed_where_the_apps_place_cant_be_written() {
+    if kuvo_os::platform::effective_user_id() == Some(0) {
+        return;
+    }
+    let scratch = Scratch::new();
+    let share = scratch.account.join(".local/share");
+    fs::create_dir_all(&share).unwrap();
+    fs::set_permissions(&share, fs::Permissions::from_mode(0o500)).unwrap();
+    let places = scratch.places(Platform::Linux);
+    let removing = places.changing().unwrap();
+    leaving::finish(&places, Choice::All, None, &mut || Ok(())).unwrap();
+    drop(removing);
+    assert!(places.wait_ended(Choice::All, std::time::Duration::from_secs(5)).unwrap().is_empty());
+    fs::set_permissions(&share, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!scratch.home().exists());
+}
+
+/// Whether a kept Kuvo is added again with a code, and which: one whose adding wasn't finished needs the
+/// code it had, however its link reads.
+#[test]
+fn a_kept_kuvo_is_added_again_until_thats_finished() {
+    use leaving::Kept;
+    let scratch = Scratch::new();
+    let home = scratch.home();
+    let link = |claim: serde_json::Value| write(&home.join("run/link.json"), &serde_json::json!({"installerClaim": claim, "joinWork": {}}).to_string());
+    let note = |joining: bool| write(&home.join("run/removed.json"), &serde_json::json!({"choice": "keep", "removed": [], "signedOut": [], "kept": [], "problems": [], "joining": joining}).to_string());
+    link(serde_json::json!({"adopted": true, "activationPending": true}));
+    note(false);
+    assert_eq!(leaving::kept(&home), Kept::Alone, "what its link says is from before it was removed");
+    note(true);
+    assert_eq!(leaving::kept(&home), Kept::Joining);
+    link(serde_json::json!({"adopted": true, "credentialsPending": true}));
+    assert_eq!(leaving::kept(&home), Kept::Joining);
+    link(serde_json::json!({"adopted": false}));
+    assert_eq!(leaving::kept(&home), Kept::Alone);
+    assert!(kuvo_setup::installer::unfinished(&home, false), "its first code still counts once its time is over");
+    link(serde_json::json!({"adopted": true}));
+    assert!(!kuvo_setup::installer::unfinished(&home, false));
+}
+
 /// An All Data that stopped with Kuvo's folder set aside is finished from outside it, with the keys it
 /// hadn't got to.
 #[test]

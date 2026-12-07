@@ -57,7 +57,7 @@ pub(crate) use startup::*;
 mod view;
 pub(crate) use view::*;
 mod turns;
-pub(crate) use removal::{Unlink, WipeProgress, wipe_progress};
+pub(crate) use removal::{Unlink, released, WipeProgress, wipe_progress};
 
 pub use device_access::{ManagedDeviceChange, ManagedDeviceGrant, ManagedDeviceSave};
 use handover::{Handover, HandoverReply};

@@ -210,10 +210,31 @@ pub async fn join_ssh(home: &Home, name: String, input: &str) -> Result<Joined, 
     join_and_reinstall(home, name, input, true, None).await
 }
 
-/// Joins the Kuvo whose data Remove Kuvo kept, with what it has. It left its setup then, and may have
-/// stopped before its main computer said it had heard so: that isn't waited for, as it's added again.
+/// Whether an enrollment here isn't finished, `adopted`: though this computer is a member already (what
+/// it brings, or the sign-ins it's given, didn't get through).
+pub fn unfinished(home: &std::path::Path, adopted: bool) -> bool {
+    let link: Option<Value> = Files::new(home.to_owned()).read(LINK).ok().flatten();
+    link.is_some_and(|link| {
+        let claim = &link["installerClaim"];
+        let waits = claim["activationPending"] == true && link["joinWork"].is_object() || claim["credentialsPending"] == true;
+        claim.is_object() && (if claim["adopted"] == true { waits } else { !adopted })
+    })
+}
+
+/// Joins the Kuvo whose data Remove Kuvo kept, with what it has. It left its setup then, or wasn't
+/// running to, and then leaves it now. It may have stopped before its main computer said it had heard so:
+/// that isn't waited for, as it's added again.
 pub async fn join_kept(home: &Home, name: String, input: &str) -> Result<Joined, Error> {
     let files = Files::new(home.root().to_owned());
+    if crate::leaving::kept_whole(home.root()) {
+        if crate::leaving::in_a_setup(home.root()) {
+            let previous: Option<Value> = files.read(LINK)?;
+            let before: Link = serde_json::from_value(previous.clone().unwrap_or_default()).map_err(|_| Error::Invalid("installer link"))?;
+            let released = crate::actor::released(&files, &before, KIND)?;
+            SavedLink { files: &files, previous }.write(&released)?;
+        }
+        crate::leaving::note_joining(home.root())?;
+    }
     let previous: Option<Value> = files.read(LINK)?;
     if let Some(value) = &previous
         && value["localUnlink"]["completed"] == true

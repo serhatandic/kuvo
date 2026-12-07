@@ -83,7 +83,7 @@ The script needs a shell, `curl` or `wget`, `tar`, `gzip` and the basic tools ev
 
 Kuvo starts again after a restart through the account's crontab. Where cron isn't running, the script says so, with the command that turns it on.
 
-After Remove Kuvo, Keep Data it goes on with what was kept: the kept Kuvo is joined with the code and started, and its release isn't put over it either.
+After Remove Kuvo, Keep Data it goes on with what was kept: the kept Kuvo is joined with the code and started, and its release isn't put over it either. `status` says what it is to the other computers (`kept`: `alone`, `member` where its removal stopped before it left them, `joining` where adding it wasn't finished).
 
 Run again where Kuvo is set up (`kuvo-install again`), it puts Kuvo's files right and starts it where it doesn't answer, and has it look for an update. It never puts its own release over it: the computers of a setup update together.
 
@@ -102,7 +102,7 @@ The menu entry names no version, so nothing else changes. It takes `App::lock` w
 
 `--uninstall` is Remove Kuvo's own sheet in the terminal, with the same two choices and the same words, described and carried out by the box (`kuvo-box uninstall-linux`): it asks this computer's Kuvo where it runs (`kuvo/removal`), and otherwise does the same from the program that's installed. `--uninstall --keep-data` and `--uninstall --all-data` ask nothing. All Data is still refused while a worktree of Kuvo's has changes that aren't committed, unless a person says yes to that.
 
-The removal takes the app away on either choice, whoever asks: the script, Remove Kuvo in the app, or another computer. What works without Kuvo stays: coding agents' programs and their sign-ins, projects and git. An app that's open as Kuvo is removed has two minutes to be closed, then it's ended. Where something couldn't be taken away, the script names it and ends with 1, and running it again goes on with that. After Keep Data, installing again goes on with the kept sessions and settings.
+The removal takes the app away on either choice, whoever asks: the script, Remove Kuvo in the app, or another computer. What works without Kuvo stays: coding agents' programs and their sign-ins, projects and git. An app that's open as Kuvo is removed has two minutes to be closed, then it's ended. Where something couldn't be taken away, the script names it and ends with 1, and running it again goes on with Kuvo's files. (The app's key in a keyring that's locked, or that no one is signed in to, is the person's to delete.) After Keep Data, installing again goes on with the kept sessions and settings.
 
 ## Building and testing
 
