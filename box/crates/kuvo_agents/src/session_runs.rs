@@ -2074,7 +2074,11 @@ impl Service {
         result: io::Result<Option<Outcome>>,
     ) {
         // (What a bot wrote in its memory in this turn is its own: not said back to it.)
-        if let Err(error) = self.store.memory_at_end(session, &self.settings.home).await {
+        let failed = matches!(
+            result,
+            Err(_) | Ok(Some(Outcome::Failed(_) | Outcome::AgentExited(_)))
+        );
+        if let Err(error) = self.store.memory_at_end(session, &self.settings.home, failed).await {
             eprintln!("Kuvo could not note the bot's memory in {session}: {error}");
         }
         let conversation = state.conversation(session);

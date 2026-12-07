@@ -93,7 +93,7 @@ fn claude_trees(fixture: &Fixture) -> Vec<BTreeMap<String, Vec<u8>>> {
 }
 
 fn bring(fixture: &Fixture) -> io::Result<bool> {
-    bring_over(&fixture.home, "bot_ada", &fixture.claude, &mut || Ok(()))
+    bring_over(&fixture.home, "bot_ada", &fixture.claude, false, &mut || Ok(()))
 }
 
 fn text(path: &Path) -> String {
@@ -114,8 +114,9 @@ fn what_claude_code_saved_is_brought_into_the_bots_memory_once_keeping_both_of_o
     assert_eq!(text(&memory.join("deploys.md")), "Deploys go out on Fridays.\n");
     assert_eq!(text(&memory.join("lokum.md")), "lokum is 10.0.0.2.\n");
     assert_eq!(text(&memory.join("owner.md")), "The user decides.\n");
+    assert_eq!(text(&memory.join("claude-code-earlier.md")), OLD_LIST, "kept word for word");
     let names: Vec<String> = tree(&memory).into_keys().collect();
-    let mut expected = ["claude-code.md", "deploys.md", "lokum.md", "owner.md", "setup.md", beside.as_str()];
+    let mut expected = ["claude-code-earlier.md", "claude-code.md", "deploys.md", "lokum.md", "owner.md", "setup.md", beside.as_str()];
     expected.sort_unstable();
     assert_eq!(names, expected);
     // Its lists, one, each line once, pointing at the file it means.
@@ -125,6 +126,7 @@ fn what_claude_code_saved_is_brought_into_the_bots_memory_once_keeping_both_of_o
             "# What Claude Code saved, brought over\n\nWhat Claude Code saved for this bot before Kuvo Code kept one memory for every agent. Each line names a file in this folder.\n\n\
              - [Setup](setup.md) — how lokum is set up\n\
              - [Owner](owner.md) — who decides\n\
+             - [Its earlier list, as it was](claude-code-earlier.md)\n\
              - [Deploys](deploys.md) — Fridays only\n\
              - [Lokum](lokum.md) — its address\n\
              - [Setup]({beside}) — how the build computers are set up\n"
@@ -148,7 +150,7 @@ fn what_claude_code_saved_is_brought_into_the_bots_memory_once_keeping_both_of_o
 fn a_power_cut_at_any_step_loses_and_doubles_nothing() {
     let whole = fixture();
     let mut steps = 0;
-    bring_over(&whole.home, "bot_ada", &whole.claude, &mut || {
+    bring_over(&whole.home, "bot_ada", &whole.claude, false, &mut || {
         steps += 1;
         Ok(())
     })
@@ -159,7 +161,7 @@ fn a_power_cut_at_any_step_loses_and_doubles_nothing() {
         let fixture = fixture();
         let claude_before = claude_trees(&fixture);
         let mut taken = 0;
-        let stopped = bring_over(&fixture.home, "bot_ada", &fixture.claude, &mut || {
+        let stopped = bring_over(&fixture.home, "bot_ada", &fixture.claude, false, &mut || {
             if taken == cut {
                 return Err(io::Error::other("power cut"));
             }
@@ -182,7 +184,7 @@ fn a_bot_with_nothing_saved_by_claude_code_is_left_as_it_is() {
     fs::remove_file(bot.join("memory/MEMORY.md")).unwrap();
     let empty: Vec<PathBuf> = Vec::new();
     let memory_before = text(&bot.join("MEMORY.md"));
-    assert!(!bring_over(&fixture.home, "bot_ada", &empty, &mut || Ok(())).unwrap());
+    assert!(!bring_over(&fixture.home, "bot_ada", &empty, false, &mut || Ok(())).unwrap());
     assert_eq!(text(&bot.join("MEMORY.md")), memory_before);
     assert!(!bot.join(SORT).exists());
     assert!(!bot.join("memory").join(LIST).exists());
@@ -198,4 +200,67 @@ fn memory_is_cut_at_a_lines_end() {
     assert_eq!(kept.len(), LIMIT / 100 * 100);
     assert!(kept.ends_with('\n'));
     assert_eq!(cut("short\n"), ("short\n", false));
+}
+
+#[test]
+fn a_memory_that_cant_be_read_stops_it_for_that_bot_and_changes_nothing() {
+    let fixture = fixture();
+    let bot = fixture.home.join("bots/bot_ada");
+    // Not text: never taken as empty.
+    let unreadable: &[u8] = &[0xff, 0xfe, b'm', b'e', b'm'];
+    fs::write(bot.join("MEMORY.md"), unreadable).unwrap();
+    assert!(bring(&fixture).is_err());
+    assert_eq!(fs::read(bot.join("MEMORY.md")).unwrap(), unreadable);
+    assert_eq!(text(&bot.join("memory/MEMORY.md")), OLD_LIST, "its old list stays");
+    assert!(!bot.join(BROUGHT).exists());
+    assert!(!bot.join(SORT).exists());
+    // An old list that isn't text is left where it is, too.
+    fs::write(bot.join("MEMORY.md"), "# Ada's memory\n").unwrap();
+    fs::write(bot.join("memory/MEMORY.md"), unreadable).unwrap();
+    assert!(bring(&fixture).is_err());
+    assert_eq!(fs::read(bot.join("memory/MEMORY.md")).unwrap(), unreadable);
+}
+
+#[test]
+fn what_claude_code_saved_after_the_first_pass_is_brought_as_the_bots_first_turn_starts() {
+    let fixture = fixture();
+    let bot = fixture.home.join("bots/bot_ada");
+    bring(&fixture).unwrap();
+    // The bot was asked; its first turn took the ask.
+    fs::remove_file(bot.join(SORT)).unwrap();
+    // A Claude Code taken up from before the update, its own memory still on, saved one more.
+    let slug = project_slug(&bot.join("workspace"));
+    let saved = fixture.claude[0].join("projects").join(&slug).join("memory");
+    write(&saved.join("late.md"), "Saved while the update ran.\n");
+    let again = |fixture: &Fixture| bring_over(&fixture.home, "bot_ada", &fixture.claude, true, &mut || Ok(()));
+    assert!(again(&fixture).unwrap());
+    assert_eq!(text(&bot.join("memory/late.md")), "Saved while the update ran.\n");
+    assert!(text(&bot.join("memory").join(LIST)).ends_with("- [late.md](late.md)\n"));
+    assert!(bot.join(SORT).is_file(), "asked about what's new");
+    assert_eq!(text(&bot.join(BROUGHT)), "2\n");
+    // Once only.
+    let after = tree(&fixture.home.join("bots"));
+    assert!(!again(&fixture).unwrap());
+    assert_eq!(tree(&fixture.home.join("bots")), after);
+}
+
+#[test]
+fn a_second_pass_with_nothing_new_doesnt_ask_again_and_a_new_bot_is_left_alone() {
+    let fixture = fixture();
+    let bot = fixture.home.join("bots/bot_ada");
+    bring(&fixture).unwrap();
+    fs::remove_file(bot.join(SORT)).unwrap();
+    let before = tree(&fixture.home.join("bots"));
+    bring_over(&fixture.home, "bot_ada", &fixture.claude, true, &mut || Ok(())).unwrap();
+    let mut expected = before.clone();
+    expected.insert("bot_ada/memory-brought".into(), b"2\n".to_vec());
+    assert_eq!(tree(&fixture.home.join("bots")), expected);
+    // A bot made since is marked as brought over: its own memory/ isn't Claude Code's.
+    let fresh = self::fixture();
+    let made = fresh.home.join("bots/bot_ada");
+    write(&made.join(BROUGHT), "2\n");
+    let before = tree(&fresh.home.join("bots"));
+    assert!(!bring(&fresh).unwrap());
+    assert!(!bring_over(&fresh.home, "bot_ada", &fresh.claude, true, &mut || Ok(())).unwrap());
+    assert_eq!(tree(&fresh.home.join("bots")), before);
 }

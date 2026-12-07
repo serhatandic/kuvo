@@ -418,6 +418,8 @@ impl Bots {
         // (The details of its memory, one file per subject, in its own folder whichever agent runs
         // it and wherever it works: it goes wherever the bot goes.)
         std::fs::create_dir_all(folder.join("memory")).map_err(fail)?;
+        // (Made with one memory: nothing of Claude Code's to bring into it, now or later.)
+        kuvo_store::files::write_atomic(&folder.join("memory-brought"), b"2\n").map_err(fail)?;
         kuvo_store::files::write_atomic(&folder.join("MEMORY.md"), kit.memory_for(name).as_bytes()).map_err(fail)?;
         let job = match setup {
             Some(Setup { job, prepare }) => {

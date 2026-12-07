@@ -7,7 +7,8 @@ it goes wherever the bot goes and is in the backups.
 bots/<id>/
   MEMORY.md        what the bot needs every time, short
   memory/          details, one file per subject, each named in one line in MEMORY.md
-  memory-brought   there once what Claude Code saved for it was brought into memory/
+  memory-brought   there once what Claude Code saved for it was brought into memory/ (1: as the
+                   box started; 2: again at its first turn, or made since)
   memory-sort      there while the bot is still to be asked, once, to sort what was brought
   workspace/       where it works (or its project's folder)
 ```
@@ -41,7 +42,9 @@ again with it. These moments cost that once; a summary or a new agent rebuilds t
 The bot's own edits are in its conversation already: at the end of each turn the box notes the
 file as it is, so they aren't said back. An edit made between its turns (the user by hand, a
 restore, another computer) is said once, with its next message, ahead of it: the instructions don't
-change, so it costs only those words. One made while the bot is at work counts as its own.
+change, so it costs only those words. It counts as said once that turn has gone: a turn that
+failed says it again with the next. One made while the bot is at work counts as its own. A
+`MEMORY.md` that's a link is read through it.
 
 The agents' own memories are off for bots' runs, never in the person's settings, and on for every
 other conversation: Claude Code's auto memory (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` for the run),
@@ -60,8 +63,16 @@ moves, each bot here not brought over yet (`memory-brought`) gets:
    of its accounts in Kuvo Code, copied into `memory/`; one whose name is taken by different words
    is kept beside it (`setup-1a2b3c4d.md`, from its contents' digest);
 2. Claude Code's lists of them (its `memory/MEMORY.md` and each folder's) made one,
-   `memory/claude-code.md`, each line once, with `MEMORY.md` naming it in one line;
-3. `memory-sort`, so its next message (never a turn of its own) asks it once to sort them.
+   `memory/claude-code.md`, each line once, with `MEMORY.md` naming it in one line; the earlier
+   box's list is kept word for word beside it (`memory/claude-code-earlier.md`) before it goes;
+3. `memory-sort`, so its next message (never a turn of its own) asks it once to sort them. It
+   isn't in backups, so a restore doesn't ask again.
+
+As the bot's first turn after that starts, the same is done once more (`memory-brought` 2), for
+what a Claude Code taken up from before the update, its own memory still on, saved meanwhile; it
+asks again only about what's new. A bot made since starts with `memory-brought` 2: its own
+`memory/` is never taken for Claude Code's. A file that can't be read whole stops it for that bot,
+changing nothing more; it's tried again at the next start.
 
 Links aren't followed, hidden files are left, and nothing in Claude Code's folders is changed or
 deleted. A bot in a project keeps the project's Claude Code memory where it is. Each step is whole

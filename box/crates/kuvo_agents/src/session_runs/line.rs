@@ -2622,10 +2622,13 @@ impl Service {
         header: &serde_json::Map<String, Value>,
         turn: &mut crate::session::TurnInput,
     ) {
-        if crate::bot_memory::bot_folder(&self.settings.home, session, header).is_none() {
+        let Some(folder) = crate::bot_memory::bot_folder(&self.settings.home, session, header) else {
             return;
-        }
+        };
         turn.bot = true;
+        // (What a Claude Code taken up from before the update saved meanwhile, once.)
+        let home = self.settings.home.clone();
+        let _ = tokio::task::spawn_blocking(move || crate::bot_memory::bring_over_again(&home, &folder)).await;
         // (The agent it runs on, whichever account or OpenCode provider.)
         let agent = crate::accounts::Provider::of_model(&turn.model.provider)
             .map_or_else(|| turn.model.provider.clone(), |provider| provider.kind.name().to_owned());

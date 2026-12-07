@@ -21,7 +21,6 @@ const PORTABLE: &[(&str, &[u8])] = &[
     ("bots/bot_fixture/memory/deploys.md", b"Deploys go out on Fridays."),
     ("bots/bot_fixture/memory/claude-code.md", b"- [Deploys](deploys.md)"),
     ("bots/bot_fixture/memory-brought", b"1\n"),
-    ("bots/bot_fixture/memory-sort", b""),
     (
         "bots/bot_fixture/groups/group.md",
         b"Private group history.",

@@ -91,10 +91,10 @@ pub(crate) fn place(home: &Path) -> String {
     format!("{}|{}", machine.trim(), home.display())
 }
 
-/// A bot's `MEMORY.md` as it is now (nothing where it isn't a plain file).
+/// A bot's `MEMORY.md` as it is now (read through a link: it's only read here).
 fn memory_now(folder: &Path) -> String {
     let file = folder.join("MEMORY.md");
-    if !plain_file(&file) {
+    if !fs::metadata(&file).is_ok_and(|meta| meta.is_file()) {
         return String::new();
     }
     kuvo_store::files::text_of(&file).unwrap_or_default()
@@ -184,10 +184,12 @@ pub(crate) fn at_start(
             None => state.remove("summaryTold"),
         };
         state.remove("outside");
+        state.remove("telling");
     } else if field("seen") != Some(now.as_str()) {
         if start.prompt {
+            // (Taken as seen once its turn went: one that failed says it again with the next.)
             said.push(shown(words, start.folder, &words.changed, &text));
-            state.insert("seen".into(), now.into());
+            state.insert("telling".into(), true.into());
             state.remove("outside");
         } else {
             // (Said with the next message; this turn's end doesn't take it as the bot's own.)
@@ -208,17 +210,19 @@ pub(crate) fn at_start(
 }
 
 /// As a turn of a bot's conversation ends: what's in `MEMORY.md` now is what the bot knows (its
-/// own edits are in its conversation), unless it changed outside it before this turn; and the
-/// ask to sort what was brought over, made. Whether `agent` changed.
-pub(crate) fn at_end(agent: &mut Map<String, Value>, folder: &Path) -> io::Result<bool> {
+/// own edits are in its conversation), unless it changed outside it before this turn, or this
+/// turn, which was to say a change, `failed`; and the ask to sort what was brought over, made,
+/// unless it failed. Whether `agent` changed.
+pub(crate) fn at_end(agent: &mut Map<String, Value>, folder: &Path, failed: bool) -> io::Result<bool> {
     let Some(state) = agent.get_mut(STATE).and_then(Value::as_object_mut) else {
         return Ok(false);
     };
     let before = state.clone();
-    if state.get("outside") != Some(&Value::Bool(true)) {
+    let telling = state.remove("telling").is_some();
+    if state.get("outside") != Some(&Value::Bool(true)) && !(telling && failed) {
         state.insert("seen".into(), digest(&memory_now(folder)).into());
     }
-    if state.remove("asking").is_some() {
+    if state.remove("asking").is_some() && !failed {
         let flag = folder.join(SORT);
         if flag.symlink_metadata().is_ok() {
             kuvo_store::files::remove_file_synced(&flag)?;
@@ -286,66 +290,92 @@ fn entries(text: &str) -> impl Iterator<Item = &str> {
         .filter(|line| !line.trim().is_empty() && !line.starts_with("# "))
 }
 
+/// A file's text, or why it can't be read whole (never taken as empty).
+fn read_text(path: &Path) -> io::Result<String> {
+    String::from_utf8(fs::read(path)?).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidData, format!("{} isn't text", path.display()))
+    })
+}
+
 /// A file of memories put in `memory/` as `name`, or beside it where `name` holds something
-/// else: the name it has there.
+/// else: the name it has there, and whether it was put there now.
 fn place_file(
     memory: &Path,
     name: &str,
     bytes: &[u8],
     step: &mut dyn FnMut() -> io::Result<()>,
-) -> io::Result<String> {
+) -> io::Result<(String, bool)> {
     let holds = |name: &str| {
         let path = memory.join(name);
         plain_file(&path) && fs::read(&path).ok().as_deref() == Some(bytes)
     };
-    if name != LIST && holds(name) {
-        return Ok(name.to_owned());
-    }
-    if name != LIST && memory.join(name).symlink_metadata().is_err() {
-        step()?;
-        kuvo_store::files::write_new(&memory.join(name), bytes)?;
-        return Ok(name.to_owned());
-    }
+    let free = |name: &str| memory.join(name).symlink_metadata().is_err();
     let (stem, extension) = match name.rfind('.') {
         Some(at) if at > 0 => (&name[..at], &name[at..]),
         _ => (name, ""),
     };
-    let beside = format!("{stem}-{}{extension}", &hex::encode(Sha256::digest(bytes))[..8]);
-    if holds(&beside) {
-        return Ok(beside);
+    let digest = &hex::encode(Sha256::digest(bytes))[..8];
+    // (Its own name, else beside it by its contents' digest: the same name each time.)
+    let mut names = Vec::new();
+    if name != LIST {
+        names.push(name.to_owned());
     }
-    if memory.join(&beside).symlink_metadata().is_ok() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("{} holds something else", memory.join(&beside).display()),
-        ));
+    names.push(format!("{stem}-{digest}{extension}"));
+    names.extend((2..100).map(|n| format!("{stem}-{digest}-{n}{extension}")));
+    for candidate in names {
+        if holds(&candidate) {
+            return Ok((candidate, false));
+        }
+        if free(&candidate) {
+            step()?;
+            kuvo_store::files::write_new(&memory.join(&candidate), bytes)?;
+            return Ok((candidate, true));
+        }
     }
-    step()?;
-    kuvo_store::files::write_new(&memory.join(&beside), bytes)?;
-    Ok(beside)
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!("{} has no free name for {name}", memory.display()),
+    ))
 }
 
-/// What Claude Code saved for the bot `id` brought into its `memory/`, once: the files it kept
-/// there itself (as Kuvo Code's earlier box had it) and in its folder for the bot's workspace in
-/// each of `claude` (`claude_homes`). Two files of one name and different contents are both
-/// kept; its lists of them become one (`memory/claude-code.md`), named in `MEMORY.md`; and the bot
-/// is asked once, with its next message, to sort them. Nothing in `claude` is changed, and links
-/// aren't followed. Each step is whole or not done (`step` before each), and doing it again
-/// after any of them ends the same, without a second copy of anything. Whether anything was
-/// brought.
+/// The marker a bot's folder gets once what Claude Code saved for it was brought over: as the box
+/// starts (`FIRST`), and again as its first turn after that starts (`AGAIN`), for what a Claude
+/// Code taken up from before the update saved meanwhile. A bot made since has `AGAIN`.
+const FIRST: &str = "1";
+pub const AGAIN: &str = "2";
+
+fn brought_mark(folder: &Path) -> Option<String> {
+    let mark = folder.join(BROUGHT);
+    mark.symlink_metadata()
+        .is_ok()
+        .then(|| kuvo_store::files::text_of(&mark).unwrap_or_default().trim().to_owned())
+}
+
+/// What Claude Code saved for the bot `id` brought into its `memory/`, once (and `again`, as its
+/// first turn starts): the files it kept there itself (as Kuvo Code's earlier box had it) and in
+/// its folder for the bot's workspace in each of `claude` (`claude_homes`). Two files of one name
+/// and different contents are both kept; its lists of them become one (`memory/claude-code.md`),
+/// named in `MEMORY.md`, and the earlier box's list is kept word for word beside it; and the bot is
+/// asked once, with its next message, to sort them. Nothing in `claude` is changed, and links
+/// aren't followed. A file that can't be read stops it for this bot, changing nothing more. Each
+/// step is whole or not done (`step` before each), and doing it again after any of them ends the
+/// same, without a second copy of anything. Whether anything was brought.
 pub fn bring_over(
     home: &Path,
     id: &str,
     claude: &[PathBuf],
+    again: bool,
     step: &mut dyn FnMut() -> io::Result<()>,
 ) -> io::Result<bool> {
     let folder = home.join("bots").join(id);
     let moving = kuvo_store::files::text_of(&folder.join("paused"))
         .is_some_and(|paused| paused.trim().starts_with("moving"));
+    let mark = brought_mark(&folder);
+    let due = if again { mark.as_deref() == Some(FIRST) } else { mark.is_none() };
     if !bot_id(id)
         || !plain_folder(&folder)
         || !plain_file(&folder.join("bot.json"))
-        || folder.join(BROUGHT).symlink_metadata().is_ok()
+        || !due
         || moving
     {
         return Ok(false);
@@ -369,18 +399,24 @@ pub fn bring_over(
         }
         Err(error) => return Err(error),
     }
+    let mut changed = false;
     let mut listed: Vec<String> = Vec::new();
     let add = |line: &str, listed: &mut Vec<String>| {
         if !listed.iter().any(|kept| kept == line) {
             listed.push(line.to_owned());
         }
     };
-    // Claude Code's own list in the bot's folder, from when it kept its memory there.
+    // Claude Code's own list in the bot's folder, from when it kept its memory there: its lines in
+    // the one list, and itself word for word beside it.
     let former = memory.join("MEMORY.md");
     if plain_file(&former) {
-        for line in entries(&kuvo_store::files::text_of(&former).unwrap_or_default()) {
+        let text = read_text(&former)?;
+        let (kept, new) = place_file(&memory, "claude-code-earlier.md", text.as_bytes(), step)?;
+        changed |= new;
+        for line in entries(&text) {
             add(line, &mut listed);
         }
+        add(&format!("- [Its earlier list, as it was]({kept})"), &mut listed);
     }
     let slug = project_slug(&folder.join("workspace"));
     let mut sources: Vec<&PathBuf> = claude.iter().collect();
@@ -402,15 +438,12 @@ pub fn bring_over(
         let mut placed = Vec::new();
         for name in names {
             let bytes = fs::read(source.join(&name))?;
-            let kept = place_file(&memory, &name, &bytes, step)?;
+            let (kept, new) = place_file(&memory, &name, &bytes, step)?;
+            changed |= new;
             placed.push((name, kept));
         }
         let list = source.join("MEMORY.md");
-        let text = if plain_file(&list) {
-            kuvo_store::files::text_of(&list).unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let text = if plain_file(&list) { read_text(&list)? } else { String::new() };
         for line in entries(&text) {
             let mut line = line.to_owned();
             for (name, kept) in placed.iter().filter(|(name, kept)| name != kept) {
@@ -428,7 +461,7 @@ pub fn bring_over(
     let header: Vec<&str> = words.list.lines().collect();
     let mut kept: Vec<String> = Vec::new();
     if plain_file(&list) {
-        let text = kuvo_store::files::text_of(&list).unwrap_or_default();
+        let text = read_text(&list)?;
         if text.lines().next() == header.first().copied() {
             kept = text
                 .lines()
@@ -438,7 +471,7 @@ pub fn bring_over(
                 .collect();
         } else {
             // (A file of the bot's own by that name stays, beside it.)
-            place_file(&memory, LIST, text.as_bytes(), step)?;
+            changed |= place_file(&memory, LIST, text.as_bytes(), step)?.1;
         }
     } else if list.symlink_metadata().is_ok() {
         return Err(io::Error::new(
@@ -457,38 +490,39 @@ pub fn bring_over(
         let text = format!("{}\n\n{}\n", words.list.trim_end(), all.join("\n"));
         step()?;
         kuvo_store::files::write_atomic(&list, text.as_bytes())?;
+        changed |= all != kept;
     }
     if brought {
         let main = folder.join("MEMORY.md");
         let pointer = format!("memory/{LIST}");
-        let text = if plain_file(&main) {
-            kuvo_store::files::text_of(&main).unwrap_or_default()
-        } else {
-            String::new()
-        };
-        if main.symlink_metadata().is_err() || plain_file(&main) {
-            if !text.contains(&pointer) {
-                let text = if text.trim().is_empty() {
-                    format!("{}\n", words.pointer)
-                } else {
-                    format!("{}\n\n{}\n", text.trim_end(), words.pointer)
-                };
-                step()?;
-                kuvo_store::files::write_atomic(&main, text.as_bytes())?;
-            }
+        // (Read whole, or not written: never what's there taken as empty.)
+        let text = if plain_file(&main) { Some(read_text(&main)?) } else { None };
+        let free = main.symlink_metadata().is_err();
+        if (free || text.is_some()) && !text.as_deref().unwrap_or_default().contains(&pointer) {
+            let text = text.unwrap_or_default();
+            let text = if text.trim().is_empty() {
+                format!("{}\n", words.pointer)
+            } else {
+                format!("{}\n\n{}\n", text.trim_end(), words.pointer)
+            };
+            step()?;
+            kuvo_store::files::write_atomic(&main, text.as_bytes())?;
+            changed = true;
         }
-        if !plain_file(&folder.join(SORT)) {
+        // (Asked the first time anything is brought, and again only for what's new.)
+        if (changed || !again) && !plain_file(&folder.join(SORT)) {
             step()?;
             kuvo_store::files::write_atomic(&folder.join(SORT), b"")?;
         }
     }
-    // (Its lines are in the one list now.)
+    // (Its lines are in the one list now, and it's word for word beside it.)
     if plain_file(&former) {
         step()?;
         kuvo_store::files::remove_file_synced(&former)?;
     }
     step()?;
-    kuvo_store::files::write_atomic(&folder.join(BROUGHT), b"1\n")?;
+    let mark = if again { AGAIN } else { FIRST };
+    kuvo_store::files::write_atomic(&folder.join(BROUGHT), format!("{mark}\n").as_bytes())?;
     Ok(brought)
 }
 
@@ -500,9 +534,23 @@ pub fn bring_over_all(home: &Path) {
         let Some(id) = name.to_str().filter(|id| bot_id(id)) else {
             continue;
         };
-        if let Err(error) = bring_over(home, id, &claude, &mut || Ok(())) {
+        if let Err(error) = bring_over(home, id, &claude, false, &mut || Ok(())) {
             eprintln!("Kuvo could not bring {id}'s earlier memories into its memory: {error}");
         }
+    }
+}
+
+/// `bring_over` again for the bot in `folder` as its first turn after the update starts: what a
+/// Claude Code taken up from before it (its own memory still on) saved meanwhile.
+pub(crate) fn bring_over_again(home: &Path, folder: &Path) {
+    let Some(id) = folder.file_name().and_then(|id| id.to_str()) else {
+        return;
+    };
+    if brought_mark(folder).as_deref() != Some(FIRST) {
+        return;
+    }
+    if let Err(error) = bring_over(home, id, &claude_homes(home), true, &mut || Ok(())) {
+        eprintln!("Kuvo could not bring {id}'s earlier memories into its memory: {error}");
     }
 }
 
