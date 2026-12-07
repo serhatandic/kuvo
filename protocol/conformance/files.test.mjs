@@ -1,4 +1,4 @@
-// Files and folders (rust-box.md row 6.3a): a file's info, text and bytes.
+// Files and folders: a file's info, text and bytes.
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import path from "node:path";

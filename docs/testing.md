@@ -80,7 +80,7 @@ A file opens with a short comment saying what it covers and what's real and what
 ## 7. The failures users actually hit
 
 Cover the paths people meet: a restart mid-action, a computer offline, a slow box, an expired
-sign-in, a retry, a duplicate delivery, a full disk . Skip exotic edge
+sign-in, a retry, a duplicate delivery, a full disk. Skip exotic edge
 cases that need several coincidences.
 
 ## 8. Deterministic
@@ -118,13 +118,7 @@ scripts/test-box.sh -p kuvo_store --test golden
 cd gpui && ../scripts/cargo-locked.sh test -p kuvo --test send_while_working
 ```
 
-Run `scripts/route-shapes.sh` for the external protocol route table. Older releases are
-stored artifacts, never rebuilt from source. Use the stored bridge folder for the
-conformance cases that require its wire codec or process.
-
-For changes to the build-lane helper, `python3 scripts/test_heavy.py` exercises its
-queue and lock behaviour using scratch locks. For private feed pruning,
-`python3 scripts/test_private_feed.py` needs Node.
+Older releases are stored artifacts, never rebuilt from source; use the stored bridge folder for cases that need its wire codec or process.
 
 Run compile checks for what you touched (`cargo-locked.sh check` or `cargo-box.sh check`).
 Never drive the Mac app's window from a test.
@@ -140,14 +134,7 @@ Both boxes go with the test, even when it panics or is killed. Build the box fir
 (`scripts/cargo-box.sh build -p kuvo-box`). To give B a browser, set `KUVO_TEST_CHROME_BUILD` to a
 Chrome for Testing build.
 
-```rust
-let two = TwoComputers::start();
-two.agents("B", "agents.seed", json!(["ses_x", { "directory": two.b.home }])); // B's scripted agent
-std::fs::create_dir_all(two.b.home.join("bots/bot_x"))?;                      // B's files
-let b = two.b_from_a();       // B, as a conversation, panel or Settings page on A reaches it
-let said = two.app().bots_said()?;                  // the app on A; `two.on_b()`: B on its own
-two.stop_box("B"); two.start_box("B");              // B switched off, and back in the same home
-```
+`TwoComputers::start()` gives `two.b_from_a()` (B as the app on A reaches it), `two.app()` (the app on A), `two.on_b()`, `two.agents("B", …)` (B's scripted agent) and `stop_box`/`start_box`; see the harness.
 
 ```sh
 cd gpui && ../scripts/cargo-locked.sh test -p kuvo_box --test two_computers
@@ -169,62 +156,11 @@ KUVO_BOX_BIN=box/target/debug/kuvo-box KUVO_CONFORMANCE_BRIDGE=/path/to/stored/b
 
 Run the tagged-home and holder cases with `KUVO_CONFORMANCE_AREA=compat` and `KUVO_CONFORMANCE_AREA=holder`; see [fixture generation and reproduction](../protocol/conformance/compat/README.md).
 
-For a release switch, run the live-turn continuity scenarios for all six coding agents with
-the previous released Rust executable and the candidate, copied to scratch folders. Two
-installs of the same executable cannot establish backward compatibility of holder records.
-The Codex legacy-welcome regression also runs without a predecessor executable. Set
-`KUVO_CONFORMANCE_OPENCODE` to the pinned OpenCode executable for its case.
+For a release switch, run the live-turn continuity scenarios for all six coding agents (`protocol/conformance/agents-*.test.mjs`) with the previous released executable (`KUVO_CONFORMANCE_PREVIOUS_BOX_BIN`) and the candidate (`KUVO_BOX_BIN`), both copied to scratch folders: two installs of the same executable can't show backward compatibility of holder records.
 
-```sh
-KUVO_BOX_BIN=box/target/debug/kuvo-box \
-KUVO_CONFORMANCE_PREVIOUS_BOX_BIN=/path/to/scratch/previous/kuvo-box \
-scripts/heavy.sh box node --test --test-concurrency=1 \
-  --test-name-pattern='a resident adopts a signed-in Codex holder|the Rust keeper keeps a Codex turn|the Rust keeper keeps an actual Claude adapter turn|a Cursor turn held on an absolute gate|the Rust keeper keeps a Grok turn|Antigravity.s record children and parent finish once|a Rust keeper keeps an OpenCode Auto parent' \
-  protocol/conformance/agents-{codex,claude,cursor,grok,antigravity,opencode}.test.mjs
-```
+Before a release, run `updates.test.mjs` and `compat-repair.test.mjs` through `scripts/heavy.sh box node --test --test-concurrency=1` with the released programs copied to scratch folders (never run from where a release is staged). The cases that need one skip or fail naming the variable they need (`KUVO_CONFORMANCE_BRIDGE`, `…_PREVIOUS_BOX_BIN`, `…_KEEPER_BIN`, `…_OPENCODE`, `…_BETA56_BOX_BIN`, `…_BUN`). Run them on a quiet Mac.
 
-Before a release, run the update and repair files with the released programs, copied to scratch
-folders (never run from where a release is staged). Without them the cases that update a real
-earlier release are skipped, or fail naming what they need. `KUVO_CONFORMANCE_BRIDGE` is the
-folder with the stored bridge's `boxes.json` and its `box-<version>.tar.gz`;
-`KUVO_CONFORMANCE_PREVIOUS_BOX_BIN`, the release people run now;
-`KUVO_CONFORMANCE_BETA56_BOX_BIN`, beta.56's; `KUVO_CONFORMANCE_OPENCODE`, the engine the bridge's
-manifest pins. Bun is the one in `~/.bun`, or `KUVO_CONFORMANCE_BUN`. Run them on a quiet Mac: the large Work Queue case has a minute for a debug build's
-start.
-
-```sh
-scripts/cargo-box.sh build -p kuvo-box -p kuvo_keeper --bins
-KUVO_BOX_BIN=$PWD/box/target/debug/kuvo-box \
-KUVO_CONFORMANCE_KEEPER_BIN=$PWD/box/target/debug/kuvo-keeper \
-KUVO_CONFORMANCE_BRIDGE=/path/to/scratch/bridge \
-KUVO_CONFORMANCE_OPENCODE=/path/to/scratch/opencode \
-KUVO_CONFORMANCE_PREVIOUS_BOX_BIN=/path/to/scratch/previous/kuvo-box \
-KUVO_CONFORMANCE_BETA56_BOX_BIN=/path/to/scratch/beta56/kuvo-box \
-scripts/heavy.sh box node --test --test-concurrency=1 \
-  protocol/conformance/updates.test.mjs protocol/conformance/compat-repair.test.mjs
-```
-
-For native Windows and WSL, cross-build unsigned Rust binaries with
-`--features agent-runtime-fixture`. Keep the native gnullvm build's
-`libunwind.dll` beside `kuvo-box.exe`. For the SSH installation cases, build
-with `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols
-CARGO_PROFILE_DEV_OPT_LEVEL=1` so the binary fits the installer's 128 MiB
-limit. Then run:
-
-```sh
-scripts/windows-box-check.sh "$PWD" rust-conformance --conformance \
-  box/target/x86_64-pc-windows-gnullvm/debug/kuvo-box.exe \
-  box/target/x86_64-unknown-linux-musl/debug/kuvo-box
-```
-
-This takes the PC lane separately for each platform, runs every indexed
-conformance area (and any additional test files) once, and prints both
-summaries. Append area names to select only those cases. It stages the
-generated vectors, compatibility fixtures and pinned public runtimes in
-disposable test directories; account credentials and live-model inputs do
-not travel to the test machine. Set `KUVO_HEAVY_SH` to the shared checkout's
-`scripts/heavy.sh` when running from a linked worktree.
-For an exact rerun, place Node's `--test-name-pattern=…` before the area name.
+For native Windows and WSL, cross-build unsigned binaries with `--features agent-runtime-fixture` (keep `libunwind.dll` beside `kuvo-box.exe`; for the SSH installation cases build with `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols CARGO_PROFILE_DEV_OPT_LEVEL=1` so the binary fits the installer's 128 MiB limit), then run `scripts/windows-box-check.sh "$PWD" rust-conformance --conformance <windows exe> <linux musl binary>`. It runs every indexed conformance area once per platform; append area names to select some, and put `--test-name-pattern=…` before the area name for an exact rerun. Account credentials and live-model inputs never travel to the test machine. In a linked worktree set `KUVO_HEAVY_SH` to the shared checkout's `scripts/heavy.sh`.
 
 ### The Windows setup
 
@@ -235,18 +171,13 @@ The setup test's own account never signs in, and the test compares those rules b
 
 ### The Linux installer
 
-`scripts/desktop-pc/test-linux-release.sh` makes a release signed with a test key (run it for two versions), and `scripts/desktop-pc/test-install.sh <release> <newer> <test key's public half>` runs their `install.sh` for real on Linux, in WSL or a container: install, repair, update, an older one refused, cut and changed downloads, no network, no space, and both uninstalls with this computer's Kuvo running. Only the app and crontab are stand-ins, and GitHub is a web server on that computer.
+`scripts/desktop-pc/test-linux-release.sh` makes a release signed with a test key (run it for two versions), and `scripts/desktop-pc/test-install.sh <release> <newer> <test key's public half>` runs their `install.sh` for real on Linux, in WSL or a container, covering install, repair, update, refusals, bad downloads and both uninstalls with this computer's Kuvo running. Only the app and crontab are stand-ins.
 
 ### The installed app's updates
 
 `protocol/conformance/app-updates.test.mjs` runs a real keeper, box and app folder against releases from a web server of the test's own. The app's program is a stand-in (`kuvo-app-stand-in`, from `kuvo_app_update`) that opens no window. It runs on a Mac too:
 
-```sh
-scripts/cargo-box.sh build -p kuvo-box -p kuvo_app_update
-KUVO_BOX_BIN=$PWD/box/target/debug/kuvo-box KUVO_CONFORMANCE_APP_BIN=$PWD/box/target/debug/kuvo-app-stand-in \
-KUVO_CONFORMANCE_PREVIOUS_BOX_BIN=/path/to/a/released/kuvo-box \
-scripts/heavy.sh box node --test protocol/conformance/app-updates.test.mjs
-```
+It needs `KUVO_CONFORMANCE_APP_BIN` (the stand-in) and `KUVO_CONFORMANCE_PREVIOUS_BOX_BIN` besides `KUVO_BOX_BIN`; the file says the rest at its top.
 
 For Windows and WSL, build the stand-in beside the box and run `scripts/windows-box-check.sh … --conformance … app-updates`.
 
@@ -258,10 +189,7 @@ For Windows and WSL, build the stand-in beside the box and run `scripts/windows-
 the desktop app does, sends what a user picked, and keeps what the box said as it said it. It makes
 up no words, keeps no state of its own beyond what the box sent, reads nothing out of text, retries
 nothing, and never counts, sorts or filters. `thin-client.test.mjs` drives every feature with it
-against boxes on the scripted Codex: projects and conversations (a turn, the queue, Stop, a
-permission ask), the sidebar's lists and what's at work, a conversation's Activity and its
-subagents, every Settings page by kind, accounts and usage, computers, the Work Queue, bots and
-the bell.
+against boxes on the scripted Codex.
 
 Where a feature can't be done without the client deciding something, that's logic still living
 in the app. It's a `test.todo` naming the Work Queue item that moves it to the box. Keep the client
@@ -269,18 +197,14 @@ free of rules: a gap is filed and listed, never worked around in the client. Whe
 turn its `test.todo` into a test.
 
 Build the box first (`scripts/cargo-box.sh build --bin kuvo-box`), then run it with every other
-`KUVO_*` unset. It starts its own boxes in private homes and stops them; about 20 seconds.
+`KUVO_*` unset. It starts its own boxes in private homes and stops them.
 
-```sh
-KUVO_BOX_BIN=box/target/debug/kuvo-box node --test protocol/conformance/thin-client.test.mjs
-```
-
-For the differential runner, use an offline scratch home with synthetic data and no process
-records. A sequence is a JSON array such as `[{"method":"GET","path":"kuvo/info"}]`. Use
-`{{home}}` in a body or query to refer to each run's copy. The runner returns 0 for a match,
-1 for a difference and 2 for an input or launch error. For a Claude Code conversation, see
-`protocol/conformance/differential/claude-conversation.mjs`. See the
-[conversion list](architecture/rust-box.md#3-the-contract-the-rust-box-meets).
+For the differential runner (`protocol/conformance/differential/`), use an offline scratch home
+with synthetic data and no process records. A sequence is a JSON array such as
+`[{"method":"GET","path":"kuvo/info"}]`; `{{home}}` in a body or query stands for each run's copy.
+The runner returns 0 for a match, 1 for a difference and 2 for an input or launch error. For a
+Claude Code conversation, see `claude-conversation.mjs` there. See the
+[conversion list](architecture/rust-box.md#3-the-contract-the-box-meets).
 
 ## Anti-patterns
 

@@ -1,4 +1,4 @@
-//! Scenario tests for Artifacts and Library (rust-box.md row 5.5a), through real components.
+//! Scenario tests for Artifacts and Library, through real components.
 
 use std::{
     collections::HashMap,

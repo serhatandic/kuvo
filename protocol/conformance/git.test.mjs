@@ -1,4 +1,4 @@
-// Git, Changes, worktrees and projects (rust-box.md row 6.3b): the same answers from both boxes.
+// Git, Changes, worktrees and projects: the same answers from both boxes.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, utimesSync } from "node:fs";
