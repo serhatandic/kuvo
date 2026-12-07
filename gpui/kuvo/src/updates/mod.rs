@@ -200,9 +200,12 @@ impl Updates {
         self.refresh(cx);
     }
 
-    /// This computer's Kuvo says that something about the app's version changed: it's asked what.
-    pub fn heard(&mut self, cx: &mut Context<Self>) {
-        self.updater.check_quietly();
+    /// Asks this computer's Kuvo how the app's version stands, where it's what updates the app: it says
+    /// that something changed, or the page is opened.
+    pub fn ask(&mut self, cx: &mut Context<Self>) {
+        if self.facts.automatic {
+            self.updater.check_quietly();
+        }
         self.refresh(cx);
     }
 

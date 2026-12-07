@@ -748,7 +748,7 @@ impl Home {
             if cfg!(not(target_os = "macos")) && said != self.app_checked {
                 self.app_checked = said.clone();
                 if let Some(updates) = crate::updates::Updates::get(cx) {
-                    updates.update(cx, |updates, cx| updates.heard(cx));
+                    updates.update(cx, |updates, cx| updates.ask(cx));
                 }
             }
             if let Some(version) = crate::updates::app_check_due(said.as_deref(), self.app_checked.as_deref()).map(str::to_owned)

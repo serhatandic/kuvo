@@ -906,6 +906,11 @@ impl SettingsView {
             self.reveal = None;
         }
         if self.place() != before {
+            if self.place() == "yours/updates"
+                && let Some(updates) = Updates::get(cx)
+            {
+                updates.update(cx, |updates, cx| updates.ask(cx));
+            }
             self.problem = None;
             self.confirm = None;
             self.rename_account = None;

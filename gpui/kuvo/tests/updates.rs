@@ -166,8 +166,9 @@ fn an_installed_apps_updates_come_by_themselves(cx: &mut TestAppContext) {
     for control in ["row-update-checks", "row-update-downloads", "row-update-betas", "row-version-restart"] {
         assert!(!shown(opened.cx, control), "{control}");
     }
+    // (The page asks how it stands as it's opened; only Check Now looks for an update.)
     click(opened.cx, "row-version-check-now");
-    assert_eq!(*updater.asked.borrow(), ["check"]);
+    assert_eq!(*updater.asked.borrow(), ["check quietly", "check"]);
     assert_eq!(detail(&mut opened, "row-version").as_deref(), Some("An update is under way."));
     // It was switched: the new one opens once the app restarts, which it can at once from here.
     updater.checked(NOW);
