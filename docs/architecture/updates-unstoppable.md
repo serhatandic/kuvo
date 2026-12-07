@@ -147,21 +147,67 @@ The rescue tick also recovers expired ownership leases as described below.
   never tried again. Never an older release's keeper (the first keeper's
   release is the baseline). Then updating is handed to it (`keep updates`); if
   it doesn't own updates within 30 seconds, the last good keeper goes back and
-  the old updater carries on. Mac and Linux only for now: Windows can't
-  replace the program its rescue task runs from, and an updater the keeper
-  starts ends with the keeper's job, so it needs a path through the starter.
+  the old updater carries on. The old one ends only once the new one has read
+  and verified the feed by itself, and takes over again where the new one can't
+  and it can. That's Mac and Linux; [Windows](#the-updater-replaces-itself-on-windows)
+  can't replace a program that runs.
+
+## The updater replaces itself on Windows
+
+(`kuvo_keeper::own` and `kuvo_keeper::starter`)
+
+    .kuvo-code\bin\Kuvo.exe          the starter: the sign-in task runs it, and the rescue task its copy
+               bin\kuvo-box.exe      the updater the PC was set up with: always there
+               updater\state.json    which updater runs, the one before it, and whether it's on trial
+               updater\<sum>\        an updater, whole; nothing is replaced in there
+               rescue\Kuvo.exe       the starter for the rescue task, replaced last
+
+The starter knows no network and no signatures. It reads `state.json`, starts that
+updater and goes back to the one before where it crashes.
+
+**The order of a release:** everything is downloaded and checked, then the updater is
+replaced, then the box, then the app's new version is put beside the old one. So a
+release's own updater does the rest, and a bug in how updates are done is fixed by the
+next release.
+
+1. The new updater's files are copied out of the prepared release, checked against its
+   signed list and probed. The starter is replaced if it's different. Then `state.json`
+   names the new updater, in one write.
+2. The starter starts it while the old one still runs. They hand the box over, which
+   goes on.
+3. It stays once it has read and verified the feed by itself. Only then is the rescue
+   task's starter replaced.
+
+**Going back.** Two crashes, and the starter starts the one before. After ten minutes
+without a verified feed, the one before is asked (`keep judge`): only if that one can
+read the feed is it the new one's fault, and not the network's. An updater that was
+gone back from isn't tried again, a newer one is, and the box and the app of that
+release are updated all the same, by the old updater.
+
+**A power cut** at any step leaves one updater that runs. Where the sign-in task's
+starter is missing at that moment, the rescue task's starts it within five minutes.
+
+**An updater from before this** can't replace itself. Its release's box does it, once it's
+confirmed (`own::replace_the_old`).
+
+Tests: `protocol/conformance/updater-itself.test.mjs`, which runs on every system.
 
 ## The installed app
 
-On Windows and Linux the app is updated by its computer's own Kuvo
-(`box/crates/kuvo_app_update`, in the resident). On a Mac it's Sparkle's, and
-a computer without the app does nothing of this and downloads none of it.
+On Windows and Linux the app is updated by the same updater (`kuvo_keeper::app`),
+after the box. On a Mac it's Sparkle's, and a computer without the app does
+nothing of this and downloads none of it.
 
-**Nothing of the box's waits for the app.** The keeper doesn't know about it.
-The resident starts the app's part a moment after its own start, in a thread of
-low priority. A slow disk, a held lock or a broken app holds up only the app.
-A bug in how the app updates is fixed by the next box release. The app is
-switched only once the box's release is confirmed, so an update never opens an
+| Program | What it does |
+| --- | --- |
+| The updater | Everything of an update: itself, the box, the app's versions, and going back |
+| The box | Passes on what the updater says of the app (`run/app-update.json`) |
+| The app | Says that it's open, shows Restart to Update, and keeps what's typed |
+| The launcher | Opens the version that's named, or the one before where it crashes |
+
+**Nothing of the box's waits for the app.** The app's part runs beside the
+updater's others. A slow disk, a held lock or a broken app holds up only the app.
+It's switched only once the box's release is confirmed, so an update never opens an
 app newer than its box.
 
 **The manifest** names the app per target, beside `packs`. It's optional, and
@@ -173,46 +219,52 @@ An entry that can't be read is as if there were none. A pack
 (`scripts/app-pack.mjs`) holds plain files and nothing else: `kuvo.exe` and
 `launcher.exe`, or `kuvo`, `launcher`, `kuvo.png` and `kuvo-install`. The box's
 release, which a version carries for repairs, isn't in it: it's put together
-from the pack and manifest the box already holds, and checked by the same code
-as one that came with a setup.
+from the box's own pack and manifest, and checked by the same code as one that
+came with a setup. A stored pack that's damaged or gone is downloaded again.
 
 **The steps**, noted in the app's folder (`update.json`) before each is done:
 
 1. *Prepare.* As soon as the keeper has prepared a release, its app is
    downloaded (`~/.kuvo-code/updates/app`; a cut download goes on where it was)
    where the disk has room for the pack and what's in it. It's checked against
-   the manifest, whose signature the resident checked itself, unpacked as
+   the manifest, whose signature the updater checked itself, unpacked as
    `v_<new>.next`, and its program is asked its version there. That finds a
    missing library, which is named. Then it's renamed to `v_<new>`. What fails is
    tried again after a minute, then after twice as long each time, up to an
-   hour. The tries are counted on disk, so a box that starts again and again
+   hour. The tries are counted on disk, so an updater that starts again and again
    doesn't download again and again.
 2. *Switch*, under `App::lock`: `previous`, then `current`. A computer that's
    several releases behind goes to the newest one at once. The app that's open
    goes on as the old version, and hears of the new one (`appCheck`).
 3. *Open it.* The open app never restarts by itself. The new version opens once
-   a person presses Restart in Settings › Updates, offered for as long as a
-   version waits, or the next time they open Kuvo. With Restart the app comes back
-   in its place with the same conversation, and with what's written in
-   conversations. It asks first where something else would be lost. What comes
-   back stays noted until the new version proved itself, so the one before has it
-   too. (`gpui/kuvo/src/reopen.rs`)
-4. *Prove it.* The app tells its box that its window is drawn
-   (`POST kuvo/box/app`), or ten seconds after it opened where nothing asks it to
-   draw: the screen is locked, or another window covers it. Then the new version stays, the launcher is replaced
-   if it changed, and the old version's folder goes once nothing in it is open.
-   Two openings that crash, or one that's open for two minutes (sleep not
-   counted) without saying so, and the app goes back to the version before.
-   Closing it early, never opening it, or opening it without a screen proves
-   nothing either way, nor does anything before the box answers.
+   a person presses Restart to Update in the title bar (or Restart in Settings ›
+   Updates), or the next time they open Kuvo. With the button the app comes back in
+   its place with the same conversation. (`gpui/kuvo/src/{restart,reopen}.rs`)
+4. *Prove it.* The app writes that it's open to a file in its own folder (`open`)
+   once its window is drawn, or ten seconds after it opened where nothing asks it
+   to draw: the screen is locked, or another window covers it. The updater reads it
+   there, so a box that's restarting or broken is no matter. Then the new version
+   stays, the launcher is replaced if it changed, and the old version's folder goes
+   once nothing in it is open. Two openings that crash, or one that's open for two
+   minutes (sleep not counted) without saying so, and the app goes back to the
+   version before. Closing it early, never opening it, or opening it without a screen
+   proves nothing either way. Where no updater runs, the launcher opens the version
+   before after two crashes.
+
+**What's typed stays** in a conversation, a new one, a side chat and a group chat:
+`unsent.json` in the app's own folder, on every system, the Mac too. It's written
+as it changes, so it's there after Restart, after closing Kuvo, after a crash and
+after going back (`gpui/kuvo/src/unsent.rs`). Other fields aren't kept: Restart asks
+first where something typed there would be lost, and closing doesn't. An app reads of
+its own files what it knows and passes over the rest, so an older one opens with what a newer one saved.
 
 **Going back is the app's alone.** The box keeps its new release, and agents'
 turns go on. The version that didn't open isn't taken again. A newer one is.
-Settings › Updates says so in a sentence. An older version somebody installed by
+The app says so once, in a small card, and Settings › Updates says it too. An older version somebody installed by
 hand stays until there's a release newer than the one they left.
 
 **A power cut** at any step leaves one whole version that opens, as `current` is
-replaced in one rename. The next start of the box reads `update.json` and
+replaced in one rename. The next start of the updater reads `update.json` and
 finishes the step or undoes it.
 
 Tests: `protocol/conformance/app-updates.test.mjs` (the real keeper, box and app

@@ -12,7 +12,7 @@ use kuvo_keeper::{app::{self, View}, fleet, update_status, updater};
 use kuvo_peers::setup_lists::{LocalVersions, ResidentPeers};
 use kuvo_protocol::routes::{
     get_kuvo_box_app as get, post_kuvo_box_app as post, post_kuvo_box_app_open as open,
-    types::{GetKuvoBoxAppStatus200 as Status, GetKuvoBoxAppStatus200Update as Update, GetKuvoBoxAppStatus200UpdateWaiting as Waiting},
+    types::{GetKuvoBoxAppStatus200 as Status, GetKuvoBoxAppStatus200Update as Update, GetKuvoBoxAppStatus200UpdateBack as Back, GetKuvoBoxAppStatus200UpdateWaiting as Waiting},
 };
 use kuvo_server::{Access, Caller, LocalOrigin, Refusal, Registry, RouteReply, Transport};
 use kuvo_services::{config, mac_app};
@@ -87,6 +87,7 @@ impl App {
                 installed: view.installed?,
                 waiting: view.waiting.map(|waiting| Waiting { version: waiting.version, since: waiting.since.into() }),
                 said: view.said,
+                back: view.back.map(|back| Back { words: back.words(), version: back.from }),
                 checked: update_status::checked(&self.home).map(Into::into),
                 busy: view.preparing || updater::busy(&self.home),
             })

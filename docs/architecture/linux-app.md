@@ -38,7 +38,7 @@ What the desktop knows of it, all naming the launcher, never a version:
 
 - A version's folder is whole or not there: it's copied under another name (`v_0.8.0.new`), written out to the disk, and renamed.
 - `current` is replaced in one rename. Nothing else says which version opens.
-- The launcher reads `current` each time it's run and becomes that version's program. Where that isn't there it's `previous`'s. It decides nothing else, so it rarely changes.
+- The launcher reads `current` each time it's run and becomes that version's program. Where that isn't there, or ended twice without having opened, it's `previous`'s. It decides nothing else, so it rarely changes.
 - Nothing Kuvo keeps for a person is in this folder. Deleting it loses no session and no setting.
 - One thing at a time changes it: an install, an update, or a removal of Kuvo from its start to its end (`App::lock`: `~/.local/share/run.kuvo.code.changing`, there only meanwhile).
 
@@ -89,7 +89,7 @@ Run again where Kuvo is set up (`kuvo-install again`), it puts Kuvo's files righ
 
 ## Switching versions
 
-As on Windows, an update needs no script: the computer's own Kuvo makes the app's new version ready, switches to it, and goes back if it doesn't open ([how](updates-unstoppable.md#the-installed-app)). On Linux:
+As on Windows, an update needs no script: the computer's updater makes the app's new version ready, switches to it, and goes back if it doesn't open ([how](updates-unstoppable.md#the-installed-app)). On Linux:
 
 - What's downloaded is `kuvo`, `launcher`, `kuvo.png` and `kuvo-install` (which goes in the version's `box-release`). They're unpacked as `versions/v_<new>.next` and renamed to `versions/v_<new>`.
 - The new program is run before the switch, so one that needs a library this computer lacks is found then. The app stays as it is, and Settings › Updates names the library.

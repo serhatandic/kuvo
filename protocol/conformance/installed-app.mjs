@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 
-import { boxBinary, boxCommand, readJSON, request, until, windowsRuntimeFiles, write } from "./adapter.mjs";
+import { boxBinary, boxCommand, launch, readJSON, request, until, windowsRuntimeFiles, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { claudeEnvironment, stopFixtureHolders, stopPids } from "./claude.mjs";
 import { digest, encode, envelope, keypair, releaseProgram, target } from "./install-media.mjs";
@@ -36,13 +36,24 @@ export function tar(files) {
 }
 
 const packs = new Map();
-/** The box's pack of `version`: the box under test (or `binary`), named as that release. */
-export function boxPack(version, binary = boxBinary()) {
-  if (!packs.has(version) || packs.get(version).binary !== binary.file) {
-    const files = { [`bin/kuvo-box${exe}`]: fs.readFileSync(releaseProgram(binary)), "bin/box-version": Buffer.from(version + "\n"),
+/** The starter, as it's called in an installation. */
+export const starter = windows ? "Kuvo.exe" : "kuvo-starter";
+const beside = name => fs.readFileSync(path.join(path.dirname(boxBinary().file), name + exe));
+/** The updater and the starter of `version`, each its own. `updater`: it works, `crashes`, or is `blind`
+ *  (it runs, and can't read the feed). */
+export const updaterFiles = (version, updater) => ({
+  [`bin/kuvo-keeper${exe}`]: updater === "works" ? Buffer.concat([fs.readFileSync(process.env.KUVO_CONFORMANCE_KEEPER_BIN), Buffer.from(`\n${version}\n`)]) : Buffer.concat([beside("kuvo-updater-stand-in"), Buffer.from(`\nstand-in ${updater}\n`)]),
+  [`bin/kuvo-starter${exe}`]: Buffer.concat([beside("kuvo-starter"), Buffer.from(`\n${version}\n`)]),
+});
+
+/** The box's pack of `version`: the box under test (or `binary`), named as that release; with an updater of
+ *  its own where `updater` says how it is. `broken`: the box in it crashes, once it's switched to. */
+export function boxPack(version, binary = boxBinary(), { updater, broken = false } = {}) {
+  if (!packs.has(version) || packs.get(version).binary !== binary.file || updater && packs.get(version).updater !== updater) {
+    const files = { [`bin/kuvo-box${exe}`]: broken ? Buffer.concat([beside("kuvo-updater-stand-in"), Buffer.from("\nstand-in crashes\n")]) : fs.readFileSync(releaseProgram(binary)), "bin/box-version": Buffer.from(version + "\n"), ...(updater ? updaterFiles(version, updater) : {}),
       ...Object.fromEntries(Object.entries(windowsRuntimeFiles(binary)).map(([name, bytes]) => [name.startsWith("bin/") ? name : `bin/${name}`, Buffer.from(bytes)])) };
     const record = encode({ kuvo: "box/1", version, launch: "rust", engine, files: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, digest(bytes)])) });
-    packs.set(version, { binary: binary.file, files: { "box.json": record, ...files }, bytes: tar({ "box.json": record, ...files }) });
+    packs.set(version, { binary: binary.file, updater, files: { "box.json": record, ...files }, bytes: tar({ "box.json": record, ...files }) });
   }
   return packs.get(version);
 }
@@ -91,8 +102,9 @@ export async function releases(t) {
 
 // MARK: A computer with the app
 
-/** A computer whose Kuvo runs `version` with its own keeper, and has the app of `version` installed. */
-export async function computer(t, { version = "0.8.0", app: installed = version, agents = false, binary = boxBinary(), env: more = {} } = {}) {
+/** A computer whose Kuvo runs `version` with its own keeper, and has the app of `version` installed. `starts`: its
+ *  updater is run by the starter, as on Windows; `rescues`: it has a rescue job's program, as elsewhere. */
+export async function computer(t, { version = "0.8.0", app: installed = version, agents = false, binary = boxBinary(), starts = false, rescues = false, env: more = {} } = {}) {
   // (Before the bench's own, which takes the folder away: on Windows nothing in it may be open by then.)
   let ends = () => {};
   t.after(() => ends());
@@ -133,12 +145,28 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
     },
   };
   if (installed) app.put(installed);
+  if (starts) {
+    // (As a setup leaves it: the updater it came with, and the starter each of the two tasks runs.)
+    for (const [name, bytes] of [["kuvo-box" + exe, own.files[`bin/kuvo-box${exe}`]], ...Object.entries(windowsRuntimeFiles(binary)).map(([name, bytes]) => [path.basename(name), bytes])]) write(path.join(home, "bin", name), bytes, { mode: 0o700 });
+    const itsOwn = path.join(path.dirname(binary.file), "kuvo-starter" + exe);
+    for (const folder of ["bin", "rescue"]) write(path.join(home, folder, starter), fs.existsSync(itsOwn) ? fs.readFileSync(itsOwn) : beside("kuvo-starter"), { mode: 0o700 });
+    write(path.join(home, "box.json"), own.files["box.json"]);
+  }
+  if (rescues) {
+    write(path.join(home, "rescue/kuvo-box"), own.files["bin/kuvo-box"], { mode: 0o700 });
+    write(path.join(run, "rescue-installed"), "");
+  }
   const env = { ...(agents ? claudeEnvironment(binary, home, here.env, { turns: true }) : here.env), KUVO_SANDBOX: "off",
     KUVO_TEST_RELEASE_FEED: `${feed.url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_APP_FOLDER: folder,
     KUVO_TEST_APP_PROVES: "4000", KUVO_TEST_APP_RETRIES: "600000", KUVO_TEST_APP_SETTLES: "0", ...more, HOME: here.env.HOME, KUVO_HOME: home };
   let keeper;
   const residents = new Set(), opened = [], logs = [];
-  const start = () => { keeper = boxCommand(binary, home, env, relay, ["keep"], {}, "pipe"); };
+  // (A test starts it as the sign-in task does, or the rescue task.)
+  const start = (folder = "bin", ...args) => {
+    keeper = starts ? launch(path.join(home, folder, starter), args, { ...env, KUVO_TEST_STARTER: "1", KUVO_TEST_RELAY: relay.url, KUVO_RELAY_URL: relay.url }, home) : boxCommand(binary, home, env, relay, ["keep"], {}, "pipe");
+    return keeper;
+  };
+  const updater = () => { try { return readJSON(path.join(run, rescues && fs.existsSync(path.join(run, "keeper-updater-owner")) ? "keeper-updater-owner" : "keeper-owner")).pid; } catch { return undefined; } };
   const log = () => [...logs, keeper?.log(), JSON.stringify(app.journal()), app.versions().join(" "), ...["update.json", "keeper.log"].map(name => {
     const file = path.join(run, name);
     return fs.existsSync(file) ? `${name}: ${fs.readFileSync(file, "utf8").slice(-3000)}` : "";
@@ -154,7 +182,7 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
   }, () => `Kuvo ${version} should run and be confirmed\n${log()}`, 120000, 50);
   /** The power goes: everything of Kuvo's is gone at once. The app's own windows stay, as a test's. */
   const powerGoes = async () => {
-    for (const pid of [keeper.child.pid, readJSON(path.join(run, "serve.json")).pid]) { try { process.kill(pid, "SIGKILL"); } catch {} }
+    for (const pid of [keeper.child.pid, updater(), readJSON(path.join(run, "serve.json")).pid].filter(Boolean)) { try { process.kill(pid, "SIGKILL"); } catch {} }
     await keeper.exited;
     logs.push(keeper.log());
   };
@@ -168,8 +196,12 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
     opened.push(child);
     return one;
   };
-  const say = async (record, one) => request(record, "POST", "kuvo/box/app", { version: one.version, process: one.pid }, { "x-kuvo-from": "app" });
-  const offer = (version, { opens, files = appFiles(version, opens), bytes = tar(files), apps, switchAt } = {}) => {
+  /** The app says that it's open, as it does itself: in its own folder, to the updater. */
+  const say = one => write(path.join(folder, "open"), `${one.version} ${one.pid}\n`);
+  /** The same from an app from before that, which told its box. */
+  const tell = async (record, one) => request(record, "POST", "kuvo/box/app", { version: one.version, process: one.pid }, { "x-kuvo-from": "app" });
+  const offer = (version, { opens, files = appFiles(version, opens), bytes = tar(files), apps, switchAt, updater, broken } = {}) => {
+    if (updater) boxPack(version, undefined, { updater, broken });
     const unpacked = Object.values(files).reduce((sum, file) => sum + file.length, 0);
     feed.files.set(`/box-${version}.tar.gz`, boxPack(version).bytes);
     feed.files.set(`/app-${version}.tar.gz`, bytes);
@@ -184,12 +216,12 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
       await once(child, "exit");
     }
     await keeper?.stop();
-    await stopPids([...residents]);
+    await stopPids([...residents, ...(starts || rescues ? [updater()].filter(Boolean) : [])]);
     await stopFixtureHolders(home);
   };
   start();
   await on(version);
-  return { home, run, env, app, feed, offer, look, on, open, say, start, powerGoes, log, signed, relay,
+  return { home, run, env, app, feed, offer, look, on, open, say, tell, updater, start, powerGoes, log, signed, relay,
     app_: async record => (await request(record, "GET", "kuvo/box/app")).json?.update,
     becomes: (version, why = "") => until(() => app.current() === `v_${version}`, () => `the app should open as ${version} ${why}\n${log()}`, 60000) };
 }

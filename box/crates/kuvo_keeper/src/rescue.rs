@@ -355,7 +355,7 @@ pub(crate) fn restore_last_good(home: &Home) -> io::Result<()> {
 }
 
 /// Run `keep probe` with a deadline: the keeper must start, read this home and say so.
-fn probe(home: &Home, program: &Path) -> Result<(), String> {
+pub(crate) fn probe(home: &Home, program: &Path) -> Result<(), String> {
     use std::{io::Read as _, process::Stdio, time::Instant};
     let mut command = std::process::Command::new(program);
     command
@@ -411,7 +411,7 @@ fn running_release(program: &Path) -> Option<crate::Release> {
         .flatten()
 }
 
-fn digest(path: &Path) -> io::Result<String> {
+pub(crate) fn digest(path: &Path) -> io::Result<String> {
     use sha2::Digest as _;
     let mut digest = sha2::Sha256::new();
     io::copy(&mut fs::File::open(path)?, &mut digest)?;
@@ -419,7 +419,7 @@ fn digest(path: &Path) -> io::Result<String> {
 }
 
 /// Copy a program (keeping its permissions) and seal it, replacing what was at `to`.
-fn copy_synced(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn copy_synced(from: &Path, to: &Path) -> io::Result<()> {
     let folder = to.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let draft = tempfile::Builder::new()
         .prefix(".kuvo-keeper-")

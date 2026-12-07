@@ -290,7 +290,8 @@ fn legacy_keeper(home: &Home, name: &str, owner_file: &str) -> io::Result<Option
             };
             let allowed = actual.starts_with(root.join("versions"))
                 || actual.starts_with(root.join("bin"))
-                || actual.starts_with(root.join("rescue"));
+                || actual.starts_with(root.join("rescue"))
+                || actual.starts_with(root.join("updater"));
             if allowed {
                 executable = Some(actual);
             }

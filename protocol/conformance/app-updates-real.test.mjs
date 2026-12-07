@@ -1,11 +1,13 @@
-// The installed app itself, updated with its computer's Kuvo on Windows and Linux: built apps that open
-// their window, tell their box so, and restart when a person presses Restart. Everything but that is as in
-// app-updates.test.mjs, in a folder of the test's own.
+// The installed app itself, updated on Windows and Linux with its computer's updater and its Kuvo: built apps
+// that open their window, say so, and restart when a person presses Restart to Update. Everything but that is as
+// in app-updates.test.mjs and updater-itself.test.mjs, in a folder of the test's own. On Windows the updater is
+// run by the starter; the tasks themselves are the test's.
 //
 // It needs a screen, whose keyboard and pointer it uses: a signed-in desktop on Windows, an X server on
 // Linux (Xvfb with a window manager, xdotool and xclip).
 // KUVO_CONFORMANCE_APPS holds a folder for each version (0.8.0-beta.61: today's release, or main; .62 and
-// .63: the same build twice), with the files of its pack. KUVO_CONFORMANCE_SHOTS is where pictures of the
+// .63: the same build twice), with the files of its pack. KUVO_CONFORMANCE_PREVIOUS_BOX_BIN is .61's box, with
+// its starter beside it. KUVO_CONFORMANCE_SHOTS is where pictures of the
 // window go.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -15,9 +17,10 @@ import { test } from "node:test";
 
 import { boxBinary, readJSON, request, until, write } from "./adapter.mjs";
 import { seedSession } from "./claude.mjs";
-import { appFiles, computer, program, settled, tar, windows } from "./installed-app.mjs";
+import { digest } from "./install-media.mjs";
+import { appFiles, computer, exe, program, settled, tar, updaterFiles, windows } from "./installed-app.mjs";
 
-const [released, first, second, broken, newest] = [61, 62, 63, 64, 65].map(beta => `0.8.0-beta.${beta}`);
+const [released, first, second, badUpdater, badBox, badApp, newest] = [61, 62, 63, 64, 65, 66, 67].map(beta => `0.8.0-beta.${beta}`);
 const skip = process.env.KUVO_CONFORMANCE_APPS ? false : "Supply built apps in KUVO_CONFORMANCE_APPS.";
 const powershell = (script, env = {}) => execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", env: { ...process.env, ...env } });
 
@@ -134,7 +137,9 @@ if ($env:ITS_COPIES) {
   return copies ? execFileSync("xclip", ["-selection", "clipboard", "-o"], { encoding: "utf8" }) : "";
 }
 
-/** Where Restart is in Settings › Updates, in a window of the size it first opens with. */
+/** Where Restart to Update is, in a window of the size it first opens with; and Restart in Settings › Updates,
+ *  which is all the app of .61 has. */
+const UPDATE = process.env.KUVO_CONFORMANCE_UPDATE_AT?.split(",").map(Number) ?? (windows ? [940, 22] : [1070, 22]);
 const RESTART = [1088, 196];
 
 /** Closes the window of process `pid`, as a person does. */
@@ -154,7 +159,7 @@ async function withApps(t, options) {
     if (folder) await until(() => !running(folder).length, "the apps are gone", 15000, 500);
   });
   // (The real times: two minutes to open, a minute between tries.)
-  const pc = await computer(t, { version: released, ...options, env: { KUVO_TEST_APP_PROVES: "", KUVO_TEST_APP_RETRIES: "", KUVO_TEST_APP_SETTLES: "" } });
+  const pc = await computer(t, { version: released, starts: windows, rescues: !windows, ...options, env: { KUVO_TEST_APP_PROVES: "", KUVO_TEST_APP_RETRIES: "", KUVO_TEST_APP_SETTLES: "" } });
   // A conversation that's open behind that page. (Noted before each opening by hand: an app that opens while
   // its computer's Kuvo is still reading its conversations forgets it.)
   seedSession(pc.home, conversation);
@@ -193,7 +198,13 @@ async function withApps(t, options) {
 const conversation = "ses_real_app";
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-test("from an app that can't restart itself to one that does, one that doesn't open, and the next", { skip, timeout: 30 * 60_000 }, async t => {
+/** The updater in charge is `version`'s, and stays. */
+const updates = (pc, version) => until(() => {
+  const [file] = windows ? (() => { try { const { current, trial } = readJSON(path.join(pc.home, "updater/state.json")); return [!trial && path.join(pc.home, "updater", current, "kuvo-keeper.exe")]; } catch { return []; } })() : [path.join(pc.home, "rescue/kuvo-box")];
+  return file && fs.existsSync(file) && digest(fs.readFileSync(file)) === digest(updaterFiles(version, "works")[`bin/kuvo-keeper${exe}`]) && pc.updater();
+}, () => `the updater should be ${version}'s\n${pc.log()}`, 180000, 500);
+
+test("the updater, the box and the app are all new; each of them that's broken goes back alone; and the line is there each time", { skip, timeout: 35 * 60_000 }, async t => {
   const pc = await withApps(t, process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN ? { binary: boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN) } : {});
   const mark = what => t.diagnostic(`${new Date().toISOString()} ${what}`);
   // (Where this account has a Kuvo of its own, its entry in Installed apps is left alone.)
@@ -203,81 +214,106 @@ test("from an app that can't restart itself to one that does, one that doesn't o
     t.after(() => powershell(`Remove-Item '${entry}' -Recurse -ErrorAction SilentlyContinue`));
     powershell(`New-Item '${entry}' -Force | Out-Null; Set-ItemProperty '${entry}' InstallLocation $env:ITS_FOLDER; Set-ItemProperty '${entry}' DisplayVersion '${released}'`, { ITS_FOLDER: pc.app.folder });
   }
-  pc.launch();
-  const old = await pc.opens(released);
-  mark(`${released} is open`);
-  pc.offer(first);
-  pc.look();
-  let box = await pc.on(first);
-  mark(`this computer's Kuvo is ${first}`);
-  await pc.becomes(first);
-  mark(`the app opens as ${first} from now on`);
-  await pause(5000);
-  assert.equal(pc.windowsOf(released).length, 1, "the one that's open goes on");
-  closes(old.pid);
-  await until(() => !pc.windowsOf(released).length, "it's closed");
-  pc.launch();
-  let one = await pc.opens(first);
-  // (Nobody but the app itself says so here: its window is drawn.)
-  await settled(pc, `${first} says that it's open`);
-  mark(`${first} opened and stays`);
-  await until(() => pc.app.versions().length === 1, () => `one version: ${pc.app.versions()}`, 120000);
-  await pause(4000);
-  pc.shot(one, "1-looked");
-  const before = look(one.pid);
-  // A line that isn't sent, in the conversation; and back to the page.
   const line = "half a thought that is not sent";
+  let one, box;
   const written = () => act(one.pid, { keys: ["^2", "^a", "^c"], copies: true });
+  const waits = async () => {
+    await until(async () => (await pc.app_(box))?.waiting, () => `a version waits for the app to restart\n${pc.log()}`, 60000);
+    await pause(4000);
+  };
+
+  // From the release before: its app has Restart in Settings › Updates.
+  pc.launch();
+  one = await pc.opens(released);
+  await until(() => pc.app.journal().open?.version === released, () => pc.log(), 60000);
+  await pause(4000);
   act(one.pid, { keys: ["^2", line] });
   assert.equal(written(), line, "it's in the composer");
   act(one.pid, { keys: ["^5"] });
-  assert.equal(pc.conversation(), conversation);
+  mark(`${released} is open, with a line that isn't sent`);
+  pc.offer(first, { updater: "works" });
+  pc.look();
+  box = await pc.on(first);
+  await updates(pc, first);
+  await pc.becomes(first);
+  mark(`the updater and Kuvo are ${first}'s, and the app opens as ${first} from now on`);
+  await waits();
+  assert.equal(pc.windowsOf(released).length, 1, "the one that's open goes on");
+  act(one.pid, { at: RESTART });
+  one = await pc.opens(first);
+  await settled(pc, `${first} says that it's open`);
+  assert.equal(written(), line, "the line came along");
+  act(one.pid, { keys: ["^5"] });
+  mark(`it's ${first}, with that line`);
+  await until(() => pc.app.versions().length === 1, () => `one version: ${pc.app.versions()}`, 180000);
+  const before = look(one.pid);
 
-  pc.offer(second);
+  // The next one, through the title bar's button.
+  pc.offer(second, { updater: "works" });
   pc.look();
   box = await pc.on(second);
+  await updates(pc, second);
   await pc.becomes(second);
-  mark(`the app opens as ${second} from now on`);
-  const waits = await until(async () => (await pc.app_(box))?.waiting, "a version waits for the app to restart");
-  assert.equal(waits.version, second);
-  await pause(2000);
-  pc.shot(one, "2-ready");
-  // Restart is pressed: it comes back as the new version, where it was, in the same conversation with that line.
-  act(one.pid, { at: RESTART });
+  await waits();
+  pc.shot(one, "1-restart-to-update");
+  act(one.pid, { at: UPDATE });
   one = await pc.opens(second);
-  mark(`it restarted into ${second}`);
   await settled(pc, `${second} says that it's open`);
   if (windows) assert.equal(powershell(`(Get-ItemProperty '${entry}').DisplayVersion`).trim(), second, "Installed apps says its version");
   const after = look(one.pid);
   mark(`its window: ${JSON.stringify(before)}, then ${JSON.stringify(after)}`);
   for (const side of ["x", "y", "width", "height"]) assert.ok(Math.abs(before[side] - after[side]) <= 2, `its window is where it was: ${JSON.stringify([before, after])}`);
-  assert.equal(fs.existsSync(path.join(pc.home, "desktop/reopen.json")), false);
   await until(() => running(pc.app.folder).length === 1, () => `what brought it back is gone: ${JSON.stringify(running(pc.app.folder))}`, 60000);
   assert.equal(written(), line, "the line is still there");
   assert.equal(pc.conversation(), conversation);
   act(one.pid, { keys: ["^5"] });
-  mark("the line that wasn't sent is there, in the same conversation");
+  mark(`the button: it's ${second}, all three of them, in the same conversation with that line`);
   await until(() => pc.app.versions().length === 1, () => `one version: ${pc.app.versions()}`, 180000);
 
-  // One that answers for its version and then doesn't open: the app comes back as the one before.
-  pc.offer(broken, { opens: "crashes" });
+  // A broken updater: the one before goes on, and updates the rest.
+  pc.offer(badUpdater, { updater: "crashes", apps: null });
   pc.look();
-  box = await pc.on(broken);
-  await pc.becomes(broken);
-  mark(`the app opens as ${broken} from now on, which crashes`);
-  await until(async () => (await pc.app_(box))?.waiting, "a version waits for the app to restart");
-  await pause(2000);
-  act(one.pid, { at: RESTART });
+  box = await pc.on(badUpdater);
+  const goesOn = await updates(pc, second);
+  mark(`${badUpdater}: its updater crashes, ${second}'s goes on (${goesOn}), and Kuvo is ${badUpdater}`);
+  assert.equal(pc.windowsOf(second)[0]?.pid, one.pid, "the app goes on");
+
+  // A broken box: the one before answers again.
+  pc.offer(badBox, { updater: "works", broken: true, apps: null });
+  pc.look();
+  await until(() => fs.existsSync(path.join(pc.run, "update.json")) && fs.readFileSync(path.join(pc.run, "update.json"), "utf8").includes(badBox), () => `it's tried\n${pc.log()}`, 120000, 100);
+  await until(async () => { try { const now = readJSON(path.join(pc.run, "serve.json")); return now.pid !== box.pid && !fs.existsSync(path.join(pc.run, "previous")) && (await request(now, "GET", "kuvo/update")).json.version === badUpdater && (box = now); } catch { return false; } }, () => `${badUpdater} should answer again\n${pc.log()}`, 240000, 500);
+  mark(`${badBox}: its Kuvo crashes, and ${badUpdater}'s answers again`);
+  assert.equal(pc.windowsOf(second)[0]?.pid, one.pid, "the app goes on");
+
+  // A broken app: it answers for its version and then doesn't open. The one before comes back, and says so.
+  pc.offer(badApp, { updater: "works", opens: "crashes" });
+  pc.look();
+  box = await pc.on(badApp);
+  await updates(pc, badApp);
+  await pc.becomes(badApp);
+  mark(`the app opens as ${badApp} from now on, which crashes`);
+  await waits();
+  act(one.pid, { at: UPDATE });
   await pc.becomes(second, "again, once it crashed twice");
   one = await pc.opens(second);
-  mark(`it's ${second} again`);
-  const said = await until(async () => (await pc.app_(box))?.said, "why is said");
-  assert.match(said, new RegExp(`^Kuvo ${broken.replaceAll(".", "\\.")} didn’t open on this (PC|computer)`));
-  await pause(5000);
-  pc.shot(one, "3-back");
-  assert.equal((await request(box, "GET", "kuvo/update")).json.version, broken, "this computer's Kuvo stays");
+  const { back } = await until(async () => { const said = await pc.app_(box); return said?.back && said; }, "why is said");
+  assert.deepEqual(back, { version: badApp, words: `Kuvo ${badApp} didn’t open, so you’re back on beta.63.` });
+  await pause(6000);
+  pc.shot(one, "2-went-back");
+  assert.equal((await request(box, "GET", "kuvo/update")).json.version, badApp, "this computer's Kuvo stays");
   await until(() => running(pc.app.folder).length === 1, () => `one app, and no helper: ${JSON.stringify(running(pc.app.folder))}`, 60000);
   assert.equal(written(), line, "the line is there in the version before too");
+  mark(`it's ${second} again, with that line; the updater and Kuvo are ${badApp}'s`);
+
+  // Closed and opened again.
+  closes(one.pid);
+  await until(() => !running(pc.app.folder).length, "it's closed");
+  pc.launch();
+  one = await pc.opens(second);
+  await pause(6000);
+  assert.equal(written(), line, "the line is there after closing Kuvo");
+  mark("closed and opened again, the line is there");
 
   if (windows) return;
   // Linux: one that needs a library this computer lacks is found out before the switch, and says which.
@@ -289,16 +325,9 @@ test("from an app that can't restart itself to one that does, one that doesn't o
   pc.offer(newest, { files, bytes: tar(files) });
   pc.look();
   box = await pc.on(newest);
-  const missing = await until(async () => { const { said } = await pc.app_(box) ?? {}; return said?.includes("libxkbcommom") && said; }, () => `what it lacks should be said\n${pc.log()}`, 120000);
-  mark(missing);
+  mark(await until(async () => { const { said } = await pc.app_(box) ?? {}; return said?.includes("libxkbcommom") && said; }, () => `what it lacks should be said\n${pc.log()}`, 120000));
   assert.equal(pc.app.current(), `v_${second}`);
   assert.equal(pc.windowsOf(second).length, 1, "the app goes on");
-  process.kill(one.pid);
-  await until(() => !pc.windowsOf(second).length, "it's closed");
-  pc.launch();
-  one = await pc.opens(second);
-  await pause(5000);
-  pc.shot(one, "4-lacks");
 });
 
 test("it never restarts by itself: closed and opened again, it's the new version", { skip, timeout: 10 * 60_000 }, async t => {

@@ -23,7 +23,7 @@ const LETTING_GO: Duration = Duration::from_secs(10);
 pub(super) const HELD: Duration = Duration::from_secs(30);
 
 /// The folders of Kuvo's that its own programs run from. (A person may run theirs from a worktree.)
-const PROGRAMS: [&str; 7] = ["bin", "versions", "engine", "rescue", "browser", "agents", "run"];
+const PROGRAMS: [&str; 8] = ["bin", "versions", "engine", "rescue", "updater", "browser", "agents", "run"];
 
 /// In the receipts from when a worker is started until what it was asked is done, or isn't. (The app
 /// itself goes after that.)

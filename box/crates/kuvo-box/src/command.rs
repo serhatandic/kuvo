@@ -389,6 +389,7 @@ impl<'a> Command<'a> {
             [Some("keep"), Some("updates")] => home(H::Keep(kuvo_keeper::Command::Updates)),
             [Some("keep"), Some("handover")] => home(H::Keep(kuvo_keeper::Command::Handover)),
             [Some("keep"), Some("probe")] => home(H::Keep(kuvo_keeper::Command::Probe)),
+            [Some("keep"), Some("judge")] => home(H::Keep(kuvo_keeper::Command::Judge)),
             [Some("resident-info"), Some(pid)] => {
                 home(H::ResidentInfo(pid.parse().map_err(plain)?))
             }

@@ -8,6 +8,7 @@ pub mod app;
 pub mod crontab;
 pub mod fleet;
 mod lease;
+pub mod own;
 #[cfg(target_os = "macos")]
 pub mod mac_helper;
 pub mod manifest;
@@ -19,6 +20,7 @@ mod retirement;
 #[cfg(unix)]
 pub mod shell_kept;
 pub mod staging;
+pub mod starter;
 pub mod update_status;
 pub mod updater;
 mod worker;
@@ -77,6 +79,8 @@ pub enum Command {
     Handover,
     /// Start, read this home and say so: how a keeper is tried before it replaces another.
     Probe,
+    /// Asked of the updater before one that hasn't proved itself (`own::judge`).
+    Judge,
     Select(Release),
     Pause,
     Off,
@@ -326,12 +330,12 @@ impl Installation {
         }
         let predecessor = read_record::<ProcessIdentity>(&self.run.join("keeper-owner"))?
             .filter(|owner| owner.state() == ProcessState::Live)
-            .ok_or_else(|| io::Error::other("No keeper is running to hand over"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No keeper is running to hand over"))?;
         // Hold the resident (and on Windows its job) before asking the old keeper
         // to drop its handle. A failed open must leave the old keeper in charge.
         let worker = Worker::adopt(&self.home, &self.worker)?
             .filter(|resident| resident.identity().state() == ProcessState::Live)
-            .ok_or_else(|| io::Error::other("No live resident to hand over"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "No live resident to hand over"))?;
         if worker.release != self.selected()? {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -350,6 +354,25 @@ impl Installation {
         Ok((handover, worker))
     }
 
+    /// Asks the keeper that runs to hand over. An updater that replaces another one waits where that can't
+    /// be just now: the box starts, or switches. None: there's no keeper any more, so nothing to hand over.
+    async fn handed_over(
+        &self,
+        successor: &ProcessIdentity,
+    ) -> io::Result<Option<(Handover, Worker)>> {
+        let replaces = own::here(&Home::new(self.home.clone())?);
+        let until = Instant::now() + own::HANDS_OVER;
+        loop {
+            match self.request_handover(successor).await {
+                Err(error) if replaces && error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) if replaces && own::not_now(&error) && Instant::now() < until => {
+                    time::sleep(Duration::from_millis(250)).await;
+                }
+                asked => return asked.map(Some),
+            }
+        }
+    }
+
     async fn supervise(
         &self,
         env: Environment,
@@ -361,11 +384,12 @@ impl Installation {
         let identity = ProcessIdentity::read(std::process::id())?
             .ok_or_else(|| io::Error::other("Couldn't identify the keeper"))?;
         let transfer = if handing_over {
-            Some(self.request_handover(&identity).await?)
+            self.handed_over(&identity).await?
         } else {
             None
         };
-        let until = Instant::now() + Duration::from_secs(15);
+        let mut until = Instant::now() + Duration::from_secs(15);
+        let mut ended = false;
         let home = Home::new(self.home.clone())?;
         let owner = loop {
             match lease::Lease::take(&home, lease::KEEPER) {
@@ -388,6 +412,18 @@ impl Installation {
                     if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < until =>
                 {
                     time::sleep(Duration::from_millis(100)).await;
+                }
+                // (One that doesn't make way: an updater that's gone back from may be broken in any way.
+                // The box goes on, whose job is held here already.)
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock
+                        && !ended
+                        && own::here(&home)
+                        && let Some((handover, _)) = &transfer =>
+                {
+                    ended = true;
+                    until = Instant::now() + Duration::from_secs(15);
+                    own::end(&home, handover.from.clone()).await?;
                 }
                 Err(error) => return Err(error),
             }
@@ -421,6 +457,11 @@ impl Installation {
             files::write_secret(&pid_path, format!("{}\n", identity.pid).as_bytes())?;
             files::remove_file_synced(&self.run.join("keeper-handover"))?;
         }
+        if own::here(&home)
+            && let Err(error) = own::begins(&home)
+        {
+            eprintln!("Noting which updater runs: {error}");
+        }
         // Registration is bounded but can still be slower than a normal
         // resident trial. It must not delay the keeper's actual work.
         let rescue_home = Home::new(self.home.clone())?;
@@ -435,6 +476,16 @@ impl Installation {
             let Some(updater) = updater::Updater::for_home(&home, &profile) else {
                 return Ok(None);
             };
+            if own::here(&home) {
+                let (record, this, env) = (self.run.join("keeper-updater-owner"), identity.clone(), env.clone());
+                return Ok(Some(tokio::spawn(async move {
+                    let lock = own::takes_updates(&home).await;
+                    if let Err(error) = serde_json::to_vec(&this).map_err(io::Error::from).and_then(|this| files::write_secret(&record, &this)) {
+                        eprintln!("Recording the updater's ownership: {error}");
+                    }
+                    updater.run(lock, env).await;
+                })));
+            }
             let lock = match lease::Lease::take(&home, lease::UPDATER) {
                 Ok(lock) => lock,
                 // A transitional updater already owns this installation.
@@ -703,6 +754,14 @@ pub async fn execute(
             installation.pending_handover()?;
             println!("{}", rescue::PROBE_ANSWER);
             Ok(())
+        }
+        Command::Judge => {
+            let profile = kuvo_os::platform::Account::current()?
+                .home_folder(kuvo_os::platform::Platform::current(), &env)?;
+            let Some(updater) = updater::Updater::for_home(home, &profile) else {
+                return Ok(());
+            };
+            own::judge(home, updater.reads_feed()).await
         }
         Command::Select(release) => installation.select(release, false).await,
         Command::Pause => installation.pause().await,

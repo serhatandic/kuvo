@@ -66,6 +66,19 @@ pub struct Back {
     pub to: String,
 }
 
+impl Back {
+    /// As a person is told it.
+    pub fn words(&self) -> String {
+        // (Two betas of one version: the second is named by what's different.)
+        let core = |version: &str| version.split_once('-').map(|(core, _)| core.to_owned());
+        let to = match (core(&self.from), self.to.split_once('-')) {
+            (Some(from), Some((to, beta))) if from == to => beta,
+            _ => &self.to,
+        };
+        format!("Kuvo {} didn’t open, so you’re back on {to}.", self.from)
+    }
+}
+
 /// Where the updater says how it stands.
 fn view_file(home: &Home) -> PathBuf {
     home.run().join("app-update.json")
@@ -105,6 +118,12 @@ fn process_of(app: &App, id: u32, version: &str) -> io::Result<Option<ProcessIde
     let Some(own) = app.program(version) else { return Ok(None) };
     let own = own.canonicalize()?;
     AdoptedProcess::identify(id, |program| desk::same(program, &own))
+}
+
+/// This updater's program, told from the one before it or after it.
+fn this_updater() -> String {
+    let file = std::env::current_exe().and_then(std::fs::metadata);
+    file.and_then(|file| Ok((file.len(), file.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()))).map_or_else(|_| String::new(), |(size, at)| format!("{size}-{at}"))
 }
 
 /// How long things take; a test's home has its own.
@@ -239,5 +258,18 @@ struct Preparing(JoinHandle<Result<(), prepare::Problem>>);
 impl Drop for Preparing {
     fn drop(&mut self) {
         self.0.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Back;
+
+    #[test]
+    fn going_back_is_said_in_one_sentence() {
+        let words = |from: &str, to: &str| Back { from: from.into(), to: to.into() }.words();
+        assert_eq!(words("0.8.0-beta.63", "0.8.0-beta.62"), "Kuvo 0.8.0-beta.63 didn’t open, so you’re back on beta.62.");
+        assert_eq!(words("0.8.0", "0.8.0-beta.62"), "Kuvo 0.8.0 didn’t open, so you’re back on 0.8.0-beta.62.");
+        assert_eq!(words("0.8.1", "0.8.0"), "Kuvo 0.8.1 didn’t open, so you’re back on 0.8.0.");
     }
 }

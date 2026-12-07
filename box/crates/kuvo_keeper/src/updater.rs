@@ -44,6 +44,8 @@ const FEED: &str = "keeper-feed.json";
 const FEED_FAILURE: &str = "keeper-feed-failure.json";
 const UNREACHABLE_MS: i64 = 10 * 60_000;
 const CHECK_NOW: &str = "keeper-check-now";
+/// The updater that last read and verified the feed by itself.
+const VERIFIED: &str = "keeper-verified";
 const CHECKING: &str = "keeper-checking";
 
 /// True only for a native keeper that implements this local interface.
@@ -58,7 +60,12 @@ pub fn owns_updates(home: &Home) -> bool {
 
 /// Old supervisors survive a release switch. Bootstrap the new rescue job even
 /// while their updater owns the feed; the child will exit after registration.
+/// Where an updater replaces itself, the one that runs has the updates, also while it just takes them over,
+/// and one from before that is replaced (`own::replace_the_old`).
 pub fn needs_compat_start(home: &Home, scratch: bool) -> bool {
+    if crate::own::here(home) && crate::own::runs(home) {
+        return false;
+    }
     !owns_updates(home) || (!scratch && !crate::rescue::installed(home))
 }
 
@@ -369,11 +376,22 @@ pub struct Updater {
     adopted: std::sync::Mutex<Option<crate::Release>>,
     /// A person asked to look now: the app's part, where it waited to try again, does too.
     checks: tokio::sync::Notify,
+    /// Whether this process read and verified the feed.
+    verified: std::sync::atomic::AtomicBool,
+    works: tokio::sync::Notify,
+    began: std::time::Instant,
+    /// When replacing this updater didn't work, though nothing was wrong with the next one.
+    not_replaced: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
 /// How long a keeper given updates has to take them before the one handing over goes back to the
 /// last good keeper and carries on itself. It starts in well under a second.
 const TAKE_OVER: Duration = Duration::from_secs(30);
+
+/// How long after a try at replacing this updater that was cut short the next one is made.
+const REPLACED_AGAIN: Duration = Duration::from_secs(10 * 60);
+/// How long an updater has to read the feed first, where it already knows of a release.
+const FIRST_LOOK: Duration = Duration::from_secs(25);
 
 impl Updater {
     pub fn for_home(home: &Home, profile: &Path) -> Option<Self> {
@@ -392,7 +410,39 @@ impl Updater {
             fetcher: Fetcher::default(),
             adopted: std::sync::Mutex::new(None),
             checks: tokio::sync::Notify::new(),
+            verified: std::sync::atomic::AtomicBool::new(false),
+            works: tokio::sync::Notify::new(),
+            began: std::time::Instant::now(),
+            not_replaced: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Whether the release feed can be read and verified here now.
+    pub async fn reads_feed(&self) -> bool {
+        match channel(&self.home, &self.keys) {
+            Some(channel) => matches!(
+                self.fetcher.check(&channel.url, &self.keys).await,
+                Ok(Some(_))
+            ),
+            None => false,
+        }
+    }
+
+    /// The feed was read and verified by this very process: it's a working updater.
+    fn verified(&self) {
+        if self.verified.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let noted = (|| {
+            let this = kuvo_os::process::ProcessIdentity::read(std::process::id())?;
+            files::write_secret(&self.home.run().join(VERIFIED), &serde_json::to_vec(&this)?)?;
+            if crate::own::here(&self.home) { crate::own::proved(&self.home) } else { Ok(()) }
+        })();
+        if let Err(error) = noted {
+            self.verified.store(false, std::sync::atomic::Ordering::Relaxed);
+            eprintln!("Noting that this updater works: {error}");
+        }
+        self.works.notify_one();
     }
 
     /// A round can be driven with an injected time in a disposable installation.
@@ -406,10 +456,7 @@ impl Updater {
     /// Once a release is confirmed (no trial under way), offer its keeper to the rescue job.
     async fn keeper_round(&self) -> io::Result<bool> {
         let home = &self.home;
-        // Windows can't replace the program its rescue job runs from, and an updater started from
-        // the keeper ends with the keeper's job: it needs its own path, through the starter.
-        if cfg!(windows)
-            || fleet::stopped(home)
+        if fleet::stopped(home)
             || home.root().join("backup/restoring").exists()
             || home.run().join("previous").exists()
         {
@@ -418,6 +465,12 @@ impl Updater {
         let Some(selected) = fleet::selected(home)? else {
             return Ok(false);
         };
+        // (Where a program that runs can't be replaced. It was done before the box's switch, unless
+        // something was in the way then.)
+        if crate::own::here(home) {
+            self.replace_itself(selected).await;
+            return Ok(false);
+        }
         {
             let mut adopted = self
                 .adopted
@@ -542,6 +595,14 @@ impl Updater {
                 eprintln!("Recording preparation: {error}");
             }
         }
+        if let Ok(release) = local.target() {
+            // (An updater that just started on a release it knew already: its feed is read in a moment, and
+            // the updater is replaced before the box. Without a network the box doesn't wait for that.)
+            if crate::own::here(home) && !self.verified.load(std::sync::atomic::Ordering::Relaxed) && self.began.elapsed() < FIRST_LOOK {
+                return Ok(());
+            }
+            self.replace_itself(release).await;
+        }
         if clock_now(home) >= switch_at
             && read_feed(home, &self.keys)
                 .is_some_and(|newest| newest.envelope() == candidate.envelope())
@@ -554,6 +615,50 @@ impl Updater {
             result?;
         }
         Ok(())
+    }
+
+    /// The release's updater, where it's another, takes over before the box is switched to it (Windows).
+    /// This process ends then. Where it can't, this one goes on and updates the box itself.
+    async fn replace_itself(&self, release: crate::Release) {
+        let home = &self.home;
+        // (Never without a feed this one just read: whether the next one can is what's compared.)
+        if !crate::own::here(home) || !self.verified.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        {
+            let mut adopted = self
+                .adopted
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut cut_short = self
+                .not_replaced
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let again = cut_short.is_some_and(|at| at.elapsed() > REPLACED_AGAIN);
+            if adopted.as_ref() == Some(&release) && !again {
+                return;
+            }
+            *adopted = Some(release.clone());
+            *cut_short = None;
+        }
+        let (there, keys) = (home.clone(), self.keys.clone());
+        let put = tokio::task::spawn_blocking(move || crate::own::put(&there, &release, &keys));
+        let done = match put.await.map_err(io::Error::other).flatten() {
+            Ok(true) => crate::own::hand_on(home).await,
+            done => done,
+        };
+        match done {
+            // (This process ends now; the new one does the rest.)
+            Ok(true) => tokio::time::sleep(TAKE_OVER).await,
+            Ok(false) => {}
+            Err(error) => {
+                eprintln!("Replacing the updater: {error}");
+                *self
+                    .not_replaced
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(std::time::Instant::now());
+            }
+        }
     }
 
     async fn check_feed(&self, manual: bool) -> io::Result<()> {
@@ -603,6 +708,9 @@ impl Updater {
             return Ok(());
         };
         let installed = installed.as_str();
+        if matches!(result, Ok(Some(_))) {
+            self.verified();
+        }
         match result {
             Ok(Some(fetched)) => {
                 let version = fetched.version().to_owned();
@@ -783,8 +891,11 @@ impl Updater {
                         tokio::time::sleep(Duration::from_secs(1)).await;
                     }
                     if taken() {
-                        child.leave_running_on_drop();
-                        return None;
+                        if self.works_too(&mut child).await {
+                            child.leave_running_on_drop();
+                            return None;
+                        }
+                        break;
                     }
                     if ended || tokio::time::Instant::now() >= until {
                         break;
@@ -818,6 +929,30 @@ impl Updater {
             eprintln!("Recording the updater's ownership: {error}");
         }
         Some(lock)
+    }
+
+    /// Whether the keeper that took updates over reads and verifies the feed by itself. One that doesn't,
+    /// while this one can, isn't a working updater; where neither can, it's the network's, and waited for.
+    async fn works_too(&self, child: &mut kuvo_os::process::ChildGroup) -> bool {
+        let home = &self.home;
+        let mut until = tokio::time::Instant::now() + crate::own::proves(home);
+        loop {
+            let by = files::read_state::<kuvo_os::process::ProcessIdentity>(&home.run().join(VERIFIED));
+            if by.ok().flatten().as_ref() == Some(child.identity()) {
+                return true;
+            }
+            if child.has_exited().unwrap_or(true) {
+                // (Another took its place, or it was stopped with the box.)
+                return owns_updates(home) || self.finished();
+            }
+            if tokio::time::Instant::now() >= until {
+                if self.reads_feed().await {
+                    return false;
+                }
+                until = tokio::time::Instant::now() + crate::own::proves(home);
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
     }
 
     async fn feed_loop(&self) {
@@ -950,8 +1085,17 @@ impl Updater {
                     }
                 }
             }
+            let cut_short = *self
+                .not_replaced
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(at) = cut_short {
+                let again = tokio::time::Instant::from_std(at + REPLACED_AGAIN + Duration::from_secs(1));
+                wake = Some(wake.map_or(again, |wake| wake.min(again)));
+            }
             tokio::select! {
                 _ = files.changed() => {},
+                () = self.works.notified() => {},
                 _ = async { match wake { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {},
             }
         }

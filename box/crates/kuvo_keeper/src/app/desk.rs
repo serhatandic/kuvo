@@ -48,6 +48,8 @@ pub struct Desk {
     journal: Journal,
     /// When this updater began (ms): what opened before it and is gone isn't judged. The power may have gone.
     began: i64,
+    /// Which updater this is ([`super::this_updater`]).
+    with: String,
     watched: HashMap<(u32, u64), Watched>,
     looked: Instant,
     /// Versions that are to go are still there.
@@ -82,7 +84,7 @@ enum Verdict {
 impl Desk {
     pub fn new(place: Arc<Place>, timing: Timing) -> Self {
         let journal = Journal::read(&Journal::path(&place.app));
-        Self { place, timing, journal, began: now_ms(), watched: HashMap::new(), looked: Instant::now(), untidy: true, caught_up: false, trouble: None }
+        Self { place, timing, journal, began: now_ms(), with: super::this_updater(), watched: HashMap::new(), looked: Instant::now(), untidy: true, caught_up: false, trouble: None }
     }
 
     fn app(&self) -> &App {
@@ -460,7 +462,7 @@ impl Desk {
             return Ok((None, None));
         }
         let by = running.version().to_owned();
-        let last = self.journal.attempt.take().filter(|last| last.version == target.version && last.sha256 == target.pack.sha256 && last.by == by);
+        let last = self.journal.attempt.take().filter(|last| last.version == target.version && last.sha256 == target.pack.sha256 && last.by == by && last.with == self.with);
         let tries = last.as_ref().map_or(0, |last| last.tries);
         if let Some(last) = &last
             && !now
@@ -476,7 +478,7 @@ impl Desk {
                 return Ok((Some(left), None));
             }
         }
-        self.journal.attempt = Some(Attempt { version: target.version.clone(), sha256: target.pack.sha256.clone(), by, tries: tries + 1, at: now_ms(), said: last.and_then(|last| last.said) });
+        self.journal.attempt = Some(Attempt { version: target.version.clone(), sha256: target.pack.sha256.clone(), by, with: self.with.clone(), tries: tries + 1, at: now_ms(), said: last.and_then(|last| last.said) });
         self.keep()?;
         Ok((None, Some(Arc::new(target))))
     }

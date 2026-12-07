@@ -42,6 +42,8 @@ pub struct Worker {
     reader: Reader,
     task: JoinHandle<()>,
     _compat_updater: Option<kuvo_os::process::ChildGroup>,
+    /// Replaces a keeper that can't replace itself (Windows, one from before).
+    replaces: JoinHandle<()>,
 }
 
 /// The rental lease can check whether the independent keeper is doing work
@@ -80,6 +82,7 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.task.abort();
+        self.replaces.abort();
     }
 }
 
@@ -170,6 +173,7 @@ pub fn start(
     let (key, scratch) = update_config(&home, profile)?;
     let (checks, mut requests) = mpsc::channel(8);
     let compat_updater = start_compat_updater(&home, scratch);
+    let replaces = tokio::spawn(kuvo_keeper::own::replace_the_old(home.clone()));
     let reader = peers.reader();
     let summary = summary::History::load(&home);
     let mut status = StatusPublisher {
@@ -224,6 +228,7 @@ pub fn start(
         reader,
         task,
         _compat_updater: compat_updater,
+        replaces,
     })
 }
 
