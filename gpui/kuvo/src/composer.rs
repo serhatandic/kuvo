@@ -489,6 +489,17 @@ pub struct Composer {
 
 impl EventEmitter<ComposerEvent> for Composer {}
 
+/// Every composer there is: what's written in one is kept nowhere else.
+#[derive(Default)]
+struct Composers(Vec<gpui::WeakEntity<Composer>>);
+
+impl gpui::Global for Composers {}
+
+/// Whether anything is written and not sent, or on its way to its box with its files, in any composer.
+pub fn anything_unsent(window: &Window, cx: &App) -> bool {
+    cx.try_global::<Composers>().is_some_and(|all| all.0.iter().filter_map(gpui::WeakEntity::upgrade).any(|composer| composer.read(cx).unsent(window, cx)))
+}
+
 impl Focusable for Composer {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.field.focus_handle(cx)
@@ -506,6 +517,25 @@ impl Composer {
     /// there from the first read (`set_folder`).
     pub fn in_folder(client: BoxClient, target: Target, folder: Option<String>, read: bool, cx: &mut Context<Self>) -> Composer {
         Self::make(client, target, folder, read, None, cx)
+    }
+
+    /// What's written and added here, for the app to come back with ([`Self::write_again`]).
+    pub(crate) fn written(&self, cx: &App) -> crate::reopen::Written {
+        crate::reopen::Written { words: self.text(cx), files: self.attached.clone() }
+    }
+
+    pub(crate) fn write_again(&mut self, written: &crate::reopen::Written, cx: &mut Context<Self>) {
+        self.restore(&written.words, &[], cx);
+        self.attach(written.files.iter().filter(|file| file.exists()).cloned(), cx);
+    }
+
+    /// Whether something here would be lost, or isn't at its box yet.
+    fn unsent(&self, window: &Window, cx: &App) -> bool {
+        let on_its_way = self.sending || self.on_its_way.is_some() || !self.to_go.is_empty() || self.files_coming.is_some() || self.outgoing.iter().any(|outgoing| !outgoing.taken && !outgoing.arrived);
+        // (An item's description shows what's kept: it's being changed while it has the keyboard.)
+        let shows_kept = self.item_editor && self.item_selector == "item-composer" && !self.field.focus_handle(cx).is_focused(window);
+        let written = !shows_kept && (!self.text(cx).trim().is_empty() || !self.attached.is_empty());
+        on_its_way || written || !self.quotes.is_empty() || self.reply.is_some() || self.editing.is_some()
     }
 
     /// The shared composer attachment flow, with an item description instead of chat controls.
@@ -581,6 +611,10 @@ impl Composer {
                 }
             }
         });
+        let this = cx.weak_entity();
+        let composers = cx.default_global::<Composers>();
+        composers.0.retain(|composer| composer.upgrade().is_some());
+        composers.0.push(this);
         let mut composer = Composer {
             item_editor,
             item_selector,
@@ -748,7 +782,7 @@ impl Composer {
         self.note.as_ref().or(self.quiet.as_ref())
     }
 
-    fn text(&self, cx: &App) -> String {
+    pub(crate) fn text(&self, cx: &App) -> String {
         self.field.read(cx).text().to_owned()
     }
 
@@ -2641,7 +2675,7 @@ impl Composer {
     /// The system's file picker, for files and pictures to attach.
     pub fn pick_files(&mut self, cx: &mut Context<Self>) {
         let generation = self.attachment_generation;
-        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Attach".into()) });
+        let picked = crate::overlay::picking(cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Attach".into()) }));
         self.tasks.push(cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picked.await {
                 this.update(cx, |this, cx| {

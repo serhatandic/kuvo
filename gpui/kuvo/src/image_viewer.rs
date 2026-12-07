@@ -499,7 +499,7 @@ impl ImageViewer {
                 if downloads.is_dir() { downloads } else { home }
             })
             .unwrap_or_else(std::env::temp_dir);
-        let picked = cx.prompt_for_new_path(&dir, Some(&name));
+        let picked = crate::overlay::picking(cx.prompt_for_new_path(&dir, Some(&name)));
         let generation = session.generation;
         session.save_error = None;
         session.tasks.retain(|t| !t.is_ready());

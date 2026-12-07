@@ -234,6 +234,8 @@ pub enum UpdateAct {
     Checks(bool),
     Downloads(bool),
     Betas(bool),
+    /// Restarts the app into the version that's ready.
+    Restart,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -886,20 +888,29 @@ fn updates(yours: &YoursFacts) -> Vec<Block> {
     let facts = yours.updates.unwrap_or(&without);
     let detail = match &facts.can {
         Can::Not(why) => why.clone(),
+        // (It restarts by itself at a quiet moment; from here it does now.)
+        Can::Update if facts.ready.is_some() => format!("Kuvo {} is ready. It opens once Kuvo restarts.", facts.ready.as_deref().unwrap_or_default()),
         // (A check, a download, or Sparkle's window waiting on you: its window says which.)
         Can::Update if facts.busy => "An update is under way.".to_owned(),
         // (Sparkle couldn't start: it said why once, in its own window.)
         Can::Update if !facts.can_check => "Kuvo can’t check for updates now.".to_owned(),
         Can::Update => crate::time::last_checked(facts.checked, yours.now),
     };
-    let control = if facts.updates() { Control::Buttons(vec![Push { label: "Check Now".into(), act: (facts.can_check || facts.busy).then_some(Act::Update(UpdateAct::Check)) }]) } else { Control::None };
+    let control = if !facts.updates() {
+        Control::None
+    } else if facts.automatic && facts.ready.is_some() {
+        Control::Buttons(vec![Push { label: "Restart".into(), act: Some(Act::Update(UpdateAct::Restart)) }])
+    } else {
+        Control::Buttons(vec![Push { label: "Check Now".into(), act: (facts.can_check || facts.busy).then_some(Act::Update(UpdateAct::Check)) }])
+    };
     let mut version = Row::new("row-version", format!("Kuvo {}", facts.version), detail, control);
     if crate::updates::is_beta(&facts.version) {
         version.badge = Some(("Beta".into(), BadgeTone::Quiet));
     }
+    version.notice = facts.notice.clone().map(|notice| (notice, Tone::Warning));
     let rows = vec![version];
     let mut blocks = vec![Block::Group("Version".into(), String::new(), rows)];
-    if facts.updates() {
+    if facts.updates() && !facts.automatic {
         let switch = |on: bool, act: fn(bool) -> UpdateAct| Control::Switch { on, act: Some(Act::Update(act(!on))) };
         let mut rows = vec![Row::new("row-update-checks", "Check for updates automatically", "Kuvo looks once a day, and tells you when there’s a new version.", switch(facts.checks, UpdateAct::Checks))];
         if let Some(downloads) = facts.downloads {

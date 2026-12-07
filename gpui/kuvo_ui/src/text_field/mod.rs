@@ -344,8 +344,30 @@ impl Focusable for TextField {
     }
 }
 
+/// Every field there is, so the one that has the keyboard can be found ([`written_in_focus`]).
+#[derive(Default)]
+struct Fields(Vec<gpui::WeakEntity<TextField>>, usize);
+
+impl gpui::Global for Fields {}
+
+/// Whether the field that has the keyboard in `window` holds words.
+pub fn written_in_focus(window: &Window, cx: &App) -> bool {
+    cx.try_global::<Fields>().is_some_and(|fields| fields.0.iter().filter_map(gpui::WeakEntity::upgrade).any(|field| {
+        let field = field.read(cx);
+        !field.content.trim().is_empty() && field.focus.is_focused(window)
+    }))
+}
+
 impl TextField {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let this = cx.weak_entity();
+        let fields = cx.default_global::<Fields>();
+        // (Those that are gone go now and then, not each time.)
+        if fields.0.len() >= fields.1 {
+            fields.0.retain(|field| field.upgrade().is_some());
+            fields.1 = 2 * fields.0.len() + 64;
+        }
+        fields.0.push(this);
         Self {
             focus: cx.focus_handle(),
             content: String::new(),

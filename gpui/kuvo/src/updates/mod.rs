@@ -3,12 +3,16 @@
 //! carries is offered to it as the app opens (`launch.rs`), and its version and updates are its
 //! own, under Settings › This Mac.
 //!
+//! On Windows and Linux the app's versions are its computer's own Kuvo's to put there
+//! (`installed.rs`), and the app restarts into one by itself (`crate::reopen`).
+//!
 //! An [`Updater`] says how this build updates itself; [`Updates`] holds it for the app, with the
 //! facts Settings › Updates and the app's menu are drawn from. On macOS that's Sparkle, in the
 //! bundle's `Contents/Frameworks` (`sparkle.rs`); a build without a feed (a `cargo run`, a copy
 //! built without one) doesn't update itself and says so. Another system plugs in its own
 //! `Updater` and keeps the same page.
 
+pub mod installed;
 #[cfg(target_os = "macos")]
 pub mod sparkle;
 
@@ -40,6 +44,12 @@ pub struct Facts {
     pub betas: bool,
     /// When it last looked (ms since 1970).
     pub checked: Option<f64>,
+    /// Its updates come by themselves with its computer's Kuvo: nothing about them is chosen here.
+    pub automatic: bool,
+    /// The newer version that opens once this app restarts, where one waits for that.
+    pub ready: Option<String>,
+    /// Why it isn't as new as it could be, in a sentence.
+    pub notice: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,7 +61,7 @@ pub enum Can {
 impl Facts {
     /// A build that doesn't update itself, and why.
     pub fn without(version: impl Into<String>, why: impl Into<String>) -> Facts {
-        Facts { version: version.into(), can: Can::Not(why.into()), can_check: false, busy: false, checks: false, downloads: None, betas: false, checked: None }
+        Facts { version: version.into(), can: Can::Not(why.into()), can_check: false, busy: false, checks: false, downloads: None, betas: false, checked: None, automatic: false, ready: None, notice: None }
     }
 
     pub fn updates(&self) -> bool {
@@ -92,6 +102,8 @@ pub trait Updater {
     fn set_checks(&self, on: bool);
     fn set_downloads(&self, on: bool);
     fn set_betas(&self, on: bool);
+    /// The app's window is drawn and reaches its computer's own Kuvo.
+    fn opened(&self, _kuvo: kuvo_box::BoxClient) {}
 }
 
 /// The one a build without a way to update itself has.
@@ -182,6 +194,18 @@ impl Updates {
         began
     }
 
+    /// The app is open, and reaches `kuvo`, its computer's own.
+    pub fn opened(&mut self, kuvo: kuvo_box::BoxClient, cx: &mut Context<Self>) {
+        self.updater.opened(kuvo);
+        self.refresh(cx);
+    }
+
+    /// This computer's Kuvo says that something about the app's version changed: it's asked what.
+    pub fn heard(&mut self, cx: &mut Context<Self>) {
+        self.updater.check_quietly();
+        self.refresh(cx);
+    }
+
     pub fn set_checks(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.facts.updates() {
             self.updater.set_checks(on);
@@ -222,6 +246,11 @@ pub fn start(cx: &mut App) -> Entity<Updates> {
             Err(why) => return Updates::install(Rc::new(Without { why }), None, cx),
         }
     }
+    #[cfg(not(target_os = "macos"))]
+    if std::env::current_exe().is_ok_and(|own| kuvo_installed_app::App::around(&own).is_some()) {
+        let (tell, changes) = async_channel::unbounded();
+        return Updates::install(Rc::new(installed::Installed::new(tell)), Some(changes), cx);
+    }
     #[allow(unreachable_code)]
     Updates::install(Rc::new(Without { why: NOT_THIS_BUILD.into() }), None, cx)
 }
@@ -242,8 +271,15 @@ pub mod stand_in {
     impl StandIn {
         /// One that updates itself, at `version`, last checked at `checked`.
         pub fn new(version: &str, checked: Option<f64>) -> StandIn {
-            let facts = Facts { version: version.into(), can: Can::Update, can_check: true, busy: false, checks: true, downloads: Some(false), betas: super::is_beta(version), checked };
+            let facts = Facts { version: version.into(), can: Can::Update, can_check: true, busy: false, checks: true, downloads: Some(false), betas: super::is_beta(version), checked, automatic: false, ready: None, notice: None };
             StandIn { facts: RefCell::new(facts), asked: RefCell::new(Vec::new()) }
+        }
+
+        /// One of Windows' or Linux's, whose updates its computer's Kuvo does.
+        pub fn installed(version: &str, checked: Option<f64>) -> StandIn {
+            let this = StandIn::new(version, checked);
+            this.facts.replace_with(|facts| Facts { downloads: None, automatic: true, ..facts.clone() });
+            this
         }
 
         fn said(&self, what: &str, on: bool) {

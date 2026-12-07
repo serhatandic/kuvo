@@ -654,7 +654,7 @@ impl SkillEditorView {
     }
 
     fn import_file(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        let picked = crate::overlay::picking(cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None }));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };

@@ -100,6 +100,11 @@ pub struct Home {
     /// `RESTORE_WAITS_AT_MOST`, as the computer shown last time is.
     opening: Option<Open>,
     _opening: Option<Task<()>>,
+    /// When the window was last used: a key, a click, a scroll or the pointer moved in it.
+    used: std::rc::Rc<std::cell::Cell<std::time::Instant>>,
+    /// Waiting for a quiet moment to restart into the version that's ready.
+    _restarts: Option<Task<()>>,
+    _restart_follows: Vec<Subscription>,
 }
 
 /// How long the window waits for your computers' list before it opens on the nearest instead
@@ -108,6 +113,23 @@ const RESTORE_WAITS_AT_MOST: Duration = Duration::from_secs(3);
 
 /// The usage note's time is counted in these steps.
 const USAGE_NOTE_TICK: Duration = Duration::from_secs(1);
+
+/// How long the window in front isn't used before the app restarts into a version that's ready.
+pub const QUIET: Duration = Duration::from_secs(60);
+/// How often it's looked at whether it's a quiet moment, while a version waits for one.
+const QUIET_LOOKS: Duration = Duration::from_secs(5);
+
+/// Restarts the app into the version that's ready, asked for (Settings › Updates): where it was, with
+/// what's written in its composers.
+pub fn restart_now(cx: &mut App) {
+    for window in cx.windows() {
+        let home = window.downcast::<Home>().and_then(|window| window.entity(cx).ok()).or_else(|| window.downcast::<crate::launch::Launch>()?.read(cx).ok()?.home().cloned());
+        if let Some(home) = home {
+            window.update(cx, |_, window, cx| home.update(cx, |home, cx| home.restart(window, cx))).ok();
+            return;
+        }
+    }
+}
 
 /// How often this computer's box is asked again whether it's in the menu bar, while it hasn't said.
 const MENU_BAR_ASKED_EVERY: Duration = Duration::from_secs(30);
@@ -147,7 +169,7 @@ impl Home {
                 let _ = home.update(cx, |home, cx| home.notifier.update(cx, |notifier, cx| notifier.clicked(&response.tag, cx)));
             });
         }
-        let mut home = Home { boxes: boxes.clone(), live, workspaces: HashMap::new(), made: HashMap::new(), shown: shown.clone(), now: None, notifier, _watch: None, _notifier: opens, in_menu_bar: None, app_checked: None, _menu_bar: None, quit_note: None, focused_before: None, usage_note_due: false, usage_note_words: None, usage_note_list: None, usage_note_drawn: false, usage_note_hovered: false, usage_note_left: Duration::ZERO, _usage_note: None, _usage_clock: None, _usage_waits: None, box_version: None, usage_follows: false, usage_asking: false, usage_asked_on: None, usage_answered_on: None, usage_before_note: false, usage_settled: false, restoring: None, window_handle: window.window_handle(), _restoring: None, opening: None, _opening: None };
+        let mut home = Home { boxes: boxes.clone(), live, workspaces: HashMap::new(), made: HashMap::new(), shown: shown.clone(), now: None, notifier, _watch: None, _notifier: opens, in_menu_bar: None, app_checked: None, _menu_bar: None, quit_note: None, focused_before: None, usage_note_due: false, usage_note_words: None, usage_note_list: None, usage_note_drawn: false, usage_note_hovered: false, usage_note_left: Duration::ZERO, _usage_note: None, _usage_clock: None, _usage_waits: None, box_version: None, usage_follows: false, usage_asking: false, usage_asked_on: None, usage_answered_on: None, usage_before_note: false, usage_settled: false, restoring: None, window_handle: window.window_handle(), _restoring: None, opening: None, _opening: None, used: std::rc::Rc::new(std::cell::Cell::new(cx.background_executor().now())), _restarts: None, _restart_follows: Vec::new() };
         home.make(&shown, first, window, cx);
         // The computer shown last time, where it isn't this one: once the list says it's reached.
         // (Only with no box on this computer: otherwise the window is all of them.)
@@ -200,11 +222,90 @@ impl Home {
             }));
         }
         home.rows_changed(cx);
+        home.follow_restarts(window, cx);
         home
     }
 
     pub fn boxes(&self) -> &Boxes {
         &self.boxes
+    }
+
+    // MARK: Restarting into a version that's ready
+
+    /// Tells this computer's Kuvo that the app is open, once this window is drawn; and restarts at a
+    /// quiet moment where a newer version waits for that (an installed app's, on Windows and Linux).
+    fn follow_restarts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(updates) = crate::updates::Updates::get(cx) else { return };
+        if self.live
+            && let Some(nearest) = self.boxes.nearest()
+        {
+            let updates = updates.clone();
+            window.on_next_frame(move |window, _| {
+                // (The frame after this one: this one is drawn by then.)
+                window.on_next_frame(move |_, cx| updates.update(cx, |updates, cx| updates.opened(nearest, cx)));
+            });
+        }
+        let Some(restarts) = cx.try_global::<crate::reopen::Restarts>().cloned() else { return };
+        // (What was written before it restarted goes back where it was.)
+        if let Some(reopened) = &restarts.reopened {
+            self.workspace().clone().update(cx, |workspace, cx| workspace.written_before(reopened.written.clone(), cx));
+        }
+        let tried = restarts.reopened.map(|reopened| reopened.into);
+        let used = self.used.clone();
+        let keys = cx.observe_keystrokes(move |_, _, _, cx| used.set(cx.background_executor().now()));
+        let follows = cx.observe_in(&updates, window, move |this, updates, window, cx| this.wait_for_quiet(updates.read(cx).facts().ready.clone(), tried.as_deref(), window, cx));
+        self._restart_follows = vec![keys, follows];
+    }
+
+    /// Waits for a quiet moment, while `ready` waits for the app to restart; not again by itself for one
+    /// it just `tried` and came back from.
+    fn wait_for_quiet(&mut self, ready: Option<String>, tried: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        if ready.is_none() || ready.as_deref() == tried {
+            self._restarts = None;
+            return;
+        }
+        if self._restarts.is_some() {
+            return;
+        }
+        self._restarts = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut pointer = None;
+            loop {
+                cx.background_executor().timer(QUIET_LOOKS).await;
+                let goes_on = this.update_in(cx, |this, window, cx| {
+                    // (The pointer that moved was somebody's; where it rests is nobody's.)
+                    let at = window.mouse_position();
+                    if pointer.replace(at).is_some_and(|before| before != at) && window.is_window_active() {
+                        this.used.set(cx.background_executor().now());
+                    }
+                    !(this.is_quiet(window, cx) && this.restart(window, cx))
+                });
+                if !goes_on.unwrap_or(false) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Whether the app can go and come back with nobody noticing: it isn't in front, or wasn't used for a
+    /// minute; nothing asks for an answer; and nothing is written that isn't sent, or on its way.
+    pub fn is_quiet(&self, window: &Window, cx: &App) -> bool {
+        let unused = !window.is_window_active() || cx.background_executor().now().duration_since(self.used.get()) >= QUIET;
+        unused && !crate::overlay::is_shown() && !cx.has_active_drag() && !crate::composer::anything_unsent(window, cx) && !kuvo_ui::text_field::written_in_focus(window, cx)
+    }
+
+    /// Goes, to come back as the version that's ready. Whether it does.
+    fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(restarts) = cx.try_global::<crate::reopen::Restarts>().cloned() else { return false };
+        let Some(into) = crate::updates::Updates::get(cx).and_then(|updates| updates.read(cx).facts().ready.clone()) else { return false };
+        let mut noted = crate::reopen::Reopened::new(into, window.is_window_active(), Some(crate::reopen::Placed::of(window.window_bounds())));
+        noted.written = self.workspace().read(cx).written(cx);
+        match (restarts.go)(&noted, cx) {
+            Ok(()) => true,
+            Err(why) => {
+                eprintln!("{why}");
+                false
+            }
+        }
     }
 
     /// Asks this computer's own box whether it shows in the menu bar (off the window's thread for
@@ -643,6 +744,13 @@ impl Home {
         // now, in the background (Sparkle installs it as you set it), once for each version.
         if self.live {
             let said = self.boxes.rows().into_iter().find(|row| row.computer.here).and_then(|row| row.computer.app_check.clone());
+            // (On Windows and Linux: the version the app is to restart into, or that none waits any more.)
+            if cfg!(not(target_os = "macos")) && said != self.app_checked {
+                self.app_checked = said.clone();
+                if let Some(updates) = crate::updates::Updates::get(cx) {
+                    updates.update(cx, |updates, cx| updates.heard(cx));
+                }
+            }
             if let Some(version) = crate::updates::app_check_due(said.as_deref(), self.app_checked.as_deref()).map(str::to_owned)
                 && let Some(updates) = crate::updates::Updates::get(cx)
                 && updates.update(cx, |updates, cx| updates.check_quietly(cx))
@@ -777,7 +885,24 @@ impl Render for Home {
             // (Quit meanwhile: its note, over it.)
             return div().debug_selector(|| "window-restoring".into()).relative().size_full().bg(cx.theme().colors.background).children(note).into_any_element();
         }
-        div().relative().size_full().child(self.workspace().clone()).children(usage_note).children(note).into_any_element()
+        div().relative().size_full().child(self.workspace().clone()).children(usage_note).children(note).child(self.hears_use()).into_any_element()
+    }
+}
+
+impl Home {
+    /// Notes each click and scroll in the window, before what they're for gets them.
+    fn hears_use(&self) -> impl IntoElement {
+        let used = self.used.clone();
+        gpui::canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                let scrolled = used.clone();
+                window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, _, cx| if phase.capture() { used.set(cx.background_executor().now()) });
+                window.on_mouse_event(move |_: &gpui::ScrollEvent, phase, _, cx| if phase.capture() { scrolled.set(cx.background_executor().now()) });
+            },
+        )
+        .absolute()
+        .size_0()
     }
 }
 

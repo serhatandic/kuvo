@@ -76,7 +76,7 @@ pub fn export(client: BoxClient, id: String, file_name: String, again: bool, cx:
     if again && let Some(path) = Exports::get(cx).last.get(&id).cloned() {
         return write(client, id, path, cx);
     }
-    let picked = cx.prompt_for_new_path(&downloads(), Some(&file_name));
+    let picked = crate::overlay::picking(cx.prompt_for_new_path(&downloads(), Some(&file_name)));
     cx.spawn(async move |cx| {
         let Ok(Ok(Some(path))) = picked.await else { return };
         cx.update(|cx| write(client, id, path, cx));

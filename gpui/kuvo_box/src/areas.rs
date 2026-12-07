@@ -869,6 +869,39 @@ pub struct SetupUpdate {
     pub behind_reasons: std::collections::HashMap<String, String>,
 }
 
+/// An installed app as its computer's box updates it (`kuvo/box/app`, `update`).
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct AppUpdate {
+    /// The version that opens.
+    pub installed: String,
+    /// That version, where the app that's open is an older one.
+    #[serde(default)]
+    pub waiting: Option<AppWaiting>,
+    /// Why the app isn't as new as it could be, in the box's words.
+    #[serde(default)]
+    pub said: Option<String>,
+    /// When its computer last looked for a release (ms).
+    #[serde(default)]
+    pub checked: Option<f64>,
+    /// It looks for one, or makes one ready.
+    #[serde(default)]
+    pub busy: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct AppWaiting {
+    pub version: String,
+    /// Since when (ms).
+    #[serde(default)]
+    pub since: f64,
+}
+
+#[derive(Deserialize)]
+struct AppStands {
+    #[serde(default)]
+    update: Option<AppUpdate>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 pub struct NamedComputer {
     pub key: String,
@@ -1508,6 +1541,17 @@ impl BoxClient {
         } else {
             Err(Error::Refused(crate::error::Refusal::from_answer(response.status, &response.body)))
         }
+    }
+
+    /// How this computer's installed app stands, where its box updates it (Windows and Linux).
+    pub fn app_update(&self) -> Result<Option<AppUpdate>> {
+        self.get::<AppStands>("kuvo/box/app").map(|stands| stands.update)
+    }
+
+    /// Tells this computer's box that its installed app is open, as `version` and process `id`, its window
+    /// drawn; how it stands.
+    pub fn app_opened(&self, version: &str, id: u32) -> Result<Option<AppUpdate>> {
+        self.value::<AppStands>(&Request::post("kuvo/box/app", serde_json::json!({ "version": version, "process": id }))).map(|stands| stands.update)
     }
 
     /// How many things wait on you in each area across your computers.
