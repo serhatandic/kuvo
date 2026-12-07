@@ -451,8 +451,16 @@ async fn a_running_conversations_next_turn_hears_the_changed_work_queue_preferen
     kuvo_store::queue_preferences::write(&case.root, true).unwrap();
     case.send(&id, "third", Delivery::Steer).await;
     case.settled(&id, 3).await;
+    // The setup-wide switch, turned off on the main and kept here.
+    kuvo_store::queue_preferences::write_use_work_queue(&case.root, false).unwrap();
+    case.send(&id, "fourth", Delivery::Steer).await;
+    case.settled(&id, 4).await;
     let instructions = case.with(|script| script.instructions.clone());
-    assert_eq!(instructions.len(), 3);
+    assert_eq!(instructions.len(), 4);
+    assert!(instructions[3].contains(
+        "The user has turned off the Work Queue. Use it only when the user asks you to."
+    ));
+    assert!(!instructions[3].contains("The Work Queue is shown on this computer."));
     assert!(instructions[0].contains("The Work Queue is shown on this computer."));
     assert!(instructions[1].contains(
         "The user has hidden the Work Queue on this computer. Use it only when the user asks you to."

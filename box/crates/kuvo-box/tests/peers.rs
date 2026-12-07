@@ -4440,7 +4440,9 @@ async fn hidden_work_queue_stops_encouraging_agents_to_use_it() {
     );
     let (status, shown) = request(&record, "GET", tools, None, false).await;
     assert_eq!(status, 200);
-    assert!(shown["instructions"].as_str().unwrap().contains("Keep work items"));
+    // What an agent is told of the Work Queue comes with each turn's instructions, so a
+    // running agent hears a change (kuvo_agents' inbox tests); the tools carry none.
+    assert_eq!(shown["instructions"], "");
     let (status, info) = request(&record, "GET", "kuvo/info", None, true).await;
     assert_eq!(status, 200);
     assert!(info["features"].as_array().unwrap().contains(&json!("work-queue.preferences")));
@@ -4452,16 +4454,8 @@ async fn hidden_work_queue_stops_encouraging_agents_to_use_it() {
     );
     let (status, offered) = request(&record, "GET", tools, None, false).await;
     assert_eq!(status, 200);
-    assert_eq!(offered["instructions"], " The user has hidden the Work Queue on this computer. Use it only when the user asks you to.");
-    let offered_tools = offered["tools"].as_array().unwrap();
-    assert_eq!(offered_tools.len(), shown["tools"].as_array().unwrap().len());
-    for tool in offered_tools {
-        if tool["name"] == "queue_use" {
-            assert!(tool["description"].as_str().unwrap().contains("Use only when the user asks to change this conversation's Work Queue preference"), "{tool}");
-        } else {
-            assert!(tool["description"].as_str().unwrap().contains("only when the user asks"), "{tool}");
-        }
-    }
+    assert_eq!(offered["instructions"], "");
+    assert_only_when_asked(&shown, &offered);
     // An agent may read the tool catalog, but cannot change the app's preference.
     assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":true})), false).await.0, 403);
     box_process.kill().await.unwrap();
@@ -4480,6 +4474,22 @@ async fn hidden_work_queue_stops_encouraging_agents_to_use_it() {
     assert_eq!(request(&record, "GET", tools, None, false).await, (200, shown));
 }
 
+/// The same tools, each but queue_use (which the user asks for) offered only when the user asks.
+fn assert_only_when_asked(shown: &Value, offered: &Value) {
+    let (shown, offered) = (shown["tools"].as_array().unwrap(), offered["tools"].as_array().unwrap());
+    assert_eq!(offered.len(), shown.len());
+    for (shown, offered) in shown.iter().zip(offered) {
+        let mut expected = shown.clone();
+        if shown["name"] != "queue_use" {
+            expected["description"] = format!(
+                "Use only when the user asks you to use the Work Queue. {}",
+                shown["description"].as_str().unwrap()
+            ).into();
+        }
+        assert_eq!(offered, &expected);
+    }
+}
+
 // Turning off the setup-wide preference does not hide the queue, and survives restart.
 #[tokio::test]
 async fn disabled_work_queue_stops_encouraging_agents_without_hiding_the_queue() {
@@ -4487,15 +4497,20 @@ async fn disabled_work_queue_stops_encouraging_agents_without_hiding_the_queue()
     let home = scratch.path().join("home");
     let (mut process, record) = start(&home).await;
     let preference = "kuvo/work-queue/preferences";
+    let tools = "kuvo/work-queue/tools";
+    let (status, shown) = request(&record, "GET", tools, None, false).await;
+    assert_eq!(status, 200);
     assert_eq!(request(&record, "PATCH", preference, Some(json!({"useWorkQueue":false})), true).await,
                (200, json!({"visible":true,"useWorkQueue":false})));
-    let (status, offered) = request(&record, "GET", "kuvo/work-queue/tools", None, false).await;
+    let (status, offered) = request(&record, "GET", tools, None, false).await;
     assert_eq!(status, 200);
-    assert_eq!(offered["instructions"], " The user has turned off the Work Queue. Use it only when the user asks you to.");
+    assert_eq!(offered["instructions"], "");
+    assert_only_when_asked(&shown, &offered);
     process.kill().await.unwrap();
     let (_process, record) = start(&home).await;
     assert_eq!(request(&record, "GET", preference, None, true).await,
                (200, json!({"visible":true,"useWorkQueue":false})));
+    assert_eq!(request(&record, "GET", tools, None, false).await, (200, offered));
     assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":false})), true).await,
                (200, json!({"visible":false,"useWorkQueue":false})));
     assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":true})), true).await,
