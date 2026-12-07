@@ -308,7 +308,8 @@ function prepareWindowsFixtureHome(home, env) {
 $ErrorActionPreference = 'Stop'
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $acl = [Security.AccessControl.DirectorySecurity]::new()
-$acl.SetSecurityDescriptorSddlForm("O:$($sid.Value)D:P(A;OICI;FA;;;$($sid.Value))")
+# (Its owner and who may use it, and not what's audited, which only an administrator sets.)
+$acl.SetSecurityDescriptorSddlForm("O:$($sid.Value)D:P(A;OICI;FA;;;$($sid.Value))", 'Owner, Access')
 [IO.Directory]::SetAccessControl($env:KUVO_FIXTURE_HOME, $acl)
 `;
   const powershell = path.join(env.SystemRoot ?? env.WINDIR, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
