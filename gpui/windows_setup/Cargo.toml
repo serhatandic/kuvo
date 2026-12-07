@@ -8,7 +8,7 @@ publish.workspace = true
 
 # No GPUI: the setup opens at once and stays small beside the app it carries.
 [dependencies]
-kuvo_windows_app = { path = "../../box/crates/kuvo_windows_app" }
+kuvo_installed_app = { path = "../../box/crates/kuvo_installed_app" }
 tar = { version = "0.4", default-features = false }
 zstd = { version = "0.13", default-features = false }
 

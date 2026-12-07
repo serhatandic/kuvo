@@ -34,6 +34,7 @@ pub use checks::*;
 
 const KIND: ComputerKind = ComputerKind::Machine;
 const NO_CODE: &str = "Enter the installer code shown on your device.";
+const EXPIRED: &str = "This installer code has expired. Get a new code from your setup.";
 const RETRY: &str = "Your main computer didn't finish adding this computer. Check that it’s online and run the installer again with the same code.";
 const OFFLINE: &str =
     "Couldn't connect to your setup's relay. Run the installer again with the same code.";
@@ -209,6 +210,42 @@ pub async fn join_ssh(home: &Home, name: String, input: &str) -> Result<Joined, 
     join_and_reinstall(home, name, input, true, None).await
 }
 
+/// Whether an enrollment here isn't finished, `adopted`: though this computer is a member already (what
+/// it brings, or the sign-ins it's given, didn't get through).
+pub fn unfinished(home: &std::path::Path, adopted: bool) -> bool {
+    let link: Option<Value> = Files::new(home.to_owned()).read(LINK).ok().flatten();
+    link.is_some_and(|link| {
+        let claim = &link["installerClaim"];
+        let waits = claim["activationPending"] == true && link["joinWork"].is_object() || claim["credentialsPending"] == true;
+        claim.is_object() && (if claim["adopted"] == true { waits } else { !adopted })
+    })
+}
+
+/// Joins the Kuvo whose data Remove Kuvo kept, with what it has. It left its setup then, or wasn't
+/// running to, and then leaves it now. It may have stopped before its main computer said it had heard so:
+/// that isn't waited for, as it's added again.
+pub async fn join_kept(home: &Home, name: String, input: &str) -> Result<Joined, Error> {
+    let files = Files::new(home.root().to_owned());
+    if crate::leaving::kept_whole(home.root()) {
+        if crate::leaving::in_a_setup(home.root()) {
+            let previous: Option<Value> = files.read(LINK)?;
+            let before: Link = serde_json::from_value(previous.clone().unwrap_or_default()).map_err(|_| Error::Invalid("installer link"))?;
+            let released = crate::actor::released(&files, &before, KIND)?;
+            SavedLink { files: &files, previous }.write(&released)?;
+        }
+        crate::leaving::note_joining(home.root())?;
+    }
+    let previous: Option<Value> = files.read(LINK)?;
+    if let Some(value) = &previous
+        && value["localUnlink"]["completed"] == true
+    {
+        let mut link: Link = serde_json::from_value(value.clone()).map_err(|_| Error::Invalid("installer link"))?;
+        link.extra.shift_remove("localUnlink");
+        SavedLink { files: &files, previous }.write(&link)?;
+    }
+    join(home, name, input).await
+}
+
 /// Join a fresh rental using the computer key that was bound to its broker claim.
 /// This is only the identity of the computer, not an account/provider bearer.
 pub async fn join_rental(home: &Home, name: String, input: &str, expected_setup: &str, key: [u8; 32]) -> Result<Joined, Error> {
@@ -235,6 +272,16 @@ async fn join_and_reinstall(
 
 pub fn validate_join_code(input: &str) -> Result<(), Error> {
     read_join_code(input).map(|_| ())
+}
+
+/// The same before an install makes anything, for a code whose time is over too. `claimed`: it may be
+/// this computer's already, from an install that wasn't finished, and then its time doesn't count.
+pub fn check_join_code(input: &str, claimed: bool) -> Result<(), Error> {
+    let (code, _) = read_join_code(input)?;
+    if !claimed && code.expires <= lease::wall() {
+        return Err(refused(EXPIRED));
+    }
+    Ok(())
 }
 
 fn read_join_code(input: &str) -> Result<(Code, Host), Error> {

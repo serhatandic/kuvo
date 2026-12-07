@@ -1,6 +1,6 @@
 [package]
-name = "kuvo_windows_app"
-description = "Kuvo's app as it's installed on Windows: its folder, the version it opens, what Windows knows of it, and taking all of it away"
+name = "kuvo_installed_app"
+description = "Kuvo's app as it's installed on Windows and Linux: its folder, the version it opens, what the system knows of it, and taking all of it away"
 version.workspace = true
 edition.workspace = true
 license-file.workspace = true
@@ -11,6 +11,9 @@ workspace = true
 
 # Small on purpose: the setup program and the launcher are built from it, beside the box and the app.
 [dependencies]
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

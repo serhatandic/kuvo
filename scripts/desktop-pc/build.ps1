@@ -8,6 +8,11 @@ $timer = [Diagnostics.Stopwatch]::StartNew()
 if ($Target -like 'linux-*') {
     $unixBase = (& wsl.exe -d Ubuntu-kuvo-build -u kuvo -- wslpath -u ($base.Replace('\','/'))).Trim()
     if ($LASTEXITCODE -ne 0) { throw 'Cannot reach Ubuntu-kuvo-build' }
+    if ($Target -eq 'linux-arm64') {
+        # The other processor's compiler and libraries, in this distro alone.
+        & wsl.exe -d Ubuntu-kuvo-build -u root -- bash "$unixBase/setup-linux-arm64.sh"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
     & wsl.exe -d Ubuntu-kuvo-build -u kuvo -- bash "$unixBase/build-linux.sh" $unixBase $Target $Commit $Clean $Version
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } else {

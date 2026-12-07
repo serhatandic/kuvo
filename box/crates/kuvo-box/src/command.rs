@@ -109,6 +109,10 @@ pub enum InstallVerb {
     Hold,
     /// `new` that joins a setup with the installer code on stdin before its keeper starts.
     Join,
+    /// The installer run again on a computer that has Kuvo: put right, started, and asked to look for
+    /// an update.
+    #[cfg(target_os = "linux")]
+    Again,
 }
 
 #[derive(Debug)]
@@ -175,6 +179,12 @@ pub enum Command<'a> {
         source: &'a OsString,
         name: &'a OsString,
     },
+    /// The desktop app put here from an unpacked release (`install-app <release> [--older]`).
+    #[cfg(target_os = "linux")]
+    InstallApp { release: &'a OsString, older: bool },
+    /// Kuvo's uninstall in a terminal (`uninstall-linux [--keep-data | --all-data]`).
+    #[cfg(target_os = "linux")]
+    UninstallLinux(Option<kuvo_setup::leaving::Choice>),
     /// Kuvo's uninstall on this PC, where the Kuvo it has isn't running to be asked
     /// (`uninstall-windows describe|keep|all <root> [<worktrees>]`, `… ended <root> keep|all`).
     #[cfg(windows)]
@@ -224,6 +234,8 @@ pub const INSTALL_STATUS_USAGE: &str =
 #[cfg(windows)]
 const UNINSTALL_WINDOWS_USAGE: &str =
     "usage: kuvo-box uninstall-windows describe|keep|all <root> [<worktrees whose changes go>], or ended <root> keep|all";
+#[cfg(target_os = "linux")]
+const UNINSTALL_LINUX_USAGE: &str = "Say --keep-data or --all-data after --uninstall, or neither to be asked.";
 const UNINSTALL_USAGE: &str = "Usage: kuvo-box uninstall [--check]";
 const HERE_USAGE: &str = "usage: kuvo-box here [<root>]";
 
@@ -263,6 +275,17 @@ impl<'a> Command<'a> {
             [Some("install-released-machine-member"), _] => {
                 Ok(Self::InstallReleasedMember { identity: &args[1] })
             }
+            #[cfg(target_os = "linux")]
+            [Some("install-app"), _] => Ok(Self::InstallApp { release: &args[1], older: false }),
+            #[cfg(target_os = "linux")]
+            [Some("install-app"), _, Some("--older")] => Ok(Self::InstallApp { release: &args[1], older: true }),
+            #[cfg(target_os = "linux")]
+            [Some("uninstall-linux"), rest @ ..] => match rest {
+                [] => Ok(Self::UninstallLinux(None)),
+                [Some("--keep-data")] => Ok(Self::UninstallLinux(Some(kuvo_setup::leaving::Choice::Keep))),
+                [Some("--all-data")] => Ok(Self::UninstallLinux(Some(kuvo_setup::leaving::Choice::All))),
+                _ => Err(Refusal::Usage(UNINSTALL_LINUX_USAGE)),
+            },
             #[cfg(windows)]
             [Some("uninstall-windows"), Some(asked), _, rest @ ..] if rest.len() < 2 => {
                 use crate::uninstall_windows::Asked;
@@ -293,6 +316,8 @@ impl<'a> Command<'a> {
                     "new" => InstallVerb::New,
                     "hold" => InstallVerb::Hold,
                     "join" => InstallVerb::Join,
+                    #[cfg(target_os = "linux")]
+                    "again" => InstallVerb::Again,
                     _ => return Err(Refusal::Plain(USAGE.into())),
                 },
                 source: &args[2],

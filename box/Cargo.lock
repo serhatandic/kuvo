@@ -1432,6 +1432,7 @@ dependencies = [
  "jiff",
  "kuvo_agents",
  "kuvo_engine",
+ "kuvo_installed_app",
  "kuvo_keeper",
  "kuvo_move",
  "kuvo_os",
@@ -1525,6 +1526,15 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "url",
+]
+
+[[package]]
+name = "kuvo_installed_app"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+ "windows",
 ]
 
 [[package]]
@@ -1762,6 +1772,7 @@ dependencies = [
  "http",
  "jiff",
  "kuvo_agents",
+ "kuvo_installed_app",
  "kuvo_keeper",
  "kuvo_os",
  "kuvo_peers",
@@ -1769,7 +1780,6 @@ dependencies = [
  "kuvo_server",
  "kuvo_store",
  "kuvo_telemetry",
- "kuvo_windows_app",
  "kuvo_wire",
  "libc",
  "percent-encoding",
@@ -1822,14 +1832,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
-]
-
-[[package]]
-name = "kuvo_windows_app"
-version = "0.1.0"
-dependencies = [
- "tempfile",
- "windows",
 ]
 
 [[package]]

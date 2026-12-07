@@ -27,7 +27,7 @@ pub fn run(home: &Home) -> Outcome {
     };
     // (Another that's at it already goes on, with its notes.)
     #[cfg(unix)]
-    let _removing = leaving::hold(home.root())?;
+    let removing = hold(home)?;
     #[cfg(unix)]
     let keeper = shell_kept::here(home).then(|| shell_kept::keeper(home));
     let result = remove(home, &job);
@@ -45,6 +45,14 @@ pub fn run(home: &Home) -> Outcome {
                 eprintln!("Stopping Kuvo’s keeper: {error}");
             }
             println!("{}", serde_json::to_string(&report)?);
+            // (It's removed: what waits for that goes on, and so does a new install.)
+            #[cfg(unix)]
+            {
+                drop(removing);
+                let places = Places::for_account()?;
+                places.after_the_app(job.choice)?;
+                places.forget_noted();
+            }
             Ok(ExitCode::SUCCESS)
         }
         Err(error) => {
@@ -59,6 +67,10 @@ pub fn run(home: &Home) -> Outcome {
             {
                 eprintln!("Starting Kuvo again: {error}");
             }
+            #[cfg(unix)]
+            if !startable {
+                Places::for_account()?.forget_noted();
+            }
             #[cfg(not(unix))]
             let _ = startable;
             Ok(ExitCode::FAILURE)
@@ -66,12 +78,26 @@ pub fn run(home: &Home) -> Outcome {
     }
 }
 
+/// The removal's mark, held. (Whoever looks whether one is under way holds it for a moment.)
+#[cfg(unix)]
+fn hold(home: &Home) -> io::Result<std::fs::File> {
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        match leaving::hold(home.root()) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+            held => return held,
+        }
+    }
+}
+
 fn remove(home: &Home, job: &Job) -> io::Result<leaving::Report> {
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut places = Places::for_home(home.root())?;
-    // (Windows: no setup puts the app back while it's being taken away.)
+    // (No install puts the app back while it's being taken away.)
     #[cfg(windows)]
     let _changing = places.changing();
+    #[cfg(unix)]
+    let _changing = places.changing()?;
     // (The resident answers its client first, then goes when the keeper is told.)
     wait_gone(job.after, Duration::from_secs(5));
     #[cfg(unix)]
@@ -100,6 +126,7 @@ fn stop(home: &Home, _keeper_waits: bool) -> io::Result<()> {
     if _keeper_waits {
         shell_kept::mark_off(home)?;
         stop_resident(home);
+        shell_kept::stop_repair(home, STOPPING)?;
         return Ok(());
     }
     if let Err(error) = crate::runtime()?.block_on(kuvo_keeper::execute(

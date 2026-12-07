@@ -54,6 +54,12 @@ fn main() {
     if arguments().first().is_some_and(|first| first == "--uninstall") {
         std::process::exit(uninstall());
     }
+    // Linux: this app's device key taken out of the keyring, as Kuvo is removed (the box asks for it:
+    // the key is the app's to reach), then it ends. 0 where it's gone.
+    #[cfg(target_os = "linux")]
+    if arguments().first().is_some_and(|first| first == "--forget-key") {
+        std::process::exit(forget_key());
+    }
     // Windows and Linux: one app for each Kuvo home. Opened again (or by a `kuvo-code://` link)
     // while it's open, this launch hands its links to the app already open, which comes to the
     // front, and ends here. (macOS keeps one app itself, and hands it its links.)
@@ -340,6 +346,20 @@ fn uninstall() -> i32 {
     kuvo::uninstall::run(&arguments, this, your_settings())
 }
 
+#[cfg(target_os = "linux")]
+fn forget_key() -> i32 {
+    let Some(home) = kuvo_box::place::home_folder() else { return 1 };
+    // (It's named after the home folder as that was written: through a link, maybe, or as it is.)
+    let real = home.canonicalize().ok().filter(|real| *real != home);
+    let forgotten = [Some(home), real].into_iter().flatten().all(|home| linux_keeper(&home, kuvo_box::install::REAL_ROOT, kuvo_box::install::REAL_APP).forget_kept());
+    i32::from(!forgotten)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_keeper(home: &std::path::Path, root: &str, app_id: &str) -> kuvo::keeper::LinuxKeeper {
+    kuvo::keeper::LinuxKeeper::new(format!("{app_id}.desktop:{}", home.join(root).display()), &kuvo::keeper::folder_of(home, root))
+}
+
 /// What it was asked to do: what follows its name, or a link alone where one opened it.
 fn arguments() -> Vec<String> {
     kuvo::link_handler::given(std::env::args().skip(1))
@@ -391,7 +411,7 @@ fn your_boxes(root: &str, app_id: &str) -> Result<(Boxes, BoxClient), String> {
     #[cfg(windows)]
     let keeper: Arc<dyn kuvo_box::link::Keeper> = Arc::new(kuvo::keeper::CredentialManager::new(format!("{app_id}.desktop:{}", home.join(root).display())));
     #[cfg(target_os = "linux")]
-    let keeper: Arc<dyn kuvo_box::link::Keeper> = Arc::new(kuvo::keeper::LinuxKeeper::new(format!("{app_id}.desktop:{}", home.join(root).display()), &kuvo::keeper::folder_of(&home, root)));
+    let keeper: Arc<dyn kuvo_box::link::Keeper> = Arc::new(linux_keeper(&home, root, app_id));
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     let keeper: Arc<dyn kuvo_box::link::Keeper> = Arc::new(kuvo::keeper::PrivateFile::new(kuvo::keeper::folder_of(&home, root).join("identity")));
     let (nearest, missing) = match found {

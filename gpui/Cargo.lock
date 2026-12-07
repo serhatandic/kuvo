@@ -3166,9 +3166,9 @@ dependencies = [
  "image",
  "kuvo",
  "kuvo_box",
+ "kuvo_installed_app",
  "kuvo_protocol",
  "kuvo_ui",
- "kuvo_windows_app",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -3224,6 +3224,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kuvo_installed_app"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "kuvo_os"
 version = "0.1.0"
 dependencies = [
@@ -3275,18 +3283,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "kuvo_windows_app"
-version = "0.1.0"
-dependencies = [
- "windows 0.62.2",
-]
-
-[[package]]
 name = "kuvo_windows_setup"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
- "kuvo_windows_app",
+ "kuvo_installed_app",
  "tar",
  "tempfile",
  "windows 0.62.2",

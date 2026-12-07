@@ -128,6 +128,21 @@ impl LinuxKeeper {
     fn attributes(&self) -> [(&str, &str); 2] {
         [("application", self.service.as_str()), ("account", "link-identity")]
     }
+
+    /// Forgets the key; whether the keyring was asked, and has none of it now.
+    pub fn forget_kept(&self) -> bool {
+        self.file.forget();
+        smol::block_on(async {
+            let Ok(service) = oo7::dbus::Service::new().await else { return false };
+            let Ok(collection) = service.default_collection().await else { return false };
+            let Ok(items) = collection.search_items(&self.attributes()).await else { return false };
+            for item in items {
+                if item.unlock(None).await.is_err() || item.delete(None).await.is_err() { return false; }
+            }
+            self.marker.forget();
+            true
+        })
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -167,16 +182,7 @@ impl Keeper for LinuxKeeper {
     }
 
     fn forget(&self) {
-        self.file.forget();
-        smol::block_on(async {
-            let Ok(service) = oo7::dbus::Service::new().await else { return };
-            let Ok(collection) = service.default_collection().await else { return };
-            let Ok(items) = collection.search_items(&self.attributes()).await else { return };
-            for item in items {
-                if item.unlock(None).await.is_err() || item.delete(None).await.is_err() { return; }
-            }
-            self.marker.forget();
-        });
+        self.forget_kept();
     }
 }
 

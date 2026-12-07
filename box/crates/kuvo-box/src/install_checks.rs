@@ -28,16 +28,21 @@ pub fn regular(path: &Path, directory: bool) -> io::Result<()> {
 }
 
 #[cfg(unix)]
+pub async fn resident_answers(home: &Home) -> io::Result<bool> {
+    Ok(if let Some(bytes) = files::read(&home.run().join("serve.json"))?
+        && let Ok(record) = serde_json::from_slice::<kuvo_server::ServeRecord>(&bytes)
+    {
+        kuvo_keeper::resident_info(home.root(), record.pid).await?.is_some()
+    } else {
+        false
+    })
+}
+
+#[cfg(unix)]
 pub async fn wait_for_resident(home: &Home) -> io::Result<()> {
-    let file = home.run().join("serve.json");
     let listen = async {
         loop {
-            if let Some(bytes) = files::read(&file)?
-                && let Ok(record) = serde_json::from_slice::<kuvo_server::ServeRecord>(&bytes)
-                && kuvo_keeper::resident_info(home.root(), record.pid)
-                    .await?
-                    .is_some()
-            {
+            if resident_answers(home).await? {
                 return Ok(());
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -99,6 +104,7 @@ pub fn check_processes_stopped(home: &Home) -> io::Result<()> {
     ] {
         if let Some(pid) = process_pid(home, file)?
             && ProcessIdentity::read(pid)?.is_some()
+            && !kuvo_os::process::of_another_account(pid)
         {
             return Err(running());
         }

@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kuvo_windows_app::{
+use kuvo_installed_app::{
     App, PROGRAM,
     entry::{self, Entry},
     links, registry,

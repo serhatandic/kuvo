@@ -36,7 +36,7 @@ impl<'a> Payload<'a> {
         let mut words = std::str::from_utf8(&data[..end]).map_err(|_| wrong())?.split(' ');
         let (Some(KIND), Some(version), Some(bytes), None) = (words.next(), words.next(), words.next(), words.next()) else { return Err(wrong()) };
         let bytes = bytes.parse().map_err(|_| wrong())?;
-        if !kuvo_windows_app::version::valid(version) {
+        if !kuvo_installed_app::version::valid(version) {
             return Err(wrong());
         }
         Ok(Self { version, bytes, packed: &data[end + 1..] })
@@ -88,7 +88,7 @@ impl<'a> Payload<'a> {
 
 /// Packs a version's folder (`kuvo.exe`, `launcher.exe`, `box-release\…`) for the setup to carry.
 pub fn pack(version: &str, folder: &Path, mut to: impl Write) -> io::Result<()> {
-    if !kuvo_windows_app::version::valid(version) {
+    if !kuvo_installed_app::version::valid(version) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{version} isn’t a version")));
     }
     let mut files = Vec::new();

@@ -8,7 +8,7 @@
 fn main() {
     use std::{env, process::Command, time::Duration};
 
-    use kuvo_windows_app::{App, console, links};
+    use kuvo_installed_app::{App, console, links};
     use windows::{
         Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MESSAGEBOX_STYLE, MessageBoxW},
         core::{HSTRING, w},

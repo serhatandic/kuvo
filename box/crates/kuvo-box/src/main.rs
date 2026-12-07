@@ -1,6 +1,12 @@
 #[cfg(any(target_os = "linux", windows))]
 mod install_fresh;
 mod install_checks;
+#[cfg(target_os = "linux")]
+mod install_app;
+#[cfg(target_os = "linux")]
+mod linux_system;
+#[cfg(target_os = "linux")]
+mod uninstall_linux;
 #[cfg(target_os = "macos")]
 mod install_media;
 #[cfg(target_os = "macos")]
@@ -171,6 +177,10 @@ fn run() -> Outcome {
         } => Ok(install_released::run(source, identity, hold)),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Command::InstallReleasedMember { identity } => Ok(install_released::member(identity)),
+        #[cfg(target_os = "linux")]
+        Command::InstallApp { release, older } => Ok(install_app::run(release, older)),
+        #[cfg(target_os = "linux")]
+        Command::UninstallLinux(choice) => Ok(uninstall_linux::run(choice)),
         #[cfg(windows)]
         Command::UninstallWindows { asked, name } => Ok(uninstall_windows::run(asked, name)),
         #[cfg(windows)]
@@ -180,6 +190,26 @@ fn run() -> Outcome {
             Ok(install_fresh::run(verb, source, name))
         }
     }
+}
+
+/// Puts the selected release's files right, from what's kept here or the release feed.
+fn repair(home: &Home) -> io::Result<serde_json::Value> {
+    // Only a scratch home takes a test's key and feed.
+    let scratch = kuvo_keeper::prepare_command::is_scratch(home).unwrap_or(false);
+    let test = |name| std::env::var(name).ok().filter(|_| scratch);
+    let key = test("KUVO_TEST_RELEASE_KEY");
+    let key = kuvo_keeper::manifest::update_keys(key.as_deref());
+    // Each release's own files are under download/v<version>/: on GitHub, or under a
+    // test's stand-in for its releases, read first as the keeper does.
+    let feed = match (test("KUVO_TEST_RELEASES"), test("KUVO_TEST_RELEASE_FEED")) {
+        (Some(releases), _) => format!("{}/download", releases.trim_end_matches('/')),
+        (None, Some(feed)) => feed,
+        (None, None) => format!("{}/download", kuvo_keeper::updater::RELEASES),
+    };
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(kuvo_keeper::staging::repair_with_fetch(home, &key, &feed))
 }
 
 /// The home `KUVO_HOME` names, as it is.
@@ -289,22 +319,7 @@ fn at_home(command: AtHome<'_>) -> Outcome {
         AtHome::RemoveKuvo => removing::run(&home),
         AtHome::Uninstall { check } => uninstall(&home, check),
         AtHome::Repair => {
-            // Only a scratch home takes a test's key and feed.
-            let scratch = kuvo_keeper::prepare_command::is_scratch(&home).unwrap_or(false);
-            let test = |name| std::env::var(name).ok().filter(|_| scratch);
-            let key = test("KUVO_TEST_RELEASE_KEY");
-            let key = kuvo_keeper::manifest::update_keys(key.as_deref());
-            // Each release's own files are under download/v<version>/: on GitHub, or under a
-            // test's stand-in for its releases, read first as the keeper does.
-            let feed = match (test("KUVO_TEST_RELEASES"), test("KUVO_TEST_RELEASE_FEED")) {
-                (Some(releases), _) => format!("{}/download", releases.trim_end_matches('/')),
-                (None, Some(feed)) => feed,
-                (None, None) => format!("{}/download", kuvo_keeper::updater::RELEASES),
-            };
-            let result = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?
-                .block_on(kuvo_keeper::staging::repair_with_fetch(&home, &key, &feed))?;
+            let result = repair(&home)?;
             println!("{result}");
             Ok(ExitCode::SUCCESS)
         }

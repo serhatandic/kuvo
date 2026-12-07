@@ -717,7 +717,7 @@ keep)
     if rust_release; then
       # The signed Rust pack survives an older Mac's replacement of the
       # ordinary launcher, link and browser files.
-      if { [ "$round" -eq 0 ] || [ $((round % 240)) -eq 0 ] || { [ -f "$R/attached" ] && [ "$R/attached" -nt "$R/repair.pid" ]; } || [ -n "$(find "$R/attached" -mmin +1380 2>/dev/null)" ]; } &&
+      if [ ! -e "$R/off" ] && { [ "$round" -eq 0 ] || [ $((round % 240)) -eq 0 ] || { [ -f "$R/attached" ] && [ "$R/attached" -nt "$R/repair.pid" ]; } || [ -n "$(find "$R/attached" -mmin +1380 2>/dev/null)" ]; } &&
          ! worker_here "$(cat "$R/repair.pid" 2>/dev/null)" "$K/bin/kuvo-box repair"; then
         (environment; cd "$K"; rust_command repair --format-version 1) >"$R/repair.log" 2>&1 </dev/null &
         echo $! >"$R/repair.pid"

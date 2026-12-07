@@ -27,6 +27,8 @@ use serde_json::json;
 
 use crate::command::InstallVerb;
 
+#[cfg(target_os = "linux")]
+use crate::install_checks::resident_answers;
 #[cfg(unix)]
 use crate::install_checks::wait_for_resident;
 use crate::install_checks::{check_stopped, regular};
@@ -157,6 +159,10 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
             judgement.verb
         };
         let mut reply = json!({"verdict":verdict, "verb":suggested, "status":judgement.status});
+        // (What the Kuvo that's kept here is to your other computers.)
+        if !pending && verdict == Verdict::Fresh && kuvo_setup::leaving::resumes(home.root()) {
+            reply["kept"] = json!(kuvo_setup::leaving::kept(home.root()));
+        }
         super::install_wipe_offer(&mut reply, wipe.receipt());
         println!("{reply}");
         return Ok(0);
@@ -169,6 +175,15 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
             "status":judgement.status})
         );
         return Ok(1);
+    }
+    #[cfg(target_os = "linux")]
+    if verb == InstallVerb::Again {
+        return match verdict {
+            Verdict::Machine => again(&home, &profile, scratch),
+            Verdict::Fresh if !pending && kuvo_setup::leaving::resumes(home.root()) && kuvo_setup::leaving::kept(home.root()) != kuvo_setup::leaving::Kept::Alone => take_up_again(&home, &profile, scratch),
+            Verdict::Fresh => Ok(answer("refused", verdict, "Kuvo isn't set up on this computer yet.", 1)),
+            _ => Ok(refuse_new(verdict)),
+        };
     }
     if verdict != Verdict::Fresh {
         return Ok(refuse_new(verdict));
@@ -184,9 +199,23 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     if !pending && let Some(code) = running_refusal(&home)? {
         return Ok(code);
     }
-    // (A join begins a new Kuvo here; anything else goes on with the one whose data was kept.)
-    if !pending && verb == InstallVerb::New && kuvo_setup::leaving::resumes(home.root()) {
-        return take_up_again(&home, &profile, scratch);
+    // (An add over SSH begins a new Kuvo here; anything else goes on with the one whose data was kept.)
+    if !pending && kuvo_setup::leaving::resumes(home.root()) {
+        if verb == InstallVerb::New {
+            return take_up_again(&home, &profile, scratch);
+        }
+        #[cfg(target_os = "linux")]
+        if verb == InstallVerb::Join {
+            let code = super::read_installer_input(4098)?;
+            if let Err(error) = kuvo_setup::installer::check_join_code(&code, kuvo_setup::installer::unfinished(home.root(), false)) {
+                return Ok(answer("refused", Verdict::Fresh, &error.to_string(), 1));
+            }
+            let name = hostname::get()?.to_string_lossy().into_owned();
+            let runtime = super::runtime()?;
+            runtime.block_on(kuvo_setup::installer::join_kept(&home, name, &code))?;
+            runtime.shutdown_background();
+            return take_up_again(&home, &profile, scratch);
+        }
     }
     let envelope = staging::read_release(&source.join("boxes.json"), staging::MAX_ENVELOPE)?;
     let signed = SignedRelease::verify(&envelope, &key)?;
@@ -215,11 +244,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     let staged = Home::new(install.join(STAGED))?;
     regular(staged.root(), true)?;
     let saved = Attempt::read(&marker)?;
-    if let Some(attempt) = &saved {
-        if attempt.selection != selected.to_string() {
-            return Err(io::Error::other("A different installation is still pending.").into());
-        }
-    } else {
+    if saved.is_none() {
         let verdict = install::judge(&home, None, PLATFORM, None)?.verdict;
         if verdict != Verdict::Fresh {
             return Ok(refuse_new(verdict));
@@ -232,7 +257,13 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     let code = (verb == InstallVerb::Join)
         .then(|| super::read_installer_input(4098))
         .transpose()?;
-    let mut attempt = prepare(&home, &staged, &marker, &signed, source, &envelope, saved)?;
+    // (One that can't be right makes nothing. A pending install's may be past its time: it's claimed.)
+    if let Some(code) = &code
+        && let Err(error) = kuvo_setup::installer::check_join_code(code, saved.is_some())
+    {
+        return Ok(answer("refused", Verdict::Fresh, &error.to_string(), 1));
+    }
+    let mut attempt = prepare(&home, &staged, &marker, &signed, source, &envelope, saved, &selected)?;
     if verb == InstallVerb::Hold {
         println!("{}", json!({"result":"held","verdict":"fresh"}));
         return Ok(0);
@@ -280,6 +311,8 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     if !start {
         value["message"] = "It's made, and starts by itself only in ~/.kuvo-code.".into();
     }
+    #[cfg(target_os = "linux")]
+    note_cron(&mut value);
     println!("{value}");
     Ok(0)
 }
@@ -303,6 +336,11 @@ fn take_up_again(home: &Home, profile: &Path, scratch: bool) -> Result<u8, Box<d
             if !started {
                 value["message"] = "It's there, and starts by itself only in ~/.kuvo-code.".into();
             }
+            #[cfg(target_os = "linux")]
+            {
+                value["version"] = json!(kuvo_keeper::fleet::installed(home)?.0);
+                note_cron(&mut value);
+            }
             println!("{value}");
             Ok(0)
         }
@@ -311,6 +349,47 @@ fn take_up_again(home: &Home, profile: &Path, scratch: bool) -> Result<u8, Box<d
             files::write_secret(&marks[0], b"")?;
             Ok(answer("failed", Verdict::Fresh, &format!("Kuvo's data is here, but Kuvo couldn't be started: {error}. Try again."), 1))
         }
+    }
+}
+
+/// The installer run again where Kuvo is set up: its files put right and Kuvo started, where it isn't
+/// running, and it looks for an update now. It updates itself, with the rest of its setup, so the
+/// release the installer brought is never put over it.
+#[cfg(target_os = "linux")]
+fn again(home: &Home, profile: &Path, scratch: bool) -> Result<u8, Box<dyn std::error::Error>> {
+    // (By its answer: what a computer that lost its power left may name another program by now.)
+    let runs = super::runtime()?.block_on(resident_answers(home))?;
+    if !runs {
+        if check_stopped(home).is_ok()
+            && let Err(error) = super::repair(home) {
+            eprintln!("Checking Kuvo's files: {error}");
+        }
+        for mark in ["paused", "stopped"] {
+            files::remove_file_synced(&home.run().join(mark))?;
+        }
+    }
+    // (Also where it runs: its line in cron may have gone, or cron may be new here.)
+    let start = starts(home, scratch)?;
+    if !runs && start && let Err(error) = start_keeper(home, profile, scratch) {
+        return Ok(answer("failed", Verdict::Machine, &format!("Kuvo is set up on this computer, but couldn't be started: {error}. Try again."), 1));
+    }
+    kuvo_keeper::updater::request_check(home)?;
+    let version = kuvo_keeper::fleet::installed(home)?.0;
+    let mut value = json!({"result":"done","verdict":Verdict::Machine,"version":version,"started":!runs && start});
+    note_cron(&mut value);
+    println!("{value}");
+    Ok(0)
+}
+
+/// What a person does for Kuvo to start again after a restart, where that isn't seen to already.
+#[cfg(target_os = "linux")]
+fn note_cron(value: &mut serde_json::Value) {
+    // (WSL 2 starts at Windows sign-in.)
+    if Platform::current() != Platform::Wsl
+        && let Some((note, command)) = crate::linux_system::cron_words("this computer")
+    {
+        value["note"] = note.into();
+        value["command"] = command.into();
     }
 }
 
@@ -452,6 +531,7 @@ fn start_keeper(home: &Home, profile: &Path, scratch: bool) -> io::Result<()> {
     runtime.block_on(wait_for_resident(home))
 }
 
+#[expect(clippy::too_many_arguments, reason = "one release, and where it goes")]
 fn prepare(
     home: &Home,
     staged: &Home,
@@ -460,13 +540,18 @@ fn prepare(
     source: &Path,
     envelope: &[u8],
     saved: Option<Attempt>,
+    selected: &Release,
 ) -> Result<Attempt, Box<dyn std::error::Error>> {
     let _move = layout::lock_for_move(home, Duration::from_secs(3))?;
     layout::inspect(home)?;
     let mut attempt = if let Some(attempt) = saved
         && !(attempt.start_failed && check_stopped(home).is_ok())
     {
-        attempt
+        if attempt.selection == selected.to_string() {
+            attempt
+        } else {
+            bring_release(home, staged, marker, signed, source, envelope, attempt)?
+        }
     } else {
         check_stopped(home)?;
         files::remove_tree_synced(staged.root())?;
@@ -553,6 +638,41 @@ fn prepare(
     staging::select_initial(home, &selection)?;
     layout::publish(home)?;
     prepare_launch(home)?;
+    Ok(attempt)
+}
+
+/// An install that was left unfinished goes on with the release the installer brings now, in place of
+/// the one it had (a newer one came out meanwhile). What it did besides (the person's files set aside,
+/// the code it claimed) stays.
+fn bring_release(
+    home: &Home,
+    staged: &Home,
+    marker: &Path,
+    signed: &SignedRelease,
+    source: &Path,
+    envelope: &[u8],
+    mut attempt: Attempt,
+) -> Result<Attempt, Box<dyn std::error::Error>> {
+    check_stopped(home)?;
+    files::remove_tree_synced(staged.root())?;
+    attempt.selection = staging::prepare_install_selection(staged, signed, source, envelope)?.to_string();
+    // (Once the person's own are set aside, these are the unfinished install's. Gone before the new one
+    // is noted: cut short here, it begins again from what it finds.)
+    if attempt.preserved {
+        for put in ["engine", "versions"] {
+            files::remove_tree_synced(&home.root().join(put))?;
+        }
+        let bin = home.bin();
+        match fs::symlink_metadata(&bin) {
+            Ok(there) if there.is_dir() => files::remove_tree_synced(&bin)?,
+            Ok(_) => files::remove_file_synced(&bin)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        #[cfg(windows)]
+        files::remove_file_synced(&home.root().join(kuvo_keeper::SELECTOR))?;
+    }
+    attempt.write(marker)?;
     Ok(attempt)
 }
 

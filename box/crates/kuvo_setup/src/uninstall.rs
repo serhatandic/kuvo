@@ -479,6 +479,7 @@ pub(crate) fn live_processes(files: &Files) -> Result<Vec<&'static str>, Error> 
             && ProcessIdentity::read(pid)
                 .map_err(|source| at(&files.path(file), source))?
                 .is_some()
+            && !kuvo_os::process::of_another_account(pid)
         {
             running.push(*role);
         }

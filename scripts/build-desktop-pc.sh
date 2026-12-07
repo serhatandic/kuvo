@@ -1,7 +1,9 @@
 #!/bin/bash
 # Build one committed desktop revision on a Windows build host, under its separate kuvo account.
 # For Windows with its box release, that's the app's folder (a zip) and KuvoSetup-x64.exe or
-# KuvoSetup-arm64.exe, the setup people download.
+# KuvoSetup-arm64.exe, the setup people download. For Linux, it's Kuvo-linux-x86_64.tar.gz or
+# Kuvo-linux-aarch64.tar.gz; and once both are in the output folder, built from one commit and
+# carrying one release, the install.sh that downloads them (scripts/linux-installer.py).
 set -euo pipefail
 export COPYFILE_DISABLE=1
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -106,14 +108,31 @@ if ((binary_only)); then
     exit 0
 fi
 if [[ "$target" == linux-* ]]; then
-    cp "$work/source/gpui/scripts/linux/install.sh" "$work/kuvo/install.sh"
-    sips -Z 512 "$work/source/mac/AppIcon.icon/Assets/artwork-light.png" --out "$work/kuvo/kuvo.png" >/dev/null
-    chmod 755 "$work/kuvo/kuvo" "$work/kuvo/install.sh"
-    tar -czf "$work/$name.$ext" -C "$work" kuvo
+    "$here/desktop-pc/linux-archive.sh" "$work/source" "$work/kuvo" "$commit" "$work/$name.$ext"
 else
     (cd "$work" && zip -qr "$name.$ext" kuvo)
 fi
 mv "$work/$name.$ext" "$out/$name.$ext"
+# What a person downloads on Linux, as it's published: the same archive, and the script for it.
+if [[ "$target" == linux-* ]]; then
+    case "$target" in linux-x64) processor=x86_64 other=aarch64 ;; *) processor=aarch64 other=x86_64 ;; esac
+    ln -f "$out/$name.$ext" "$out/Kuvo-linux-$processor.tar.gz"
+    rm -f -- "$out/install.sh"
+    if [[ ! -f "$out/Kuvo-linux-$other.tar.gz" ]]; then
+        printf 'No install.sh yet: it needs Kuvo-linux-%s.tar.gz too.\n' "$other" | tee -a "$log"
+    else
+        # (The commit's own, like the archives.)
+        set +e
+        "$work/source/scripts/linux-installer.py" "$out" 2>&1 | tee -a "$log"
+        status=${PIPESTATUS[0]}
+        set -e
+        case "$status" in
+            0) ;;
+            3) printf 'No install.sh yet: build the other processor again.\n' | tee -a "$log" ;;
+            *) exit "$status" ;;
+        esac
+    fi
+fi
 # What a person downloads on Windows, as it's published.
 if [[ "$target" == windows-* ]]; then
     setup="$out/KuvoSetup-${target#windows-}.exe"

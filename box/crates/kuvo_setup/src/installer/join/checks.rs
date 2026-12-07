@@ -210,7 +210,7 @@ pub(super) fn check_join(
     }
     if code.expires <= now && !claim.is_some_and(|claim| claim.invite == id) {
         return Err(refused(
-            "This installer code has expired. Get a new code from your setup.",
+            EXPIRED,
         ));
     }
     Ok(())

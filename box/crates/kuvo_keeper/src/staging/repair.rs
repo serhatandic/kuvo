@@ -50,6 +50,10 @@ pub fn repair_selected(home: &Home, keys: &[String], now: SystemTime) -> io::Res
 /// Fetch only the selected release if its local signed repair source is lost.
 /// Downloads do not hold the staging lock or disturb running work.
 pub async fn repair_with_fetch(home: &Home, key: &[String], feed: &str) -> io::Result<Value> {
+    // (Off, or gone: Kuvo is removed here, and nothing of it is put back, its folder least of all.)
+    if home.run().join("off").exists() || !home.root().is_dir() {
+        return Ok(none("off"));
+    }
     let result = repair_or_fetch(home, key, feed).await?;
     #[cfg(target_os = "linux")]
     if matches!(result["result"].as_str(), Some("sound" | "repaired"))
@@ -396,4 +400,23 @@ fn hash_of(file: &Path) -> Option<String> {
     let mut digest = Sha256::new();
     io::copy(&mut fs::File::open(file).ok()?, &mut digest).ok()?;
     Some(format!("{:x}", digest.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A check that the keeper began as Kuvo was removed.
+    #[tokio::test]
+    async fn nothing_is_put_back_where_kuvo_was_removed() {
+        let account = tempfile::tempdir().unwrap();
+        let home = Home::new(account.path().join(".kuvo-code")).unwrap();
+        let repaired = async || repair_with_fetch(&home, &[], "http://127.0.0.1:9").await.unwrap();
+        assert_eq!(repaired().await["why"], "off");
+        assert!(!home.root().exists(), "its folder stays gone");
+        fs::create_dir_all(home.run()).unwrap();
+        fs::write(home.run().join("off"), "").unwrap();
+        assert_eq!(repaired().await["why"], "off");
+        assert!(!home.run().join("repair.json").exists());
+    }
 }

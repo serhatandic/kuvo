@@ -10,9 +10,9 @@ use std::{
 
 use kuvo_os::platform::windows_conventional_path;
 use kuvo_store::files;
-use kuvo_windows_app::{Lock, credentials, processes};
+use kuvo_installed_app::{Lock, credentials, processes};
 
-use super::{Choice, Places, Report, remove_any, start_worker};
+use super::{Choice, Places, Report, detached, only_the_apps, remove_any, start_worker};
 
 /// How long a setup that's running has to finish before a removal goes on.
 const SETTING_UP: Duration = Duration::from_secs(300);
@@ -97,34 +97,10 @@ impl Places {
     }
 }
 
-impl Places {
-    /// Whether an All Data here was cut short, with some of what it erases still there.
-    pub fn unfinished(&self) -> io::Result<bool> {
-        detached(&self.receipts()).map(|folders| !folders.is_empty())
-    }
-}
-
-/// Kuvo's folders put aside to be deleted, this removal's and what's left of an earlier one's.
-fn detached(receipts: &Path) -> io::Result<Vec<std::path::PathBuf>> {
-    let entries = match fs::read_dir(receipts) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
-    };
-    let mut found = Vec::new();
-    for entry in entries {
-        let entry = entry?;
-        if entry.file_name().to_string_lossy().starts_with(super::DETACHED) {
-            found.push(entry.path());
-        }
-    }
-    Ok(found)
-}
-
 /// Deletes them. (A file in one may be held a moment longer, by a virus scan.)
 pub(super) fn clear_detached(receipts: &Path) -> io::Result<()> {
     for folder in detached(receipts)? {
-        kuvo_windows_app::removal::remove_folder(&folder)
+        kuvo_installed_app::removal::remove_folder(&folder)
             .map_err(|error| io::Error::new(error.kind(), format!("Some of Kuvo’s files couldn’t be deleted yet ({}). Uninstall Kuvo again to finish.", plain(&folder).display())))?;
     }
     Ok(())
@@ -177,30 +153,6 @@ pub(super) fn remove(places: &Places, choice: Choice, report: &mut Report) {
             Ok(()) => {}
             Err(error) => report.problems.push(format!("{} stays: {error}", places.home.display())),
         }
-    }
-}
-
-/// Whether nothing in Kuvo's folder is a Kuvo's: the app's own settings at most, and what its setup
-/// had staged. (None there: nothing is.)
-fn only_the_apps(home: &Path) -> io::Result<bool> {
-    let entries = match fs::read_dir(home) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
-        Err(error) => return Err(error),
-    };
-    for entry in entries {
-        let name = entry?.file_name();
-        if name != "desktop" && name != "updates" {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-impl Places {
-    /// Whether this PC has only the app, and no Kuvo it set up.
-    pub fn only_the_app(&self) -> io::Result<bool> {
-        only_the_apps(&self.home)
     }
 }
 

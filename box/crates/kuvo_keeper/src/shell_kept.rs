@@ -67,6 +67,22 @@ pub fn stop_resident(home: &Home, grace: Duration) -> io::Result<()> {
     resident.map_or(Ok(()), |mut resident| resident.stop(grace))
 }
 
+/// Stops the check of Kuvo's files the keeper began, if it's at it: it puts back what it finds missing,
+/// the startup entries and Kuvo's folder among it. (Marked off, another does nothing.)
+pub fn stop_repair(home: &Home, grace: Duration) -> io::Result<()> {
+    let Some(pid) = files::text_of(&home.run().join("repair.pid")).and_then(|pid| pid.trim().parse().ok()).filter(|pid| *pid != std::process::id()) else {
+        return Ok(());
+    };
+    let root = home.root().canonicalize()?;
+    // (While its shell hasn't become it yet, it finds Kuvo marked off.)
+    let repair = match AdoptedProcess::open(pid, None, |program| program.starts_with(&root) && program.file_name().is_some_and(|name| name.to_string_lossy().starts_with("kuvo-box")), None) {
+        // (Its note stays after it: the number may be another account's program by now.)
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => None,
+        repair => repair?,
+    };
+    repair.map_or(Ok(()), |mut repair| repair.stop(grace))
+}
+
 /// Starts this home's shell keeper again, as it starts with the computer, and leaves it running.
 pub async fn start(home: &Home) -> io::Result<()> {
     // (In WSL 2 it's Windows' sign-in task's; where Windows doesn't answer, it runs without it.)

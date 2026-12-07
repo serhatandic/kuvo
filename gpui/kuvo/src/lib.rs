@@ -30,7 +30,7 @@ pub mod fleet;
 pub mod groups;
 pub mod help;
 pub mod home;
-pub use kuvo_windows_app::links as link_handler;
+pub use kuvo_installed_app::links as link_handler;
 pub mod one_app;
 pub mod image_viewer;
 pub mod insights;

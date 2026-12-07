@@ -242,6 +242,164 @@ fn all_data_on_linux_clears_the_vault_key_in_the_keyring_and_leaves_library_alon
     assert!(!asked.lines().any(|line| line.starts_with("codex ")), "{asked}");
 }
 
+/// The app as it's installed on Linux, with its key in the keyring: a stand-in that notes how it was
+/// asked to forget it. (Installed as the box installs it, `kuvo_installed_app`.)
+fn with_the_app(scratch: &Scratch) -> kuvo_installed_app::App {
+    use kuvo_installed_app::linux::{Entries, put};
+    let release = scratch.account.join("unpacked");
+    for (file, text) in [
+        ("kuvo", "#!/bin/sh\necho \"app $* HOME=$HOME\" >> \"$HOME/tools.log\"\n[ ! -e \"$HOME/locked\" ]\n"),
+        ("launcher", "#!/bin/sh\n"),
+        ("kuvo.png", "picture"),
+        ("box-release/boxes.json", "{}"),
+    ] {
+        write(&release.join(file), text);
+        fs::set_permissions(release.join(file), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let app = kuvo_installed_app::App::in_home(&scratch.account);
+    put(&app, &Entries::new(&scratch.account, None), &release, "0.8.0", None, false, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    write(&scratch.home().join("desktop/identity-keyring"), "secret-service");
+    app
+}
+
+/// As on Windows, the app goes with Kuvo on either choice; what isn't Kuvo's stays.
+#[test]
+fn on_linux_the_app_goes_with_kuvo_and_nothing_else_does() {
+    for choice in [Choice::Keep, Choice::All] {
+        let scratch = Scratch::new();
+        let account = &scratch.account;
+        let app = with_the_app(&scratch);
+        write(&account.join("projects/site/index.html"), "mine");
+        write(&account.join(".local/bin/claude"), "an agent’s own program");
+        write(&account.join(".local/share/applications/other.desktop"), "another app’s");
+        let places = scratch.places(Platform::Linux);
+        assert!(places.app_goes());
+        let report = leaving::finish(&places, choice, None, &mut || Ok(())).unwrap();
+
+        assert!(report.problems.is_empty() && report.removed.contains(&app.folder().to_owned()), "{report:?}");
+        for gone in [".local/share/kuvo", ".local/share/applications/run.kuvo.code.desktop", ".local/share/icons/hicolor/512x512/apps/run.kuvo.code.png"] {
+            assert!(!account.join(gone).exists(), "{gone}");
+        }
+        assert!(fs::symlink_metadata(account.join(".local/bin/kuvo")).is_err());
+        assert!(scratch.asked().contains(&format!("app --forget-key HOME={}", account.display())), "{}", scratch.asked());
+        for stays in ["projects/site/index.html", ".local/bin/claude", ".local/share/applications/other.desktop", ".claude/.credentials.json", ".codex/auth.json"] {
+            assert!(account.join(stays).is_file(), "{stays}");
+        }
+        assert_eq!(scratch.home().join("bots/bot_a/bot.json").is_file(), choice == Choice::Keep);
+        // (A Mac's app is the person's to move to the Trash.)
+        assert!(!scratch.places(Platform::Mac).app_goes());
+    }
+}
+
+/// A removal that can't be done leaves the app too, to remove it from.
+#[test]
+fn on_linux_the_app_stays_where_the_removal_didnt_go_through() {
+    let scratch = Scratch::new();
+    let app = with_the_app(&scratch);
+    assert!(leaving::finish(&scratch.places(Platform::Linux), Choice::All, None, &mut || Err(std::io::Error::other("the crontab can't be read"))).is_err());
+    assert!(app.installed() && app.opens().is_some());
+    assert!(!scratch.asked().contains("--forget-key"));
+}
+
+/// An app whose Kuvo was never set up goes alone, with its settings; one that has a Kuvo doesn't.
+#[test]
+fn on_linux_an_app_with_no_kuvo_behind_it_is_removed_alone() {
+    let scratch = Scratch::new();
+    let app = with_the_app(&scratch);
+    let places = scratch.places(Platform::Linux);
+    assert!(places.remove_app_alone(Choice::All).is_err() && app.installed(), "it's removed with its Kuvo");
+    for entry in fs::read_dir(scratch.home()).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() != "desktop" {
+            fs::remove_dir_all(entry.path()).unwrap();
+        }
+    }
+    assert!(places.remove_app_alone(Choice::Keep).unwrap().problems.is_empty());
+    assert!(!app.folder().exists() && scratch.home().join("desktop").is_dir(), "its settings are kept where that’s asked");
+    with_the_app(&scratch);
+    let report = places.remove_app_alone(Choice::All).unwrap();
+    assert!(report.problems.is_empty(), "{report:?}");
+    assert!(!app.folder().exists() && !scratch.home().exists());
+}
+
+/// What a removal couldn't take away is heard by who waits for it, on either choice, and the note of it
+/// goes; meanwhile nothing else changes the app.
+#[test]
+fn on_linux_what_couldnt_be_removed_is_told_to_who_waits() {
+    for choice in [Choice::Keep, Choice::All] {
+        let scratch = Scratch::new();
+        let app = with_the_app(&scratch);
+        write(&scratch.account.join("locked"), "the keyring");
+        let places = scratch.places(Platform::Linux);
+        let removing = places.changing().unwrap();
+        assert!(app.lock(std::time::Duration::ZERO).unwrap().is_none(), "an install waits");
+        leaving::finish(&places, choice, None, &mut || Ok(())).unwrap();
+        assert!(places.wait_ended(choice, std::time::Duration::ZERO).is_err(), "it isn’t over while its worker is at it");
+        drop(removing);
+        let left = places.wait_ended(choice, std::time::Duration::from_secs(5)).unwrap();
+        assert!(matches!(&left[..], [one] if one.contains("app’s key")), "{left:?}");
+        assert!(!scratch.account.join(".kuvo-code-removal-receipts").exists());
+    }
+}
+
+/// A server's account whose `~/.local/share` is root's: no app can be there, and Kuvo is removed.
+#[test]
+fn on_linux_kuvo_is_removed_where_the_apps_place_cant_be_written() {
+    if kuvo_os::platform::effective_user_id() == Some(0) {
+        return;
+    }
+    let scratch = Scratch::new();
+    let share = scratch.account.join(".local/share");
+    fs::create_dir_all(&share).unwrap();
+    fs::set_permissions(&share, fs::Permissions::from_mode(0o500)).unwrap();
+    let places = scratch.places(Platform::Linux);
+    let removing = places.changing().unwrap();
+    leaving::finish(&places, Choice::All, None, &mut || Ok(())).unwrap();
+    drop(removing);
+    assert!(places.wait_ended(Choice::All, std::time::Duration::from_secs(5)).unwrap().is_empty());
+    fs::set_permissions(&share, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!scratch.home().exists());
+}
+
+/// Whether a kept Kuvo is added again with a code, and which: one whose adding wasn't finished needs the
+/// code it had, however its link reads.
+#[test]
+fn a_kept_kuvo_is_added_again_until_thats_finished() {
+    use leaving::Kept;
+    let scratch = Scratch::new();
+    let home = scratch.home();
+    let link = |claim: serde_json::Value| write(&home.join("run/link.json"), &serde_json::json!({"installerClaim": claim, "joinWork": {}}).to_string());
+    let note = |joining: bool| write(&home.join("run/removed.json"), &serde_json::json!({"choice": "keep", "removed": [], "signedOut": [], "kept": [], "problems": [], "joining": joining}).to_string());
+    link(serde_json::json!({"adopted": true, "activationPending": true}));
+    note(false);
+    assert_eq!(leaving::kept(&home), Kept::Alone, "what its link says is from before it was removed");
+    note(true);
+    assert_eq!(leaving::kept(&home), Kept::Joining);
+    link(serde_json::json!({"adopted": true, "credentialsPending": true}));
+    assert_eq!(leaving::kept(&home), Kept::Joining);
+    link(serde_json::json!({"adopted": false}));
+    assert_eq!(leaving::kept(&home), Kept::Alone);
+    assert!(kuvo_setup::installer::unfinished(&home, false), "its first code still counts once its time is over");
+    link(serde_json::json!({"adopted": true}));
+    assert!(!kuvo_setup::installer::unfinished(&home, false));
+}
+
+/// An All Data that stopped with Kuvo's folder set aside is finished from outside it, with the keys it
+/// hadn't got to.
+#[test]
+fn on_linux_an_erase_that_was_cut_short_is_finished_with_its_keys() {
+    let scratch = Scratch::new();
+    let app = with_the_app(&scratch);
+    let aside = scratch.account.join(".kuvo-code-removal-receipts/erase-removal-1");
+    fs::create_dir_all(aside.parent().unwrap()).unwrap();
+    fs::rename(scratch.home(), &aside).unwrap();
+    let places = scratch.places(Platform::Linux);
+    assert!(places.remove_app_alone(Choice::All).unwrap().problems.is_empty());
+    assert!(!app.folder().exists() && !aside.parent().unwrap().exists());
+    let asked = scratch.asked();
+    assert!(asked.contains("secret-tool clear service kuvo-vault vault kuvo-vault-") && asked.contains("app --forget-key"), "{asked}");
+}
+
 #[test]
 fn nothing_is_removed_while_kuvo_still_runs_here() {
     let scratch = Scratch::new();

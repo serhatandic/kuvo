@@ -1,17 +1,18 @@
-//! Kuvo's app as it's installed on Windows, in one place for everything that touches it: the setup
-//! program, the launcher, the app itself, and the box, which takes it away with Remove Kuvo (and
-//! switches its version with its updates). The layout is in `docs/architecture/windows-app.md`:
+//! Kuvo's app as it's installed on Windows and Linux, in one place for everything that touches it:
+//! what installs it, the launcher, the app itself, and the box, which takes it away with Remove Kuvo
+//! (and switches its version with its updates). The layout is the same on both
+//! (`docs/architecture/windows-app.md`, `docs/architecture/linux-app.md`):
 //!
 //! ```text
-//! %LOCALAPPDATA%\Programs\Kuvo\
-//!     Kuvo.exe              the launcher: the one path Windows knows (shortcut, links, uninstall)
-//!     current               the version it opens: one line, `v_0.8.0`
-//!     previous              the one before it, while a new version proves itself
-//!     versions\v_0.8.0\     a version, whole: kuvo.exe, box-release\…
+//! %LOCALAPPDATA%\Programs\Kuvo\     ~/.local/share/kuvo/
+//!     Kuvo.exe                          kuvo                the launcher: the one path the system knows
+//!     current                           current             the version it opens: one line, `v_0.8.0`
+//!     previous                          previous            the one before it, while a new one proves itself
+//!     versions\v_0.8.0\                 versions/v_0.8.0/   a version, whole: the app, box-release
 //! ```
 //!
-//! A version is whole or not there: it's unpacked under another name and renamed. Switching is one
-//! rename, of `current`. Nothing Windows knows names a version, so a switch changes nothing there.
+//! A version is whole or not there: it's put there under another name and renamed. Switching is one
+//! rename, of `current`. Nothing the system knows names a version, so a switch changes nothing there.
 
 use std::{
     fs, io,
@@ -28,6 +29,8 @@ pub mod console;
 pub mod credentials;
 #[cfg(windows)]
 pub mod entry;
+#[cfg(unix)]
+pub mod linux;
 #[cfg(windows)]
 mod known;
 #[cfg(windows)]
@@ -42,15 +45,15 @@ pub mod shortcut;
 #[cfg(windows)]
 pub use lock::Lock;
 
-/// What Windows calls the app by: its notifications, its taskbar button and its Start menu entry
-/// are one app's because each says this.
+/// What the system calls the app by: its notifications, its taskbar button and its menu entry are
+/// one app's because each says this.
 pub const APP_ID: &str = "run.kuvo.code";
 /// The app's name, as people read it.
 pub const NAME: &str = "Kuvo";
 /// The launcher, in the app's folder.
-pub const LAUNCHER: &str = "Kuvo.exe";
+pub const LAUNCHER: &str = if cfg!(windows) { "Kuvo.exe" } else { "kuvo" };
 /// The app's own program, in a version's folder.
-pub const PROGRAM: &str = "kuvo.exe";
+pub const PROGRAM: &str = if cfg!(windows) { "kuvo.exe" } else { "kuvo" };
 
 const VERSIONS: &str = "versions";
 const CURRENT: &str = "current";
@@ -71,6 +74,12 @@ impl App {
     /// The app in an account's local app data (`%LOCALAPPDATA%\Programs\Kuvo`).
     pub fn in_local_data(local: &Path) -> Self {
         Self::at(local.join("Programs").join(NAME))
+    }
+
+    /// The app in an account's home folder on Linux (`~/.local/share/kuvo`).
+    #[cfg(unix)]
+    pub fn in_home(home: &Path) -> Self {
+        Self::at(home.join(".local/share/kuvo"))
     }
 
     /// The app of the account this runs as, where Windows says its local app data is.
@@ -162,7 +171,10 @@ impl App {
         writeln!(file, "{}", folder_name(version))?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&new, self.folder.join(name))
+        fs::rename(&new, self.folder.join(name))?;
+        #[cfg(unix)]
+        fs::File::open(&self.folder)?.sync_all()?;
+        Ok(())
     }
 }
 
