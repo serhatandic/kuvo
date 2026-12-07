@@ -41,7 +41,44 @@ container caps, backups) live in `relay/nginx/`, `account/nginx/` and the compos
 | 25 | Account: sessions never expire; Turnstile is optional | Low | An idle expiry; require `TURNSTILE_SECRET` in production | User's decision |
 | 26 | Box: junk mail from an unknown address was tried against every roster key | Low | Address-indexed lookup in `kuvo_peers/src/relay.rs`: no roster key trials for unknown addresses, one for known addresses. A released beta.1 direct enroller may have no address yet; only those keys get a shared probe at most once a second, until their address is learned. Learned addresses are removed with the enrollment. | Done |
 | 27 | Account: single opt-in (user 12-01): anyone can put a stranger's address on a list, which then gets that list's one mail (with an unsubscribe link), or the sandbox waitlist's room mail. The unsubscribe link holds the address (encoded) and is signed with `SIGNIN_SECRET` | Low | Turnstile and 10 joins per IP every 15 minutes; one mail per list; nginx keeps no log of `/v1/unsubscribe` | Accepted |
-| 28 | Box: on Linux and a Mac without Kuvo Helper the vault's key is a file the box's account can read (`box/vault/unlock.key`, #5573), so an agent running as that account could read it and every value. Before, the same held for an unlocked Secret Service on a Linux desktop; a Mac's Keychain asks per program | Medium | Keep `box/vault` out of what agents' sandboxes may read; the file is refused if its owner or permissions change | Open |
+| 28 | Box: on Linux and a Mac without Kuvo Helper the vault's key is a file the box's account can read (`box/vault/unlock.key`, #5573), so an agent running as that account could read it and every value. Before, the same held for an unlocked Secret Service on a Linux desktop; a Mac's Keychain asks per program | Medium | Accepted (user 12-06): Kuvo takes no measures against an agent you run in Full Access, which can do anything your account can (below, "The vault"). Built (#5588): the key file is refused with a second name; Kuvo's browser never opens it; values never go to another computer but as sealed copies; the app asks Touch ID or Windows Hello before showing one | Accepted |
+
+## The vault: what is and isn't protected
+
+Kuvo treats your account on each computer as the line it protects. The vault keeps values sealed
+on disk with a key that never leaves the computer, hands bots only what you let them use (filled in
+or signed for, never given), and keeps a value off the relay except as a copy sealed to one of your
+computers.
+
+**What's protected (#5588):**
+
+- **Another person at your computer.** Showing or copying a saved value in the app asks Touch ID,
+  an Apple Watch or the Mac's password, or Windows Hello where it's set up, once for five minutes;
+  the approval ends when the screen locks or the app quits. Where the computer has no such check
+  (Linux, a Windows PC without Hello, a Mac without a password) the value shows without one.
+- **The relay, and your other computers.** A value goes between computers only as a vault copy:
+  Noise_K-sealed peer mail to that one computer, then sealed again in its own vault
+  ([vault-08](vault-08.md), "What a value travels in between computers"). The route that answers
+  values answers only the app on its own computer; a paired app or another computer is refused.
+- **Kuvo's browser.** It never opens Kuvo's own secret files by `file://`, also through a link on
+  a page, a redirect or a shortcut (a symbolic link), whatever the conversation's mode: the vault,
+  `run/` (the app's line password, the link's keys), the desktop app's pairing identity, the
+  sign-ins Kuvo keeps for agent accounts you added and the engine's, integration and bot keys, and
+  the browser's own profile (`box/crates/kuvo_store/src/secret_places.rs`, compared on the real
+  path and on the disk, so another spelling of the same folder is the same place). The page in
+  its place says why. Not covered: an agent's own first sign-in outside Kuvo's folder (`~/.claude`,
+  `~/.codex`), and a hard link to a secret file made elsewhere by something running as you.
+- **A tampered key file, found when the vault opens.** `unlock.key` is refused if its owner or
+  permissions change, if it's a link, or if it has a second name (a hard link): the vault stays
+  locked and unchanged, and Settings › Vault says what to do. This finds tampering when the vault
+  is opened; it can't stop something running as you from reading the file meanwhile. Kuvo itself
+  never links it (the file is moved into place).
+
+**What isn't:** a program running as your account, including a coding agent in Full Access, can
+do anything your account can: read the key file and `run/`, start its own browser or tools, or
+talk to Kuvo as the app does. Kuvo takes no measures against hostile agents (the user's decision,
+12-06); choose an agent's mode, and what you run, with that in mind. Root, other accounts with
+access to yours, and a stolen unlocked disk are out of scope too.
 
 ## A second update key (gap 15)
 

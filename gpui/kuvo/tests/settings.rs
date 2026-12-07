@@ -2549,6 +2549,20 @@ fn confirming(cx: &mut TestAppContext, it_is_you: bool) -> std::sync::Arc<std::s
     asked
 }
 
+/// The check before a saved value is shown (a stand-in, never a real prompt), answering
+/// `answer`: each ask's reason, kept.
+fn seeing(cx: &mut TestAppContext, answer: kuvo::confirm_you::Answer) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept = asked.clone();
+    cx.update(|cx| {
+        cx.set_global(kuvo::confirm_you::SeeValues::new(move |reason: &str| {
+            kept.lock().unwrap().push(reason.to_owned());
+            answer
+        }, std::time::Instant::now))
+    });
+    asked
+}
+
 /// The actions sent to the stand-in's vault, in order.
 fn vault_sent(stand_in: &StandIn) -> Vec<String> {
     stand_in.with_vault(|vault| vault.sent.iter().map(|(_, action, _)| action.clone()).collect())
@@ -2707,26 +2721,21 @@ fn add_item_checks_what_is_typed_without_the_value_and_sends_it_only_to_add_it(c
     assert!(!shown(cx, "settings-form"), "done: the sheet closes");
 }
 
-/// Where this app can't ask (no Touch ID here), what a secret keeps isn't read: its eye shows only
-/// what's typed, and the sheet says why.
+/// Where this computer has no check of its own (Linux, a Windows PC without Windows Hello), Show
+/// reads what a secret keeps, asking nothing; what's typed shows as typed.
 #[gpui::test]
-fn a_kept_value_isnt_read_where_this_app_cant_make_sure_its_you(cx: &mut TestAppContext) {
+fn a_kept_value_shows_where_this_computer_has_no_check(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.show_vault();
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "vault");
     let github = vault_item("GitHub");
+    let id = github.trim_start_matches("item-").to_owned();
     click(cx, &format!("row-{github}-menu"));
     click(cx, "menu-item-Edit…");
     click(cx, "settings-form-password-show");
-    assert!(stand_in.with_vault(|vault| vault.shown.is_empty()), "nothing read from the vault");
-    assert_eq!(form_text(&view, cx, "password").as_deref(), Some(""));
-    // What's typed shows.
-    click(cx, "settings-form-password-field");
-    cx.simulate_input("a-new-password");
-    assert!(view.read_with(cx, |view, cx| view.form().unwrap().read(cx).reveals("password")));
-    assert_eq!(form_text(&view, cx, "password").as_deref(), Some("a-new-password"));
-    assert!(stand_in.with_vault(|vault| vault.shown.is_empty()));
+    assert_eq!(stand_in.with_vault(|vault| vault.shown.clone()), vec![id.clone()]);
+    assert_eq!(form_text(&view, cx, "password"), Some(kuvo::stand_in::settings::vault::made_up(&id, "password")));
 }
 
 /// On a Mac, Show asks Touch ID or the Mac's password, then reads what's kept through the vault's
@@ -2735,7 +2744,7 @@ fn a_kept_value_isnt_read_where_this_app_cant_make_sure_its_you(cx: &mut TestApp
 fn a_kept_value_shows_after_its_you_and_goes_with_the_sheet(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.show_vault();
-    let asked = confirming(cx, true);
+    let asked = seeing(cx, kuvo::confirm_you::Answer::Yes);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "vault");
     let github = vault_item("GitHub");

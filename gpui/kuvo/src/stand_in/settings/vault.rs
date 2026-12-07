@@ -121,7 +121,9 @@ impl Vault {
                         if let Some(fields) = action["form"]["fields"].as_array_mut() {
                             fields.retain(|field| field["id"] != json!("onlyHere"));
                             for field in fields.iter_mut().filter_map(Value::as_object_mut) {
-                                field.remove("shows");
+                                if field.remove("shows").is_some() {
+                                    field.insert("line".into(), json!(format!("Kept only on {holder}, so it can’t be shown here.")));
+                                }
                                 field.remove("checkSecret");
                             }
                         }

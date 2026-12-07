@@ -54,9 +54,12 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 block2 = "0.6"
 
-# Windows: the app's device key in Credential Manager (keeper.rs).
+# Windows: the app's device key in Credential Manager (keeper.rs); and Windows Hello before a saved
+# value is shown, with the screen lock that ends an approval (confirm_you.rs).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+windows = { version = "0.61", features = ["Foundation", "Security_Credentials_UI", "Win32_Foundation", "Win32_System_WinRT", "Win32_System_StationsAndDesktops", "Win32_UI_WindowsAndMessaging"] }
+windows-future = "0.2"
 
 # Linux desktop identity in the system's Secret Service.
 [target.'cfg(target_os = "linux")'.dependencies]

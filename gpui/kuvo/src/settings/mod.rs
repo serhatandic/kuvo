@@ -2571,7 +2571,10 @@ impl SettingsView {
         let Some(client) = self.client.clone() else { return };
         let was = form.revision.clone().unwrap_or_else(|| at.revision.clone());
         let target = form::Target { section: at.section.clone(), row: at.row.clone(), was, action };
-        let sheet = cx.new(|cx| FormSheet::new(client, self.live, target, form, cx));
+        // (This computer's own box, where a shared value shown from another computer's page is
+        // read: the window's, when it's this computer's.)
+        let own = self.home.here().then(|| self.home.clone());
+        let sheet = cx.new(|cx| FormSheet::new(client, self.live, target, form, cx).with_own(own));
         let rows_before = self.rows_of(&at.section);
         self.form_events = Some(cx.subscribe(&sheet, move |this: &mut SettingsView, _, event: &FormEvent, cx| {
             match event {

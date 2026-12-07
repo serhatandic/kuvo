@@ -1146,6 +1146,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-vault-integration-tokens-open-hover", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_tokens) },
     // An item only another computer holds (#5646): edited from here; refused while that computer
     // isn't answering; and its row while it's away.
+    // Show on a saved value (#5588): before the check, after it's cancelled (nothing shown, nothing
+    // said), where it can't ask (one quiet line), and shown; and one kept only on another computer.
+    Screen { slug: "settings-vault-show-before", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault2_show_before) },
+    Screen { slug: "settings-vault-show-cancelled", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault2_show_cancelled) },
+    Screen { slug: "settings-vault-show-cant-ask", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault2_show_cant_ask) },
+    Screen { slug: "settings-vault-show-shown", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault2_show_shown) },
+    Screen { slug: "settings-vault-only-elsewhere", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_held_edit) },
     Screen { slug: "settings-vault-held-edit", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_held_edit) },
     Screen { slug: "settings-vault-held-unanswered", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_held_unanswered) },
     Screen { slug: "settings-vault-held-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_held_row) },
@@ -2798,6 +2805,18 @@ fn vault_sheet(w: &mut Workspace, title: &str, action: &str, window: &mut Window
     view.read(cx).form().cloned()
 }
 fn vault_item(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_sheet(w, "GitHub", "edit", window, cx); }
+/// GitHub's sheet with its password's Show pressed, the system's check answering `answer` (a
+/// stand-in: no prompt here).
+fn vault2_show(w: &mut Workspace, answer: kuvo::confirm_you::Answer, window: &mut Window, cx: &mut Context<Workspace>) {
+    cx.set_global(kuvo::confirm_you::SeeValues::new(move |_: &str| answer, std::time::Instant::now));
+    if let Some(form) = vault_sheet(w, "GitHub", "edit", window, cx) {
+        form.update(cx, |form, cx| form.show_or_hide("password", cx));
+    }
+}
+fn vault2_show_before(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_sheet(w, "GitHub", "edit", window, cx); }
+fn vault2_show_cancelled(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault2_show(w, kuvo::confirm_you::Answer::No, window, cx); }
+fn vault2_show_cant_ask(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault2_show(w, kuvo::confirm_you::Answer::CantAsk, window, cx); }
+fn vault2_show_shown(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault2_show(w, kuvo::confirm_you::Answer::Yes, window, cx); }
 /// Stripe's sign-in, held only on hetzner, being edited from here (#5646).
 fn vault_held_edit(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_sheet(w, "Stripe", "edit", window, cx); }
 /// The same, saved while hetzner isn't answering: refused in the box's words, nothing changed.
@@ -5170,7 +5189,7 @@ fn main() -> anyhow::Result<()> {
                     stand_in.marketplace_sign_in_refused("sentry", "lokum-key");
                 }
                 match screen.slug {
-                    "settings-vault-held-edit" => stand_in.with_vault(|vault| vault.held_elsewhere("hetzner", false, true)),
+                    "settings-vault-held-edit" | "settings-vault-only-elsewhere" => stand_in.with_vault(|vault| vault.held_elsewhere("hetzner", false, true)),
                     "settings-vault-held-unanswered" => stand_in.with_vault(|vault| vault.held_elsewhere("hetzner", false, false)),
                     "settings-vault-held-away" => stand_in.with_vault(|vault| vault.held_elsewhere("hetzner", true, true)),
                     _ => {}
