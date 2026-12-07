@@ -50,6 +50,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         let route = answers.routes.iter_mut().find(|route| route.route == name).ok_or_else(mismatch)?;
         let ask = route.answers.get_mut(&200).and_then(|answer| field(answer, "asks")).and_then(list).ok_or_else(mismatch)?;
         add(ask, "command", "string")?;
+        // What kind of item a bot asked for and its name, where it said (#5656).
+        add(ask, "wantKind", "string")?;
+        add(ask, "wantName", "string")?;
         let Shape::Compound(Compound::Object(fields)) = ask else { return Err(mismatch().into()) };
         fields.0.to_mut().push(Field { name: "itemNames".into(), optional: true, shape: serde_json::from_value(serde_json::json!({"list": "string"}))? });
     }

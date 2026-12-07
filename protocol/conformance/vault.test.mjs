@@ -1026,6 +1026,80 @@ test("Add lets named bots use a new key, and refuses an empty or too big file in
   assert.deepEqual(of(plain), [[{ bots: true }, "own"]]);
 });
 
+test("the Vault page's Add… adds for only the bots picked, and Give… on a bot's ask adds what it named for only that bot", {
+  timeout: 60000, skip: process.platform === "win32",
+}, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Vault page add and give");
+  const { bot, session } = runnerBox(box);
+  write(path.join(box.home, "bots", "bot_other", "bot.json"), JSON.stringify({ kuvo: 1, id: "bot_other", name: "Other" }));
+  write(path.join(box.home, "bots", "bot_other", "session"), "ses_other");
+  const { ask } = await create(box, value());
+  const page = async () => (await ask("GET", "kuvo/settings/vault", undefined, header)).json;
+  const rows = async () => (await page()).groups.flatMap(group => group.rows.flatMap(row => [row, ...(row.items ?? [])]));
+  const grants = async item => (await ask("GET", vault + "/grants", undefined, header)).json.grants.filter(grant => grant.item === item).map(grant => grant.who);
+  const items = async () => (await ask("GET", vault, undefined, header)).json.items;
+
+  // Add…: each kind, then importing (asked by the app on this computer).
+  const list = (await rows()).find(row => row.id === "items");
+  assert.deepEqual(list.add.menu.map(action => action.id), ["add-login", "add-key", "add-ssh", "add-file", "add-note", "import"]);
+  const addKey = list.add.menu.find(action => action.id === "add-key");
+  const who = addKey.form.fields.find(field => field.id === "who");
+  assert.equal(who.value, "bots");
+  assert.deepEqual(who.many.choices.map(choice => choice.id).sort(), ["bot_other", bot]);
+  const stripe = "sk_live_" + value();
+  const none = await ask("POST", "kuvo/settings/vault/items/add-key", { was: addKey.form.revision ?? list.revision, values: { name: "Stripe Live", value: stripe, who: "some", bots: [] } }, header);
+  assert.equal(none.status, 400, none.text);
+  assert.match(none.text, /Pick the bots that can use it/, "Only Some with none picked isn't saved");
+  const added = await ask("POST", "kuvo/settings/vault/items/add-key", { was: addKey.form.revision ?? list.revision, values: { name: "Stripe Live", value: stripe, who: "some", bots: ["bot_other"] } }, header);
+  assert.equal(added.status, 200, added.text);
+  assert.ok(!added.text.includes(stripe));
+  const stripeItem = (await items()).find(item => item.name === "Stripe Live");
+  assert.deepEqual(await grants(stripeItem.id), [{ bot: "bot_other" }], "only the bot picked, never My Bots first");
+
+  // A bot asks for an API key by name: Give… opens the key sheet, named, for only that bot.
+  const post = (name, args) => ask("POST", vault + "/tools", { session: session.id, name, arguments: args });
+  const need = { need: "an OpenAI key", why: "Run the evals.", kind: "api-key", name: "OPENAI_API_KEY" };
+  calling(box, session, "vault_ask", need, "call_named");
+  const asking = post("vault_ask", need);
+  const card = await until(async () => (await ask("GET", vault + "/asks", undefined, header)).json?.asks?.[0], "the bot's ask to arrive");
+  assert.deepEqual([card.wantKind, card.wantName], ["api-key", "OPENAI_API_KEY"]);
+  const row = (await rows()).find(each => each.id === "ask-" + card.id);
+  assert.equal(row.face.bot, bot);
+  const give = row.actions.find(action => action.id === "give");
+  assert.equal(give.form.fields.find(field => field.id === "name").value, "OPENAI_API_KEY");
+  const asked = give.form.fields.find(field => field.id === "who");
+  assert.deepEqual([asked.value, asked.many.value], ["some", [bot]]);
+  assert.ok(give.form.from, "who asked, under its title");
+  const openai = "sk-" + value();
+  const given = await ask("POST", `kuvo/settings/vault/${row.id}/give`, { was: give.form.revision ?? row.revision, values: { name: "OPENAI_API_KEY", value: openai, who: "some", bots: [bot] } }, header);
+  assert.equal(given.status, 200, given.text);
+  const answer = (await asking).json;
+  assert.equal(answer.isError, false, answer.text);
+  assert.ok(!answer.text.includes(openai));
+  const openaiItem = (await items()).find(item => item.name === "OPENAI_API_KEY");
+  assert.deepEqual(await grants(openaiItem.id), [{ bot }], "only the bot that asked");
+  assert.ok(!(await rows()).some(each => each.id === "ask-" + card.id), "given: it waits no more");
+
+  // Another bot chosen instead of the one that asked: the key is added for it, and the ask isn't
+  // answered with it.
+  const again = { need: "a Resend key", why: "Send the mail.", kind: "api-key", name: "RESEND_API_KEY" };
+  calling(box, session, "vault_ask", again, "call_again");
+  const waiting = post("vault_ask", again);
+  const second = await until(async () => (await ask("GET", vault + "/asks", undefined, header)).json?.asks?.find(each => each.wantName === "RESEND_API_KEY"), "the second ask to arrive");
+  const secondRow = (await rows()).find(each => each.id === "ask-" + second.id);
+  const giveOther = secondRow.actions.find(action => action.id === "give");
+  const resend = "re_" + value();
+  const other = await ask("POST", `kuvo/settings/vault/${secondRow.id}/give`, { was: giveOther.form.revision ?? secondRow.revision, values: { name: "RESEND_API_KEY", value: resend, who: "some", bots: ["bot_other"] } }, header);
+  assert.equal(other.status, 200, other.text);
+  const resendItem = (await items()).find(item => item.name === "RESEND_API_KEY");
+  assert.deepEqual(await grants(resendItem.id), [{ bot: "bot_other" }]);
+  assert.ok((await rows()).some(each => each.id === "ask-" + second.id), "not given to it: it still waits");
+  assert.equal((await ask("POST", vault + "/asks/" + second.id, { answer: "no" }, header)).status, 200);
+  const refused = (await waiting).json;
+  assert.ok(!refused.text.includes(resend) && !/gave you/.test(refused.text), refused.text);
+});
+
 test("Pausing a key stops the command using it, and a paused key isn't handed out", {
   timeout: 60000, skip: process.platform === "win32",
 }, async t => {

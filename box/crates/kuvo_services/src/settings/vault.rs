@@ -45,11 +45,25 @@ struct Facts {
     grant_details: Vec<Value>,
     #[serde(default)]
     computer_key: Option<String>,
+    /// When this computer's vault was last backed up (`kuvo/vault/backup/last`), in ms.
+    #[serde(default)]
+    last_backup: Option<i64>,
 }
 #[derive(Deserialize)]
 struct Bot {
     id: String,
     name: String,
+    /// How it looks (`{color, shape, face}`), drawn as its face beside its name.
+    #[serde(default)]
+    look: Option<Value>,
+}
+/// A bot's face as a row or a choice carries it: its id and its look.
+fn face(bot: &Bot) -> Value {
+    let mut face = json!({"bot":bot.id});
+    if let Some(look) = bot.look.as_ref().and_then(Value::as_object) {
+        for (key, value) in look { face[key] = value.clone(); }
+    }
+    face
 }
 async fn facts(ctx: &Context, activity: bool) -> Result<Facts, Refusal> {
     let raw = ctx.ask(Method::GET, "kuvo/vault", None).await?;
@@ -72,6 +86,9 @@ async fn facts(ctx: &Context, activity: bool) -> Result<Facts, Refusal> {
             .await
     {
         known.activity = lines["entries"].as_array().cloned().unwrap_or_default();
+    }
+    if activity && let Ok(last) = ctx.ask(Method::GET, "kuvo/vault/backup/last", None).await {
+        known.last_backup = last["last"]["at"].as_i64();
     }
     if let Ok(bots) = ctx.ask(Method::GET, "kuvo/bots", None).await {
         known.bots = bots["bots"]
@@ -304,14 +321,23 @@ fn form_fields(item: Option<&Item>, computer: &str, ssh: bool) -> Vec<Value> {
     fields
 }
 fn kept_words(state: &State, computer: &str) -> String {
-    let kept = match (state.key_kept.as_deref(), state.key_account.as_deref()) {
-        (Some("keychain"), _) => format!("Your vault is kept in {computer}’s Keychain."),
-        (Some("file"), Some(account)) => format!("Your vault’s key is kept in a file only {account} can read on {computer}."),
-        (Some("file"), None) => format!("Your vault’s key is kept in a file only your account can read on {computer}."),
-        (Some(_), _) => format!("Your vault’s key is kept in {computer}’s own safe store."),
-        (None, _) => "Your vault’s key is kept in each computer’s own safe store (the Keychain on a Mac).".into(),
+    // (Each system's own words for where it keeps secrets: the Keychain on a Mac, Windows' own
+    // protection for the account, the keyring on Linux. What else runs as you is in vault-08.md.)
+    let store = if cfg!(target_os = "macos") {
+        format!("{computer}’s Keychain")
+    } else if cfg!(windows) {
+        format!("Windows’ protected storage for your account on {computer}")
+    } else {
+        format!("{computer}’s keyring")
     };
-    format!("{kept} Bots never see SSH private keys or passwords kept for signing in only: Kuvo signs for them or fills them in. A key, file or note a bot may use in a command, it can read. Programs running as you on a computer may reach what you can.")
+    let kept = match (state.key_kept.as_deref(), state.key_account.as_deref()) {
+        (Some("keychain"), _) => format!("Your Vault is kept in {computer}’s Keychain."),
+        (Some("file"), Some(account)) => format!("Your Vault’s key is kept in a file only {account} can read on {computer}."),
+        (Some("file"), None) => format!("Your Vault’s key is kept in a file only your account can read on {computer}."),
+        (Some(_), _) => format!("Your Vault’s key is kept in {store}."),
+        (None, _) => "Your Vault’s key is kept in each computer’s own safe store (the Keychain on a Mac).".into(),
+    };
+    format!("{kept} Bots never see SSH private keys or passwords saved only for signing in, but they can read the keys, files and notes you let them use.")
 }
 fn confirms(ctx: &Context) -> bool {
     ctx.request
@@ -351,24 +377,6 @@ fn needs_confirmation(grants: &[&Grant], now: &str, wanted: &str) -> bool {
     rank(wanted) > rank(now)
         || (now == "ask" && wanted == "no"
             && grants.iter().any(|grant| grant.how == How::Own))
-}
-fn grant_summary(known: &Facts, item: &Item) -> String {
-    let grants = known.grants.iter().filter(|grant| grant.item == item.id).collect::<Vec<_>>();
-    if grants.is_empty() { return "No one".into(); }
-    let mut names = Vec::new();
-    for grant in grants {
-        let name = match &grant.who {
-            Who::Bots { .. } => "My bots".into(),
-            Who::Everyone { .. } => "All agents".into(),
-            Who::Bot { bot } => known.bots.iter().find(|b| &b.id == bot).map(|b| b.name.clone()).unwrap_or_else(|| "A bot".into()),
-            Who::Project { project } => {
-                let name = std::path::Path::new(project).file_name().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| project.clone());
-                project_details(known, grant).and_then(|raw| raw["who"]["computerName"].as_str()).map(|computer|format!("{name} on {computer}")).unwrap_or(name)
-            },
-        };
-        names.push(if grant.how == How::Ask { format!("{name} (asks each time)") } else { name });
-    }
-    names.join(", ")
 }
 fn project_details<'a>(known: &'a Facts, grant: &Grant) -> Option<&'a Value> {
     let Who::Project { project } = &grant.who else { return None };
@@ -503,24 +511,32 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
 fn may_always(ask: &Value) -> bool {
     ask.get("group").is_none_or(Value::is_null) && ask["always"] != false
 }
-fn ask_row(ask: &Value, known: &Facts, confirms: bool) -> Value {
+fn ask_row(ask: &Value, known: &Facts, confirms: bool, computer: &str) -> Value {
     let asker = ask["botName"]
         .as_str()
         .or_else(|| ask["sessionName"].as_str())
         .unwrap_or("An agent");
+    let bot = ask["bot"].as_str().and_then(|id| known.bots.iter().find(|bot| bot.id == id));
     let use_item = ask["kind"] == "use";
+    // What it asked for by name, where it named it (`vault_ask`'s `name`).
+    let wanted = ask["wantName"].as_str().filter(|name| !name.trim().is_empty());
     let title = if use_item {
         format!(
             "{asker} wants to use “{}”",
             ask["itemName"].as_str().unwrap_or("an item")
         )
+    } else if let Some(name) = wanted {
+        format!("{asker} asked for {name}")
     } else {
         format!(
             "{asker} needs {}",
-            ask["need"].as_str().unwrap_or("something from your vault")
+            ask["need"].as_str().unwrap_or("something from your Vault")
         )
     };
     let mut row = json!({"id":format!("ask-{}",text(&ask["id"])),"title":title,"kind":"actions"});
+    if let Some(bot) = bot {
+        row["face"] = face(bot);
+    }
     let words = ask["why"]
         .as_str()
         .map(str::to_owned)
@@ -532,6 +548,7 @@ fn ask_row(ask: &Value, known: &Facts, confirms: bool) -> Value {
         row["line"] = json!(words);
     }
     let mut actions = vec![json!({"id":"no","title":"Don’t Allow"})];
+    let asked = ask["wantKind"].as_str().and_then(Adds::of_asked);
     if use_item {
         actions.push(json!({"id":"once","title":"Allow Once"}));
         if may_always(ask) {
@@ -541,8 +558,20 @@ fn ask_row(ask: &Value, known: &Facts, confirms: bool) -> Value {
             }
             actions.push(action);
         }
-    } else if known.items.is_empty() {
-        actions.push(json!({"id":"give","title":"Give…","can":{"why":"There’s nothing in the vault to give yet."}}));
+    } else if asked.is_some() || known.items.is_empty() {
+        // The sheet that adds what it asked for, its name filled in and only it chosen to use it.
+        let adds = asked.unwrap_or(Adds::ApiKey);
+        let mut form = add_form(known, adds, computer, wanted, bot.map(|bot| bot.id.as_str()));
+        // (A conversation's ask, or a bot not among those listed: nobody else is chosen for it, so
+        // it's given to the one that asked and to no one more.)
+        if bot.is_none()
+            && let Some(who) = form["fields"].as_array_mut().and_then(|fields| fields.iter_mut().find(|f| f["id"] == "who")) {
+            who["value"] = json!("nobody");
+        }
+        let mut from = json!({"title":asker,"line":match adds { Adds::ApiKey => "asked for this key", Adds::SignIn => "asked for this sign-in", Adds::SshKey => "asked for this SSH key", Adds::File => "asked for this file", Adds::Note => "asked for this note" }});
+        if let Some(bot) = bot { from["face"] = face(bot); }
+        form["from"] = from;
+        actions.push(json!({"id":"give","title":"Give…","form":form}));
     } else {
         let mut fields = vec![
             json!({"id":"item","title":"Item","kind":"choice","value":"","choices":known.items.iter().map(|i|json!({"id":i.id,"title":i.name,"line":line(i)})).collect::<Vec<_>>()}),
@@ -651,7 +680,7 @@ fn activity_sentence(entry: &Value) -> String {
         ),
         "asked" => {
             if named.is_none() {
-                format!("{who} asked for something from the vault")
+                format!("{who} asked for something from the Vault")
             } else {
                 format!("{who} asked to use {thing}{where_}")
             }
@@ -673,7 +702,7 @@ fn activity_sentence(entry: &Value) -> String {
             "paused" => format!("{who} couldn’t use {thing}: paused"),
             "autopilot" => {
                 if named.is_none() {
-                    format!("{who} went on without something from your vault, on Autopilot")
+                    format!("{who} went on without something from your Vault, on Autopilot")
                 } else {
                     format!("{who} left {thing} for you, on Autopilot")
                 }
@@ -700,13 +729,233 @@ fn activity_sentence(entry: &Value) -> String {
         ),
         "paused" => entry["botName"]
             .as_str()
-            .map(|b| format!("{b}’s use of the vault was paused"))
-            .unwrap_or("The vault was paused".into()),
+            .map(|b| format!("{b}’s use of the Vault was paused"))
+            .unwrap_or("The Vault was paused".into()),
         "resumed" => entry["botName"]
             .as_str()
-            .map(|b| format!("{b}’s use of the vault goes on again"))
-            .unwrap_or("The vault goes on again".into()),
+            .map(|b| format!("{b}’s use of the Vault goes on again"))
+            .unwrap_or("The Vault goes on again".into()),
         _ => format!("{who}: {what} {thing}"),
+    }
+}
+/// What an item is, as its row's icon (a name from the set every client has) and the filter it's
+/// found under.
+fn kind_of(item: &Item) -> (&'static str, &'static str) {
+    match item.kind {
+        _ if item.ssh_public_key.is_some() => ("terminal-window", "ssh-keys"),
+        Kind::Login => ("globe", "sign-ins"),
+        Kind::Key => ("key", "api-keys"),
+        Kind::File => ("file", "files"),
+        Kind::Note => ("note", "notes"),
+    }
+}
+/// The filters the item list offers, in order, with their words.
+const FILTERS: [(&str, &str); 5] = [("sign-ins", "Sign-ins"), ("api-keys", "API Keys"), ("ssh-keys", "SSH Keys"), ("files", "Files"), ("notes", "Notes")];
+/// From how many items the list can be searched (and says how many there are).
+const SEARCHED_FROM: usize = 10;
+/// From how many items, of two kinds or more, the list offers its filters.
+const FILTERED_FROM: usize = 8;
+
+/// A size in bytes as people read it: 1.2 KB, 640 bytes.
+fn size_words(bytes: u64) -> String {
+    match bytes {
+        0..1000 => format!("{bytes} bytes"),
+        1000..1_000_000 => format!("{:.1} KB", bytes as f64 / 1000.0).replace(".0 KB", " KB"),
+        _ => format!("{:.1} MB", bytes as f64 / 1_000_000.0).replace(".0 MB", " MB"),
+    }
+}
+/// An item's one quiet line: where it signs in and as whom, what kind of key, a file's name and
+/// size.
+fn quiet_line(item: &Item, details: &Value) -> String {
+    let parts: Vec<String> = match item.kind {
+        _ if item.ssh_public_key.is_some() => {
+            let words: Vec<String> = ["sshKeyType", "sshFingerprint"].iter().filter_map(|field| details[*field].as_str().map(str::to_owned)).collect();
+            if words.is_empty() { vec!["SSH key".into()] } else { words }
+        }
+        Kind::Login => item.sites.first().cloned().into_iter().chain(item.username.clone()).collect(),
+        Kind::Key => std::iter::once("API key".to_owned()).chain((!item.sites.is_empty()).then(|| item.sites.join(", "))).collect(),
+        Kind::File => item.file_name.clone().into_iter().chain(item.file_size.map(size_words)).collect(),
+        Kind::Note => vec![if item.readable == Some(true) { "Note bots may read".into() } else { "Secret note".into() }],
+    };
+    parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+/// Who may use an item, in a word or two, where it isn't the default (My Bots, on their own):
+/// "Asks first", "2 bots", "Only you".
+fn who_tags(known: &Facts, item: &Item) -> Vec<String> {
+    let grants = known.grants.iter().filter(|grant| grant.item == item.id).collect::<Vec<_>>();
+    if matches!(grants.as_slice(), [grant] if grant.who == (Who::Bots { bots: true }) && grant.how == How::Own) {
+        return Vec::new();
+    }
+    let mut tags = Vec::new();
+    let broad = grants.iter().any(|grant| matches!(grant.who, Who::Bots { .. } | Who::Everyone { .. }));
+    if grants.iter().any(|grant| matches!(grant.who, Who::Everyone { .. })) {
+        tags.push("Every agent".to_owned());
+    } else if !broad {
+        let bots = grants.iter().filter_map(|grant| match &grant.who { Who::Bot { bot } => Some(bot), _ => None }).collect::<Vec<_>>();
+        let projects = grants.iter().filter(|grant| matches!(grant.who, Who::Project { .. })).count();
+        match (bots.as_slice(), projects) {
+            ([], 0) => tags.push("Only you".into()),
+            ([bot], 0) => tags.push(known.bots.iter().find(|b| &b.id == *bot).map_or_else(|| "1 bot".to_owned(), |b| b.name.clone())),
+            (bots, 0) => tags.push(format!("{} bots", bots.len())),
+            ([], 1) => tags.push("1 project".into()),
+            ([], projects) => tags.push(format!("{projects} projects")),
+            (bots, projects) => tags.push(format!("{} bots, {projects} {}", bots.len(), if projects == 1 { "project" } else { "projects" })),
+        }
+    }
+    if grants.iter().any(|grant| grant.how == How::Ask) {
+        tags.insert(0, "Asks first".into());
+    }
+    tags
+}
+/// The kinds of item a sheet adds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Adds {
+    SignIn,
+    ApiKey,
+    SshKey,
+    File,
+    Note,
+}
+impl Adds {
+    const ALL: [Adds; 5] = [Adds::SignIn, Adds::ApiKey, Adds::SshKey, Adds::File, Adds::Note];
+    fn action(self) -> &'static str {
+        match self {
+            Adds::SignIn => "add-login",
+            Adds::ApiKey => "add-key",
+            Adds::SshKey => "add-ssh",
+            Adds::File => "add-file",
+            Adds::Note => "add-note",
+        }
+    }
+    fn of_action(action: &str) -> Option<Adds> {
+        Adds::ALL.into_iter().find(|adds| adds.action() == action)
+    }
+    /// What a bot asked for (`vault_ask`'s `kind`).
+    fn of_asked(kind: &str) -> Option<Adds> {
+        match kind {
+            "sign-in" => Some(Adds::SignIn),
+            "api-key" => Some(Adds::ApiKey),
+            "ssh-key" => Some(Adds::SshKey),
+            "file" => Some(Adds::File),
+            "note" => Some(Adds::Note),
+            _ => None,
+        }
+    }
+    fn menu_words(self) -> (&'static str, &'static str) {
+        match self {
+            Adds::SignIn => ("Sign-in", "globe"),
+            Adds::ApiKey => ("API Key", "key"),
+            Adds::SshKey => ("SSH Key", "terminal-window"),
+            Adds::File => ("File", "file"),
+            Adds::Note => ("Note", "note"),
+        }
+    }
+    /// The values its form's fields stand for, as an item of this kind.
+    fn kind(self, values: &mut Value) {
+        values["kind"] = json!(match self { Adds::SignIn => "login", Adds::ApiKey | Adds::SshKey => "key", Adds::File => "file", Adds::Note => "note" });
+        if self == Adds::SshKey && values["keySource"].is_null() {
+            values["keySource"] = json!("paste");
+        }
+    }
+}
+/// Who can use what's added: My Bots, only some of them (by their faces), or nobody for now; one
+/// bot already chosen where one asked for it.
+fn who_field(known: &Facts, adds: Adds, asker: Option<&str>) -> Value {
+    let line = match adds {
+        Adds::SshKey => "Bots that can use it sign with it, and never see the private key.",
+        Adds::SignIn => "Bots that can use it sign in with it in Kuvo’s browser.",
+        _ => "Bots that can use it can also read it.",
+    };
+    let mut choices = vec![json!({"id":"bots","title":"My Bots"})];
+    if !known.bots.is_empty() {
+        choices.push(json!({"id":"some","title":"Only Some"}));
+    }
+    choices.push(json!({"id":"nobody","title":"Nobody for Now"}));
+    let asker = asker.filter(|bot| known.bots.iter().any(|b| b.id == *bot));
+    let mut field = json!({"id":"who","title":"Who can use it","kind":"choice","value":if asker.is_some() {"some"} else {"bots"},"choices":choices,"line":line});
+    if !known.bots.is_empty() {
+        // (The one who asked first, then the rest A–Z.)
+        let mut bots = known.bots.iter().collect::<Vec<_>>();
+        bots.sort_by_key(|bot| Some(bot.id.as_str()) != asker);
+        field["many"] = json!({"id":"bots","on":"some","value":asker.into_iter().collect::<Vec<_>>(),
+            "choices":bots.into_iter().map(|bot| json!({"id":bot.id,"title":bot.name,"face":face(bot)})).collect::<Vec<_>>()});
+    }
+    field
+}
+/// Who was chosen in an add sheet, as the add's `who` (none: My Bots, the default the main
+/// computer gives), or what to say under the field.
+fn chosen_who(known: &Facts, values: &Value) -> Result<Option<Value>, &'static str> {
+    match values["who"].as_str() {
+        None | Some("bots") => Ok(None),
+        Some("nobody") => Ok(Some(json!([]))),
+        Some("some") => {
+            let bots = values["bots"].as_array().into_iter().flatten().filter_map(Value::as_str)
+                .filter(|bot| known.bots.iter().any(|b| b.id == *bot)).map(|bot| json!({"bot":bot})).collect::<Vec<_>>();
+            if bots.is_empty() { Err("Pick the bots that can use it, or choose Nobody for Now.") } else { Ok(Some(Value::Array(bots))) }
+        }
+        Some(_) => Err("Choose who can use it."),
+    }
+}
+/// Whether Give… answers the ask once with what it added: a conversation's always (nobody's
+/// chosen for one), a bot's where it's among those chosen (`who` none: My Bots).
+fn gives_to_asker(ask: &Value, who: &Value) -> bool {
+    match (ask["bot"].as_str(), who) {
+        (None, _) | (Some(_), Value::Null) => true,
+        (Some(bot), Value::Array(chosen)) => chosen.iter().any(|each| each["bot"] == bot),
+        _ => false,
+    }
+}
+/// The sheet that adds one kind of item, its name filled in where a bot asked for it by name.
+fn add_form(known: &Facts, adds: Adds, computer: &str, name: Option<&str>, asker: Option<&str>) -> Value {
+    let only_here = json!({"id":"onlyHere","title":format!("Only on {}",capitalized(computer)),"kind":"switch","value":false,"line":"Keep the saved value on this computer instead of sharing it with your other computers."});
+    let named = |placeholder: &str| json!({"id":"name","title":"Name","kind":"text","value":name.unwrap_or_default(),"placeholder":placeholder});
+    let (title, line, mut fields) = match adds {
+        Adds::SignIn => {
+            let fields = form_fields(None, computer, false).into_iter().filter(|f| f["shown"].is_null() || f["shown"]["is"] == json!(["login"])).filter(|f| f["id"] != "kind" && f["id"] != "onlyHere").map(|mut f| { f.as_object_mut().unwrap().remove("shown"); f }).collect::<Vec<_>>();
+            ("Add Website Sign-in", None, fields)
+        }
+        Adds::SshKey => ("Add SSH Key", None, form_fields(None, computer, true).into_iter().filter(|f| f["id"] != "onlyHere").collect()),
+        Adds::ApiKey => ("Add API Key", None, vec![named("OpenAI, or OPENAI_API_KEY"), json!({"id":"value","title":"Key","kind":"secret","placeholder":"Paste the key","mono":true})]),
+        Adds::File => ("Add File", None, vec![
+            json!({"id":"file","title":"File","kind":"file","file":{"choose":"Choose File…","none":"No file chosen","replace":"Replace…","drop":"Drop a file here, or choose one."},"line":"One file, at most about 700 KB."}),
+            named("What it’s for, like Staging .env"),
+        ]),
+        Adds::Note => ("Add Note", Some("For secret text such as recovery codes or license keys."), vec![named("What it’s for, like GitHub Recovery Codes"), json!({"id":"text","title":"Text","kind":"secret","multi":true,"mono":true})]),
+    };
+    if let Some(name) = name.filter(|_| matches!(adds, Adds::SignIn | Adds::SshKey))
+        && let Some(field) = fields.iter_mut().find(|f| f["id"] == "name") {
+        field["value"] = json!(name);
+    }
+    fields.push(who_field(known, adds, asker));
+    fields.push(only_here);
+    let mut form = json!({"title":title,"submit":"Save","fields":fields});
+    if let Some(line) = line { form["line"] = json!(line); }
+    form
+}
+/// The Add… menu: each kind's sheet, then importing (only from the app on this computer, where the
+/// export file is).
+fn add_menu(known: &Facts, computer: &str, local_caller: bool) -> Value {
+    let mut menu = Adds::ALL.into_iter().map(|adds| {
+        let (title, icon) = adds.menu_words();
+        json!({"id":adds.action(),"title":title,"icon":icon,"form":add_form(known, adds, computer, None, None)})
+    }).collect::<Vec<_>>();
+    if local_caller {
+        menu.push(json!({"id":"import","title":"Import from a Password Manager…","icon":"download","sheet":"vault-import","divider":true}));
+    }
+    // (An app from before the menu adds a sign-in, as it did.)
+    json!({"id":"add","title":"Add…","menu":menu,"form":add_form(known, Adds::SignIn, computer, None, None)})
+}
+/// When something happened, as the page says it: "today", "yesterday", "Nov 28", "Nov 28, 2025".
+fn day_words(at: jiff::Zoned, now: &jiff::Zoned) -> String {
+    let (day, today) = (at.date(), now.date());
+    if day == today {
+        "today".into()
+    } else if today.yesterday().is_ok_and(|yesterday| yesterday == day) {
+        "yesterday".into()
+    } else if day.year() == today.year() {
+        at.strftime("%b %-d").to_string()
+    } else {
+        at.strftime("%b %-d, %Y").to_string()
     }
 }
 pub async fn read(ctx: &Context) -> Value {
@@ -727,7 +976,7 @@ pub async fn read(ctx: &Context) -> Value {
                 "vault",
                 "Vault",
                 if status == StatusCode::FORBIDDEN {
-                    format!("Only Kuvo on your devices can open {computer}’s vault.")
+                    format!("Only Kuvo on your devices can open {computer}’s Vault.")
                 } else {
                     body["message"]
                         .as_str()
@@ -750,9 +999,9 @@ pub async fn read(ctx: &Context) -> Value {
             "vault",
             "Vault",
             match &state.locked_why {
-                Some(why) => format!("{named}’s vault is locked. {why}"),
+                Some(why) => format!("{named}’s Vault is locked. {why}"),
                 None => format!(
-                    "{named}’s vault is locked. Its older key is needed once, or the computer’s safe store isn’t available. The saved items haven’t been removed."
+                    "{named}’s Vault is locked. Its older key is needed once, or the computer’s safe store isn’t available. The saved items haven’t been removed."
                 ),
             },
         );
@@ -761,35 +1010,45 @@ pub async fn read(ctx: &Context) -> Value {
         notes.push(json!({"words":"Its files were changed outside Kuvo, so it uses none of them, and every agent’s use is paused. Add its items again.","tone":"warning"}));
     }
     if !state.agents {
-        notes.push(json!({"words":format!("Bots can’t use {computer}’s vault yet."),"tone":"quiet"}));
+        notes.push(json!({"words":format!("Bots can’t use {computer}’s Vault yet."),"tone":"quiet"}));
     }
     let confirms = confirms(ctx);
     let local_caller = crate::vault::on_this_computer(&ctx.request);
-    if !known.asks.is_empty() {
-        let mut card = group(
-            "asks",
-            known
-                .asks
-                .iter()
-                .map(|ask| ask_row(ask, &known, confirms))
-                .collect(),
-        );
+    let zone = ctx
+        .settings
+        .setup
+        .time_zone()
+        .and_then(|(name, _)| jiff::tz::TimeZone::get(&name).ok())
+        .unwrap_or_else(jiff::tz::TimeZone::system);
+    let now = jiff::Timestamp::now().to_zoned(zone.clone());
+    // Waiting for You, only when something is: what bots asked for, and the bots paused.
+    let mut waiting = known.asks.iter().map(|ask| ask_row(ask, &known, confirms, &computer)).collect::<Vec<_>>();
+    if state.made {
+        for (who, why) in &state.paused_bots {
+            let bot = known.bots.iter().find(|b| b.id == *who);
+            let name = bot.map(|b| b.name.as_str()).unwrap_or(if who.starts_with("bot_") { "A bot" } else { "A conversation" });
+            let mut row = json!({"id":format!("paused-{who}"),"title":format!("{name} is paused"),"line":why,"kind":"actions","actions":[{"id":"go-on","title":"Let Go On"}]});
+            if let Some(bot) = bot { row["face"] = face(bot); }
+            waiting.push(row);
+        }
+    }
+    if !waiting.is_empty() {
+        let mut card = group("asks", waiting);
         card["title"] = json!("Waiting for You");
         groups.push(card);
     }
+    // Items: one list, A–Z, each row its kind's icon, its name, one quiet line, and only what
+    // isn't the default.
     let item_row = |item: &Item| {
         let ssh = item.ssh_public_key.is_some();
         let details = &known.item_details[&item.id];
-        let mut item_line = line(item);
-        if ssh {
-            item_line = ["sshKeyType", "sshFingerprint"].iter().filter_map(|field|details[*field].as_str()).collect::<Vec<_>>().join(" · ");
-            if item_line.is_empty() { item_line = "SSH Key".into(); }
-        }
-        item_line.push_str(&format!(" · {}", grant_summary(&known,item)));
-        let mut row=json!({"id":format!("item-{}",item.id),"title":item.name,"line":item_line,"kind":"actions","actions":[
+        let item_line = quiet_line(item, details);
+        let (icon, filter) = kind_of(item);
+        let mut tags = who_tags(&known, item);
+        let mut row=json!({"id":format!("item-{}",item.id),"title":item.name,"line":item_line,"kind":"actions","icon":icon,"filter":filter,"actions":[
             {"id":"edit","title":"Edit…","form":{"title":item.name,"submit":"Save","fields":form_fields(Some(item),&computer,ssh),"note":"A value left empty stays as it is."}},
             {"id":"who","title":"Who Can Use It…","form":who_form(&known,item,confirms)},
-            {"id":"delete","title":"Delete…","style":"destructive","confirm":{"title":format!("Delete “{}” from the vault?",item.name),"body":"Agents can’t use it any more. The account or service it’s for isn’t affected.","button":"Delete"}}
+            {"id":"delete","title":"Delete…","style":"destructive","confirm":{"title":format!("Delete “{}” from the Vault?",item.name),"body":"Agents can’t use it any more. The account or service it’s for isn’t affected.","button":"Delete"}}
         ]});
         if let Some(public) = &item.ssh_public_key {
             row["actions"].as_array_mut().unwrap().push(json!({"id":"copy-public-key","title":"Copy Public Key","copies":public}));
@@ -807,8 +1066,8 @@ pub async fn read(ctx: &Context) -> Value {
                 if away { format!("{holding} is away. It holds this item.") }
                 else { format!("{holding} holds this item.") }
             } else { format!("Only on {}",capitalized(&computer)) };
-            if !elsewhere || !away { row["line"] = json!(format!("{item_line} · {note}")); }
-            row["badge"] = json!({"words":if elsewhere {format!("Only on {holding}")}else{format!("Only on {}",capitalized(&computer))},"tone":"quiet"});
+            if elsewhere && !away { row["line"] = json!(format!("{item_line} · {note}")); }
+            tags.push(if elsewhere {format!("Only on {holding}")}else{format!("Only on {}",capitalized(&computer))});
             if elsewhere {
                 // Edited and deleted from here, by the computer that holds it (#5646): new values go
                 // to it sealed, and nothing of its value comes here, so nothing here shows or
@@ -836,87 +1095,85 @@ pub async fn read(ctx: &Context) -> Value {
                 }
             }
         }
+        if !tags.is_empty() { row["tags"] = json!(tags); }
         if state.paused_items.contains_key(&item.id) {
             row["badge"] = json!({"words":"Paused","tone":"warning"});
         }
         row
     };
-    let login_items = known.items.iter().filter(|i| i.kind == Kind::Login).map(item_row).collect::<Vec<_>>();
-    let ssh_items = known.items.iter().filter(|i| i.ssh_public_key.is_some()).map(item_row).collect::<Vec<_>>();
-    let other_items = known.items.iter().filter(|i| i.kind != Kind::Login && i.ssh_public_key.is_none()).map(item_row).collect::<Vec<_>>();
-    let login_fields = form_fields(None, &computer, false).into_iter().filter(|f| f["shown"].is_null() || f["shown"]["is"] == json!(["login"])).filter(|f| f["id"] != "kind").map(|mut f| {f.as_object_mut().unwrap().remove("shown"); f}).collect::<Vec<_>>();
-    let add = json!({"id":"add","title":"Add Sign-in…","form":{"title":"Add Website Sign-in","submit":"Add","fields":login_fields}});
-    let ssh_add = json!({"id":"add","title":"Add SSH Key…","form":{"title":"Add SSH Key","submit":"Add","fields":form_fields(None,&computer,true)}});
-    for (id, title, items, add, empty) in [
-        ("items","Website Sign-ins",login_items,Some(add),"No website sign-ins yet. Add one, or save one when you sign in to a site in Kuvo’s browser."),
-        ("ssh-keys","SSH Keys",ssh_items,Some(ssh_add),"No SSH keys yet. Paste one or make a new one."),
-        ("other-items","Other Saved Items",other_items,None,"No other saved items."),
-    ] {
-        if id == "other-items" && items.is_empty() {continue;}
-        let mut list = json!({"id":id,"title":title,"kind":"list","items":items,"empty":empty});
-        if let Some(add) = add { list["add"] = add; }
-        if items.len() > 6 { list["search"] = json!({"placeholder":"Search the vault","empty":"Nothing in the vault matches “{query}”."}); }
-        let mut card = group(id,vec![list]);
-        card["title"] = json!(title);
-        groups.push(card);
+    let rows = known.items.iter().map(item_row).collect::<Vec<_>>();
+    let mut list = json!({"id":"items","title":"Items","kind":"list","items":rows,"add":add_menu(&known,&computer,local_caller),
+        "empty":format!("Keep website sign-ins, API keys, SSH keys, files and secret notes here so your bots can use them on {computer} and your other computers.")});
+    // (Empty: what it's for, then Add…, and from the app on this computer, an import or a backup.)
+    let mut first_steps = vec![json!({"id":"add","title":"Add…","style":"primary","menu":list["add"]["menu"].clone()})];
+    if local_caller {
+        first_steps.push(json!({"id":"import","title":"Import from a Password Manager…","sheet":"vault-import"}));
+        first_steps.push(json!({"id":"restore","title":"Restore a Backup…","sheet":"vault-restore","style":"quiet"}));
     }
-    // Integrations' tokens and sign-ins, each computer's own (#5638): listed so you can see where
-    // each is kept, and changed only in Integrations. It asks every computer, so it isn't read for a
-    // search or a form's check, and a page never waits long on it: past a moment, what was last
-    // heard is shown.
+    list["emptyActions"] = json!(first_steps);
+    let count = known.items.len();
+    if count >= SEARCHED_FROM {
+        list["count"] = json!(count);
+        list["search"] = json!({"placeholder":"Search items…","empty":"Nothing in the Vault matches “{query}”."});
+    }
+    let kinds = FILTERS.iter().filter(|(id, _)| known.items.iter().any(|item| kind_of(item).1 == *id)).collect::<Vec<_>>();
+    if kinds.len() >= 2 && count >= FILTERED_FROM {
+        let mut filters = vec![json!({"id":"all","title":"All"})];
+        filters.extend(kinds.into_iter().map(|(id, title)| json!({"id":id,"title":title})));
+        list["filters"] = json!(filters);
+    }
+    let mut card = group("items", vec![list]);
+    card["title"] = json!("Items");
+    groups.push(card);
+    // Integrations' tokens and sign-ins, each computer's own (#5638): one folded line, open to see
+    // where each is kept, and changed only in Integrations. It asks every computer, so it isn't
+    // read for a search or a form's check, and a page never waits long on it: past a moment, what
+    // was last heard is shown.
     if !ctx.searching && !ctx.quiet && let Some(kept) = integration_tokens(ctx).await {
-        let items = kept["tokens"].as_array().into_iter().flatten().map(integration_row).collect::<Vec<_>>();
+        let tokens = kept["tokens"].as_array().cloned().unwrap_or_default();
+        let items = tokens.iter().map(integration_row).collect::<Vec<_>>();
         if !items.is_empty() {
-            let title = "Integration Tokens";
-            let mut list = json!({"id":"integration-tokens","title":title,"kind":"list","items":items,"empty":"No integration tokens."});
-            if list["items"].as_array().is_some_and(|items| items.len() > 6) {
-                list["search"] = json!({"placeholder":"Search integration tokens","empty":"No integration token matches “{query}”."});
+            let title = if items.len() == 1 { "1 integration token".to_owned() } else { format!("{} integration tokens", items.len()) };
+            let mut list = json!({"id":"integration-tokens","title":title,"kind":"list","items":items,"folded":true,"aside":"Managed in Integrations","empty":"No integration tokens."});
+            let refused = tokens.iter().filter(|kept| kept["refused"] == true).collect::<Vec<_>>();
+            match refused.as_slice() {
+                [] => {}
+                [one] => list["badge"] = json!({"words":format!("{} refused its sign-in", text(&one["title"])),"tone":"warning"}),
+                more => list["badge"] = json!({"words":format!("{} integrations refused their sign-ins", more.len()),"tone":"warning"}),
             }
-            let mut card = group("integration-tokens", vec![list]);
-            card["title"] = json!(title);
-            card["note"] = json!("Each computer keeps its own, in its own vault. Sign in, sign out or change one in Integrations.");
-            groups.push(card);
+            groups.push(group("integration-tokens", vec![list]));
         }
     }
     notes.push(json!({"words":kept_words(state,&computer),"tone":"quiet"}));
     if state.made {
-        let mut rows = vec![
-            json!({"id":"pause","title":"Pause Agents’ Use","line":"Stops bots from using the vault. Computers that are away stop when they reconnect.","kind":"switch","value":state.paused,"can":true}),
-        ];
-        for (who, why) in &state.paused_bots {
-            let name = known
-                .bots
-                .iter()
-                .find(|b| b.id == *who)
-                .map(|b| b.name.as_str())
-                .unwrap_or(if who.starts_with("bot_") {
-                    "A bot"
-                } else {
-                    "A conversation"
-                });
-            rows.push(json!({"id":format!("paused-{who}"),"title":format!("{name} is paused"),"line":why,"kind":"actions","actions":[{"id":"go-on","title":"Let Go On"}]}));
+        groups.push(group("pause", vec![
+            json!({"id":"pause","title":"Pause Agents’ Use","line":"Stops bots from using the Vault. Computers that are away stop when they reconnect.","kind":"switch","value":state.paused,"can":true}),
+        ]));
+        // Backup: only from the app on this computer, where the file is saved and opened.
+        if local_caller && count > 0 {
+            let last = known.last_backup.and_then(|at| jiff::Timestamp::from_millisecond(at).ok())
+                .map_or_else(|| "No backup yet".to_owned(), |at| format!("Last backup: {}", day_words(at.to_zoned(zone.clone()), &now)));
+            groups.push(group("backup", vec![json!({"id":"backup","title":"Backup","line":last,"kind":"actions","actions":[
+                {"id":"restore","title":"Restore…","sheet":"vault-restore"},
+                {"id":"backup","title":"Back Up…","sheet":"vault-backup"},
+            ]})]));
         }
-        groups.push(group("pause", rows));
-        let zone = ctx
-            .settings
-            .setup
-            .time_zone()
-            .and_then(|(name, _)| jiff::tz::TimeZone::get(&name).ok())
-            .unwrap_or_else(jiff::tz::TimeZone::system);
         let items=known.activity.iter().map(|entry|{
             let mut entry=entry.clone();if entry.get("botName").is_none()&&let Some(bot)=known.bots.iter().find(|b|entry["bot"]==b.id){entry["botName"]=json!(bot.name);}
-            let when=entry["at"].as_i64().and_then(|at|jiff::Timestamp::from_millisecond(at).ok()).map(|at|at.to_zoned(zone.clone()).strftime("%b %-d, %Y, %-I:%M %p").to_string()).unwrap_or_default();
+            let when=entry["at"].as_i64().and_then(|at|jiff::Timestamp::from_millisecond(at).ok()).map(|at|{let at=at.to_zoned(zone.clone());format!("{}, {}",capitalized(&day_words(at.clone(),&now)),at.strftime("%-I:%M %p"))}).unwrap_or_default();
             let line=std::iter::once(when).chain(entry["computer"].as_str().map(str::to_owned)).chain(entry["why"].as_str().map(str::to_owned)).filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" · ");
             let mut row=json!({"id":format!("activity-{}",text(&entry["id"])),"title":activity_sentence(&entry),"line":line,"kind":"status"});
             if entry["what"]=="refused"&&!matches!(text(&entry["how"]),"no grant"|"autopilot"){row["tone"]=json!("warning");}row
         }).collect::<Vec<_>>();
-        let mut list = json!({"id":"activity","title":"Activity","kind":"list","empty":"Nothing used yet.","items":items});
-        if items.len() > 6 {
-            list["search"] = json!({"placeholder":"Search the activity","empty":"No activity matches “{query}”."});
+        if !items.is_empty() {
+            let mut list = json!({"id":"activity","title":"Activity","kind":"list","empty":"Nothing used yet.","items":items});
+            if list["items"].as_array().is_some_and(|items| items.len() > 6) {
+                list["search"] = json!({"placeholder":"Search the activity","empty":"No activity matches “{query}”."});
+            }
+            let mut card = group("activity", vec![list]);
+            card["title"] = json!("Activity");
+            groups.push(card);
         }
-        let mut card = group("activity", vec![list]);
-        card["title"] = json!("Activity");
-        groups.push(card);
     }
     let mut page = page("vault", "Vault", groups);
     if !notes.is_empty() {
@@ -1155,7 +1412,7 @@ fn checked(known: &Facts, item: Option<&Item>, values: &Value, submit: bool) -> 
         } else if size.is_some_and(|s| s > 700_000.0) {
             check.say(
                 "file",
-                "That file is too big for the vault (at most about 700 KB).",
+                "That file is too big for the Vault (at most about 700 KB).",
                 "warning",
             );
         } else if size == Some(0.0) {
@@ -1243,26 +1500,49 @@ pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refu
 fn encoded(id: &str) -> String {
     percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC).to_string()
 }
+/// The kind a list's add sheet adds (an older app's Add Sign-in, or SSH Keys' own, too).
+fn adding(id: &str, action: &str) -> Option<Adds> {
+    match (id, action) {
+        ("items", "add") => Some(Adds::SignIn),
+        ("ssh-keys", "add") => Some(Adds::SshKey),
+        ("items", action) => Adds::of_action(action),
+        _ => None,
+    }
+}
+/// An add sheet's values as the item the vault adds, who may use it with it.
+fn add_given(known: &Facts, adds: Adds, values: &Value) -> Result<Value, Refusal> {
+    let mut values = values.clone();
+    adds.kind(&mut values);
+    let checked = checked(known, None, &values, true);
+    let mut given = checked.given.ok_or_else(|| form_refusal(&checked.answer))?;
+    if text(&given["username"]).is_empty() {
+        given.as_object_mut().unwrap().shift_remove("username");
+    }
+    match chosen_who(known, &values) {
+        Ok(Some(who)) => given["who"] = who,
+        Ok(None) => {}
+        Err(words) => return Err(Refusal::json(StatusCode::BAD_REQUEST, json!({"message":words,"fields":[{"id":"who","words":words,"tone":"warning"}]}))),
+    }
+    Ok(given)
+}
+async fn add_item(ctx: &Context, given: Value) -> Result<Value, Refusal> {
+    let kind = serde_json::from_value::<Kind>(given["kind"].clone()).map_err(|_| bad("Pick what it is."))?;
+    let added = ctx.ask(Method::POST, "kuvo/vault/items", Some(given)).await;
+    let item = added.as_ref().ok().cloned().unwrap_or_default();
+    item_refused(added, kind).await?;
+    Ok(item)
+}
 pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> Result<(), Refusal> {
     let known = facts(ctx, false).await?;
     let id = text(&at["id"]);
     let action = text(&action["id"]);
-    if matches!(id,"items"|"ssh-keys") && action == "add" {
-        let mut values = values.clone();
-        values["kind"] = json!(if id=="ssh-keys" {"key"}else{"login"});
-        if id=="ssh-keys" && values["keySource"].is_null() { values["keySource"]=json!("paste"); }
-        let checked = checked(&known, None, &values, true);
-        let mut given = checked.given.ok_or_else(|| form_refusal(&checked.answer))?;
-        let kind = serde_json::from_value::<Kind>(given["kind"].clone())
-            .map_err(|_| bad("Pick what it is."))?;
-        if text(&given["username"]).is_empty() {
-            given.as_object_mut().unwrap().shift_remove("username");
-        }
-        return item_refused(
-            ctx.ask(Method::POST, "kuvo/vault/items", Some(given)).await,
-            kind,
-        )
-        .await;
+    if id == "items" && matches!(action, "import" | "restore" | "backup") {
+        // (An app from before these sheets presses them as actions: they're the app's own.)
+        return Err(refused(StatusCode::CONFLICT, "Update Kuvo Code on this computer to do this here."));
+    }
+    if let Some(adds) = adding(id, action) {
+        let given = add_given(&known, adds, values)?;
+        return add_item(ctx, given).await.map(drop);
     }
     if let Some(id) = id.strip_prefix("ask-") {
         let Some(ask) = known.asks.iter().find(|a| a["id"] == id) else {
@@ -1281,6 +1561,19 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
                 if !confirms(ctx) {
                     return Err(refused(StatusCode::FORBIDDEN, CANT_CONFIRM));
                 }
+            }
+            "give" if values.get("item").is_none() => {
+                // What it asked for, added from its sheet with who may use it, then given once to
+                // the one that asked: a bot where it's among those chosen (one of some, or one of
+                // My Bots), a conversation always (nobody's chosen for one: Give… is its answer).
+                let adds = ask["wantKind"].as_str().and_then(Adds::of_asked).unwrap_or(Adds::ApiKey);
+                let given = add_given(&known, adds, values)?;
+                let allowed = gives_to_asker(ask, &given["who"]);
+                let added = add_item(ctx, given).await?;
+                if !allowed {
+                    return Ok(());
+                }
+                body = json!({"answer":"once","item":added["item"]["id"]});
             }
             "give" => {
                 if !known.items.iter().any(|i| values["item"] == i.id) {
@@ -1506,11 +1799,22 @@ pub async fn check(ctx: &Context, at: &Value, action: &Value, values: &Value) ->
         return json!({"fields":[],"ready":false});
     };
     let id = text(&at["id"]);
-    if matches!(id,"items"|"ssh-keys") && action["id"] == "add" {
-        let mut values=values.clone();
-        values["kind"]=json!(if id=="ssh-keys" {"key"}else{"login"});
-        if id=="ssh-keys" && values["keySource"].is_null() {values["keySource"]=json!("paste");}
-        return checked_form(ctx,&known,None,&values).await;
+    let asked = id.strip_prefix("ask-").and_then(|ask| known.asks.iter().find(|a| a["id"] == ask)).filter(|_| action["id"] == "give" && values.get("item").is_none());
+    let adds = adding(id, text(&action["id"])).or_else(|| asked.map(|ask| ask["wantKind"].as_str().and_then(Adds::of_asked).unwrap_or(Adds::ApiKey)));
+    if let Some(adds) = adds {
+        let mut values = values.clone();
+        adds.kind(&mut values);
+        let mut answer = checked_form(ctx, &known, None, &values).await;
+        if let Err(words) = chosen_who(&known, &values) {
+            answer["fields"].as_array_mut().expect("fields").push(json!({"id":"who","words":words,"tone":"quiet"}));
+            answer["ready"] = json!(false);
+        }
+        // A file's name, as its item's where none is typed yet.
+        if adds == Adds::File && text(&values["name"]).trim().is_empty()
+            && let Some(name) = values["file"]["name"].as_str().filter(|name| !name.is_empty()) {
+            answer["values"] = json!({"name":name});
+        }
+        return answer;
     }
     if let Some(id) = id.strip_prefix("item-").filter(|_| action["id"] == "edit") {
         return if let Some(item) = known.items.iter().find(|i| i.id == id) {
@@ -1549,10 +1853,115 @@ mod tests {
     fn the_page_says_where_each_computer_keeps_its_vault_key() {
         let says = |kept: Value, computer: &str| kept_words(&state(kept), computer);
         assert!(says(json!({"keyKept":"file","keyAccount":"root"}), "hetzner")
-            .starts_with("Your vault’s key is kept in a file only root can read on hetzner. Bots never see"));
-        assert!(says(json!({"keyKept":"keychain"}), "this Mac").starts_with("Your vault is kept in this Mac’s Keychain."));
-        assert!(says(json!({"keyKept":"safe-store"}), "Desk").starts_with("Your vault’s key is kept in Desk’s own safe store."));
+            .starts_with("Your Vault’s key is kept in a file only root can read on hetzner. Bots never see"));
+        assert!(says(json!({"keyKept":"keychain"}), "this Mac").starts_with("Your Vault is kept in this Mac’s Keychain."));
+        assert!(says(json!({"keyKept":"safe-store"}), "Desk").starts_with(if cfg!(target_os = "macos") { "Your Vault’s key is kept in Desk’s Keychain." } else if cfg!(windows) { "Your Vault’s key is kept in Windows’ protected storage for your account on Desk." } else { "Your Vault’s key is kept in Desk’s keyring." }));
         // An older computer says nothing of it.
-        assert!(says(json!({}), "lokum").starts_with("Your vault’s key is kept in each computer’s own safe store"));
+        assert!(says(json!({}), "lokum").starts_with("Your Vault’s key is kept in each computer’s own safe store"));
+    }
+
+    fn facts(bots: &[(&str, &str)], grants: Value) -> Facts {
+        Facts { state: state(json!({})), items: Vec::new(), grants: serde_json::from_value(grants).unwrap(), asks: Vec::new(), activity: Vec::new(),
+            bots: bots.iter().map(|(id, name)| Bot { id: (*id).into(), name: (*name).into(), look: Some(json!({"color":"sky","shape":"round","face":"calm"})) }).collect(),
+            item_details: BTreeMap::new(), grant_details: Vec::new(), computer_key: None, last_backup: None }
+    }
+
+    fn item(kind: &str, more: Value) -> Item {
+        let mut item = json!({"id":"v_abcdefghij","kind":kind,"name":"Thing","sites":[],"fields":[],"created":0,"changed":0});
+        item.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        serde_json::from_value(item).unwrap()
+    }
+
+    /// A row says only what isn't the default: nothing for My Bots on their own, else who and
+    /// whether it asks first (#5656).
+    #[test]
+    fn an_items_tags_say_only_what_isnt_the_default() {
+        let thing = item("key", json!({}));
+        let tags = |grants: Value| who_tags(&facts(&[("bot_mira", "Mira"), ("bot_herald", "Herald")], grants), &thing);
+        assert!(tags(json!([{"item":"v_abcdefghij","who":{"bots":true},"how":"own","at":0}])).is_empty());
+        assert_eq!(tags(json!([])), ["Only you"]);
+        assert_eq!(tags(json!([{"item":"v_abcdefghij","who":{"bot":"bot_mira"},"how":"own","at":0}])), ["Mira"]);
+        assert_eq!(tags(json!([{"item":"v_abcdefghij","who":{"bot":"bot_mira"},"how":"own","at":0},{"item":"v_abcdefghij","who":{"bot":"bot_herald"},"how":"ask","at":0}])), ["Asks first", "2 bots"]);
+        assert_eq!(tags(json!([{"item":"v_abcdefghij","who":{"bots":true},"how":"ask","at":0}])), ["Asks first"]);
+    }
+
+    #[test]
+    fn an_items_line_is_its_site_and_name_its_kind_or_its_file_and_size() {
+        assert_eq!(quiet_line(&item("login", json!({"sites":["github.com"],"username":"octo@example.com"})), &json!({})), "github.com · octo@example.com");
+        assert_eq!(quiet_line(&item("key", json!({})), &json!({})), "API key");
+        assert_eq!(quiet_line(&item("file", json!({"fileName":"staging.env","fileSize":1234})), &json!({})), "staging.env · 1.2 KB");
+        assert_eq!(quiet_line(&item("note", json!({})), &json!({})), "Secret note");
+        assert_eq!(quiet_line(&item("key", json!({"sshPublicKey":"ssh-ed25519 AAAA"})), &json!({"sshKeyType":"Ed25519","sshFingerprint":"SHA256:abc"})), "Ed25519 · SHA256:abc");
+        assert_eq!(size_words(640), "640 bytes");
+        assert_eq!(size_words(4_800), "4.8 KB");
+    }
+
+    /// An add sheet's choice is sent as the add's `who`: none for My Bots (the main computer's
+    /// default), `[]` for nobody, the bots picked for Only Some, which wants one at least.
+    #[test]
+    fn who_is_chosen_as_its_added() {
+        let known = facts(&[("bot_mira", "Mira")], json!([]));
+        assert_eq!(chosen_who(&known, &json!({"who":"bots"})), Ok(None));
+        assert_eq!(chosen_who(&known, &json!({"who":"nobody"})), Ok(Some(json!([]))));
+        assert_eq!(chosen_who(&known, &json!({"who":"some","bots":["bot_mira","bot_gone"]})), Ok(Some(json!([{"bot":"bot_mira"}]))));
+        assert!(chosen_who(&known, &json!({"who":"some","bots":[]})).is_err());
+        // From an ask: only the bot that asked is chosen, first among the faces.
+        let field = who_field(&facts(&[("bot_herald", "Herald"), ("bot_mira", "Mira")], json!([])), Adds::ApiKey, Some("bot_mira"));
+        assert_eq!((field["value"].as_str(), field["many"]["value"].clone()), (Some("some"), json!(["bot_mira"])));
+        assert_eq!(field["many"]["choices"][0]["id"], "bot_mira");
+        // No bots at all: nothing to pick some from.
+        let alone = who_field(&facts(&[], json!([])), Adds::Note, None);
+        assert!(alone.get("many").is_none() && alone["choices"].as_array().unwrap().len() == 2);
+    }
+
+    /// Add…'s kinds, as an empty list's first steps too, are actions a change can name, as a
+    /// row's own are (#5656).
+    #[test]
+    fn adds_kinds_are_found_in_its_menu_and_in_an_empty_lists_first_steps() {
+        let known = facts(&[("bot_mira", "Mira")], json!([]));
+        let menu = add_menu(&known, "this Mac", true);
+        let list = json!({"id":"items","revision":"r1","add":menu,"emptyActions":[{"id":"add","title":"Add…","menu":menu["menu"].clone()},{"id":"import","title":"Import"}],"items":[]});
+        for kind in ["add-login", "add-key", "add-ssh", "add-file", "add-note"] {
+            let action = super::super::kit::find_action(&list, kind).unwrap_or_else(|| panic!("{kind} in Add…"));
+            assert!(action["form"].is_object());
+        }
+        let first_steps = json!({"id":"items","revision":"r1","emptyActions":[{"id":"add","menu":[{"id":"add-note","form":{"title":"Add Note","fields":[]}}]}],"items":[]});
+        assert!(super::super::kit::find_action(&first_steps, "add-note").is_some());
+        assert!(super::super::kit::find_action(&list, "nothing").is_none());
+        // Add… turned off turns off each of its kinds.
+        let mut off = list.clone();
+        off["add"]["can"] = json!({"why":"Not now."});
+        assert_eq!(super::super::kit::why_not_its_menu(&off, "add-key"), Some("Not now."));
+        assert_eq!(super::super::kit::why_not_its_menu(&list, "add-key"), None);
+    }
+
+    /// Give… on a conversation's ask, or a bot's not listed, chooses nobody more and gives it to
+    /// the one that asked; on a bot's, only where that bot is among those chosen.
+    #[test]
+    fn give_answers_the_one_that_asked_and_widens_nothing_for_it() {
+        let known = facts(&[("bot_mira", "Mira")], json!([]));
+        let from_conversation = ask_row(&json!({"id":"q_1","kind":"item","session":"ses_1","sessionTitle":"Release","need":"a key","wantKind":"api-key","wantName":"OPENAI_API_KEY"}), &known, true, "this Mac");
+        let give = from_conversation["actions"].as_array().unwrap().iter().find(|a| a["id"] == "give").expect("Give…");
+        let who = give["form"]["fields"].as_array().unwrap().iter().find(|f| f["id"] == "who").unwrap();
+        assert_eq!(who["value"], "nobody");
+        let unlisted = ask_row(&json!({"id":"q_2","kind":"item","bot":"bot_gone","botName":"Gone","need":"a key","wantKind":"api-key"}), &known, true, "this Mac");
+        let give = unlisted["actions"].as_array().unwrap().iter().find(|a| a["id"] == "give").expect("Give…");
+        assert_eq!(give["form"]["fields"].as_array().unwrap().iter().find(|f| f["id"] == "who").unwrap()["value"], "nobody");
+        assert!(gives_to_asker(&json!({"session":"ses_1"}), &json!([])), "a conversation: given to it");
+        assert!(gives_to_asker(&json!({"bot":"bot_mira"}), &Value::Null), "My Bots: Mira among them");
+        assert!(gives_to_asker(&json!({"bot":"bot_mira"}), &json!([{"bot":"bot_mira"}])));
+        assert!(!gives_to_asker(&json!({"bot":"bot_mira"}), &json!([{"bot":"bot_herald"}])), "others chosen: not given");
+        assert!(!gives_to_asker(&json!({"bot":"bot_mira"}), &json!([])), "nobody chosen: not given");
+    }
+
+    #[test]
+    fn a_day_is_today_yesterday_or_its_date() {
+        let zone = jiff::tz::TimeZone::UTC;
+        let now = jiff::Timestamp::from_second(1_796_644_800).unwrap().to_zoned(zone.clone());
+        let at = |seconds: i64| jiff::Timestamp::from_second(seconds).unwrap().to_zoned(zone.clone());
+        assert_eq!(day_words(at(1_796_644_000), &now), "today");
+        assert_eq!(day_words(at(1_796_644_800 - 86_400), &now), "yesterday");
+        assert_eq!(day_words(at(1_796_644_800 - 9 * 86_400), &now), "Nov 28");
+        assert_eq!(day_words(at(1_764_000_000), &now), "Nov 24, 2025");
     }
 }

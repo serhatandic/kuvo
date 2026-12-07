@@ -48,6 +48,13 @@ pub(super) struct Question {
     pub asking_names: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub need: Option<String>,
+    /// What kind of item it asked for (`vault_ask`'s `kind`: `api-key`, `sign-in`, `ssh-key`,
+    /// `file` or `note`), where it said, so Give… opens that kind's sheet.
+    #[serde(rename = "wantKind", skip_serializing_if = "Option::is_none")]
+    pub want_kind: Option<String>,
+    /// The name it asked for it by (`OPENAI_API_KEY`), where it gave one: the sheet's name.
+    #[serde(rename = "wantName", skip_serializing_if = "Option::is_none")]
+    pub want_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
