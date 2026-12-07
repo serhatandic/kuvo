@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Bring Your Bots Over: when the Vault refuses a key you add (it changed, or its files were changed outside Kuvo), the Add Key sheet stays open and says why. Before, it closed as if the key were saved, and the bots still had none.
 - After an update, the note about anonymous usage data now shows without quitting and reopening Kuvo, once What's New is closed. Before, an app that opened while Kuvo on the computer was still finishing its update never showed it until the next launch. Whether Kuvo shows in the menu bar is read again then too.
 - A computer that can't reach Kuvo's release feed no longer shows "can't update" while it runs the newest version your computers have. It says so only once another of your computers has a newer version, and then says why: it can't look up the feed's address (check its DNS settings), can't connect or gets no answer in time (check its internet connection), or the feed answered with an error (it tries again by itself).
 - A bot at work no longer shows "Stopped on an error" or "Hit a usage limit". A bot shows it stopped only when its own conversation's last turn ended that way and hasn't run since; a session it started that failed shows on that session, and a bot whose model is retrying shows as at work. The same on your other computers.

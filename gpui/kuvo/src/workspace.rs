@@ -4983,7 +4983,6 @@ impl Workspace {
     }
 
     fn bot_import_said(&mut self, event: crate::bot_import::ImportEvent, cx: &mut Context<Self>) {
-        use crate::bot_import::ImportEvent;
         // (What it brought over is in the bots list read again.)
         if let Some(bots) = self.area_view(Area::Bots).cloned() {
             bots.update(cx, |view, cx| view.shown(cx));

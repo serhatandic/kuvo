@@ -217,6 +217,8 @@ pub struct AddKeySheet {
     revealed: bool,
     saving: bool,
     problem: Option<String>,
+    /// The key as it was when it was refused.
+    problem_for: Option<String>,
     wants_focus: bool,
     tasks: Vec<Task<()>>,
     _field_sub: Subscription,
@@ -234,9 +236,13 @@ impl AddKeySheet {
         cx: &mut Context<Self>,
     ) -> Self {
         let field = cx.new(|cx| TextField::new(cx).bare().placeholder("Paste the key").mono().masked());
-        let field_sub = cx.observe(&field, |this, _, cx| {
-            this.problem = None;
-            cx.notify();
+        // (Why it wasn't saved goes as the key is changed, not as the field redraws.)
+        let field_sub = cx.observe(&field, |this: &mut Self, field, cx| {
+            let text = field.read(cx).text().to_owned();
+            if this.problem.is_some() && this.problem_for.as_deref() != Some(text.as_str()) {
+                this.problem = None;
+                cx.notify();
+            }
         });
         Self {
             client,
@@ -248,6 +254,7 @@ impl AddKeySheet {
             revealed: false,
             saving: false,
             problem: None,
+            problem_for: None,
             wants_focus: true,
             tasks: Vec::new(),
             _field_sub: field_sub,
@@ -256,6 +263,11 @@ impl AddKeySheet {
 
     pub fn key_name(&self) -> &str {
         &self.key_name
+    }
+
+    /// Why it wasn't saved, in the box's words, while the sheet stays.
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
     }
 
     pub fn set_value(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -283,6 +295,7 @@ impl AddKeySheet {
         }
         self.saving = true;
         self.problem = None;
+        self.problem_for = Some(self.field.read(cx).text().to_owned());
         let client = self.client.clone();
         let name = self.key_name.clone();
         // (Exactly the bots it names, by their ids; where one has none, the Vault's own default.)
@@ -304,8 +317,7 @@ impl AddKeySheet {
         self.saving = false;
         match res {
             Ok(()) => cx.emit(AddKeyEvent::Saved),
-            // 409 means the key is already in Vault — treat as cleared so the UI refreshes cleanly.
-            Err(kuvo_box::Error::Refused(refusal)) if refusal.status == 409 => cx.emit(AddKeyEvent::Saved),
+            // (Any refusal, a 409 among them, saved nothing: the sheet stays, with the box's words.)
             Err(error) => self.problem = Some(kuvo_box::accounts::said(&error)),
         }
         cx.notify();

@@ -204,6 +204,38 @@ fn adding_a_shared_key_inline_clears_it_on_every_bot_and_returns_to_the_same_pag
     assert!(!shown(cx, "import-need-open-claw-sage-key:OPENAI_API_KEY"), "cleared on Sage too");
 }
 
+/// A key the Vault refuses (a 409: its files changed outside Kuvo, say) wasn't saved: the sheet
+/// stays open with the box's own words, and both bots still need it (#5680).
+#[gpui::test]
+fn a_refused_key_keeps_the_sheet_open_with_the_boxs_words(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = from_new_bot(cx);
+    click(cx, "import-apply");
+    click(cx, "import-need-open-claw-herald-key:OPENAI_API_KEY");
+    let why = "The vault's files were changed outside Kuvo Code, so it uses none of them. Add its items again.";
+    stand_in.vault_refuses(Some(why));
+    let sheet = page(&workspace, cx).read_with(cx, |page, _| page.add_key_sheet().cloned()).expect("Add Key modal open");
+    sheet.update(cx, |sheet, cx| {
+        sheet.set_value("sk-fixture-test-key", cx);
+        sheet.save(cx);
+    });
+    cx.run_until_parked();
+    assert!(shown(cx, "add-key-modal"), "it stays open");
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.problem().map(str::to_owned)), Some(why.to_owned()), "with the box's words");
+    assert!(shown(cx, "add-key-problem"), "drawn");
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/vault/items").len(), 2, "asked with who, and once more without (as for an older main computer), both refused");
+    assert!(shown(cx, "import-need-open-claw-herald-key:OPENAI_API_KEY"), "Herald still needs it");
+    assert!(shown(cx, "import-need-open-claw-sage-key:OPENAI_API_KEY"), "Sage too");
+    // Changing the key takes the words away; taken once the Vault takes it.
+    sheet.update(cx, |sheet, cx| sheet.set_value("sk-fixture-other-key", cx));
+    cx.run_until_parked();
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.problem().map(str::to_owned)), None);
+    stand_in.vault_refuses(None);
+    sheet.update(cx, |sheet, cx| sheet.save(cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "add-key-modal"));
+    assert!(!shown(cx, "import-need-open-claw-herald-key:OPENAI_API_KEY"));
+}
+
 /// A computer whose Kuvo is older than bots' use of Vault keys (no `vault.run`): its bots couldn't
 /// use a key added there, so no row offers Add, on the page or in the bot's chat; each says why.
 #[gpui::test]
