@@ -99,7 +99,10 @@ test("a computer without the app updates as it always did, and asks for none", {
   pc.offer("0.8.1");
   pc.look();
   const box = await pc.on("0.8.1");
-  assert.equal(await pc.app_(box), undefined);
+  for (const [method, body] of [["GET", undefined], ["POST", { version: "0.8.1", process: process.pid }]]) {
+    const answer = await request(box, method, "kuvo/box/app", body, { "x-kuvo-from": "app" });
+    assert.deepEqual([answer.status, answer.json], [409, { message: "Only Kuvo on a Mac in its own folder has its app register with it." }]);
+  }
   assert.equal(pc.feed.times("/app-0.8.1.tar.gz"), 0);
   assert.equal(fs.existsSync(pc.app.folder), false);
 });
@@ -145,6 +148,7 @@ test("a Kuvo people run now takes a release that names the app, and the new one 
 for (const [name, wrong, words, fix] of [
   ["isn't there", pc => pc.feed.files.delete("/app-0.8.1.tar.gz"), /couldn’t be downloaded: the server answered 404/, (pc, bytes) => pc.feed.files.set("/app-0.8.1.tar.gz", bytes)],
   ["has a byte changed", (pc, bytes) => { const changed = Buffer.from(bytes); changed[changed.length >> 1] ^= 1; pc.feed.files.set("/app-0.8.1.tar.gz", changed); }, /was damaged on its way here/, (pc, bytes) => pc.feed.files.set("/app-0.8.1.tar.gz", bytes)],
+  ["is a page in its place, whatever is asked for", pc => pc.feed.faults.set("/app-0.8.1.tar.gz", { page: "<p>Blocked here" }), /the server sent something else/, pc => pc.feed.faults.delete("/app-0.8.1.tar.gz")],
   ["finds no room on the disk", pc => write(path.join(pc.run, "test-app-free"), "1000000"), /isn’t enough space on this disk.*\d+ MB more/, pc => fs.rmSync(path.join(pc.run, "test-app-free"))],
 ]) {
   test(`an app's pack that ${name} never holds its computer's update up, says why, and is taken once it can be`, { timeout: 240000 }, async t => {
@@ -160,6 +164,7 @@ for (const [name, wrong, words, fix] of [
     const tries = pc.app.journal().attempt.tries;
     // A box that's started again and again doesn't begin it again each time.
     const asked = pc.feed.times("/app-0.8.1.tar.gz");
+    assert.ok(asked <= 3, `asked for a few times, not over and over: ${asked}`);
     await pc.powerGoes();
     pc.start();
     const again = await pc.on("0.8.1");
@@ -330,7 +335,41 @@ for (const step of ["unpacked", "in its place", "before the switch", "after the 
   });
 }
 
-for (const step of ["before it stays", "after it stays", "before going back", "after going back"]) {
+test("the power goes as a version nobody opened is switched away from: what's gone back to is still the one that's known to open", { timeout: 240000 }, async t => {
+  const pc = await computer(t, { env: { KUVO_TEST_APP_RETRIES: "1" } });
+  pc.offer("0.8.1");
+  pc.look();
+  await pc.on("0.8.1");
+  await pc.becomes("0.8.1");
+  write(path.join(pc.run, "test-app-cut"), "before the switch");
+  pc.offer("0.8.2", { opens: "crashes" });
+  pc.look();
+  await until(() => !fs.existsSync(path.join(pc.run, "test-app-cut")), () => `it should come to the switch\n${pc.log()}`, 120000);
+  await pc.powerGoes();
+  assert.deepEqual([pc.app.current(), pc.app.previous()], ["v_0.8.1", "v_0.8.0"]);
+  pc.start();
+  await pc.on("0.8.2");
+  await pc.becomes("0.8.2");
+  assert.equal(pc.app.previous(), "v_0.8.0");
+  await pc.open().exited;
+  await pc.open().exited;
+  await pc.becomes("0.8.0", "again");
+});
+
+test("the power goes as a setup repairs the version that opens: it's put back, and never taken away", { timeout: 240000 }, async t => {
+  const pc = await computer(t);
+  await pc.powerGoes();
+  const version = path.join(pc.app.folder, "versions/v_0.8.0");
+  fs.renameSync(version, `${version}.old`);
+  fs.cpSync(`${version}.old`, `${version}.new`, { recursive: true });
+  pc.start();
+  await pc.on("0.8.0");
+  await until(() => pc.app.versions().join() === "v_0.8.0", () => pc.app.versions().join(" "), 30000);
+  const opened = pc.open();
+  await opened.began();
+});
+
+for (const step of ["before it stays", "after it stays", "before going back", "between its two steps of going back", "after going back"]) {
   const stays = step.endsWith("stays");
   test(`the power goes ${step}: the next start finishes it`, { timeout: 240000 }, async t => {
     const pc = await computer(t);
@@ -338,7 +377,8 @@ for (const step of ["before it stays", "after it stays", "before going back", "a
     pc.look();
     const box = await pc.on("0.8.1");
     await pc.becomes("0.8.1");
-    write(path.join(pc.run, "test-app-cut"), step);
+    const between = step.startsWith("between");
+    write(path.join(pc.run, "test-app-cut"), between ? "before going back" : step);
     if (stays) {
       const opened = pc.open();
       await opened.began();
@@ -349,6 +389,8 @@ for (const step of ["before it stays", "after it stays", "before going back", "a
     }
     await until(() => !fs.existsSync(path.join(pc.run, "test-app-cut")), () => `it should come to: ${step}\n${pc.log()}`, 30000);
     await pc.powerGoes();
+    // (Where it's switched back already, and the one it went back to is still named as the one before.)
+    if (between) write(path.join(pc.app.folder, "current"), "v_0.8.0\n");
     pc.start();
     const again = await pc.on("0.8.1");
     await pc.becomes(stays ? "0.8.1" : "0.8.0");

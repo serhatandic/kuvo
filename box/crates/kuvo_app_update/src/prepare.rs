@@ -31,6 +31,8 @@ const ROOM: u64 = 500_000_000;
 const ANSWERS: Duration = Duration::from_secs(90);
 /// How long a download may say nothing.
 const SILENT: Duration = Duration::from_secs(60);
+/// How long one try at a download goes on for; the next goes on from there.
+const DOWNLOADS: Duration = Duration::from_secs(3600);
 /// How a program is asked what version it is: it loads what it needs, says so, and ends.
 pub const ASKED: &str = "--app-version";
 
@@ -160,8 +162,11 @@ async fn download(place: &Arc<Place>, target: &Arc<Target>) -> Result<File, Prob
     .await??;
     let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(30)).read_timeout(SILENT).build().map_err(io::Error::other)?;
     let mut tries = [Duration::from_secs(5), Duration::from_secs(20)].into_iter();
+    let until = tokio::time::Instant::now() + DOWNLOADS;
     while have < target.pack.size {
-        match go_on_from(&client, place, &target.pack, &mut file, &mut have).await {
+        place.go_on()?;
+        let went = tokio::time::timeout_at(until, go_on_from(&client, place, &target.pack, &mut file, &mut have)).await;
+        match went.unwrap_or_else(|_| Err(Problem::Said("Kuvo’s new version couldn’t be downloaded: the connection is too slow. It goes on by itself.".into()))) {
             Ok(()) => {}
             Err(Problem::Said(_)) if tries.len() > 0 => tokio::time::sleep(tries.next().unwrap_or_default()).await,
             Err(problem) => return Err(problem),
@@ -247,6 +252,10 @@ async fn go_on_from(client: &reqwest::Client, place: &Place, pack: &AppPack, fil
             place.go_on()?;
             looked = Instant::now();
         }
+    }
+    // (An answer that's whole and isn't the pack: a page in its place. Asked again at once, it'd be the same.)
+    if *have < pack.size {
+        return Err(Problem::Said("Kuvo’s new version couldn’t be downloaded: the server sent something else. It’s tried again by itself.".into()));
     }
     Ok(())
 }

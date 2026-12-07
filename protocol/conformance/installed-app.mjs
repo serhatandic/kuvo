@@ -72,6 +72,7 @@ export async function releases(t) {
     const from = Number(/^bytes=(\d+)-$/.exec(req.headers.range ?? "")?.[1] ?? 0);
     const fault = faults.get(req.url);
     if (fault?.status) return res.writeHead(fault.status).end();
+    if (fault?.page) return res.writeHead(200, { "content-type": "text/html" }).end(fault.page);
     const sent = bytes.subarray(from);
     res.writeHead(from ? 206 : 200, { "content-length": sent.length, ...(from ? { "content-range": `bytes ${from}-${bytes.length - 1}/${bytes.length}` } : {}) });
     if (fault?.cutAfter !== undefined) {

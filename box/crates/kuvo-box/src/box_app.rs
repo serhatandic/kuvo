@@ -76,6 +76,12 @@ impl App {
         }
     }
 
+    /// This computer's installed app, where it has one: elsewhere only a Mac's registers here.
+    async fn installed(&self) -> Option<&Arc<Updates>> {
+        let updates = self.updates.as_ref()?;
+        updates.now().await.installed.map(|_| updates)
+    }
+
     /// How this computer's app stands, as it's answered.
     async fn status(&self) -> Status {
         let mut status = mac_app::status(&self.home.run(), now());
@@ -169,7 +175,7 @@ pub async fn register(
     routes.register::<get::Spec, _, _>(Access::Any, move |_| {
         let app = read.clone();
         async move {
-            if app.updates.is_none() {
+            if app.installed().await.is_none() {
                 app.own_home()?;
             }
             Ok(RouteReply::json::<200>(app.status().await))
@@ -179,8 +185,8 @@ pub async fn register(
     routes.register::<post::Spec, _, _>(Access::Any, move |call| {
         let app = registration.clone();
         async move {
-            if let Some(updates) = app.updates.clone() {
-                app.opened(&updates, &call.request).await?;
+            if let Some(updates) = app.installed().await {
+                app.opened(updates, &call.request).await?;
                 return Ok(RouteReply::json::<200>(app.status().await));
             }
             app.own_home()?;

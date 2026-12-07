@@ -26,7 +26,7 @@ use kuvo_store::home::Home;
 pub use prepare::{ASKED, Lacks};
 use prepare::{Place, prepare};
 use tokio::{
-    sync::{mpsc, oneshot, watch as latest},
+    sync::{Notify, mpsc, oneshot, watch as latest},
     task::JoinHandle,
 };
 
@@ -75,9 +75,15 @@ impl Timing {
 pub fn app_of(home: &Home) -> io::Result<Option<App>> {
     let account = home.root().parent().ok_or_else(|| io::Error::other("Kuvo’s home has no folder"))?;
     if is_scratch(home)? {
-        // (Only inside the folder a test's home is in, never the account's own app.)
+        // (Never the account's own app: a test's or a demo's home in the account's folder has none, and one
+        // that's given is in the folder a test's home is in.)
+        let real = |path: &std::path::Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        if real(account) == real(&kuvo_os::platform::Account::current()?.home) {
+            return Ok(None);
+        }
         let given = std::env::var_os("KUVO_TEST_APP_FOLDER").map(std::path::PathBuf::from);
-        if let Some(folder) = given.filter(|folder| folder.starts_with(account)) {
+        let inside = |folder: &std::path::PathBuf| folder.starts_with(account) && folder.components().all(|part| part != std::path::Component::ParentDir);
+        if let Some(folder) = given.filter(inside) {
             return Ok(Some(App::at(folder)));
         }
         #[cfg(target_os = "linux")]
@@ -104,6 +110,7 @@ const LOOKS_FIRST: Duration = Duration::from_secs(5);
 /// The app's updates on this computer, at work for as long as this is held.
 pub struct Updates {
     asks: mpsc::Sender<Asked>,
+    serves: Arc<Notify>,
     view: latest::Receiver<View>,
     task: JoinHandle<()>,
 }
@@ -124,7 +131,19 @@ impl Updates {
         let timing = Timing::here(scratch);
         let (asks, asked) = mpsc::channel(8);
         let (says, view) = latest::channel(View::default());
-        Ok(Some(Self { asks, view, task: tokio::spawn(run(place, timing, asked, says)) }))
+        let serves = Arc::new(Notify::new());
+        let begins = serves.clone();
+        let task = tokio::spawn(async move {
+            begins.notified().await;
+            run(place, timing, asked, says).await;
+        });
+        Ok(Some(Self { asks, serves, view, task }))
+    }
+
+    /// The box answers from here on. Nothing is looked at before: an app that can't tell the box that it's
+    /// open isn't one that doesn't open.
+    pub fn serves(&self) {
+        self.serves.notify_one();
     }
 
     /// The app says it's open: its version and process. Whether it's this computer's installed app.

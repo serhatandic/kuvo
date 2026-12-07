@@ -110,7 +110,7 @@ impl App {
     /// Takes away what this version replaced: the other versions, and what an app from before
     /// versions left. One that's still open stays whole, and goes the next time.
     pub fn tidy(&self) {
-        self.tidy_versions(|_| false);
+        self.tidy_versions();
         let folder = self.folder.canonicalize().unwrap_or_else(|_| self.folder.clone());
         if self.current().is_some() && !self.running().iter().any(|(_, program)| program.parent() == Some(&folder)) {
             let _ = fs::remove_dir_all(self.folder.join(RELEASE));

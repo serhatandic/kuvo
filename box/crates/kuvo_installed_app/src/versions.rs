@@ -109,18 +109,81 @@ impl App {
     }
 
     /// Takes the other versions away: what isn't the one that opens, nor the one to go back to, nor
-    /// open now, nor one to `keep` (asked by its folder's name). Whether nothing is left that should
-    /// go: one that's open or held goes another time.
-    pub fn tidy_versions(&self, keep: impl Fn(&str) -> bool) -> bool {
+    /// open now. One that's held goes another time.
+    pub fn tidy_versions(&self) {
         let open = self.open_versions();
-        let keeps = [self.current(), self.previous()].map(|version| version.map(|version| self.version_folder(&version)));
-        let mut tidy = true;
-        for other in fs::read_dir(self.versions()).into_iter().flatten().flatten() {
-            let name = other.file_name();
-            if !keeps.contains(&Some(other.path())) && !keep(&name.to_string_lossy()) {
-                tidy &= !open.contains(&name) && discard(&other.path()).is_ok();
+        for other in self.others() {
+            if !open.contains(&other.file_name().unwrap_or_default().to_owned()) {
+                let _ = discard(&other);
             }
         }
-        tidy
+    }
+
+    fn others(&self) -> Vec<PathBuf> {
+        let keeps = [self.current(), self.previous()].map(|version| version.map(|version| self.version_folder(&version)));
+        fs::read_dir(self.versions()).into_iter().flatten().flatten().map(|other| other.path()).filter(|other| !keeps.contains(&Some(other.clone()))).collect()
+    }
+
+    /// The same for a program that does this beside a person's work: it waits for nothing, so the app's
+    /// lock, which it's done under, is held for a moment only. What's no longer in its place comes back, to
+    /// be deleted without the lock; and whether nothing else is left that should go. A version set aside
+    /// with nothing in its place (a setup was cut short) goes back there.
+    pub fn set_versions_aside(&self, keep: impl Fn(&str) -> bool) -> (Vec<PathBuf>, bool) {
+        let open = self.open_versions();
+        let (mut aside, mut tidy) = (Vec::new(), self.put_back().is_ok());
+        for other in self.others() {
+            let name = other.file_name().unwrap_or_default().to_owned();
+            let text = name.to_string_lossy();
+            if text.ends_with(GONE) {
+                aside.push(other);
+            } else if text.strip_suffix(OLD).is_some_and(|whole| !other.with_file_name(whole).exists()) {
+                // (It couldn't go back now: it's the only whole one.)
+                tidy = false;
+            } else if !keep(&text) {
+                let gone = beside(&other, GONE);
+                if !open.contains(&name) && !gone.exists() && fs::rename(&other, &gone).is_ok() { aside.push(gone) } else { tidy = false }
+            }
+        }
+        (aside, tidy)
+    }
+
+    /// Puts each version back that was set aside and has nothing in its place.
+    pub fn put_back(&self) -> io::Result<()> {
+        for left in fs::read_dir(self.versions())? {
+            let left = left?.path();
+            let whole = left.file_name().and_then(|name| Some(left.with_file_name(name.to_str()?.strip_suffix(OLD)?)));
+            if let Some(whole) = whole.filter(|whole| !whole.exists()) {
+                fs::rename(&left, whole)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PROGRAM;
+
+    #[test]
+    fn tidying_puts_back_what_a_setup_left_aside_and_never_takes_the_only_whole_version() {
+        let folder = tempfile::tempdir().unwrap();
+        let app = App::at(folder.path().join("kuvo"));
+        // (The power went as 0.8.0 was repaired: between its two renames.)
+        for name in ["v_0.8.0.old", "v_0.8.0.new", "v_0.7.9", "v_0.8.1", "v_0.8.1.gone"] {
+            fs::create_dir_all(app.versions().join(name)).unwrap();
+            fs::write(app.versions().join(name).join(PROGRAM), name).unwrap();
+        }
+        fs::write(app.folder().join(CURRENT), "v_0.8.0\n").unwrap();
+        let (aside, tidy) = app.set_versions_aside(|name| name == "v_0.8.1");
+        assert!(tidy);
+        let names = |paths: Vec<PathBuf>| {
+            let mut names: Vec<_> = paths.iter().map(|path| path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(aside), ["v_0.7.9.gone", "v_0.8.0.new.gone", "v_0.8.1.gone"]);
+        assert_eq!(fs::read_to_string(app.program("0.8.0").unwrap()).unwrap(), "v_0.8.0.old");
+        assert!(app.program("0.8.1").is_some());
     }
 }

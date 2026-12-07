@@ -1084,7 +1084,7 @@ pub async fn run(
         kuvo_store::home::Home::new(home.to_owned())?,
         account.clone(),
         updates.as_ref(),
-        app_updates,
+        app_updates.clone(),
     );
     vault.register(&mut routes);
     #[cfg(target_os = "macos")]
@@ -1316,6 +1316,9 @@ pub async fn run(
         analytics::started(analytics, &steps, began);
     }
     kuvo_keeper::note_startup(home, generation, "Serving local health requests");
+    if let Some(updates) = &app_updates {
+        updates.serves();
+    }
     let result = resident
         .serve(dispatcher, Arc::new(devices), async {
             let helper = kuvo_keeper::wait_for_helper(home, helper_ended, || {

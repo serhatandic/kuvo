@@ -6,6 +6,7 @@ use std::{
     fs, io,
     path::Path,
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 /// How a system adds software.
@@ -81,10 +82,33 @@ pub enum Lacks {
     Other,
 }
 
+/// How long a loader has to list what a program needs.
+const LISTS: Duration = Duration::from_secs(90);
+
+/// What `command` says, which is little; it's ended where it goes on for longer than `most`.
+fn output_within(command: &mut Command, most: Duration) -> io::Result<std::process::Output> {
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let until = Instant::now() + most;
+    while child.try_wait()?.is_none() {
+        if Instant::now() > until {
+            let _ = child.kill();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.wait_with_output()
+}
+
 /// What the app's `program` lacks here, asked of the system's own loader, which lists what it would
 /// load and starts nothing.
 pub fn lacks(program: &Path) -> io::Result<Option<Lacks>> {
-    let asked = Command::new(program).env("LD_TRACE_LOADED_OBJECTS", "1").env("LC_ALL", "C").stdin(Stdio::null()).output();
+    // (Where a loader doesn't know that, the program only says its version and ends.)
+    let mut command = Command::new(program);
+    command.arg(kuvo_app_update::ASKED).env("LD_TRACE_LOADED_OBJECTS", "1").env("LC_ALL", "C").stdin(Stdio::null());
+    for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("KUVO_")) {
+        command.env_remove(name);
+    }
+    let asked = output_within(&mut command, LISTS);
     let said = match asked {
         Ok(said) => said,
         // (Its loader isn't here: another C library's system; or it's another processor's.)

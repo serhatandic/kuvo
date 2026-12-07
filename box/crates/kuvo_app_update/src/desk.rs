@@ -95,7 +95,7 @@ impl Desk {
 
     /// The app that's open, as it says. Said by a version that's proving itself, it has.
     pub fn opened(&mut self, version: String, id: u32) -> bool {
-        let Some(process) = self.process_of(id, &version) else { return false };
+        let Ok(Some(process)) = self.process_of(id, &version) else { return false };
         if let Some(trial) = &mut self.journal.trial
             && trial.version == version
             && !trial.back
@@ -109,17 +109,24 @@ impl Desk {
         true
     }
 
-    /// Process `id`, where it runs `version`'s program of this app.
-    fn process_of(&self, id: u32, version: &str) -> Option<ProcessIdentity> {
-        let own = self.app().program(version)?.canonicalize().ok()?;
-        let process = AdoptedProcess::open(id, None, |program| same(program, &own), None).ok()??;
-        Some(process.identity().clone())
+    /// Process `id`, where it runs `version`'s program of this app; an error where that can't be told.
+    fn process_of(&self, id: u32, version: &str) -> io::Result<Option<ProcessIdentity>> {
+        let Some(own) = self.app().program(version) else { return Ok(None) };
+        let own = own.canonicalize()?;
+        AdoptedProcess::identify(id, |program| same(program, &own))
     }
 
     /// How making `target` ready came out.
     pub fn prepared(&mut self, target: &Target, done: Result<(), Problem>) {
         match done {
-            Ok(()) => self.journal.attempt = None,
+            // (It's still counted until it's switched to: where something takes it away again, it isn't
+            // downloaded over and over.)
+            Ok(()) => {
+                self.untidy = true;
+                if let Some(attempt) = &mut self.journal.attempt {
+                    attempt.said = None;
+                }
+            }
             Err(problem) => {
                 if let Some(attempt) = self.journal.attempt.as_mut().filter(|attempt| attempt.version == target.version) {
                     match problem {
@@ -139,16 +146,29 @@ impl Desk {
     /// Looks at where things stand and does what's due. `now`: a person asked, so a wait between two
     /// tries is over.
     pub fn round(&mut self, now: bool, preparing: bool) -> Round {
+        // (A clock that was put right since: what opens now is later all the same.)
+        self.began = self.began.min(now_ms());
         let Some(current) = self.app().current().filter(|_| self.app().installed()) else {
-            // (No app here, or it's being removed: nothing of its updates stays either.)
-            self.journal = Journal::default();
-            self.watched.clear();
-            if !preparing {
-                let _ = fs::remove_dir_all(self.place.downloads());
+            // (Gone with the app, and what was downloaded for it. Where it's there and can't be read just
+            // now, nothing is forgotten.)
+            if fs::symlink_metadata(self.app().folder()).is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+                self.journal = Journal::default();
+                self.watched.clear();
+                if !preparing {
+                    let _ = fs::remove_dir_all(self.place.downloads());
+                }
             }
             return Round { next: None, prepare: None, view: View::default() };
         };
-        let done = self.settle(&current).and_then(|waits| match waits {
+        // (A setup was cut short as it repaired this very version.)
+        if self.app().program(&current).is_none()
+            && let Ok(Some(_lock)) = self.place.app.lock(Duration::ZERO)
+        {
+            let _ = self.app().put_back();
+        }
+        let settled = self.settle(&current);
+        let decides = matches!(settled, Ok(Some(_)));
+        let done = settled.and_then(|waits| match waits {
             Some(waits) => Ok((waits, None)),
             None => self.go_on(now, preparing),
         });
@@ -170,7 +190,7 @@ impl Desk {
             self.caught_up = true;
             say_version(self.app());
         }
-        let next = if self.untidy { self.tidy(&current, preparing).map_or(next, |held| Some(next.map_or(held, |next| next.min(held)))) } else { next };
+        let next = if self.untidy && !decides { self.tidy(&current, preparing).map_or(next, |held| Some(next.map_or(held, |next| next.min(held)))) } else { next };
         self.looked = Instant::now();
         let view = self.view(preparing || prepare.is_some());
         Round { next, prepare, view }
@@ -180,13 +200,20 @@ impl Desk {
     /// when.
     fn tidy(&mut self, opened: &str, preparing: bool) -> Option<Duration> {
         let current = self.app().current().unwrap_or_else(|| opened.to_owned());
-        let Ok(Some(_lock)) = self.place.app.lock(Duration::ZERO) else { return Some(SOON) };
-        // (One that's ready for the next switch stays, and what's being made ready now.)
-        let tidy = self.app().tidy_versions(|name| {
-            let whole = name.strip_suffix(NEXT);
-            whole.is_some() && preparing
-                || whole.is_none() && name.strip_prefix("v_").is_some_and(|version| order(version, &current) == Some(Ordering::Greater) && self.place.is_made(version) && !self.is_refused(version))
-        });
+        let Ok(Some(lock)) = self.place.app.lock(Duration::ZERO) else { return Some(SOON) };
+        // (The newest that's ready for the next switch stays, what's being made ready now, and what
+        // may be gone back to.)
+        let made = fs::read_dir(self.app().versions()).into_iter().flatten().flatten().filter_map(|other| Some(other.file_name().to_str()?.strip_prefix("v_")?.to_owned()));
+        let next = made
+            .filter(|version| order(version, &current) == Some(Ordering::Greater) && self.place.is_made(version) && !self.is_refused(version))
+            .max_by(|one, other| order(one, other).unwrap_or(Ordering::Equal));
+        let back = self.journal.trial.as_ref().map(|trial| trial.from.clone());
+        let (aside, mut tidy) = self.app().set_versions_aside(|name| preparing && name.ends_with(NEXT) || name.strip_prefix("v_").is_some_and(|version| Some(version) == next.as_deref() || Some(version) == back.as_deref()));
+        drop(lock);
+        // (Nobody waits for this: the lock isn't held, and what's held is asked for again later.)
+        for gone in aside {
+            tidy &= fs::remove_dir_all(gone).is_ok();
+        }
         self.untidy = !tidy;
         (!tidy).then_some(HELD)
     }
@@ -226,6 +253,13 @@ impl Desk {
             self.watched.clear();
             self.app().forget_openings()?;
             self.keep()?;
+        }
+        if let Some(from) = self.app().previous().filter(|from| self.app().program(from).is_some()) {
+            // What opens has one to go back to, so it hasn't proved itself: the switch away from it was cut
+            // short, or what was noted of it is lost.
+            self.journal.trial = Some(Trial { version: current.to_owned(), from, at: now_ms(), proved: false, back: false });
+            self.keep()?;
+            return Ok(Some(Some(Duration::ZERO)));
         }
         if let Some(seen) = &self.journal.seen
             && order(current, seen) == Some(Ordering::Less)
@@ -272,7 +306,15 @@ impl Desk {
             }
             let passed = if self.watched.contains_key(&key) { passed } else { Duration::ZERO };
             if !self.watched.contains_key(&key) {
-                let process = version.and_then(|version| self.process_of(key.0, version));
+                let process = match version.map(|version| self.process_of(key.0, version)) {
+                    Some(Ok(process)) => process,
+                    None => None,
+                    // (It can't be told now: that's no reason to go back.)
+                    Some(Err(_)) => {
+                        waits = true;
+                        continue;
+                    }
+                };
                 self.watched.insert(key, Watched { process, waited: Duration::ZERO });
             }
             let Some(watched) = self.watched.get_mut(&key) else { continue };

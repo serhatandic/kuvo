@@ -504,21 +504,31 @@ impl AdoptedProcess {
         matches_executable: impl FnOnce(&Path) -> bool,
         recovery_name: Option<&str>,
     ) -> io::Result<Option<Self>> {
-        let Some(identity) = ProcessIdentity::read(pid)? else {
+        let Some(identity) = Self::identify(pid, matches_executable)? else {
             return Ok(None);
         };
         if expected_start.is_some_and(|start| start != identity.start_identity) {
             return Ok(None);
         }
+        sys::Adopted::open(identity, recovery_name).map(|worker| worker.map(Self))
+    }
+
+    /// Process `pid`, where it runs a program that matches. Only asked about, so it needs no right to
+    /// end it: on Windows a program run as administrator can still be told from one that's gone.
+    pub fn identify(
+        pid: u32,
+        matches_executable: impl FnOnce(&Path) -> bool,
+    ) -> io::Result<Option<ProcessIdentity>> {
+        let Some(identity) = ProcessIdentity::read(pid)? else {
+            return Ok(None);
+        };
         let executable = match sys::executable(pid) {
             Ok(path) => path,
             Err(_) if identity.state() == ProcessState::Stale => return Ok(None),
             Err(error) => return Err(error),
         };
-        if !matches_executable(&executable) || identity.state() != ProcessState::Live {
-            return Ok(None);
-        }
-        sys::Adopted::open(identity, recovery_name).map(|worker| worker.map(Self))
+        let its = matches_executable(&executable) && identity.state() == ProcessState::Live;
+        Ok(its.then_some(identity))
     }
 
     pub fn identity(&self) -> &ProcessIdentity {

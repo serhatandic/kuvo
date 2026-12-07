@@ -195,13 +195,18 @@ as one that came with a setup.
    nobody used it for a minute; no sheet or file picker is open; nothing is
    written, attached or being sent. It comes back in its place with the same
    conversation, and to the front only if it was there. Settings › Updates offers
-   Restart for as long as a version waits. (`gpui/kuvo/src/reopen.rs`)
+   Restart for as long as a version waits: what's written in conversations comes
+   back with the app, and it asks first where something else would be lost. What
+   comes back stays noted until the new version proved itself, so the one before
+   has it too. (`gpui/kuvo/src/reopen.rs`)
 4. *Prove it.* The app tells its box that its window is drawn
-   (`POST kuvo/box/app`). Then the new version stays, the launcher is replaced
+   (`POST kuvo/box/app`), or ten seconds after it opened where nothing asks it to
+   draw: the screen is locked, or another window covers it. Then the new version stays, the launcher is replaced
    if it changed, and the old version's folder goes once nothing in it is open.
    Two openings that crash, or one that's open for two minutes (sleep not
    counted) without saying so, and the app goes back to the version before.
-   Closing it early, or never opening it, proves nothing either way.
+   Closing it early, never opening it, or opening it without a screen proves
+   nothing either way, nor does anything before the box answers.
 
 **Going back is the app's alone.** The box keeps its new release, and agents'
 turns go on. The version that didn't open isn't taken again. A newer one is.
