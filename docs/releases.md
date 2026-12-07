@@ -11,7 +11,8 @@ CLAUDE.md points here. See `CONTRIBUTING.md` for build and changelog instruction
   `scripts/rust-release.sh fetch-tools` installs missing pinned Zig and llvm-mingw in
   `~/.kuvo-code-build/tools/` after checking their SHA-256; the release build does this automatically.
   Keep locally maintained cross-build wrappers in `~/.kuvo-code-build/tools/zig-musl/`; the
-  release script makes its own wrappers for each build. Both release scripts use the absolute
+  release script keeps its own wrappers in `~/.kuvo-code-build/tools/rust-release-wrappers/`
+  so retries reuse cached Linux dependencies. Both release scripts use the absolute
   path `BUILD_HOME` to select another developer folder.
 - Rust release self-tests run `kuvo-box selftest` on each runnable target. Do not download or
   advance an OpenCode version with a Kuvo release. Keep the historical engine metadata unchanged
