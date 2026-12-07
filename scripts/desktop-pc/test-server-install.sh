@@ -73,13 +73,16 @@ echo '  removed with its data kept, and added again with it'
 crontab -u sam -r || true; for each in box.pid keeper-updater-owner serve.json; do ! number=$(note "$each") || kill "$number" || true; done
 for _ in {1..60}; do runs || break; sleep .5; done; ! runs || fail 'it didn’t stop'
 as sam sh -c "for each in link.pid repair.pid box.pid; do echo $$ > '$home/.kuvo-code/run/'\$each; done"
-run kept-stopped 'Enter to cancel: =1' -- --uninstall; said 'Kuvo was removed from'; ! runs || fail 'it runs on'
+run kept-stopped 'Enter to cancel: =1' -- --uninstall; said 'from their Computers afterwards'; said 'Kuvo was removed from'; ! runs || fail 'it runs on'
 rm "$work/main/code"; for _ in {1..100}; do [[ -s "$work/main/code" ]] && break; sleep .2; done
 run added-after "Setup code: =$(cat "$work/main/code")" -- --server; said 'its data kept'; said 'it’s one of your computers now'
 listed connected; [[ $(cat "$home/.kuvo-code/box/my-settings") == kept && ! -e "$home/.kuvo-code/trash" ]] || fail 'its data was set aside'
 echo '  the same while it wasn’t running'
 run removed 'Enter to cancel: =2' -- --uninstall; said 'Kuvo was removed from'
-! grep -q "^$(uname -n) " "$work/main/computers" || { sleep 5; ! grep -q "^$(uname -n) " "$work/main/computers" || fail 'it’s still one of the main computer’s'; }
+# (The one that was removed while it wasn't running is the person's to remove there, as it said.)
+of_main() { grep -c "^$(uname -n) " "$work/main/computers" || true; }
+for _ in {1..40}; do [[ $(of_main) == 1 ]] && break; sleep .5; done
+[[ $(of_main) == 1 ]] && ! grep -qx "$(uname -n) connected" "$work/main/computers" || { cat "$work/main/computers"; fail 'it’s still one of the main computer’s'; }
 left=$(find "$home" /tmp -user sam -iname '*kuvo*' 2> /dev/null); [[ -z "$left" ]] || fail "it left $left"
 ! crontab -u sam -l 2> /dev/null | grep -i kuvo || fail 'it left its line in crontab'
 # (Its keeper looks again every fifteen seconds, and ends once the folder is gone.)
