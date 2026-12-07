@@ -790,6 +790,9 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         conflict: Conflict::OwnerOrder,
         backup: Backup::Storage(&[
             Location::bytes("bots/*/MEMORY.md"),
+            Location::bytes("bots/*/memory/"),
+            Location::bytes("bots/*/memory-brought"),
+            Location::bytes("bots/*/memory-sort"),
             Location::bytes("bots/*/session"),
             Location::bytes("bots/*/directory"),
             Location::bytes("bots/*/via"),

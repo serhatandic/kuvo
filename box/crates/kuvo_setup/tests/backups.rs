@@ -17,6 +17,11 @@ const PORTABLE_APPROVAL: &[u8] = br#"{"last":"acceptEdits","since":123}"#;
 const PORTABLE: &[(&str, &[u8])] = &[
     ("bots/bot_fixture/notes.md", b"Notes kept by the bot."),
     ("bots/bot_fixture/MEMORY.md", b"Durable bot memory."),
+    // Its memory's details, and what's left of bringing Claude Code's over.
+    ("bots/bot_fixture/memory/deploys.md", b"Deploys go out on Fridays."),
+    ("bots/bot_fixture/memory/claude-code.md", b"- [Deploys](deploys.md)"),
+    ("bots/bot_fixture/memory-brought", b"1\n"),
+    ("bots/bot_fixture/memory-sort", b""),
     (
         "bots/bot_fixture/groups/group.md",
         b"Private group history.",
