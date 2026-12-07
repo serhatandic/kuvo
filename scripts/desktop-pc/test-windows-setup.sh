@@ -24,8 +24,12 @@ on_pc() { ssh -n "${ssh_args[@]}" "$host" "$@"; }
 run() { on_pc "powershell -NoProfile -ExecutionPolicy Bypass -File $scripts\\$*"; }
 finish() {
     status=$?
-    run "account.ps1 remove $folder" || { echo "The test account may still be on the PC: run account.ps1 remove." >&2; status=1; }
-    on_pc "rmdir /s /q $scripts" || true
+    if run "account.ps1 remove $folder"; then
+        on_pc "rmdir /s /q $scripts" || true
+    else
+        echo "The test account may still be on the PC. There, run: powershell -ExecutionPolicy Bypass -File $scripts\\account.ps1 remove $folder, then delete $scripts." >&2
+        status=1
+    fi
     exit "$status"
 }
 on_pc "if exist $scripts rmdir /s /q $scripts" && on_pc "mkdir $scripts"

@@ -8,7 +8,6 @@
 //! and ends with 0 where Kuvo is being removed and 1 where it isn't.
 
 use std::{
-    io::Write as _,
     os::windows::process::CommandExt as _,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -57,8 +56,8 @@ impl ThisPc {
         command.arg("uninstall-windows").args(words).stdin(Stdio::null()).stderr(Stdio::piped()).creation_flags(NO_WINDOW);
         let said = command.output().map_err(|error| format!("Kuvo’s own program couldn’t be started ({error}). Run Kuvo’s setup again, then uninstall it."))?;
         let answer: serde_json::Value = serde_json::from_slice(&said.stdout).map_err(|_| {
-            let last = String::from_utf8_lossy(&said.stderr).lines().rev().find(|line| !line.trim().is_empty()).map(|line| line.trim().to_owned());
-            format!("Kuvo’s own program gave no answer{}", last.map(|last| format!(": {last}")).unwrap_or_else(|| ".".into()))
+            eprintln!("kuvo-box uninstall-windows: {}", String::from_utf8_lossy(&said.stderr).trim());
+            "Some of Kuvo’s files are damaged. Run Kuvo’s setup again, then uninstall it.".to_owned()
         })?;
         match answer["result"].as_str() {
             Some("failed" | "refused") => Err(answer["message"].as_str().unwrap_or("It couldn’t be done.").to_owned()),
@@ -110,7 +109,14 @@ impl Removes for ThisPc {
         }
         let discard = discard.map(|count| count.to_string());
         let words: Vec<&str> = [choice, REAL_ROOT].into_iter().chain(discard.as_deref()).collect();
-        self.asked(&words).map(|_| RemovalStarted { state: "removed".into(), ..Default::default() })
+        let answer = self.asked(&words)?;
+        // (Started by its sign-in task since it was read: then it does it itself, as it says now.)
+        if answer["running"] == true {
+            self.sheet()?;
+            let client = self.running().ok_or("Kuvo just started again. Try again.")?;
+            return Removes::remove(&client, choice, discard.and_then(|count| count.parse().ok()));
+        }
+        if answer["result"] == "done" { Ok(RemovalStarted { state: "removed".into(), ..Default::default() }) } else { Err("Kuvo’s own program gave no answer. Try again.".into()) }
     }
 
     fn standing(&self) -> Result<RemovalSheet, String> {
@@ -203,7 +209,7 @@ pub fn run(arguments: &[String], this: Result<ThisPc, String>, settings: Option<
 }
 
 fn quietly(all: bool, this: Result<ThisPc, String>) -> i32 {
-    let say = |words: &str| drop(writeln!(std::io::stdout(), "{words}"));
+    let say = kuvo_windows_app::console::say;
     let removed = this.and_then(|this| {
         let plan = this.sheet()?;
         if let Some(why) = plan.why {

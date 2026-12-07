@@ -40,9 +40,23 @@ impl StartupTask {
 
     fn named(home: &Path, rescue: bool) -> io::Result<Self> {
         private_home(home, false)?;
+        Self::at(&home.canonicalize()?, rescue)
+    }
+
+    /// Takes away both tasks of the home at `home`, which may be gone already: a task is named after
+    /// its path alone.
+    pub fn forget(home: &Path) -> io::Result<()> {
+        let parent = home.parent().ok_or_else(|| io::Error::other("Kuvo needs a local Windows folder"))?;
+        let canonical = parent.canonicalize()?.join(home.file_name().unwrap_or_default());
+        for rescue in [true, false] {
+            Self::at(&canonical, rescue)?.remove()?;
+        }
+        Ok(())
+    }
+
+    fn at(canonical: &Path, rescue: bool) -> io::Result<Self> {
         let sid = user_sid()?;
-        let canonical = home.canonicalize()?;
-        let home = windows_conventional_path(&canonical)
+        let home = windows_conventional_path(canonical)
             .ok_or_else(|| io::Error::other("Kuvo needs a local Windows folder"))?;
         let mut digest = Sha256::new();
         for unit in home.as_os_str().encode_wide() {

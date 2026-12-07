@@ -59,7 +59,7 @@ fn answer(asked: Asked, name: &Path) -> Result<Value, Box<dyn std::error::Error>
         leaving::hand_over_app(&alone)?;
         return Ok(json!({"result": "done"}));
     }
-    let _ = kuvo_store::files::remove_file_synced(&home.root().join(leaving::FAILED));
+    leaving::forget_failed(home.root());
     leaving::hand_over(home.root(), &Job { choice, after: 0, backup: None, format_version: 1 })?;
     alone.wait_ended(choice, REMOVING)?;
     Ok(json!({"result": "done"}))

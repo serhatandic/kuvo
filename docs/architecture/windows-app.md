@@ -32,7 +32,8 @@ What Windows knows of it, all in the account's own part of the registry and Star
 
 - A version's folder is whole or not there: it's unpacked under another name (`v_0.8.0.new`) and renamed.
 - `current` is replaced in one rename. Nothing else says which version opens.
-- The launcher reads `current` each time it's run, starts that version's `kuvo.exe` with the arguments it was given, and ends. If that version isn't whole, it starts `previous`. It decides nothing else, so it rarely changes.
+- The launcher reads `current` each time it's run, starts that version's `kuvo.exe` with the arguments it was given, and ends. If that version's program isn't there or won't start, it starts `previous`. While a setup or a removal is changing the app, it waits a moment and then says so. It decides nothing else, so it rarely changes.
+- Opened for a link, the launcher and the app take the link alone, never an argument after it: a link comes from anywhere.
 - Nothing Kuvo keeps for a person is in this folder. Deleting it loses no session and no setting.
 
 ## The setup
@@ -44,14 +45,16 @@ What Windows knows of it, all in the account's own part of the registry and Star
 3. It closes the app if it's open, as its close button does. Agents' work is the box's and goes on.
 4. It renames the version into place, replaces the launcher if this one is different, writes `current`, registers the links, and writes the Start menu and Installed apps entries. Then the other versions go.
 
-Every change is noted before it's made, and undone in reverse if a later one fails. A setup that was killed (the power went) is tidied by the next one.
+Every change is noted before it's made, and undone in reverse if a later one fails. If something can't be put back, the setup says so, and there's still a whole version to open. A setup that was killed (the power went) is tidied by the next one: a version under its own name is always whole.
 
 It never goes back to an older version unasked: its window says so and offers it.
 
 | Option | |
 | --- | --- |
-| `--quiet` | No window. Kuvo isn't opened, unless it was open. It prints what happened and ends with 0 (installed), 1 (not), 2 (asked wrongly), 3 (a newer Kuvo is installed) or 4 (not Windows 11) |
+| `--quiet` | No window. Kuvo isn't opened, unless it was open. It says what happened in the terminal, or where its output is sent, and ends with 0 (installed), 1 (not), 2 (asked wrongly), 3 (a newer Kuvo is installed) or 4 (not Windows 11) |
 | `--older` | Installs this version even over a newer one |
+
+In PowerShell, wait for a windowed program like this one with `Start-Process -Wait -PassThru`, or by sending its output somewhere.
 
 ## Switching versions
 
@@ -71,9 +74,9 @@ Installed apps runs `Kuvo.exe --uninstall`. That's Remove Kuvo's own sheet, in a
 - Where this PC's Kuvo runs, it's asked (`kuvo/removal`), as the app asks it.
 - Where it doesn't, the box's program the app carries answers the same (`kuvo-box.exe uninstall-windows describe|keep|all <root>`), and the same worker does it. With no Kuvo set up, only the app goes.
 
-The worker (`kuvo-box remove-kuvo`, `kuvo_setup::leaving`) runs from a copy outside every folder it removes. It stops Kuvo, removes its sign-in tasks, keeps or erases `.kuvo-code`, forgets Kuvo's own entries in Credential Manager, and then takes the app away (`App::remove`): its links, its Start menu entry and pins, its folder, and last its entry in Installed apps. A removal that's cut short can be asked again from there. The copy deletes itself once the worker has ended.
+The worker (`kuvo-box remove-kuvo`, `kuvo_setup::leaving`) runs from a copy outside every folder it removes. It stops Kuvo, keeps or erases `.kuvo-code`, removes its sign-in tasks, forgets Kuvo's own entries in Credential Manager, and then takes the app away (`App::remove`): its links and its Start menu entry, then, once its windows are closed, its folder in one step and its entry in Installed apps. The copy deletes itself once the worker has ended.
 
-Windows moves a folder only while nothing in it is open. So with All Data the worker first waits until `.kuvo-code` is free, before anything goes. If another program holds it (a terminal in a worktree, an editor), nothing is removed, Kuvo can start again, and the window says what to close. Whoever asks from this PC learns how it ended from `uninstall-windows ended <root> keep|all`, as Kuvo itself has stopped by then.
+Windows moves a folder only while nothing in it is open, so All Data starts with that one move of `.kuvo-code`. If another program holds it (a terminal in a worktree, an editor), nothing has changed: Kuvo starts again and the window says what to close. Once it's moved the removal is decided, and one that's cut short after that is finished by uninstalling again. Whoever asks from this PC learns how it ended from `uninstall-windows ended <root> keep|all`, as Kuvo itself has stopped by then.
 
 Remove Kuvo in the app, and from another computer, is the same removal. What works without Kuvo stays, as everywhere: coding agents' programs and their sign-ins, projects, git and WSL.
 

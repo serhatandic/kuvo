@@ -1,7 +1,7 @@
 //! `KuvoSetup.exe`: installs Kuvo for this account and opens it. Run again it updates or repairs.
 //!
 //! - `--quiet`: no window, and Kuvo isn't opened (but where it was open, it's opened again). What
-//!   happened is said on standard output, and by how it ends: 0 installed, 1 not, 2 asked wrongly,
+//!   happened is said in the terminal, or where its output is sent, and by how it ends: 0 installed, 1 not, 2 asked wrongly,
 //!   3 a newer Kuvo is installed, 4 this isn't Windows 11.
 //! - `--older`: installs this version even where a newer one is installed.
 
@@ -21,14 +21,14 @@ fn main() {
 #[cfg(windows)]
 mod setup {
     use std::{
-        io::{self, Write as _},
+        io,
         thread,
         time::{Duration, Instant},
     };
 
-    use kuvo_windows_app::{App, processes};
+    use kuvo_windows_app::{App, console::say, processes};
     use kuvo_windows_setup::{
-        install::{self, Failure, Follow, Installed},
+        install::{self, Failure, Follow, Installed, NotInstalled, RealWindows},
         payload::{CARRIED, Payload},
         system,
         window::{self, Answers, Follower, Shows},
@@ -65,17 +65,15 @@ mod setup {
         if asked.quiet { quiet(asked.older) } else { windowed(asked.older) }
     }
 
-    /// Said where there's somewhere to say it: a setup that's clicked has no console.
-    fn say(words: &str) {
-        let _ = writeln!(io::stdout(), "{words}");
-    }
-
     fn quiet(older: bool) -> i32 {
         struct Quietly;
         impl Follow for Quietly {
             fn at(&mut self, _: f64) {}
             fn cancelled(&self) -> bool {
                 false
+            }
+            fn settle(&mut self) -> bool {
+                true
             }
         }
         match installed(older, &mut Quietly) {
@@ -100,7 +98,8 @@ mod setup {
         OldWindows(String),
         /// Another setup, or a removal, is at it and didn't end.
         Busy,
-        Failed(Failure),
+        /// Whether what was there is there still, as it was.
+        Failed(Failure, bool),
     }
 
     struct Said {
@@ -113,7 +112,7 @@ mod setup {
         fn ends_with(&self) -> i32 {
             match self {
                 Trouble::OldWindows(_) => 4,
-                Trouble::Failed(Failure::Newer(_)) => 3,
+                Trouble::Failed(Failure::Newer(_), _) => 3,
                 _ => 1,
             }
         }
@@ -124,15 +123,18 @@ mod setup {
             let close = || ("Close".to_owned(), CLOSE);
             let again = || vec![("Try Again".to_owned(), AGAIN), close()];
             let not = "Kuvo wasn’t installed";
-            let unchanged = "Nothing was changed on this PC.";
+            let unchanged = match self {
+                Trouble::Failed(_, false) => "Some of what it changed couldn’t be put back: run this setup again to repair Kuvo. Your sessions and settings aren’t touched.",
+                _ => "Nothing was changed on this PC.",
+            };
             let (title, body, buttons) = match self {
                 Trouble::OldWindows(name) => ("Kuvo needs Windows 11".to_owned(), format!("This PC has {name}, so Kuvo can’t be installed on it. {unchanged}"), vec![close()]),
                 Trouble::Busy => (not.to_owned(), format!("Kuvo is being installed or removed on this PC already. Wait until that’s done, then try again. {unchanged}"), again()),
-                Trouble::Failed(Failure::Newer(there)) => ("A newer Kuvo is installed".to_owned(), format!("This PC has Kuvo {there}. This setup has the older {version}, so nothing was changed."), vec![("Open Kuvo".to_owned(), OPEN), ("Install the Older One".to_owned(), OLDER)]),
-                Trouble::Failed(Failure::Open) => ("Kuvo is still open".to_owned(), format!("It didn’t close when the setup asked it to. Close Kuvo, then try again. {unchanged}"), again()),
-                Trouble::Failed(Failure::Space { needed, free }) => ("There isn’t enough space".to_owned(), format!("Kuvo needs {} free, and this disk has {}. Free up some space, then try again. {unchanged}", megabytes(*needed, true), megabytes(*free, false)), again()),
-                Trouble::Failed(Failure::Broke(doing, error)) => (not.to_owned(), format!("The setup couldn’t {doing}: {} {unchanged}", why(error)), again()),
-                Trouble::Failed(Failure::Cancelled) => (not.to_owned(), unchanged.to_owned(), again()),
+                Trouble::Failed(Failure::Newer(there), _) => ("A newer Kuvo is installed".to_owned(), format!("This PC has Kuvo {there}. This setup has the older {version}, so nothing was changed."), vec![("Open Kuvo".to_owned(), OPEN), ("Install the Older One".to_owned(), OLDER)]),
+                Trouble::Failed(Failure::Open, _) => ("Kuvo is still open".to_owned(), format!("It didn’t close when the setup asked it to. Close Kuvo, then try again. {unchanged}"), again()),
+                Trouble::Failed(Failure::Space { needed, free }, _) => ("There isn’t enough space".to_owned(), format!("Kuvo needs {} free, and this disk has {}. Free up some space, then try again. {unchanged}", megabytes(*needed, true), megabytes(*free, false)), again()),
+                Trouble::Failed(Failure::Broke(doing, error), _) => (not.to_owned(), format!("The setup couldn’t {doing}: {} {unchanged}", why(error)), again()),
+                Trouble::Failed(Failure::Cancelled, _) => (not.to_owned(), unchanged.to_owned(), again()),
             };
             Said { title, body, buttons }
         }
@@ -170,20 +172,32 @@ mod setup {
         if let Some(name) = system::older_windows() {
             return Err(Trouble::OldWindows(name));
         }
-        let broke = |doing| move |error| Trouble::Failed(Failure::Broke(doing, error));
+        let broke = |doing| move |error| Trouble::Failed(Failure::Broke(doing, error), true);
         let payload = Payload::read(CARRIED).map_err(broke("read the app it carries"))?;
         let app = App::of_this_account().map_err(broke("find where to install"))?;
         let locked = broke("see whether Kuvo is being removed");
-        let lock = match app.lock(Duration::ZERO).map_err(&locked)? {
-            Some(lock) => Some(lock),
+        let mut lock = app.lock(Duration::ZERO).map_err(&locked)?;
+        if lock.is_none() {
             // (A removal that's done waits for its own window to be closed.)
-            None => {
-                let _ = app.close(Duration::from_secs(5));
-                app.lock(FINISHING).map_err(&locked)?
+            let _ = app.close(Duration::from_secs(5));
+            let until = Instant::now() + FINISHING;
+            while lock.is_none() && Instant::now() < until {
+                if follow.cancelled() {
+                    return Err(Trouble::Failed(Failure::Cancelled, true));
+                }
+                lock = app.lock(Duration::from_millis(500)).map_err(&locked)?;
             }
-        };
-        let Some(_lock) = lock else { return Err(Trouble::Busy) };
-        install::install(&app, &payload, older, follow).map_err(Trouble::Failed)
+        }
+        let Some(lock) = lock else { return Err(Trouble::Busy) };
+        let done = install::install(&app, &payload, older, &RealWindows, follow);
+        // (Let go before Kuvo is opened again: its launcher waits for it.)
+        drop(lock);
+        done.map_err(|NotInstalled { failure, put_back, was_open }| {
+            if was_open {
+                let _ = system::open(&app);
+            }
+            Trouble::Failed(failure, put_back)
+        })
     }
 
     fn windowed(older: bool) -> i32 {
@@ -204,7 +218,7 @@ mod setup {
             (Some(there), Some(carried)) if there == carried => "Repairing Kuvo…",
             _ => "Updating Kuvo…",
         };
-        Shows::Work { title: doing.to_owned(), line: carried.map(|version| format!("Version {version}")).unwrap_or_default() }
+        Shows::Work { title: doing.to_owned(), line: carried.map(|version| format!("Version {version}")).unwrap_or_default(), done: false }
     }
 
     /// The setup at work behind its window.
@@ -218,6 +232,10 @@ mod setup {
         fn cancelled(&self) -> bool {
             self.0.cancelled()
         }
+
+        fn settle(&mut self) -> bool {
+            self.0.settle()
+        }
     }
 
     impl Working {
@@ -226,7 +244,7 @@ mod setup {
             thread::spawn(move || {
                 let shows = match installed(older, &mut Working(follower.clone())) {
                     Ok(Installed { app, .. }) => opened(&app, &follower),
-                    Err(Trouble::Failed(Failure::Cancelled)) => Shows::Gone,
+                    Err(Trouble::Failed(Failure::Cancelled, true)) => Shows::Gone,
                     Err(trouble) => {
                         let Said { title, body, buttons } = trouble.said();
                         Shows::Said { title, body, buttons }
@@ -239,9 +257,9 @@ mod setup {
 
     /// Opens Kuvo, with the window there until Kuvo's own is.
     fn opened(app: &App, follower: &Follower) -> Shows {
-        follower.show(Shows::Work { title: "Opening Kuvo…".into(), line: install::installed(app).map(|version| format!("Version {version}")).unwrap_or_default() });
-        let until = Instant::now() + OPENING;
         let started = system::open(app);
+        follower.show(Shows::Work { title: "Opening Kuvo…".into(), line: install::installed(app).map(|version| format!("Version {version}")).unwrap_or_default(), done: true });
+        let until = Instant::now() + OPENING;
         while started.is_ok() && Instant::now() < until {
             if app.running().unwrap_or_default().into_iter().any(|id| processes::window_of(id).is_some()) {
                 return Shows::Gone;
@@ -267,10 +285,6 @@ mod setup {
                 }
                 _ => self.0.show(Shows::Gone),
             }
-        }
-
-        fn cancel(&mut self) {
-            self.0.cancel();
         }
     }
 }

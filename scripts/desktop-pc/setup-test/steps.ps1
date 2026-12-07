@@ -229,6 +229,16 @@ try {
         if (Test-Path "$env:LOCALAPPDATA\Programs\Kuvo") { throw 'Its folder is there.' }
     }
 
+    Step 'a link with a quote in it brings no arguments of its own' {
+        Install $Setup | Out-Null
+        Start-Process "$app\Kuvo.exe" '"kuvo-code://x" --uninstall --quiet --all-data'
+        Start-Sleep -Seconds 8
+        if (!(Answers) -or !(Test-Path "$kuvo\run\serve.json")) { throw 'The link removed Kuvo.' }
+        $ran = Quietly "$app\Kuvo.exe" @('--uninstall', '--quiet', '--all-data')
+        Same $ran.exit 0 "how it ended ($($ran.said))"
+        NothingLeft $before
+    }
+
     Step 'a setup that can''t write says why, and leaves nothing' {
         New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Programs" | Out-Null
         Set-Content $app 'not a folder'
@@ -249,7 +259,7 @@ try {
     $session = (Ask POST 'kuvo/sessions' @{ folder = $work; title = 'Kept through it all'; approval = 'askFirst'; model = @{ providerID = 'codex-cli'; id = 'gpt-test' } }).session
     Step 'a turn with the account''s own coding agent finishes' { Turn 'Hello there' $session }
 
-    Step 'a link comes to the open app' {
+    Step 'a link opens no second app' {
         $open = OpenApp
         Start-Process "kuvo-code://open?session=$session"
         Start-Sleep -Seconds 3
@@ -318,7 +328,7 @@ try {
         OnlyTheirKeyStays
         $said
     }
-    'All of it passed.'
+    if ($Newer) { 'All of it passed.' } else { 'Passed, but updating, and refusing to go back, were NOT tested: give it a newer setup too.' }
     $status = 0
 } catch {
     "FAILED: $($_.Exception.Message)`n$($_.ScriptStackTrace)"

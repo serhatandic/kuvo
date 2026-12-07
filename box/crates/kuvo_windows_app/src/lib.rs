@@ -23,6 +23,8 @@ pub mod registry;
 pub mod version;
 
 #[cfg(windows)]
+pub mod console;
+#[cfg(windows)]
 pub mod credentials;
 #[cfg(windows)]
 pub mod entry;
@@ -128,7 +130,13 @@ impl App {
     /// What the launcher opens: the current version's program, or the previous one's where the
     /// current one isn't whole.
     pub fn opens(&self) -> Option<PathBuf> {
-        [self.current(), self.previous()].into_iter().flatten().find_map(|version| self.program(&version))
+        self.openable().next()
+    }
+
+    /// The programs the launcher tries, in their order: the current version's, then the previous
+    /// one's.
+    pub fn openable(&self) -> impl Iterator<Item = PathBuf> {
+        [self.current(), self.previous()].into_iter().flatten().filter_map(|version| self.program(&version))
     }
 
     /// Makes `version` the one the launcher opens, in one step. `previous`: kept as the one to go

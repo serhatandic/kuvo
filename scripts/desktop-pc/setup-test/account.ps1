@@ -10,24 +10,23 @@ $ProgressPreference = 'SilentlyContinue'
 $name = 'kuvo-setup-test'
 
 function Remove-TestAccount {
+    # (What session.ps1 starts the steps with, where it was cut off.)
+    Get-ScheduledTask -TaskName 'Kuvo setup test' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
     $user = Get-LocalUser -Name $name -ErrorAction SilentlyContinue
     if (!$user) { return }
     $sid = $user.SID.Value
-    # (Only this account's processes, by their IDs.)
-    for ($try = 0; $try -lt 20; $try++) {
-        $left = @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -gt 4 -and (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -eq $sid })
-        if (!$left) { break }
-        $left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-        Start-Sleep -Milliseconds 500
-    }
-    Get-ScheduledTask | Where-Object { $_.TaskName -like "*$sid*" } | Unregister-ScheduledTask -Confirm:$false
-    for ($try = 0; $try -lt 20; $try++) {
+    $left = { @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -gt 4 -and (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -eq $sid }) }
+    for ($try = 0; $try -lt 60; $try++) {
+        # (Only this account's processes, by their IDs.)
+        & $left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         $userProfile = Get-CimInstance Win32_UserProfile | Where-Object SID -eq $sid
         if (!$userProfile) { break }
         try { $userProfile | Remove-CimInstance } catch { Start-Sleep -Seconds 1 }
     }
+    Get-ScheduledTask | Where-Object { $_.TaskName -like "*$sid*" } | Unregister-ScheduledTask -Confirm:$false
+    # (The account goes last: without it, what's left of its profile wouldn't be found again.)
+    if (Get-CimInstance Win32_UserProfile | Where-Object SID -eq $sid) { throw "The test account's profile is still in use ($sid). Run this again." }
     Remove-LocalUser -SID $user.SID
-    if (Get-CimInstance Win32_UserProfile | Where-Object SID -eq $sid) { throw "The test account's profile is still there ($sid)." }
 }
 
 if ($What -eq 'remove') {

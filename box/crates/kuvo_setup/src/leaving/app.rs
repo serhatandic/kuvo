@@ -10,7 +10,7 @@ use std::{
 
 use kuvo_os::platform::windows_conventional_path;
 use kuvo_store::files;
-use kuvo_windows_app::{App, Lock, credentials, processes};
+use kuvo_windows_app::{Lock, credentials, processes};
 
 use super::{Choice, Places, Report, remove_any, start_worker};
 
@@ -22,15 +22,21 @@ const LETTING_GO: Duration = Duration::from_secs(10);
 /// How long another program has (`Places::held`).
 pub(super) const HELD: Duration = Duration::from_secs(30);
 
+/// The folders of Kuvo's that its own programs run from. (A person may run theirs from a worktree.)
+const PROGRAMS: [&str; 7] = ["bin", "versions", "engine", "rescue", "browser", "agents", "run"];
+
 impl Places {
-    /// Moves Kuvo's folder, which Windows does only while nothing in it is open. What Kuvo stopped
-    /// lets go in a moment, and a program of Kuvo's own copies in it that's still running is ended;
-    /// what else has something open there is the person's to close.
-    pub(super) fn move_when_free(&self, from: &Path, to: &Path) -> io::Result<()> {
+    /// Moves Kuvo's folder aside, to be deleted: Windows does that only while nothing in it is open.
+    /// What Kuvo stopped lets go in a moment, and a program of Kuvo's own that still runs there is
+    /// ended; what else has something open there is the person's to close. In one step: until it's
+    /// done nothing has changed, and then it's decided.
+    pub(super) fn move_when_free(&self) -> io::Result<()> {
+        files::create_private_dirs(&self.receipts())?;
+        let aside = self.detached();
         let started = Instant::now();
         let mut ended = false;
         loop {
-            let Err(error) = files::replace_synced(from, to) else { return Ok(()) };
+            let Err(error) = files::replace_synced(&self.home, &aside) else { return Ok(()) };
             if error.kind() == io::ErrorKind::NotFound {
                 return Err(error);
             }
@@ -39,37 +45,25 @@ impl Places {
             }
             if !ended && started.elapsed() >= LETTING_GO {
                 ended = true;
-                if let Err(error) = processes::end_in(&plain(from)) {
-                    eprintln!("Ending what runs in Kuvo’s folder: {error}");
+                for folder in PROGRAMS {
+                    if let Err(error) = processes::end_in(&plain(&self.home).join(folder)) {
+                        eprintln!("Ending what runs in Kuvo’s folder: {error}");
+                    }
                 }
             }
             std::thread::sleep(Duration::from_millis(200));
         }
     }
 
-    /// Waits until Kuvo's folder can be moved, by moving it aside and back: asked before anything
-    /// goes, so that a folder that's held leaves Kuvo as it was.
-    pub(super) fn until_free(&self) -> io::Result<()> {
-        files::create_private_dirs(&self.receipts())?;
-        let aside = self.detached();
-        self.move_when_free(&self.home, &aside)?;
-        self.move_when_free(&aside, &self.home)
-    }
-
     /// Waits until a removal its worker was given has ended, for at most `limit`: its folder kept, or
     /// gone with all in it, and only then. (The app itself goes once its windows have.)
     pub fn wait_ended(&self, choice: Choice, limit: Duration) -> io::Result<()> {
         let until = Instant::now() + limit;
-        let mut gone = false;
         loop {
             // (Looked at before why it stopped, which is noted before its job goes.)
             let done = match choice {
-                Choice::Keep => self.home.is_dir() && !self.home.join(super::JOB).exists(),
-                // (Twice running: the folder is aside for a moment before anything goes, `until_free`.)
-                Choice::All => {
-                    let before = std::mem::replace(&mut gone, detached(&self.receipts())?.is_empty() && self.only_the_app()?);
-                    before && gone
-                }
+                Choice::Keep => super::noted_kept(&self.home) && ![super::JOB, super::ASKED].iter().any(|mark| self.home.join(mark).exists()),
+                Choice::All => self.only_the_app()? && detached(&self.receipts())?.is_empty(),
             };
             if let Some(problem) = super::failed(&self.home) {
                 return Err(io::Error::other(problem));
@@ -104,7 +98,11 @@ fn detached(receipts: &Path) -> io::Result<Vec<std::path::PathBuf>> {
 
 /// Deletes them. (A file in one may be held a moment longer, by a virus scan.)
 pub(super) fn clear_detached(receipts: &Path) -> io::Result<()> {
-    detached(receipts)?.iter().try_for_each(|folder| kuvo_windows_app::removal::remove_folder(folder))
+    for folder in detached(receipts)? {
+        kuvo_windows_app::removal::remove_folder(&folder)
+            .map_err(|error| io::Error::new(error.kind(), format!("Some of Kuvo’s files couldn’t be deleted yet ({}). Uninstall Kuvo again to finish.", plain(&folder).display())))?;
+    }
+    Ok(())
 }
 
 /// A path as Windows' programs say it, without its `\\?\`.
@@ -184,20 +182,27 @@ impl Places {
 /// Hands the removal of the app alone to a worker outside its folder: this PC's Kuvo was never set
 /// up, or is gone already.
 pub fn hand_over_app(places: &Places) -> io::Result<()> {
+    super::forget_failed(&places.home);
     start_worker(&places.home, &["remove-app"])
 }
 
-/// Removes the app where there's no Kuvo behind it (`kuvo-box remove-app`).
+/// Removes the app where there's no Kuvo behind it (`kuvo-box remove-app`), and what a removal that
+/// was cut short had left to do.
 pub fn remove_app_alone(places: &Places) -> io::Result<Report> {
     let _changing = places.changing();
     if !places.only_the_app()? {
         return Err(io::Error::other("Kuvo is set up on this PC: it’s removed with it."));
     }
     let mut report = Report { choice: Some(Choice::All), ..Report::default() };
-    remove(places, Choice::All, &mut report);
-    clear_detached(&places.receipts())?;
-    if places.app.as_ref().is_none_or(|app: &App| !app.installed()) {
-        files::remove_tree_synced(&places.home)?;
+    if places.app.is_some()
+        && let Err(error) = kuvo_keeper::windows::StartupTask::forget(&places.home)
+    {
+        report.problems.push(format!("Kuvo’s startup entries couldn’t be removed: {error}"));
     }
+    if let Err(error) = clear_detached(&places.receipts()) {
+        report.problems.push(error.to_string());
+    }
+    // (It looks again whether Kuvo was set up here meanwhile, and leaves that.)
+    remove(places, Choice::All, &mut report);
     Ok(report)
 }

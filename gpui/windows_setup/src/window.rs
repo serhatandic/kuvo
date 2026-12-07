@@ -7,7 +7,7 @@ use std::{
     cell::RefCell,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering},
+        atomic::{AtomicIsize, AtomicU8, AtomicU32, Ordering},
     },
 };
 
@@ -51,8 +51,9 @@ const WM_FOLLOW: u32 = WM_APP + 1;
 /// What the window shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Shows {
-    /// It's at work: what it's doing, and a quieter line. Closing the window cancels it.
-    Work { title: String, line: String },
+    /// It's at work: what it's doing, and a quieter line. Closing the window cancels it, until it
+    /// can't be any more (`Follower::settle`); where it's `done` already, it only closes.
+    Work { title: String, line: String, done: bool },
     /// What happened and what to do, with the buttons that do it: the first is the one Return
     /// presses.
     Said { title: String, body: String, buttons: Vec<(String, u16)> },
@@ -63,9 +64,6 @@ pub enum Shows {
 /// What a button, or the window's close button, asks for.
 pub trait Answers {
     fn pressed(&mut self, button: u16);
-    /// The window's being closed while it's at work: it's cancelled, and the window stays until it
-    /// has put back what it changed.
-    fn cancel(&mut self);
 }
 
 /// The window, as the setup's own thread talks to it.
@@ -76,13 +74,19 @@ struct Told {
     window: AtomicIsize,
     part: AtomicU32,
     shows: Mutex<Option<Shows>>,
-    cancelled: AtomicBool,
+    stands: AtomicU8,
 }
+
+/// Where the work stands: it can be cancelled, it was, or it can't be any more. One follows the
+/// other, so a click is never both.
+const GOING: u8 = 0;
+const CANCELLED: u8 = 1;
+const SETTLED: u8 = 2;
 
 impl Follower {
     /// Before there's a window to follow with.
     pub fn new() -> Self {
-        Self(Arc::new(Told { window: AtomicIsize::new(0), part: AtomicU32::new(0), shows: Mutex::new(None), cancelled: AtomicBool::new(false) }))
+        Self(Arc::new(Told { window: AtomicIsize::new(0), part: AtomicU32::new(0), shows: Mutex::new(None), stands: AtomicU8::new(GOING) }))
     }
 
     /// How far the work is, from 0 to 1.
@@ -98,17 +102,29 @@ impl Follower {
         self.wake();
     }
 
-    pub fn cancel(&self) {
-        self.0.cancelled.store(true, Ordering::Relaxed);
+    /// Cancels the work; whether it still can be.
+    fn cancel(&self) -> bool {
+        self.0.stands.compare_exchange(GOING, CANCELLED, Ordering::SeqCst, Ordering::SeqCst).is_ok()
     }
 
     pub fn cancelled(&self) -> bool {
-        self.0.cancelled.load(Ordering::Relaxed)
+        self.0.stands.load(Ordering::SeqCst) == CANCELLED
+    }
+
+    /// From here it can't be cancelled; whether it wasn't already.
+    pub fn settle(&self) -> bool {
+        let settled = self.0.stands.compare_exchange(GOING, SETTLED, Ordering::SeqCst, Ordering::SeqCst).is_ok();
+        self.wake();
+        settled
+    }
+
+    fn settled(&self) -> bool {
+        self.0.stands.load(Ordering::SeqCst) == SETTLED
     }
 
     /// Ready to work again, from the start.
     pub fn again(&self) {
-        self.0.cancelled.store(false, Ordering::Relaxed);
+        self.0.stands.store(GOING, Ordering::SeqCst);
         self.0.part.store(0, Ordering::Relaxed);
     }
 
@@ -219,7 +235,6 @@ thread_local! {
 enum Then {
     Nothing,
     Press(u16),
-    Cancel,
     Close,
 }
 
@@ -338,7 +353,7 @@ impl Window {
     /// screen; after that it stays round its own middle.
     fn laid_out(&mut self, first: bool) {
         let (title, line, buttons): (&str, &str, &[(String, u16)]) = match &self.shows {
-            Shows::Work { title, line } => (title, line, &[]),
+            Shows::Work { title, line, .. } => (title, line, &[]),
             Shows::Said { title, body, buttons } => (title, body, buttons),
             Shows::Gone => return,
         };
@@ -425,13 +440,20 @@ impl Window {
             SendMessageW(self.bar, PBM_SETPOS, Some(WPARAM(self.follower.0.part.load(Ordering::Relaxed) as usize)), None);
             let _ = InvalidateRect(Some(self.bar), None, false);
         }
-        let Some(shows) = said else { return Then::Nothing };
-        if shows == Shows::Gone || self.cancelling && matches!(shows, Shows::Said { .. }) {
+        let Some(shows) = said else {
+            if matches!(self.shows, Shows::Work { done: false, .. }) && self.follower.settled() {
+                self.close_button(false);
+            }
+            return Then::Nothing;
+        };
+        if shows == Shows::Gone {
             return Then::Close;
         }
         self.shows = shows;
+        self.cancelling = false;
         self.laid_out(false);
         self.close_button(true);
+        self.bar_on(true);
         if let Some(first) = self.first_button() {
             // SAFETY: this window's own button, shown.
             let _ = unsafe { SetFocus(Some(first)) };
@@ -441,26 +463,33 @@ impl Window {
 
     /// Whether the window's close button can be pressed.
     fn close_button(&self, on: bool) {
-        // SAFETY: this window's own menu and controls.
-        unsafe {
-            let _ = EnableMenuItem(GetSystemMenu(self.window, false), SC_CLOSE, MF_BYCOMMAND | if on { MF_ENABLED } else { MF_GRAYED });
-            let _ = EnableWindow(self.bar, on);
-        }
+        // SAFETY: this window's own menu.
+        let _ = unsafe { EnableMenuItem(GetSystemMenu(self.window, false), SC_CLOSE, MF_BYCOMMAND | if on { MF_ENABLED } else { MF_GRAYED }) };
     }
 
+    /// Whether the bar still goes on.
+    fn bar_on(&self, on: bool) {
+        // SAFETY: this window's own bar.
+        let _ = unsafe { EnableWindow(self.bar, on) };
+    }
+
+    /// Closing it cancels what's at work, and the window stays until everything is put back. What
+    /// can't be cancelled any more takes a moment, and goes on.
     fn closing(&mut self) -> Then {
-        if !matches!(self.shows, Shows::Work { .. }) {
-            return Then::Close;
-        }
-        if std::mem::replace(&mut self.cancelling, true) {
-            return Then::Nothing;
-        }
-        if let Shows::Work { title, line } = &mut self.shows {
-            (*title, *line) = ("Cancelling…".into(), "Putting everything back as it was.".into());
+        match &mut self.shows {
+            Shows::Work { title, line, done: false } => {
+                if self.cancelling || !self.follower.cancel() {
+                    return Then::Nothing;
+                }
+                self.cancelling = true;
+                (*title, *line) = ("Cancelling…".into(), "Putting everything back as it was.".into());
+            }
+            _ => return Then::Close,
         }
         self.laid_out(false);
         self.close_button(false);
-        Then::Cancel
+        self.bar_on(false);
+        Then::Nothing
     }
 
     fn paint(&self) {
@@ -703,7 +732,6 @@ unsafe extern "system" fn heard(window: HWND, message: u32, w: WPARAM, l: LPARAM
                 with(|state| state.answers = answers);
             }
         }
-        Some(Then::Cancel) => drop(with(|state| state.answers.cancel())),
         Some(Then::Close) => {
             // SAFETY: this thread's own window.
             let _ = unsafe { DestroyWindow(window) };
@@ -719,5 +747,4 @@ struct Nobody;
 
 impl Answers for Nobody {
     fn pressed(&mut self, _: u16) {}
-    fn cancel(&mut self) {}
 }

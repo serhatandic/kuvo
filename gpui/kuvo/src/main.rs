@@ -21,7 +21,7 @@ use kuvo_ui::{Appearance, Assets, Theme};
 
 fn main() {
     // Asked for the made-up box in a build without it: said plainly, never this Mac's real box instead.
-    if std::env::args().any(|argument| argument == "--stand-in") && !cfg!(feature = "stand-in") {
+    if arguments().into_iter().any(|argument| argument == "--stand-in") && !cfg!(feature = "stand-in") {
         eprintln!("This build has no stand-in box. Run it with: cargo run -p kuvo --features stand-in -- --stand-in");
         std::process::exit(2);
     }
@@ -29,36 +29,36 @@ fn main() {
     // window, nothing set up, moved or started (`kuvo --install-status`, for checking a built
     // bundle). As when the app opens, `status` first stages the release and the engine in the
     // box's home (`updates/install`): for Kuvo Code itself that's the real `~/.kuvo-code`.
-    if std::env::args().any(|argument| argument == "--install-status") {
+    if arguments().into_iter().any(|argument| argument == "--install-status") {
         std::process::exit(install_status());
     }
     // Whether this build's Sparkle loads as the app would load it, and the feed it names; nothing
     // started, nothing reached (`kuvo --updater-status`: the release and a signed copy check it).
-    if std::env::args().any(|argument| argument == "--updater-status") {
+    if arguments().into_iter().any(|argument| argument == "--updater-status") {
         std::process::exit(updater_status());
     }
     // Whether this build sets up and reaches this computer's Kuvo, with no window: its version,
     // then the installer it carries run as the app runs it, then this computer's Kuvo reached
     // (`kuvo --selftest`, for a build on a computer it's checked on). 0 where it did, 1 where not.
-    if std::env::args().any(|argument| argument == "--selftest") {
+    if arguments().into_iter().any(|argument| argument == "--selftest") {
         std::process::exit(selftest());
     }
     // Windows: this app registered as what opens `kuvo-code://` links for your account, or taken
     // out (`kuvo --register-links`, `kuvo --unregister-links`: the installer's), then it ends.
-    if let Some(verb) = std::env::args().find(|argument| argument == "--register-links" || argument == "--unregister-links") {
+    if let Some(verb) = arguments().into_iter().find(|argument| argument == "--register-links" || argument == "--unregister-links") {
         std::process::exit(link_handler(&verb));
     }
     // Windows: Kuvo uninstalled, from Installed apps (`Kuvo.exe --uninstall`, with `--quiet` and
     // `--all-data` for scripts): Remove Kuvo in a window of its own, the app open or not.
     #[cfg(windows)]
-    if std::env::args().any(|argument| argument == "--uninstall") {
+    if arguments().first().is_some_and(|first| first == "--uninstall") {
         std::process::exit(uninstall());
     }
     // Windows and Linux: one app for each Kuvo home. Opened again (or by a `kuvo-code://` link)
     // while it's open, this launch hands its links to the app already open, which comes to the
     // front, and ends here. (macOS keeps one app itself, and hands it its links.)
     #[cfg(not(target_os = "macos"))]
-    let handed = if stand_in() { None } else { one_app(&std::env::args().skip(1).collect::<Vec<_>>()) };
+    let handed = if stand_in() { None } else { one_app(&arguments()) };
     // (Only the app that stays prunes its downloads: never a launch that hands over and ends.)
     if !stand_in() {
         std::thread::spawn(kuvo::open_shown::prune_download_cache);
@@ -69,7 +69,7 @@ fn main() {
     application.on_open_urls(kuvo::notifications::opened::take);
     // (Windows and Linux open it with the link as its argument.)
     #[cfg(not(target_os = "macos"))]
-    kuvo::notifications::opened::take(std::env::args().skip(1).collect());
+    kuvo::notifications::opened::take(arguments());
     application.run(move |cx: &mut App| {
         #[cfg(not(target_os = "macos"))]
         if let Some(handed) = handed {
@@ -334,15 +334,20 @@ fn link_handler(verb: &str) -> i32 {
 /// Removes Kuvo from this PC, as its own Kuvo does it, or the box's program this app carries.
 #[cfg(windows)]
 fn uninstall() -> i32 {
-    let arguments: Vec<String> = std::env::args().collect();
+    let arguments = arguments();
     let this = kuvo::uninstall::ThisPc::of_this_app()
         .ok_or_else(|| "Some of Kuvo’s files are missing. Run Kuvo’s setup again, then uninstall it.".to_owned());
     kuvo::uninstall::run(&arguments, this, your_settings())
 }
 
+/// What it was asked to do: what follows its name, or a link alone where one opened it.
+fn arguments() -> Vec<String> {
+    kuvo::link_handler::given(std::env::args().skip(1))
+}
+
 /// Whether it's run against the made-up box (`--stand-in`, with the `stand-in` feature).
 fn stand_in() -> bool {
-    cfg!(feature = "stand-in") && std::env::args().any(|argument| argument == "--stand-in")
+    cfg!(feature = "stand-in") && arguments().into_iter().any(|argument| argument == "--stand-in")
 }
 
 /// How this build sets up and reaches this computer's Kuvo: the installer the app's bundle
@@ -404,7 +409,7 @@ fn your_boxes(root: &str, app_id: &str) -> Result<(Boxes, BoxClient), String> {
 #[cfg(feature = "stand-in")]
 fn stand_in_boxes() -> (Boxes, BoxClient) {
     use kuvo::stand_in::{Replies, StandIn, first_run::Scenario};
-    let arguments: Vec<String> = std::env::args().collect();
+    let arguments = arguments();
     let first_run = arguments.iter().position(|argument| argument == "--first-run").map(|at| {
         let name = arguments.get(at + 1).map(String::as_str).unwrap_or("crowded");
         Scenario::named(name).unwrap_or_else(|| {

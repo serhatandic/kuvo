@@ -136,14 +136,19 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     let marker = install.join(JOURNAL);
     let judgement = install::judge(&home, None, PLATFORM, None)?;
     let pending = Attempt::read(&marker)?.is_some() && judgement.verdict != Verdict::Waits;
-    let verdict = if pending {
+    // (Its data was kept for this, and it doesn't run yet, also where taking it up was cut short.)
+    let resumes = !pending
+        && judgement.verdict == Verdict::Machine
+        && kuvo_setup::leaving::kept(home.root())
+        && check_stopped(&home).is_ok();
+    let verdict = if pending || resumes {
         Verdict::Fresh
     } else {
         judgement.verdict
     };
     if verb == InstallVerb::Status {
         staging::check_install_media(&home, source, &key)?;
-        let suggested = if pending {
+        let suggested = if pending || resumes {
             Some(install::Verb::New)
         } else {
             judgement.verb

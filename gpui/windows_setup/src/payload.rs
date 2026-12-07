@@ -78,6 +78,8 @@ impl<'a> Payload<'a> {
             if io::copy(&mut entry, &mut file)? != size {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
+            // (On the disk before it's switched to: the power may go right after.)
+            file.sync_all()?;
         }
         // (To its end, where its checksum is checked.)
         io::copy(&mut archive.into_inner(), &mut io::sink()).map(drop)

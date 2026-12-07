@@ -42,7 +42,18 @@ fn program_of(id: u32) -> Option<PathBuf> {
 /// Whether `path` is inside `folder`, as Windows compares them (letters' case aside).
 pub fn inside(path: &Path, folder: &Path) -> bool {
     let mut path = path.components();
-    folder.components().all(|part| path.next().is_some_and(|own| own.as_os_str().eq_ignore_ascii_case(part.as_os_str()))) && path.next().is_some()
+    let same = |a: &std::ffi::OsStr, b: &std::ffi::OsStr| a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase();
+    folder.components().all(|part| path.next().is_some_and(|own| same(own.as_os_str(), part.as_os_str()))) && path.next().is_some()
+}
+
+/// `folder`, and where it really is: Windows says a running program's path with every junction
+/// followed (a profile moved to another disk).
+fn spellings(folder: &Path) -> Vec<PathBuf> {
+    let real = folder.canonicalize().ok().map(|real| {
+        let text = real.to_string_lossy().into_owned();
+        PathBuf::from(text.strip_prefix(r"\\?\UNC\").map(|share| format!(r"\\{share}")).or_else(|| text.strip_prefix(r"\\?\").map(str::to_owned)).unwrap_or(text))
+    });
+    [Some(folder.to_owned()), real].into_iter().flatten().collect()
 }
 
 /// A window `id` shows, where it shows one.
@@ -77,11 +88,12 @@ pub fn running_in(folder: &Path) -> io::Result<Vec<u32>> {
     let snapshot = Handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }?);
     let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
     let mut found = Vec::new();
+    let folders = spellings(folder);
     // SAFETY: the snapshot is open, and the entry says its size.
     let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) };
     while more.is_ok() {
         let id = entry.th32ProcessID;
-        if id != std::process::id() && program_of(id).is_some_and(|program| inside(&program, folder)) {
+        if id != std::process::id() && program_of(id).is_some_and(|program| folders.iter().any(|folder| inside(&program, folder))) {
             found.push(id);
         }
         // SAFETY: as above.
@@ -92,12 +104,13 @@ pub fn running_in(folder: &Path) -> io::Result<Vec<u32>> {
 
 /// Ends what runs a program in `folder`: only once Kuvo is being taken away, and it didn't end.
 pub fn end_in(folder: &Path) -> io::Result<()> {
+    let folders = spellings(folder);
     for id in running_in(folder)? {
         // SAFETY: a process opened to end it, where it may be.
         if let Ok(process) = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, id) } {
             let process = Handle(process);
             // (Asked again now that it's open: its number can't go to another program meanwhile.)
-            if program_of(id).is_some_and(|program| inside(&program, folder)) {
+            if program_of(id).is_some_and(|program| folders.iter().any(|folder| inside(&program, folder))) {
                 // SAFETY: as above.
                 let _ = unsafe { TerminateProcess(process.0, 1) };
             }

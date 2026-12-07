@@ -63,3 +63,41 @@ fn all_data_removes_nothing_while_another_program_holds_the_folder() {
     let said = places.wait_ended(Choice::All, Duration::from_secs(5)).unwrap_err();
     assert_eq!(said.to_string(), error.to_string());
 }
+
+/// Keep Data is done once its worker noted so, never because nothing says otherwise.
+#[test]
+fn keep_data_isnt_called_done_before_its_worker_finished() {
+    let root = tempfile::tempdir().unwrap();
+    let (home, places) = scratch(root.path());
+    assert!(places.wait_ended(Choice::Keep, Duration::ZERO).is_err(), "nothing was asked");
+    leaving::note_asked(&home, Some(Choice::Keep)).unwrap();
+    assert!(places.wait_ended(Choice::Keep, Duration::ZERO).is_err(), "it was only asked");
+    leaving::finish(&places, Choice::Keep, None, &mut || Ok(())).unwrap();
+    places.wait_ended(Choice::Keep, Duration::ZERO).unwrap();
+    assert!(home.join("box/settings.json").is_file());
+}
+
+/// A removal whose worker was killed with the folder moved aside isn't done; removing the app then
+/// finishes it.
+#[test]
+fn a_removal_cut_short_is_finished_by_the_next() {
+    let root = tempfile::tempdir().unwrap();
+    let (home, places) = scratch(root.path());
+    let receipts = home.with_file_name(".kuvo-code-removal-receipts");
+    fs::create_dir(&receipts).unwrap();
+    fs::rename(&home, receipts.join("erase-removal-1")).unwrap();
+    assert!(places.wait_ended(Choice::All, Duration::ZERO).is_err());
+    assert!(places.only_the_app().unwrap());
+    leaving::remove_app_alone(&places).unwrap();
+    places.wait_ended(Choice::All, Duration::ZERO).unwrap();
+    assert_eq!(fs::read_dir(&receipts).unwrap().count(), 0);
+}
+
+/// A Kuvo set up here in the meantime isn't the app's to take away.
+#[test]
+fn removing_the_app_alone_never_erases_a_kuvo() {
+    let root = tempfile::tempdir().unwrap();
+    let (home, places) = scratch(root.path());
+    assert!(leaving::remove_app_alone(&places).is_err());
+    assert!(home.join("box/settings.json").is_file());
+}

@@ -185,7 +185,7 @@ pub(super) async fn remove(ctx: &Context, body: &Value) -> Result<Value, Refusal
     }
     let name = sheet["computer"].as_str().unwrap_or("this computer").to_owned();
     // (The last one's reason goes before this one begins, so it's never read as this one's.)
-    let _ = kuvo_store::files::remove_file_synced(&ctx.settings.home.join(leaving::FAILED));
+    leaving::forget_failed(&ctx.settings.home);
     if !ctx.settings.removal.begin() {
         return Err(refused(StatusCode::CONFLICT, "Kuvo is being removed from this computer already."));
     }
