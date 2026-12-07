@@ -94,6 +94,8 @@ async function withApps(t, options) {
   const user = path.dirname(pc.home);
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("KUVO_"))), HOME: user, USERPROFILE: user, XDG_CONFIG_HOME: "", XDG_DATA_HOME: "", XDG_CACHE_HOME: "", XDG_STATE_HOME: "" };
   for (const [name, value] of Object.entries(env)) if (value === "") delete env[name];
+  // (The release its version carries is signed with the test's key.)
+  env.KUVO_TEST_RELEASE_KEY = pc.env.KUVO_TEST_RELEASE_KEY;
   const windowsOf = version => running(pc.app.folder).filter(one => !one.helper && one.version === version);
   const opens = async version => {
     const one = await until(() => { const [one] = windowsOf(version); return one && look(one.pid) && one; }, () => `a window of ${version} should be open: ${JSON.stringify(running(pc.app.folder))}\n${pc.log()}`, 90000, 500);
