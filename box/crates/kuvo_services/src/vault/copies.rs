@@ -100,6 +100,8 @@ pub(super) struct Proposal {
     pub migrated_name: Option<String>,
     #[serde(default)]
     pub grants: Vec<Grant>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explicit_grants: bool,
     pub by: String,
 }
 
@@ -143,7 +145,7 @@ impl Proposal {
             Ok(json!({"setup":self.setup,"sender":self.sender,"id":self.id,
                 "revision":self.revision,"before":self.before,"item":self.item,
                 "migratedFrom":self.migrated_from,"migratedName":self.migrated_name,
-                "grants":self.grants,"by":self.by}))
+                "grants":self.grants,"explicitGrants":self.explicit_grants,"by":self.by}))
         } else {
             serde_json::to_value(self).map_err(|_| invalid())
         }
@@ -358,6 +360,7 @@ fn token() -> Result<String> {
 
 pub(super) enum Edit {
     Add(Map<String, Value>),
+    AddWithGrants(Map<String, Value>, Vec<(Who, How)>),
     Change(String, Map<String, Value>),
     Remove(String),
 }
@@ -884,6 +887,33 @@ impl Fleet {
                         .grants
                         .iter()
                         .filter(|grant| grant.item == item.id)
+                        .cloned(),
+                );
+            } else if proposal.before.is_none() && proposal.explicit_grants {
+                catalogue.grants.retain(|grant| grant.item != item.id);
+                catalogue.grants.extend(
+                    proposal
+                        .grants
+                        .iter()
+                        .filter(|grant| {
+                            grant.item == item.id
+                                && match &grant.who {
+                                    Who::Project { project } => {
+                                        std::path::Path::new(project).is_absolute()
+                                            && grant.computer.as_deref() == Some(from)
+                                    }
+                                    Who::Bots { bots } => *bots && grant.computer.is_none(),
+                                    Who::Everyone { everyone } => {
+                                        *everyone && grant.computer.is_none()
+                                    }
+                                    Who::Bot { bot } => {
+                                        bot.strip_prefix("bot_").is_some_and(|rest| {
+                                            !rest.is_empty()
+                                                && rest.bytes().all(|b| b.is_ascii_alphanumeric())
+                                        }) && grant.computer.is_none()
+                                    }
+                                }
+                        })
                         .cloned(),
                 );
             } else if proposal.before.is_none() {

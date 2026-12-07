@@ -295,6 +295,7 @@ usage.notices
 usage.settings
 vault
 vault.activity-merged
+vault.backup
 vault.browser-asks
 vault.browser-fill
 vault.browser-password-prompts

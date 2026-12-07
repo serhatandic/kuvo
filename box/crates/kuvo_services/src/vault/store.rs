@@ -516,7 +516,17 @@ impl Vault {
         self.add_logged(given, now, None)
     }
 
-    pub(super) fn add_logged(&mut self, mut given: Map<String, Value>, now: u64, by: Option<String>) -> Result<Item> {
+    pub(super) fn add_logged(&mut self, given: Map<String, Value>, now: u64, by: Option<String>) -> Result<Item> {
+        self.add_logged_with_grants(given, now, by, None)
+    }
+
+    pub(super) fn add_logged_with_grants(
+        &mut self,
+        mut given: Map<String, Value>,
+        now: u64,
+        by: Option<String>,
+        initial_grants: Option<Vec<(Who, How)>>,
+    ) -> Result<Item> {
         let _writer = Writer::acquire(&self.home)?;
         self.recover_locked()?;
         let roster: Option<Vec<Item>> = self.read_for_change(File::Items)?;
@@ -540,11 +550,30 @@ impl Vault {
         if given.contains_key("generate") && given.get("values").and_then(Value::as_object).is_some_and(|fields| fields.contains_key("private_key")) { return Err(Error::refused(400, "Paste a key or generate one, not both.")); }
         items::merge(&mut values, items::changes(given.remove("values"), false)?);
         item.finish_values(&mut values, &given)?;
-        let grants = if let Some(grant) = by.as_ref().and_then(|_| Grant::default_for(&item, now)) {
+        let new_grants: Vec<Grant> = match initial_grants {
+            Some(wanted) => wanted
+                .into_iter()
+                .map(|(who, how)| Grant {
+                    item: item.id.clone(),
+                    who,
+                    how,
+                    at: now,
+                    computer: None,
+                })
+                .collect(),
+            None => by
+                .as_ref()
+                .and_then(|_| Grant::default_for(&item, now))
+                .into_iter()
+                .collect(),
+        };
+        let grants = if !new_grants.is_empty() {
             let mut grants: Vec<Grant> = self.read_for_change(File::Grants)?.unwrap_or_default();
-            grants.push(grant);
+            grants.extend(new_grants);
             Some(self.plan(File::Grants, grants)?)
-        } else { None };
+        } else {
+            None
+        };
         current.push(item.clone());
         let transaction = Transaction { items: Some(self.plan(File::Items, current)?), pause, grants,
             values: Some(ValueChange::Put { id: item.id.clone(), values }),

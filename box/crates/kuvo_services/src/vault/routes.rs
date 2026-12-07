@@ -43,11 +43,12 @@ pub struct Resident {
     changes: tokio::sync::watch::Sender<u64>,
     pub(super) broker: super::broker::Broker,
     pub(super) fleet: OnceLock<Arc<super::copies::Fleet>>,
-    peers: OnceLock<kuvo_peers::setup_lists::Reader>,
+    pub(super) peers: OnceLock<kuvo_peers::setup_lists::Reader>,
     /// Who keeps an integration's token that another computer sent here (#5571): this computer's
     /// Marketplace, which seals it in this vault as if it had been entered here.
     token_keeper: OnceLock<TokenKeeper>,
     pub(super) imports: Arc<super::import::Imports>,
+    pub(super) backups: Arc<super::backup::Backups>,
 }
 
 /// Keeps a token another computer sent for integration `app` (its credential `name`), answering
@@ -62,7 +63,7 @@ pub(super) struct Local {
     pub(super) vault: Vault,
     pub(super) activity: Activity,
     pub(super) clients: Clients,
-    bots: PathBuf,
+    pub(super) bots: PathBuf,
 }
 
 impl Resident {
@@ -164,6 +165,7 @@ impl Resident {
             peers: OnceLock::new(),
             token_keeper: OnceLock::new(),
             imports: super::import::Imports::new(),
+            backups: super::backup::Backups::new(),
         })
     }
 
@@ -219,6 +221,34 @@ impl Resident {
             let item = local.vault.add_logged(given, millis(), Some(by))?;
             Ok(json!({"item":item.public()}))
         }).await?;
+        self.vault_changed();
+        Ok(value)
+    }
+
+    pub(super) async fn add_item_with_grants(
+        self: &Arc<Self>,
+        by: String,
+        given: Map<String, Value>,
+        grants: Vec<(Who, How)>,
+    ) -> Result<Value> {
+        if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed()) {
+            return fleet
+                .edit(self, by, super::copies::Edit::AddWithGrants(given, grants))
+                .await;
+        }
+        let value = self
+            .block(move |local| {
+                if !local.vault.made() {
+                    local.activity.check(&[])?;
+                    local.vault.make()?;
+                }
+                local.require_unlocked()?;
+                let item = local
+                    .vault
+                    .add_logged_with_grants(given, millis(), Some(by), Some(grants))?;
+                Ok(json!({"item":item.public()}))
+            })
+            .await?;
         self.vault_changed();
         Ok(value)
     }
@@ -375,6 +405,7 @@ impl Resident {
 
     pub fn register(self: &Arc<Self>, routes: &mut Registry) {
         super::ask_routes::register(self, routes);
+        super::backup::register(self, routes);
         super::fill::register(self, routes);
         super::import::register(self, routes);
         super::tools::register(self, routes);

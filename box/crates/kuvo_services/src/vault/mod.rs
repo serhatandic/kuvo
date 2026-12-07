@@ -2,6 +2,7 @@
 mod activity;
 mod ask_routes;
 mod asks;
+mod backup;
 mod broker;
 mod client;
 mod command;

@@ -445,7 +445,7 @@ impl Vault {
     ) -> Result<Proposal> {
         let now = super::super::helper::millis();
         let revision = kuvo_wire::keys::encode(&*crypto::random::<16>()?);
-        let (item, values, id, before) = match edit {
+        let (item, values, id, before, grants, explicit_grants) = match edit {
             Edit::Add(mut given) => {
                 let mut item = Item::new(&given, &catalogue.items, now)?;
                 let mut values = Values::new();
@@ -453,7 +453,26 @@ impl Vault {
                 items::merge(&mut values, items::changes(given.remove("values"), false)?);
                 item.finish_values(&mut values, &given)?;
                 let id = item.id.clone();
-                (Some(item), Some(values), id, None)
+                (Some(item), Some(values), id, None, Vec::new(), false)
+            }
+            Edit::AddWithGrants(mut given, wanted) => {
+                let mut item = Item::new(&given, &catalogue.items, now)?;
+                let mut values = Values::new();
+                if given.contains_key("generate") && given.get("values").and_then(Value::as_object).is_some_and(|fields| fields.contains_key("private_key")) { return Err(Error::refused(400, "Paste a key or generate one, not both.")); }
+                items::merge(&mut values, items::changes(given.remove("values"), false)?);
+                item.finish_values(&mut values, &given)?;
+                let id = item.id.clone();
+                let grants = wanted
+                    .into_iter()
+                    .map(|(who, how)| Grant {
+                        item: id.clone(),
+                        computer: matches!(&who, Who::Project { .. }).then(|| here.into()),
+                        who,
+                        how,
+                        at: now,
+                    })
+                    .collect();
+                (Some(item), Some(values), id, None, grants, true)
             }
             Edit::Change(id, mut given) => {
                 check_id(&id)?;
@@ -486,7 +505,7 @@ impl Vault {
                     items::merge(&mut values, changes);
                     item.finish_values(&mut values, &given)?;
                 }
-                (Some(item), Some(values), id, previous.revision.clone())
+                (Some(item), Some(values), id, previous.revision.clone(), Vec::new(), false)
             }
             Edit::Remove(id) => {
                 check_id(&id)?;
@@ -495,7 +514,7 @@ impl Vault {
                     .iter()
                     .find(|item| item.id == id)
                     .ok_or_else(missing)?;
-                (None, None, id, previous.revision.clone())
+                (None, None, id, previous.revision.clone(), Vec::new(), false)
             }
         };
         let item = item.map(|mut item| {
@@ -518,7 +537,8 @@ impl Vault {
             values,
             migrated_from: None,
             migrated_name: None,
-            grants: Vec::new(),
+            grants,
+            explicit_grants,
             by,
         })
     }
@@ -579,6 +599,7 @@ impl Vault {
             item: Some(item),
             values: Some(values),
             grants,
+            explicit_grants: false,
             by: "vault-migration".into(),
         })
     }
