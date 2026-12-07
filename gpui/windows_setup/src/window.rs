@@ -242,7 +242,8 @@ pub fn run(shows: Shows, follower: Follower, answers: Box<dyn Answers>) -> windo
             ..Default::default()
         };
         RegisterClassExW(&class);
-        let window = CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, w!("Kuvo Setup"), WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, None, None, Some(instance), None)?;
+        // (Drawn whole before it's shown: words that change never blink.)
+        let window = CreateWindowExW(WS_EX_COMPOSITED, CLASS, w!("Kuvo Setup"), WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, None, None, Some(instance), None)?;
         let child = |class: PCWSTR, style: u32, id: usize| CreateWindowExW(WINDOW_EX_STYLE(0), class, PCWSTR::null(), WS_CHILD | WINDOW_STYLE(style), 0, 0, 0, 0, Some(window), Some(HMENU(id as _)), Some(instance), None);
         let title = child(w!("STATIC"), SS_NOPREFIX, 10)?;
         let line = child(w!("STATIC"), SS_NOPREFIX, 11)?;

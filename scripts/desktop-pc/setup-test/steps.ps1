@@ -138,11 +138,14 @@ function Ask([string]$Method, [string]$Path, $Body) {
     Invoke-RestMethod -Method $Method "http://127.0.0.1:$($record.port)/$Path" -Headers $headers -TimeoutSec 20 @more
 }
 function Answers { try { (Ask GET 'kuvo/info').name } catch { $null } }
-function Turn([string]$Words, [string]$Session) {
-    Ask POST "kuvo/sessions/$Session/send" @{ id = "msg_$([guid]::NewGuid().ToString('N'))"; words = $Words } | Out-Null
-    Until "the turn '$Words' to finish" { $now = Ask GET "kuvo/sessions/$Session/open?limit=40"; $now.running -eq $false -and $now.data[0].type -eq 'idle' -and $now.data[0].outcome -eq 'succeeded' } 90 | Out-Null
-}
 function Heard { @(Get-Content "$env:USERPROFILE\work\heard.log" -ErrorAction SilentlyContinue).Count }
+# One turn, sent and finished: its agent heard it, once.
+function Turn([string]$Words, [string]$Session) {
+    $heard = Heard
+    Ask POST "kuvo/sessions/$Session/send" @{ id = "msg_$([guid]::NewGuid().ToString('N'))"; words = $Words } | Out-Null
+    Until "the turn '$Words' to finish" { $now = Ask GET "kuvo/sessions/$Session/open?limit=40"; (Heard) -gt $heard -and $now.running -eq $false -and $now.data[0].type -eq 'idle' -and $now.data[0].outcome -eq 'succeeded' } 90 | Out-Null
+    Same (Heard) ($heard + 1) 'the turns its agent heard'
+}
 
 # The setup, run as it's clicked: its window comes, Kuvo opens, and the window goes.
 function Install([string]$Program) {
@@ -239,7 +242,7 @@ try {
     }
 
     $session = (Ask POST 'kuvo/sessions' @{ folder = $work; title = 'Kept through it all'; approval = 'askFirst'; model = @{ providerID = 'codex-cli'; id = 'gpt-test' } }).session
-    Step 'a turn with the account''s own coding agent finishes' { Turn 'Hello there' $session; Same (Heard) 1 'the turns its agent heard' }
+    Step 'a turn with the account''s own coding agent finishes' { Turn 'Hello there' $session }
 
     Step 'a link comes to the open app' {
         $open = OpenApp
@@ -262,7 +265,6 @@ try {
         IsInstalled $version
         if (!(Test-Path "$app\versions\v_$version\box-release\boxes.json")) { throw 'It wasn''t repaired.' }
         Turn 'Still here' $session
-        Same (Heard) 2 'the turns its agent heard'
     }
 
     if ($Newer) {

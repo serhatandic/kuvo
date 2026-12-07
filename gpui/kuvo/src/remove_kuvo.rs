@@ -273,6 +273,7 @@ impl RemoveKuvo {
         // (Reading what it does can be given up on; doing it can't.)
         let stays = busy && self.plan.is_some();
         div()
+            .when(self.window, |foot| foot.mt_auto())
             .pt(space::S1)
             .flex()
             .items_center()
@@ -329,7 +330,7 @@ impl RemoveKuvo {
                             .child(div().size(px(36.)).flex_none().rounded(radius::NAV).bg(c.success.opacity(0.12)).flex().items_center().justify_center().child(Icon::new(IconName::Check).size(IconSize::Medium).color(c.success)))
                             .child(div().flex_1().min_w_0().child(sheet_parts::heading(words.title.clone(), words.line.clone(), cx))),
                     )
-                    .child(div().pt(space::S1).flex().justify_end().child(div().debug_selector(|| "computers-sheet-go".into()).child(close)));
+                    .child(div().when(self.window, |foot| foot.mt_auto()).pt(space::S1).flex().justify_end().child(div().debug_selector(|| "computers-sheet-go".into()).child(close)));
             }
             Stage::Choosing => {}
         }

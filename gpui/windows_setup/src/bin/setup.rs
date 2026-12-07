@@ -153,6 +153,8 @@ mod setup {
             Some(39 | 112) => "the disk is full. Free up some space, then try again.".into(),
             // Blocked as a virus, by a policy, or by Smart App Control.
             Some(225 | 1260 | 4551) => "Windows Security blocked it. Download Kuvo again from kuvo.run, then try again.".into(),
+            // (A file in its folder's place, which no other try gets past.)
+            _ if App::of_this_account().is_ok_and(|app| app.folder().is_file()) => "a file called Kuvo is where its folder goes, in AppData\\Local\\Programs. Move or delete it, then try again.".into(),
             _ if error.kind() == io::ErrorKind::InvalidData || error.kind() == io::ErrorKind::UnexpectedEof => "this setup isn’t whole. Download Kuvo again from kuvo.run, then try again.".into(),
             _ => {
                 let said = error.to_string();
