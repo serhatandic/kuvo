@@ -202,14 +202,28 @@ pub(crate) fn find_row<'a>(page: &'a Value, id: &str) -> Option<&'a Value> {
         .find(|r| r["id"] == id)
 }
 
+/// A row's action by its id: its own, its list's Add… and the kinds in Add…'s menu, a flow's, and
+/// an empty list's first steps and their menus.
 pub(crate) fn find_action<'a>(row: &'a Value, id: &str) -> Option<&'a Value> {
+    let menu = |action: &'a Value| std::iter::once(action).chain(action["menu"].as_array().into_iter().flatten());
     row["actions"]
         .as_array()
         .into_iter()
         .flatten()
-        .chain(row.get("add"))
+        .chain(row.get("add").into_iter().flat_map(menu))
         .chain(row["flow"]["actions"].as_array().into_iter().flatten())
+        .chain(row["emptyActions"].as_array().into_iter().flatten().flat_map(menu))
         .find(|a| a["id"] == id)
+}
+
+/// Why an action in a menu can't be done because the action whose menu it's in can't (Add… turned
+/// off turns off each of its kinds).
+pub(crate) fn why_not_its_menu<'a>(row: &'a Value, id: &str) -> Option<&'a str> {
+    row.get("add")
+        .into_iter()
+        .chain(row["emptyActions"].as_array().into_iter().flatten())
+        .filter(|parent| parent["menu"].as_array().is_some_and(|menu| menu.iter().any(|a| a["id"] == id)))
+        .find_map(why_not)
 }
 
 pub fn revision<'a>(row: &'a Value, action: Option<&'a Value>) -> &'a Value {

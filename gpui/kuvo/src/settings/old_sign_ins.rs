@@ -40,8 +40,8 @@ pub(super) fn block(said: &SignIns) -> Block {
     let row = match said.state {
         ImportState::Offered => {
             let line = match said.waiting {
-                Some(waiting) => format!("Kuvo 0.7 kept {} in this Mac’s Keychain. Bring them into the vault so you and your bots can use them again.", count(waiting, "website sign-in", "website sign-ins")),
-                None => "Kuvo 0.7 kept website sign-ins in this Mac’s Keychain. Bring them into the vault so you and your bots can use them again.".to_owned(),
+                Some(waiting) => format!("Kuvo 0.7 kept {} in this Mac’s Keychain. Bring them into the Vault so you and your bots can use them again.", count(waiting, "website sign-in", "website sign-ins")),
+                None => "Kuvo 0.7 kept website sign-ins in this Mac’s Keychain. Bring them into the Vault so you and your bots can use them again.".to_owned(),
             };
             Row::new(KEY, "Bring Over Your Saved Passwords", line, Control::Buttons(vec![Push::new("Not Now", Act::OldSignIns(OldSignIns::Dismiss)), Push::new("Bring Over…", Act::OldSignIns(OldSignIns::Start { asked: false }))]))
         }
@@ -59,7 +59,7 @@ pub(super) fn block(said: &SignIns) -> Block {
             };
             let mut line = Vec::new();
             if let Some(kept) = said.kept.filter(|kept| *kept > 0) {
-                line.push(format!("{} already in the vault.", count(kept, "was", "were")));
+                line.push(format!("{} already in the Vault.", count(kept, "was", "were")));
             }
             if skipped > 0 {
                 line.push(format!("{} skipped and stay in the Keychain, as they were.", count(skipped, "was", "were")));
@@ -141,7 +141,7 @@ impl SettingsView {
             OldSignIns::Start { asked: false } => {
                 self.ask(
                     "Bring over Kuvo 0.7’s saved passwords?".into(),
-                    "macOS will ask whether Kuvo may read them from your Keychain: choose Always Allow, and type your Mac’s password if it asks. Each one is checked in the vault before it’s counted; any that can’t be stay in the Keychain, as they are.".into(),
+                    "macOS will ask whether Kuvo may read them from your Keychain: choose Always Allow, and type your Mac’s password if it asks. Each one is checked in the Vault before it’s counted; any that can’t be stay in the Keychain, as they are.".into(),
                     "Continue".into(),
                     Act::OldSignIns(OldSignIns::Start { asked: true }),
                 );

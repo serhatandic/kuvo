@@ -18,7 +18,7 @@ use kuvo_ui::{
     theme::{APCA_FAINT, APCA_MARK, ensure_minimum_contrast, radius, space},
 };
 
-use super::rows::{Act, Control, FlowDrawn, Layout, Leading, Levels, Meter, Part, Push, Row, Tone};
+use super::rows::{Act, Chip, Control, FlowDrawn, Layout, Leading, Levels, Meter, Part, Push, Row, Step, Style, Tone};
 use kuvo_box::settings_pages::{BadgeTone, FlowState};
 use super::{AddMachine, Item, PAGE_WIDTH, Pick, SettingsView, Side, box_key, yours_key};
 use crate::areas::Reading;
@@ -185,11 +185,24 @@ impl SettingsView {
 
     fn row(&mut self, row: Row, first: bool, last: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        if row.layout == Layout::Bare {
-            return self.bare_row(row, cx);
+        match row.layout {
+            Layout::Bare => return self.bare_row(row, cx),
+            Layout::Heading => return self.heading(row, cx),
+            Layout::Above => return self.above(row, cx),
+            Layout::Alone => return self.alone(row, cx),
+            Layout::Beside => {}
         }
-        let Row { key, leading, title, detail, tone, why, control, badge, notice, flow, aside, .. } = row;
+        let Row { key, leading, title, detail, tone, why, control, badge, notice, flow, aside, tags, .. } = row;
+        // A folded line: its chevron first, pressed whole to open or fold it.
+        let (leading, control, folds) = match control {
+            Control::Fold { open, act } => (Leading::None, Control::None, Some((open, act))),
+            control => (leading, control, None),
+        };
         let tile = px(28.);
+        // (An item of a kind, as the Vault lists them: its line stays one line, cut in its middle,
+        // the whole of it in a tooltip.)
+        let one_line = matches!(leading, Leading::Icon(_));
+        let line_id = SharedString::from(format!("{key}-line"));
         let (mark, letter) = (format!("{key}-mark"), format!("{key}-initial"));
         let leading: Option<AnyElement> = match leading {
             Leading::None => None,
@@ -209,6 +222,19 @@ impl SettingsView {
                 }
                 None => div().debug_selector(move || letter).child(initial(&name, cx)).into_any_element(),
             }),
+            // What kind of thing it is, in a tile of its own.
+            Leading::Icon(icon) => {
+                let id = format!("{key}-icon");
+                Some(div().debug_selector(move || id).flex().flex_none().items_center().justify_center().size(tile).rounded(radius::NAV).bg(c.sunken).border_1().border_color(c.border).child(Icon::new(icon).size(IconSize::Nav).color(c.icon)).into_any_element())
+            }
+            Leading::Face { bot, look } => {
+                let id = format!("{key}-face");
+                Some(div().debug_selector(move || id).flex().flex_none().items_center().justify_center().size(tile).child(crate::bot_face::bot_face(&bot, &look, px(24.))).into_any_element())
+            }
+        };
+        let leading = match folds.as_ref() {
+            Some((open, _)) => Some(Icon::new(if *open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Nav).color(c.icon).into_any_element()),
+            None => leading,
         };
         // A card of rows, each its own item: the card's edge drawn a side at a time, a hairline
         // between rows.
@@ -237,8 +263,9 @@ impl SettingsView {
         });
         let flow = flow.map(|flow| self.flow(&key, flow, cx));
         // A row that opens a page is pressed whole, its › at the end.
-        let opens = match &control {
-            Control::Opens(act) => Some(act.clone()),
+        let opens = match (&control, &folds) {
+            (Control::Opens(act), _) => Some(act.clone()),
+            (_, Some((_, act))) => Some(act.clone()),
             _ => None,
         };
         let control = match control {
@@ -247,7 +274,12 @@ impl SettingsView {
         };
         let aside = aside.map(|words| {
             let selector = format!("{key}-aside");
-            div().debug_selector(move || selector).flex_none().text_ui(TypeSize::Body).text_color(c.text_muted).child(words)
+            div().debug_selector(move || selector).flex_none().text_ui(if folds.is_some() { TypeSize::Small } else { TypeSize::Body }).text_color(c.text_muted).child(words)
+        });
+        // What isn't as usual, quietly, each apart.
+        let tags = (!tags.is_empty()).then(|| {
+            let selector = format!("{key}-tags");
+            div().debug_selector(move || selector).flex_none().flex().items_center().gap(space::S4).text_ui(TypeSize::Small).text_color(c.text_muted).children(tags)
         });
         let selector = key.clone();
         let why_selector = format!("{key}-why");
@@ -259,7 +291,7 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .gap(space::S3)
-                    .py(space::S4)
+                    .py(if folds.is_some() { space::S3 } else { space::S4 })
                     .when(!last, |d| d.border_b_1().border_color(c.border))
                     .children(leading)
                     .child(
@@ -284,6 +316,10 @@ impl SettingsView {
                             // one notice inside it; else its quiet line.
                             .when(!detail.is_empty(), |d| d.child(if tone == Tone::Warning {
                                 kuvo_ui::Notice::inline(needs_you, kuvo_ui::Tone::Warning, detail).into_any_element()
+                            } else if one_line {
+                                let words = SharedString::from(detail.clone());
+                                div().id(line_id.clone()).min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis_middle().text_ui(TypeSize::Small).text_color(c.text_muted)
+                                    .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx)).child(detail).into_any_element()
                             } else {
                                 div().text_ui(TypeSize::Small).text_color(c.text_muted).child(detail).into_any_element()
                             }))
@@ -303,10 +339,128 @@ impl SettingsView {
                             .children(notice)
                             .children(flow),
                     )
+                    .children(tags)
                     .children(aside)
                     .child(div().flex_none().max_w(px(360.)).child(control)),
             )
             .into_any_element()
+    }
+
+    /// A group's own heading: its title, how many beside it, and its Add… at the end.
+    fn heading(&mut self, row: Row, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let Row { key, title, aside, control, .. } = row;
+        let control = self.control(&key, control, cx);
+        let selector = key.clone();
+        div()
+            .id(SharedString::from(key.clone()))
+            .debug_selector(move || selector)
+            .pt(space::S6)
+            .pb(space::S2)
+            .flex()
+            .items_center()
+            .gap(space::S2)
+            .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
+            .children(aside.map(|count| {
+                let selector = format!("{key}-count");
+                div().debug_selector(move || selector).text_ui(TypeSize::Small).text_color(c.text_muted).child(count)
+            }))
+            .child(div().flex_1())
+            .child(control)
+            .into_any_element()
+    }
+
+    /// Over a list's card: its filters on the left, its search on the right.
+    fn above(&mut self, row: Row, cx: &mut Context<Self>) -> AnyElement {
+        let Row { key, control, chips, .. } = row;
+        let chips: Vec<AnyElement> = chips.into_iter().enumerate().map(|(ix, Chip { label, on, act })| {
+            kuvo_ui::small::FilterChip::new(format!("{key}-chip-{ix}"), label).on(on).on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))).into_any_element()
+        }).collect();
+        let search = matches!(control, Control::Field { .. }).then(|| div().w(px(220.)).flex_none().child(self.control(&key, control, cx)));
+        let selector = key.clone();
+        div()
+            .id(SharedString::from(format!("{key}-above")))
+            .debug_selector(move || format!("{selector}-above"))
+            .pb(space::S2)
+            .flex()
+            .items_center()
+            .gap(space::S1)
+            .children(chips)
+            .child(div().flex_1().min_w(space::S4))
+            .children(search)
+            .into_any_element()
+    }
+
+    /// A card of its own: its words, then its buttons under them (a list with nothing in it yet).
+    fn alone(&mut self, row: Row, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let Row { key, detail, control, .. } = row;
+        let control = self.control(&key, control, cx);
+        let selector = key.clone();
+        div()
+            .id(SharedString::from(key.clone()))
+            .debug_selector(move || selector)
+            .w_full()
+            .p(space::S6)
+            .rounded(radius::POPOVER)
+            .border_1()
+            .border_color(c.border)
+            .bg(c.card)
+            .flex()
+            .flex_col()
+            .gap(space::S4)
+            .child(div().max_w(px(560.)).text_ui(TypeSize::Body).text_color(c.text_muted).child(detail))
+            .child(control)
+            .into_any_element()
+    }
+
+    /// Buttons, each as the box styles it; one with a menu opens it (Add…'s kinds), each kind with
+    /// its icon and a line above what's set apart.
+    fn steps(&mut self, key: &str, steps: Vec<Step>, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let buttons: Vec<AnyElement> = steps.into_iter().map(|step| {
+            let id = SharedString::from(format!("{key}-{}", step.label.to_lowercase().replace([' ', '…'], "-").trim_end_matches('-')));
+            let button = Button::new(id.clone(), step.label);
+            let button = match step.style {
+                Style::Primary => button.primary(),
+                Style::Quiet => button.ghost().quiet(),
+                Style::Normal => button,
+            };
+            if step.picks.is_empty() {
+                return match step.act {
+                    Some(act) => button.on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))).into_any_element(),
+                    None => button.disabled(true).into_any_element(),
+                };
+            }
+            let (picks, this) = (step.picks, this.clone());
+            PopoverMenu::button(SharedString::from(format!("{id}-popover")), button, move |_, cx| {
+                let (picks, this) = (picks.clone(), this.clone());
+                cx.new(|cx| {
+                    let mut menu = Menu::new(cx).width(px(280.));
+                    for pick in picks {
+                        if pick.divider {
+                            menu = menu.separator();
+                        }
+                        let mut entry = MenuEntry::new(pick.label);
+                        if let Some(icon) = pick.icon {
+                            entry = entry.icon(icon);
+                        }
+                        let this = this.clone();
+                        entry = match pick.act {
+                            Some(act) => entry.on_select(move |_, cx| {
+                                this.update(cx, |this, cx| this.act(act.clone(), cx)).ok();
+                            }),
+                            None => entry.disabled(true),
+                        };
+                        menu = menu.entry(entry);
+                    }
+                    menu
+                })
+            })
+            .align_right()
+            .into_any_element()
+        }).collect();
+        div().flex().items_center().gap(space::S2).children(buttons).into_any_element()
     }
 
     /// A row on the page itself: a group's one multi-line field, full width; or a whole by its
@@ -607,6 +761,8 @@ impl SettingsView {
                     .into_any_element()
             }
             Control::Parts { parts, open, expand, .. } => parts_drawn(key, &parts, open, expand, cx),
+            Control::Steps(steps) => self.steps(key, steps, cx),
+            Control::Fold { .. } => div().into_any_element(),
             Control::Opens(act) => Button::icon_only(SharedString::from(format!("{key}-open")), IconName::ChevronRight, "Open").ghost().size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))).into_any_element(),
             Control::Menu { shown, choices } => {
                 let this = cx.entity().downgrade();
@@ -1146,9 +1302,14 @@ impl Render for SettingsView {
             let close = sheet_view.clone();
             sheet_keyed(sheet_view.clone().into_any_element(), ("sign-in", sheet_view.entity_id().as_u64()), move |_, cx| close.update(cx, |this, cx| this.close(cx)), cx)
         });
+        // (A click outside one with something typed in it keeps it: only an untouched one goes.)
         let form = self.form().cloned().map(|form| {
             let cancel = form.clone();
-            sheet_keyed(form.clone().into_any_element(), ("form", form.entity_id().as_u64()), move |_, cx| cancel.update(cx, |this, cx| this.cancel(cx)), cx)
+            sheet_keyed(form.clone().into_any_element(), ("form", form.entity_id().as_u64()), move |_, cx| cancel.update(cx, |this, cx| this.dismissed(cx)), cx)
+        });
+        let vault_sheet = self.vault_sheet().cloned().map(|sheet| {
+            let close = sheet.clone();
+            sheet_keyed(sheet.clone().into_any_element(), ("vault-sheet", sheet.entity_id().as_u64()), move |_, cx| close.update(cx, |this, cx| this.dismissed(cx)), cx)
         });
         // Why some of Kuvo 0.7's sign-ins stayed in the Keychain: each, and the box's reason.
         let why_skipped = self.why_skipped.then(|| self.old_sign_ins.clone()).flatten().map(|said| {
@@ -1210,6 +1371,7 @@ impl Render for SettingsView {
             .children(rename)
             .children(sign_in)
             .children(form)
+            .children(vault_sheet)
             .children(folder_picker)
             .children(why_skipped)
     }

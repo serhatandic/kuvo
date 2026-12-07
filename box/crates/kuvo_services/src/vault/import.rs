@@ -6,7 +6,7 @@
 //!    stages the logins only in zeroized memory under a short-lived token, and
 //!    returns metadata without passwords.
 //! 2. `POST kuvo/vault/import/add`: adds the chosen logins with the selected
-//!    grants, reporting each success and per-item failure without letting one
+//!    grants (written with each item, never after it), reporting each success and per-item failure without letting one
 //!    bad item stop the others. Drops and wipes the staged data on success.
 //! 3. `POST kuvo/vault/import/forget`: immediately drops and wipes staged data.
 
@@ -34,9 +34,8 @@ use self::formats::{ImportError, LeftOutFields, ParsedLogin, SkippedCounts};
 pub(super) use self::formats::canonical_site;
 use super::{
     Error, How, Item, Kind, Secret, Who,
-    activity::{Action, Entry},
+    store::Choice,
     crypto,
-    helper::millis,
     items::one_line,
     routes::{CLIENTS_ONLY, Resident, VerifiedVaultClient, on_this_computer, typed, who},
 };
@@ -187,8 +186,22 @@ fn import_refusal(error: ImportError) -> Refusal {
     body.insert("code".into(), json!(error.code));
     if let Some(source) = error.source {
         body.insert("source".into(), json!(source));
+        // An encrypted export: the app it's from, and how to export one that works, in its words.
+        if let Some((name, line)) = export_help(source).filter(|_| error.code == "encrypted_export") {
+            body.insert("sourceName".into(), json!(name));
+            body.insert("help".into(), json!({ "title": format!("How to export one from {name}"), "line": line }));
+        }
     }
     Refusal::json(status, Value::Object(body))
+}
+
+/// The app an export is from, by name, and how to export one Kuvo can read, in that app's words.
+fn export_help(source: &str) -> Option<(&'static str, &'static str)> {
+    match source {
+        "bitwarden" => Some(("Bitwarden", "Open Tools › Export Vault, choose .json (not .json (Encrypted)), and export again. Kuvo will offer to trash the file right after importing.")),
+        "proton-pass" => Some(("Proton Pass", "Open Settings › Export, turn off Encrypt with PGP, and export again. Kuvo will offer to trash the file right after importing.")),
+        _ => None,
+    }
 }
 
 fn vault_refusal(error: Error) -> Refusal {
@@ -361,12 +374,16 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
                     "Choose at least one sign-in to add.",
                 )));
             }
-            let grants_who = parse_grant_targets(call.body.who.as_deref()).map_err(import_refusal)?;
             let how = if call.body.ask_first.unwrap_or(false) {
                 How::Ask
             } else {
                 How::Own
             };
+            let chosen: Vec<Choice> = parse_grant_targets(call.body.who.as_deref())
+                .map_err(import_refusal)?
+                .into_iter()
+                .map(|who| Choice { who, how })
+                .collect();
             let only_here = call.body.only_here.unwrap_or(false);
 
             let (request, verified) = (
@@ -451,7 +468,9 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
                 }
                 given.insert("values".into(), json!({ "password": password }));
 
-                match resident.add_item(by.clone(), given).await {
+                // Who may use it goes with the add itself, so it's never open to more bots than
+                // chosen, not even for a moment (never added for My Bots, then narrowed).
+                match resident.add_chosen(by.clone(), given, Some(chosen.clone())).await {
                     Ok(reply) => {
                         let Ok(item) = serde_json::from_value::<Item>(reply["item"].clone()) else {
                             failed.push(FailedItem {
@@ -461,22 +480,6 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
                             });
                             continue;
                         };
-                        if let Err(error) = apply_grants(&resident, &item, &grants_who, how, &by).await {
-                            failed.push(FailedItem {
-                                source_id,
-                                name: item.name.clone(),
-                                reason: format!(
-                                    "{} was added, but its permissions couldn't be updated: {error}",
-                                    item.name
-                                ),
-                            });
-                            existing_names.insert(item.name.to_lowercase());
-                            let user_key = normalized_username(item.username.as_deref());
-                            for site in &item.sites {
-                                existing_keys.insert((canonical_site(site), user_key.clone()));
-                            }
-                            continue;
-                        }
                         existing_names.insert(item.name.to_lowercase());
                         let user_key = normalized_username(item.username.as_deref());
                         for site in &item.sites {
@@ -711,95 +714,4 @@ fn parse_grant_targets<T: Serialize>(list: Option<&[T]>) -> Result<Vec<Who>, Imp
         }
     }
     Ok(targets)
-}
-
-async fn apply_grants(
-    resident: &Arc<Resident>,
-    item: &Item,
-    targets: &[Who],
-    how: How,
-    by: &str,
-) -> super::Result<()> {
-    let default_bots = Who::Bots { bots: true };
-    if targets.len() == 1 && targets[0] == default_bots && how == How::Own {
-        // `add_item` already installed the default `{ bots: true, how: "own" }` grant.
-        return Ok(());
-    }
-    let how_str = match how {
-        How::Own => "own",
-        How::Ask => "ask",
-    };
-    let now = millis();
-    if targets.is_empty() {
-        let entry = Entry::client(Action::Ungranted, Some(item), None, None, by.to_owned(), now)?;
-        resident
-            .keep_grant_with_scope(&item.id, default_bots, None, now, vec![entry], false)
-            .await?;
-        return Ok(());
-    }
-
-    let keep_bots = targets.contains(&default_bots);
-    let mut replaced_broad = keep_bots;
-
-    // Apply scoped grants first so the first one atomically retires the default broad grant.
-    for target in targets
-        .iter()
-        .filter(|w| matches!(w, Who::Bot { .. } | Who::Project { .. }))
-    {
-        let replace_scope = !replaced_broad;
-        replaced_broad = true;
-        let bot = if let Who::Bot { bot } = target {
-            Some(bot.clone())
-        } else {
-            None
-        };
-        let entry = Entry::client(
-            Action::Granted,
-            Some(item),
-            bot,
-            Some(how_str.to_owned()),
-            by.to_owned(),
-            now,
-        )?;
-        resident
-            .keep_grant_with_scope(
-                &item.id,
-                target.clone(),
-                Some(how),
-                now,
-                vec![entry],
-                replace_scope,
-            )
-            .await?;
-    }
-
-    // Apply broad grants (`bots` or `everyone`).
-    for target in targets
-        .iter()
-        .filter(|w| !matches!(w, Who::Bot { .. } | Who::Project { .. }))
-    {
-        if *target == default_bots && how == How::Own {
-            continue;
-        }
-        let entry = Entry::client(
-            Action::Granted,
-            Some(item),
-            None,
-            Some(how_str.to_owned()),
-            by.to_owned(),
-            now,
-        )?;
-        resident
-            .keep_grant_with_scope(&item.id, target.clone(), Some(how), now, vec![entry], false)
-            .await?;
-    }
-
-    // If `bots` wasn't requested and no scoped grant retired it (e.g., `everyone` only), remove it.
-    if !replaced_broad {
-        let entry = Entry::client(Action::Ungranted, Some(item), None, None, by.to_owned(), now)?;
-        resident
-            .keep_grant_with_scope(&item.id, default_bots, None, now, vec![entry], false)
-            .await?;
-    }
-    Ok(())
 }

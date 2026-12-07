@@ -47,6 +47,8 @@ pub(crate) struct VaultToolOrigin {
     pub session_bound: bool,
 }
 
+/// The kinds of item an agent may name when it asks for one.
+const ASKED_KINDS: [&str; 5] = ["api-key", "sign-in", "ssh-key", "file", "note"];
 pub(super) const NOT_FOR_AGENTS: &str = "That item is an integration's own sign-in: it isn't given to agents.";
 
 /// An SSH key: Kuvo's SSH agent signs with it, and it's never handed to a command.
@@ -255,6 +257,8 @@ impl Resident {
         self.block(move |local| local.note_agent(Action::Asked, None, &asker, &place, None, None)).await?;
         let mut question = self.broker.question(AskKind::Item, caller);
         question.need = Some(need.into());
+        question.want_kind = text(args, "kind").filter(|kind| ASKED_KINDS.contains(kind)).map(str::to_owned);
+        question.want_name = text(args, "name").map(|name| one_line(name, 120).trim().to_owned()).filter(|name| !name.is_empty());
         question.why = Some(why.into());
         question.site = site;
         let given = self.broker.wait(question, cancel).await?;
@@ -366,7 +370,9 @@ fn definitions() -> Vec<Value> {
             "inputSchema": { "type": "object", "properties": {
               "need": { "type": "string", "description": "What you need, in a few words, like “a sign-in for play.google.com” or “an OpenAI API key”." },
               "why": { "type": "string", "description": "Why you need it, in one sentence the user reads." },
-              "site": { "type": "string", "description": "The site or host it's for, if any." }
+              "site": { "type": "string", "description": "The site or host it's for, if any." },
+              "kind": { "type": "string", "enum": ASKED_KINDS, "description": "What kind of item it is, if you know: an API key, a website sign-in, an SSH key, a file or a note." },
+              "name": { "type": "string", "description": "The name to save it under, if you know one, like OPENAI_API_KEY." }
             }, "required": ["need", "why"], "additionalProperties": false }
         }),
         json!({

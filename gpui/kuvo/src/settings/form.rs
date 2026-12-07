@@ -114,6 +114,8 @@ pub struct FormSheet {
     key_retry: bool,
     /// Add was pressed before the key's check came: it goes once the box says the key is fine.
     submit_when_checked: bool,
+    /// Something was typed or picked since it opened: a click outside doesn't throw it away.
+    touched: bool,
 }
 
 /// The vault's SSH key field, which the box checks as it's pasted (`vault.ssh-key-check`).
@@ -204,6 +206,7 @@ impl FormSheet {
             checking_key: None,
             key_retry: false,
             submit_when_checked: false,
+            touched: false,
             form: form.clone(),
         };
         for field in &form.fields {
@@ -226,6 +229,9 @@ impl FormSheet {
                     sheet.values.insert(field.id.clone(), field.value.clone().unwrap_or(Value::Null));
                 }
             }
+            if let Some(many) = &field.many {
+                sheet.values.insert(many.id.clone(), json!(many.value));
+            }
         }
         sheet
     }
@@ -237,7 +243,7 @@ impl FormSheet {
     #[allow(clippy::too_many_arguments)]
     fn text_field_set(&mut self, placeholder: String, multi: bool, masked: bool, mono: bool, text: String, disabled: bool, cx: &mut Context<Self>) -> Entity<TextField> {
         let entity = cx.new(|cx| {
-            let mut field = TextField::new(cx).bare().placeholder(placeholder);
+            let mut field = TextField::new(cx).bare().tab_stop().placeholder(placeholder);
             if mono {
                 field = field.mono();
             }
@@ -530,6 +536,7 @@ impl FormSheet {
 
     /// Something typed: checked a moment after the last key (at once, where there's no waiting).
     fn changed(&mut self, cx: &mut Context<Self>) {
+        self.touched = true;
         self.submit_when_checked = false;
         self.quiet = None;
         // (One that changed since it opened keeps saying so: it isn't sent again.)
@@ -662,6 +669,48 @@ impl FormSheet {
         cx.emit(FormEvent::Cancelled);
     }
 
+    /// A click outside it: it goes only if nothing was typed or picked in it.
+    pub(super) fn dismissed(&mut self, cx: &mut Context<Self>) {
+        if !self.touched {
+            self.cancel(cx);
+        }
+    }
+
+    /// One of a field's picks of several (a bot, by its face) picked or not.
+    pub fn toggle_many(&mut self, id: &str, pick: &str, cx: &mut Context<Self>) {
+        let mut picked: Vec<String> = self.values.get(id).and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
+        if picked.iter().any(|each| each == pick) {
+            picked.retain(|each| each != pick);
+        } else {
+            picked.push(pick.to_owned());
+        }
+        self.pick(id, json!(picked), cx);
+    }
+
+    /// A file dropped on a file field.
+    fn dropped_file(&mut self, id: &str, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        let id = id.to_owned();
+        if !self.live {
+            match read_chosen(&path) {
+                Ok((name, bytes, size)) => self.take_file(&id, &name, &bytes, size, cx),
+                Err(why) => self.refused = Some(why),
+            }
+            cx.notify();
+            return;
+        }
+        self.picking = Some(cx.spawn(async move |this, cx| {
+            let read = cx.background_executor().spawn(async move { read_chosen(&path) }).await;
+            this.update(cx, |this, cx| match read {
+                Ok((name, bytes, size)) => this.take_file(&id, &name, &bytes, size, cx),
+                Err(why) => {
+                    this.refused = Some(why);
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
     fn words_for(&self, id: &str) -> Vec<FieldWords> {
         let mut words: Vec<FieldWords> = self.checked.as_ref().map(|checked| checked.fields.iter().filter(|each| each.id == id).cloned().collect()).unwrap_or_default();
         if id == PRIVATE_KEY && let Some((_, said)) = &self.key_check {
@@ -677,6 +726,15 @@ impl FormSheet {
     /// What the box said of the pasted key, as drawn under it (for tests).
     pub fn key_words(&self) -> Vec<String> {
         self.words_for(PRIVATE_KEY).into_iter().map(|words| words.words).collect()
+    }
+}
+
+/// A size in bytes as people read it: 1.2 KB, 640 bytes.
+fn size_words(bytes: u64) -> String {
+    match bytes {
+        0..1000 => format!("{bytes} bytes"),
+        1000..1_000_000 => format!("{} KB", (bytes as f64 / 100.0).round() / 10.0),
+        _ => format!("{} MB", (bytes as f64 / 100_000.0).round() / 10.0),
     }
 }
 
@@ -697,6 +755,22 @@ fn read_chosen(path: &Path) -> Result<(String, Vec<u8>, u64), String> {
 }
 
 /// A text field's frame, as Settings' rows draw theirs.
+/// Tab and Shift-Tab move through a sheet's fields and buttons.
+pub(crate) fn tab_moves_focus(event: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
+    let modifiers = event.keystroke.modifiers;
+    if event.keystroke.key != "tab" || modifiers.platform || modifiers.alt || modifiers.control || modifiers.function {
+        return false;
+    }
+    if modifiers.shift {
+        window.focus_prev(cx);
+    } else {
+        window.focus_next(cx);
+    }
+    window.prevent_default();
+    cx.stop_propagation();
+    true
+}
+
 fn framed(selector: String, field: Entity<TextField>, multi: bool, mono: bool, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     div()
@@ -741,10 +815,11 @@ impl Render for FormSheet {
             .id("settings-form")
             .debug_selector(|| "settings-form".into())
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     this.cancel(cx);
                 }
+                tab_moves_focus(event, window, cx);
             }))
             .w(px(540.))
             .max_w_full()
@@ -768,6 +843,33 @@ impl Render for FormSheet {
                     .child(div().debug_selector(|| "settings-form-title".into()).flex_1().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(self.form.title.clone()))
                     .child(Button::icon_only("settings-form-x", IconName::Close, "Close").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))),
             )
+            // What it's for, and who asked for what it adds, under its title.
+            .children(self.form.line.clone().map(|line| div().debug_selector(|| "settings-form-line".into()).px(space::S6).mt(px(-6.)).pb(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(line)))
+            .children(self.form.from.clone().map(|from| {
+                div()
+                    .debug_selector(|| "settings-form-from".into())
+                    .px(space::S6)
+                    .pb(space::S2)
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::S1_5)
+                            .pl(space::S1)
+                            .pr(space::S2)
+                            .py(px(2.))
+                            .rounded(radius::PILL)
+                            .border_1()
+                            .border_color(c.border)
+                            .bg(c.sunken)
+                            .children(from.face.map(|face| crate::bot_face::bot_face(&face.bot, &face.look, px(18.))))
+                            .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(from.title)),
+                    )
+                    .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(from.line))
+            }))
             .child(div().id("settings-form-fields").flex_1().min_h_0().overflow_y_scroll().px(space::S6).py(space::S2).flex().flex_col().gap(space::S4).children(body))
             .child(
                 div()
@@ -963,7 +1065,43 @@ impl FormSheet {
             }
             FieldKind::Choice => {
                 let chosen = values.get(&id).and_then(Value::as_str).unwrap_or_default().to_owned();
+                // Picks of several under it, while it's on the one they're for (some of your bots).
+                let many = field.many.clone().filter(|many| many.on == chosen).map(|many| {
+                    let picked: Vec<String> = values.get(&many.id).and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
+                    div()
+                        .debug_selector({ let id = many.id.clone(); move || format!("settings-form-{id}-picks") })
+                        .pt(space::S2)
+                        .flex()
+                        .flex_wrap()
+                        .gap(space::S2)
+                        .children(many.choices.iter().map(|choice| {
+                            let on = picked.contains(&choice.id);
+                            let (list, pick) = (many.id.clone(), choice.id.clone());
+                            let selector = format!("settings-form-{list}-{pick}");
+                            div()
+                                .id(SharedString::from(selector.clone()))
+                                .debug_selector(move || selector)
+                                .flex()
+                                .items_center()
+                                .gap(space::S1_5)
+                                .h(px(30.))
+                                .pl(space::S1_5)
+                                .pr(space::S3)
+                                .rounded(radius::PILL)
+                                .border_1()
+                                .border_color(if on { c.accent } else { c.border })
+                                .when(on, |d| d.border_2())
+                                .bg(c.card)
+                                .when(!disabled, |d| d.cursor_pointer().hover(|s| s.bg(c.hover)).on_click(cx.listener(move |this, _, _, cx| this.toggle_many(&list, &pick, cx))))
+                                .children(choice.face.as_ref().map(|face| crate::bot_face::bot_face(&face.bot, &face.look, px(20.))))
+                                .child(div().text_ui(TypeSize::Small).text_color(if on { c.text } else { c.text_muted }).when(on, |d| d.medium()).child(choice.title.clone()))
+                                .when(on, |d| d.child(Icon::new(IconName::Check).size(IconSize::Indicator).color(c.accent)))
+                        }))
+                });
                 div()
+                    .flex()
+                    .flex_col()
+                    .child(div()
                     .flex()
                     .p(px(2.))
                     .gap(px(2.))
@@ -987,7 +1125,8 @@ impl FormSheet {
                             .when(!on, |d| d.text_color(c.text_muted).when(!disabled, |d| d.cursor_pointer().hover(|s| s.text_color(c.text))))
                             .child(choice.title.clone())
                             .when(!disabled && !on, |d| d.on_click(cx.listener(move |this, _, _, cx| this.pick(&id, Value::String(pick.clone()), cx))))
-                    }))
+                    })))
+                    .children(many)
                     .into_any_element()
             }
             FieldKind::Switch => {
@@ -1094,35 +1233,66 @@ impl FormSheet {
             },
             FieldKind::File => {
                 let words = field.file.clone();
-                let chosen = values.get(&id).and_then(|value| value.get("name")).and_then(Value::as_str).filter(|name| !name.is_empty()).map(str::to_owned);
-                let name = chosen.clone().or_else(|| words.as_ref().map(|words| words.none.clone())).unwrap_or_default();
+                let file = values.get(&id).cloned().unwrap_or(Value::Null);
+                let chosen = file.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()).map(str::to_owned);
+                let size = file.get("size").and_then(Value::as_u64).or_else(|| file.get("data").and_then(Value::as_str).map(|data| ((data.len() / 4) * 3).saturating_sub(data.bytes().rev().take_while(|byte| *byte == b'=').count().min(2)) as u64));
                 let file_selector = format!("settings-form-{id}-file");
-                div()
+                let button = words.clone().filter(|_| !disabled).map(|words| {
+                    let id = id.clone();
+                    let label = if chosen.is_some() { words.replace.clone().unwrap_or(words.choose.clone()) } else { words.choose.clone() };
+                    Button::new(SharedString::from(format!("settings-form-{id}-choose")), label).size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.choose_file(&id, cx)))
+                });
+                let drop_id = id.clone();
+                let drops = words.as_ref().is_some_and(|words| words.drop.is_some()) && !disabled;
+                let card = div()
+                    .id(SharedString::from(file_selector.clone()))
+                    .debug_selector(move || file_selector)
                     .flex()
                     .items_center()
-                    .gap(space::S2)
-                    .child(
+                    .gap(space::S3)
+                    .rounded(radius::POPOVER)
+                    .when(drops, |d| d.drag_over::<gpui::ExternalPaths>(move |s, _, _, _| s.border_color(c.accent).bg(c.hover)).on_drop(cx.listener(move |this, paths: &gpui::ExternalPaths, _, cx| {
+                        if let Some(path) = paths.paths().first().cloned() {
+                            this.dropped_file(&drop_id, path, cx);
+                        }
+                    })));
+                match (&chosen, drops) {
+                    // Chosen: the file as a card, its name and size, and Replace….
+                    (Some(name), true) => card
+                        .p(space::S3)
+                        .border_1()
+                        .border_color(c.border)
+                        .bg(c.sunken)
+                        .child(div().flex().flex_none().items_center().justify_center().size(px(32.)).rounded(radius::NAV).bg(c.card).border_1().border_color(c.border).child(Icon::new(IconName::File).size(IconSize::Nav).color(c.icon)))
+                        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(name.clone())).children(size.map(|size| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(size_words(size)))))
+                        .children(button)
+                        .into_any_element(),
+                    // None yet: a place to drop one, or choose it.
+                    (None, true) => card
+                        .px(space::S4)
+                        .py(space::S4)
+                        .border_1()
+                        .border_dashed()
+                        .border_color(c.border_strong)
+                        .bg(c.sunken)
+                        .child(Icon::new(IconName::File).size(IconSize::Nav).color(c.icon))
+                        .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).child(words.as_ref().and_then(|words| words.drop.clone()).unwrap_or_default()))
+                        .children(button)
+                        .into_any_element(),
+                    // (A box from before drops: its field as it was.)
+                    _ => {
+                        let name = chosen.clone().or_else(|| words.as_ref().map(|words| words.none.clone())).unwrap_or_default();
                         div()
-                            .debug_selector(move || file_selector)
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(32.))
-                            .px(space::S3)
                             .flex()
                             .items_center()
                             .gap(space::S2)
-                            .rounded(radius::NAV)
-                            .border_1()
-                            .border_color(c.border_strong)
-                            .bg(c.card)
-                            .child(Icon::new(IconName::File).size(IconSize::Nav).color(c.icon))
-                            .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).text_color(if chosen.is_some() && !disabled { c.text } else { c.text_muted }).child(name)),
-                    )
-                    .children(words.filter(|_| !disabled).map(|words| {
-                        let id = id.clone();
-                        Button::new(SharedString::from(format!("settings-form-{id}-choose")), words.choose).size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.choose_file(&id, cx)))
-                    }))
-                    .into_any_element()
+                            .child(card.flex_1().min_w_0().h(px(32.)).px(space::S3).gap(space::S2).rounded(radius::NAV).border_1().border_color(c.border_strong).bg(c.card)
+                                .child(Icon::new(IconName::File).size(IconSize::Nav).color(c.icon))
+                                .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).text_color(if chosen.is_some() && !disabled { c.text } else { c.text_muted }).child(name)))
+                            .children(button)
+                            .into_any_element()
+                    }
+                }
             }
             FieldKind::Unknown => div().text_ui(TypeSize::Small).text_color(c.text_muted).child("A newer Kuvo changes this").into_any_element(),
         };

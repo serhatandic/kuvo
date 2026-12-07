@@ -16,6 +16,14 @@ use super::Settings;
 /// its form's checks, and its items' titles by row.
 const FIXTURE: &str = include_str!("vault.json");
 
+/// The Vault page as a box with keys, files, notes, import and backup draws it (#5656), with the
+/// drafts' made-up items: three items (`three`), twenty-four with a bot waiting and a token
+/// refused (`many`), and nothing yet (`empty`). (The page above is an older computer's.)
+const PAGES: &str = include_str!("vault-page.json");
+
+/// The password the stand-in's backup opens with (made up).
+pub const BACKUP_PASSWORD: &str = "made-up horse battery";
+
 #[derive(Clone, Debug)]
 pub struct Vault {
     /// Its section is listed (tests that don't look at it leave it out).
@@ -38,11 +46,14 @@ pub struct Vault {
     /// An item only another computer holds that isn't answering: its row, and the box's words
     /// refusing a change to it (#5646).
     pub unanswering: Option<(String, String)>,
+    /// What the Vault's own routes were sent (import, backup, restore), in order: the route, and
+    /// its body with any password as its length.
+    pub calls: Vec<(String, Value)>,
 }
 
 impl Default for Vault {
     fn default() -> Vault {
-        Vault { on: false, locked: false, page: fixture()["page"].clone(), sent: Vec::new(), shown: Vec::new(), checked: Vec::new(), keys_checked: Vec::new(), rehome: None, rehome_sent: Vec::new(), unanswering: None }
+        Vault { on: false, locked: false, page: fixture()["page"].clone(), sent: Vec::new(), shown: Vec::new(), checked: Vec::new(), keys_checked: Vec::new(), rehome: None, rehome_sent: Vec::new(), unanswering: None, calls: Vec::new() }
     }
 }
 
@@ -80,6 +91,45 @@ fn changed(row: &mut Value) {
 }
 
 impl Vault {
+    /// The page as a box with keys, files, notes, import and backup draws it: `three`, `many` or
+    /// `empty` (#5656).
+    pub fn drawn(&mut self, which: &str) {
+        let pages: Value = serde_json::from_str(PAGES).expect("the Vault page fixture");
+        self.page = pages[which].clone();
+        self.on = true;
+    }
+
+    /// `count` more items in the drawn page's list (long names and addresses among them), as a
+    /// vault of two hundred reads.
+    pub fn with_items(&mut self, count: usize) {
+        let page = &mut self.page;
+        let Some(list) = page["groups"].as_array_mut().into_iter().flatten().flat_map(|group| group["rows"].as_array_mut().into_iter().flatten()).find(|row| row["id"] == json!("items")) else { return };
+        let template = list["items"][0].clone();
+        let items = list["items"].as_array_mut().expect("items");
+        for n in 0..count {
+            let mut item = template.clone();
+            item["id"] = json!(format!("item-v_many{n:05}"));
+            item["title"] = json!(if n == 0 { "A sign-in with a very long name that goes on past where the row has room for it".to_owned() } else { format!("Site {n:03}") });
+            item["line"] = json!(if n == 0 { "a-very-long-subdomain.of-a-very-long-domain-name.example.com · someone.with.a.long.address@example.com".to_owned() } else { format!("site-{n}.example · user{n}@example.com") });
+            items.push(item);
+        }
+        // A–Z, searched from ten and filtered from eight of two kinds or more, as the box says it.
+        items.sort_by_key(|item| item["title"].as_str().unwrap_or_default().to_lowercase());
+        let count = items.len();
+        let kinds: Vec<String> = ["sign-ins", "api-keys", "ssh-keys", "files", "notes"].into_iter().filter(|kind| items.iter().any(|item| item["filter"] == json!(kind))).map(str::to_owned).collect();
+        if count >= 10 {
+            list["count"] = json!(count);
+            list["search"] = json!({ "placeholder": "Search items…", "empty": "Nothing in the vault matches “{query}”." });
+        }
+        if count >= 8 && kinds.len() >= 2 {
+            let titles = [("sign-ins", "Sign-ins"), ("api-keys", "API Keys"), ("ssh-keys", "SSH Keys"), ("files", "Files"), ("notes", "Notes")];
+            let mut filters = vec![json!({ "id": "all", "title": "All" })];
+            filters.extend(titles.iter().filter(|(id, _)| kinds.iter().any(|kind| kind == id)).map(|(id, title)| json!({ "id": id, "title": title })));
+            list["filters"] = json!(filters);
+        }
+        changed(list);
+    }
+
     pub fn section() -> Value {
         fixture()["section"].clone()
     }
@@ -184,6 +234,129 @@ impl Vault {
     }
 }
 
+impl Vault {
+    /// What the box says of an add sheet's values as they're typed (its words, not its logic): a
+    /// name and a value are wanted, a file at most about 700 KB and not empty, and Only Some wants
+    /// a bot; a file's name fills an empty name.
+    fn checked_add(values: &Value) -> Value {
+        let mut fields = Vec::new();
+        let mut fill = None;
+        let named = values["name"].as_str().is_some_and(|name| !name.trim().is_empty());
+        let file = &values["file"];
+        if !file.is_null() || values.get("file").is_some() {
+            let size = file["size"].as_u64().or_else(|| file["data"].as_str().map(|data| (data.len() / 4 * 3) as u64));
+            match size {
+                None => fields.push(json!({ "id": "file", "words": "Choose the file.", "tone": "quiet" })),
+                Some(size) if size > 700_000 => fields.push(json!({ "id": "file", "words": "That file is too big for the Vault (at most about 700 KB).", "tone": "warning" })),
+                Some(0) => fields.push(json!({ "id": "file", "words": "That file is empty.", "tone": "warning" })),
+                Some(_) => {}
+            }
+            if !named && let Some(name) = file["name"].as_str() {
+                fill = Some(json!({ "name": name }));
+            }
+        }
+        if !named && fill.is_none() {
+            fields.push(json!({ "id": "name", "words": "Give it a name.", "tone": "quiet" }));
+        }
+        for secret in ["value", "text", "password"] {
+            if let Some(typed) = values[secret].as_str() {
+                if typed.is_empty() {
+                    fields.push(json!({ "id": secret, "words": if secret == "text" { "What it says." } else { "Its value." }, "tone": "quiet" }));
+                } else if typed.chars().count() < 4 {
+                    fields.push(json!({ "id": secret, "words": "A value needs at least 4 characters, so Kuvo can hide it in what commands print.", "tone": "warning" }));
+                }
+            }
+        }
+        if values["who"] == json!("some") && values["bots"].as_array().is_none_or(Vec::is_empty) {
+            fields.push(json!({ "id": "who", "words": "Pick the bots that can use it, or choose Nobody for Now.", "tone": "quiet" }));
+        }
+        let ready = fields.is_empty();
+        let mut checked = json!({ "fields": fields, "ready": ready });
+        if let Some(fill) = fill {
+            checked["values"] = fill;
+        }
+        checked
+    }
+
+    /// An item added from a sheet, at its place A–Z in the list.
+    fn added(&mut self, action: &str, values: &Value) {
+        let name = values["name"].as_str().filter(|name| !name.is_empty()).or_else(|| values["file"]["name"].as_str()).unwrap_or("Item").to_owned();
+        let (icon, filter, line) = match action {
+            "add-login" => ("globe", "sign-ins", values["site"].as_str().unwrap_or_default().to_owned()),
+            "add-ssh" => ("terminal-window", "ssh-keys", "SSH key".to_owned()),
+            "add-file" => ("file", "files", values["file"]["name"].as_str().unwrap_or_default().to_owned()),
+            "add-note" => ("note", "notes", "Secret note".to_owned()),
+            _ => ("key", "api-keys", "API key".to_owned()),
+        };
+        let mut tags = Vec::new();
+        match values["who"].as_str() {
+            Some("nobody") => tags.push("Only you".to_owned()),
+            Some("some") => tags.push(match values["bots"].as_array().map(Vec::len).unwrap_or_default() { 1 => "1 bot".to_owned(), count => format!("{count} bots") }),
+            _ => {}
+        }
+        if values["onlyHere"] == json!(true) {
+            tags.push("Only on This Mac".into());
+        }
+        let id = format!("item-v_added{:05}", self.sent.len());
+        let row = json!({ "id": id, "title": name, "line": line, "kind": "actions", "icon": icon, "filter": filter, "tags": tags, "revision": format!("r-{id}"),
+            "actions": [{ "id": "delete", "title": "Delete…", "style": "destructive", "confirm": { "title": format!("Delete “{name}” from the vault?"), "body": "Agents can’t use it any more.", "button": "Delete" } }] });
+        rows_mut(&mut self.page, &mut |list| {
+            if list["id"] == json!("items") && let Some(items) = list.get_mut("items").and_then(Value::as_array_mut) {
+                let at = items.iter().position(|item| item["title"].as_str().unwrap_or_default().to_lowercase() > name.to_lowercase()).unwrap_or(items.len());
+                items.insert(at, row.clone());
+                changed(list);
+            }
+        });
+    }
+
+    /// The Vault's own routes (import, backup, restore), answered on this computer as the box
+    /// does, with made-up items; nothing is read or written on disk.
+    fn own_routes(&mut self, method: &str, segments: &[&str], body: &Value) -> (u16, Value) {
+        let mut kept = body.clone();
+        if let Some(password) = kept.get_mut("password") {
+            *password = json!(password.as_str().map(str::len).unwrap_or_default());
+        }
+        let route = segments.join("/");
+        self.calls.push((format!("{method} {route}"), kept));
+        let path = body["path"].as_str().unwrap_or_default();
+        match (method, &segments[2..]) {
+            ("POST", ["import", "read"]) if path.contains("encrypted") => (400, json!({ "message": "This Bitwarden or Vaultwarden export is encrypted; export an unencrypted .json or .csv file instead.", "code": "encrypted_export", "source": "bitwarden", "sourceName": "Bitwarden",
+                "help": { "title": "How to export one from Bitwarden", "line": "Open Tools › Export Vault, choose .json (not .json (Encrypted)), and export again. Kuvo will offer to trash the file right after importing." } })),
+            ("POST", ["import", "read"]) if path.contains("broken") => (400, json!({ "message": "That file isn’t an export Kuvo can read: Bitwarden, Vaultwarden, 1Password or Proton Pass.", "code": "unsupported_format" })),
+            ("POST", ["import", "read"]) => {
+                let named = [("i_cloudflare", "Cloudflare", "dash.cloudflare.com", "ops@acme.dev", false), ("i_figma", "Figma", "figma.com", "design@acme.dev", false), ("i_github", "GitHub", "github.com", "octo@example.com", true), ("i_gitlab", "GitLab", "gitlab.com", "octo@example.com", false), ("i_linear", "Linear", "linear.app", "ops@acme.dev", false), ("i_namecheap", "Namecheap", "namecheap.com", "domains@acme.dev", false), ("i_oldstaging", "Old Staging", "staging.acme.internal", "admin", false), ("i_posthog", "PostHog", "us.posthog.com", "ops@acme.dev", false), ("i_stripe", "Stripe", "dashboard.stripe.com", "billing@acme.dev", false)];
+                let mut items: Vec<Value> = named.iter().map(|(id, name, site, user, already)| json!({ "id": id, "name": name, "site": site, "sites": [site], "username": user, "alreadyInVault": already, "duplicateInFile": false })).collect();
+                for n in 0..205 {
+                    items.push(json!({ "id": format!("i_more{n:03}"), "name": format!("Tool {n:03}"), "site": format!("tool-{n}.example"), "sites": [format!("tool-{n}.example")], "username": "ops@acme.dev", "alreadyInVault": false, "duplicateInFile": false }));
+                }
+                (200, json!({ "token": "t_import0001", "source": "1password", "sourceName": "1Password", "format": "1pux", "items": items, "skipped": { "cards": 12, "identities": 6, "notes": 0, "other": 0, "archivedOrTrashed": 0, "total": 18 }, "leftOutFields": { "totp": 0, "notes": 0, "customFields": 0 } }))
+            }
+            ("POST", ["import", "add"]) => {
+                let ids: Vec<&str> = body["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                let added: Vec<Value> = ids.iter().filter(|id| **id != "i_oldstaging").map(|id| json!({ "sourceId": id, "id": format!("v_{}", id.trim_start_matches("i_")), "name": id.trim_start_matches("i_"), "site": "example.com" })).collect();
+                let failed: Vec<Value> = ids.iter().filter(|id| **id == "i_oldstaging").map(|id| json!({ "sourceId": id, "name": "Old Staging", "reason": "Old Staging has no password in it." })).collect();
+                (200, json!({ "added": added, "failed": failed }))
+            }
+            ("POST", ["import", "forget"]) | ("POST", ["backup", "forget"]) => (200, json!({})),
+            ("POST", ["backup"]) if body["password"].as_str().is_some_and(|password| password.chars().count() < 8) => (400, json!({ "message": "Use a password of at least 8 characters.", "code": "password_too_short" })),
+            ("POST", ["backup"]) => {
+                // (The page says when the last one was, as the box reads it again.)
+                if let Some(row) = self.page["groups"].as_array_mut().into_iter().flatten().flat_map(|group| group["rows"].as_array_mut().into_iter().flatten()).find(|row| row["id"] == json!("backup")) {
+                    row["line"] = json!("Last backup: today");
+                    changed(row);
+                }
+                (200, json!({ "path": path, "items": 17, "size": 24_576, "createdAt": 1_796_601_600_000u64, "excluded": [] }))
+            }
+            ("GET", ["backup", "last"]) => (200, json!({ "last": null })),
+            ("POST", ["backup", "open"]) if body["password"] != json!(BACKUP_PASSWORD) => (400, json!({ "message": "That password didn’t open this backup. Try again.", "code": "wrong_password" })),
+            ("POST", ["backup", "open"]) => (200, json!({ "token": "t_backup0001", "createdAt": 1_796_601_600_000u64, "computer": "This Mac", "total": 17, "toAdd": 14, "alreadyInVault": 3, "willRename": 0, "onlyHereCount": 2, "byKind": { "signIns": 8, "apiKeys": 4, "sshKeys": 1, "files": 1, "notes": 0 } })),
+            ("POST", ["backup", "restore"]) => (200, json!({ "added": (0..14).map(|n| json!({ "id": format!("v_restored{n:02}"), "name": format!("Item {n}"), "kind": "login", "renamed": false, "onlyHere": false })).collect::<Vec<_>>(),
+                "alreadyInVault": (["GitHub", "Linear", "Vercel"]).iter().enumerate().map(|(n, name)| json!({ "id": format!("v_kept000{n}"), "name": name, "kind": "login" })).collect::<Vec<_>>(), "failed": [] })),
+            _ => refused(404, ""),
+        }
+    }
+}
+
 impl Settings {
     pub(super) fn vault_answer(&mut self, method: &str, segments: &[&str], body: &Value) -> Option<(u16, Value)> {
         if let (Some(rehome), ["kuvo", "box", "rehome"]) = (self.vault.rehome.as_mut(), segments) {
@@ -227,6 +400,9 @@ impl Settings {
             self.vault.shown.push(id.clone());
             return Some((200, json!({ "values": fields.iter().map(|field| (field.to_string(), json!(made_up(&id, field)))).collect::<serde_json::Map<_, _>>() })));
         }
+        if let ["kuvo", "vault", "import" | "backup", ..] = segments {
+            return Some(self.vault.own_routes(method, segments, body));
+        }
         let ["kuvo", "settings", "vault", tail @ ..] = segments else { return None };
         let page = self.vault.page();
         Some(match (method, tail) {
@@ -248,7 +424,8 @@ impl Settings {
             }
             ("POST", [row, action, rest @ ..]) => {
                 let Some(at) = find(&page, row) else { return Some(refused(404, "That isn’t on this page now.")) };
-                let offered = at["actions"].as_array().into_iter().flatten().chain(at.get("add")).find(|each| each["id"] == json!(action)).cloned();
+                let menu = at.get("add").and_then(|add| add["menu"].as_array()).into_iter().flatten();
+                let offered = at["actions"].as_array().into_iter().flatten().chain(at.get("add")).chain(menu).find(|each| each["id"] == json!(action)).cloned();
                 let Some(offered) = offered else { return Some(refused(404, "That isn't something it does.")) };
                 let was = offered["form"]["revision"].as_str().map(|form| json!(form)).unwrap_or_else(|| at["revision"].clone());
                 if was != body["was"] {
@@ -259,6 +436,9 @@ impl Settings {
                     let checks = fixture()["checks"].clone();
                     let values = &body["values"];
                     // (The real box's words for what's typed: nothing yet, a value too short, or ready.)
+                    if action.starts_with("add-") || (row.starts_with("ask-") && *action == "give") {
+                        return Some((200, Vault::checked_add(values)));
+                    }
                     let key = if values["name"].as_str().is_none_or(str::is_empty) { "items/add" } else if values["password"].as_str().is_some_and(|typed| typed.chars().count() < 4) { "items/add/short" } else { "items/add/ready" };
                     return Some((200, if *row == "items" { checks[key].clone() } else { json!({ "fields": [], "ready": true }) }));
                 }
@@ -267,6 +447,14 @@ impl Settings {
                 }
                 self.vault.sent.push((row.to_string(), action.to_string(), body["values"].clone()));
                 let row = row.to_string();
+                if action.starts_with("add-") || (row.starts_with("ask-") && *action == "give") {
+                    let checked = Vault::checked_add(&body["values"]);
+                    if checked["ready"] != json!(true) {
+                        let words = checked["fields"][0]["words"].as_str().unwrap_or("Fill in what it needs first.").to_owned();
+                        return Some((400, json!({ "message": words, "fields": checked["fields"] })));
+                    }
+                    self.vault.added(action, &body["values"]);
+                }
                 match *action {
                     "delete" | "no" | "once" | "always" | "give" | "go-on" => self.vault.take_out(&row),
                     "edit" => {

@@ -191,10 +191,33 @@ them, so Integrations stays the one place to manage them.
 
 ## Vault settings page
 
-`GET kuvo/settings/vault` uses the existing settings-page description. The
-`items` list is Website Sign-ins, and `ssh-keys` is SSH Keys; older saved
-items that are neither go in `other-items` when present. Each row's `line`
-includes the box's permission summary. The page describes the holding
+`GET kuvo/settings/vault` uses the existing settings-page description. Since
+#5656 the `items` list holds every kind, A–Z: each row names its kind's `icon`
+and `filter`, a quiet `line`, and `tags` for what isn't the default (Asks first,
+a bot or a count of bots, Only on a computer). The list says its `count`,
+`search` and `filters` from about ten and eight items, and `emptyActions` while
+empty. Its `add` is a `menu` of each kind's sheet (each with a `who` choice of My
+Bots, Only Some by their faces in `many`, or Nobody for Now, sent with the add
+as its `who`), then the app's own import sheet (`sheet: vault-import`). Integration
+tokens are one `folded` list. Asks and paused bots are in Waiting for You, each
+with the bot's `face`; a bot's `vault_ask` may name the `kind` and `name` it
+wants (`wantKind`, `wantName` on the ask), and its Give… is that kind's add
+sheet with the name filled in and only that bot chosen. The Backup row and the
+import and restore steps (`vault-backup`, `vault-restore`, `vault-import`) are
+offered only to the app on the same computer. Give… on a conversation's ask, or
+a bot the page doesn't list, chooses nobody more and gives it once to the one
+that asked; a bot not among those chosen isn't given it. A page from an older box
+keeps its older shape (Website Sign-ins, SSH Keys, Other Saved Items), which the
+app still draws.
+
+The page's foot says where the Vault (or its key) is kept, in each system's own
+words (the Keychain on a Mac, Windows' protection for the account, the keyring on
+Linux), and that bots never see SSH private keys or sign-in-only passwords but
+can read the keys, files and notes they may use. What it doesn't say: any program
+running as you on a computer may reach what you can, the Vault's key included;
+the Vault keeps values from bots and other people, not from your own account.
+
+The page describes the holding
 computer and names the reason an action is unavailable when the item lives
 elsewhere. The `who` form includes the item's `paused` switch; Add and Edit
 include `onlyHere`. The SSH Add form offers `keySource: "paste"` or

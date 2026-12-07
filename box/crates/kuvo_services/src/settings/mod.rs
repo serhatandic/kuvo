@@ -549,7 +549,7 @@ async fn changed(
         if action.get("opens").is_some() {
             return Err(bad("That opens a page: open it in the app."));
         }
-        if let Some(why) = why_not(action) {
+        if let Some(why) = why_not(action).or_else(|| action_id.as_deref().and_then(|id| kit::why_not_its_menu(row, id))) {
             return Err(refused(StatusCode::FORBIDDEN, why));
         }
         if action.get("form").is_some() && !given["values"].is_object() {

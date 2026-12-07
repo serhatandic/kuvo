@@ -25,6 +25,7 @@ mod vault_backup;
 mod vault_import;
 mod vault_ssh;
 mod vault_display;
+mod vault_page;
 mod setup_update;
 mod skill_editor;
 mod stale_lines;
@@ -297,6 +298,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     vault_import::extend(&mut answers)?;
     vault_ssh::extend(&mut answers)?;
     vault_display::extend(&mut answers)?;
+    vault_page::extend(&mut answers)?;
     setup_update::extend(&mut answers)?;
     skill_editor::extend(&mut answers)?;
     stale_lines::extend(&mut answers)?;

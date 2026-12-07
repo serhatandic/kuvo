@@ -357,7 +357,9 @@ test("a token entered once is checked, then kept on two other computers, never i
     assert.equal(page.status,200,page.text);
     const group = page.json.groups.find(g => g.id === "integration-tokens");
     if (!group) return [];
-    assert.equal(group.title,"Integration Tokens");
+    // One folded line on the Vault page, its count in its title (#5656).
+    assert.match(group.rows[0].title,/^\d+ integration tokens?$/);
+    assert.equal(group.rows[0].folded,true);
     return group.rows[0].items.map(r => {
       assert.ok(!r.actions,"nothing to change it in the Vault");
       return [r.title,r.line,r.kind,r.integration,r.badge?.words];

@@ -9,7 +9,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         "object": {
             "message": "string",
             "code?": "string",
-            "source?": "string"
+            "source?": "string",
+            "sourceName?": "string",
+            "help?": { "object": { "title": "string", "line": "string" } }
         }
     });
     let who = json!({

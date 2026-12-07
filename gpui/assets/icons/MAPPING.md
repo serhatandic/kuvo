@@ -25,6 +25,7 @@ All icons use Lucide; none were kept/redrawn. SidebarLeft aliases sidebar.svg. S
 | compose | square-pen |
 | computer | monitor |
 | copy | copy |
+| download | download |
 | drive | hard-drive |
 | external | external-link |
 | eye | eye |
@@ -37,14 +38,17 @@ All icons use Lucide; none were kept/redrawn. SidebarLeft aliases sidebar.svg. S
 | hand | hand |
 | image | image |
 | info | info |
+| key | key |
 | library | library |
 | link | link |
 | list | list |
+| lock | lock |
 | message | message-square |
 | mic | mic |
 | minus | minus |
 | moon | moon |
 | more | ellipsis |
+| note | file-text |
 | panel-right | panel-right |
 | paperclip | paperclip |
 | pencil | pencil |
