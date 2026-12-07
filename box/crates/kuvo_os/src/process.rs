@@ -21,7 +21,8 @@ mod descriptors;
 pub use descriptors::{OPEN_FILES_WANTED, raise_open_files, raised_open_files};
 mod priority;
 pub use priority::{
-    background_command, wait_for_background_memory, wait_for_background_memory_or_cancel,
+    background_command, lower_this_thread, wait_for_background_memory,
+    wait_for_background_memory_or_cancel,
 };
 
 /// Milliseconds of awake time since boot, comparable across processes. Unlike

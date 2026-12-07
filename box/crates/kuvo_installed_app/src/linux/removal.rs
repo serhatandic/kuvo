@@ -2,8 +2,8 @@
 
 use std::{fs, io, path::PathBuf};
 
-use super::{Entries, install::remove_folder};
-use crate::App;
+use super::Entries;
+use crate::{App, versions::remove_folder};
 
 impl App {
     /// Takes the app away: what opens it first, then its folder, out of its place in one step. An

@@ -12,16 +12,8 @@ pub use entries::{Command, Entries};
 pub use install::{Failure, Installed, put};
 pub use lock::Lock;
 
-use crate::App;
-
-/// In the app's folder, what says it's Kuvo's, with the folder its menu entry is under.
-const MARK: &str = ".kuvo-desktop-install";
-/// The launcher, as a version carries it.
-const CARRIED_LAUNCHER: &str = "launcher";
-/// The app's picture, as a version carries it.
-const PICTURE: &str = "kuvo.png";
-/// The box's release, as a version carries it.
-pub const RELEASE: &str = "box-release";
+pub use crate::versions::RELEASE;
+use crate::{App, versions::MARK};
 
 impl App {
     /// Whether the app is here: its folder, and Kuvo's own (a folder by that name may be another

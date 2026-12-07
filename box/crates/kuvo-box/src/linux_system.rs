@@ -127,6 +127,18 @@ pub fn lacks_words(lacks: &Lacks, packages: Option<Packages>) -> String {
     }
 }
 
+/// The same in a sentence, of a new version that isn't taken for it: for Settings, and for any computer
+/// that reads this one's.
+pub fn lacks_line(lacks: &Lacks, packages: Option<Packages>) -> String {
+    let Lacks::Libraries(names) = lacks else {
+        return "Kuvo’s new version needs a newer Linux than this one.".into();
+    };
+    let (some, them) = if names.len() == 1 { ("a library", "it") } else { ("libraries", "them") };
+    let add = packages.and_then(|packages| names.iter().map(|name| packages.library(name)).collect::<Option<Vec<_>>>().map(|all| packages.add(&all)));
+    let how = add.map_or_else(|| format!("Once you’ve added {them}, Kuvo goes on by itself."), |add| format!("To add {them}: {add}. Kuvo then goes on by itself."));
+    format!("Kuvo’s new version needs {some} this computer doesn’t have: {}. {how}", names.join(", "))
+}
+
 /// What to do for Kuvo to start again after a restart, where this system's cron doesn't run to start
 /// it; none where it does.
 pub fn cron_words(here: &str) -> Option<(String, String)> {
@@ -162,6 +174,11 @@ mod tests {
             assert!(words.ends_with(command) && words.contains("  libxkbcommon-x11.so.0\n"), "{words}");
         }
         assert!(lacks_words(&lacks, Packages::of("ID=gentoo\n")).contains("software manager"));
+        assert_eq!(
+            lacks_line(&lacks, Packages::of("ID=debian\n")),
+            "Kuvo’s new version needs libraries this computer doesn’t have: libxkbcommon-x11.so.0, libvulkan.so.1. To add them: sudo apt install libxkbcommon-x11-0 libvulkan1. Kuvo then goes on by itself."
+        );
+        assert!(lacks_line(&Lacks::Newer, None).contains("newer Linux"));
         // (A library Kuvo has no package for: never half a command.)
         let other = Lacks::Libraries(vec!["libxcb.so.1".into(), "libelse.so.3".into()]);
         assert!(!lacks_words(&other, Some(Packages::Apt)).contains("sudo"));

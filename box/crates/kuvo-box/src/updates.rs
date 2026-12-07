@@ -374,6 +374,7 @@ pub fn register_check(
     home: Home,
     profile: PathBuf,
     worker: Option<&Worker>,
+    app: Option<Arc<kuvo_app_update::Updates>>,
 ) {
     use kuvo_protocol::routes::{get_kuvo_update as read, post_kuvo_update as update};
     use kuvo_server::{Access, Refusal, RouteReply};
@@ -407,6 +408,10 @@ pub fn register_check(
         },
         move |_| {
             let status = status.clone();
+            // (The app too, where it waited to try again.)
+            if let Some(app) = &app {
+                app.check();
+            }
             async move {
                 let internal = |error: io::Error| {
                     Refusal::new(http::StatusCode::INTERNAL_SERVER_ERROR, error.to_string())

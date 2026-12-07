@@ -318,11 +318,13 @@ pub async fn run(
     let mut carrying = None;
     let mut routes = Registry::new();
     kuvo_services::mac_permissions::register(&mut routes, home, kind == ComputerKind::Mac);
+    let app_updates = crate::box_app::updates(&update_home);
     crate::box_app::register(
         &mut routes,
         update_home.clone(),
         kind == ComputerKind::Mac,
         peers.clone(),
+        app_updates.clone(),
     )
     .await?;
     let sessions = resident_agents.as_ref().map_or_else(
@@ -1082,6 +1084,7 @@ pub async fn run(
         kuvo_store::home::Home::new(home.to_owned())?,
         account.clone(),
         updates.as_ref(),
+        app_updates,
     );
     vault.register(&mut routes);
     #[cfg(target_os = "macos")]

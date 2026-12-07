@@ -13,6 +13,7 @@ mod bot_import;
 mod file_previews;
 mod message_files;
 mod generate;
+mod installed_app;
 mod project_removal;
 mod remove_kuvo;
 mod rehome_import;
@@ -290,6 +291,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     extend_edit_resend(&mut answers)?;
     project_removal::extend(&mut answers)?;
     remove_kuvo::extend(&mut answers)?;
+    installed_app::extend(&mut answers)?;
     queue_preferences::extend(&mut answers)?;
     queue_words::extend(&mut answers)?;
     rental_export::extend(&mut answers)?;

@@ -20,8 +20,10 @@ use std::{
 };
 
 pub mod links;
+pub mod openings;
 pub mod registry;
 pub mod version;
+pub mod versions;
 
 #[cfg(windows)]
 pub mod console;
@@ -42,6 +44,8 @@ pub mod removal;
 #[cfg(windows)]
 pub mod shortcut;
 
+#[cfg(unix)]
+pub use linux::Lock;
 #[cfg(windows)]
 pub use lock::Lock;
 
@@ -171,7 +175,7 @@ impl App {
         writeln!(file, "{}", folder_name(version))?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&new, self.folder.join(name))?;
+        versions::patiently(|| fs::rename(&new, self.folder.join(name)))?;
         #[cfg(unix)]
         fs::File::open(&self.folder)?.sync_all()?;
         Ok(())
