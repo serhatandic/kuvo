@@ -328,6 +328,7 @@ struct Loaded {
     ssh_socket: Option<PathBuf>,
     skills: Option<PathBuf>,
     disabled_skills: Vec<PathBuf>,
+    bot: bool,
 }
 
 /// A turn under way: one of yours, and the native turns it takes (your answers to its questions
@@ -362,6 +363,8 @@ struct TurnStart {
     plan: bool,
     approve_all: bool,
     compact: bool,
+    /// A bot's: Codex's own memories off.
+    bot: bool,
 }
 
 struct ChildLane {
@@ -775,6 +778,7 @@ impl Actor {
         &mut self,
         model: &str,
         instructions: &str,
+        bot: bool,
         sink: &Arc<dyn TurnSink>,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> io::Result<Arc<Server>> {
@@ -819,6 +823,13 @@ impl Actor {
             "shell_environment_policy.set.OPENCODE_SESSION_ID".into(),
             json!(self.session),
         );
+        // A bot has one memory, Kuvo Code's, whichever agent runs it: Codex's own memories are
+        // off for its thread (neither used nor made from it), and only for bots.
+        if bot {
+            config.insert("features.memories".into(), json!(false));
+            config.insert("memories.use_memories".into(), json!(false));
+            config.insert("memories.generate_memories".into(), json!(false));
+        }
         #[cfg(unix)]
         let ssh_socket = if let Some(process) = server.holder_process.clone() {
             let home = self.shared.program.home.root();
@@ -904,6 +915,7 @@ impl Actor {
             ssh_socket,
             skills,
             disabled_skills,
+            bot,
         };
         if self.native.is_some()
             && self.loaded
@@ -1028,6 +1040,7 @@ impl Actor {
             plan: input.plan,
             approve_all: input.permissions == PermissionMode::ApproveAll,
             compact: matches!(input.kind, TurnKind::Compact),
+            bot: input.bot,
         };
         if let TurnKind::Recover { note } = input.kind {
             return self.recover(input.id, note, start, sink).await;
@@ -1078,7 +1091,7 @@ impl Actor {
         cancel: &tokio_util::sync::CancellationToken,
     ) -> io::Result<()> {
         let previous = self.native.clone();
-        self.ensure_thread(&start.model, &instructions, &sink, cancel)
+        self.ensure_thread(&start.model, &instructions, start.bot, &sink, cancel)
             .await?;
         let mut prompt = prompt;
         if let Some(prompt) = &mut prompt {

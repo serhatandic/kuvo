@@ -831,14 +831,79 @@ impl SessionStore {
         };
         let id = id.to_owned();
         tokio::task::spawn_blocking(move || {
-            Ok(instruction_entries(&folder, &id)?
+            let entries = instruction_entries(&folder, &id)?;
+            let agent = read_agent(&folder)?;
+            // (Then its bot's memory, as the conversation was given it.)
+            Ok(entries
                 .values()
                 .filter_map(Value::as_str)
+                .chain(crate::bot_memory::told(&agent))
                 .filter(|text| !text.is_empty())
                 .collect::<Vec<_>>()
                 .join("\n\n"))
         })
         .await?
+    }
+
+    /// As a turn of a bot's conversation starts: what it's given of its memory brought up to date
+    /// (`crate::bot_memory::at_start`). `None` for a conversation that isn't a bot's; else what's
+    /// to be said ahead of its message.
+    pub(crate) async fn memory_at_start(
+        &self,
+        id: &str,
+        home: &Path,
+        agent_kind: &str,
+        prompt: bool,
+    ) -> io::Result<Option<Option<String>>> {
+        let (home, session, kind) = (home.to_owned(), id.to_owned(), agent_kind.to_owned());
+        let done = self
+            .mutate_existing_with(id, move |folder| {
+                let Some(header) = read_header(folder, &session)? else {
+                    return Ok(None);
+                };
+                let Some(bot) = crate::bot_memory::bot_folder(&home, &session, &header.fields)
+                else {
+                    return Ok(None);
+                };
+                let Some(words) = crate::bot_memory::Words::read(&home) else {
+                    return Ok(None);
+                };
+                let place = crate::bot_memory::place(&home);
+                let mut agent = read_agent(folder)?;
+                let start = crate::bot_memory::Start {
+                    folder: &bot,
+                    agent: &kind,
+                    place: &place,
+                    prompt,
+                };
+                let (changed, note) = crate::bot_memory::at_start(&mut agent, &words, &start);
+                if changed {
+                    files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
+                }
+                Ok(Some(note))
+            })
+            .await?;
+        Ok(done.flatten())
+    }
+
+    /// As a turn of a bot's conversation ends (`crate::bot_memory::at_end`).
+    pub(crate) async fn memory_at_end(&self, id: &str, home: &Path) -> io::Result<()> {
+        let (home, session) = (home.to_owned(), id.to_owned());
+        self.mutate_existing(id, move |folder| {
+            let Some(header) = read_header(folder, &session)? else {
+                return Ok(());
+            };
+            let Some(bot) = crate::bot_memory::bot_folder(&home, &session, &header.fields) else {
+                return Ok(());
+            };
+            let mut agent = read_agent(folder)?;
+            if crate::bot_memory::at_end(&mut agent, &bot)? {
+                files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
+            }
+            Ok(())
+        })
+        .await
+        .map(|_| ())
     }
 
     /// Kuvo Code's instructions for the conversation (`kuvoInstructions`); none for one not here.
@@ -906,6 +971,19 @@ impl SessionStore {
             if let Some(attachments) = &attachments {
                 for row in &mut rows {
                     pictures::retain(attachments, &session, row);
+                }
+            }
+            // A summary written: a bot's conversation is given its memory again next turn.
+            let summary = rows
+                .iter()
+                .rev()
+                .find(|row| row["type"] == "compaction" && row["status"] == "completed")
+                .and_then(|row| row["id"].as_str())
+                .map(str::to_owned);
+            if let Some(summary) = summary {
+                let mut agent = read_agent(folder)?;
+                if crate::bot_memory::summarised(&mut agent, &summary) {
+                    files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
                 }
             }
             write_messages_retaining(

@@ -2169,6 +2169,7 @@ mod tests {
             permissions: crate::session::PermissionMode::AskFirst,
             plan: false,
             start_cancel: Default::default(),
+            bot: false,
         };
         conversation
             .0
@@ -2340,6 +2341,7 @@ mod tests {
             permissions: crate::session::PermissionMode::AskFirst,
             plan: false,
             start_cancel: Default::default(),
+            bot: false,
         };
         let told = |id: &str| {
             let entry = format!("PUT /api/experimental/session/{id}/instructions/entries/kuvo");

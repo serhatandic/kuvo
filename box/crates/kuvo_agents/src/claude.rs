@@ -127,6 +127,12 @@ impl Factory for ClaudeFactory {
     }
 }
 
+/// Where Claude Code keeps your own settings and projects, as it's started for your own account
+/// (`~/.claude`, or where `CLAUDE_CONFIG_DIR` says).
+pub(crate) fn personal_config_home(directory: &std::path::Path) -> Option<PathBuf> {
+    program::config_home(directory, None)
+}
+
 /// The channel Claude Code's own updater follows, as its settings say.
 fn update_channel(env: &kuvo_os::platform::Environment) -> &'static str {
     use kuvo_os::platform::{Platform, env_value};

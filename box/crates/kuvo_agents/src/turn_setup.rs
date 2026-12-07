@@ -71,6 +71,7 @@ pub(crate) fn turn_setup(
             permissions,
             plan,
             start_cancel: Default::default(),
+            bot: false,
         },
         policy,
     ))

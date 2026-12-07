@@ -1545,6 +1545,7 @@ mod tests {
             permissions: PermissionMode::AskFirst,
             plan: false,
             start_cancel: Default::default(),
+            bot: false,
         };
         let told = Arc::new(Mutex::new(Vec::new()));
         let heard = told.clone();
@@ -1604,6 +1605,7 @@ mod tests {
             permissions: PermissionMode::AskFirst,
             plan: false,
             start_cancel: Default::default(),
+            bot: false,
         };
         let mut projection = Projection::start(store, "ses_stop".into(), "build".into(), &input, None, None).await.unwrap();
         let command = json!({"command": "npm test"});
@@ -1655,6 +1657,7 @@ mod tests {
             permissions: PermissionMode::AskFirst,
             plan: false,
             start_cancel: Default::default(),
+            bot: false,
         };
         let deltas = Arc::new(Mutex::new(0usize));
         let heard = deltas.clone();
@@ -1738,6 +1741,7 @@ mod tests {
             permissions: PermissionMode::AskFirst,
             plan: false,
             start_cancel: Default::default(),
+            bot: false,
         }
     }
 

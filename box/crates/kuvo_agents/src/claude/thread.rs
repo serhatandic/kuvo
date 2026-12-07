@@ -84,6 +84,8 @@ struct Pipe {
     program: Option<u64>,
     subagents: crate::custom_subagents::ClaudeSettings,
     skills: Option<PathBuf>,
+    /// A bot's: started with Claude Code's own memory off.
+    bot: bool,
     /// The tools this Claude Code was told, as the relay tells them apart: none yet.
     tools: Option<String>,
     /// What it asked while the box waited on a control call of its own, for the turn after it.
@@ -164,6 +166,7 @@ impl Pipe {
                 .get("claudeSkills")
                 .and_then(Value::as_str)
                 .map(PathBuf::from),
+            bot: controller.welcome.meta.get("claudeBot") == Some(&Value::Bool(true)),
             tools: None,
             deferred: Vec::new(),
             reply_generation: 0,
@@ -1467,6 +1470,7 @@ impl Actor {
                 || instructions_changed
                 || pipe.subagents != subagents
                 || pipe.skills != skills
+                || pipe.bot != input.bot
                 || pipe.sign_in != sign_in
                 || pipe.program != Some(self.program.updates())
         }) && !self.keeps_working()
@@ -1484,6 +1488,7 @@ impl Actor {
                 plan,
                 subagents,
                 skills,
+                input.bot,
                 &input.start_cancel,
                 &mut stop,
             )
@@ -2109,6 +2114,7 @@ impl Actor {
         plan: bool,
         subagents: crate::custom_subagents::ClaudeSettings,
         skills: Option<PathBuf>,
+        bot: bool,
         cancel: &CancellationToken,
         stop: &mut watch::Receiver<()>,
     ) -> io::Result<()> {
@@ -2146,7 +2152,7 @@ impl Actor {
         let (start, _staged) = tokio::task::spawn_blocking(move || {
             turn_launch(
                 program, session, directory, provider, native, resume, resume_at, compact_at, plan,
-                subagents, skills,
+                subagents, skills, bot,
             )
         })
         .await??;
@@ -3623,6 +3629,7 @@ fn turn_launch(
     plan: bool,
     subagents: crate::custom_subagents::ClaudeSettings,
     skills: Option<PathBuf>,
+    bot: bool,
 ) -> io::Result<(Start, crate::program_updates::store::Staged)> {
     let mut env = program.environment(true);
     // (No sandbox to wait for: it comes after 0.8. What's in `run/fence` is the TypeScript
@@ -3679,6 +3686,11 @@ fn turn_launch(
         .or_insert_with(|| "sdk-ts".into());
     env.insert("CLAUDE_CODE_SDK_READS_SESSION_STATE".into(), "1".into());
     env.insert("OPENCODE_SESSION_ID".into(), session.clone().into());
+    // A bot has one memory, Kuvo Code's, whichever agent runs it: Claude Code's own (auto memory,
+    // its MEMORY.md and memory folder for the workspace) is off for this run, and only for bots.
+    if bot {
+        env.insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into());
+    }
     let compact = compact_at.map(|tokens| tokens + 33_000);
     env.retain(|name, _| {
         !name.eq_ignore_ascii_case("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
@@ -3694,7 +3706,7 @@ fn turn_launch(
         "DISABLE_AUTO_COMPACT".into(),
         if compact.is_some() { "0" } else { "1" }.into(),
     );
-    let mut meta = json!({ "provider": provider, "session": session, "claudeAdapter":1, "claudeCompactAt":compact_at });
+    let mut meta = json!({ "provider": provider, "session": session, "claudeAdapter":1, "claudeCompactAt":compact_at, "claudeBot": bot });
     if let Some(skills) = skills {
         meta["claudeSkills"] = json!(skills);
         meta["kuvoSkillSets"] = json!([skills]);
