@@ -1490,6 +1490,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "todo5627-stale", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "todo5627-two-lists", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "todo5627-sidebar", width: 1280., height: 820., session: Some("ses_lighthouse"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // Scrollable to-do dock (#5675): 6 items (cut sixth row + fade + scrollbar), 30 items scrolled
+    // to the end, and Activity popover without the Plan row (#5676).
+    Screen { slug: "todo5675-six", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "todo5675-thirty-end", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "todo5676-activity", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
 ];
 
 /// An area's row, picked: what its page shows.
@@ -4836,34 +4841,49 @@ fn todo_plan_said(states: &[&str], running: bool, shows: &str, stale: bool) -> s
         ("Update the changelog", "Updating the changelog"),
         ("Ask for a review", "Asking for a review"),
     ];
-    let items: Vec<serde_json::Value> = states.iter().zip(ITEMS).map(|(state, (title, active))| serde_json::json!({ "title": title, "active": active, "state": state })).collect();
+    let items: Vec<serde_json::Value> = states
+        .iter()
+        .enumerate()
+        .map(|(n, state)| {
+            let (title, active) = ITEMS
+                .get(n)
+                .map(|(title, active)| ((*title).to_owned(), (*active).to_owned()))
+                .unwrap_or_else(|| (format!("Verify form validation step {}", n + 1), format!("Verifying form validation step {}", n + 1)));
+            serde_json::json!({ "title": title, "active": active, "state": state })
+        })
+        .collect();
     let (done, total) = (states.iter().filter(|state| **state == "done").count(), states.len());
-    let doing = states.iter().position(|state| *state == "in_progress").map(|n| ITEMS[n].1);
-    let title = match doing {
+    let doing = states.iter().position(|state| *state == "in_progress").map(|n| {
+        ITEMS
+            .get(n)
+            .map(|(_, active)| (*active).to_owned())
+            .unwrap_or_else(|| format!("Verifying form validation step {}", n + 1))
+    });
+    let title = match &doing {
         _ if done == total => format!("{done} of {total}"),
         Some(doing) => format!("{done} of {total} · {doing}"),
         None if running => format!("{done} of {total}"),
         None => format!("{done} of {total} done"),
     };
-    let first_open = states.iter().position(|state| *state != "done").unwrap_or(0);
-    let from = first_open.saturating_sub(1).min(total.saturating_sub(5));
-    let to = (from + 5).min(total);
     serde_json::json!({
         "id": format!("msg_s2/call_plan_{done}"), "items": items, "done": done, "total": total, "shows": shows,
         "ended": done == total, "stale": stale, "title": title,
-        "short": format!("{done}/{total}"), "line": match doing { Some(doing) => format!("{done}/{total} · {doing}"), None => format!("{done}/{total}") },
-        "count": format!("{done} of {total}"), "from": from, "to": to,
-        "more": (total > to - from).then(|| format!("… +{} more", total - (to - from))),
-        "blockedWord": "(blocked)", "at": "msg_s2", "row": format!("Plan · {done} of {total} done"), "name": "Plan", "dismiss": "Put the list away",
+        "short": format!("{done}/{total}"), "line": match &doing { Some(doing) => format!("{done}/{total} · {doing}"), None => format!("{done}/{total}") },
+        "blockedWord": "(blocked)", "at": "msg_s2", "row": format!("Plan · {done} of {total} done"), "dismiss": "Put the list away",
     })
 }
 
-/// The stand-in for each to-do screen (`todo5627-<step>`).
+/// The stand-in for each to-do screen (`todo5627-<step>`, `todo5675-<step>`, `todo5676-<step>`).
 fn todo_plan(stand_in: &StandIn, step: &str) {
     let running = ["done", "done", "done", "in_progress", "pending"];
     let plan = match step {
-        "running" | "collapsed" | "done" | "sidebar" => todo_plan_said(&running, true, "dock", false),
+        "running" | "collapsed" | "done" | "sidebar" | "activity" => todo_plan_said(&running, true, "dock", false),
         "more" => todo_plan_said(&["done", "done", "in_progress", "pending", "pending", "pending", "pending"], true, "dock", false),
+        "six" => todo_plan_said(&["done", "in_progress", "pending", "pending", "pending", "pending"], true, "dock", false),
+        "thirty-end" => {
+            let states: Vec<&str> = (0..30).map(|n| if n < 12 { "done" } else if n == 12 { "in_progress" } else { "pending" }).collect();
+            todo_plan_said(&states, true, "dock", false)
+        }
         "row" | "row-open" => todo_plan_said(&["done"; 5], false, "row", false),
         // (The fix's list done at msg_s2; a second, for the other forms, done at msg_s5.)
         "two-lists" => {
@@ -5071,7 +5091,7 @@ fn main() -> anyhow::Result<()> {
             if let Some(rest) = screen.slug.strip_prefix("long-messages") {
                 long_messages(&stand_in, rest.starts_with("-typed"));
             }
-            if let Some(step) = screen.slug.strip_prefix("todo5627-") {
+            if let Some(step) = screen.slug.strip_prefix("todo5627-").or_else(|| screen.slug.strip_prefix("todo5675-")).or_else(|| screen.slug.strip_prefix("todo5676-")) {
                 todo_plan(&stand_in, step);
             }
             if screen.slug == "warn-failed-send" {
@@ -5791,7 +5811,7 @@ fn main() -> anyhow::Result<()> {
                     vec![json!({ "id": "deploy", "due": NOW / 1000. + 1800., "summary": "Check the signup deploy", "cancelKey": "deploy" })],
                     vec![json!({ "letters": "ci", "next": NOW / 1000. + 300., "every": "5m", "summary": "Watch the build on main" })]);
             }
-            if matches!(screen.slug, "conversation-activity-popover" | "conversation-header-running") {
+            if matches!(screen.slug, "conversation-activity-popover" | "conversation-header-running" | "todo5676-activity") {
                 use serde_json::json;
                 let commands: Vec<_> = ["npm run dev", "npx vitest --watch", "tail -f logs/signup.log"].iter().enumerate()
                     .map(|(index, command)| json!({ "id": format!("sh_{index}"), "command": command, "started": NOW })).collect();
@@ -6305,7 +6325,7 @@ fn main() -> anyhow::Result<()> {
                 });
             })?;
             cx.run_until_parked();
-            if let Some(step) = screen.slug.strip_prefix("todo5627-") {
+            if let Some(step) = screen.slug.strip_prefix("todo5627-").or_else(|| screen.slug.strip_prefix("todo5675-")) {
                 let reader = BoxClient::new(agents.clone());
                 cx.update_window(any, |root, _, cx| {
                     let workspace = root.downcast::<Workspace>().expect("the workspace");
@@ -6313,6 +6333,7 @@ fn main() -> anyhow::Result<()> {
                     view.update(cx, |view, cx| match step {
                         "collapsed" => view.toggle_plan(cx),
                         "row-open" => view.toggle(kuvo::entries::Fold::Group("plan-msg_s2/call_plan_5".into()), cx),
+                        "thirty-end" => view.scroll_plan_to_end(cx),
                         // (Its last item done just now: the dock says so a moment before it folds.)
                         "done" => {
                             agents.set_plan("ses_signup", Some(todo_plan_said(&["done"; 5], true, "row", false)));
