@@ -81,8 +81,10 @@ ConvertTo-Json -Compress @{ x = $r.L; y = $r.T; width = $r.Rr - $r.L; height = $
 /** A computer with built apps, whose app shows Settings › Updates as it opens. */
 async function withApps(t, options) {
   // (Before what takes the folder away.)
+  const shots = process.env.KUVO_CONFORMANCE_SHOTS;
   let folder;
   t.after(async () => {
+    for (const one of folder && shots && !t.passed ? running(folder) : []) look(one.pid, path.join(shots, `failed-${one.version}-${one.pid}.png`));
     for (const one of folder ? running(folder) : []) { try { process.kill(one.pid, "SIGKILL"); } catch {} }
     if (folder) await until(() => !running(folder).length, "the apps are gone", 15000, 500);
   });
@@ -97,11 +99,17 @@ async function withApps(t, options) {
     const one = await until(() => { const [one] = windowsOf(version); return one && look(one.pid) && one; }, () => `a window of ${version} should be open: ${JSON.stringify(running(pc.app.folder))}\n${pc.log()}`, 90000, 500);
     return one;
   };
-  const shots = process.env.KUVO_CONFORMANCE_SHOTS;
   folder = pc.app.folder;
-  return { ...pc, opens, windowsOf,
+  // (What the app itself says, for a run that fails.)
+  const said = path.join(user, "app.log");
+  const log = () => `${pc.log()}\n${JSON.stringify(running(pc.app.folder))}\n${fs.existsSync(said) ? fs.readFileSync(said, "utf8").slice(-4000) : ""}\n${fs.existsSync(path.join(pc.app.folder, "openings")) ? fs.readFileSync(path.join(pc.app.folder, "openings"), "utf8") : ""}`;
+  return { ...pc, log, opens, windowsOf,
     /** Opens it as its menu entry does. */
-    launch() { spawn(path.join(pc.app.folder, windows ? "Kuvo.exe" : "kuvo"), [], { env, cwd: user, detached: true, stdio: "ignore" }).unref(); },
+    launch() {
+      const output = fs.openSync(said, "a");
+      spawn(path.join(pc.app.folder, windows ? "Kuvo.exe" : "kuvo"), [], { env, cwd: user, detached: true, stdio: ["ignore", output, output] }).unref();
+      fs.closeSync(output);
+    },
     shot(one, name) { if (shots) { fs.mkdirSync(shots, { recursive: true }); look(one.pid, path.join(shots, `${windows ? "windows" : "linux"}-${name}.png`)); } } };
 }
 
