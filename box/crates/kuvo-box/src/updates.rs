@@ -21,7 +21,7 @@ use kuvo_keeper::{
     update_status, updater,
 };
 use kuvo_peers::{
-    directory::{CannotUpdate, PreparedRelease, UpdateFacts},
+    directory::{CannotUpdate, FeedProblem, PreparedRelease, UpdateFacts},
     reach::UpdatePresence,
     setup_lists::{BridgeAdmission, BridgeUpdate, Reader, ResidentPeers, UpdatePublication, View},
 };
@@ -322,9 +322,34 @@ impl Status {
                 )
             })
             .is_some_and(|candidate| candidate.is_prepared(&self.home).unwrap_or(false));
+        let running = fleet::installed(&self.home)
+            .ok()
+            .and_then(|(version, _)| version);
+        let candidate = updater::feed_candidate(&self.home, &keys);
+        let newest = match &self.reader {
+            Some(reader) => setup_newest(
+                &reader.view(),
+                reader.now(),
+                [running.as_deref(), candidate.as_ref().map(Candidate::version)],
+            ),
+            None => newest([running.as_deref(), candidate.as_ref().map(Candidate::version)]
+                .into_iter()
+                .flatten())
+            .map(str::to_owned),
+        };
+        // (Up to date, whatever its own feed check says, where it runs the newest version any of
+        // its computers knows of: a failed check isn't a failed update.)
+        let up_to_date = !behind(running.as_deref(), newest.as_deref());
+        let failed_check = body["last"]["result"] == "failed"
+            && body["last"].get("from").is_none()
+            && body["last"]["version"].is_null();
+        if up_to_date && failed_check && updater::feed_failing(&self.home, &keys) {
+            body["last"] = Value::Null;
+        }
         if !pending_ready
             && fleet::trial_release(&self.home)?.is_none()
-            && let Some(since) = updater::feed_failure_since(&self.home, &keys)
+            && !up_to_date
+            && let Some(trouble) = updater::feed_trouble(&self.home, &keys)
         {
             let name = self
                 .reader
@@ -332,9 +357,9 @@ impl Status {
                 .map(|reader| reader.view().roster.local().name.clone())
                 .unwrap_or_else(|| "This computer".into());
             body["last"] = serde_json::json!({
-                "at": since,
+                "at": trouble.since,
                 "result": "failed",
-                "message": feed_warning(&name),
+                "message": feed_warning(&name, Some(&feed_problem(&trouble))),
             });
         }
         Ok(body)
@@ -465,35 +490,98 @@ struct StatusPublisher {
     summary: summary::History,
 }
 
-fn feed_warning(name: &str) -> String {
-    format!(
-        "{name} can't reach Kuvo's release feed, so it can't update. Check its internet connection."
-    )
+/// Why `name` can't update, as its feed check last failed (none: a computer from before said no
+/// why), with advice that fits.
+fn feed_warning(name: &str, problem: Option<&FeedProblem>) -> String {
+    match problem.map(|problem| (problem.cause.as_str(), problem.host.as_deref(), problem.status)) {
+        Some(("lookup", Some(host), _)) => format!(
+            "{name} can't look up {host}, where Kuvo's release feed is, so it can't update. Check its DNS settings."
+        ),
+        Some(("lookup", None, _)) => format!(
+            "{name} can't look up the address of Kuvo's release feed, so it can't update. Check its DNS settings."
+        ),
+        Some(("timeout", ..)) => format!(
+            "Kuvo's release feed didn't answer {name} in time, so it can't update. Check its internet connection."
+        ),
+        Some(("answer", _, Some(status))) => format!(
+            "Kuvo's release feed answered {name} with an error ({status}), so it can't update yet. It tries again by itself."
+        ),
+        _ => format!(
+            "{name} can't reach Kuvo's release feed, so it can't update. Check its internet connection."
+        ),
+    }
 }
 
+/// A feed's trouble as computers tell each other.
+fn feed_problem(trouble: &updater::FeedTrouble) -> FeedProblem {
+    use updater::FeedCause;
+    let (cause, status) = match trouble.cause {
+        Some(FeedCause::Lookup) => ("lookup", None),
+        Some(FeedCause::Connect) => ("connect", None),
+        Some(FeedCause::Timeout) => ("timeout", None),
+        Some(FeedCause::Answer { status }) => ("answer", Some(status)),
+        None => ("unknown", None),
+    };
+    FeedProblem {
+        cause: cause.into(),
+        host: trouble.host.clone(),
+        status,
+    }
+}
+
+/// The newest of `versions`, by release order.
+fn newest<'a>(versions: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    versions
+        .into_iter()
+        .filter_map(|version| Some((kuvo_store::release_version::order(version)?, version)))
+        .max()
+        .map(|(_, version)| version)
+}
+
+/// The newest version any computer of the setup has, by what each said last (what it runs, has
+/// ready or switches to), with `own`: this computer's.
+fn setup_newest<'a>(view: &View, now: kuvo_peers::reach::Millis, own: impl IntoIterator<Item = Option<&'a str>>) -> Option<String> {
+    let mut versions: Vec<String> = own.into_iter().flatten().map(str::to_owned).collect();
+    for peer in &view.roster.members {
+        if let Some(facts) = view.peer_update(&peer.key, now).1 {
+            versions.extend(
+                [facts.kuvo, facts.staged.map(|ready| ready.version), facts.switching.map(|ready| ready.version)]
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+    }
+    newest(versions.iter().map(String::as_str)).map(str::to_owned)
+}
+
+/// Whether a computer running `running` is behind `newest`: only then can it fail to update.
+fn behind(running: Option<&str>, newest: Option<&str>) -> bool {
+    use kuvo_store::release_version::order;
+    newest.and_then(order) > running.and_then(order)
+}
+
+/// A computer that can't update to `target`, the newest version its setup knows of, as its feed
+/// is unreachable.
 fn feed_warning_row(
     name: &str,
     facts: &UpdateFacts,
+    target: &str,
     release: Option<&Candidate>,
 ) -> kuvo_protocol::routes::types::PostKuvoUpdateRetryStatus202 {
-    let target = release
-        .map(Candidate::version)
-        .or(facts.kuvo.as_deref())
-        .unwrap_or("unknown");
     let sha256 = release
+        .filter(|release| release.version() == target)
         .and_then(|release| {
             facts
                 .release_target
                 .as_deref()
                 .and_then(|target| release.pack_digest(target))
-        })
-        .or(facts.installed_sha256.as_deref());
+        });
     let mut row = CannotUpdate {
         release: PreparedRelease {
             version: target.into(),
             sha256: sha256.unwrap_or("").into(),
         },
-        reason: feed_warning(name),
+        reason: feed_warning(name, facts.feed_problem.as_ref()),
         fixable: true,
     }
     .row(facts.kuvo.clone(), facts.installed_sha256.clone(), false);
@@ -576,6 +664,7 @@ impl StatusPublisher {
                 .map(|release| release.envelope().to_owned()),
             switching: trial.as_ref().map(|(_, local)| local.clone()),
             feed_unreachable: updater::feed_unreachable(&self.home, &self.key),
+            feed_problem: updater::feed_trouble(&self.home, &self.key).as_ref().map(feed_problem),
             ..UpdateFacts::default()
         };
         if let Some(candidate) = &candidate {
@@ -596,9 +685,23 @@ impl StatusPublisher {
             .or(candidate.as_ref())
             .or(running.as_ref());
         let here = view.roster.local();
+        // Can't update only where a newer version than it runs is known in the setup: one that
+        // runs the newest is up to date, whatever its own feed check says.
+        let newest = setup_newest(
+            &view,
+            now,
+            [facts.kuvo.as_deref(), signed_release.map(Candidate::version)],
+        );
+        let cannot = |facts: &UpdateFacts| {
+            facts
+                .feed_unreachable
+                .then_some(newest.as_deref())
+                .flatten()
+                .filter(|newest| behind(facts.kuvo.as_deref(), Some(newest)))
+        };
         let local_row =
-            if facts.feed_unreachable && facts.staged.is_none() && facts.switching.is_none() {
-                Some(feed_warning_row(&here.name, &facts, signed_release))
+            if let Some(target) = cannot(&facts).filter(|_| facts.staged.is_none() && facts.switching.is_none()) {
+                Some(feed_warning_row(&here.name, &facts, target, signed_release))
             } else {
                 signed_release.map(|release| {
                     progress::row(release, Some(&facts), UpdatePresence::default(), false, now)
@@ -609,7 +712,8 @@ impl StatusPublisher {
             .iter()
             .filter_map(|peer| {
                 let (presence, facts) = view.peer_update(&peer.key, now);
-                let row = if let Some(facts) = facts.as_ref().filter(|facts| {
+                let target = facts.as_ref().and_then(cannot);
+                let row = if let Some((facts, target)) = facts.as_ref().zip(target).filter(|(facts, _)| {
                     let pending = facts
                         .staged
                         .iter()
@@ -624,9 +728,9 @@ impl StatusPublisher {
                                         == Some(ready.sha256.as_str())
                             })
                         });
-                    facts.feed_unreachable && presence.away_for.is_none() && !pending
+                    presence.away_for.is_none() && !pending
                 }) {
-                    feed_warning_row(&peer.name, facts, signed_release)
+                    feed_warning_row(&peer.name, facts, target, signed_release)
                 } else {
                     progress::row(signed_release?, facts.as_ref(), presence, false, now)
                 };
@@ -693,5 +797,31 @@ impl StatusPublisher {
             self.peers.announce_update(publication).await;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod feed_tests {
+    use super::*;
+
+    #[test]
+    fn a_computer_behind_the_newest_version_its_setup_knows_is_told_why_it_cant_update() {
+        assert_eq!(newest(["0.8.0-beta.9", "0.8.0-beta.61", "0.8.0-beta.60"]), Some("0.8.0-beta.61"));
+        assert!(!behind(Some("0.8.0-beta.61"), Some("0.8.0-beta.61")), "up to date on the newest");
+        assert!(!behind(Some("0.8.0-beta.61"), None));
+        assert!(behind(Some("0.8.0-beta.61"), Some("0.8.0-beta.62")));
+        let problem = |cause: &str, host: Option<&str>, status| FeedProblem { cause: cause.into(), host: host.map(str::to_owned), status };
+        assert_eq!(
+            feed_warning("hetzner", Some(&problem("lookup", Some("mini.example.ts.net"), None))),
+            "hetzner can't look up mini.example.ts.net, where Kuvo's release feed is, so it can't update. Check its DNS settings."
+        );
+        assert_eq!(
+            feed_warning("hetzner", Some(&problem("answer", None, Some(503)))),
+            "Kuvo's release feed answered hetzner with an error (503), so it can't update yet. It tries again by itself."
+        );
+        // (A computer from before says no why: what it said before.)
+        let before = "hetzner can't reach Kuvo's release feed, so it can't update. Check its internet connection.";
+        assert_eq!(feed_warning("hetzner", None), before);
+        assert_eq!(feed_warning("hetzner", Some(&problem("connect", None, None))), before);
     }
 }

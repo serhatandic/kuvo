@@ -188,26 +188,94 @@ struct FeedFailure {
     channel: String,
     since: i64,
     unreachable: bool,
+    /// Why its last check failed (none: a keeper from before said no why).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cause: Option<FeedCause>,
 }
 
-pub fn feed_failure_since(home: &Home, keys: &[String]) -> Option<i64> {
+/// Why a feed check failed.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase", tag = "kind")]
+pub enum FeedCause {
+    /// The feed's host name couldn't be looked up (DNS).
+    Lookup,
+    /// No connection could be made to it.
+    Connect,
+    /// It didn't answer in time.
+    Timeout,
+    /// It answered with an error status.
+    Answer { status: u16 },
+}
+
+impl FeedCause {
+    /// What a failed request says of why: its lookup, its connection, its time or its answer.
+    fn of(error: &reqwest::Error) -> Option<Self> {
+        if let Some(status) = error.status() {
+            return Some(Self::Answer { status: status.as_u16() });
+        }
+        if error.is_timeout() {
+            return Some(Self::Timeout);
+        }
+        // (A failed lookup says so only in its words: "dns error", "failed to lookup address".)
+        let mut source: Option<&dyn std::error::Error> = Some(error);
+        while let Some(each) = source {
+            let words = each.to_string().to_ascii_lowercase();
+            if words.contains("dns error") || words.contains("lookup address") || words.contains("name or service not known") {
+                return Some(Self::Lookup);
+            }
+            source = each.source();
+        }
+        error.is_connect().then_some(Self::Connect)
+    }
+}
+
+/// A feed this computer hasn't reached for a while: since when, why (as its last check said), and
+/// the host it tried.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeedTrouble {
+    pub since: i64,
+    pub cause: Option<FeedCause>,
+    pub host: Option<String>,
+}
+
+pub fn feed_trouble(home: &Home, keys: &[String]) -> Option<FeedTrouble> {
     let channel = channel(home, keys)?;
     files::read_state::<FeedFailure>(&home.run().join(FEED_FAILURE))
         .ok()
         .flatten()
         .filter(|failure| failure.channel == channel.url && failure.unreachable)
-        .map(|failure| failure.since)
+        .map(|failure| FeedTrouble {
+            since: failure.since,
+            cause: failure.cause,
+            host: reqwest::Url::parse(&failure.channel)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned)),
+        })
+}
+
+/// Whether its last feed check failed, however long ago that began.
+pub fn feed_failing(home: &Home, keys: &[String]) -> bool {
+    channel(home, keys).is_some_and(|channel| {
+        files::read_state::<FeedFailure>(&home.run().join(FEED_FAILURE))
+            .ok()
+            .flatten()
+            .is_some_and(|failure| failure.channel == channel.url)
+    })
+}
+
+pub fn feed_failure_since(home: &Home, keys: &[String]) -> Option<i64> {
+    feed_trouble(home, keys).map(|trouble| trouble.since)
 }
 
 pub fn feed_unreachable(home: &Home, keys: &[String]) -> bool {
     feed_failure_since(home, keys).is_some()
 }
 
-fn record_feed_access(home: &Home, url: &str, inaccessible: bool, now: i64) -> io::Result<()> {
+fn record_feed_access(home: &Home, url: &str, failed: Option<Option<FeedCause>>, now: i64) -> io::Result<()> {
     let path = home.run().join(FEED_FAILURE);
-    if !inaccessible {
+    let Some(cause) = failed else {
         return files::remove_file_synced(&path);
-    }
+    };
     let since = files::read_state::<FeedFailure>(&path)?
         .filter(|failure| failure.channel == url)
         .map_or(now, |failure| failure.since);
@@ -215,6 +283,7 @@ fn record_feed_access(home: &Home, url: &str, inaccessible: bool, now: i64) -> i
         channel: url.into(),
         since,
         unreachable: now.saturating_sub(since) >= UNREACHABLE_MS,
+        cause,
     };
     files::write_secret(&path, &serde_json::to_vec(&failure)?)
 }
@@ -495,10 +564,11 @@ impl Updater {
         if let Err(error) = record_feed_access(
             home,
             &checked_channel.url,
-            result.as_ref().is_err_and(|error| {
+            result.as_ref().err().and_then(|error| {
                 error
                     .get_ref()
-                    .is_some_and(|source| source.is::<reqwest::Error>())
+                    .and_then(|source| source.downcast_ref::<reqwest::Error>())
+                    .map(FeedCause::of)
             }),
             now,
         ) {
@@ -880,5 +950,44 @@ mod tests {
             public_feed("http://127.0.0.1:9/releases/", Some("0.8.0-beta.1")),
             "http://127.0.0.1:9/releases/download/beta/boxes.json"
         );
+    }
+
+    /// Why a feed check failed, from a real request: a host name that can't be looked up (`.invalid`
+    /// never resolves), a port nothing listens on, and a feed that answers with an error.
+    #[tokio::test]
+    async fn a_failed_check_says_why() {
+        use super::FeedCause;
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let cause = |url: &'static str| {
+            let client = client.clone();
+            async move {
+                let error = client
+                    .get(url)
+                    .send()
+                    .await
+                    .and_then(reqwest::Response::error_for_status)
+                    .unwrap_err();
+                FeedCause::of(&error)
+            }
+        };
+        assert_eq!(cause("http://kuvo-feed.invalid/boxes.json").await, Some(FeedCause::Lookup));
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let refused = format!("http://127.0.0.1:{port}/boxes.json").leak();
+        assert_eq!(cause(refused).await, Some(FeedCause::Connect));
+        let feed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let answering = format!("http://{}/boxes.json", feed.local_addr().unwrap()).leak();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = feed.accept().unwrap();
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request);
+            let _ = stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        });
+        assert_eq!(cause(answering).await, Some(FeedCause::Answer { status: 503 }));
     }
 }

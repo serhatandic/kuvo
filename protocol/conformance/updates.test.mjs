@@ -2297,42 +2297,66 @@ test("a released computer that was off while its main updated takes the release 
   }
 });
 
-test("a feed-isolated connected computer reports the keeper's warning locally and to its peers", { timeout: 60000 }, async t => {
+// A computer whose own feed check fails is up to date while it runs the newest version any of its
+// computers has; once another has a newer one it can't update, saying why its check failed, on
+// itself and on the other computer; and that goes by itself once it no longer applies (#5677).
+// The same for the main computer and a member.
+for (const isolated of ["Member", "Main"]) test(`${isolated === "Main" ? "the main computer" : "a member"} whose feed check fails can't update only while another computer has a newer version`, { timeout: 90000 }, async t => {
   const binary = boxBinary();
   if (process.platform === "win32") return t.skip("Uses the Rust keeper's file clock");
-  const { main, member, relay } = await pairedUpdateComputers(t);
+  const { main, member } = await pairedUpdateComputers(t);
+  const [cut, other] = isolated === "Main" ? [main, member] : [member, main];
   const key = keypair();
   let reachable = false;
-  const feed = createServer((req, res) => res.writeHead(req.url === "/member" && !reachable ? 403 : 404).end());
+  const feed = createServer((req, res) => res.writeHead(req.url === "/cut" && !reachable ? 403 : 404).end());
   feed.listen(0, "127.0.0.1");
   await once(feed, "listening");
   t.after(() => { feed.closeAllConnections(); feed.close(); });
   const url = "http://127.0.0.1:" + feed.address().port;
-  for (const peer of [main, member]) write(path.join(peer.home, "bin/box-version"), "0.8.0-beta.1\n");
-  const opts = peer => ({ KUVO_TEST_RELEASE_FEED: url + (peer === member ? "/member" : "/main"),
+  const runs = (peer, version) => write(path.join(peer.home, "bin/box-version"), version + "\n");
+  for (const peer of [main, member]) runs(peer, "0.8.0-beta.1");
+  const opts = peer => ({ KUVO_TEST_RELEASE_FEED: url + (peer === cut ? "/cut" : "/other"),
     KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_KEEPER_CLOCK: "1" });
   const a = main.start(binary, opts(main)), b = member.start(binary, opts(member));
-  const [first, second] = await Promise.all([a.ready(), b.ready()]);
-  const record = path.join(member.home, "run/keeper-feed-failure.json");
+  const [mainRecord, memberRecord] = await Promise.all([a.ready(), b.ready()]);
+  const cutRecord = cut === main ? mainRecord : memberRecord;
+  let [otherBox, otherRecord] = cut === main ? [b, memberRecord] : [a, mainRecord];
+  // (A computer on another version is one that switched: its box started again on it.)
+  const switches = async version => {
+    runs(other, version);
+    await otherBox.stop();
+    otherBox = other.start(binary, opts(other));
+    otherRecord = await otherBox.ready();
+  };
+  const record = path.join(cut.home, "run/keeper-feed-failure.json");
   await until(() => fs.existsSync(record), "the first feed refusal is recorded");
   assert.equal(readJSON(record).unreachable, false);
-  write(path.join(member.home, "run/test-keeper-clock.json"), encode(11 * 60000));
-  write(path.join(member.home, "run/keeper-check-now"), "");
+  write(path.join(cut.home, "run/test-keeper-clock.json"), encode(11 * 60000));
+  write(path.join(cut.home, "run/keeper-check-now"), "");
   await until(() => readJSON(record).unreachable, "the keeper records prolonged feed loss");
-  const warning = "Member can't reach Kuvo's release feed, so it can't update. Check its internet connection.";
-  const local = await request(second, "GET", "kuvo/update");
-  assert.equal(local.json.last.message, warning);
-  await until(async () => {
-    const answer = await request(first, "GET", "kuvo/computers");
-    return answer.json.computers.find(row => row.name === "Member")?.fleetUpdate?.reason === warning;
-  }, "the connected peer's row names the feed failure");
+  assert.deepEqual(readJSON(record).cause, { kind: "answer", status: 403 });
+  // Running the newest version any of its computers has: up to date, whatever its check says.
+  let seen = {};
+  const last = async () => (seen.last = (await request(cutRecord, "GET", "kuvo/update")).json.last);
+  assert.notEqual((await last())?.result, "failed", JSON.stringify(await last()));
+  // Another computer has a newer version: it can't update, and says why, here and there.
+  const warning = `Kuvo's release feed answered ${isolated} with an error (403), so it can't update yet. It tries again by itself.`;
+  const row = async () => (seen.row = (await request(otherRecord, "GET", "kuvo/computers")).json.computers.find(row => row.name === isolated)?.fleetUpdate);
+  const said = why => () => `${why}: ${JSON.stringify(seen)}`;
+  const warned = async () => (await last())?.message === warning && (await row())?.reason === warning;
+  await switches("0.8.0-beta.2");
+  await until(warned, said("It never said it can't update"), 30000, 100);
+  // That computer goes back: up to date again, by itself.
+  await switches("0.8.0-beta.1");
+  await until(async () => (await last())?.result !== "failed" && (await row())?.reason !== warning,
+    said("It still said it can't update"), 30000, 100);
+  // A newer version again, then its feed answers: the warning goes.
+  await switches("0.8.0-beta.2");
+  await until(warned, said("It never said it can't update again"), 30000, 100);
   reachable = true;
-  write(path.join(member.home, "run/keeper-check-now"), "");
+  write(path.join(cut.home, "run/keeper-check-now"), "");
   await until(() => !fs.existsSync(record), "restoring feed access clears the warning");
-  await until(async () => {
-    const answer = await request(first, "GET", "kuvo/computers");
-    return answer.json.computers.find(row => row.name === "Member")?.fleetUpdate?.reason !== warning;
-  }, "the peer's warning clears");
+  await until(async () => (await row())?.reason !== warning, "the peer's warning clears");
 });
 
 async function referenceMailCodec(t) {
