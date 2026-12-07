@@ -5036,12 +5036,17 @@ async fn remove_project_on_another_computer() {
             let query = format!("directory={}&computer={}", percent_encoding::utf8_percent_encode(folder.to_str().unwrap(), percent_encoding::NON_ALPHANUMERIC), percent_encoding::utf8_percent_encode(&key, percent_encoding::NON_ALPHANUMERIC));
             format!("{route}?{query}")
         };
-        loop {
+        // Wait as the app sees it: Computer 2's row, connected and offering removal from here
+        // (its announcement reaches this computer's file a moment before its view, and a
+        // computer just started offers it only once it can read its conversations).
+        let offers_removal = || async {
             let (_, state) = request(&app, "GET", "kuvo/computers", None, true).await;
-            let announced = fs::read(a.join("run/peer-agents.json")).ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .is_some_and(|peers| peers[&key]["features"].as_array().is_some_and(|features| features.contains(&json!("projects.remove.remote"))));
-            if state["computers"][1]["reach"] == "connected" && announced { break; }
+            state["computers"].as_array().is_some_and(|rows| rows.iter().any(|row| row["key"] == key
+                && row["reach"] == "connected"
+                && row["features"].as_array().is_some_and(|features| features.contains(&json!("projects.remove.remote")))))
+        };
+        while !offers_removal().await {
+            tokio::task::yield_now().await;
         }
         let (status, words) = request(&app, "GET", &path("kuvo/projects/remove", &keep), None, true).await;
         assert_eq!(status, 200, "{words}");
@@ -5096,9 +5101,9 @@ async fn remove_project_on_another_computer() {
         let restarted_at = system_clock();
         let (mut returning, owner) = start_with_trash(&b, Some(&trash)).await;
         loop {
-            let (_, state) = request(&app, "GET", "kuvo/computers", None, true).await;
             let heard = read(&a, "run/peer-agents.json")[&key]["heard"].as_i64().unwrap_or_default();
-            if state["computers"][1]["reach"] == "connected" && heard >= restarted_at { break; }
+            if heard >= restarted_at && offers_removal().await { break; }
+            tokio::task::yield_now().await;
         }
         let (status, words) = request(&app, "GET", &path("kuvo/projects/remove", &later), None, true).await;
         assert_eq!(status, 200, "{words}");

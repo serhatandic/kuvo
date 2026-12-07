@@ -1480,6 +1480,26 @@ mod announced_tests {
         assert!(!no_agents.contains(&"moves.agents"));
     }
 
+    /// A computer just started holds back the reads of its conversations (removing its projects
+    /// from another computer among them) until they're ready: it says it's starting, so the other
+    /// computer doesn't tell you it needs a newer Kuvo. One that doesn't serve them says nothing.
+    #[test]
+    fn conversation_reads_held_back_while_starting_are_said_to_be_starting() {
+        let run = tempfile::tempdir().unwrap();
+        let mut view = Resident::load(run.path().to_owned(), other_computer(), false, None).view;
+        view.served = [crate::memory_read::FEATURE, crate::memory_read::PROJECT_REMOVAL_FEATURE, crate::owner_read::FEATURE].into();
+        let starting = view.features();
+        assert!(starting.contains(&crate::memory_read::STARTING), "{starting:?}");
+        assert!(!starting.contains(&crate::memory_read::PROJECT_REMOVAL_FEATURE));
+        view.conversation_search = true;
+        let ready = view.features();
+        assert!(ready.contains(&crate::memory_read::PROJECT_REMOVAL_FEATURE));
+        assert!(!ready.contains(&crate::memory_read::STARTING));
+        view.served = ["moves"].into();
+        view.conversation_search = false;
+        assert!(!view.features().contains(&crate::memory_read::STARTING));
+    }
+
     #[test]
     fn a_name_no_computer_reads_is_served_but_not_told() {
         let run = tempfile::tempdir().unwrap();

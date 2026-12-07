@@ -306,6 +306,12 @@ impl View {
             .is_some_and(|features| features.iter().any(|name| name == feature))
     }
 
+    /// Whether a computer said it's still starting the reads of its conversations (searching them,
+    /// removing its projects from here): it will offer them shortly, it isn't older.
+    pub fn conversations_starting(&self, key: &ComputerKey) -> bool {
+        self.advertises(key, crate::memory_read::STARTING)
+    }
+
     /// Whether a computer was heard saying what it answers, and `feature` wasn't in it.
     pub fn lacks(&self, key: &ComputerKey, feature: &str) -> bool {
         self.announced
@@ -577,7 +583,12 @@ impl View {
             "line.merged-outputs",
             "data.library-change-copy",
         ]);
+        // (The same for the reads of its conversations: held back while it starts, not missing.)
+        let reads_starting = !self.conversation_search && features.contains(&crate::memory_read::FEATURE);
         features.retain(|name| !gated.iter().any(|(names, _)| names.contains(name)));
+        if reads_starting {
+            features.push(crate::memory_read::STARTING);
+        }
         for (names, ready) in gated {
             if ready {
                 features.extend(names);
