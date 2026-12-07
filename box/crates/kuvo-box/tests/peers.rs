@@ -2607,7 +2607,8 @@ async fn kept_activity_and_notices_keep_their_origin_and_dock_deduplicates_a_bot
         let view = peers.reader().view();
         assert_eq!(serde_json::to_value(view.activity(Some(ROOT_SESSION), None, true, now)).unwrap(), json!({
             "working":0,"asking":0,"sessions":[],"lastSeenSessions":[
-                {"session":SESSION,"title":"Delegated","state":"working","computer":key,"subagent":true,"lastSeen":seen,"provider":"codex-cli"}
+                // (Kept as the other computer said it, codex-cli; shown as its mark.)
+                {"session":SESSION,"title":"Delegated","state":"working","computer":key,"subagent":true,"lastSeen":seen,"provider":"codex"}
             ],
         }));
     }).await.expect("kept views stream immediately");
