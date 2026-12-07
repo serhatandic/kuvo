@@ -7,7 +7,7 @@
 #   test-install.sh <release> <newer release> [<test key's public half>]
 #
 # Each is a folder as scripts/desktop-pc/test-linux-release.sh makes it. Run on Linux, WSL included, as
-# an ordinary user with python3 and curl. Everything happens in a home folder of its own, deleted at
+# an ordinary user with python3, git, curl and the libraries the app needs (libvulkan1). Everything happens in a home folder of its own, deleted at
 # the end; the account's own Kuvo and crontab are never reached.
 set -euo pipefail
 (($# >= 2)) && [[ $(uname -s) == Linux && $(id -u) != 0 ]] || { awk 'NR > 1 && /^set -/ { exit } NR > 1' "$0" >&2; exit 2; }
@@ -126,7 +126,7 @@ PYTHON
 run 1 manifest; said 'This copy of Kuvo is damaged'; nothing_installed; step 'one byte of the signed manifest changed'
 run 1 manifest --server; said 'damaged'; nothing_installed; step 'the same, for a server'
 mkdir "$work/full"
-printf '#!/bin/sh\nprintf "Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/sda1 1000000 950000 50000 95%% /\\n"\n' > "$work/full/df"; chmod +x "$work/full/df"
+printf '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "/dev/sda1 1000000 950000 50000 95%% /"\n' > "$work/full/df"; chmod +x "$work/full/df"
 rm -f "$site/asked"; TOOLS=$work/full run 1 new; said 'MB free in your home folder, and there’s 51 MB'; nothing_installed; [[ ! -e "$site/asked" ]] || fail 'it downloaded all the same'; step 'no space'
 
 echo 'Install, again, update, and an older one refused'

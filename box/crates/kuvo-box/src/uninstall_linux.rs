@@ -67,7 +67,11 @@ fn uninstall(given: Option<Choice>) -> Done<()> {
     if alone {
         problems = places.remove_app_alone().map_err(broke)?.problems;
     } else if let Some(running) = &running {
-        runtime.block_on(running.ask(Some(json!({"choice": choice, "discard": discard}))))?;
+        let mut asked = json!({"choice": choice});
+        if let Some(discard) = discard {
+            asked["discard"] = discard.into();
+        }
+        runtime.block_on(running.ask(Some(asked)))?;
         runtime.block_on(running.until_it_stops())?;
         places.wait_ended(choice, REMOVING).map_err(|error| error.to_string())?;
     } else {

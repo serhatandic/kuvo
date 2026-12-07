@@ -21,7 +21,6 @@ cd "$source/gpui"
 triple=x86_64-unknown-linux-gnu
 if [[ "$target" == linux-arm64 ]]; then
     triple=aarch64-unknown-linux-gnu
-    bash "$windows_base/setup-linux-arm64.sh"
     rustup target add "$triple"
     # Only target crates use the ARM compiler and pkg-config search path.
     # Host build scripts and procedural macros still use the native toolchain.

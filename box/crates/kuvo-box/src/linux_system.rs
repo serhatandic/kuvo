@@ -119,9 +119,9 @@ pub fn lacks_words(lacks: &Lacks, packages: Option<Packages>) -> String {
         Lacks::Newer => "This Linux is too old for Kuvo’s app. It needs Ubuntu 22.04, Debian 12, Fedora 36, or newer.".into(),
         Lacks::Libraries(names) => {
             let list = names.iter().map(|name| format!("  {name}")).collect::<Vec<_>>().join("\n");
-            let few = if names.len() == 1 { "a library" } else { "some libraries" };
+            let (few, them) = if names.len() == 1 { ("a library", "it") } else { ("some libraries", "them") };
             let add = packages.and_then(|packages| names.iter().map(|name| packages.library(name)).collect::<Option<Vec<_>>>().map(|all| packages.add(&all)));
-            let how = add.map_or_else(|| "Add them with your system’s software manager, then run this again.".to_owned(), |add| format!("Add them, then run this again:\n  {add}"));
+            let how = add.map_or_else(|| format!("Add {them} with your system’s software manager, then run this again."), |add| format!("Add {them}, then run this again:\n  {add}"));
             format!("Kuvo’s app needs {few} this computer doesn’t have:\n{list}\n{how}")
         }
     }
