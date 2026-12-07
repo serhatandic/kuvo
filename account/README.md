@@ -243,13 +243,17 @@ The account service returns 202 with accepted/dropped event counts and dropped p
 400 for malformed batches, 413 for oversized batches, and 429 with Retry-After for quotas.
 Each install gets token buckets of 600 events/hour and 5,000/day; each address gets
 6,000/hour and 50,000/day, including rejected events, and may introduce at most 50 new
-install IDs per rolling day. Four batches can deliver concurrently. The address is keyed by a
-random, process-local HMAC, never stored on disk or forwarded. Inactive limiter entries expire
-after a day; maps have hard caps. It sends only the validated payload, with the setup ID as
+install IDs per rolling day. Four batches can deliver concurrently. Rate limits key the full
+address by a random, process-local HMAC, never logged or stored on disk. Inactive limiter entries
+expire after a day; maps have hard caps. It sends only the validated payload, with the setup ID as
 OpenPanel's profile ID, `platform` from `os`, `event_schema_version` from `schema`,
-and a clamped timestamp plus a fixed placeholder address for OpenPanel. Frame names must be
-known Kuvo steps and model names must be in the server's shipped price snapshots: new public
-model names can be dropped until the server is updated. Domain checking follows the
+a clamped timestamp, and a shortened client address (IPv4 `/24`, IPv6 `/48`, or `0.0.0.0` for
+private, loopback, Tailscale `100.64.0.0/10` or unreadable addresses) in `__ip` and `x-client-ip`
+so OpenPanel can work out the country and roughly the region (kept with the events for 30 days; the
+full address never leaves the account service and is never stored). Frame names must be known Kuvo
+steps, and model names must be `other`, on the server's shipped price lists, or a slash-free name
+starting with a known maker's model family (custom providers never carry a model other than
+`other`). Domain checking follows the
 box’s bounded host-label and country-suffix approximation, not a complete public suffix list. No client headers are forwarded.
 A failed upstream returns 503 (the box will retry); as with any partial upstream delivery,
 a retry may repeat events already accepted. The batch delivery deadline is 10 seconds.

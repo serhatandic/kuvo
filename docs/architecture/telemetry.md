@@ -24,13 +24,16 @@ client secret, and OpenPanel itself listens only on the server's private network
   so newly released models known to a box's refreshed price list aren't dropped before the server
   image is rebuilt; `provider: custom` still never carries a model other than `other`;
 - limits each install ID (a token bucket, about 600 events an hour and 5,000 a day) and each
-  source address (in memory only: the address is never logged, stored or passed on), and caps
+  source address (hashed in memory only: the full address is never logged, stored or passed on), and caps
   how many new install IDs one address may start a day, so fake installs can't be minted fast;
   the limits and deployment steps are in [the account README](../../account/README.md#anonymous-analytics);
 - clamps `at` to the last 7 days, so a queue sent late keeps its time and a wrong clock can't
   spread events across years;
-- forwards each event to OpenPanel's Track with `profileId` set to the setup ID and a fixed
-  placeholder client address, so OpenPanel never sees or stores a real IP (no geo);
+- forwards each event to OpenPanel's Track with `profileId` set to the setup ID and a shortened
+  client address (IPv4 `/24` with the last part zeroed, IPv6 `/48`, or `0.0.0.0` for private,
+  loopback, Tailscale `100.64.0.0/10` or unreadable addresses) in `__ip` and `x-client-ip`, used for
+  the country and roughly the region and kept with the events for 30 days; the full address never
+  leaves the account service and is never stored;
 - answers `202` when the batch is taken (even if some events were dropped), `400` when it can't
   be read, `413` when too big, and `429` with `Retry-After` when over a limit. The box counts
   only `200` and `202` as sent and backs off on anything else.

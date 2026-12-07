@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, test } from "node:test";
+import { shortenIp } from "../src/analytics.ts";
 import { call, clock, DAY, deps, HOUR, START, useService } from "./http.ts";
 
 const env = { OPENPANEL_TRACK_URL: "", OPENPANEL_CLIENT_ID: "stub-client", OPENPANEL_CLIENT_SECRET: "stub-secret" };
@@ -38,15 +39,16 @@ const common = { surface: "box", schema: 1, version: "0.8.0-beta.2", os: "macos"
 function event(name = "box_started", properties: Record<string, unknown> = {}, at = START) {
   return { name, at, properties: { ...common, ...properties } };
 }
-function send(events: unknown[], ip?: string) {
+function send(events: unknown[], ip?: string, extraHeaders: Record<string, string> = {}) {
   return call("POST", route, { body: { events, content: marker }, ip, headers: {
     authorization: `Bearer ${marker}`, "user-agent": marker, cookie: marker, "x-client-ip": marker, "x-forwarded-for": marker,
+    ...extraHeaders,
   } });
 }
-const payload = (name: string, properties: Record<string, unknown>, at = START) => ({
+const payload = (name: string, properties: Record<string, unknown>, at = START, ip = "198.51.100.0") => ({
   type: "track", payload: { name, profileId: setup, properties: {
     ...common, ...properties, platform: properties.os ?? common.os, event_schema_version: 1,
-    __timestamp: new Date(at).toISOString(), __ip: "0.0.0.0",
+    __timestamp: new Date(at).toISOString(), __ip: ip,
   } },
 });
 
@@ -100,7 +102,7 @@ test("only catalog values get to OpenPanel, never private content or the source 
     assert.equal(item.path, "/track");
     assert.equal(item.headers["openpanel-client-id"], "stub-client");
     assert.equal(item.headers["openpanel-client-secret"], "stub-secret");
-    assert.equal(item.headers["x-client-ip"], "0.0.0.0");
+    assert.equal(item.headers["x-client-ip"], "198.51.100.0");
     assert.equal(item.headers.cookie, undefined);
     assert.equal(item.headers.authorization, undefined);
   }
@@ -132,6 +134,98 @@ test("model allowlist accepts new maker family names, rejects made-up/slashed na
     payload("turn_finished", { provider: "custom", model: "other" }),
   ];
   assert.deepEqual(delivered.map((v) => v.body), expected);
+});
+
+test("shortens client addresses for country lookup and never forwards or logs full or forged addresses", async () => {
+  // Direct unit checks across every IPv4, IPv6, IPv4-mapped, private, loopback, Tailscale and unreadable shape.
+  const cases: [string, string][] = [
+    ["93.184.216.34", "93.184.216.0"],
+    ["198.51.100.77", "198.51.100.0"],
+    ["::ffff:1.2.3.4", "1.2.3.0"],
+    ["::ffff:93.184.216.34", "93.184.216.0"],
+    ["2001:db8:85a3:1234:5678:8a2e:370:7334", "2001:db8:85a3::"],
+    ["2606:4700:0:abcd::1", "2606:4700::"],
+    ["10.1.2.3", "0.0.0.0"],
+    ["172.16.5.6", "0.0.0.0"],
+    ["172.31.255.254", "0.0.0.0"],
+    ["192.168.1.25", "0.0.0.0"],
+    ["127.0.0.1", "0.0.0.0"],
+    ["0.0.0.0", "0.0.0.0"],
+    ["169.254.1.2", "0.0.0.0"],
+    ["100.64.0.1", "0.0.0.0"],
+    ["100.100.100.100", "0.0.0.0"],
+    ["100.127.255.254", "0.0.0.0"],
+    ["::ffff:127.0.0.1", "0.0.0.0"],
+    ["::ffff:10.0.0.5", "0.0.0.0"],
+    ["::ffff:100.64.1.2", "0.0.0.0"],
+    ["::ffff:192.168.1.5", "0.0.0.0"],
+    ["::1", "0.0.0.0"],
+    ["::", "0.0.0.0"],
+    ["fc00::1", "0.0.0.0"],
+    ["fd7a:115c:a1e0::1", "0.0.0.0"],
+    ["fe80::1", "0.0.0.0"],
+    ["", "0.0.0.0"],
+    ["not-an-ip", "0.0.0.0"],
+    ["999.1.2.3", "0.0.0.0"],
+    ["2001:db8::1%eth0", "0.0.0.0"],
+  ];
+  for (const [input, want] of cases) {
+    assert.equal(shortenIp(input), want, `shortenIp(${JSON.stringify(input)})`);
+  }
+
+  // End-to-end through the HTTP server: forged headers and forged __ip are ignored/dropped,
+  // both __ip and x-client-ip carry the shortened trusted address, and full addresses never leak.
+  const logs: string[] = [];
+  const origLog = console.log;
+  const origWarn = console.warn;
+  const origError = console.error;
+  console.log = (...args: unknown[]) => logs.push(args.map(String).join(" "));
+  console.warn = (...args: unknown[]) => logs.push(args.map(String).join(" "));
+  console.error = (...args: unknown[]) => logs.push(args.map(String).join(" "));
+  try {
+    const forgedHeaders = {
+      "x-forwarded-for": "8.8.8.8",
+      "x-client-ip": "1.1.1.1",
+      "cf-connecting-ip": "4.4.4.4",
+      forwarded: "for=9.9.9.9",
+    };
+    const wireCases: { ip: string; want: string; forbidden: string }[] = [
+      { ip: "93.184.216.34", want: "93.184.216.0", forbidden: "93.184.216.34" },
+      { ip: "2001:db8:85a3:1234:5678:8a2e:370:7334", want: "2001:db8:85a3::", forbidden: "5678:8a2e" },
+      { ip: "::ffff:1.2.3.4", want: "1.2.3.0", forbidden: "1.2.3.4" },
+      { ip: "192.168.1.42", want: "0.0.0.0", forbidden: "192.168.1" },
+      { ip: "127.0.0.2", want: "0.0.0.0", forbidden: "127.0.0.2" },
+      { ip: "100.100.100.100", want: "0.0.0.0", forbidden: "100.100.100" },
+      { ip: "::1", want: "0.0.0.0", forbidden: "::1" },
+    ];
+    for (const { ip, want, forbidden } of wireCases) {
+      delivered = [];
+      const res = await send([event("box_started", { __ip: "8.8.4.4" })], ip, forgedHeaders);
+      assert.equal(res.status, 202, `ip=${ip}`);
+      assert.deepEqual(res.json, { accepted: 1, dropped: 0, dropped_properties: 1 });
+      assert.equal(delivered.length, 1);
+      assert.equal(delivered[0]!.body.payload.properties.__ip, want);
+      assert.equal(delivered[0]!.headers["x-client-ip"], want);
+      const wire = JSON.stringify(delivered);
+      assert.ok(!wire.includes(forbidden), `leaked ${forbidden} in ${wire}`);
+      for (const forged of ["8.8.8.8", "1.1.1.1", "4.4.4.4", "9.9.9.9", "8.8.4.4"]) {
+        assert.ok(!wire.includes(forged), `leaked forged ${forged} in ${wire}`);
+      }
+    }
+
+    // Even when OpenPanel fails (503), the full address is never logged.
+    fail = true;
+    const failed = await send([event("box_started")], "93.184.216.99", forgedHeaders);
+    assert.equal(failed.status, 503);
+    const allLogs = logs.join("\n");
+    for (const full of ["93.184.216.34", "93.184.216.99", "2001:db8:85a3:1234", "1.2.3.4", "192.168.1.42", "100.100.100.100"]) {
+      assert.ok(!allLogs.includes(full), `leaked ${full} in logs: ${allLogs}`);
+    }
+  } finally {
+    console.log = origLog;
+    console.warn = origWarn;
+    console.error = origError;
+  }
 });
 
 test("event times are retained within seven days and clamped outside that window", async () => {
