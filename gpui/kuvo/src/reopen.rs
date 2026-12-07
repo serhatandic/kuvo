@@ -48,9 +48,6 @@ pub struct Placed {
     pub maximized: bool,
     #[serde(default)]
     pub full_screen: bool,
-    /// Out of the way, in the taskbar (known on Windows).
-    #[serde(default)]
-    pub minimized: bool,
 }
 
 impl Placed {
@@ -63,14 +60,7 @@ impl Placed {
             height: at.size.height.into(),
             maximized: matches!(bounds, WindowBounds::Maximized(_)),
             full_screen: matches!(bounds, WindowBounds::Fullscreen(_)),
-            minimized: false,
         }
-    }
-
-    /// The same behind the others: a window that opens filling the screen takes it. It fills it again once
-    /// somebody comes to it.
-    pub fn behind(self) -> Self {
-        Self { maximized: false, full_screen: false, ..self }
     }
 
     /// As a window is opened there; none where that isn't a place (a file that was changed).
@@ -157,80 +147,6 @@ pub fn came_back() {
 fn forget(file: &Path, at: u64) {
     if fs::read(file).ok().and_then(|bytes| serde_json::from_slice::<Reopened>(&bytes).ok()).is_some_and(|noted| noted.at == at) {
         let _ = fs::remove_file(file);
-    }
-}
-
-/// Whether the app can come back while something else is in front, without taking the keyboard from it. On
-/// Windows it says itself that it stays behind. On Linux the desktop decides, and most give it to a window
-/// that opens: so there only where nobody uses the computer, as far as the desktop says (GNOME and KDE do).
-pub fn comes_back_quietly() -> bool {
-    if !cfg!(target_os = "linux") {
-        return true;
-    }
-    [
-        ("org.gnome.Mutter.IdleMonitor", "/org/gnome/Mutter/IdleMonitor/Core", "org.gnome.Mutter.IdleMonitor.GetIdletime"),
-        ("org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver.GetSessionIdleTime"),
-    ]
-    .into_iter()
-    .filter_map(|(who, at, asked)| {
-        let said = Command::new("dbus-send").args(["--session", "--print-reply=literal", "--reply-timeout=1000"]).arg(format!("--dest={who}")).args([at, asked]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-        idle(&String::from_utf8_lossy(&said.stdout)).filter(|_| said.status.success())
-    })
-    .any(|idle| idle >= crate::home::QUIET)
-}
-
-/// How long nobody used the computer, as `dbus-send` prints it: a number's kind, and the milliseconds.
-fn idle(said: &str) -> Option<Duration> {
-    said.split_whitespace().last()?.parse().ok().map(Duration::from_millis)
-}
-
-/// Whether `window` is the one that's used now. On Windows as the system says it: what the window heard of
-/// itself last may be older.
-pub fn is_in_front(window: &gpui::Window) -> bool {
-    #[cfg(windows)]
-    // SAFETY: only asks which window is in front.
-    if handle(window).is_some_and(|window| unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } != window) {
-        return false;
-    }
-    window.is_window_active()
-}
-
-/// Whether `window` is out of the way, in the taskbar.
-#[cfg(windows)]
-pub fn is_minimized(window: &gpui::Window) -> bool {
-    // SAFETY: asked of this app's own open window.
-    handle(window).is_some_and(|window| unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(window) } != 0)
-}
-
-#[cfg(not(windows))]
-pub fn is_minimized(_: &gpui::Window) -> bool {
-    false
-}
-
-/// Puts a window that just opened behind the others, or in the taskbar where it was there.
-#[cfg(windows)]
-pub fn put_behind(window: &gpui::Window, minimized: bool) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BOTTOM, SW_SHOWMINNOACTIVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindowAsync};
-    let Some(window) = handle(window) else { return };
-    // SAFETY: this app's own open window, only put behind others: it's neither moved nor activated.
-    unsafe {
-        if minimized {
-            ShowWindowAsync(window, SW_SHOWMINNOACTIVE);
-        } else {
-            SetWindowPos(window, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
-        }
-    }
-}
-
-#[cfg(not(windows))]
-pub fn put_behind(_: &gpui::Window, _: bool) {}
-
-#[cfg(windows)]
-fn handle(window: &gpui::Window) -> Option<windows_sys::Win32::Foundation::HWND> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
-        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as _),
-        _ => None,
     }
 }
 
@@ -377,7 +293,7 @@ mod tests {
     fn what_an_app_notes_as_it_goes_is_there_until_the_one_that_came_back_stays() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join(FILE);
-        let place = Placed { x: 40., y: 60., width: 1200., height: 800., maximized: true, full_screen: false, minimized: false };
+        let place = Placed { x: 40., y: 60., width: 1200., height: 800., maximized: true, full_screen: false };
         let mut noted = Reopened::new("0.8.1", false, Some(place));
         noted.written.insert("ses_1".into(), Written { words: "half a thought".into(), files: vec!["/a/picture.png".into()] });
         noted.note(folder.path()).unwrap();
@@ -401,15 +317,8 @@ mod tests {
     }
 
     #[test]
-    fn what_a_desktop_says_of_its_use_is_read() {
-        assert_eq!(idle("   uint64 61234\n"), Some(Duration::from_millis(61_234)));
-        assert_eq!(idle(""), None);
-        assert_eq!(idle("Error org.freedesktop.DBus.Error.ServiceUnknown"), None);
-    }
-
-    #[test]
     fn a_window_is_put_only_where_one_can_be() {
-        let place = Placed { x: 40., y: 60., width: 1200., height: 800., maximized: true, full_screen: false, minimized: false };
+        let place = Placed { x: 40., y: 60., width: 1200., height: 800., maximized: true, full_screen: false };
         assert!(matches!(place.bounds(), Some(WindowBounds::Maximized(_))));
         assert_eq!(Placed { width: f32::NAN, ..place }.bounds(), None);
         assert_eq!(Placed { x: 1e9, ..place }.bounds(), None);

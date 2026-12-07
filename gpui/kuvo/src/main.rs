@@ -158,9 +158,9 @@ fn main() {
         })
         .detach();
         let bounds = Bounds::centered(None, size(px(1240.), px(820.)), cx);
-        // (One that restarted is where it was, and in front only if it was.)
+        // (One that restarted is where it was, and asks for the front only if it was there.)
         let front = reopened.as_ref().is_none_or(|reopened| reopened.front);
-        let placed = reopened.as_ref().and_then(|reopened| if front { reopened.placed } else { reopened.placed.map(kuvo::reopen::Placed::behind) }?.bounds());
+        let placed = reopened.as_ref().and_then(|reopened| reopened.placed?.bounds());
         let options = WindowOptions {
             focus: front,
             // GPUI owns the custom title bar's hit testing, including double clicks on controls.
@@ -189,10 +189,6 @@ fn main() {
             // This computer's Kuvo, set up where it isn't yet, then the app.
             let opens = opens();
             cx.open_window(options, |window, cx| {
-                // (At once: it's shown already.)
-                if !front {
-                    kuvo::reopen::put_behind(window, reopened.as_ref().and_then(|reopened| reopened.placed).is_some_and(|placed| placed.minimized));
-                }
                 Theme::init(kuvo::yours::appearance(Appearance::of(window), cx), cx);
                 kuvo::yours::follow_system(window);
                 cx.new(|cx| Launch::new(opens, true, window, cx))

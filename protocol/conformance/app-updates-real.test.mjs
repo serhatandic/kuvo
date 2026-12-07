@@ -51,7 +51,6 @@ public static class W {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr w, IntPtr d, uint f);
-  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr w);
 }
 '@
 [W]::SetProcessDPIAware() | Out-Null
@@ -65,7 +64,7 @@ if ($env:ITS_FILE) {
   [W]::PrintWindow($w, $d, 2) | Out-Null
   $g.ReleaseHdc($d); $g.Dispose(); $b.Save($env:ITS_FILE)
 }
-ConvertTo-Json -Compress @{ x = $r.L; y = $r.T; width = $r.Rr - $r.L; height = $r.B - $r.T; front = ([W]::GetForegroundWindow() -eq $w); maximized = [W]::IsZoomed($w) }`, { ITS_PID: String(pid), ITS_FILE: file ?? "" }));
+ConvertTo-Json -Compress @{ x = $r.L; y = $r.T; width = $r.Rr - $r.L; height = $r.B - $r.T; front = ([W]::GetForegroundWindow() -eq $w) }`, { ITS_PID: String(pid), ITS_FILE: file ?? "" }));
   }
   const x = (command, ...args) => { try { return execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { return ""; } };
   for (const id of new Set(x("xwininfo", "-root", "-tree").match(/0x[0-9a-f]+/g) ?? [])) {
@@ -124,6 +123,13 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 test("from an app that can't restart itself to one that does, one that doesn't open, and the next", { skip, timeout: 30 * 60_000 }, async t => {
   const pc = await withApps(t, process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN ? { binary: boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN) } : {});
   const mark = what => t.diagnostic(`${new Date().toISOString()} ${what}`);
+  // (Where this account has a Kuvo of its own, its entry in Installed apps is left alone.)
+  const entry = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\run.kuvo.code";
+  if (windows) {
+    assert.equal(powershell(`Test-Path '${entry}'`).trim(), "False", "this account has a Kuvo installed");
+    t.after(() => powershell(`Remove-Item '${entry}' -Recurse -ErrorAction SilentlyContinue`));
+    powershell(`New-Item '${entry}' -Force | Out-Null; Set-ItemProperty '${entry}' InstallLocation $env:ITS_FOLDER; Set-ItemProperty '${entry}' DisplayVersion '${released}'`, { ITS_FOLDER: pc.app.folder });
+  }
   pc.launch();
   const old = await pc.opens(released);
   mark(`${released} is open`);
@@ -160,6 +166,7 @@ test("from an app that can't restart itself to one that does, one that doesn't o
   one = await pc.opens(second);
   mark(`it restarted into ${second}`);
   await settled(pc, `${second} says that it's open`);
+  if (windows) assert.equal(powershell(`(Get-ItemProperty '${entry}').DisplayVersion`).trim(), second, "Installed apps says its version");
   const after = look(one.pid);
   mark(`its window: ${JSON.stringify(before)}, then ${JSON.stringify(after)}`);
   for (const side of ["x", "y", "width", "height"]) assert.ok(Math.abs(before[side] - after[side]) <= 2, `its window is where it was: ${JSON.stringify([before, after])}`);
@@ -203,89 +210,4 @@ test("from an app that can't restart itself to one that does, one that doesn't o
   one = await pc.opens(second);
   await pause(5000);
   pc.shot(one, "4-lacks");
-});
-
-/** A window of the test's own in front of everything, which notes every tenth of a second whose window is
- *  in front and which of the two is above; Kuvo's, process `pid`, is maximized first. */
-async function inFront(t, pid, folder) {
-  const noted = path.join(folder, "front.log"), ready = path.join(folder, "front.ready");
-  const child = spawn("powershell.exe", ["-NoProfile", "-STA", "-Command", `
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type @'
-using System; using System.Text; using System.Runtime.InteropServices;
-public static class F {
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w, int how);
-  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr w, out uint id);
-  [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
-  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr w, uint which);
-  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr w, StringBuilder text, int most);
-  public static uint Of(IntPtr w) { uint id; GetWindowThreadProcessId(w, out id); return id; }
-  // The process whose visible window called Kuvo is above this one; 0 for none.
-  public static uint Covered(IntPtr own) {
-    for (var w = GetWindow(own, 3); w != IntPtr.Zero; w = GetWindow(w, 3)) {
-      var text = new StringBuilder(64); GetWindowText(w, text, 64);
-      if (IsWindowVisible(w) && text.ToString() == "Kuvo") return Of(w);
-    }
-    return 0;
-  }
-}
-'@
-[F]::ShowWindow((Get-Process -Id ${pid}).MainWindowHandle, 3) | Out-Null
-Start-Sleep 2
-$form = New-Object Windows.Forms.Form -Property @{ Text = 'In front'; Width = 900; Height = 600; StartPosition = 'CenterScreen' }
-$timer = New-Object Windows.Forms.Timer -Property @{ Interval = 100 }
-$script:began = $false
-$timer.Add_Tick({
-  if (!$script:began) {
-    # (A key press, so Windows lets this one come to the front.)
-    [F]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [F]::SetForegroundWindow($form.Handle) | Out-Null; [F]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
-    if ([F]::GetForegroundWindow() -eq $form.Handle) { $script:began = $true; Set-Content -LiteralPath $env:ITS_READY 'ready' }
-    return
-  }
-  $front = [F]::GetForegroundWindow()
-  $covered = [F]::Covered($form.Handle)
-  if ($front -ne $form.Handle -or $covered) { Add-Content -LiteralPath $env:ITS_LOG "$(Get-Date -Format o) in front: $(if ($front -eq $form.Handle) { 'the test' } else { "process $([F]::Of($front))" }), covered by $covered" }
-})
-$timer.Start()
-[Windows.Forms.Application]::Run($form)`], { env: { ...process.env, ITS_LOG: noted, ITS_READY: ready }, stdio: ["ignore", "ignore", "inherit"] });
-  t.after(() => child.kill());
-  await until(() => fs.existsSync(ready), "the test's window comes to the front", 30000, 200);
-  return { pid: child.pid, taken: () => fs.existsSync(noted) ? fs.readFileSync(noted, "utf8").trim() : "", close: () => child.kill() };
-}
-
-test("behind another window it restarts at once, stays behind, and fills the screen again once somebody comes to it; Installed apps says its version", { skip: skip || (windows ? false : "Linux: the desktop decides, so it waits."), timeout: 15 * 60_000 }, async t => {
-  const pc = await withApps(t, { version: first });
-  // (Where this account has a Kuvo of its own, its entry is left alone.)
-  const entry = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\run.kuvo.code";
-  assert.equal(powershell(`Test-Path '${entry}'`).trim(), "False", "this account has a Kuvo installed");
-  t.after(() => powershell(`Remove-Item '${entry}' -Recurse -ErrorAction SilentlyContinue`));
-  powershell(`New-Item '${entry}' -Force | Out-Null; Set-ItemProperty '${entry}' InstallLocation $env:ITS_FOLDER; Set-ItemProperty '${entry}' DisplayVersion '${first}'`, { ITS_FOLDER: pc.app.folder });
-  pc.launch();
-  let one = await pc.opens(first);
-  let box = await pc.on(first);
-  await until(async () => pc.app.journal().open?.version === first, () => pc.log(), 30000);
-  const front = await inFront(t, one.pid, path.dirname(pc.home));
-  assert.deepEqual([look(one.pid).maximized, look(one.pid).front], [true, false]);
-  pc.offer(second);
-  pc.look();
-  box = await pc.on(second);
-  await pc.becomes(second);
-  const switched = Date.now();
-  t.diagnostic(`${new Date().toISOString()} switched; process ${one.pid} is ${first}`);
-  one = await pc.opens(second);
-  t.diagnostic(`${new Date().toISOString()} process ${one.pid} is ${second}`);
-  t.diagnostic(`it restarted ${Math.round((Date.now() - switched) / 1000)} s after the switch`);
-  await settled(pc, `${second} says that it's open`);
-  await pause(3000);
-  assert.equal(front.taken(), "", "the window in front stays there, and nothing covers it");
-  assert.equal(look(one.pid).front, false);
-  assert.equal(powershell(`(Get-ItemProperty '${entry}').DisplayVersion`).trim(), second);
-  assert.ok(box);
-  // Somebody comes to it.
-  front.close();
-  pc.launch();
-  await until(() => { const at = look(one.pid); return at?.front && at.maximized; }, () => `it fills the screen again: ${JSON.stringify(look(one.pid))}`, 30000, 500);
 });

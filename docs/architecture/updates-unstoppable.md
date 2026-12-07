@@ -194,11 +194,7 @@ as one that came with a setup.
 3. *Restart.* The open app restarts at a quiet moment: it isn't in front, or
    nobody used it for a minute; no sheet or file picker is open; nothing is
    written, attached or being sent. It comes back in its place with the same
-   conversation, and to the front only if it was there: behind the others on
-   Windows. On Linux the desktop gives the keyboard to a window that opens, so an
-   app that's behind others restarts only once nobody has used the computer for a
-   minute, which GNOME and KDE say; elsewhere it waits until it's in front and
-   unused, or closed. Settings › Updates offers
+   conversation; whether it comes to the front is up to the system. Settings › Updates offers
    Restart for as long as a version waits: what's written in conversations comes
    back with the app, and it asks first where something else would be lost. What
    comes back stays noted until the new version proved itself, so the one before

@@ -280,18 +280,6 @@ impl Home {
         if let Some(reopened) = &restarts.reopened {
             self.workspace().clone().update(cx, |workspace, cx| workspace.written_before(reopened.written.clone(), cx));
         }
-        // (It was behind the others, and is again: it fills the screen once somebody comes to it.)
-        if let Some(reopened) = restarts.reopened.as_ref().filter(|reopened| !reopened.front)
-            && let Some(placed) = reopened.placed
-        {
-            let mut fills = placed.maximized || placed.full_screen;
-            let comes = cx.observe_window_activation(window, move |_, window, _| {
-                if window.is_window_active() && std::mem::take(&mut fills) {
-                    if placed.full_screen { window.toggle_fullscreen() } else { window.zoom_window() }
-                }
-            });
-            self._restart_follows.push(comes);
-        }
         let tried = restarts.reopened.map(|reopened| reopened.into);
         let used = self.used.clone();
         let keys = cx.observe_keystrokes(move |_, _, _, cx| used.set(cx.background_executor().now()));
@@ -313,15 +301,10 @@ impl Home {
             let mut pointer = None;
             loop {
                 cx.background_executor().timer(QUIET_LOOKS).await;
-                // (Asked beside the window: it may take a moment.)
-                let behind = this.update_in(cx, |_, window, _| !crate::reopen::is_in_front(window)).unwrap_or(false);
-                if behind && !cx.background_spawn(async { crate::reopen::comes_back_quietly() }).await {
-                    continue;
-                }
                 let goes_on = this.update_in(cx, |this, window, cx| {
                     // (The pointer that moved was somebody's; where it rests is nobody's.)
                     let at = window.mouse_position();
-                    if pointer.replace(at).is_some_and(|before| before != at) && crate::reopen::is_in_front(window) {
+                    if pointer.replace(at).is_some_and(|before| before != at) && window.is_window_active() {
                         this.used.set(cx.background_executor().now());
                     }
                     !(this.is_quiet(window, cx) && this.restart(window, cx))
@@ -336,7 +319,7 @@ impl Home {
     /// Whether the app can go and come back with nobody noticing: it isn't in front, or wasn't used for a
     /// minute; nothing asks for an answer; and nothing is written that isn't sent, or on its way.
     pub fn is_quiet(&self, window: &Window, cx: &App) -> bool {
-        let unused = !crate::reopen::is_in_front(window) || cx.background_executor().now().duration_since(self.used.get()) >= QUIET;
+        let unused = !window.is_window_active() || cx.background_executor().now().duration_since(self.used.get()) >= QUIET;
         unused && !crate::overlay::is_shown() && !cx.has_active_drag() && !crate::composer::anything_unsent(window, cx) && !kuvo_ui::text_field::anything_written(cx)
     }
 
@@ -344,8 +327,7 @@ impl Home {
     fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(restarts) = cx.try_global::<crate::reopen::Restarts>().cloned() else { return false };
         let Some(into) = crate::updates::Updates::get(cx).and_then(|updates| updates.read(cx).facts().ready.clone()) else { return false };
-        let placed = crate::reopen::Placed { minimized: crate::reopen::is_minimized(window), ..crate::reopen::Placed::of(window.window_bounds()) };
-        let mut noted = crate::reopen::Reopened::new(into, crate::reopen::is_in_front(window), Some(placed));
+        let mut noted = crate::reopen::Reopened::new(into, window.is_window_active(), Some(crate::reopen::Placed::of(window.window_bounds())));
         noted.written = self.workspace().read(cx).written(cx);
         match (restarts.go)(&noted, cx) {
             Ok(()) => true,
