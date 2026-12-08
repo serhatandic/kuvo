@@ -2097,10 +2097,12 @@ impl Driver {
             }
             None
         } else {
-            match self.target(lane).await {
-                Ok(engine) if engine.ready().await.is_ok() => Some(engine),
-                _ => {
-                    send(&self.relay, view, key, refused(&self.no_engine(view))).await;
+            // (A computer that has just started may not have its coding agents yet: an offer
+            // waits for them as the check before it does, rather than be refused.)
+            match self.ready_target(lane, Instant::now() + Duration::from_secs(20)).await {
+                Some(engine) => Some(engine),
+                None => {
+                    send(&self.relay, view, key, refused(&self.not_running(view, lane))).await;
                     return Ok(());
                 }
             }
@@ -3014,28 +3016,8 @@ impl Driver {
         let place = local_place(self.run_dir(), view);
         let deadline = Instant::now() + Duration::from_secs(20);
         let lane = given["lane"] == true;
-        let unavailable = || {
-            if lane {
-                format!("The coding agents on {place} aren’t running. Try again once they are.")
-            } else {
-                self.no_engine(view)
-            }
-        };
-        let engine = tokio::time::timeout_at(deadline, async {
-            let mut reader = self.reader.clone();
-            while lane && self.agents.get().is_none()
-                && reader.view().agent_moves_starting()
-            {
-                reader.changed().await.map_err(|_| kuvo_engine::MoveEngineError::Unavailable)?;
-            }
-            let engine = self.target(lane).await?;
-            engine.ready().await?;
-            Ok::<_, kuvo_engine::MoveEngineError>(engine)
-        })
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .ok_or_else(unavailable)?;
+        let unavailable = || self.not_running(view, lane);
+        let engine = self.ready_target(lane, deadline).await.ok_or_else(unavailable)?;
         let Some(model) = model(given) else {
             return Ok(None);
         };
@@ -3065,6 +3047,36 @@ impl Driver {
             // The old engine's sign-in probe has always been advisory.
             _ if !lane => Ok(None),
             _ => Err(unavailable()),
+        }
+    }
+
+    /// Where its conversations go here, once ready: while this computer's coding agents are still
+    /// starting, waited for until `deadline`.
+    async fn ready_target(&self, lane: bool, deadline: Instant) -> Option<Session> {
+        tokio::time::timeout_at(deadline, async {
+            let mut reader = self.reader.clone();
+            while lane && self.agents.get().is_none()
+                && reader.view().agent_moves_starting()
+            {
+                reader.changed().await.map_err(|_| kuvo_engine::MoveEngineError::Unavailable)?;
+            }
+            let engine = self.target(lane).await?;
+            engine.ready().await?;
+            Ok::<_, kuvo_engine::MoveEngineError>(engine)
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+    }
+
+    /// Why a conversation can't come here now: its coding agents (or, for an older offer, the
+    /// engine) aren't running.
+    fn not_running(&self, view: &View, lane: bool) -> String {
+        if lane {
+            let place = local_place(self.run_dir(), view);
+            format!("The coding agents on {place} aren’t running. Try again once they are.")
+        } else {
+            self.no_engine(view)
         }
     }
 

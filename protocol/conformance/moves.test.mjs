@@ -1886,7 +1886,8 @@ test("a second computer cannot take over a held incoming move", {
   const hash = "A".repeat(43);
   const offer = { op: "offer", id, generation: 1, hash, kind: "chat", thing: session, name: "Notes",
     size: 30000, safeSwitch: true, twoComputers: true, lane: true };
-  assert.equal((await ask({ ...offer, from: member.key })).op, "ready");
+  const first = await ask({ ...offer, from: member.key });
+  assert.equal(first.op, "ready", JSON.stringify(first));
   const journal = path.join(here.home, "run/moves", id + ".json");
   for (const conflicting of [id, next]) {
     const response = await other({ ...offer, id: conflicting, from: spare.key });
