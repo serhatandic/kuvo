@@ -575,6 +575,19 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "composer5269-bot-notice", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_notice) },
     Screen { slug: "composer5381-bot-no-context", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_no_context) },
     // #949: a failed step, closed (one short line) and opened (all it said).
+    // #5631: a conversation at its agent's usage limit: three waiting (one from another agent), none
+    // waiting, waiting for you (an account that can cost money; a gone folder), after it went on, a
+    // narrow window, and the row opened to the agent's own words.
+    Screen { slug: "limit5631-waiting", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-alone", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-you", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-folder", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-went", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-narrow", width: 600., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-opened", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(limit_opened) },
+    Screen { slug: "from5631-waiting", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "failed5631-run", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "failed5631-run-open", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(failed_run_open) },
     Screen { slug: "conversation-failed-step", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "conversation-failed-step-open", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_fail_a", 1), ("msg_fail_b", 0)], search: None, walks: 0, attach: &[], panel: None },
     // #950: a subagent under its session, opened: its model and approval said, no choice; one that takes no messages.
@@ -4622,6 +4635,20 @@ fn stage_message_lines(stand_in: &StandIn) {
 }
 
 /// The messages from other agents in view, the longer one opened.
+/// The usage limit's row opened to the agent's own words (#5631).
+fn limit_opened(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(view) = workspace.conversation() {
+        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Group("limit-msg_lim_i".to_owned()), cx));
+    }
+}
+
+/// The run of failed reads opened to each read and why it failed (#5631).
+fn failed_run_open(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(view) = workspace.conversation() {
+        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Group("failed-msg_run_a#1".to_owned()), cx));
+    }
+}
+
 fn agent_letters(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(view) = workspace.conversation() {
         view.update(cx, |view, cx| {
@@ -5354,6 +5381,33 @@ fn main() -> anyhow::Result<()> {
                 stand_in.add_message("ses_dark", serde_json::json!({ "type": "assistant", "id": "msg_limit_a", "time": { "created": NOW - 59_000., "completed": NOW - 58_000. }, "agent": "build", "finish": "error",
                     "content": [{ "type": "text", "text": "Added the sliding-window limiter keyed by API token. Next up is the integration test for burst traffic." }],
                     "error": { "name": "APIError", "data": { "message": "Claude usage limit reached. Your limit will reset at 5pm." } } }));
+            }
+            // #5631: a conversation at its agent's usage limit, three messages waiting (one from
+            // another agent), as today (`-today`) and in each draft; another agent's message for the
+            // next step; and failed reads one after another.
+            if let Some(state) = screen.slug.strip_prefix("limit5631-") {
+                stand_in.usage_limit("ses_dark", state, NOW);
+            }
+            if screen.slug.starts_with("from5631-") {
+                stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_from_u", "time": { "created": NOW - 60_000. }, "text": "Wait for the build, then check the toggle." }));
+                stand_in.add_message("ses_dark", serde_json::json!({ "type": "assistant", "id": "msg_from_a", "time": { "created": NOW - 59_000., "completed": NOW - 58_000. }, "agent": "build", "finish": "stop",
+                    "content": [{ "type": "text", "text": "The build passed; checking the toggle now." }] }));
+                stand_in.set_queue("ses_dark", vec![
+                    serde_json::json!({ "id": "msg_from_w", "words": "Heads up: I'm changing the same Theme.tsx in my session. Leave the toggle's markup to me and do only the tokens.", "files": [], "from": "Kuvo Foreman", "fromSession": "ses_signup", "on": "engine", "delivery": "steer", "held": false, "shownIn": "conversation" }),
+                ]);
+            }
+            if screen.slug.starts_with("failed5631-") {
+                let failed = |id: &str, file: &str| serde_json::json!({ "type": "tool", "id": id, "name": "read", "state": { "status": "error", "input": { "filePath": file }, "error": { "type": "tool", "message": "Tool execution failed" } },
+                    "failure": { "line": "Read 1 file · failed", "reason": "failed", "error": "Tool execution failed: the file is outside the folders this session may read." } });
+                let files = ["src/theme/tokens.ts", "src/theme/dark.ts", "src/settings/Theme.tsx", "src/settings/Page.tsx", "src/ui/Toggle.tsx", "src/ui/colors.ts"];
+                let mut content = vec![serde_json::json!({ "type": "text", "text": "Reading the theme and settings files." })];
+                content.extend(files.iter().enumerate().map(|(n, file)| failed(&format!("t_run{n}"), &format!("/Users/sam/Projects/website/{file}"))));
+                content.push(serde_json::json!({ "type": "text", "text": "None of these could be read; I'll ask for access to the folder." }));
+                stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_run_u", "time": { "created": NOW - 60_000. }, "text": "Move the settings page onto the dark mode tokens." }));
+                stand_in.add_message("ses_dark", serde_json::json!({ "type": "assistant", "id": "msg_run_a", "time": { "created": NOW - 59_000., "completed": NOW - 50_000. }, "agent": "build", "finish": "stop",
+                    "metadata": { "kuvo": { "stepGroups": [{ "key": "msg_run_a#1", "parts": [1, 2, 3, 4, 5, 6], "line": "Read 6 files", "done": "Read 6 files",
+                        "failed": [{ "key": "msg_run_a#1", "line": "Read 6 files", "parts": [1, 2, 3, 4, 5, 6] }] }] } },
+                    "content": content }));
             }
             if screen.slug.starts_with("conversation-failed-step") {
                 let refused = "Blocked: sleep 240 followed by: cd /Users/sam/Projects/website scripts/build.sh status tail -3 /private/tmp/claude-501/-Users-sam-Projects-website/28e29ba5/tasks/bcj6wfy9b.output. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.";

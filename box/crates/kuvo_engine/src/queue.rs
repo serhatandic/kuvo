@@ -81,6 +81,13 @@ pub(crate) struct Queue {
     limit_stop: Option<LimitStop>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     inbox_moved: Vec<String>,
+    /// Tries made without a known reset (each a limit's `checkAt`) that ended at the limit again,
+    /// for the next stop's wait; none after a turn that went through.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    probes: u32,
+    /// What waited at a limit wasn't sent when it reset, and waits for the person instead.
+    #[serde(default, rename = "waitsForYou", skip_serializing_if = "Option::is_none")]
+    waits_for_you: Option<WaitsForYou>,
     format_version: u64,
     #[serde(flatten)]
     handoffs: handoff::Handoffs,
@@ -99,6 +106,41 @@ struct LimitStop {
     model_scoped: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     releasing: bool,
+    /// The conversation's account (`providerID`) and model when it stopped: another account, or
+    /// another model for a model's own limit, isn't held by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    /// The account or plan, as Usage names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
+    /// An account that may cost money to try (paid, with extra usage, or one Usage doesn't read):
+    /// without a known reset, nothing is tried by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pays: bool,
+    /// Tries made before this stop without a known reset.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    tries: u32,
+}
+
+/// Why messages that waited at a limit wait for the person once it reset.
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum WaitReason {
+    /// The conversation's folder is gone.
+    Folder,
+    /// The oldest waited longer than `limit::OLD`.
+    Old,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+struct WaitsForYou {
+    reason: WaitReason,
+    since: u64,
+    /// The account it stopped at, as Usage named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -474,6 +516,9 @@ impl QueueStore {
             return Ok(true);
         }
         let arriving = current.arriving(&prompt.id);
+        // At a limit, what's sent waits behind the rest, the person's too, unless sent now: a try
+        // would only end at the limit again.
+        let limited = current.holds_sends(disk::now()) && !prompt.send_now;
         if !current.paused
             && !current
                 .limit_stop
@@ -485,6 +530,7 @@ impl QueueStore {
         }
         if prompt.delivery == Delivery::Steer
             && !arriving
+            && !limited
             && current.inbox_moved.is_empty()
             && !current
                 .limit_stop
@@ -497,6 +543,10 @@ impl QueueStore {
         if arriving {
             prompt.delivery = Delivery::Queue;
             prompt.send_now = false;
+        }
+        // (Held for the limit, it waits its turn over the composer, not for a step under way.)
+        if limited {
+            prompt.delivery = Delivery::Queue;
         }
         self.save_waiting(&prompt).await?;
         let waiting = Waiting {
@@ -552,7 +602,27 @@ impl QueueStore {
 }
 
 impl Queue {
-    pub(crate) fn has_limit_stop(&self) -> bool { self.limit_stop.is_some() }
+    /// Held at a limit, or after one for the person: nothing that waits goes by itself.
+    pub(crate) fn has_limit_stop(&self) -> bool { self.limit_stop.is_some() || self.waits_for_you.is_some() }
+
+    /// Held at a usage limit that hasn't reset: what's sent waits with the rest, in order.
+    fn holds_sends(&self, now: u64) -> bool {
+        self.paused
+            && self.user_paused != Some(true)
+            && (self.waits_for_you.is_some()
+                || self.limit_stop.as_ref().is_some_and(|stop| !stop.releasing && !stop.due(now)))
+    }
+
+    /// The account a usage limit held it at, as Usage named it.
+    pub(crate) fn limit_account(&self) -> Option<&str> {
+        self.limit_stop.as_ref().and_then(|stop| stop.account.as_deref())
+            .or_else(|| self.waits_for_you.as_ref().and_then(|wait| wait.account.as_deref()))
+    }
+
+    /// Paused by the person (Stop), not by a limit.
+    pub(crate) fn stopped_by_you(&self) -> bool {
+        self.paused && self.user_paused == Some(true)
+    }
 
     pub(crate) fn is_paused(&self) -> bool {
         self.paused
@@ -565,6 +635,9 @@ impl Queue {
                 .as_str()
                 .map_or_else(String::new, |line| format!(" {line}"));
             return format!("Your message is queued for that conversation.{line} {returns}");
+        }
+        if let Some(wait) = &self.waits_for_you {
+            return format!("That conversation stopped. {} Your message waits there. {returns}", limit::waits_line(wait.reason));
         }
         if let Some(limit) = &self.limit_stop {
             let until = if limit.due(disk::now()) {
@@ -603,6 +676,8 @@ impl Queue {
             || self.resumed.is_some()
             || self.resumed_limit_at.is_some()
             || self.limit_stop.is_some()
+            || self.waits_for_you.is_some()
+            || self.probes > 0
             || !self.arriving.is_empty()
             || !self.inbox_moved.is_empty()
             || !self.handoffs.is_empty()
@@ -666,6 +741,14 @@ impl Queue {
         if self.paused {
             if let Some(line) = self.limit_line(home) {
                 value["line"] = json!(line);
+            }
+            if let Some(stop) = self.limit_stop.as_ref().filter(|stop| !stop.releasing && !stop.due(disk::now())) {
+                value["limit"] = limit::shown(home, stop);
+            }
+            if let Some(wait) = &self.waits_for_you {
+                value["line"] = json!(limit::waits_line(wait.reason));
+                value["waitsForYou"] = json!({ "reason": wait.reason, "since": wait.since,
+                    "said": limit::said(home, wait.account.as_deref(), limit::Status::You(Some(wait.reason)), disk::now()) });
             }
         } else if !self.waiting.is_empty() {
             if !self.inbox_moved.is_empty() {
@@ -797,7 +880,17 @@ impl Queue {
         self.limit_stop = None;
         self.user_paused = None;
         self.arriving.clear();
+        // (The person asked: what waited for them goes, and a later stop starts its tries over.)
+        self.waits_for_you = None;
+        self.probes = 0;
     }
+}
+
+/// The conversation another agent's message came from (its address), as its parts name it, or its
+/// first line where it has none kept.
+fn sender(text: &str, metadata: Option<&Value>) -> Option<String> {
+    let parts = crate::parts::message_parts(text, metadata)?;
+    parts.pointer("/mail/session").and_then(Value::as_str).filter(|session| session.starts_with("ses_")).map(str::to_owned)
 }
 
 /// Whether a message is the box's news of the conversation's sessions (`kuvo.note.sessions`).
@@ -858,6 +951,9 @@ async fn with_items(
             if waiting.revision > 0 {
                 item["revision"] = json!(waiting.revision);
             }
+            if let Some(sender) = payload.as_ref().and_then(|message| sender(&message.text, message.metadata.as_ref())) {
+                item["fromSession"] = json!(sender);
+            }
             actions::item(&mut item);
             if let Some(message) = &payload {
                 item["attachments"] = crate::parts::message_files(&kuvo_store::message_files::Kept::of_home(&engine.home), &message.text, &message.files, message.metadata.as_ref()).await;
@@ -881,6 +977,9 @@ async fn with_items(
                 "from": from, "on": "engine", "delivery": item.delivery, "held": held });
             if item.revision > 0 {
                 row["revision"] = json!(item.revision);
+            }
+            if let Some(sender) = sender(item.text().unwrap_or_default(), item.metadata()) {
+                row["fromSession"] = json!(sender);
             }
             if item.unconfirmed {
                 row["held"] = json!(true);
@@ -2643,8 +2742,22 @@ impl QueueEvents {
             pending.cancel();
         }
         let at = disk::now();
+        if kind == "session.execution.succeeded" {
+            // (A turn went through: a later stop without a known reset waits from the start again.)
+            let queues = engine.queues.clone();
+            let session = session.to_owned();
+            tokio::spawn(async move {
+                if queues.get(&session).await.is_ok_and(|queue| queue.probes > 0) {
+                    let _ = queues.put(&session, |queue| queue.probes = 0).await;
+                }
+            });
+        }
         let operation = match kind {
             "session.execution.started" => QueueEvent::Started,
+            "session.model.selected" => match (data["model"]["providerID"].as_str(), data["model"]["id"].as_str()) {
+                (Some(provider), Some(model)) => QueueEvent::Model { provider: provider.to_owned(), model: model.to_owned() },
+                _ => return,
+            },
             "session.inbox.enqueued" if own_steer(&data["item"]) => QueueEvent::Reopen,
             "session.idle" if self.stops.contains_key(session) => return,
             "session.execution.succeeded" | "session.idle" | "session.inbox.enqueued" => {
@@ -2785,6 +2898,8 @@ enum QueueEvent {
     /// A coding agent's turn the box stopped (Stop, archiving): held, unless resumed since.
     Stopped,
     Failed(Option<LimitStop>),
+    /// It was put on another model: one held at the old one's limit, or its account's, goes on.
+    Model { provider: String, model: String },
     Prune,
     Discard,
     Started,
@@ -2827,6 +2942,9 @@ async fn react(engine: &Engine, session: &str, operation: QueueEvent, at: u64) -
         return Ok(());
     };
     let lease = place.target();
+    if let QueueEvent::Model { provider, model } = &operation {
+        return limit::model_changed(engine, lease, session, provider, model).await;
+    }
     let saved = engine.queues.get(session).await?;
     // (Resumed since the Stop, which a coding agent's turn can outlast a moment: what's next
     // goes, as its line doesn't carry on after a turn that was stopped.)
@@ -2870,11 +2988,15 @@ async fn react(engine: &Engine, session: &str, operation: QueueEvent, at: u64) -
             && (!saved.paused || saved.limit_stop.is_some())
         {
             // A failed inbox read must still leave the reason and reset time saved.
+            let mut limit = limit.clone();
+            limit::describe(engine, session, &mut limit, saved.probes).await;
             engine
                 .queues
                 .put(session, |state| {
                     state.paused = true;
-                    state.limit_stop = Some(limit.clone());
+                    state.probes = 0;
+                    state.waits_for_you = None;
+                    state.limit_stop = Some(limit);
                 })
                 .await?;
         }
@@ -2887,7 +3009,7 @@ async fn react(engine: &Engine, session: &str, operation: QueueEvent, at: u64) -
         .filter(|row| row.is_message())
         .collect::<Vec<_>>();
     match operation {
-        QueueEvent::Discard | QueueEvent::Started | QueueEvent::Reopen | QueueEvent::Stopped => {
+        QueueEvent::Discard | QueueEvent::Started | QueueEvent::Reopen | QueueEvent::Stopped | QueueEvent::Model { .. } => {
             unreachable!("handled locally")
         }
         QueueEvent::Prune => {

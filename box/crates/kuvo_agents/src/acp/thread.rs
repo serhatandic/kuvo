@@ -2246,11 +2246,11 @@ impl Actor {
         if let Some(active) = &self.active
             && matches!(outcome, Outcome::Succeeded)
             && !active.own
-            && !active.projection.has_tools()
             && !active.projection.said.is_empty()
             && flavour.limit_reply(&active.projection.said)
         {
-            // Done, having run nothing, with an answer that only says its plan is at its limit.
+            // Done, with words since its last step that only say its plan is at its limit: at the
+            // start of a turn, or partway through one (#5631).
             outcome = self.limited(Some(active.projection.said.clone()));
         }
         if matches!(outcome, Outcome::Interrupted) && self.carry_on().await? {
