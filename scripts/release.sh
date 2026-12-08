@@ -17,6 +17,8 @@
 #       checked by downloading them again; then on the `beta` tag the installers, appcast.xml, boxes.json
 #       (signed as published now) and install.sh, last. --dry-run says what it would do, and does nothing.
 #       It asks for the version, typed. Run again after a failure, it goes on where it was.
+#       (--test <folder> --trial <folder>: a test release, published to a stand-in for GitHub on this computer,
+#       whose folder holds the gh it's run with.)
 #   scripts/release.sh check <version> [--from <address>]
 #       the published release, from its links, as a computer sees it.
 #   scripts/release.sh status <version>
@@ -285,6 +287,7 @@ assemble() {
     for name in "$R"/pc/app-"$VERSION"-*.tar.gz; do copy "$name" "$dir/$(basename "$name")"; done
     copy "$R/signed/carried/box-$VERSION.tar.gz" "$dir/box-$VERSION.tar.gz"
     for name in $TARGETS; do copy "$R/signed/carried/box-$VERSION-$name.tar.gz" "$dir/box-$VERSION-$name.tar.gz"; done
+    copy "$R/signed/bridge-pack.tar.gz" "$dir/$(bridge_pack_name)"
     copy "$R/signed/boxes.json" "$dir/boxes.json"
     node scripts/release-check.mjs list "$R" || die "nothing staged: the release isn't whole (above)."
     check_dmg "$dir/KuvoCode.dmg" || die "nothing staged: the Mac's disk image isn't right (above)."
@@ -439,28 +442,42 @@ sign_box() {
     done
     for target in $TARGETS; do copy "$R/packs/$target/box-$VERSION-$target.tar.gz" "$R/signed/carried/box-$VERSION-$target.tar.gz"; done
     copy "$R/signed/carried/box-$VERSION-aarch64-apple-darwin.tar.gz" "$R/signed/carried/box-$VERSION.tar.gz"
-    # The stored bridge (a test signs its manifest again with its own key: the release's has to be one key's).
+    # The stored bridge, which older computers that run TypeScript take first: its manifest, checked to be
+    # Kuvo's, signed again with the release's key and its pack's address on this release's own tag, where
+    # the pack goes too, byte for byte as stored. (Its stored address is the private feed's.)
     local bridge
     bridge=$(json "$R/meta.json" bridge)
-    if [[ -n "$TEST" ]]; then
-        mkdir "$work/bridge"
-        node - "$bridge/boxes.json" "$TEST/release.pem" > "$work/bridge/boxes.json" <<'EOF'
+    mkdir "$work/bridge"
+    KUVO_BOX_SIGNING_KEY="$(release_key)" node - "$bridge/boxes.json" "$(sed -n 's/.*RELEASE_UPDATE_KEY: &str = "\(.*\)";/\1/p' box/crates/kuvo_keeper/src/manifest.rs)" \
+        "$ADDRESS/download/v$VERSION" > "$work/bridge/boxes.json" <<'EOF'
 const crypto = require("node:crypto"), fs = require("node:fs");
-const signed = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-const key = crypto.createPrivateKey(fs.readFileSync(process.argv[3], "utf8"));
-const bytes = Buffer.from(signed.manifest, "base64");
-process.stdout.write(JSON.stringify({ manifest: signed.manifest, signature: crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), key).toString("base64"),
+const [file, pinned, address] = process.argv.slice(2);
+const stored = JSON.parse(fs.readFileSync(file, "utf8"));
+const spki = raw => crypto.createPublicKey({ type: "spki", format: "der", key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(raw, "base64")]) });
+const before = Buffer.from(stored.manifest, "base64");
+if (!Buffer.from(stored.key, "base64").equals(Buffer.from(pinned, "base64")) || !crypto.verify(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), before]), spki(pinned), Buffer.from(stored.signature, "base64"))) {
+  console.error("The stored bridge isn't signed with Kuvo's release key."); process.exit(1);
+}
+const manifest = JSON.parse(before);
+manifest.pack = { ...manifest.pack, url: `${address}/box-${manifest.version}.tar.gz` };
+const bytes = Buffer.from(JSON.stringify(manifest));
+const key = crypto.createPrivateKey(process.env.KUVO_BOX_SIGNING_KEY);
+process.stdout.write(JSON.stringify({ manifest: bytes.toString("base64"), signature: crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), key).toString("base64"),
   key: crypto.createPublicKey(key).export({ type: "spki", format: "der" }).subarray(-32).toString("base64url") }) + "\n");
 EOF
-        cp -p "$bridge"/box-*.tar.gz "$work/bridge/"
-        bridge="$work/bridge"
-    fi
+    cp -p "$bridge"/box-*.tar.gz "$work/bridge/"
+    bridge="$work/bridge"
     KUVO_BOX_SIGNING_KEY="$(release_key)" KUVO_BOX_SPREADS=1 node scripts/sign-box.mjs "$VERSION" "$R/signed/carried/box-$VERSION.tar.gz" \
         "$ADDRESS/download/v$VERSION/box-$VERSION.tar.gz" --rust-packs --bridge "$bridge/boxes.json" > "$work/boxes.json"
     mv "$work/boxes.json" "$R/signed/carried/boxes.json"
     # (The bridge's pack, which the Mac app carries beside the release.)
     cp -p "$bridge"/box-*.tar.gz "$R/signed/bridge-pack.tar.gz"
     say "  signed the release every installer carries: boxes.json, naming the six packs and the bridge"
+}
+
+# The name of the bridge's pack, as the signed release names it.
+bridge_pack_name() {
+    node -e 'const m = JSON.parse(Buffer.from(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).manifest, "base64")); process.stdout.write(new URL(JSON.parse(Buffer.from(JSON.parse(m.bridge).manifest, "base64")).pack.url).pathname.split("/").pop())' "$R/signed/carried/boxes.json"
 }
 
 sign_apps() {
@@ -474,7 +491,7 @@ sign_apps() {
     rm -rf "$release"
     mkdir "$release"
     cp -p "$R/signed/carried/"* "$release/"
-    bridge_name=$(node -e 'const m = JSON.parse(Buffer.from(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).manifest, "base64")); process.stdout.write(new URL(JSON.parse(Buffer.from(JSON.parse(m.bridge).manifest, "base64")).pack.url).pathname.split("/").pop())' "$R/signed/carried/boxes.json")
+    bridge_name=$(bridge_pack_name)
     cp -p "$R/signed/bridge-pack.tar.gz" "$release/$bridge_name"
     cp -p "$R/packs/aarch64-apple-darwin/kuvo-install" "$R/packs/aarch64-apple-darwin/kuvo-install-bin" "$release/"
     if [[ "$id" == - ]]; then
@@ -598,16 +615,38 @@ public_is() {
 
 publish() {
     release_of "$@"
-    local dry=0
-    case "${REST[*]:-}" in "") ;; --dry-run) dry=1 ;; *) usage ;; esac
-    [[ -z "$TEST" ]] || die "a test release is never published."
+    local dry=0 trial="" i=0
+    while ((i < ${#REST[@]})); do
+        case "${REST[$i]}" in
+            --dry-run) dry=1; i=$((i + 1)) ;;
+            --trial) ((i + 1 < ${#REST[@]})) || usage; trial=${REST[$((i + 1))]}; i=$((i + 2)) ;;
+            *) usage ;;
+        esac
+    done
+    if [[ -n "$trial" ]]; then
+        # A trial of publishing, against a stand-in for GitHub (a gh of the trial's own, and a web server on this
+        # computer at the test's address): only a test release, so nothing it does can reach GitHub.
+        [[ -n "$TEST" ]] || die "a trial publishes only a test release."
+        [[ "$ADDRESS" =~ ^http://127\.0\.0\.1:[0-9]+$ ]] || die "a trial's releases are served on this computer (http://127.0.0.1:<port>), not at $ADDRESS."
+        trial=$(cd "$trial" && pwd -P)
+        [[ -x "$trial/gh" ]] || die "$trial has no stand-in gh."
+        GH="$trial/gh"
+        GITHUB=$ADDRESS
+    else
+        [[ -z "$TEST" ]] || die "a test release is never published."
+    fi
+    # (One publish at a time, of any version, its dry run too: two would mix their files on beta.)
+    mkdir -p "$BUILD_HOME/releases"
+    /usr/bin/shlock -f "$BUILD_HOME/releases/publish.lock" -p $$ || die "a publish is running already: nothing was done."
+    trap 'rm -f "$BUILD_HOME/releases/publish.lock"' EXIT
+    trap 'exit 130' INT TERM HUP
     [[ -d "$R/release" ]] || die "$VERSION isn't staged: scripts/release.sh build $VERSION."
     COMMIT=$(json "$R/meta.json" commit)
     APP_ID=$(json "$R/meta.json" appId)
     mkdir -p "$R/tmp"
     export TMPDIR="$R/tmp"
     say "Checking $VERSION as it's staged…"
-    node scripts/release-check.mjs publishable "$R" || die "it isn't publishable (above): nothing was done."
+    node scripts/release-check.mjs "$([[ -n "$trial" ]] && echo listed || echo publishable)" "$R" || die "it isn't publishable (above): nothing was done."
     check_dmg "$R/release/KuvoCode.dmg" || die "the Mac's disk image isn't publishable (above): nothing was done."
     check_release_key
     "$GH" auth status >/dev/null 2>&1 || die "gh isn't signed in: gh auth login."
@@ -673,12 +712,8 @@ EOF
     if ((dry)); then say "(A dry run: nothing was done.)"; return 0; fi
     local typed
     printf '\nType the version (%s) to publish it: ' "$VERSION"
-    read -r typed < /dev/tty
+    if [[ -n "$trial" ]]; then read -r typed; else read -r typed < /dev/tty; fi
     [[ "$typed" == "$VERSION" ]] || die "that isn't $VERSION: nothing was done."
-    # (One publish at a time, of any version: two would mix their files on beta.)
-    /usr/bin/shlock -f "$BUILD_HOME/releases/publish.lock" -p $$ || die "a publish is running already: nothing was done."
-    trap 'rm -f "$BUILD_HOME/releases/publish.lock"' EXIT
-    trap 'exit 130' INT TERM HUP
 
     # 1. The release's own tag, as a draft no one sees, until every file is there and checked.
     if [[ "$own_state" == missing ]]; then
@@ -723,24 +758,41 @@ const body = file => { const m = JSON.parse(Buffer.from(JSON.parse(fs.readFileSy
 process.exit(body(process.argv[2]) === body(process.argv[3]) ? 0 : 1);
 EOF
             then say "✓ boxes.json on beta is $VERSION's already"; continue; fi
-            KUVO_BOX_SIGNING_KEY="$(release_key)" node scripts/sign-box.mjs --schedule "$file" > "$scheduled"
+            # (One signed by a run cut short at its rename, waiting beside the name: this release's, kept as signed.)
+            rm -rf "$R/tmp/waiting"; mkdir -p "$R/tmp/waiting"
+            if "$GH" release download beta --repo "$REPO" --pattern boxes.json.next --dir "$R/tmp/waiting" >/dev/null 2>&1 &&
+                node - "$R/tmp/waiting/boxes.json.next" "$file" <<'EOF'
+const fs = require("node:fs");
+const body = file => { const m = JSON.parse(Buffer.from(JSON.parse(fs.readFileSync(file, "utf8")).manifest, "base64")); delete m.released; delete m.switchAt; return JSON.stringify(m); };
+process.exit(body(process.argv[2]) === body(process.argv[3]) ? 0 : 1);
+EOF
+            then cp "$R/tmp/waiting/boxes.json.next" "$scheduled"
+            else KUVO_BOX_SIGNING_KEY="$(release_key)" node scripts/sign-box.mjs --schedule "$file" > "$scheduled"; fi
             file=$scheduled
         fi
         replace_on_beta "$name" "$file"
     done
     say ""
-    "$here/release.sh" check "$VERSION" || die "the published release didn't check (above)."
+    "$here/release.sh" check "$VERSION" ${TEST:+--test "$TEST"} || die "the published release didn't check (above)."
     say "Kuvo $VERSION is published: $GITHUB/tag/$tag"
 }
 
 # Puts a file on the beta tag: uploaded beside the one there under another name, checked, then renamed in
-# its place, so its address never gives half a file or another release's.
+# its place, so its address never gives half a file or another release's. (GitHub takes no file under a name
+# that's in use, so the old one is deleted first: for that one request its address gives nothing. Nothing
+# comes between the two: Ctrl-C and a closed Terminal wait, and the rename is tried again before it gives up.
+# Cut short there all the same, the file is missing until publish is run again.)
 replace_on_beta() {
     local name=$1 file=$2 line id
     local next="$name.next"
     read_release beta
     line=$(asset "$name")
     if [[ -n "$line" && "$(awk '{print $3}' <<< "$line")" == "$(sha_of "$file")" ]]; then say "✓ $name on beta is the one"; return; fi
+    # (Cut short between the delete and the rename before: the one waiting beside it, checked, goes in place now.)
+    if [[ -z "$line" && -n "$(asset "$next")" ]] && downloaded_is beta "$next" "$file"; then
+        rename_on_beta "$(asset "$next" | awk '{print $4}')" "$name" "$file"
+        return
+    fi
     [[ -z "$(asset "$next")" ]] || "$GH" release delete-asset beta "$next" --repo "$REPO" --yes >/dev/null
     mkdir -p "$R/tmp/next"
     copy "$file" "$R/tmp/next/$next"
@@ -749,8 +801,23 @@ replace_on_beta() {
     read_release beta
     id=$(asset "$next" | awk '{print $4}')
     [[ "$id" =~ ^[0-9]+$ ]] || die "$next isn't listed on beta yet: run publish again (the one there is as it was)."
-    [[ -z "$line" ]] || "$GH" release delete-asset beta "$name" --repo "$REPO" --yes >/dev/null
-    "$GH" api -X PATCH "repos/$REPO/releases/assets/$id" -f name="$name" >/dev/null || die "$next couldn't be renamed $name: run publish again."
+    trap '' INT TERM HUP
+    if [[ -n "$line" ]] && ! "$GH" release delete-asset beta "$name" --repo "$REPO" --yes >/dev/null; then
+        trap 'exit 130' INT TERM HUP
+        die "the $name there couldn't be deleted to make way: run publish again (it's as it was)."
+    fi
+    rename_on_beta "$id" "$name" "$file"
+}
+# The file waiting as asset <id> renamed <name>, tried again before it gives up; then checked at its address.
+rename_on_beta() {
+    local id=$1 name=$2 file=$3 try renamed=0
+    trap '' INT TERM HUP
+    for try in 1 2 3 4 5 6; do
+        if "$GH" api -X PATCH "repos/$REPO/releases/assets/$id" -f name="$name" >/dev/null; then renamed=1; break; fi
+        sleep $((try * 2))
+    done
+    trap 'exit 130' INT TERM HUP
+    ((renamed)) || die "$name.next couldn't be put in place of $name: run publish again."
     public_is "$GITHUB/download/beta/$name" "$file" || die "$GITHUB/download/beta/$name isn't the file: run publish again."
     say "✓ $name on beta"
 }
