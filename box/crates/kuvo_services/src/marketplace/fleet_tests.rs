@@ -1783,7 +1783,7 @@ async fn a_token_only_lands_where_its_integration_is_and_older_computers_say_why
     let (_, card) = ask(&a, http::Method::GET, "token-example", None).await;
     let lab = card["signIns"].as_array().unwrap().iter().find(|row| row["name"] == "Lab").unwrap().clone();
     assert_eq!(lab["pick"], json!({"ticked":false,"enabled":false}));
-    assert_eq!(lab["line"], "It can keep sign-ins once its Kuvo Code updates.");
+    assert_eq!(lab["line"], "It can keep sign-ins once its Kuvo Code updates by itself.");
     assert_eq!(card["signedIn"]["action"]["title"], "Sign In on 2 Computers");
     // Asked anyway, it answers at once and is never sent it; Desk, named twice, is sent it once.
     network.tokens_sent.lock().unwrap().clear();
