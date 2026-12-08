@@ -690,7 +690,9 @@ async fn verify_phone_sync(url: &str, key: &str) {
 
 #[tokio::test]
 async fn a_reconnecting_computer_gets_signed_device_removal_from_a_member_while_main_is_away() {
-    time::timeout(Duration::from_secs(35), async {
+    // (Its steps take about 12 s, then the removed desktop's try at the returning computer waits
+    // about 20 s before it's refused: 28 to 34 s in all, alone. The limit only ends a hang.)
+    time::timeout(Duration::from_secs(60), async {
         let temp = tempfile::tempdir().unwrap();
         let a = temp.path().join("main");
         let b = temp.path().join("member");
