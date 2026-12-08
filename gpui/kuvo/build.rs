@@ -1,8 +1,13 @@
-//! Windows: the app's own icon and version, in its program (its manifest comes with GPUI). Windows
-//! shows them for `kuvo.exe` in the taskbar, Task Manager and its links.
+//! Every system: the commit the app is built from. Windows: the app's own icon and version, in its
+//! program (its manifest comes with GPUI). Windows shows them for `kuvo.exe` in the taskbar, Task
+//! Manager and its links.
 
 fn main() {
     println!("cargo::rerun-if-env-changed=KUVO_APP_VERSION");
+    // The commit a release is built from, its first 12 digits (scripts/release.sh checks the app carries it).
+    println!("cargo::rerun-if-env-changed=GITHUB_SHA");
+    let commit = std::env::var("GITHUB_SHA").ok().filter(|commit| commit.len() >= 12 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    println!("cargo::rustc-env=KUVO_BUILD_COMMIT={}", commit.as_deref().map_or("development", |commit| &commit[..12]));
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
