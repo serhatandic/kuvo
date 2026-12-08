@@ -254,7 +254,7 @@ test("an app that crashes twice goes back by itself, isn't taken again, and a ne
   await pc.becomes("0.8.0", "again");
   await settled(pc, "it went back");
   const said = await until(async () => (await pc.app_(box))?.said, () => `why it's the one before should be said\n${pc.log()}`);
-  assert.match(said, /^Kuvo 0\.8\.1 didn’t open on this (Mac|PC|computer), so it went on with 0\.8\.0\.$/);
+  assert.equal(said, "Kuvo 0.8.1 didn’t open, so you’re back on 0.8.0.");
   assert.deepEqual((await pc.app_(box)).back, { version: "0.8.1", words: "Kuvo 0.8.1 didn’t open, so you’re back on 0.8.0." });
   await until(() => pc.app.versions().length === 1, "the broken one is gone");
   assert.equal((await request(box, "GET", "kuvo/update")).json.version, "0.8.1", "its Kuvo is healthy, and stays");

@@ -517,8 +517,8 @@ impl Desk {
             since: self.journal.trial.as_ref().map_or(self.began, |trial| trial.at),
         });
         let held = self.journal.refused.as_ref().filter(|refused| !refused.by_hand);
-        let said = held.map(|refused| format!("Kuvo {} didn’t open on this {}, so it went on with {}.", refused.version, kuvo_os::platform::KIND_NAME, refused.from));
         let back = held.map(|refused| Back { from: refused.version.clone(), to: refused.from.clone() });
+        let said = back.as_ref().map(Back::words);
         View { installed, waiting, said: self.trouble.clone().or_else(|| self.journal.attempt.as_ref()?.said.clone()).or(said), back, preparing }
     }
 }

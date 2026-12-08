@@ -179,7 +179,7 @@ fn an_installed_apps_updates_come_by_themselves(cx: &mut TestAppContext) {
     assert!(shown(opened.cx, "row-version-restart") && !shown(opened.cx, "row-version-check-now"));
     // It didn't open, and the one before went on: why, in a sentence.
     updater.facts.borrow_mut().ready = None;
-    updater.facts.borrow_mut().notice = Some("Kuvo 0.8.0-beta.63 didn’t open on this PC, so Kuvo went on with 0.8.0-beta.62.".into());
+    updater.facts.borrow_mut().notice = Some("Kuvo 0.8.0-beta.63 didn’t open, so you’re back on beta.62.".into());
     tell.try_send(()).unwrap();
     opened.cx.run_until_parked();
     assert_eq!(detail(&mut opened, "row-version").as_deref(), Some("Last checked just now."));

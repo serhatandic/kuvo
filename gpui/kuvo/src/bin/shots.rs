@@ -5110,7 +5110,7 @@ fn updater(slug: &str, cx: &mut gpui::App) {
         match state {
             "checking" => (facts.busy, facts.can_check) = (true, false),
             "ready" => facts.ready = Some("0.8.0-beta.63".into()),
-            "back" => facts.notice = Some("Kuvo 0.8.0-beta.63 didn’t open on this PC, so it went on with 0.8.0-beta.62.".into()),
+            "back" => facts.notice = Some("Kuvo 0.8.0-beta.63 didn’t open, so you’re back on beta.62.".into()),
             "held" => facts.notice = Some("Kuvo’s new version needs a library this computer doesn’t have: libxkbcommon-x11.so.0. To add it: sudo apt install libxkbcommon-x11-0. Kuvo then goes on by itself.".into()),
             "newer" => (facts.can_check, facts.notice) = (false, Some("Kuvo on this PC is newer than this app works with. Get the newest from kuvo.run/download and install it: your sessions and settings stay.".into())),
             _ => {}
