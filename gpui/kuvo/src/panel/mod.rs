@@ -116,6 +116,9 @@ pub enum PanelEvent {
     Close,
     /// Open this session's conversation in the window (a subagent's, to talk to it).
     OpenSession(String),
+    /// A side chat's model's Sign In (or Install, Add Key): the accounts of the computer it runs on
+    /// (`computer`, by its key; none: this one).
+    Accounts { session: String, computer: Option<String> },
 }
 
 /// A tab's own view, kept while the tab's open.
@@ -147,8 +150,9 @@ struct Conversation {
     /// The box of the computer its session is on, where that's another of yours (none: the
     /// window's): its files, terminals, browser and Changes are that computer's.
     client: Option<BoxClient>,
-    /// The name of the computer its session is on, as a side chat's model chip says it (none:
-    /// this one, "here").
+    /// The key of the computer its session is on, where it's another of yours (none: this
+    /// window's own), and its name as a side chat's model chip says it (none: this one, "here").
+    on_key: Option<String>,
     on: Option<String>,
     /// The folder's files, shared by its Files and file tabs.
     files: Option<Entity<FilesView>>,
@@ -230,7 +234,7 @@ impl SidePanel {
     fn conversation(&mut self, _cx: &mut Context<Self>) -> &mut Conversation {
         if !self.conversations.contains_key(&self.key) {
             let strip = Strip::new(&mut self.next);
-            self.conversations.insert(self.key.clone(), Conversation { strip, bot: false, started: false, place: None, client: None, on: None, files: None, views: HashMap::new(), subscriptions: Vec::new(), browser_discovered: false, browser_discovering: false, closed_during_discovery: HashSet::new(), sides_discovered: false, sides_archived: HashSet::new(), side_titles: HashMap::new(), sides_follow: None });
+            self.conversations.insert(self.key.clone(), Conversation { strip, bot: false, started: false, place: None, client: None, on_key: None, on: None, files: None, views: HashMap::new(), subscriptions: Vec::new(), browser_discovered: false, browser_discovering: false, closed_during_discovery: HashSet::new(), sides_discovered: false, sides_archived: HashSet::new(), side_titles: HashMap::new(), sides_follow: None });
         }
         self.conversations.get_mut(&self.key).expect("made above")
     }
@@ -243,7 +247,7 @@ impl SidePanel {
         }
         let start = crate::yours::now(cx).panel.starts_with;
         let next = &mut self.next;
-        let conversation = self.conversations.entry(self.key.clone()).or_insert_with(|| Conversation { strip: Strip::new(next), bot: false, started: false, place: None, client: None, on: None, files: None, views: HashMap::new(), subscriptions: Vec::new(), browser_discovered: false, browser_discovering: false, closed_during_discovery: HashSet::new(), sides_discovered: false, sides_archived: HashSet::new(), side_titles: HashMap::new(), sides_follow: None });
+        let conversation = self.conversations.entry(self.key.clone()).or_insert_with(|| Conversation { strip: Strip::new(next), bot: false, started: false, place: None, client: None, on_key: None, on: None, files: None, views: HashMap::new(), subscriptions: Vec::new(), browser_discovered: false, browser_discovering: false, closed_during_discovery: HashSet::new(), sides_discovered: false, sides_archived: HashSet::new(), side_titles: HashMap::new(), sides_follow: None });
         if std::mem::replace(&mut conversation.started, true) || !conversation.strip.is_fresh() {
             return;
         }
@@ -532,17 +536,19 @@ impl SidePanel {
         cx.notify();
     }
 
-    /// The name of the computer the conversation in view is on (none: this one), for its side
-    /// chats' model chips.
-    pub fn set_computer_named(&mut self, on: Option<String>, cx: &mut Context<Self>) {
+    /// The computer the conversation in view is on, by its key where it's another of yours (none:
+    /// this window's own) and by name (none: this one), for its side chats' model chips and
+    /// delivery.
+    pub fn set_computer(&mut self, key: Option<String>, on: Option<String>, cx: &mut Context<Self>) {
         let conversation = self.conversation(cx);
-        if conversation.on == on {
+        if (&conversation.on_key, &conversation.on) == (&key, &on) {
             return;
         }
+        conversation.on_key = key.clone();
         conversation.on = on.clone();
         for view in conversation.views.values() {
             if let View::SideChat(view) = view {
-                view.update(cx, |view, cx| view.set_on(on.clone(), cx));
+                view.update(cx, |view, cx| view.set_on(key.clone(), on.clone(), cx));
             }
         }
     }
@@ -865,8 +871,8 @@ impl SidePanel {
             }
             Kind::SideChat(session) if !conversation.views.contains_key(&tab.id) => {
                 let Some(main) = key else { return };
-                let on = conversation.on.clone();
-                let view = cx.new(|cx| SideChatView::new(client, live, main, session, cx).on(on));
+                let (on_key, on, home) = (conversation.on_key.clone(), conversation.on.clone(), self.client.clone());
+                let view = cx.new(|cx| SideChatView::new(client, home, live, main, session, cx).on(on_key, on, cx));
                 let id = tab.id;
                 // Its first message started its session: the tab is that session's from now on.
                 conversation.subscriptions.push(cx.subscribe(&view, move |this: &mut SidePanel, _, event: &side_chat::SideChatEvent, cx| match event {
@@ -876,6 +882,7 @@ impl SidePanel {
                         }
                         cx.notify();
                     }
+                    side_chat::SideChatEvent::Accounts { session, computer } => cx.emit(PanelEvent::Accounts { session: session.clone(), computer: computer.clone() }),
                 }));
                 conversation.subscriptions.push(cx.observe(&view, |_, _, cx| cx.notify()));
                 conversation.views.insert(tab.id, View::SideChat(view));
