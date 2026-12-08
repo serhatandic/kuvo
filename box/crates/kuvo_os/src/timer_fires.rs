@@ -92,6 +92,7 @@ timers! {
     GitFollow => "git.follow",
     VaultSshAgents => "vault.ssh-agents",
     SkillsDaily => "skills.daily",
+    SkillsShare => "skills.share",
     UsagePeerHeartbeat => "usage.peer-deadline",
     UsageHistoryDeadline => "usage.history-peer-deadline",
     UsageClientDemand => "usage.client-demand",

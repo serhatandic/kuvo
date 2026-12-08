@@ -58,7 +58,12 @@ pub enum Scope {
     All,
     /// The items wearing one label, by its id.
     Label(String),
+    /// The items wearing none (the box's `labels=none`).
+    NoLabel,
 }
+
+/// The sidebar's row of the items without a label.
+pub const NO_LABEL_KEY: &str = "no-label";
 
 impl Scope {
     /// The sidebar's row for it.
@@ -66,6 +71,7 @@ impl Scope {
         match self {
             Scope::All => None,
             Scope::Label(id) => Some(format!("label:{id}")),
+            Scope::NoLabel => Some(NO_LABEL_KEY.into()),
         }
     }
 }
@@ -593,8 +599,10 @@ impl QueueView {
                 Filter::Owner { owner, .. } => by.owners.push(owner.clone()),
             }
         }
-        if let Shown::List(Scope::Label(id)) = &self.shown {
-            by.labels.push(id.clone());
+        match &self.shown {
+            Shown::List(Scope::Label(id)) => by.labels.push(id.clone()),
+            Shown::List(Scope::NoLabel) => by.labels.push("none".into()),
+            _ => {}
         }
         if !self.statuses.is_empty() {
             by.statuses = self.statuses.clone();
@@ -713,6 +721,7 @@ impl QueueView {
         let shown = match key.map(|key| key.split_once(':').unwrap_or((key, ""))) {
             Some(("item", id)) => Shown::Item(id.to_owned()),
             Some(("label", id)) => Shown::List(Scope::Label(id.to_owned())),
+            Some((NO_LABEL_KEY, _)) => Shown::List(Scope::NoLabel),
             _ => Shown::List(Scope::All),
         };
         if self.shown != shown {
@@ -856,6 +865,7 @@ impl QueueView {
         match scope {
             Scope::All => None,
             Scope::Label(id) => self.label(id).map(|label| label.name.clone()),
+            Scope::NoLabel => Some("No Label".into()),
         }
         .unwrap_or_else(|| "Work Queue".into())
     }
@@ -1015,6 +1025,7 @@ impl QueueView {
                     let name = self.label(id).map(|label| label.name.clone()).unwrap_or_default();
                     if any { format!("Nothing with the label {name} is open now.") } else { format!("Nothing has the label {name} yet.") }
                 }
+                (Scope::NoLabel, _) => "Every open item has a label.".to_owned(),
             };
             rows.push(Row::Empty(words));
         }

@@ -22,7 +22,7 @@ use super::{Work, watch::tools::refusal_words};
 /// What a start's call may ask for, as start_session takes it here.
 const FIELDS: &[&str] = &[
     "task", "title", "project", "folder", "chat", "worktree", "model", "effort",
-    "approval", "wake", "wait", "review", "item",
+    "approval", "wake", "wait", "review", "item", "skills",
 ];
 const APPROVALS: &[&str] = &["askFirst", "acceptEdits", "auto", "fullAccess"];
 const LIMITS: &[&str] = &["atOnce", "perDay", "depth", "tokensPerDay"];

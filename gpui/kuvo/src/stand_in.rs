@@ -222,6 +222,10 @@ struct State {
     paused: HashSet<String>,
     /// Why each session's queue waits, as its box says it (an engine being updated).
     queue_lines: HashMap<String, String>,
+    /// The usage limit each queue is held at, as a box says it.
+    queue_limits: HashMap<String, Value>,
+    /// What waits for the person after a limit reset, as a box from #5631 says it.
+    queue_waits: HashMap<String, Value>,
     /// What each session's queue says over it in each state (`bar`), as a box from #5616 says it.
     queue_bars: HashMap<String, Value>,
     /// Steer and Send Now as each was asked (`steer <id>`, `now <id>`), in order.
@@ -1339,6 +1343,12 @@ impl StandIn {
         self.state().marketplace.fleet(layout);
     }
 
+    /// Whether the Marketplace's list is confirmed with the main computer, as the box says it
+    /// (`confirmed`, `checking`, `unanswered`); none as an older box, which doesn't say.
+    pub fn marketplace_list_state(&self, state: Option<&'static str>) {
+        self.state().marketplace.list_state = state;
+    }
+
     /// Cloudflare is among the integrations: your own link, named as the server names itself.
     pub fn marketplace_cloudflare(&self) {
         self.state().marketplace.add_cloudflare();
@@ -2317,6 +2327,88 @@ impl StandIn {
         state.told(session, Followed::Queue);
     }
 
+    /// The usage limit `session`'s queue is held at (`limit`, #5631), or none.
+    pub fn queue_limit(&self, session: &str, limit: Option<Value>) {
+        let mut state = self.state();
+        match limit {
+            Some(limit) => state.queue_limits.insert(session.to_owned(), limit),
+            None => state.queue_limits.remove(session),
+        };
+        state.told(session, Followed::Queue);
+    }
+
+    /// `session` held at its agent's usage limit, as a box from #5631 says it, at `now`: `waiting`
+    /// (three, one from another agent), `alone` (none waiting), `you` (an account that can cost
+    /// money), `folder` (gone, after the reset), `went` (it went on since), or `narrow`/`opened`
+    /// (as `waiting`).
+    pub fn usage_limit(&self, session: &str, state: &str, now: f64) {
+        let stand_in = self;
+        let account = "Claude Code · Max";
+        let notice = "Usage Limit Reached\n\nYou have reached your current quota for this period. Your limit will reset in 2 hours, 18 minutes.";
+        let read = |id: &str, file: &str| json!({ "type": "tool", "id": id, "name": "read", "state": { "status": "completed", "input": { "filePath": file }, "content": [{ "type": "text", "text": "…" }] } });
+        stand_in.add_message(session, json!({ "type": "user", "id": "msg_lim_u", "time": { "created": now - 600_000. }, "text": "Move the settings page onto the dark mode tokens." }));
+        stand_in.add_message(session, json!({ "type": "assistant", "id": "msg_lim_a", "time": { "created": now - 590_000., "completed": now - 560_000. }, "agent": "build", "finish": "stop",
+            "metadata": { "kuvo": { "limitWords": [3], "stepGroups": [{ "key": "msg_lim_a#1", "parts": [1, 2], "line": "Read 2 files", "done": "Read 2 files" }] } },
+            "content": [
+                { "type": "text", "text": "Reading the theme files first." },
+                read("t_lim1", "/Users/sam/Projects/website/src/theme/tokens.ts"),
+                read("t_lim2", "/Users/sam/Projects/website/src/settings/Theme.tsx"),
+                { "type": "text", "text": notice },
+            ] }));
+        // (As the box says its end: its words, the newest live while it's held.)
+        stand_in.add_message(session, json!({ "type": "idle", "id": "msg_lim_i", "time": { "created": now - 559_000. }, "outcome": "failed", "line": "The turn didn’t finish", "tone": "danger",
+            "metadata": { "kuvo": { "limit": { "scope": "plan", "said": { "title": "Usage limit reached", "account": account, "past": "went on", "live": true } } } } }));
+        if state == "went" {
+            stand_in.add_message(session, json!({ "type": "assistant", "id": "msg_lim_b", "time": { "created": now - 60_000., "completed": now - 50_000. }, "agent": "build", "finish": "stop",
+                "content": [{ "type": "text", "text": "Back at it: the settings page now reads its colors from the dark mode tokens." }] }));
+            return;
+        }
+        let (goes, said) = match state {
+            "you" => ("you", json!({ "title": "Usage limit", "account": account, "row": "waits for you", "status": "Waits for you",
+                "note": "Kuvo doesn't know when this limit resets, and trying again could cost money. Send them when you're ready." })),
+            "folder" => ("you", json!({ "title": "Usage limit", "account": account, "row": "waits for you", "status": "Waits for you",
+                "note": "The limit reset, but this conversation’s folder is gone, so nothing was sent. Send or remove them." })),
+            _ => ("reset", json!({ "title": "Usage limit", "account": account, "row": "goes on at 15:11", "status": "Goes on at 15:11", "countdown": "in 2 h 18 min" })),
+        };
+        stand_in.pause_queue(session, true);
+        stand_in.queue_line(session, Some("You've hit your limit. It resets at 3:11 PM."));
+        if state == "folder" {
+            stand_in.queue_waits_for_you(session, Some(json!({ "reason": "folder", "since": now - 60_000., "said": said })));
+        } else {
+            stand_in.queue_limit(session, Some(json!({ "since": now - 559_000., "resetsAt": now + 8_280_000., "goesOn": goes, "scope": "plan", "account": account, "said": said })));
+        }
+        stand_in.queue_bar(session, json!({ "running": {}, "idle": { "go": { "id": "resume", "title": "Send All Now", "tooltip": "Send the waiting messages now, one after another" } } }));
+        let actions = json!({ "running": { "go": { "id": "now", "title": "Send Now" }, "menu": [{ "id": "now", "title": "Send Now" }, { "id": "remove", "title": "Remove" }] },
+            "idle": { "go": { "id": "now", "title": "Send Now", "tooltip": "Send it now" }, "menu": [{ "id": "now", "title": "Send Now" }, { "id": "remove", "title": "Remove" }] } });
+        let item = |id: &str, words: &str, from: Option<(&str, &str)>| {
+            let mut item = json!({ "id": id, "words": words, "files": [], "from": from.map(|(name, _)| name), "on": "box", "delivery": "queue", "held": false, "shownIn": "composer", "actions": actions });
+            if let Some((_, session)) = from {
+                item["fromSession"] = json!(session);
+            }
+            item
+        };
+        let items = match state {
+            "alone" => Vec::new(),
+            "you" | "folder" => vec![item("msg_lim_w1", "Keep the old colors behind a setting for a week", None)],
+            _ => vec![
+                item("msg_lim_w1", "Keep the old colors behind a setting for a week", None),
+                item("msg_lim_w2", "The design review moved to Thursday: the contrast check can wait until then.", Some(("Mira", "ses_signup"))),
+                item("msg_lim_w3", "And check the toggle on the iPad width too", None),
+            ],
+        };
+        stand_in.set_queue(session, items);
+    }
+
+    /// What waits for the person in `session`'s queue after a limit reset (`waitsForYou`), or none.
+    pub fn queue_waits_for_you(&self, session: &str, waits: Option<Value>) {
+        let mut state = self.state();
+        match waits {
+            Some(waits) => state.queue_waits.insert(session.to_owned(), waits),
+            None => state.queue_waits.remove(session),
+        };
+        state.told(session, Followed::Queue);
+    }
+
     /// Why `session`'s queue waits, as its box says it (its engine being updated), or none.
     pub fn queue_line(&self, session: &str, line: Option<&str>) {
         let mut state = self.state();
@@ -2908,6 +3000,12 @@ impl State {
         }
         if let Some(bar) = self.queue_bars.get(session) {
             said["bar"] = bar.clone();
+        }
+        if let Some(limit) = self.queue_limits.get(session) {
+            said["limit"] = limit.clone();
+        }
+        if let Some(waits) = self.queue_waits.get(session) {
+            said["waitsForYou"] = waits.clone();
         }
         if let Some(line) = self.delivery_line(session) {
             said["deliveryLine"] = json!(line);
@@ -3739,7 +3837,7 @@ impl StandIn {
                 return answer(503, json!({ "message": format!("{name} isn't answering; try again when it's back.") }));
             }
             if peer.state().lacks.iter().any(|lacks| lacks == kuvo_box::session_actions::REMOVE_REMOTE) {
-                return answer(501, json!({ "message": format!("{name} needs a newer Kuvo to remove projects from here.") }));
+                return answer(501, json!({ "message": format!("{name} needs a newer Kuvo Code to remove projects from here. It updates by itself: try again once it has.") }));
             }
             let there = format!("{}&computer=here", path.split_once("&computer=").map_or(path, |(before, _)| before));
             return Transport::send(&peer, &Request { path: there, ..request.clone() });

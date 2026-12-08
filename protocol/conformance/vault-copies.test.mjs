@@ -132,7 +132,7 @@ test("joined computers keep independent sealed copies, local-only items stay put
   for (const id of [shared.id, privateItem.id]) {
     const overRelay = await desktop.ask("GET", `${VAULT}/items/${id}/values`);
     assert.equal(overRelay.status, 403);
-    assert.equal(overRelay.json.message, "Saved values are shown only in Kuvo on the computer that keeps them, never sent to another computer. Open it on that computer, or show it from Kuvo on your own computer if it’s shared there.");
+    assert.equal(overRelay.json.message, "Saved values never leave the computer that keeps them, so this one can’t be shown here.");
   }
   assert.equal((await b.ask("GET", `${VAULT}/items/${shared.id}/values`, undefined, header)).json.values.password, secret("shared"));
   assert.equal((await primary("GET", `${VAULT}/items/${shared.id}/values`, undefined, header)).json.values.password, secret("shared"));

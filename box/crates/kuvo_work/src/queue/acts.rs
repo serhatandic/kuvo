@@ -149,14 +149,14 @@ impl Acts {
         if !takes {
             return Err(Refusal::new(
                 StatusCode::CONFLICT,
-                format!("{display} needs a newer Kuvo Code to rename your machines. Update it, then try again."),
+                format!("{display} needs a newer Kuvo Code to rename your machines. It updates by itself: try again once it has."),
             ));
         }
         // A released Mac takes no scoped grants, so a paired device's change waits for its update.
         if paired {
             return Err(Refusal::new(
                 StatusCode::CONFLICT,
-                format!("Update {display} before forwarding this operation from a paired device."),
+                format!("{display} needs a newer Kuvo Code to take this change from a paired device. It updates by itself: try again once it has."),
             ));
         }
         self.request(
@@ -232,7 +232,7 @@ impl Acts {
         let (view, setup, host) = self.destination(peer, released).map_err(|_| {
             failed(
                 StatusCode::CONFLICT,
-                format!("{named} is on {display}: change it there."),
+                format!("{named} is on {display}, which can’t be reached from here now, so it wasn’t changed. Try again in a moment."),
             )
         })?;
         let session_write =
@@ -255,13 +255,13 @@ impl Acts {
         if !view.advertises(&peer, feature) && !known_main {
             return Err(failed(
                 StatusCode::CONFLICT,
-                format!("{named} is on {display}: change it there."),
+                format!("{display} needs a newer Kuvo Code to change {named} from here. It updates by itself: try again once it has."),
             ));
         }
         if device.is_some() && !view.advertises(&peer, scoped::FEATURE) {
             return Err(failed(
                 StatusCode::CONFLICT,
-                format!("Update {display} before forwarding this operation from a paired device."),
+                format!("{display} needs a newer Kuvo Code to take this change from a paired device. It updates by itself: try again once it has."),
             ));
         }
         let away = || {
@@ -667,7 +667,7 @@ impl kuvo_engine::SessionWriteForward for Acts {
                 return Err(Refusal::new(
                     StatusCode::CONFLICT,
                     format!(
-                        "Update Kuvo Code on {} before retrying this change from another computer.",
+                        "{} needs a newer Kuvo Code to take this change again from another computer. It updates by itself: try again once it has.",
                         owner.name
                     ),
                 ));

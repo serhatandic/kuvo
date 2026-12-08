@@ -27,6 +27,9 @@ pub struct ResidentMarketplace {
     pub service: Arc<routes::MarketplaceService>,
     relay: Option<connections::RelayServer>,
     projection: tokio::task::JoinHandle<()>,
+    sharing: tokio::task::JoinHandle<()>,
+    /// Keeps this computer's copy of the list confirmed with the main computer.
+    confirming: tokio::task::JoinHandle<()>,
 }
 
 impl ResidentMarketplace {
@@ -118,19 +121,43 @@ impl ResidentMarketplace {
                 previous = recheck(&bg, previous, force).await;
             }
         });
+        let sharing = tokio::spawn(share_older_skills(service.clone()));
+        let confirming = tokio::spawn(service.clone().keep_list_confirmed());
         Self {
             service,
             relay,
             projection,
+            sharing,
+            confirming,
         }
     }
 
     pub async fn stop(self) {
         self.service.editor.stop_all();
         self.projection.abort();
+        self.sharing.abort();
+        self.confirming.abort();
         if let Some(relay) = self.relay {
             relay.stop().await;
         }
+    }
+}
+
+/// This computer's older skills (from before the shared library) are shared with every computer
+/// once, by themselves: soon after it starts (its computers have found each other by then), then
+/// again in a while where one waited on a computer or the main computer, and twice a day for
+/// one put in its skill folder another way.
+async fn share_older_skills(service: Arc<routes::MarketplaceService>) {
+    use kuvo_os::timer_fires::{self, Timer};
+    use std::time::Duration;
+    let mut wait = Duration::from_secs(30);
+    loop {
+        timer_fires::sleep(Timer::SkillsShare, wait).await;
+        wait = if service.share_legacy_skills().await {
+            (wait * 2).clamp(Duration::from_secs(60), Duration::from_secs(30 * 60))
+        } else {
+            Duration::from_secs(12 * 60 * 60)
+        };
     }
 }
 

@@ -70,6 +70,9 @@ pub(in crate::serve) async fn relay(
     let engine_port = Arc::new(EnginePort { legacy: engine, opencode: OnceLock::new() });
     let host = Arc::new(SettingsServers::new(home.to_owned(), engine_port.clone()));
     let relay = ToolRelay::with_host(Some(home.join("run/agents/relay.json")), places, host)?;
+    // It listens from here on, for the agents kept through an update; what they ask of Kuvo's own
+    // tools waits until the box has started (`ToolRelay::started`).
+    relay.starting();
     relay.set_forwarder(std::env::current_exe().ok());
     relay.watch_tool_catalog(home.join("box/marketplace/mcp-tools-v1.json"));
     let native = if native {

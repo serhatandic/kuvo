@@ -293,6 +293,9 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
                     let confirm = confirmation::one(&engine, &session).await?;
                     check_was(&given, &session, Some(confirm))?;
                 }
+                // (Its side chats first: stopped partway, it's still there to delete again, and
+                // none is left without it.)
+                delete_sides(&engine, Some(&list), &id).await;
                 let deleted = source.delete(&id).await.map_err(|error| {
                     Refusal::new(
                         StatusCode::BAD_GATEWAY,
@@ -303,13 +306,14 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
                     return Err(stale());
                 }
                 forget(&engine, &id).await;
-                delete_sides(&engine, &list, &id).await;
                 return Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?));
             }
-            // (One that isn't here is gone already, unless the client read it as it was.)
+            // (One that isn't here is gone already, unless the client read it as it was: side
+            // chats it left are taken now.)
             if given.contains_key("was") {
                 return Err(stale());
             }
+            delete_sides(&engine, Some(&list), &id).await;
             if let Err(error) = engine.queues.discard(&id).await {
                 eprintln!("Removing the deleted conversation's saved queue: {error}");
             }
@@ -319,9 +323,19 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
     });
 }
 
-/// A deleted conversation's side chats go with it.
-async fn delete_sides(engine: &Engine, list: &crate::LocalSessions, main: &str) {
-    let sides = list.catalog().sides(main).into_iter().map(|(id, _)| id.to_owned()).collect::<Vec<_>>();
+/// A deleted conversation's side chats go with it: those listed, and (read from the agents' own
+/// records) one started a moment ago that the list doesn't have yet.
+pub(crate) async fn delete_sides(engine: &Engine, list: Option<&crate::LocalSessions>, main: &str) {
+    let mut sides = list.map(|list| list.catalog().sides(main).into_iter().map(|(id, _)| id.to_owned()).collect::<BTreeSet<_>>()).unwrap_or_default();
+    if let Some(source) = engine.agent_sessions.get() {
+        match source.inventory().await {
+            Ok(rows) => sides.extend(rows.into_iter().filter_map(|row| {
+                let session: Session = serde_json::from_value(Value::Object(row.header)).ok()?;
+                (session.parent.is_none() && session.side_of() == Some(main)).then_some(session.id)
+            })),
+            Err(error) => eprintln!("Kuvo could not read the side chats of deleted conversation {main}: {error}"),
+        }
+    }
     for side in sides {
         let Ok(Some((source, _))) = engine.agent_session(&side).await else { continue };
         match source.delete(&side).await {

@@ -13,7 +13,7 @@ use super::{
     Error, Result,
     helper::millis,
     items::{new_id, one_line},
-    session_asks::VaultWaiting,
+    session_asks::{VaultNeed, VaultWaiting},
 };
 
 const PATIENCE: Duration = Duration::from_secs(15 * 60);
@@ -213,6 +213,12 @@ impl Book {
                         id: ask.id.clone(),
                         session: ask.session.clone()?,
                         at: ask.at,
+                        need: match ask.kind {
+                            AskKind::Use => VaultNeed::Use,
+                            AskKind::Item => VaultNeed::Item,
+                        },
+                        title: super::session_asks::title(ask),
+                        why: ask.why.clone(),
                     })
                 })
                 .collect(),

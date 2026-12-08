@@ -46,7 +46,7 @@ pub(crate) fn item(row: &mut Value) {
     if steered {
         running["line"] = json!("At its next step");
     }
-    let idle = json!({ "go": action("now", "Send", Some("Send it now")), "menu": menu(false) });
+    let idle = json!({ "go": action("now", "Send Now", Some("Send it now")), "menu": menu(false) });
     row["actions"] = json!({ "running": running, "idle": idle });
     row["shownIn"] = json!(if !queued && !held { "conversation" } else { "composer" });
 }
@@ -55,11 +55,18 @@ pub(crate) fn item(row: &mut Value) {
 /// nothing else (`line`), and offers Resume, while nothing runs.
 pub(crate) fn bar(shown: &mut Value) {
     let mut idle = json!({});
+    // (Held at a usage limit, or waiting for you after one: what waits goes before the limit
+    // resets, #5631.)
+    let limited = shown["limit"].is_object() || shown["waitsForYou"].is_object();
     if shown["paused"] == true {
         if shown["line"].is_null() {
             idle["line"] = json!("Queue paused");
         }
-        idle["go"] = action("resume", "Resume", Some("Send the waiting messages, one after another"));
+        idle["go"] = if limited {
+            action("resume", "Send All Now", Some("Send the waiting messages now, one after another"))
+        } else {
+            action("resume", "Resume", Some("Send the waiting messages, one after another"))
+        };
     }
     shown["bar"] = json!({ "running": {}, "idle": idle });
 }
@@ -86,7 +93,7 @@ mod tests {
         assert_eq!((&actions["running"]["go"]["id"], &actions["running"]["go"]["title"]), (&json!("steer"), &json!("Steer")));
         assert_eq!(ids(&actions["running"]), ["steer", "now", "edit", "remove"]);
         assert!(actions["running"]["line"].is_null());
-        assert_eq!((&actions["idle"]["go"]["id"], &actions["idle"]["go"]["title"]), (&json!("now"), &json!("Send")));
+        assert_eq!((&actions["idle"]["go"]["id"], &actions["idle"]["go"]["title"]), (&json!("now"), &json!("Send Now")));
         assert_eq!(ids(&actions["idle"]), ["now", "edit", "remove"]);
         assert_eq!(row["shownIn"], "composer");
     }
@@ -116,6 +123,10 @@ mod tests {
         let mut limited = json!({ "paused": true, "held": [], "line": "Waiting for the limit." });
         super::bar(&mut limited);
         assert!(limited["bar"]["idle"]["line"].is_null());
+        // (At a usage limit, all of them go now.)
+        let mut held = json!({ "paused": true, "held": [], "line": "Waiting for the limit.", "limit": { "goesOn": "reset" } });
+        super::bar(&mut held);
+        assert_eq!((&held["bar"]["idle"]["go"]["id"], &held["bar"]["idle"]["go"]["title"]), (&json!("resume"), &json!("Send All Now")));
         let mut going = json!({ "paused": false, "held": [] });
         super::bar(&mut going);
         assert_eq!(going["bar"], json!({ "running": {}, "idle": {} }));

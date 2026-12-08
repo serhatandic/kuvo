@@ -590,6 +590,7 @@ impl Queue {
             if self.old_peer_untold == 0 {
                 counts["labels_open"] = labels_open.into();
                 counts["open_total"] = json!(open.len());
+                counts["no_label_open"] = json!(open.iter().filter(|item| item["labels"].as_array().is_none_or(Vec::is_empty)).count());
             }
             counts["open_matching"] = json!(open_matching);
             counts["selected_statuses"] = counts["statuses"].clone();
@@ -1153,8 +1154,8 @@ fn can(item: &Value) -> Value {
     let none = |why: String| json!({ "edit": false, "set": false, "assign": false, "close": false, "delete": false, "restore": false, "why": why });
     match item["computer"]["key"].as_str() {
         Some(key) if key == STUDIO.0 => return none(format!("{} isn't answering now (it may be asleep, off or offline): it can be changed once it's back.", STUDIO.1)),
-        Some(key) if key == SHARED.0 => return none(format!("It's on {}: change it there.", SHARED.1)),
-        Some(key) if key == OLD.0 => return none(format!("{} runs an older Kuvo Code: update it to change this from here.", OLD.1)),
+        Some(key) if key == SHARED.0 => return none(format!("{} needs a newer Kuvo Code to change this from here. It updates by itself: try again once it has.", SHARED.1)),
+        Some(key) if key == OLD.0 => return none(format!("{} needs a newer Kuvo Code to change this from here. It updates by itself: try again once it has.", OLD.1)),
         _ => {}
     }
     // (Who an item may be for are this box's bots: one another computer keeps is assigned there.)

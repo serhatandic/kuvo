@@ -575,6 +575,19 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "composer5269-bot-notice", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_notice) },
     Screen { slug: "composer5381-bot-no-context", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_no_context) },
     // #949: a failed step, closed (one short line) and opened (all it said).
+    // #5631: a conversation at its agent's usage limit: three waiting (one from another agent), none
+    // waiting, waiting for you (an account that can cost money; a gone folder), after it went on, a
+    // narrow window, and the row opened to the agent's own words.
+    Screen { slug: "limit5631-waiting", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-alone", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-you", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-folder", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-went", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-narrow", width: 600., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-opened", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(limit_opened) },
+    Screen { slug: "from5631-waiting", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "failed5631-run", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "failed5631-run-open", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(failed_run_open) },
     Screen { slug: "conversation-failed-step", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "conversation-failed-step-open", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_fail_a", 1), ("msg_fail_b", 0)], search: None, walks: 0, attach: &[], panel: None },
     // #950: a subagent under its session, opened: its model and approval said, no choice; one that takes no messages.
@@ -810,6 +823,14 @@ const SCREENS: &[Screen] = &[
     // (#989) Mira busy: every computer's reason the same, said once over them.
     Screen { slug: "bot-move-menu-busy", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_menu) },
     Screen { slug: "bot-move-confirm", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_confirm) },
+    // #5645: a bot with two side chats: they come along, said in the sheet; a computer too old to
+    // take them says so in the menu.
+    Screen { slug: "bot-move-sides-confirm-5645", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_confirm) },
+    Screen { slug: "bot-move-sides-menu-5645", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_menu) },
+    // #5643: side chat tabs named after their sessions, a long one shortened.
+    Screen { slug: "side-chat-tabs-5643", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_side_chat_named) },
+    // #5694: the open items without a label, a row of their own under Labels, and its list.
+    Screen { slug: "queue-no-label-5694", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_no_label) },
     Screen { slug: "bot-move-moving", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bot-move-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_result) },
     Screen { slug: "bot-move-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_result) },
@@ -1069,6 +1090,9 @@ const SCREENS: &[Screen] = &[
     // Projects header's menu and Mark as Read in a project's; a refused send, folded and whole.
     Screen { slug: "bell5382-kept", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5382_kept) },
     Screen { slug: "bell5534-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5534_states) },
+    // A bot's Vault request in the bell, as its computer words it, and the bell once it's answered.
+    Screen { slug: "bell-vault-ask", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell_vault_ask) },
+    Screen { slug: "bell-vault-answered", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell_vault_answered) },
     Screen { slug: "chip5533-unavailable", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_unavailable) },
     Screen { slug: "chip5533-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_picker) },
     Screen { slug: "picker5579-signed-out", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_picker) },
@@ -1294,6 +1318,12 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "library-deleted", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "library-deleted-list", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "library-deleted-menu", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // #5737: Integrations as its list stands with the main computer: confirmed, being checked, the
+    // main not answering; and an integration's sheet while it's checked.
+    Screen { slug: "market-5737-confirmed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5737-checking", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5737-unanswered", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5737-sheet-checking", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-fleet-1-add", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-fleet-2-computers", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-fleet-3-signing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -1331,6 +1361,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-add-agent", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-skills", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-yours", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-skill-only-here", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-skill-own-version", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-preview", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-new-skill", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-skill-editor-empty", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -2068,6 +2100,10 @@ fn queue_statuses(workspace: &mut Workspace, statuses: &[&str], window: &mut Win
 fn queue_status(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     queue_statuses(workspace, &["todo"], window, cx);
 }
+/// The open items without a label: their row under Labels, picked.
+fn queue_no_label(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Queue, kuvo::queue::NO_LABEL_KEY, window, cx);
+}
 fn queue_label(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Queue, "label:lbl_design", window, cx);
 }
@@ -2757,6 +2793,49 @@ fn bell5534_states(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Wor
     })).expect("told");
     notifier.update(cx, |notifier, cx| notifier.take_setup(told, Some(client), cx));
     w.toggle_notifications(cx);
+}
+
+/// The bell with Scout's request for a Vault item on hetzner beside a session's permission here,
+/// each row as its box words it (the notice and the row a box gives); `answered`: Scout's
+/// answered on another computer, gone.
+fn bell_vault(w: &mut Workspace, cx: &mut Context<Workspace>, answered: bool) {
+    use kuvo::notifications::{Effects, Notifier, Shared};
+    let client = w.client().clone();
+    let notifier = cx.new(|cx| {
+        let mut notifier = Notifier::new(Effects::none(), cx);
+        let reach = client.clone();
+        notifier.reach_with(move |_| Some(reach.clone()));
+        notifier
+    });
+    cx.set_global(Shared(notifier.clone()));
+    let open = serde_json::json!({ "id": "open", "title": "Open" });
+    let vault = (
+        serde_json::json!({ "id": "ntc_vault", "at": 2, "computer": { "id": "key_hetzner", "name": "hetzner" }, "notice": { "title": "Scout", "body": "Scout needs the staging deploy token: deploy the release to staging.", "category": "question", "thread": "ses_scout", "data": { "session": "ses_scout", "request": "q_staging", "always": "0", "answerable": "0", "analyticsKind": "ask" } } }),
+        serde_json::json!({ "id": "ntc_vault", "at": 2, "computer": "key_hetzner", "session": "ses_scout", "title": "Scout", "detail": "Scout needs the staging deploy token: deploy the release to staging.", "seen": false, "action": open }),
+    );
+    let permission = (
+        serde_json::json!({ "id": "ntc_perm", "at": 1, "computer": { "id": "here", "name": "This Mac" }, "notice": { "title": "Rate limits per API key", "subtitle": "API", "body": "May it run npm install?", "category": "permission", "thread": "ses_limits", "data": { "session": "ses_limits", "request": "per_1", "analyticsKind": "ask" } } }),
+        serde_json::json!({ "id": "ntc_perm", "at": 1, "computer": "here", "session": "ses_limits", "title": "Rate limits per API key · API", "detail": "May it run npm install?", "seen": false, "action": open }),
+    );
+    let rows: Vec<_> = if answered { vec![permission] } else { vec![vault, permission] };
+    let told = serde_json::from_value::<kuvo_box::notices::SetupTold>(serde_json::json!({
+        "origins": [
+            { "computer": { "id": "here", "name": "This Mac" }, "telling": true, "away": false },
+            { "computer": { "id": "key_hetzner", "name": "hetzner" }, "telling": true, "away": false },
+        ],
+        "notices": rows.iter().map(|(notice, _)| notice.clone()).rev().collect::<Vec<_>>(),
+        "bell": rows.iter().map(|(_, row)| row.clone()).collect::<Vec<_>>(),
+        "bellCount": rows.len(),
+        "unseenCount": rows.len(),
+    })).expect("told");
+    notifier.update(cx, |notifier, cx| notifier.take_setup(told, Some(client), cx));
+    w.toggle_notifications(cx);
+}
+fn bell_vault_ask(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    bell_vault(w, cx, false);
+}
+fn bell_vault_answered(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    bell_vault(w, cx, true);
 }
 
 /// Mira's conversation on a computer where Claude Code isn't signed in (#5533): its chip says so.
@@ -3527,6 +3606,12 @@ fn composer_edited(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<W
 /// A side chat, its session's tab showing: its question, its agent's steps (the conversation
 /// read, a page fetched, a file read) and its answer.
 fn panel_side_chat(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.show_panel(Kind::SideChat(Some("ses_side_shot".into())), cx);
+}
+
+/// Two side chats' tabs, each named after its session, the long one shortened.
+fn panel_side_chat_named(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.show_panel(Kind::SideChat(Some("ses_side_long".into())), cx);
     workspace.show_panel(Kind::SideChat(Some("ses_side_shot".into())), cx);
 }
 
@@ -4602,6 +4687,20 @@ fn stage_message_lines(stand_in: &StandIn) {
 }
 
 /// The messages from other agents in view, the longer one opened.
+/// The usage limit's row opened to the agent's own words (#5631).
+fn limit_opened(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(view) = workspace.conversation() {
+        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Group("limit-msg_lim_i".to_owned()), cx));
+    }
+}
+
+/// The run of failed reads opened to each read and why it failed (#5631).
+fn failed_run_open(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(view) = workspace.conversation() {
+        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Group("failed-msg_run_a#1".to_owned()), cx));
+    }
+}
+
 fn agent_letters(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(view) = workspace.conversation() {
         view.update(cx, |view, cx| {
@@ -5335,6 +5434,33 @@ fn main() -> anyhow::Result<()> {
                     "content": [{ "type": "text", "text": "Added the sliding-window limiter keyed by API token. Next up is the integration test for burst traffic." }],
                     "error": { "name": "APIError", "data": { "message": "Claude usage limit reached. Your limit will reset at 5pm." } } }));
             }
+            // #5631: a conversation at its agent's usage limit, three messages waiting (one from
+            // another agent), as today (`-today`) and in each draft; another agent's message for the
+            // next step; and failed reads one after another.
+            if let Some(state) = screen.slug.strip_prefix("limit5631-") {
+                stand_in.usage_limit("ses_dark", state, NOW);
+            }
+            if screen.slug.starts_with("from5631-") {
+                stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_from_u", "time": { "created": NOW - 60_000. }, "text": "Wait for the build, then check the toggle." }));
+                stand_in.add_message("ses_dark", serde_json::json!({ "type": "assistant", "id": "msg_from_a", "time": { "created": NOW - 59_000., "completed": NOW - 58_000. }, "agent": "build", "finish": "stop",
+                    "content": [{ "type": "text", "text": "The build passed; checking the toggle now." }] }));
+                stand_in.set_queue("ses_dark", vec![
+                    serde_json::json!({ "id": "msg_from_w", "words": "Heads up: I'm changing the same Theme.tsx in my session. Leave the toggle's markup to me and do only the tokens.", "files": [], "from": "Kuvo Foreman", "fromSession": "ses_signup", "on": "engine", "delivery": "steer", "held": false, "shownIn": "conversation" }),
+                ]);
+            }
+            if screen.slug.starts_with("failed5631-") {
+                let failed = |id: &str, file: &str| serde_json::json!({ "type": "tool", "id": id, "name": "read", "state": { "status": "error", "input": { "filePath": file }, "error": { "type": "tool", "message": "Tool execution failed" } },
+                    "failure": { "line": "Read 1 file · failed", "reason": "failed", "error": "Tool execution failed: the file is outside the folders this session may read." } });
+                let files = ["src/theme/tokens.ts", "src/theme/dark.ts", "src/settings/Theme.tsx", "src/settings/Page.tsx", "src/ui/Toggle.tsx", "src/ui/colors.ts"];
+                let mut content = vec![serde_json::json!({ "type": "text", "text": "Reading the theme and settings files." })];
+                content.extend(files.iter().enumerate().map(|(n, file)| failed(&format!("t_run{n}"), &format!("/Users/sam/Projects/website/{file}"))));
+                content.push(serde_json::json!({ "type": "text", "text": "None of these could be read; I'll ask for access to the folder." }));
+                stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_run_u", "time": { "created": NOW - 60_000. }, "text": "Move the settings page onto the dark mode tokens." }));
+                stand_in.add_message("ses_dark", serde_json::json!({ "type": "assistant", "id": "msg_run_a", "time": { "created": NOW - 59_000., "completed": NOW - 50_000. }, "agent": "build", "finish": "stop",
+                    "metadata": { "kuvo": { "stepGroups": [{ "key": "msg_run_a#1", "parts": [1, 2, 3, 4, 5, 6], "line": "Read 6 files", "done": "Read 6 files",
+                        "failed": [{ "key": "msg_run_a#1", "line": "Read 6 files", "parts": [1, 2, 3, 4, 5, 6] }] }] } },
+                    "content": content }));
+            }
             if screen.slug.starts_with("conversation-failed-step") {
                 let refused = "Blocked: sleep 240 followed by: cd /Users/sam/Projects/website scripts/build.sh status tail -3 /private/tmp/claude-501/-Users-sam-Projects-website/28e29ba5/tasks/bcj6wfy9b.output. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.";
                 let raw = format!("<tool_use_error>{refused}</tool_use_error>");
@@ -5453,6 +5579,13 @@ fn main() -> anyhow::Result<()> {
                 }
                 if let Some(step) = screen.slug.strip_prefix("market-5571-") {
                     market_5571(&stand_in, step);
+                }
+                if let Some(state) = screen.slug.strip_prefix("market-5737-") {
+                    stand_in.marketplace_list_state(Some(match state {
+                        "confirmed" => "confirmed",
+                        "unanswered" => "unanswered",
+                        _ => "checking",
+                    }));
                 }
                 {
                     use kuvo::stand_in::marketplace::SkillDraft;
@@ -5853,6 +5986,7 @@ fn main() -> anyhow::Result<()> {
                     "bot-move-moving" => MoveScenario::Copying,
                     "bot-move-menu-busy" => MoveScenario::Busy,
                     "bot-move-failed" | "bot-move-failed-notifications" => MoveScenario::Failed,
+                    "bot-move-sides-confirm-5645" | "bot-move-sides-menu-5645" => MoveScenario::SideChats,
                     _ => MoveScenario::Ready,
                 });
             }
@@ -5906,6 +6040,10 @@ fn main() -> anyhow::Result<()> {
                 use base64::Engine as _;
                 let picture = (screen.slug == "side-chat-picture-5639").then(|| serde_json::json!({ "mime": "image/png", "name": "signup-error.png", "source": { "type": "uri", "uri": format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(side_chat_png(true))) } }));
                 stand_in.add_side_chat_example("ses_signup", "ses_side_shot", NOW - 600_000., screen.slug == "side-chat-working-5639", picture);
+            }
+            if screen.slug == "side-chat-tabs-5643" {
+                stand_in.add_side_chat_example("ses_signup", "ses_side_shot", NOW - 600_000., false, None);
+                stand_in.add_side_chat("ses_signup", "ses_side_long", "Which sign-up errors keep what was typed, and which clear the field?", false, Vec::new(), NOW - 900_000.);
             }
             if screen.slug == "panel-bot-side-chat" {
                 stand_in.add_side_chat_example("ses_mira", "ses_mira_side", NOW - 600_000., false, None);
@@ -6180,7 +6318,7 @@ fn main() -> anyhow::Result<()> {
                     }
                     stand_in.set_output_computers("ses_signup", json!([
                         { "id": "key_here", "name": "MacBook Pro", "here": true, "state": "here" },
-                        { "id": "key_mini", "name": "mini-local", "state": "older", "message": "mini-local needs a newer Kuvo Code to show its outputs here." },
+                        { "id": "key_mini", "name": "mini-local", "state": "older", "message": "mini-local needs a newer Kuvo Code to show its outputs here. It updates by itself, then shows them." },
                         { "id": "key_lokum", "name": "lokum-tailscale", "state": "failed", "message": "lokum-tailscale’s outputs couldn’t be read. Try again in a moment." },
                     ]));
                     let at = |hours: f64| NOW / 1000. + hours * 3600.;

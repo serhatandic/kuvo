@@ -297,11 +297,104 @@ pub(super) async fn answer(server: &ToolServer, args: &Value, cancel: Cancellati
             "accountReadIncomplete": signed_in.is_null() || !signed_in["engineDown"].is_null() || !signed_in["agentsDown"].is_null()
                 || signed_in["agents"].as_array().is_some_and(|agents| agents.iter().any(|agent| agent["state"] == "unchecked")),
             "addedAppsOnAgentComputer": if about_apps { server.help_apps().await } else { None },
+            "addedAppsMayBeMissing": if about_apps { server.help_apps_may_be_missing() } else { None },
             "localIntegrations": integrations(&local_integrations),
             "integrationReadIncomplete": local_integrations.is_null() || local_integrations["engineDown"] == true || !local_integrations["problem"].is_null()
         },
         "docsRevision": include_str!("../../../../help/docs-revision").trim(),
-        "note": "Paths are navigation candidates, not actions performed. Their kind distinguishes labels and fields from clickable controls. Choose those relevant to the question and use the guide for details, but never use guide-only labels as navigation steps. Dynamic labels may be missing from the map. Null setup means unknown, not absent. The installed app list is the last setup copy this computer has. If the app version differs or is unknown, do not claim these steps match that exact version. Native agent sign-ins use only current previously observed state; unchecked means unknown. Sign-in facts are local readings, not a fresh check of subscriptions or the separate GitHub for Work Queue sign-in. The agent computer may not be the desktop."
+        "note": "Paths are navigation candidates, not actions performed. Their kind distinguishes labels and fields from clickable controls. Choose those relevant to the question and use the guide for details, but never use guide-only labels as navigation steps. Dynamic labels may be missing from the map. Null setup means unknown, not absent. The installed app list is the last setup copy this computer has; where addedAppsMayBeMissing is true the main computer hasn't confirmed it yet, so an integration missing from it may still be added: never say one isn't added then. If the app version differs or is unknown, do not claim these steps match that exact version. Native agent sign-ins use only current previously observed state; unchecked means unknown. Sign-in facts are local readings, not a fresh check of subscriptions or the separate GitHub for Work Queue sign-in. The agent computer may not be the desktop."
     });
     super::tools::text(result.to_string(), false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::corpus;
+
+    /// The ways to somewhere a guide page names: `**A › B**`, bold steps joined by ` › `, and
+    /// "**Settings**, pick the computer, then **B**" (the computer is `{computer}`).
+    fn guide_paths(markdown: &str) -> Vec<Vec<String>> {
+        let mut paths = Vec::new();
+        for line in markdown.lines() {
+            let mut path: Vec<String> = Vec::new();
+            let mut rest = line;
+            let mut first = true;
+            while let Some(start) = rest.find("**") {
+                let between = &rest[..start];
+                let Some(end) = rest[start + 2..].find("**") else { break };
+                let bold = &rest[start + 2..start + 2 + end];
+                let steps = bold.split('›').map(|step| step.trim().to_owned()).filter(|step| !step.is_empty());
+                let joined = between.trim() == "›" || between.trim_end().ends_with(" ›") || bold.trim_start().starts_with('›');
+                let computer = matches!(between.trim(), ", pick the computer, then" | ", pick a computer, then");
+                if !first && (joined || computer) {
+                    if computer {
+                        path.push("{computer}".into());
+                    }
+                } else {
+                    if path.len() > 1 {
+                        paths.push(std::mem::take(&mut path));
+                    }
+                    path.clear();
+                }
+                path.extend(steps);
+                first = false;
+                rest = &rest[start + 2 + end + 2..];
+            }
+            if path.len() > 1 {
+                paths.push(path);
+            }
+        }
+        paths
+    }
+
+    /// Whether the map has `wanted` as steps in a row, the computer picked on the way where the
+    /// guide doesn't name it.
+    fn mapped(map: &[Vec<String>], wanted: &[String]) -> bool {
+        map.iter().any(|path| {
+            let steps: Vec<&String> = path.iter().filter(|step| *step != "Sidebar").collect();
+            (0..steps.len()).any(|from| {
+                let mut at = from;
+                wanted.iter().all(|want| {
+                    if at < steps.len() && *want != "{computer}" && steps[at] == "{computer}" {
+                        at += 1;
+                    }
+                    let found = at < steps.len() && steps[at] == want;
+                    at += 1;
+                    found
+                })
+            })
+        })
+    }
+
+    #[test]
+    fn every_way_a_guide_page_names_is_in_the_app() {
+        let (map, docs) = corpus();
+        let map: Vec<Vec<String>> = map.entries.iter().map(|entry| entry.path.clone()).collect();
+        let mut named = 0;
+        let mut missing = Vec::new();
+        for doc in docs {
+            for path in guide_paths(&doc.markdown) {
+                named += 1;
+                if !mapped(&map, &path) {
+                    missing.push(format!("{}: {}", doc.page, path.join(" › ")));
+                }
+            }
+        }
+        assert!(named > 10, "the guide's ways somewhere weren't read");
+        assert!(missing.is_empty(), "guide pages name places the app doesn't have:\n{}", missing.join("\n"));
+    }
+
+    #[test]
+    fn a_guide_path_is_read_as_written() {
+        let read = guide_paths("Open **Settings**, pick the computer, then **MCP Servers**. Or **Marketplace › Skills**, or **Settings** › **Vault**.");
+        assert_eq!(read, vec![
+            vec!["Settings".to_owned(), "{computer}".into(), "MCP Servers".into()],
+            vec!["Marketplace".into(), "Skills".into()],
+            vec!["Settings".into(), "Vault".into()],
+        ]);
+        let map = vec![vec!["Sidebar".to_owned(), "Settings".into(), "{computer}".into(), "Vault".into()]];
+        assert!(mapped(&map, &["Settings".into(), "Vault".into()]));
+        assert!(mapped(&map, &["Settings".into(), "{computer}".into(), "Vault".into()]));
+        assert!(!mapped(&map, &["Settings".into(), "MCP Servers".into()]));
+    }
 }

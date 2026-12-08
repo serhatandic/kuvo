@@ -117,6 +117,24 @@ impl ExternalAsks for VaultAsks {
     }
 }
 
+/// The Vault's asks waiting now, by conversation and request id: what the bell keeps their
+/// notices by, so one answered anywhere, taken back or ended leaves every computer's bell.
+pub(crate) fn live_requests(vault: &Resident) -> watch::Receiver<Arc<Vec<(String, String)>>> {
+    let mut source = vault.session_waiting();
+    let ids = |rows: &[VaultWaiting]| {
+        Arc::new(rows.iter().map(|row| (row.session.clone(), row.id.clone())).collect::<Vec<_>>())
+    };
+    let (publish, live) = watch::channel(ids(&source.borrow_and_update()));
+    tokio::spawn(async move {
+        while source.changed().await.is_ok() {
+            if publish.send(ids(&source.borrow_and_update())).is_err() {
+                return;
+            }
+        }
+    });
+    live
+}
+
 fn joined(rows: &[VaultWaiting], resets: &[ExternalWaiting]) -> Arc<Vec<ExternalWaiting>> {
     Arc::new(
         rows.iter()

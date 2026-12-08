@@ -89,6 +89,10 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         if is_queue(answer) {
             queue_actions(answer)?;
         }
+        // (Every answer that's a queue's state says whether it's held at a limit, #5631.)
+        for place in queue_states(answer) {
+            queue_limit(answer, place)?;
+        }
         if matches!(
             route.route.as_str(),
             "GET kuvo/sessions/:id/asks"
@@ -238,5 +242,36 @@ fn ask_marks(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
 fn queue_actions(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
     add_owned(answer, &["items", "*"], "actions", by_state())?;
     add(answer, &["items", "*"], "shownIn", r#"{"oneOf":[{"literal":"composer"},{"literal":"conversation"}]}"#)?;
+    // (#5631: the conversation another agent's message came from, by its address.)
+    add(answer, &["items", "*"], "fromSession", r#""string""#)?;
     add_owned(answer, &[], "bar", by_state())
+}
+
+/// Where an answer has a conversation's queue as it stands (`paused`, `held`), with its items or
+/// without: the answer itself, or each of its `queues` (by conversation, or each with its own).
+fn queue_states(answer: &mut Shape) -> Vec<&'static [&'static str]> {
+    const PLACES: [&[&str]; 3] = [&[], &["queues", "*"], &["queues", "*", "queue"]];
+    PLACES
+        .into_iter()
+        .filter(|place| {
+            let mut has = |field: &'static str| at(answer, &[*place, &[field]].concat()).is_some();
+            has("paused") && has("held") && !has("limit")
+        })
+        .collect()
+}
+
+/// A queue held at a usage limit, as its state (#5631): since when, its reset or the next look
+/// where none is known, how it goes on (`reset`, `check`: by itself; `you`: once the person
+/// sends), whose limit it is (`plan` or one `model`'s) and the account Usage names; and what
+/// waited past the reset for the person instead (`waitsForYou`: its folder gone, or a week old).
+/// A held queue's words, as a client puts them in place: over what waits, its `title`, the
+/// `account`, its `status`, `countdown` and a `note` where it waits for you; and the words its
+/// newest limit end says in the conversation meanwhile (`row`).
+const SAID: &str = r#"{"object":{"title":"string","account?":"string","row":"string","status":"string","countdown?":"string","note?":"string"}}"#;
+
+fn queue_limit(answer: &mut Shape, place: &[&str]) -> Result<(), Box<dyn Error>> {
+    add(answer, place, "limit", r#"{"object":{"since?":"number","resetsAt?":"number","checkAt?":"number",
+        "goesOn":{"oneOf":[{"literal":"reset"},{"literal":"check"},{"literal":"you"}]},
+        "scope":{"oneOf":[{"literal":"plan"},{"literal":"model"}]},"account?":"string","said?":SAID}}"#.replace("SAID", SAID).as_str())?;
+    add(answer, place, "waitsForYou", r#"{"object":{"reason":{"oneOf":[{"literal":"folder"},{"literal":"old"}]},"since":"number","said?":SAID}}"#.replace("SAID", SAID).as_str())
 }

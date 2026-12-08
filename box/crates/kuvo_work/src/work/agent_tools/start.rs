@@ -27,7 +27,7 @@ use crate::{
 /// A start's fields a call carries to another computer (the item, too, apart).
 const START_FIELDS: &[&str] = &[
     "task", "title", "project", "folder", "chat", "worktree", "model", "effort",
-    "approval", "wake", "review",
+    "approval", "wake", "skills",
 ];
 /// The most rules a start carries.
 const MOST_HELD: usize = 300;
@@ -303,6 +303,14 @@ impl Work {
         }
         let data = &caller.data;
         let given = |field: &str| args.get(field).filter(|value| !value.is_null());
+        // (One that would leave them out: the session would start without them.)
+        if given("skills").is_some()
+            && !self.peers.view().advertises(&peer.key, "work.start.skills")
+        {
+            return refused(format!(
+                "{name} needs a newer Kuvo Code to give a session skills. It updates by itself: try again once it has, or start it without skills."
+            ));
+        }
         if given("approval").is_some_and(|approval| Approval::of(approval).is_none()) {
             return refused("approval is askFirst, acceptEdits, auto or fullAccess.");
         }
@@ -399,6 +407,8 @@ impl Work {
             .filter_map(|field| Some(((*field).to_owned(), given(field)?.clone())))
             .collect();
         sent.insert("task".into(), json!(task));
+        // (A computer on beta.62 or older tells the session to review its work unless told not to.)
+        sent.insert("review".into(), json!(false));
         if let Some(item) = item.filter(|item| !item.is_null()) {
             sent.insert("item".into(), item);
         }

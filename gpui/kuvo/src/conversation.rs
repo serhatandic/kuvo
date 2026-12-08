@@ -170,6 +170,9 @@ pub struct ConversationView {
     queue_removals: HashSet<String>,
     queue_removal_folder: Option<PathBuf>,
     queue_scroll: gpui::ScrollHandle,
+    /// What's said over what waits while it's held at a usage limit (#5631): its own view, so its
+    /// countdown is drawn again alone.
+    limit_header: Entity<crate::limit_header::LimitHeader>,
     queue_drag: Option<QueueMove>,
     queue_move_pending: Option<QueueMove>,
     queue_dragging: Option<String>,
@@ -352,6 +355,12 @@ impl ConversationView {
             queue_removals: HashSet::new(),
             queue_removal_folder: None,
             queue_scroll: gpui::ScrollHandle::new(),
+            limit_header: {
+                let view = cx.entity().downgrade();
+                cx.new(|_| crate::limit_header::LimitHeader::new(Rc::new(move |_, cx| {
+                    let _ = view.update(cx, |this, cx| this.resume_queue(cx));
+                })))
+            },
             queue_drag: None,
             queue_move_pending: None,
             queue_dragging: None,
@@ -747,6 +756,11 @@ impl ConversationView {
         &self.entries
     }
 
+    /// What the header over the waiting messages says of a usage limit, and its note, as drawn.
+    pub fn limit_header_words(&self, cx: &App) -> Option<(String, Option<String>)> {
+        self.limit_header.read(cx).words()
+    }
+
     pub fn list(&self) -> &ChatListState {
         &self.list
     }
@@ -996,6 +1010,23 @@ impl ConversationView {
         if queue.items.is_none() {
             queue.items = self.queue.items.take();
         }
+        // Held at a usage limit: what's said over what waits, in its own view.
+        let go = queue.bar.as_ref().and_then(|bar| bar.idle.go.clone()).filter(|go| go.id == "resume");
+        let said = queue.limit_said().cloned();
+        self.limit_header.update(cx, |header, cx| header.set(said, go, cx));
+        // (Only its countdown changed, a minute on: nothing else is drawn again.)
+        let quiet = |queue: &Queue| {
+            let mut queue = queue.clone();
+            for said in [queue.limit.as_mut().and_then(|limit| limit.said.as_mut()), queue.waits_for_you.as_mut().and_then(|wait| wait.said.as_mut())].into_iter().flatten() {
+                said.countdown = None;
+                said.status.clear();
+            }
+            queue
+        };
+        if quiet(&queue) == quiet(&self.queue) && queue.limit_said().is_some() {
+            self.queue = queue;
+            return;
+        }
         self.queue = queue;
         self.queue_failed = None;
         let waiting: HashSet<&str> = self.queued().iter().map(|item| item.id.as_str()).collect();
@@ -1091,7 +1122,7 @@ impl ConversationView {
                 files: outgoing.files.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned())).collect(),
                 from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0, attached: Vec::new(), attachments: None, delivery_line: None,
                 // (Listed by no box yet: offered by `old_offered`, left to move, #5637.)
-                actions: None, shown_in: None,
+                actions: None, shown_in: None, from_session: None,
             })
             .collect()
     }
@@ -1099,6 +1130,21 @@ impl ConversationView {
     /// The rows of the box's conversation (`rows`), with yours on their way after them (before the
     /// run under way, which stays last).
     fn with_outgoing(&self, mut rows: Vec<Entry>, mut revisions: Vec<u64>, cx: &App) -> (Vec<Entry>, Vec<u64>) {
+        // The newest usage limit's row says how it goes on, as the queue says it while it's held,
+        // and, once it isn't, that it went on (#5631).
+        let held = self.queue.limit_said().map(|said| said.row.clone());
+        for (entry, revision) in rows.iter_mut().zip(revisions.iter_mut()) {
+            if let Entry::Limit { detail, past, live, .. } = entry {
+                let now = if *live { held.clone().or_else(|| past.clone()) } else { past.clone() };
+                if *detail != now {
+                    use std::hash::{Hash, Hasher};
+                    let mut hash = std::collections::hash_map::DefaultHasher::new();
+                    now.hash(&mut hash);
+                    *revision ^= hash.finish() >> 2;
+                    *detail = now;
+                }
+            }
+        }
         let at = if matches!(rows.last(), Some(Entry::Working { .. })) { rows.len() - 1 } else { rows.len() };
         let running = self.running;
         let present: HashSet<_> = rows.iter().filter_map(|entry| match entry {
@@ -1123,9 +1169,21 @@ impl ConversationView {
                 None => Some(Entry::outgoing(outgoing, running && outgoing.taken && outgoing.at_box == AtBox::Unseen && !outgoing.is_for_queue(), None)),
             })
             .collect();
+        let elsewhere = |item: &&Item| self.for_next_step(item) && !present.contains(item.id.as_str()) && !mine.iter().any(|outgoing| outgoing.id == item.id);
+        // Another agent's, for its next step: drawn as every message from another agent is, from
+        // it (#5631), never as if you wrote it.
+        drawn.extend(self.queued().iter().filter(elsewhere).filter_map(|item| {
+            let from = item.from.as_deref().filter(|_| !item.is_yours() && item.from.as_deref() != Some("Wake-up"))?;
+            let session = item.from_session.clone().unwrap_or_default();
+            let row = serde_json::json!({ "type": "user", "id": item.id, "time": { "created": self.now() }, "text": item.words,
+                "metadata": { "kuvo": { "parts": { "words": item.words, "mail": { "name": from, "session": session } } } } });
+            let message: kuvo_box::messages::Message = serde_json::from_value(row).ok()?;
+            Some((Entry::Message(Box::new(message)), if running { u64::MAX - 2 } else { u64::MAX }))
+        }));
         // For its next step from elsewhere (another device, a Steer from the queue): here too.
         drawn.extend(self.queued().iter()
-            .filter(|item| self.for_next_step(item) && !present.contains(item.id.as_str()) && !mine.iter().any(|outgoing| outgoing.id == item.id))
+            .filter(elsewhere)
+            .filter(|item| item.is_yours() || item.from.as_deref() == Some("Wake-up"))
             .map(|item| {
                 // (Its pictures as pictures, where its box says where they are; the rest by name.)
                 let pictures = kuvo_box::pictures::of_queued(&item.id, &item.attached);
@@ -2429,7 +2487,8 @@ impl ConversationView {
     fn queue_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mut items = self.queue_shown(cx);
         let sending: HashSet<String> = self.pending_queued(cx).into_iter().map(|item| item.id).collect();
-        if items.is_empty() && self.queue.line.is_none() {
+        // (With nothing waiting, nothing's said over it: a usage limit's row says it.)
+        if items.is_empty() && (self.queue.line.is_none() || self.queue.limit_said().is_some()) {
             return None;
         }
         let c = cx.theme().colors.clone();
@@ -2446,6 +2505,12 @@ impl ConversationView {
             },
             None => kuvo_box::queue::Offered::default(),
         };
+        // Held at a usage limit (#5631): what's said over what waits is its own view, with Send
+        // All Now; the box's words for older clients (`line`) aren't said again.
+        let limited = self.queue.limit_said().is_some();
+        let bar = if limited { kuvo_box::queue::Offered::default() } else { bar };
+        let header = limited.then(|| self.limit_header.clone());
+        let hide_line = limited;
         let can_drag = self.queue_move_pending.is_none() && items.iter().filter(|item| item.can_reorder()).take(2).count() == 2;
         let mut previous_slots = HashMap::new();
         let change = self.queue_drag.as_ref().or(self.queue_move_pending.as_ref());
@@ -2632,6 +2697,7 @@ impl ConversationView {
                 .bg(c.surface.blend(c.sunken.opacity(0.45)))
                 .border_1()
                 .border_color(c.border)
+                .children(header)
                 .children((bar.line.is_some() || bar.go.is_some()).then(|| {
                     div().flex().items_center().justify_between().px(space::S2)
                         .text_ui(TypeSize::Caption).text_color(c.text_muted)
@@ -2640,7 +2706,7 @@ impl ConversationView {
                             Button::new("queue-resume", go.title).ghost().size(ButtonSize::Small).when_some(go.tooltip, |button, tooltip| button.tooltip(tooltip)).on_click(cx.listener(|this, _, _, cx| this.resume_queue(cx))),
                         )))
                 }))
-                .children(self.queue.line.clone().map(|line| div().debug_selector(|| "queue-line".into()).px(space::S2).pb(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted).child(line)))
+                .children(self.queue.line.clone().filter(|_| !hide_line).map(|line| div().debug_selector(|| "queue-line".into()).px(space::S2).pb(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted).child(line)))
                 .child(div().id("queue-rows").max_h(px(QUEUE_ROW_HEIGHT * 4.)).overflow_y_scroll().track_scroll(&self.queue_scroll)
                     .on_drag_move(cx.listener(Self::drag_over_queue))
                     .on_drop(cx.listener(|this, drag: &QueueDrag, window, cx| {

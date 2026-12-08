@@ -499,6 +499,14 @@ async fn create_as(
         }
     };
     let agents = agents.expect("the coding agents, checked");
+    // The skills its starter picked for the task, as its agent knows them: each one on this
+    // computer, or nothing is started.
+    let provider = model
+        .as_ref()
+        .and_then(|model| model["providerID"].as_str())
+        .and_then(|provider| provider.split('@').next())
+        .unwrap_or_default();
+    let skills = named_skills(&engine.home, given.get("skills"), provider, name).map_err(bad)?;
 
     let created_tree = if flag("worktree") && side.is_none() {
         let under = under
@@ -589,6 +597,19 @@ async fn create_as(
     if let Some(model) = model {
         body["model"] = model;
     }
+    // A side chat is made only while its conversation stays here: not while it's being moved
+    // (it would be left behind) or deleted (it would be left without it).
+    let _beside = match &side {
+        Some(main) => {
+            let turn = engine.turn(&main.id).await;
+            let write = crate::session_move::admit(engine, &main.id, None).await?;
+            if engine.agent_session(&main.id).await?.is_none() {
+                return Err(Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here."));
+            }
+            Some((turn, write))
+        }
+        None => None,
+    };
     let result = create_on_agents(engine, agents.as_ref(), body).await;
     let made = match result {
         Ok(info) if info["id"].as_str().is_some_and(sessions::valid_id) => info,
@@ -657,7 +678,12 @@ async fn create_as(
     if let Some(note) = model_note {
         answer["model"] = json!(note);
     }
-    if let Some(task) = task {
+    let task = task.map(|task| match skills.as_slice() {
+        [] => task.to_owned(),
+        [one] => format!("{task}\n\nUse this skill for this task: {one}."),
+        many => format!("{task}\n\nUse these skills for this task: {}.", many.join(", ")),
+    });
+    if let Some(task) = task.as_deref() {
         let given_wake = given.get("wake").unwrap_or(&Value::Null);
         let requested = match (remote, parent.as_ref()) {
             // (A lead elsewhere that waits hears both, unless it says.)
@@ -742,8 +768,7 @@ async fn create_as(
                 };
                 let mut text = format!("[Message from {} on {} · {}] ({note})\n\n{task}", lead.name, lead.computer, lead.session);
                 if let Some(bot) = lead.works.as_ref().and_then(|works| works["name"].as_str()) {
-                    let review = given.get("review") != Some(&Value::Bool(false));
-                    text = format!("{text}\n\n{}", session_note(bot, heard, review));
+                    text = format!("{text}\n\n{}", session_note(bot, heard));
                 }
                 text
             }
@@ -764,10 +789,7 @@ async fn create_as(
                 };
                 let text = format!("[Message from {title} · {}] ({note})\n\n{task}", parent.id);
                 match local.and_then(|lead| lead.works.as_ref()?["name"].as_str()) {
-                    Some(bot) => {
-                        let review = given.get("review") != Some(&Value::Bool(false));
-                        format!("{text}\n\n{}", session_note(bot, heard, review))
-                    }
+                    Some(bot) => format!("{text}\n\n{}", session_note(bot, heard)),
                     None => text,
                 }
             },
@@ -891,6 +913,52 @@ pub const SIDE: &str = "kuvo.side";
 /// What a side chat is told in its own instructions: the conversation it's beside (`title`, at
 /// `address`), that it reads it as it is now with read_conversation, and that its answers stay on
 /// the side.
+/// The skills a start names (`skills`: names from Marketplace, or as Claude Code lists them),
+/// each by the name the new session's agent (`provider`'s) knows it by: Claude Code's are in
+/// Kuvo's plugin (`kuvo-code:<name>`), every other agent's by their own name. One that isn't on
+/// this computer (`computer`) is refused, with the list of what is.
+fn named_skills(
+    home: &Path,
+    given: Option<&Value>,
+    provider: &str,
+    computer: &str,
+) -> Result<Vec<String>, String> {
+    let names: Vec<&str> = match given {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::String(one)) => vec![one.as_str()],
+        Some(Value::Array(list)) if list.len() <= 20 => list
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<_>>()
+            .ok_or("Name skills as a list of their names.")?,
+        Some(_) => return Err("Name up to 20 skills, as a list of their names.".into()),
+    };
+    let here = kuvo_store::skills::usable(home);
+    let mut known = Vec::new();
+    for name in names {
+        let name = name.trim();
+        let bare = name.strip_prefix("kuvo-code:").unwrap_or(name);
+        let Some(skill) = here.iter().find(|skill| skill.name == bare || skill.delivery == bare)
+        else {
+            return Err(if here.is_empty() {
+                format!("{computer} has no skills added in Marketplace.")
+            } else {
+                let list: Vec<&str> = here.iter().map(|skill| skill.name.as_str()).collect();
+                format!("There's no skill called {name} on {computer}. Skills there: {}.", list.join(", "))
+            });
+        };
+        let named = if provider == "claude-code" {
+            format!("kuvo-code:{}", skill.delivery)
+        } else {
+            skill.name.clone()
+        };
+        if !known.contains(&named) {
+            known.push(named);
+        }
+    }
+    Ok(known)
+}
+
 pub fn side_instructions(title: &str, address: &str) -> String {
     let named = if title.trim().is_empty() {
         format!("the conversation at address {address}")
@@ -984,20 +1052,14 @@ pub fn started_instructions(name: &str, address: &str, provider: &str) -> String
 }
 
 /// What a session a bot started is told with its task: its half of the playbook. `heard`: its
-/// finish is told its bot with its last reply. `review`: false for a task its bot says needs no
-/// review.
-pub fn session_note(bot: &str, heard: bool, review: bool) -> String {
-    let done = if review {
-        "review your work (with reviewer subagents, if you have them), fix what you find, and end with a short report: what you did, what the review found, and anything left"
-    } else {
-        "end with a short report: what you did, and anything left"
-    };
+/// finish is told its bot with its last reply. A review is the bot's to ask for, in its task.
+pub fn session_note(bot: &str, heard: bool) -> String {
     let told = if heard {
         format!(" {bot} gets that report once you and anything you left running are done.")
     } else {
         format!(" {bot} reads it here.")
     };
-    format!("{bot} is a bot coordinating this work. When you're done, {done}.{told}")
+    format!("{bot} is a bot coordinating this work. When you're done, end with a short report: what you did, and anything left.{told}")
 }
 
 impl Engine {

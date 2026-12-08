@@ -653,6 +653,18 @@ impl Service {
             .reset_after(model, stopped_at, now(), model_scoped)
     }
 
+    /// The account `provider` signs in with, as Usage lists it (its title, and its plan where it's
+    /// read), and whether a try on it may cost money: a balance to spend, or extra usage.
+    pub fn plan_account(&self, provider: &str) -> Option<(String, bool)> {
+        let state = self.state.lock().ok()?;
+        let entry = state.entries.get(provider)?;
+        let mut title = entry.account.title();
+        if let Some(plan) = entry.facts.plan.as_deref().map(str::trim).filter(|plan| !plan.is_empty() && !title.contains(*plan)) {
+            title = format!("{title} · {plan}");
+        }
+        Some((title, entry.facts.balance.is_some() || !entry.facts.extras.is_empty()))
+    }
+
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
         self.changes.subscribe()
     }

@@ -14,11 +14,21 @@ pub trait AgentModelSource: Send + Sync {
     /// A current plan reading that proves room, or names an exhausted window's reset.
     fn plan_limit_reset(&self, _provider: &str, _model: &str, _stopped_at: u64, _model_scoped: bool) -> Option<u64> { None }
     fn plan_limit_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> { None }
+    /// What Usage calls the account `provider` runs on, and whether a try on it may cost money;
+    /// none where Usage doesn't read it.
+    fn plan_account(&self, _provider: &str) -> Option<PlanAccount> { None }
     /// The agent's own resolved level for this saved conversation, where it reported one.
     fn session_effort<'a>(&'a self, _session: &'a str, _provider: &'a str, _model: &'a str) -> CatalogRead<'a, Option<String>> {
         Box::pin(async { Ok(None) })
     }
     fn session_folder<'a>(&'a self, session: &'a str) -> CatalogRead<'a, Option<String>>;
+}
+
+/// An account as Usage reads it: its name there, and whether a try may cost money (a balance to
+/// spend, or extra usage past the plan).
+pub struct PlanAccount {
+    pub title: String,
+    pub pays: bool,
 }
 
 pub struct AgentCatalog {

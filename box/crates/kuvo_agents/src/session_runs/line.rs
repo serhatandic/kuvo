@@ -2646,7 +2646,8 @@ impl Service {
 }
 
 /// What an agent is told as its turn starts: your instructions for every session (kept for all
-/// your computers), then Kuvo Code's own for its conversation, a paragraph apart.
+/// your computers), then Kuvo Code's own for its conversation, and a sentence on the skills you
+/// added (where there are any), a paragraph apart.
 fn with_yours(home: &std::path::Path, conversation: String) -> String {
     let given = kuvo_store::your_instructions::read(home);
     let queue = if [conversation.as_str(), given.as_str()].iter()
@@ -2656,7 +2657,8 @@ fn with_yours(home: &std::path::Path, conversation: String) -> String {
         kuvo_store::queue_preferences::instructions(home)
     };
     let yours = kuvo_store::your_instructions::told(&given);
-    [yours.as_deref().unwrap_or_default(), &conversation, queue]
+    let skills = crate::skills::told(home).unwrap_or_default();
+    [yours.as_deref().unwrap_or_default(), &conversation, skills, queue]
         .into_iter()
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()

@@ -89,10 +89,6 @@ impl Projection {
         }
     }
 
-    pub fn has_tools(&self) -> bool {
-        !self.calls.is_empty()
-    }
-
     pub fn call(&self, id: &str) -> Option<&Call> {
         self.calls.get(id)
     }

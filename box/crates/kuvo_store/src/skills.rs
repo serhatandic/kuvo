@@ -54,6 +54,144 @@ pub fn skill_about(markdown: &str) -> SkillAbout {
     about
 }
 
+/// A skill in Kuvo's own skill folder that agents on this computer may use: not removed in
+/// Marketplace, not switched off here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Usable {
+    /// Its name (SKILL.md's, else its folder's).
+    pub name: String,
+    /// Its folder in what Kuvo delivers (`delivery_names`): Claude Code knows it as
+    /// `kuvo-code:<delivery>`.
+    pub delivery: String,
+}
+
+/// The skills agents here may use, by name: only each SKILL.md's name is read. In the order Kuvo
+/// delivers them (by folder).
+pub fn usable(home: &Path) -> Vec<Usable> {
+    let root = store(home);
+    if !plain_store_root(home, &root) {
+        return Vec::new();
+    }
+    fn visit(folder: &Path, depth: usize, found: &mut Vec<(PathBuf, String, String)>) {
+        let Ok(entries) = fs::read_dir(folder) else { return };
+        for entry in entries.flatten() {
+            let Some(base) = entry.file_name().to_str().filter(|name| safe_name(name)).map(str::to_owned) else {
+                continue;
+            };
+            let path = entry.path();
+            if !fs::symlink_metadata(&path).is_ok_and(|meta| real_directory(&meta)) {
+                continue;
+            }
+            let readme = path.join("SKILL.md");
+            if !readme.is_file() {
+                if depth > 0 {
+                    visit(&path, depth - 1, found);
+                }
+                continue;
+            }
+            let small = fs::symlink_metadata(&readme).is_ok_and(|meta| real_file(&meta) && meta.len() <= 1024 * 1024);
+            let text = if small { fs::read_to_string(&readme).unwrap_or_default() } else { String::new() };
+            let name = skill_about(&text).name.filter(|name| safe_name(name)).unwrap_or_else(|| base.clone());
+            found.push((path, name, base));
+        }
+    }
+    let mut found = Vec::new();
+    visit(&root, 7, &mut found);
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    let delivered = delivery_names(found.iter().map(|(_, name, _)| name.as_str()));
+    let removed = removed(home);
+    let rules: Vec<(String, String, String)> = crate::settings::value(home, crate::settings::is_mac(home))
+        .ok()
+        .and_then(|global| global["permissions"].as_array().cloned())
+        .into_iter()
+        .flatten()
+        .filter_map(|rule| Some((rule["action"].as_str()?.to_owned(), rule["resource"].as_str()?.to_owned(), rule["effect"].as_str()?.to_owned())))
+        .collect();
+    let off = |name: &str| {
+        removed.contains(name)
+            || rules
+                .iter()
+                .rev()
+                .find(|(action, resource, _)| matches_glob(action, "skill") && matches_glob(resource, name))
+                .is_some_and(|(_, _, effect)| effect == "deny")
+    };
+    found
+        .into_iter()
+        .zip(delivered)
+        .filter(|((_, name, base), _)| !off(name) && !off(base))
+        .map(|((_, name, _), delivery)| Usable { name, delivery })
+        .collect()
+}
+
+/// The names of skills removed in Marketplace (`box/marketplace/removed-skills.json`, as this
+/// computer's projection writes it).
+pub fn removed(home: &Path) -> std::collections::BTreeSet<String> {
+    fs::read(home.join("box/marketplace/removed-skills.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Each skill's folder in what Kuvo delivers, for skills named so in delivery order: safe
+/// characters, and distinct (`name-2`) where two would share one.
+pub fn delivery_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut taken = std::collections::HashSet::new();
+    names
+        .map(|name| {
+            let base: String = name
+                .chars()
+                .map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') { ch } else { '-' })
+                .collect();
+            let base = base.trim_start_matches(['.', '-']);
+            let base = if base.is_empty() { "skill" } else { base };
+            let mut name = base.to_owned();
+            let mut n = 2;
+            while !taken.insert(name.to_ascii_lowercase()) {
+                name = format!("{base}-{n}");
+                n += 1;
+            }
+            name
+        })
+        .collect()
+}
+
+/// A name a skill folder may have.
+pub fn safe_name(name: &str) -> bool {
+    (1..=128).contains(&name.encode_utf16().count()) && !name.starts_with('.') && !name.contains(['/', '\\', '\0'])
+}
+
+/// A permission rule's pattern (`*`, `?`) against a name.
+pub fn matches_glob(pattern: &str, name: &str) -> bool {
+    if pattern == "*" || pattern == name || pattern.strip_suffix(" *") == Some(name) {
+        return true;
+    }
+    let pattern = pattern.chars().collect::<Vec<_>>();
+    let name = name.chars().collect::<Vec<_>>();
+    let (mut pat, mut at) = (0, 0);
+    let mut backtrack = None;
+    while at < name.len() {
+        match pattern.get(pat) {
+            Some('*') => {
+                backtrack = Some((pat + 1, at));
+                pat += 1;
+            }
+            Some(ch) if *ch == '?' || *ch == name[at] => {
+                pat += 1;
+                at += 1;
+            }
+            _ => match &mut backtrack {
+                Some((after, used)) => {
+                    *used += 1;
+                    at = *used;
+                    pat = *after;
+                }
+                None => return false,
+            },
+        }
+    }
+    pattern[pat..].iter().all(|ch| *ch == '*')
+}
+
 /// Kuvo's own skills; never a vendor's account directories.
 pub fn store(home: &Path) -> PathBuf {
     let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());

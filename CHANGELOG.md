@@ -6,6 +6,32 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Sessions a bot starts are no longer told to review their own work with extra reviewer agents, which cost tokens on every task. A bot that wants a review asks for it in the task.
+- When a bot asks for a sign-in, key, file or note from the Vault, the request is in the bell and sends a notification, like the other things that need you, and opens its conversation to answer it. It goes from the bell on every computer once it's answered anywhere, or the bot no longer waits. It names the bot and the item, never a value.
+- Kuvo's help has a page on the Vault: adding each kind of item, who can use it, a bot's requests, importing from a password manager, backups, and what it protects.
+- When something needs a newer Kuvo on one of your computers, Kuvo says so and that the computer updates by itself, rather than asking you to update it there. Other messages no longer send you to another computer for what can't be done from it: a renamed computer, a moved conversation, a Work Queue item, Marketplace changes while your main computer is away, or a bot for another computer.
+- Kuvo's own help, which bots and agents answer from, names only places the app has: an MCP server is added in Marketplace › Integrations › Add Integration, and Settings is described as it is now, with each computer's tabs.
+- An integration you've added that isn't signed in on this computer says Sign In on its button. Before, it said Connect, like one you haven't added.
+- Marketplace › Integrations shows the integrations you added right away, and offers to add one only once your main computer has confirmed the list. Before, after a computer woke or when the main computer was slow, everything could look gone ("Added 0"), with Connect offered again, though agents could still use them. While the list is checked the page says so, and if the main computer doesn't answer it says that, with Try Again, and adding waits for it. Connect on an integration that's already added opens it instead of signing in again.
+- The Work Queue's sidebar has a No Label row under Labels, with how many open items have no label, so the labels' counts and No Label add up to All Items. Clicking it lists those items. Agents that add an item without a label are told so, with the labels there are.
+- In a side chat, Sign In, Install and Add Key on the model work as in any conversation, and a side chat beside a conversation on another of your computers sends through this computer, as that conversation does, so a message waits safely while that computer is away.
+- Each side chat's tab is named after its conversation, as any session's title is set, instead of all saying "Side chat". A new one says "Side chat" until it has a title.
+- Moving a conversation or a bot to another of your computers takes its side chats with it, whole and in the same order, and their tabs open beside it there. If one can't go yet (it's working, or its coding agent isn't on that computer), the move says so before it starts and nothing moves. Deleting a conversation also deletes a side chat you started just before.
+- When an agent reaches its usage limit, what you send it meanwhile waits with the messages from other agents and wake-ups, in the order they came, and goes by itself once the limit resets, also if Kuvo restarts in between. Before, a message you sent started a new try that ended at the limit again. Send Now still sends one at once, and changing to another account, or to another model when the limit was that model's, sends them right away.
+- Messages that waited at a limit aren't sent by themselves into a conversation whose folder is gone, or after more than a week: they wait for you.
+- When the limit doesn't say when it resets, Kuvo tries again after a quarter of an hour, then less and less often. It never tries by itself on an account that could cost money.
+- Antigravity reaching its limit partway through a turn now stops it at the limit, as it does at a turn's start. Before, its notice showed as an answer.
+- A message from another agent that's waiting for the agent's next step shows who it's from, as other agents' messages do. Before, it looked like one you wrote.
+- A conversation stopped at its usage limit says so in one line, such as "Usage limit reached · Claude Code · Max · goes on at 15:11", that opens to the agent's own words. Over what waits, the same line counts down ("Goes on at 15:11 · in 2 h 18 min") beside Send All Now. When Kuvo won't go on by itself, it says it waits for you and why, and once it went on, the line says "went on".
+- A conversation stopped at its usage limit with nothing waiting now goes on by itself when the limit resets.
+- Failed steps of one kind in a row show as one line, such as "Read 6 files · failed", that opens to each step and why it failed.
+
+- A notification whose first sentence ends in "…" arrives. It used to get lost.
+- A session or bot at work while Kuvo updates keeps its Kuvo tools. Before, until its turn ended it lost the Work Queue, the Vault and your integrations, and was given a bot's tools instead.
+- Skills you added in Marketplace before skills were shared between computers, ones from GitHub too, now reach all your computers by themselves. Where two computers have different skills of the same name, both are kept: the list says "Only on" the computer, and the skill's page says which computer has which.
+- Agents and bots are told to use a skill you added when it fits the task, without being asked. A bot that starts a session can give it the skills to use, and a skill an agent uses shows in the conversation.
+- A skill you removed in Marketplace is hidden from Claude Code too, even where Claude Code has its own copy. Its files stay where they are.
+
 - Asking a computer that has only just started for something (a conversation's outputs, a search) is answered, instead of waiting 20 seconds and then showing only this computer's.
 - Moving a conversation to a computer that has only just started waits for its coding agents to be ready, instead of being refused with "The engine on … isn’t running".
 - A computer whose Work Queue stopped changing (changes made there were confirmed but never showed, and new items couldn't be opened) catches up again on its own once the main computer has this version, even while it still runs the one before. The main computer no longer starts its count of changes over while it keeps the queue, which is what left the others behind.

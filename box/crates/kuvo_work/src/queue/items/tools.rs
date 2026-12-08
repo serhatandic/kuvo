@@ -191,6 +191,8 @@ impl Writer {
                 // (An issue's item goes by the issue's own title: say so where one was given.)
                 let titled = args.get("issue").is_some()
                     && args["title"].as_str().is_some_and(|title| !title.trim().is_empty());
+                // (Unlabelled, it's in none of the labels' rows: said, with the labels there are.)
+                let unlabelled = args["labels"].as_array().is_none_or(|labels| labels.is_empty());
                 let (answer, id) = if args.get("issue").is_some() {
                     self.add_issue(args, caller, operation).await?
                 } else {
@@ -200,6 +202,13 @@ impl Writer {
                 let mut answer = with_links(answer, &linked);
                 if titled && let Some(text) = answer["text"].as_str() {
                     answer["text"] = format!("{text} It goes by the issue's own title, not the one you gave.").into();
+                }
+                if unlabelled && let Some(text) = answer["text"].as_str().map(str::to_owned) {
+                    let (store, kept) = (self.store.clone(), self.setup.queue_setup());
+                    let shown = crate::queue::routes::blocking(move || crate::queue::labels::shown(&store, kept.as_ref())).await?;
+                    if let Some(said) = labels::unlabelled(&shown) {
+                        answer["text"] = format!("{text} {said}").into();
+                    }
                 }
                 Ok(answer)
             }

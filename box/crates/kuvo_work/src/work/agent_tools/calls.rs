@@ -303,7 +303,7 @@ impl Work {
                 Went::Answer(answer) => answer,
                 Went::Failed(why) => refused(format!("On {name}: {why}")),
                 Went::Older => refused(format!(
-                    "\"{session}\" is on {name}, which runs an older Kuvo Code: its sessions can't be reached from here until it's updated. Ask the user."
+                    "\"{session}\" is on {name}, which needs a newer Kuvo Code before its sessions can be reached from here. It updates by itself: try again once it has."
                 )),
                 Went::Offline { .. } => said(offline),
                 Went::Away {
@@ -511,7 +511,7 @@ pub struct RowsThere {
 
 pub(crate) fn older_words(name: &str) -> String {
     format!(
-        "{name} runs an older Kuvo Code that can't take work from other computers. Updating Kuvo Code on {name} lets it: ask the user."
+        "{name} needs a newer Kuvo Code to take work from other computers. It updates by itself: try again once it has."
     )
 }
 

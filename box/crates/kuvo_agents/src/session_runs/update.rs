@@ -134,6 +134,8 @@ pub(super) type Restorings = watch::Sender<BTreeMap<String, Restoring>>;
 pub struct NoticeRequests {
     pending: watch::Receiver<Arc<BTreeMap<AskKey, PendingAsk>>>,
     restoring: watch::Receiver<BTreeMap<String, Restoring>>,
+    /// The box's own asks beside the agents' (the Vault's), by conversation and request id.
+    more: Option<watch::Receiver<Arc<Vec<(String, String)>>>>,
 }
 
 impl NoticeRequests {
@@ -144,7 +146,14 @@ impl NoticeRequests {
         Self {
             pending,
             restoring: restoring.subscribe(),
+            more: None,
         }
+    }
+
+    /// With the box's own live asks (`(conversation, request)`), so their notices go as they do.
+    pub fn with_more(mut self, more: watch::Receiver<Arc<Vec<(String, String)>>>) -> Self {
+        self.more = Some(more);
+        self
     }
 
     pub fn snapshot(&mut self) -> BTreeMap<String, BTreeSet<String>> {
@@ -164,14 +173,32 @@ impl NoticeRequests {
                 .or_default()
                 .insert(key.client_id(matches!(&ask.ask, Ask::Question(_))));
         }
+        if let Some(more) = &mut self.more {
+            for (session, request) in more.borrow_and_update().iter() {
+                ids.entry(session.clone()).or_default().insert(request.clone());
+            }
+        }
         ids
     }
 
     pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
-        tokio::select! {
-            result = self.pending.changed() => result,
-            result = self.restoring.changed() => result,
+        let Self { pending, restoring, more } = self;
+        let theirs = async {
+            match more.as_mut() {
+                Some(more) => more.changed().await.is_err(),
+                None => std::future::pending().await,
+            }
+        };
+        let gone = tokio::select! {
+            result = pending.changed() => return result,
+            result = restoring.changed() => return result,
+            gone = theirs => gone,
+        };
+        // (Its source gone, its asks are too: what's left still counts.)
+        if gone {
+            *more = None;
         }
+        Ok(())
     }
 }
 

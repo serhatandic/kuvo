@@ -25,6 +25,22 @@ delivery copies separate from the originals:
 | Antigravity | Generated, marked copies in its managed profile's `config/skills`; existing native files are not claimed. The account profile is shared across conversations, so it reflects the computer's switch, not an individual turn's narrower permission list. |
 | OpenCode | The Kuvo skill store and settings in its launch configuration; a quiet restart refreshes a changed skill generation. |
 
+A skill removed in Marketplace is gone for every agent, also an agent's own copy by that
+name: Claude Code is started with `--settings {"skillOverrides": …}` turning off the name and
+`anthropic-skills:<name>` (its built-in skills and `~/.claude/skills` are found by Claude Code
+itself). Its files stay where they are. A change of the removed names starts the next turn's
+Claude Code process again.
+
+Where agents here may use any of Kuvo's skills, every agent is told one sentence with its
+instructions, the same for each: the user added these skills for work like this, so use the one
+that fits without being asked. Their names and descriptions are in the agent's own list.
+`start_session` takes `skills` (names): each must be one of this computer's (on the computer the
+session starts on), or the start is refused with the list of what is there; the task then names
+them as the new session's agent knows them (`kuvo-code:<name>` for Claude Code, the plain name
+for the others). A skill an agent loads is a step in its conversation: Claude Code's and
+OpenCode's skill tools, and a read of a delivered `SKILL.md` for Grok, Cursor and Antigravity.
+Codex reads a skill with a command, so it shows as that command.
+
 The vendor APIs are not all the same. Immutable delivery copies are retained
 while a holder uses them. Antigravity's native account profile is shared;
 individual session permissions cannot make that profile an isolated skill
@@ -111,16 +127,21 @@ that vendor agents are an isolation boundary.
 
 ## Earlier local skills
 
-On the first detail/editor read of an earlier Kuvo-created folder, the box
-reads the complete package and checks the other computers. Matching copies
-are adopted into the signed library, with the files kept in place and a
-projection marker added only after the library holds the verified bytes.
-The next read uses that single shared record. A different copy using the
-same name, unavailable peer, invalid or mismatched folder name, hidden
-files (including old incomplete GitHub provenance), linked/unsupported
-files or over-limit package prevents automatic adoption. Neither the
-original nor the conflicting copy is edited. An import from GitHub with
-source metadata stays read-only; a user can explicitly add a new copy.
+A folder in Kuvo's own skill folder from before the shared library (one from GitHub too) is
+taken into the signed library by itself, once: soon after the box starts, again with backoff
+while it waits for a computer or the main computer, and twice a day. Its page read does the same.
+The box reads the complete package (a GitHub one's `.kuvo-source.json` becomes its source, when
+it names a repository, folder and exact commit) and asks every computer about the name. A
+computer with a byte-identical copy answers that it's free, and marks its own folder as the
+shared one once the library reaches it; nothing is rewritten. A computer with a different copy
+blocks it: neither is changed, each computer keeps its own, the list row says "Only on
+<computer>", and the skill's page says which computer has a different one. A computer that is
+away, or that has the name in its own Recently Deleted, holds it up too: a removal goes by name,
+so a different copy kept beside a shared one would go with it, and a deleted one isn't brought
+back. A computer that still keeps its own copy beside a shared one (made by an older route)
+says so on its row ("<computer> uses its own version") and page. An invalid or mismatched folder
+name, hidden entries other than a source record file and `.DS_Store` files, links or an
+over-limit package keep it on its computer. A removed name is never taken in.
 
 Older client routes remain available for compatibility while old clients
 use them. The Marketplace's old form PATCH now writes only shared packages

@@ -885,7 +885,7 @@
     },
     "GET kuvo/marketplace/skills/:id": {
       "area": "marketplace",
-      "description": "A skill's details, its actions, and an opaque `revision` for edits and removal."
+      "description": "A skill's details, its actions, and an opaque `revision` for edits and removal. `detail`: where it is, for one on this computer only (`Only on <computer>`) or a shared one this computer keeps its own version of; `status` (`{words, tone}`): which computer has a different skill by its name."
     },
     "POST kuvo/marketplace/skills/:id/add": {
       "area": "marketplace",

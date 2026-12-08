@@ -140,8 +140,10 @@ impl MarketplaceService {
                 .iter()
                 .filter(|c| !c.here && c.available && c.supports_integrations)
                 .map(|computer| async move {
+                    // (The page never waits on another computer: one that's late shows its
+                    // servers the next time it's read.)
                     let reply = tokio::time::timeout(
-                        Duration::from_secs(8),
+                        super::routes::PAGE_WAIT,
                         self.peers.forward(
                             &computer.key,
                             PeerAct {

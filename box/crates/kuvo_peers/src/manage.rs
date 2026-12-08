@@ -276,9 +276,9 @@ impl<'a> Manage<'a> {
         };
         if !self.reachable {
             return Some(format!(
-                "{} can't reach {writer}, which keeps your machines' records: {} {name} from there.",
+                "{} can't reach {writer}, which keeps your machines' records, so {name} wasn't {}. Try again once {writer} is back.",
                 self.here,
-                what.verb()
+                what.done()
             ));
         }
         if row.key.is_empty() || !self.facts.machines.contains(row.key) {
@@ -289,7 +289,7 @@ impl<'a> Manage<'a> {
         }
         if !self.takes {
             return Some(format!(
-                "{writer} needs a newer Kuvo Code to {} your machines. Update it, then try again.",
+                "{writer} needs a newer Kuvo Code to {} your machines. It updates by itself: try again once it has.",
                 what.verb()
             ));
         }

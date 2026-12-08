@@ -20,6 +20,11 @@ website's latest help during a build or while answering a question.
 
 Where a document's prose and the generated app map disagree on a label or
 location, use the generated map for the actual app version and platform.
+A guide names a place as bold steps joined by `›` (`**Marketplace › Skills**`),
+with "pick the computer, then" for a computer's own settings. A unit test in
+`kuvo_services` (`browser::help`) fails when a guide page names a place the map
+hasn't, so a page copied from the website is corrected here first when the app
+has moved on, and the website's page with it.
 
 ## Reading help
 
@@ -62,7 +67,10 @@ The drawing-module topology in `help_map.rs` describes the remaining contexts
 (for example, a file preview is below Files in the side panel). When a new
 view is added or moved, keep this table and its question fixtures in step.
 The current Marketplace name is Integrations; Apps is the legacy name shown
-by older computers. The generated platform sets describe controls present in
+by older computers. What only an older computer shows is left out, as every
+computer runs its own current Kuvo: Marketplace's Your Servers and its servers'
+page (Add Server), and the box's own Skills and Archived Sessions pages, which
+the app draws in Marketplace and the sessions list instead (`ELSEWHERE`). The generated platform sets describe controls present in
 the compiled source, not whether a particular account, computer, permission
 or feature makes a control available right now.
 

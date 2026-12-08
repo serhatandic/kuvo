@@ -20,6 +20,9 @@ mod history;
 mod nesting;
 mod related;
 
+/// The labels filter for items without a label (`labels=none`): a label's id is always `lbl_…`.
+pub(crate) const NO_LABEL: &str = "none";
+
 #[derive(Default)]
 pub(super) struct Query {
     pub owner: String,
@@ -164,7 +167,7 @@ impl Query {
                 "labels" => {
                     let labels = array(summary.get("labels"));
                     if labels.is_empty() {
-                        contains("none")
+                        contains(NO_LABEL)
                     } else {
                         labels.iter().filter_map(Value::as_str).any(contains)
                     }
@@ -183,6 +186,13 @@ impl Query {
         let filtered = ["sources", "owners", "computers"].iter().any(|key| !list(key).is_empty());
         let label = list("labels").first().map(|id| labels.iter().find(|label| label.id == *id).map(|label| label.name.as_str()));
         let status = |id: &str| STATUSES.iter().find(|status| status.id == id).map_or_else(|| id.to_owned(), |status| status.name.to_owned());
+        if list("labels").first().is_some_and(|id| id == NO_LABEL) {
+            return match () {
+                _ if !self.search.is_empty() => format!("Nothing matches “{}”.", self.search),
+                _ if filtered || !statuses.is_empty() => "Nothing matches.".into(),
+                _ => "Every open item has a label.".into(),
+            };
+        }
         match (label, statuses.as_slice()) {
             (Some(None), _) => "This label isn’t in the Work Queue any more.".into(),
             _ if !self.search.is_empty() => format!("Nothing matches “{}”.", self.search),
@@ -334,6 +344,8 @@ pub(super) fn list(
     let mut labels_open: BTreeMap<&str, usize> =
         labels.iter().map(|label| (label.id.as_str(), 0)).collect();
     let mut open_total = 0;
+    // (Open items without a label: in none of the labels' rows, they have one of their own.)
+    let mut no_label_open = 0;
     if query.counts {
         for item in &visible {
             if item.removed.is_some() {
@@ -349,11 +361,14 @@ pub(super) fn list(
             };
             if open {
                 open_total += 1;
+                let mut labelled = false;
                 for id in &item.labels {
                     if let Some(count) = labels_open.get_mut(id.as_str()) {
                         *count += 1;
+                        labelled = true;
                     }
                 }
+                no_label_open += usize::from(!labelled);
             }
         }
         // Only pre-migration computers can still have a separate, last-told list.
@@ -362,11 +377,14 @@ pub(super) fn list(
             seen.apply(references, &mut row);
             if row["status"].as_str().is_some_and(|id| !status::closed(id)) {
                 open_total += 1;
+                let mut labelled = false;
                 for id in array(row.get("labels")).iter().filter_map(Value::as_str) {
                     if let Some(count) = labels_open.get_mut(id) {
                         *count += 1;
+                        labelled = true;
                     }
                 }
+                no_label_open += usize::from(!labelled);
             }
         }
     }
@@ -521,6 +539,7 @@ pub(super) fn list(
     // Count what this box knows, just as for the other counts. An older peer's incomplete
     // summary still reports its untold rows separately; it must not blank the sidebar.
     counted["labels_open"] = json!(labels_open);
+    counted["no_label_open"] = json!(no_label_open);
     counted["open_total"] = json!(open_total);
     let deleted = (counted["removed"].as_u64().unwrap_or_default() as usize)
         .saturating_sub(removed.len());

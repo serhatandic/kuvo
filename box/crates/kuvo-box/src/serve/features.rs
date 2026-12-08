@@ -65,6 +65,8 @@ pub(super) fn advertised(
         features.extend([
             "agents.accounts",
             "moves.agents",
+            // A conversation's side chats move with it (kuvo_peers/moves).
+            "moves.side-chats",
         ]);
     }
     // Capabilities are advertised when their resident routes/fields are implemented, not by
@@ -229,6 +231,7 @@ pub(super) fn advertised(
         "work.elsewhere",
         "work.elsewhere.start",
         "work.projects",
+        "work.start.skills",
         "work.unanswering",
     ]);
     // work queue views and mutations (kuvo_work/queue/routes.rs, view.rs, items).

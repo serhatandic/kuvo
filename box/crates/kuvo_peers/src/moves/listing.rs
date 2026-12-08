@@ -140,7 +140,7 @@ pub(super) fn still_starting(name: &str) -> String {
 }
 
 pub(super) fn needs_update(name: &str) -> String {
-    format!("{name} needs a newer Kuvo Code before things can move to or from it.")
+    format!("{name} needs a newer Kuvo Code before things can move to or from it. It updates by itself: try again once it has.")
 }
 
 fn show(record: &Journal, view: &View) -> Option<WithWords> {
@@ -440,19 +440,21 @@ pub(crate) fn register_start(
             let (Some(id), Some(kind)) = (id, kind) else {
                 return Err(Refusal::new(StatusCode::BAD_REQUEST, "Say what: ?kind=bot|chat|group&id=…"));
             };
-            let super::driver::Subject{root,name:what,lane,model,project_refusal:project,group_members,folder_refusal}=mover.subject(&engine,&look.run,kind,&id).await.map_err(|error|if kind==super::Kind::Group{error}else{Refusal::new(StatusCode::NOT_FOUND,"It isn’t on this computer any more.")})?;
+            let super::driver::Subject{root,name:what,lane,model,sides,project_refusal:project,group_members,folder_refusal}=mover.subject(&engine,&look.run,kind,&id).await.map_err(|error|if kind==super::Kind::Group{error}else{Refusal::new(StatusCode::NOT_FOUND,"It isn’t on this computer any more.")})?;
             let group=kind==super::Kind::Group;
             let view = look.view();
             let source = plain_name(&view.roster.name);
             let moving = journals(&look.run).map_err(format_refusal)?.iter().any(|row| row.live() && row.covers(&id));
-            let background = if group{None}else{super::background::refusal(&look.run, [root.as_str()], &what, look.now())};
+            // (Its side chats go with it: what keeps one here keeps it here.)
+            let family: Vec<&str> = std::iter::once(root.as_str()).chain(sides.iter().map(|side| side.id.as_str())).collect();
+            let background = if group{None}else{super::background::refusal(&look.run, family.iter().copied(), &what, look.now())};
             let mut stays = if group{Stays{sessions:0,asks:0,agent:None,starts_over:None}}else{stays_here(&view, &look.run, &root)};
             if lane {
                 let provider=model.as_ref().map(|model|model.provider.as_str()).unwrap_or_default();
                 stays.starts_over=kuvo_agents::accounts::Provider::of_model(provider).and_then(|provider|(!matches!(provider.kind,kuvo_agents::accounts::AgentKind::Claude|kuvo_agents::accounts::AgentKind::Codex)).then_some(provider.kind.display_name()));
                 if stays.starts_over.is_none(){stays.agent=Some(true);}
             }
-            let busy=!group && lane && engine.agent_move().expect("agent conversation").running(&root);
+            let busy=!group && lane && { let agents=engine.agent_move().expect("agent conversation"); family.iter().any(|id| agents.running(id)) };
             let waits = if busy { " A turn is running. The move waits up to a minute for it to finish." } else { "" };
             let trash = if is_mac(&look.run) { "the Trash" } else { "Kuvo Code’s trash folder" };
             let accepted = checkpointed(&look.run);
@@ -473,6 +475,8 @@ pub(crate) fn register_start(
                     }
                     else if !supports_moves(&view, &key, accepted) || lane && !supports_agent_moves(&view,&key) || group&&!view.advertises(&peer.key,crate::GROUPS_TAKEN) {
                         Some((needs_update(if view.local_work_admitted() { name } else { "This computer" }), "Needs a newer Kuvo Code"))
+                    } else if !sides.is_empty() && !view.advertises(&peer.key, super::SIDE_CHATS_MOVE) {
+                        Some((super::driver::sides_need_update(name, &what), "Needs a newer Kuvo Code"))
                     } else if view.reach.peer_is_away(&key, entry.and_then(|entry| entry.heard), look.now()) {
                         Some((format!("{name} isn’t connected. Connect to it, then try again."), "Can’t be reached"))
                     } else if let (Some(members),Some(port))=(group_members.as_ref(),mover.groups()) && !super::driver::group_bots_can_go(&view,peer,members,port) {Some((super::driver::group_bots_refusal(&what,name),"Its bots don’t all live there"))} else { None };
@@ -483,7 +487,13 @@ pub(crate) fn register_start(
                     json!({"key":key,"name":name,"kind":peer.kind,"ok":true,"confirm":{"title":format!("Move {what} to {name}?"),"label":"Move","message":format!("Its messages and meeting move with it. Its bots stay where they are.{mac} The meeting pauses during the move. The group opens on the new computer after the move.")}})
                 } else {
                     let first=if kind==super::Kind::Bot{"Its memory, files, wake-ups and conversation move with it."}else{"Its conversation and wake-ups move with it."};
-                    let mut message = format!("{first}{waits} New messages and wake-ups wait during the move.");
+                    let mut message = first.to_owned();
+                    match sides.len() {
+                        0 => {}
+                        1 => message.push_str(" Its side chat moves with it too and opens beside it there."),
+                        count => message.push_str(&format!(" Its {count} side chats move with it too and open beside it there.")),
+                    }
+                    message.push_str(&format!("{waits} New messages and wake-ups wait during the move."));
                     if let Some(agent)=stays.starts_over {message.push_str(&format!(" {agent} starts a new conversation there with what was said so far."));}
                     if stays.agent==Some(true){message.push_str(&format!(" A copy of the coding agent’s conversation stays on {source} until a week after it first runs on {name}."));}
                     if stays.sessions != 0 {

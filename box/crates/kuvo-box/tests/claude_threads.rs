@@ -55,6 +55,11 @@ fn a_decision_being_answered_reaches_claude_before_replacement() {
 }
 
 #[test]
+fn a_skill_removed_in_marketplace_is_turned_off_in_claude_code_and_back_on_once_restored() {
+    run_fixture("removed-skills");
+}
+
+#[test]
 fn claude_carries_on_after_a_background_command_finishes() {
     run_private("run_claude_background");
 }
@@ -218,6 +223,7 @@ fn run_claude_adapter() {
                 "own-result" => own_result(root, false).await,
                 "own-result-handover" => own_result(root, true).await,
                 "drain-ask" => drain_ask(root).await,
+                "removed-skills" => removed_skills(root).await,
                 _ => panic!("unexpected fixture case"),
             }
         })
@@ -1149,6 +1155,51 @@ async fn slow_steer(root: PathBuf) {
     agent.shutdown().await.unwrap();
 }
 
+/// A skill removed in Marketplace (`removed-skills.json`, as the box's projection writes it) is
+/// turned off in Claude Code's own settings: one it finds itself (its built-in ones,
+/// ~/.claude/skills) too, by its name and as Anthropic's skills plugin names it. Restored, the
+/// next turn starts Claude Code without it.
+async fn removed_skills(root: PathBuf) {
+    let removed = root.join("box/marketplace/removed-skills.json");
+    fs::create_dir_all(removed.parent().unwrap()).unwrap();
+    fs::write(&removed, r#"["frontend-design"]"#).unwrap();
+    let (runtime, factory) = fixture_runtime(&root);
+    let roster = activate(&runtime, factory).await;
+    let agent = claude(&roster);
+    let holder = agent
+        .open_thread(context(&root, VendorState::default()))
+        .await
+        .unwrap();
+    let said = |events: &[EventEnvelope]| {
+        events
+            .iter()
+            .filter_map(|event| match &event.event {
+                TurnEvent::TextDelta { delta, .. } => Some(delta.clone()),
+                _ => None,
+            })
+            .collect::<String>()
+    };
+    let (sink, mut frames, _) = Sink::new();
+    holder
+        .start(fixture_prompt("turn_removed", "which skills are off"), sink)
+        .await
+        .unwrap();
+    let settings: Value = serde_json::from_str(&said(&finish(&mut frames).await)).unwrap();
+    assert_eq!(
+        settings,
+        json!({"skillOverrides":{"frontend-design":"off","anthropic-skills:frontend-design":"off"}})
+    );
+
+    fs::write(&removed, "[]").unwrap();
+    let (sink, mut frames, _) = Sink::new();
+    holder
+        .start(fixture_prompt("turn_restored", "which skills are off"), sink)
+        .await
+        .unwrap();
+    assert_eq!(said(&finish(&mut frames).await), "none");
+    agent.shutdown().await.unwrap();
+}
+
 async fn own_result(root: PathBuf, replacement: bool) {
     let (runtime, factory) = fixture_runtime(&root);
     let roster = activate(&runtime, factory.clone()).await;
@@ -1797,6 +1848,15 @@ fn claude_wire_fixture() {
                     "resume" => {
                         assistant("resume", &format!("resumed {}", resume.as_deref().unwrap()));
                         result(Vec::new());
+                    }
+                    // The settings it was started with (`--settings`), as it reads them.
+                    "which skills are off" => {
+                        let settings = args
+                            .iter()
+                            .position(|arg| arg == "--settings")
+                            .map_or_else(|| "none".to_owned(), |index| args[index + 1].clone());
+                        assistant("skills-off", &settings);
+                        result(vec![message["uuid"].clone()]);
                     }
                     "slow steer" => {
                         slow = Some(message["uuid"].clone());

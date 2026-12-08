@@ -104,6 +104,9 @@ pub trait NativeTools: Send + Sync + 'static {
 
 const NATIVE_KEY: &str = "native";
 const NATIVE_TIMEOUT: Duration = Duration::from_secs(960);
+/// How long a request to Kuvo's own tools waits for the box to finish starting before it's told
+/// to come again (`503`: the forwarder asks again, as it does while the relay restarts).
+const STARTING_WAIT: Duration = Duration::from_secs(45);
 const ENGINE_SESSION: &str = "@engine";
 
 /// What reaches a conversation's tools through the relay: an agent's thread,
@@ -235,6 +238,9 @@ struct Inner {
     stop: CancellationToken,
     idle_changed: Arc<tokio::sync::Notify>,
     tools_changed: watch::Sender<()>,
+    /// Whether the box can say which tools each conversation has: not from `starting` until
+    /// `started`, while its routes, bots and integrations are still being read.
+    started: watch::Sender<bool>,
     client: reqwest::Client,
     host: Arc<dyn ServerHost>,
 }
@@ -335,9 +341,33 @@ impl ToolRelay {
             stop: CancellationToken::new(),
             idle_changed: Arc::default(),
             tools_changed: watch::channel(()).0,
+            started: watch::channel(true).0,
             client,
             host,
         })))
+    }
+
+    /// The box is starting: until `started`, Kuvo's own tools aren't listed, called or offered.
+    /// An agent kept through an update asks as soon as the relay listens again, and an answer
+    /// read before the box knows its routes, bots and integrations would be taken for its list:
+    /// its request waits instead.
+    pub fn starting(&self) {
+        self.0.started.send_replace(false);
+    }
+
+    /// The box has started: what waited is answered, and each conversation's list is read anew.
+    pub fn started(&self) {
+        self.0.started.send_replace(true);
+    }
+
+    /// Wait until the box has started, at most `STARTING_WAIT`: whether it has.
+    async fn until_started(&self) -> bool {
+        let mut started = self.0.started.subscribe();
+        let stop = self.0.stop.clone();
+        tokio::select! {
+            started = tokio::time::timeout(STARTING_WAIT, started.wait_for(|started| *started)) => matches!(started, Ok(Ok(_))),
+            () = stop.cancelled() => false,
+        }
     }
 
     /// Allocate an identity for an adapter thread. All adapters sharing this relay use
@@ -452,12 +482,21 @@ impl ToolRelay {
     fn tool_events(&self) -> Response<Body> {
         let receiver = self.0.tools_changed.subscribe();
         let stop = self.0.stop.clone();
+        let started = self.0.started.subscribe();
         // Include a first notification to cover changes between initialize/list and
-        // connecting to the event stream, including a resident update.
+        // connecting to the event stream, including a resident update: once the box has
+        // started, so the list read then is the conversation's own.
         let stream = futures_util::stream::unfold(
-            (receiver, stop, true),
-            |(mut receiver, stop, first)| async move {
-                if !first {
+            (receiver, started, stop, true),
+            |(mut receiver, mut started, stop, first)| async move {
+                if first {
+                    tokio::select! {
+                        () = stop.cancelled() => return None,
+                        ready = started.wait_for(|started| *started) => if ready.is_err() { return None },
+                    }
+                    // (This first notification covers what changed while it waited.)
+                    receiver.mark_unchanged();
+                } else {
                     tokio::select! {
                         () = stop.cancelled() => return None,
                         changed = receiver.changed() => changed.ok()?,
@@ -466,7 +505,7 @@ impl ToolRelay {
                 let data = Bytes::from_static(
                     b"data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n",
                 );
-                Some((Ok::<_, io::Error>(Frame::data(data)), (receiver, stop, false)))
+                Some((Ok::<_, io::Error>(Frame::data(data)), (receiver, started, stop, false)))
             },
         );
         Response::builder()
@@ -505,7 +544,8 @@ impl ToolRelay {
     /// every conversation. None where the engine isn't given Kuvo's tools.
     pub async fn engine_offer(&self, session: &str) -> Option<EngineOffer> {
         let native = self.native()?;
-        let bot = native.offers_bot_tools(session).await;
+        // (Until the box knows its bots, none is taken for one.)
+        let bot = self.until_started().await && native.offers_bot_tools(session).await;
         let withheld = match bot {
             true => Vec::new(),
             false => kuvo_store::own_tools::BOT_ONLY.iter().map(|tool| kuvo_store::own_tools::named(tool)).collect(),
@@ -902,7 +942,14 @@ impl ToolRelay {
                 self.answer_tools(parts, body, &session, forwarded, tools)
                     .await
             }
-            Target::Native => self.answer_native(parts, body, &session, forwarded).await,
+            Target::Native => {
+                // Answered once the box can say whose tools are whose: a list read before then
+                // would be a stranger's (every bot's tools, no Work Queue, Vault or integrations).
+                if !self.until_started().await {
+                    return text(StatusCode::SERVICE_UNAVAILABLE, "Kuvo Code's tools aren't ready yet.");
+                }
+                self.answer_native(parts, body, &session, forwarded).await
+            }
         }
     }
 

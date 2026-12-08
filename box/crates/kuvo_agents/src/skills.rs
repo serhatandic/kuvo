@@ -38,6 +38,9 @@ pub(crate) struct SkillSet {
     global_enabled: Vec<Skill>,
     /// Original SKILL.md paths, for agents that support explicit disable rules.
     pub disabled: Vec<PathBuf>,
+    /// Skills removed in Marketplace, by name: an agent that finds skills of its own (Claude
+    /// Code's built-in ones, ~/.claude/skills) is told to leave them out too.
+    pub removed: std::collections::BTreeSet<String>,
 }
 
 pub(crate) async fn for_turn(
@@ -68,7 +71,10 @@ pub(crate) async fn for_turn(
         ))
     })
     .await??;
-    let mut result = SkillSet::default();
+    let mut result = SkillSet {
+        removed: removed.clone(),
+        ..SkillSet::default()
+    };
     for skill in skills {
         let folder_name = skill
             .folder
@@ -159,6 +165,27 @@ pub(crate) async fn native_fingerprint(home: &Home) -> io::Result<Option<String>
     .await?
 }
 
+/// What every agent is told, the same for each, where the user added skills in Kuvo that it may
+/// use on this computer (not removed, not switched off here). Their names and descriptions are
+/// in the agent's own list of skills, so they aren't said again.
+pub const SKILLS_TOLD: &str = "The user added skills in Kuvo Code for work like this: when one fits the task, use it without being asked, before you call the work done.";
+
+/// A read of one of the skills Kuvo delivers (its SKILL.md): the skill's name, for the step that
+/// says it was used, for agents that load a skill by reading it rather than with a tool of their
+/// own (Grok, Cursor, Antigravity).
+pub(crate) fn read_skill(path: &str) -> Option<String> {
+    let path = path.replace('\\', "/");
+    let (folder, name) = path.strip_suffix("/SKILL.md")?.rsplit_once('/')?;
+    let delivered = folder.ends_with("skills")
+        && (folder.contains("/agents/skills/") || folder.ends_with("/profile/config/skills"));
+    (delivered && kuvo_store::skills::safe_name(name)).then(|| name.to_owned())
+}
+
+/// `SKILLS_TOLD`, where there's a skill for it; none without.
+pub fn told(home: &Path) -> Option<&'static str> {
+    (!kuvo_store::skills::usable(home).is_empty()).then_some(SKILLS_TOLD)
+}
+
 fn removed_names(home: &Path) -> io::Result<std::collections::BTreeSet<String>> {
     match files::read(&home.join("box/marketplace/removed-skills.json"))? {
         Some(bytes) => serde_json::from_slice(&bytes).map_err(Into::into),
@@ -223,27 +250,8 @@ fn discover(home: &Path) -> io::Result<Vec<Skill>> {
     let mut skills = Vec::new();
     visit(&root, 7, &mut skills)?;
     skills.sort_by(|a, b| a.folder.cmp(&b.folder));
-    let mut taken = std::collections::HashSet::new();
-    for skill in &mut skills {
-        let base: String = skill
-            .name
-            .chars()
-            .map(|ch| {
-                if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
-                    ch
-                } else {
-                    '-'
-                }
-            })
-            .collect();
-        let base = base.trim_start_matches(['.', '-']);
-        let base = if base.is_empty() { "skill" } else { base };
-        let mut name = base.to_owned();
-        let mut n = 2;
-        while !taken.insert(name.to_ascii_lowercase()) {
-            name = format!("{base}-{n}");
-            n += 1;
-        }
+    let names = kuvo_store::skills::delivery_names(skills.iter().map(|skill| skill.name.as_str()));
+    for (skill, name) in skills.iter_mut().zip(names) {
         skill.delivery_name = name;
     }
     Ok(skills)
@@ -719,4 +727,22 @@ fn safe_name(name: &str) -> bool {
     (1..=128).contains(&name.encode_utf16().count())
         && !name.starts_with('.')
         && !name.contains(['/', '\\', '\0'])
+}
+
+#[cfg(test)]
+mod read_tests {
+    use super::read_skill;
+
+    #[test]
+    fn reading_a_delivered_skill_is_using_it_and_other_files_are_reads() {
+        let set = "/Users/me/.kuvo-code/run/agents/skills/0a1b";
+        assert_eq!(read_skill(&format!("{set}/skills/ux-copy/SKILL.md")).as_deref(), Some("ux-copy"));
+        assert_eq!(read_skill(&format!("{set}/.cursor/skills/ux-copy/SKILL.md")).as_deref(), Some("ux-copy"));
+        assert_eq!(
+            read_skill("/Users/me/.kuvo-code/agents/antigravity/profile/config/skills/ux-copy/SKILL.md").as_deref(),
+            Some("ux-copy")
+        );
+        assert_eq!(read_skill(&format!("{set}/skills/ux-copy/notes.md")), None);
+        assert_eq!(read_skill("/work/app/docs/SKILL.md"), None);
+    }
 }

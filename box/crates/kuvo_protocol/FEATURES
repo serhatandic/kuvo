@@ -194,6 +194,7 @@ models.starred
 moves
 moves.agents
 moves.check
+moves.side-chats
 moves.two-computers
 named
 names.titles
@@ -340,6 +341,7 @@ work.background.output
 work.elsewhere
 work.elsewhere.start
 work.projects
+work.start.skills
 work.subagents
 work.unanswering
 worktrees

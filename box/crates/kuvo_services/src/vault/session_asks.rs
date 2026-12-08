@@ -36,11 +36,24 @@ pub struct VaultAskCaller {
     pub group: Option<String>,
 }
 
+/// An ask waiting on the person, with what its notice says: only names (the bot's, the items'),
+/// never a value. `title` is its card's own line ("Scout needs a GitHub sign-in"), `why` what the
+/// agent said it's for.
 #[derive(Clone)]
 pub struct VaultWaiting {
     pub id: String,
     pub session: String,
     pub at: u64,
+    pub need: VaultNeed,
+    pub title: String,
+    pub why: Option<String>,
+}
+
+/// Whether an ask is for an item to be given (`vault_ask`) or for using one it may ask about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VaultNeed {
+    Use,
+    Item,
 }
 
 #[derive(Clone, Copy)]
@@ -233,34 +246,36 @@ fn vault_kind<T: serde::de::DeserializeOwned>() -> T {
     serde_json::from_value(serde_json::Value::from("vault")).expect("a vault card's kind is \"vault\"")
 }
 
-fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[Item]) -> VaultCard {
+/// An ask's one line, as its card and its notice say it: who asks, and for which item.
+pub(super) fn title(ask: &Question) -> String {
     let asker = ask
         .bot_name
         .as_deref()
         .or(ask.session_name.as_deref())
         .unwrap_or("An agent");
+    match ask.kind {
+        AskKind::Use if ask.command.is_some() => {
+            format!("{asker} wants to run a command with {}", quoted(&ask.item_names))
+        }
+        AskKind::Use => format!(
+            "{asker} wants to use {}",
+            ask.item_name.as_deref().unwrap_or("an item")
+        ),
+        AskKind::Item => format!(
+            "{asker} needs {}",
+            ask.need.as_deref().unwrap_or("something from your vault")
+        ),
+    }
+}
+
+fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[Item]) -> VaultCard {
     let who = ask.bot_name.as_deref().unwrap_or("this project");
     let always = ask.always && ask.group.is_none();
-    let (need, title) = match ask.kind {
-        AskKind::Use if ask.command.is_some() => (
-            Need::Use,
-            format!("{asker} wants to run a command with {}", quoted(&ask.item_names)),
-        ),
-        AskKind::Use => (
-            Need::Use,
-            format!(
-                "{asker} wants to use {}",
-                ask.item_name.as_deref().unwrap_or("an item")
-            ),
-        ),
-        AskKind::Item => (
-            Need::Item,
-            format!(
-                "{asker} needs {}",
-                ask.need.as_deref().unwrap_or("something from your vault")
-            ),
-        ),
+    let need = match ask.kind {
+        AskKind::Use => Need::Use,
+        AskKind::Item => Need::Item,
     };
+    let title = title(ask);
     let mut choices = Vec::new();
     let note = if !client {
         Some(NOT_A_CLIENT.into())

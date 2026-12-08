@@ -283,7 +283,7 @@ impl Owner {
                         "hostKey",
                         format!("Is this {name}?"),
                         format!(
-                            "{here} hasn’t connected to {name} before. Check that the fingerprint is its own (on that computer: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub), then trust it."
+                            "{here} hasn’t connected to {name} before. Trust it only if this fingerprint is {name}’s own: its host’s console shows it, or ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub run on {name}."
                         ),
                         "Trust",
                         "primary",

@@ -132,6 +132,10 @@ pub struct Counts {
     /// The whole queue's open items, whatever narrows the view (None as for `labels_open`).
     #[serde(default)]
     pub open_total: Option<usize>,
+    /// The whole queue's open items without a label: those in none of the labels' rows, whatever
+    /// narrows the view. None from an older box, whose sidebar has no row for them.
+    #[serde(default)]
+    pub no_label_open: Option<usize>,
     /// The open items left by every narrowing but the statuses picked (the Open chip's count).
     /// None from an older box.
     #[serde(default)]
@@ -883,7 +887,7 @@ impl BoxClient {
         let request = Request { method: "PATCH".into(), path: item_route(item), headers: Vec::new(), body: Some(change.body()) };
         let answer = self.item_reply(request)?;
         if !change.remove_inline_images.is_empty() && answer.get("inlineImagesApplied").and_then(Value::as_bool) != Some(true) {
-            return Err(Error::BadAnswer("The picture couldn’t be removed. Update Kuvo on the computer that keeps this item, then try again.".into()));
+            return Err(Error::BadAnswer("The picture couldn’t be removed: the computer that keeps this item needs a newer Kuvo Code for that. It updates by itself: try again once it has.".into()));
         }
         Self::answered_item(answer)
     }

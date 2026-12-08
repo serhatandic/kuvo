@@ -240,7 +240,7 @@ fn an_older_box_here_never_removes_another_computers_project(cx: &mut TestAppCon
     let (workspace, cx) = open(cx, stand_in.clone());
     ask_to_remove(cx, "Billing");
     let words = workspace.read_with(cx, |workspace, _| workspace.remove_project_words()).expect("its confirm");
-    assert_eq!(words.1, "This Mac needs a newer Kuvo to remove projects on devbox.");
+    assert_eq!(words.1, "This Mac needs a newer Kuvo Code to remove projects on devbox. It updates by itself: try again once it has.");
     click(cx, "remove-project-go");
     assert!(stand_in.seen_at("GET", "kuvo/projects/remove").is_empty());
     assert!(stand_in.seen_at("DELETE", "kuvo/projects").is_empty() && devbox.seen_at("DELETE", "kuvo/projects").is_empty());

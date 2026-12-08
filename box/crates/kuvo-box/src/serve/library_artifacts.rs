@@ -172,7 +172,7 @@ impl PeerNews {
 }
 
 fn unanswered_message(name: &str) -> String { format!("{name} didn’t answer, so its outputs aren’t included.") }
-fn older_outputs_message(name: &str) -> String { format!("{name} needs a newer Kuvo Code to show its outputs here.") }
+fn older_outputs_message(name: &str) -> String { format!("{name} needs a newer Kuvo Code to show its outputs here. It updates by itself, then shows them.") }
 fn unreadable_outputs_message(name: &str) -> String { format!("{name}’s outputs couldn’t be read. Try again in a moment.") }
 
 pub(super) struct ResidentLibraryArtifacts {

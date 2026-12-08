@@ -773,9 +773,12 @@ words.
   the lists, and listed only by `kuvo/sessions/:id/sides`. It runs as any session (tools, pictures,
   asks, Stop); its own instructions name the conversation, which it reads as it is now with
   `read_conversation`. It never writes into it (`send_message` to it is refused) and goes when it's
-  deleted. A client shows its tabs beside that conversation, never in a sidebar list: closing one
-  archives it, and the tabs of those not archived come back as the conversation opens. Its asks
-  and notices open that conversation with its tab.
+  deleted. It moves only with that conversation, in the same move (`moves.side-chats` on the other
+  computer; one without it is refused while there are side chats), and isn't started while it moves.
+  A client shows its tabs beside that conversation, never in a sidebar list, each named by its
+  `title`: closing one archives it, and the tabs of those not archived come back as the
+  conversation opens (on its new computer too, after a move). Its asks and notices open that
+  conversation with its tab.
   Compatibility: the side questions before them (`btw.*`, kept in `agents/side-questions.json`)
   are gone. They were one-off answers with no session to carry on in, so a box with side chats
   neither reads nor shows them; the file stays for a box from before, which still answers them.
@@ -1095,7 +1098,9 @@ handshake; older receivers ignore it.
   `telling: false` means that box sends no new system notifications until it runs.
 - The owner filters session question/permission notices against its live requests (by
   `data.requestSession` or `data.session`, and `data.request`). An answer or cancellation
-  removes the matching notice from its next publication, regardless of who answered.
+  removes the matching notice from its next publication, regardless of who answered. A Vault ask
+  is told the same way (`question` for an item to give, `permission` for one to use, `data.request`
+  its id, names only): it leaves once it's answered on any computer, taken back or ended.
   `bellCount` counts the merged rows with `data.bell != "0"` (less what `hide` leaves out);
   `unseenCount` counts those without `data.seen: "1"`. Use the former for the header and the
   latter for the dot.
@@ -1238,8 +1243,12 @@ What a client must know that the routes don't say.
   (clears an already-seen finished run), retry one failed bot with `POST kuvo/bot-import/run/retry`,
   and finish with `POST kuvo/bot-import/run/done`. Live missing Vault keys are computed by the box
   on every run snapshot and on `GET kuvo/bot-import/reminders` (`bots.import.reminders`).
-- **Vault.** Each box keeps its own vault, and nothing is synced. No answer an agent can get holds a
-  value: the box fills an item into a page, a command's environment or a temporary file. The vault's
+- **Vault.** The main computer keeps the setup's list of items (names, sites, who may use each,
+  never values), and every box keeps a sealed copy of each value it's shared with (`vault.copies`):
+  a value goes between computers only as peer mail sealed to the one computer it's for, an item
+  marked `onlyHere` stays on its own computer, and the activity stays in each box's own journal
+  ([vault-08](../docs/architecture/vault-08.md)). No answer an agent or another computer can get holds
+  a value: the box fills an item into a page, a command's environment or a temporary file. The vault's
   files are signed and counted by generation; one that goes back pauses agents' use.
 - **Artifacts and the Library.** Each box keeps what agents made and
   what was handed to you. The box passes those routes on as they are.

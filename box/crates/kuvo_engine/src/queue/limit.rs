@@ -58,6 +58,11 @@ impl Classifier {
             message = reason;
         }
         Some(LimitStop {
+            provider: None,
+            model: None,
+            account: None,
+            pays: false,
+            tries: 0,
             message: if message.is_empty() {
                 "The model reached a usage limit.".to_owned()
             } else {
@@ -83,9 +88,171 @@ pub(crate) fn is_limit(error: &Value) -> bool {
     CLASSIFIER.classify(error, 0).is_some()
 }
 
+/// How long a message may wait at a limit and still go by itself when it resets.
+pub(crate) const OLD: u64 = 7 * 24 * 3_600_000;
+
+/// Without a known reset, when to look again after each try that ended at the limit again: never
+/// sooner than a quarter of an hour, then less often, up to every four hours.
+const CHECKS: [u64; 5] = [15, 30, 60, 120, 240];
+
 impl LimitStop {
     pub(super) fn due(&self, now: u64) -> bool {
         self.resets_at.is_some_and(|reset| reset <= now)
+    }
+
+    /// When a try goes by itself where its reset isn't known; none for an account that may cost
+    /// money to try, which waits for the person.
+    pub(super) fn check_at(&self) -> Option<u64> {
+        if self.resets_at.is_some() || self.pays || self.releasing {
+            return None;
+        }
+        let minutes = CHECKS[(self.tries as usize).min(CHECKS.len() - 1)];
+        Some(self.stopped_at?.saturating_add(minutes * 60_000))
+    }
+}
+
+/// The limit as a client draws it (`limit` on a held queue): when it stopped, its reset or the
+/// next look, and how it goes on: by itself at the reset (`reset`) or at the look (`check`), or
+/// once the person sends (`you`); and its words (`said`).
+pub(super) fn shown(home: &Path, stop: &LimitStop) -> Value {
+    let mut shown = serde_json::json!({
+        "scope": if stop.model_scoped { "model" } else { "plan" },
+        "goesOn": if stop.resets_at.is_some() { "reset" } else if stop.check_at().is_some() { "check" } else { "you" },
+    });
+    if let Some(at) = stop.stopped_at {
+        shown["since"] = at.into();
+    }
+    if let Some(at) = stop.resets_at {
+        shown["resetsAt"] = at.into();
+    }
+    if let Some(at) = stop.check_at() {
+        shown["checkAt"] = at.into();
+    }
+    if let Some(account) = &stop.account {
+        shown["account"] = account.clone().into();
+    }
+    shown["said"] = said(home, stop.account.as_deref(), Status::of(stop), disk::now());
+    shown
+}
+
+/// How a held conversation goes on, for its words.
+pub(super) enum Status {
+    /// By itself at its reset, or at its next try where none is known.
+    At { at: u64, tries: bool },
+    /// It waits for the person: no reset known on an account that may cost money (`None`), or
+    /// what waited wasn't sent at the reset (`Some`).
+    You(Option<super::WaitReason>),
+}
+
+impl Status {
+    fn of(stop: &LimitStop) -> Self {
+        match (stop.resets_at, stop.check_at()) {
+            (Some(at), _) => Status::At { at, tries: false },
+            (None, Some(at)) => Status::At { at, tries: true },
+            (None, None) => Status::You(None),
+        }
+    }
+}
+
+/// A held conversation's words, as a client puts them in place (#5631): over what waits, its
+/// `title`, the `account`, its `status` and `countdown`, and a `note` where it waits for you; in
+/// the conversation, the turn's end says `row` while it's held.
+pub(super) fn said(home: &Path, account: Option<&str>, status: Status, now: u64) -> Value {
+    let mut said = serde_json::json!({ "title": "Usage limit" });
+    if let Some(account) = account {
+        said["account"] = account.into();
+    }
+    match status {
+        Status::At { at, tries } => {
+            let when = when(home, at, now);
+            let (row, status) = if tries { (format!("tries again {when}"), format!("Tries again {when}")) } else { (format!("goes on {when}"), format!("Goes on {when}")) };
+            said["row"] = row.into();
+            said["status"] = status.into();
+            said["countdown"] = countdown(at, now).into();
+        }
+        Status::You(reason) => {
+            said["row"] = "waits for you".into();
+            said["status"] = "Waits for you".into();
+            said["note"] = match reason {
+                None => "Kuvo doesn't know when this limit resets, and trying again could cost money. Send them when you're ready.",
+                Some(reason) => waits_line(reason),
+            }.into();
+        }
+    }
+    said
+}
+
+/// When, in the person's time zone, as words go on from "goes on": "at 15:11", "tomorrow at
+/// 05:26", "Friday at 05:26" within the week, else "Dec 21 at 05:26".
+pub(crate) fn when(home: &Path, at: u64, now: u64) -> String {
+    let zone = display_zone(home);
+    let zoned = |ms: u64| Timestamp::from_millisecond(i64::try_from(ms).unwrap_or(i64::MAX)).map(|at| at.to_zoned(zone.clone()));
+    let (Ok(at), Ok(now)) = (zoned(at), zoned(now)) else { return String::new() };
+    let clock = at.strftime("%H:%M").to_string();
+    let days = (at.date() - now.date()).get_days();
+    match days {
+        ..=0 => format!("at {clock}"),
+        1 => format!("tomorrow at {clock}"),
+        2..=6 => format!("{} at {clock}", at.strftime("%A")),
+        _ => format!("{} at {clock}", at.strftime("%b %-d")),
+    }
+}
+
+/// How long until `at`, by the minute: "in 52 min", "in 2 h 18 min", "in 3 days".
+pub(crate) fn countdown(at: u64, now: u64) -> String {
+    let minutes = at.saturating_sub(now).div_ceil(60_000).max(1);
+    match minutes {
+        ..60 => format!("in {minutes} min"),
+        60..1440 => match minutes % 60 {
+            0 => format!("in {} h", minutes / 60),
+            rest => format!("in {} h {rest} min", minutes / 60),
+        },
+        _ => match minutes / 1440 {
+            1 => "in 1 day".to_owned(),
+            days => format!("in {days} days"),
+        },
+    }
+}
+
+/// Why what waited isn't sent by itself, in words (for clients before `waitsForYou`).
+pub(super) fn waits_line(reason: super::WaitReason) -> &'static str {
+    match reason {
+        super::WaitReason::Folder => "The limit reset, but this conversation’s folder is gone, so nothing was sent. Send or remove them.",
+        super::WaitReason::Old => "The limit reset, but these waited over a week, so they weren’t sent. Send or remove them.",
+    }
+}
+
+/// The stop as it's kept: the conversation's account and model, what Usage calls the account
+/// and whether trying may cost money, and the tries made before it (`probes`).
+pub(super) async fn describe(engine: &Engine, session: &str, stop: &mut LimitStop, probes: u32) {
+    stop.tries = probes;
+    stop.pays = true;
+    let Some(source) = engine.agent_source() else { return };
+    let Ok(Ok(Some(context))) = tokio::time::timeout(Duration::from_secs(1), source.plan_limit_context(session)).await else {
+        return;
+    };
+    if let Some(account) = engine.agent_models.as_ref().and_then(|models| models.plan_account(&context.provider)) {
+        stop.account = Some(account.title);
+        stop.pays = account.pays;
+    }
+    stop.provider = Some(context.provider);
+    stop.model = Some(context.model);
+}
+
+/// Why what waits shouldn't go by itself now: its conversation's folder is gone, or the oldest
+/// waited too long.
+async fn held_back(engine: &Engine, session: &str, saved: &super::Queue) -> Option<super::WaitReason> {
+    let now = disk::now();
+    if saved.waiting.iter().map(|row| row.at).filter(|at| *at > 0).min().is_some_and(|at| now.saturating_sub(at) > OLD) {
+        return Some(super::WaitReason::Old);
+    }
+    let folder = match engine.agent_models.as_ref() {
+        Some(models) => tokio::time::timeout(Duration::from_secs(2), models.session_folder(session)).await.ok()?.ok()??,
+        None => return None,
+    };
+    match tokio::fs::metadata(&folder).await {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(super::WaitReason::Folder),
+        _ => None,
     }
 }
 
@@ -107,14 +274,18 @@ pub(super) fn line(home: &Path, stop: &LimitStop) -> String {
     }
 }
 
-/// The reset itself and the date boundary before it can change its words.
+/// The reset (or next try) itself, its countdown's next minute, and the date boundary before it,
+/// each of which changes its words.
 pub(super) fn next_display_change(home: &Path, stop: &LimitStop) -> Option<u64> {
     let zone = display_zone(home);
     let now = Timestamp::now().to_zoned(zone.clone());
-    let deadline = stop.resets_at?;
-    if stop.due(disk::now()) {
+    let deadline = stop.resets_at.or(stop.check_at())?;
+    let ms = disk::now();
+    if deadline <= ms {
         return None;
     }
+    // (The countdown says whole minutes, rounded up: it changes as one more is over.)
+    let minute = ms + (deadline - ms - 1) % 60_000 + 1;
     let reset = Timestamp::from_millisecond(i64::try_from(deadline).ok()?)
         .ok()?
         .to_zoned(zone.clone());
@@ -133,7 +304,7 @@ pub(super) fn next_display_change(home: &Path, stop: &LimitStop) -> Option<u64> 
             .as_millisecond(),
     )
     .ok()
-    .map(|midnight| deadline.min(midnight))
+    .map(|midnight| deadline.min(midnight).min(minute))
 }
 
 static WORDS: std::sync::LazyLock<Classifier> = std::sync::LazyLock::new(Classifier::new);
@@ -162,10 +333,10 @@ pub(super) fn watch(engine: Engine, stop: CancellationToken) -> tokio::task::Joi
                 if let Ok(index) = engine.queues.index().await {
                     for (session, queue) in index {
                         let Some(stop) = queue.limit_stop else { continue; };
-                        if let Some(reset) = stop.resets_at {
+                        if let Some(reset) = stop.resets_at.or(stop.check_at()) {
                             if reset > now { next = Some(next.map_or(reset, |at: u64| at.min(reset))); }
                         }
-                        if stop.due(now) {
+                        if stop.due(now) || stop.check_at().is_some_and(|at| at <= now) {
                             due.push(session);
                         } else if let Some(reset) = plan_reset(&engine, &session, &stop).await
                             && (reset <= disk::now() || stop.resets_at.is_none()) {
@@ -212,27 +383,76 @@ pub(crate) async fn release_ready(
     let Some(stop) = &saved.limit_stop else {
         return Ok(false);
     };
+    let mut probe = None;
     if !stop.due(disk::now()) {
         let evidence = plan_reset(engine, session, stop).await;
         // The advertised reset may have passed while the optional reading was being checked.
         if !stop.due(disk::now()) {
-            let Some(reset) = evidence else {
-                return Ok(false);
-            };
-            if reset > disk::now() {
-                if stop.resets_at.is_none() {
-                    engine
-                        .queues
-                        .put(session, |state| {
-                            if let Some(stop) = state.limit_stop.as_mut() {
-                                stop.resets_at = Some(reset);
-                            }
-                        })
-                        .await?;
+            match evidence {
+                Some(reset) if reset > disk::now() => {
+                    if stop.resets_at.is_none() {
+                        engine
+                            .queues
+                            .put(session, |state| {
+                                if let Some(stop) = state.limit_stop.as_mut() {
+                                    stop.resets_at = Some(reset);
+                                }
+                            })
+                            .await?;
+                    }
+                    return Ok(false);
                 }
-                return Ok(false);
+                Some(_) => {}
+                // (No reset known: a try at its time, counted for the next wait if it stops again.)
+                None if stop.check_at().is_some_and(|at| at <= disk::now()) => probe = Some(stop.tries.saturating_add(1)),
+                None => return Ok(false),
             }
         }
+    }
+    release_now(engine, target, session, saved, probe, true).await
+}
+
+/// The box's word to an agent that stopped at its usage limit, once it reset with nothing
+/// waiting: go on. It shows nothing in the conversation (a note with no line).
+async fn go_on_note(engine: &Engine, target: super::Target<'_>, session: &str) -> io::Result<()> {
+    let id = crate::send::new_id(engine).map_err(|_| io::Error::other("No message ID"))?;
+    let prompt = super::Prompt {
+        id,
+        text: "[Limit reset] Your usage limit reset. Go on with what you were doing.".to_owned(),
+        delivery: super::Delivery::Queue,
+        send_now: false,
+        files: Vec::new(),
+        metadata: Some(serde_json::json!({ "kuvo": { "note": { "from": "Kuvo", "line": "" } } })),
+    };
+    crate::send::post(engine, target, session, &prompt).await.map(drop).map_err(|_| io::Error::other("The agent didn't take the word to go on."))
+}
+
+/// Called with the conversation's turn lock and move admission held: the limit is over (its reset,
+/// a try, another account or model), so what waited goes, in order, unless its folder is gone or
+/// it waited too long, when it waits for the person instead. `probe`: a try without a known reset,
+/// the count of tries so far.
+pub(crate) async fn release_now(
+    engine: &Engine,
+    target: super::Target<'_>,
+    session: &str,
+    saved: &super::Queue,
+    probe: Option<u32>,
+    go_on: bool,
+) -> io::Result<bool> {
+    if saved.limit_stop.as_ref().is_some_and(|stop| !stop.releasing)
+        && let Some(reason) = held_back(engine, session, saved).await
+    {
+        let now = disk::now();
+        engine
+            .queues
+            .put(session, |state| {
+                if let Some(stop) = state.limit_stop.take_if(|stop| !stop.releasing) {
+                    state.paused = true;
+                    state.waits_for_you = Some(super::WaitsForYou { reason, since: now, account: stop.account });
+                }
+            })
+            .await?;
+        return Ok(true);
     }
     engine.queues.verify_waiting(saved).await?;
     let now = disk::now();
@@ -246,6 +466,7 @@ pub(crate) async fn release_ready(
                 if !stop.releasing {
                     state.resumed = Some(now);
                     state.resumed_limit_at = Some(now);
+                    state.probes = probe.unwrap_or(0);
                 }
                 stop.resets_at = Some(now.min(stop.resets_at.unwrap_or(now)));
                 stop.releasing = true;
@@ -258,6 +479,10 @@ pub(crate) async fn release_ready(
     let rows = inbox(engine, target, session)
         .await
         .map_err(io::Error::other)?;
+    // (Nothing waits: the agent, stopped at its limit, is told to go on, as its row promised.)
+    if go_on && saved.order(&rows).is_empty() {
+        go_on_note(engine, target, session).await?;
+    }
     if drain(engine, target, session, &saved, &rows).await? {
         engine
             .queues
@@ -269,6 +494,28 @@ pub(crate) async fn release_ready(
             .await?;
     }
     Ok(true)
+}
+
+/// Called with the conversation's turn lock and move admission held: it was put on `provider`'s
+/// `model`. A stop on another account, or on another model's own limit, is over, and what waited
+/// goes now.
+pub(super) async fn model_changed(
+    engine: &Engine,
+    target: super::Target<'_>,
+    session: &str,
+    provider: &str,
+    model: &str,
+) -> io::Result<()> {
+    let saved = engine.queues.get(session).await?;
+    let Some(stop) = saved.limit_stop.as_ref().filter(|stop| !stop.releasing) else {
+        return Ok(());
+    };
+    let other_account = stop.provider.as_deref().is_some_and(|was| was != provider);
+    let other_model = stop.model.as_deref().is_some_and(|was| was != model);
+    if other_account || stop.model_scoped && other_model {
+        release_now(engine, target, session, &saved, None, false).await?;
+    }
+    Ok(())
 }
 
 async fn plan_reset(engine: &Engine, session: &str, stop: &LimitStop) -> Option<u64> {
@@ -315,4 +562,76 @@ async fn release(engine: &Engine, session: &str) -> io::Result<()> {
     };
     release_ready(engine, place.target(), session, &saved).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::super::LimitStop;
+
+    fn stop(resets_at: Option<u64>, pays: bool, tries: u32) -> LimitStop {
+        LimitStop {
+            message: "Usage limit reached.".into(),
+            resets_at,
+            stopped_at: Some(1_000),
+            model_scoped: false,
+            releasing: false,
+            provider: Some("claude-code".into()),
+            model: Some("opus".into()),
+            account: Some("Claude Code · Max".into()),
+            pays,
+            tries,
+        }
+    }
+
+    /// A home whose person is in Istanbul (UTC+3).
+    fn home() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("box")).unwrap();
+        std::fs::write(home.path().join("box/time-zone.json"), r#"{"zone":"Europe/Istanbul"}"#).unwrap();
+        home
+    }
+
+    // Without a known reset, a try goes by itself after a quarter of an hour, then less often with
+    // each that ends at the limit again, up to every four hours; never on an account that may cost
+    // money, which waits for the person (#5631).
+    #[test]
+    fn a_limit_without_a_reset_is_tried_again_less_and_less_often_and_never_on_a_paid_account() {
+        let home = home();
+        let minutes = |tries| stop(None, false, tries).check_at().map(|at| (at - 1_000) / 60_000);
+        assert_eq!([0, 1, 2, 3, 4, 9].map(minutes), [Some(15), Some(30), Some(60), Some(120), Some(240), Some(240)]);
+        assert_eq!(stop(None, true, 0).check_at(), None);
+        assert_eq!(stop(Some(5_000), false, 0).check_at(), None);
+        let shown = super::shown(home.path(), &stop(None, false, 1));
+        assert_eq!((&shown["goesOn"], &shown["checkAt"], &shown["account"]), (&json!("check"), &json!(1_000 + 30 * 60_000), &json!("Claude Code · Max")));
+        assert_eq!(super::shown(home.path(), &stop(None, true, 0))["goesOn"], "you");
+        assert_eq!(super::shown(home.path(), &stop(Some(5_000), true, 0))["goesOn"], "reset");
+    }
+
+    // Its words say "goes on" only where it does: at its reset, with the day where it isn't today,
+    // in the person's time zone, and how long until then by the minute; "tries again" without a
+    // known reset; and what to do where it waits for the person (#5631).
+    #[test]
+    fn a_limit_says_when_it_goes_on_in_the_persons_time_and_what_waits_for_them() {
+        let home = home();
+        // 2026-12-08 12:00 in Istanbul.
+        let now = 1_796_720_400_000;
+        let minute = 60_000;
+        let at = |minutes: u64| now + minutes * minute;
+        let said = |status| super::said(home.path(), Some("Claude Code · Max"), status, now);
+        use super::Status::{At, You};
+        assert_eq!(said(At { at: at(138), tries: false }), json!({ "title": "Usage limit", "account": "Claude Code · Max",
+            "row": "goes on at 14:18", "status": "Goes on at 14:18", "countdown": "in 2 h 18 min" }));
+        assert_eq!(said(At { at: at(17 * 60 + 26), tries: false })["row"], "goes on tomorrow at 05:26");
+        assert_eq!(said(At { at: at(3 * 24 * 60), tries: false })["row"], "goes on Friday at 12:00");
+        assert_eq!(said(At { at: at(9 * 24 * 60), tries: false })["row"], "goes on Dec 17 at 12:00");
+        assert_eq!(said(At { at: at(14), tries: true })["status"], "Tries again at 12:14");
+        assert_eq!(said(At { at: now + 30_000, tries: true })["countdown"], "in 1 min");
+        let you = said(You(None));
+        assert_eq!((&you["row"], &you["status"]), (&json!("waits for you"), &json!("Waits for you")));
+        assert!(you["countdown"].is_null());
+        assert_eq!(you["note"], "Kuvo doesn't know when this limit resets, and trying again could cost money. Send them when you're ready.");
+        assert_eq!(said(You(Some(super::super::WaitReason::Folder)))["note"], "The limit reset, but this conversation’s folder is gone, so nothing was sent. Send or remove them.");
+    }
 }

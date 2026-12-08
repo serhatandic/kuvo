@@ -83,7 +83,7 @@ struct Pipe {
     /// The update of Claude Code it started after (one taken up: none known).
     program: Option<u64>,
     subagents: crate::custom_subagents::ClaudeSettings,
-    skills: Option<PathBuf>,
+    skills: Skills,
     /// A bot's: started with Claude Code's own memory off.
     bot: bool,
     /// The tools this Claude Code was told, as the relay tells them apart: none yet.
@@ -160,12 +160,21 @@ impl Pipe {
                     .unwrap_or_default();
                 settings
             },
-            skills: controller
-                .welcome
-                .meta
-                .get("claudeSkills")
-                .and_then(Value::as_str)
-                .map(PathBuf::from),
+            skills: Skills {
+                plugin: controller
+                    .welcome
+                    .meta
+                    .get("claudeSkills")
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from),
+                hidden: controller
+                    .welcome
+                    .meta
+                    .get("claudeHiddenSkills")
+                    .cloned()
+                    .and_then(|value| serde_json::from_value(value).ok())
+                    .unwrap_or_default(),
+            },
             bot: controller.welcome.meta.get("claudeBot") == Some(&Value::Bool(true)),
             tools: None,
             deferred: Vec::new(),
@@ -1461,10 +1470,11 @@ impl Actor {
         // again, going on with its conversation.
         let sign_in = self.program.sign_in_mark().await;
         let subagents = sink.custom_subagents().await?.claude();
-        let skills = crate::skills::for_turn(&self.program.home, &self.directory, sink.as_ref())
-            .await?
-            .plugin(&self.program.home)
-            .await?;
+        let set = crate::skills::for_turn(&self.program.home, &self.directory, sink.as_ref()).await?;
+        let skills = Skills {
+            plugin: set.plugin(&self.program.home).await?,
+            hidden: set.removed.into_iter().collect(),
+        };
         if self.pipe.as_ref().is_some_and(|pipe| {
             pipe.compact_at != compact_at
                 || instructions_changed
@@ -2113,7 +2123,7 @@ impl Actor {
         compact_at: Option<u64>,
         plan: bool,
         subagents: crate::custom_subagents::ClaudeSettings,
-        skills: Option<PathBuf>,
+        skills: Skills,
         bot: bool,
         cancel: &CancellationToken,
         stop: &mut watch::Receiver<()>,
@@ -3628,7 +3638,7 @@ fn turn_launch(
     compact_at: Option<u64>,
     plan: bool,
     subagents: crate::custom_subagents::ClaudeSettings,
-    skills: Option<PathBuf>,
+    skills: Skills,
     bot: bool,
 ) -> io::Result<(Start, crate::program_updates::store::Staged)> {
     let mut env = program.environment(true);
@@ -3666,8 +3676,13 @@ fn turn_launch(
         .into_iter()
         .map(PathBuf::from),
     );
-    if let Some(plugin) = &skills {
+    if let Some(plugin) = &skills.plugin {
         command.extend(["--plugin-dir".into(), plugin.clone()]);
+    }
+    // A skill removed in Marketplace is gone for Claude Code too, also one it finds itself (its
+    // built-in ones, ~/.claude/skills): its files stay where they are.
+    if let Some(settings) = hidden_skills(&skills.hidden) {
+        command.extend(["--settings".into(), settings.to_string().into()]);
     }
     // Claude Agent SDK's resume_session_at / fork_session options use these CLI flags.
     // Fork, so repeating an interrupted startup never mutates the original history.
@@ -3707,9 +3722,12 @@ fn turn_launch(
         if compact.is_some() { "0" } else { "1" }.into(),
     );
     let mut meta = json!({ "provider": provider, "session": session, "claudeAdapter":1, "claudeCompactAt":compact_at, "claudeBot": bot });
-    if let Some(skills) = skills {
-        meta["claudeSkills"] = json!(skills);
-        meta["kuvoSkillSets"] = json!([skills]);
+    if let Some(plugin) = &skills.plugin {
+        meta["claudeSkills"] = json!(plugin);
+        meta["kuvoSkillSets"] = json!([plugin]);
+    }
+    if !skills.hidden.is_empty() {
+        meta["claudeHiddenSkills"] = json!(skills.hidden);
     }
     if subagents != Default::default() {
         meta["claudeSubagents"] = serde_json::to_value(&subagents)?;
@@ -3796,6 +3814,28 @@ async fn tool_servers(
         );
     }
     Ok((Value::Object(servers), key))
+}
+
+/// The skills a Claude Code process is started with: Kuvo's, as a plugin, and those removed in
+/// Marketplace, by name, that it's told to leave out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Skills {
+    plugin: Option<PathBuf>,
+    hidden: Vec<String>,
+}
+
+/// Claude Code's own setting for skills it leaves out (`skillOverrides`), for `--settings`: each
+/// name as it finds it and as Anthropic's skills plugin names it. None for none.
+fn hidden_skills(names: &[String]) -> Option<Value> {
+    if names.is_empty() {
+        return None;
+    }
+    let overrides: serde_json::Map<String, Value> = names
+        .iter()
+        .flat_map(|name| [name.clone(), format!("anthropic-skills:{name}")])
+        .map(|name| (name, json!("off")))
+        .collect();
+    Some(json!({ "skillOverrides": overrides }))
 }
 
 fn initialize(instructions: &str, subagents: &crate::custom_subagents::ClaudeSettings) -> Value {

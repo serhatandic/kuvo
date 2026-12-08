@@ -1370,6 +1370,9 @@ async fn marketplace_member_deletes_on_the_main_and_requires_a_committed_removal
     let old_snapshot = a.installations.snapshot(None).await.unwrap();
 
     assert_eq!(ask(&a, http::Method::POST, "custom", Some(body.clone())).await.0, 200);
+    // (The page reads the member's own copy: the signed list reaches it, as replication brings it.)
+    b.installations.accept_snapshot(a.installations.snapshot(None).await.unwrap()).await.unwrap();
+    b.reconcile(None, &[]).await;
     assert_eq!(ask(&b, http::Method::GET, "example", None).await.0, 200);
     let index = member_home.join("box/marketplace/mcp-tools-v1.json");
     let catalog = || serde_json::from_slice::<Value>(&std::fs::read(&index).unwrap()).unwrap();
@@ -1425,7 +1428,9 @@ async fn marketplace_missing_setup_does_not_fall_back_to_old_local_installations
     assert!(svc.installations.read().is_err());
     let (status, list) = svc.catalog_view(&HashMap::new()).await;
     assert_eq!(status, 200);
-    assert!(!list["areas"][0]["items"].as_array().unwrap().iter().any(|row| row["id"] == "example"));
+    // No list until the setup is read (shown loading), never an empty one that looks true.
+    assert_eq!(list["areas"], json!([]), "{list}");
+    assert!(list["readAgainIn"].is_number(), "{list}");
     assert_eq!(ask(&svc, http::Method::GET, "example", None).await.0, 503);
     assert_eq!(ask(&svc, http::Method::DELETE, "example", None).await.0, 503);
     assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(file).unwrap()).unwrap(), old);
@@ -1850,4 +1855,199 @@ fn walkdir(root: &Path) -> Vec<PathBuf> {
         }
     }
     files
+}
+
+/// Older skills (from before the shared library): Studio's, from GitHub, reaches Desk.
+/// Real: each computer's Marketplace, skill folder, name check and projection. Stood in: the
+/// peer transport, and the setup's replication of the main's signed library (copied as it
+/// arrives).
+mod older_skills {
+    use super::*;
+
+    pub(super) fn network(lab_away: bool) -> Arc<Network> {
+        Arc::new(Network {
+            computers: Default::default(),
+            lab_away: AtomicBool::new(lab_away),
+            legacy_lab: AtomicBool::new(false),
+            cant_keep_lab: AtomicBool::new(false),
+            keys: Default::default(),
+            removal_reply: Default::default(),
+            tokens_sent: Default::default(),
+        })
+    }
+
+    /// An older skill as Kuvo kept it before the library: a folder in its own skill folder.
+    pub(super) fn older(svc: &MarketplaceService, name: &str, text: &str) -> PathBuf {
+        let folder = svc.skills.skills_dir.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {text}\n---\n\n{text}\n"),
+        )
+        .unwrap();
+        folder
+    }
+
+    /// The main's (Studio's) library as the setup delivers it to `to`: what `to` couldn't
+    /// project of it.
+    pub(super) async fn delivered(main: &MarketplaceService, to: &MarketplaceService) -> Vec<String> {
+        let kept = |svc: &MarketplaceService| svc.home.join("box/marketplace/standalone-v1.json");
+        std::fs::create_dir_all(kept(to).parent().unwrap()).unwrap();
+        std::fs::copy(kept(main), kept(to)).unwrap();
+        to.reconcile(None, &[]).await
+    }
+
+    pub(super) fn tree(folder: &Path) -> BTreeMap<String, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        for entry in walk(folder) {
+            let rel = entry.strip_prefix(folder).unwrap().to_string_lossy().into_owned();
+            out.insert(rel, std::fs::read(&entry).unwrap());
+        }
+        out
+    }
+
+    fn walk(folder: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() { files.extend(walk(&path)); } else { files.push(path); }
+        }
+        files
+    }
+
+    pub(super) async fn row(svc: &Arc<MarketplaceService>, id: &str) -> Value {
+        let (status, list) = svc.catalog_view(&HashMap::new()).await;
+        assert_eq!(status, 200, "{list}");
+        list["areas"].as_array().unwrap().iter().find(|area| area["id"] == "skills").unwrap()["items"]
+            .as_array().unwrap().iter().find(|row| row["id"] == id).cloned()
+            .unwrap_or_else(|| panic!("{id} isn't listed: {list}"))
+    }
+
+    pub(super) const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+}
+use older_skills::*;
+use std::collections::BTreeMap;
+
+#[tokio::test]
+async fn an_older_skill_from_github_reaches_the_other_computer_with_its_source_by_itself() {
+    let root = tempfile::tempdir().unwrap();
+    let network = network(false);
+    let (_, client, server) = provider().await;
+    let (studio, _, studio_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (desk, _, desk_relay) = computer(root.path(), "Desk", network.clone(), client.clone(), None).await;
+    let (_lab, _, lab_relay) = computer(root.path(), "Lab", network, client, None).await;
+    let folder = older(&studio, "frontend-design", "Distinctive front ends");
+    let source = json!({"repository":"anthropics/skills","path":"skills/frontend-design","commit":COMMIT});
+    std::fs::write(folder.join(".kuvo-source.json"), source.to_string()).unwrap();
+    let before = tree(&folder);
+    assert_eq!(row(&studio, "frontend-design").await["detail"], "Only on Studio");
+
+    // (Desk and Lab have none by its name: every computer has answered.)
+    assert!(!studio.share_legacy_skills().await, "nothing waits");
+    let state = studio.installations.read().unwrap();
+    let shared = state.skills.iter().find(|s| s.name == "frontend-design").expect("in the library");
+    assert_eq!((shared.origin.as_str(), serde_json::to_value(&shared.source).unwrap()), ("github", source.clone()));
+    let mut kept = tree(&folder);
+    assert!(kept.remove(".kuvo-marketplace.json").is_some(), "Studio's own folder is the shared one now");
+    assert_eq!(kept, before, "and nothing in it changed");
+
+    // Desk, once the library reaches it: the same skill, from the same place.
+    assert_eq!(delivered(&studio, &desk).await, Vec::<String>::new());
+    let there = desk.skills.skills_dir.join("frontend-design");
+    assert_eq!(std::fs::read(there.join("SKILL.md")).unwrap(), before["SKILL.md"]);
+    let kept_source: Value = serde_json::from_slice(&std::fs::read(there.join(".kuvo-source.json")).unwrap()).unwrap();
+    assert_eq!(kept_source, source);
+    for svc in [&studio, &desk] {
+        let listed = row(svc, "frontend-design").await;
+        assert_eq!((listed["installed"].clone(), listed.get("detail")), (json!(true), None), "{listed}");
+    }
+    // Once is enough: shared, it isn't taken in again.
+    assert!(!studio.share_legacy_skills().await);
+    assert_eq!(studio.installations.read().unwrap(), state);
+    for relay in [studio_relay, desk_relay, lab_relay] { relay.stop().await; }
+    server.abort();
+}
+
+#[tokio::test]
+async fn two_different_older_skills_of_one_name_are_both_kept_and_an_identical_one_becomes_one() {
+    let root = tempfile::tempdir().unwrap();
+    let network = network(false);
+    let (_, client, server) = provider().await;
+    let (studio, _, studio_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (desk, _, desk_relay) = computer(root.path(), "Desk", network.clone(), client.clone(), None).await;
+    let (lab, _, lab_relay) = computer(root.path(), "Lab", network.clone(), client, None).await;
+    let studio_copy = older(&studio, "release-notes", "Release notes from the commits");
+    let desk_copy = older(&desk, "release-notes", "Release notes from the commits");
+    let lab_copy = older(&lab, "release-notes", "Release notes from the tickets");
+    let (studio_had, lab_had) = (tree(&studio_copy), tree(&lab_copy));
+
+    // Every computer answers: Lab's differs, so none is shared and none changes.
+    for svc in [&studio, &desk, &lab] {
+        assert!(!svc.share_legacy_skills().await);
+    }
+    assert!(studio.installations.read().unwrap().skills.is_empty());
+    assert_eq!((tree(&studio_copy), tree(&desk_copy), tree(&lab_copy)), (studio_had.clone(), studio_had.clone(), lab_had.clone()));
+    assert_eq!(row(&studio, "release-notes").await["detail"], "Only on Studio");
+    assert_eq!(row(&lab, "release-notes").await["detail"], "Only on Lab");
+    let (status, page) = ask_at(&studio, http::Method::GET, "kuvo/marketplace/skills/release-notes", None).await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["status"]["words"], "Lab has a different release-notes. Each computer keeps its own.");
+    assert_eq!(page["summary"], "Release notes from the commits");
+    assert!(studio.installations.read().unwrap().skills.is_empty(), "opening its page shares nothing either");
+
+    // Lab away: its copy can't be asked about, so nothing is shared yet; it's tried again.
+    network.lab_away.store(true, Ordering::SeqCst);
+    assert!(studio.share_legacy_skills().await, "it waits for Lab");
+    assert!(studio.installations.read().unwrap().skills.is_empty());
+    assert_eq!(tree(&lab_copy), lab_had);
+
+    // Lab back without one of its own (taken away outside Kuvo): Studio's is shared, and Desk's,
+    // the same, becomes that one.
+    network.lab_away.store(false, Ordering::SeqCst);
+    std::fs::remove_dir_all(&lab_copy).unwrap();
+    assert!(!studio.share_legacy_skills().await);
+    assert_eq!(studio.installations.read().unwrap().skills.len(), 1);
+    assert_eq!(delivered(&studio, &desk).await, Vec::<String>::new());
+    let mut desk_kept = tree(&desk_copy);
+    assert!(desk_kept.remove(".kuvo-marketplace.json").is_some(), "Desk's identical one is the shared one");
+    assert_eq!(desk_kept, studio_had);
+
+    // A different one put in Lab's skill folder since (an older app's own route makes one): Lab
+    // keeps it, nothing is replaced, and its list and page say which is which.
+    let lab_copy = older(&lab, "release-notes", "Release notes from the tickets");
+    let problems = delivered(&studio, &lab).await;
+    assert_eq!(problems, ["A skill named release-notes is already installed on this computer."]);
+    assert!(!lab.share_legacy_skills().await);
+    assert_eq!(tree(&lab_copy), lab_had);
+    assert_eq!(row(&lab, "release-notes").await["detail"], "Lab uses its own version");
+    let (status, page) = ask_at(&lab, http::Method::GET, "kuvo/marketplace/skills/release-notes", None).await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["status"]["words"], "Lab keeps its own release-notes. Agents there use that one.");
+    assert_eq!(tree(&lab_copy), lab_had);
+    assert_eq!(studio.installations.read().unwrap().skills.len(), 1);
+    for relay in [studio_relay, desk_relay, lab_relay] { relay.stop().await; }
+    server.abort();
+}
+
+/// One deleted on a computer from its own skills (to Recently Deleted there) isn't brought back
+/// to it by another computer's copy of it.
+#[tokio::test]
+async fn an_older_skill_deleted_on_one_computer_isnt_brought_back_by_another() {
+    let root = tempfile::tempdir().unwrap();
+    let network = network(false);
+    let (_, client, server) = provider().await;
+    let (studio, _, studio_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (desk, _, desk_relay) = computer(root.path(), "Desk", network.clone(), client.clone(), None).await;
+    let (_lab, _, lab_relay) = computer(root.path(), "Lab", network, client, None).await;
+    older(&studio, "notes", "Meeting notes");
+    let deleted = older(&desk, "notes", "Meeting notes");
+    // (As Settings › Skills deletes one of this computer's own: to its Recently Deleted.)
+    std::fs::create_dir_all(&desk.skills.trash_dir).unwrap();
+    std::fs::rename(&deleted, desk.skills.trash_dir.join("notes-1794600000")).unwrap();
+    assert!(!studio.share_legacy_skills().await);
+    assert!(studio.installations.read().unwrap().skills.is_empty(), "not shared");
+    assert!(!deleted.exists(), "and not back on Desk");
+    assert_eq!(row(&studio, "notes").await["detail"], "Only on Studio");
+    for relay in [studio_relay, desk_relay, lab_relay] { relay.stop().await; }
+    server.abort();
 }

@@ -106,7 +106,7 @@ pub fn receiving_message(name: &str) -> String {
     format!("Still getting items from {name}…")
 }
 pub fn older_message(name: &str) -> String {
-    format!("{name} needs a newer Kuvo Code to show its Library here.")
+    format!("{name} needs a newer Kuvo Code to show its Library here. It updates by itself, then shows it.")
 }
 
 /// Merge multiple computers' parts into the `LIBRARY` route answer shape.

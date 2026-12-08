@@ -215,9 +215,9 @@ pub fn every_kind() -> (Value, Value) {
             { "id": "rules", "title": "Rules", "line": "For particular commands.", "kind": "open", "section": "permissions" },
             { "id": "docs", "title": "How it works", "kind": "open", "address": "https://www.kuvo.run/code/docs/settings/" },
             { "id": "pair", "title": "Pair a phone", "line": "Scan a code with Kuvo Code for iPhone.", "kind": "steps", "start": { "id": "start", "title": "Pair…" } },
-            { "id": "background", "title": "Keep working with the app closed", "kind": "custom", "name": "background-work", "can": { "why": "Turn it on in Kuvo Code on that computer." } },
+            { "id": "background", "title": "Keep working with the app closed", "kind": "custom", "name": "background-work", "can": { "why": "Only a Mac keeps working with the app closed." } },
             { "id": "later", "title": "Something newer", "line": "From a newer version of Kuvo.", "kind": "hologram" },
-            { "id": "cache", "title": "Cache", "line": "1.2 GB of builds.", "kind": "actions", "actions": [{ "id": "clear", "title": "Clear…", "style": "destructive", "confirm": { "title": "Clear the cache?", "body": "The next build takes longer.", "button": "Clear" } }, { "id": "show", "title": "Show", "can": { "why": "Only on that computer itself." } }] },
+            { "id": "cache", "title": "Cache", "line": "1.2 GB of builds.", "kind": "actions", "actions": [{ "id": "clear", "title": "Clear…", "style": "destructive", "confirm": { "title": "Clear the cache?", "body": "The next build takes longer.", "button": "Clear" } }, { "id": "show", "title": "Show", "can": { "why": "A build is using it now." } }] },
         ] },
         { "id": "hosts", "title": "Hosts", "rows": [
             { "id": "hosts", "title": "Trusted hosts", "line": "Agents fetch from these without asking.", "kind": "list", "add": { "id": "add", "title": "Add…", "can": { "why": "Adding one isn’t offered from here yet." } }, "empty": "None yet.", "items": [] },
