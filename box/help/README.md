@@ -47,7 +47,8 @@ the authenticated MCP relay. Run it with
 
 ## App map
 
-`map.rs` is the Cargo build-time generator. Its output is a JSON artifact with
+`box/crates/kuvo_services/help_map.rs` is the Cargo build-time generator (in the package that
+builds it, so a target folder shared by several checkouts rebuilds it for each). Its output is a JSON artifact with
 `schemaVersion`, `version` and `entries`. Each entry has a literal `label`,
 a `path` of navigation steps, source file and line, the drawing scope,
 control kind, known desktop platforms and searchable keywords. Placeholders
@@ -57,7 +58,7 @@ session actions, account methods and Marketplace label sources. It does not
 build or open the desktop, download anything, or commit generated JSON.
 
 The area and settings tables and important parent controls are read from source.
-The drawing-module topology in `map.rs` describes the remaining contexts
+The drawing-module topology in `help_map.rs` describes the remaining contexts
 (for example, a file preview is below Files in the side panel). When a new
 view is added or moved, keep this table and its question fixtures in step.
 The current Marketplace name is Integrations; Apps is the legacy name shown
