@@ -5,7 +5,7 @@
 use std::{
     fs::File,
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -42,6 +42,17 @@ fn clock(home: &Home) -> io::Result<i64> {
         return Ok(now.saturating_add(offset));
     }
     Ok(now)
+}
+
+/// Where a running program is. (Linux adds " (deleted)" once its file was replaced, as the rescue program's is
+/// under the updater that runs from it.)
+fn located(program: &Path) -> io::Result<PathBuf> {
+    program.canonicalize().or_else(|error| {
+        match program.to_str().and_then(|path| path.strip_suffix(" (deleted)")) {
+            Some(path) if cfg!(target_os = "linux") => Path::new(path).canonicalize(),
+            _ => Err(error),
+        }
+    })
 }
 
 fn record_path(home: &Home, name: &str) -> PathBuf {
@@ -84,7 +95,7 @@ impl Lease {
             .ok_or_else(|| io::Error::other("Couldn't identify the lease owner"))?;
         let record = Record {
             identity,
-            executable: std::env::current_exe()?.canonicalize()?,
+            executable: located(&std::env::current_exe()?)?,
             home: home.root().canonicalize()?,
             heartbeat: clock(home)?,
             observed: false,
@@ -285,7 +296,7 @@ fn legacy_keeper(home: &Home, name: &str, owner_file: &str) -> io::Result<Option
         identity.pid,
         Some(&identity.start_identity),
         |actual| {
-            let Ok(actual) = actual.canonicalize() else {
+            let Ok(actual) = located(actual) else {
                 return false;
             };
             let allowed = actual.starts_with(root.join("versions"))
@@ -389,11 +400,7 @@ fn recover_at(home: &Home, name: &'static str, observe_legacy: bool, now: i64) -
     let Some(mut owner) = AdoptedProcess::open(
         record.identity.pid,
         Some(&record.identity.start_identity),
-        |actual| {
-            actual
-                .canonicalize()
-                .is_ok_and(|path| path == record.executable)
-        },
+        |actual| located(actual).is_ok_and(|path| path == record.executable),
         job,
     )?
     else {

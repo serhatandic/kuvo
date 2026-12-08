@@ -27,6 +27,9 @@ const updates = (pc, version) => until(() => {
   return current && !trial && sum(pc.home, "updater", current, `kuvo-keeper${exe}`) === digest(updaterFiles(version, "works")[`bin/kuvo-keeper${exe}`]) && current;
 }, says(pc, `the updater should be ${version}'s`), 150000, 50); // (Its first start alone may take a minute.)
 
+/** The updaters that were gone back from, on a Mac and Linux. */
+const refused = pc => { try { return readJSON(path.join(pc.home, "rescue/keeper.json")).refused ?? []; } catch { return []; } };
+
 /** The sign-in task (or the rescue task, with `--rescue`) from here on: its starter, run again whenever it ended. */
 function tasks(pc, folder, ...args) {
   const tick = () => {
@@ -128,14 +131,13 @@ test("on a Mac and Linux the updater is replaced once the box is confirmed, and 
   await pc.on("0.8.1");
   await inCharge("0.8.1");
   await pc.becomes("0.8.1");
-  const refused = () => { try { return readJSON(path.join(pc.home, "rescue/keeper.json")).refused ?? []; } catch { return []; } };
   let times = 0;
   for (const [version, how] of [["0.8.2", "crashes"], ["0.8.3", "blind"]]) {
     pc.offer(version, { updater: how });
     pc.look();
     await pc.on(version);
     times += 1;
-    await until(() => refused().length === times, () => `${version}'s updater is gone back from: ${refused()}\n${pc.log()}`, 90000);
+    await until(() => refused(pc).length === times, () => `${version}'s updater is gone back from: ${refused(pc)}\n${pc.log()}`, 90000);
     await inCharge("0.8.1");
     await pc.becomes(version);
   }
@@ -145,22 +147,48 @@ test("on a Mac and Linux the updater is replaced once the box is confirmed, and 
   await inCharge("0.8.4");
 });
 
+// (On a Linux server both start with the computer, and either may be the one that has the updates.)
+for (const first of ["rescue", "version"]) {
+  test(`from a keeper people run now, where ${first === "rescue" ? "the rescue job's updater" : "the version's own updater"} has the updates, everything is replaced, and the next release arrives`, { timeout: 300000 }, async t => {
+    const released = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+    if (!released || skip || process.platform === "win32") return t.skip("Not on Windows; elsewhere supply the released executable people run now in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.");
+    const pc = await computer(t, { binary: boxBinary(released), rescues: true, first });
+    let before = pc.first.child.pid;
+    assert.equal(pc.updater(), before);
+    for (const version of ["0.8.1", "0.8.2"]) {
+      pc.offer(version, { updater: "works" });
+      pc.look();
+      await pc.on(version);
+      const now = await until(() => sum(pc.home, "rescue/kuvo-box") === digest(updaterFiles(version, "works")["bin/kuvo-keeper"]) && pc.updater() !== before && pc.updater(), () => `the updater should be ${version}'s\n${pc.log()}`, 150000, 50);
+      assert.match(execFileSync("ps", ["-o", "args=", "-p", String(now)], { encoding: "utf8" }), /rescue\/kuvo-box keep updates/);
+      await until(() => { try { process.kill(before, 0); return false; } catch { return true; } }, () => `the one before is gone\n${pc.log()}`, 30000);
+      await pc.becomes(version);
+      before = now;
+    }
+  });
+}
+
 for (const how of ["starts", "rescues"]) {
   test(`a box that crashes goes back alone, and the next release arrives (${how === "starts" ? "as on Windows" : "as on a Mac and Linux"})`, { skip: skip || how === "rescues" && process.platform === "win32" && "Windows has the starter", timeout: 300000 }, async t => {
     const pc = await computer(t, { [how]: true });
-    const before = readJSON(path.join(pc.run, "serve.json")).pid;
-    pc.offer("0.8.1", { updater: "works", broken: true });
+    // (The release before brought an updater that crashes: the one that went on still goes back from a box.)
+    pc.offer("0.8.1", { updater: "crashes" });
+    pc.look();
+    const before = (await pc.on("0.8.1")).pid;
+    await pc.becomes("0.8.1");
+    if (how === "rescues") await until(() => refused(pc).length === 1, () => `its updater is gone back from\n${pc.log()}`, 60000);
+    pc.offer("0.8.2", { updater: "works", broken: true });
     pc.look();
     const tried = () => { try { return readJSON(path.join(pc.run, "update.json")).last; } catch { return undefined; } };
     await until(() => tried()?.result === "failed", () => `it's tried: ${JSON.stringify(tried())}\n${pc.log()}`, 200000);
-    const box = await pc.on("0.8.0");
+    const box = await pc.on("0.8.1");
     assert.notEqual(box.pid, before);
-    assert.equal(pc.app.current(), "v_0.8.0");
-    if (how === "starts") await updates(pc, "0.8.1");
-    pc.offer("0.8.2", { updater: "works" });
+    assert.equal(pc.app.current(), "v_0.8.1");
+    if (how === "starts") await updates(pc, "0.8.2");
+    pc.offer("0.8.3", { updater: "works" });
     pc.look();
-    await pc.on("0.8.2");
-    await pc.becomes("0.8.2");
+    await pc.on("0.8.3");
+    await pc.becomes("0.8.3");
   });
 }
 

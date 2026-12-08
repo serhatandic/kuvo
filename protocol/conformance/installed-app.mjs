@@ -1,7 +1,7 @@
 // A computer that has the installed app of Windows or Linux, and the releases it's offered: for
 // app-updates.test.mjs, whose app is a stand-in, and app-updates-real.test.mjs, whose app is a built one.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import { createServer } from "node:http";
@@ -106,8 +106,9 @@ export async function releases(t) {
 // MARK: A computer with the app
 
 /** A computer whose Kuvo runs `version` with its own keeper, and has the app of `version` installed. `starts`: its
- *  updater is run by the starter, as on Windows (which `runs` does, as `launch` would); `rescues`: it has a rescue job's program, as elsewhere. */
-export async function computer(t, { version = "0.8.0", app: installed = version, agents = false, binary = boxBinary(), starts = false, runs = launch, rescues = false, env: more = {} } = {}) {
+ *  updater is run by the starter, as on Windows (which `runs` does, as `launch` would); `rescues`: it has a rescue job's program, as elsewhere,
+ *  and `first` has the updates before the keeper starts: the "rescue" program, or the "version"'s own. */
+export async function computer(t, { version = "0.8.0", app: installed = version, agents = false, binary = boxBinary(), starts = false, runs = launch, rescues = false, first, env: more = {} } = {}) {
   // (Before the bench's own, which takes the folder away: on Windows nothing in it may be open by then.)
   let ends = () => {};
   t.after(() => ends());
@@ -162,7 +163,7 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
   const env = { ...(agents ? claudeEnvironment(binary, home, here.env, { turns: true }) : here.env), KUVO_SANDBOX: "off",
     KUVO_TEST_RELEASE_FEED: `${feed.url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_APP_FOLDER: folder,
     KUVO_TEST_APP_PROVES: "4000", KUVO_TEST_APP_RETRIES: "600000", KUVO_TEST_APP_SETTLES: "0", KUVO_TEST_UPDATER_STAYS: "1000", ...more, HOME: here.env.HOME, KUVO_HOME: home };
-  let keeper;
+  let keeper, itsFirst;
   const residents = new Set(), opened = [], logs = [];
   // (A test starts it as the sign-in task does, or the rescue task.)
   const start = (folder = "bin", ...args) => {
@@ -170,10 +171,10 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
     return keeper;
   };
   const updater = () => { try { return readJSON(path.join(run, rescues && fs.existsSync(path.join(run, "keeper-updater-owner")) ? "keeper-updater-owner" : "keeper-owner")).pid; } catch { return undefined; } };
-  const log = () => [...logs, keeper?.log(), JSON.stringify(app.journal()), app.versions().join(" "), ...["update.json", "keeper.log", "keeper-updates.log"].map(name => {
+  const log = () => [...logs, keeper?.log(), JSON.stringify(app.journal()), app.versions().join(" "), ...["update.json", "serve.json", "previous", "fleet-ready.json", "fleet-cannot.json", "keeper-updater-owner", "keeper-owner", ".keeper-updater.lock.owner.json", "keeper.log", "keeper-updates.log"].map(name => {
     const file = path.join(run, name);
     return fs.existsSync(file) ? `${name}: ${fs.readFileSync(file, "utf8").slice(-3000)}` : "";
-  })].join("\n");
+  }), ...(windows ? [] : execFileSync("ps", ["-axo", "pid,ppid,lstart,args"], { encoding: "utf8" }).split("\n").filter(line => line.includes(home) || line.includes("keep")))].join("\n");
   const on = async version => until(async () => {
     try {
       const record = readJSON(path.join(run, "serve.json"));
@@ -219,12 +220,17 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
       await once(child, "exit");
     }
     await keeper?.stop();
+    await itsFirst?.stop();
     await stopPids([...residents, ...(starts || rescues ? [updater()].filter(Boolean) : [])]);
     await stopFixtureHolders(home);
   };
+  if (first) {
+    itsFirst = boxCommand({ file: first === "rescue" ? path.join(home, "rescue/kuvo-box") : path.join(home, release, "bin/kuvo-box") }, home, env, relay, ["keep", "updates"], {}, "pipe");
+    await until(() => updater() === itsFirst.child.pid, () => `it has the updates\n${itsFirst.log()}`, 30000);
+  }
   start();
   await on(version);
-  return { home, run, env, app, feed, offer, look, on, open, say, tell, updater, start, powerGoes, log, signed, relay,
+  return { home, first: itsFirst, run, env, app, feed, offer, look, on, open, say, tell, updater, start, powerGoes, log, signed, relay,
     app_: async record => (await request(record, "GET", "kuvo/box/app")).json?.update,
     becomes: (version, why = "") => until(() => app.current() === `v_${version}`, () => `the app should open as ${version} ${why}\n${log()}`, 60000) };
 }

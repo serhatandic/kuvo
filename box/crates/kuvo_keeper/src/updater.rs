@@ -944,7 +944,19 @@ impl Updater {
             // (Nothing says the new keeper is bad: it stays for the next start, and this one goes on.)
             Err(error) => eprintln!("Starting the new keeper: {error}"),
         }
-        let lock = crate::lease::Lease::take(home, crate::lease::UPDATER).ok()?;
+        // (Held for a moment where another updater looked whether it's needed: without this one there may be
+        // none until the rescue job's next time.)
+        let until = tokio::time::Instant::now() + TAKE_OVER;
+        let lock = loop {
+            match crate::lease::Lease::take(home, crate::lease::UPDATER) {
+                Ok(lock) => break lock,
+                Err(error) if taken() || tokio::time::Instant::now() >= until => {
+                    eprintln!("Another keeper has the updates: {error}");
+                    return None;
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+            }
+        };
         if let Some(this) = this
             && let Err(error) = files::write_secret(
                 &home.run().join("keeper-updater-owner"),
