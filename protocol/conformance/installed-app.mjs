@@ -50,8 +50,8 @@ export const updaterFiles = (version, updater) => ({
  *  its own where `updater` says how it is. `broken`: the box in it crashes, once it's switched to. */
 export function boxPack(version, binary = boxBinary(), { updater, broken = false } = {}) {
   if (!packs.has(version) || packs.get(version).binary !== binary.file || updater && packs.get(version).updater !== updater) {
-    const files = { [`bin/kuvo-box${exe}`]: broken ? Buffer.concat([beside("kuvo-updater-stand-in"), Buffer.from("\nstand-in crashes\n")]) : fs.readFileSync(releaseProgram(binary)), "bin/box-version": Buffer.from(version + "\n"), ...(updater ? updaterFiles(version, updater) : {}),
-      ...Object.fromEntries(Object.entries(windowsRuntimeFiles(binary)).map(([name, bytes]) => [name.startsWith("bin/") ? name : `bin/${name}`, Buffer.from(bytes)])) };
+    const files = { [`bin/kuvo-box${exe}`]: broken ? Buffer.concat([beside("kuvo-updater-stand-in"), Buffer.from("\nstand-in crashes\n")]) : fs.readFileSync(releaseProgram(binary)), "bin/box-version": Buffer.from(version + "\n"),
+      ...Object.fromEntries(Object.entries(windowsRuntimeFiles(binary)).map(([name, bytes]) => [name.startsWith("bin/") ? name : `bin/${name}`, Buffer.from(bytes)])), ...(updater ? updaterFiles(version, updater) : {}) };
     const record = encode({ kuvo: "box/1", version, launch: "rust", engine, files: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, digest(bytes)])) });
     packs.set(version, { binary: binary.file, updater, files: { "box.json": record, ...files }, bytes: tar({ "box.json": record, ...files }) });
   }

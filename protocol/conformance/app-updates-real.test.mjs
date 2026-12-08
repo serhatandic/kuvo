@@ -165,8 +165,9 @@ async function withApps(t, options) {
   seedSession(pc.home, conversation);
   const settings = path.join(pc.home, "desktop/settings.json");
   const placed = () => write(settings, JSON.stringify({ welcomed: true, quitNoteSeen: true, place: { computers: { nearest: { area: "settings", session: conversation, settings: "yours/updates", picked: { settings: "yours/updates" } } } } }));
-  // What says to the app that its computer's Kuvo is set up here. (Nothing runs it: the test started the box.)
-  for (const [name, bytes] of windows ? [["kuvo-box.exe", fs.readFileSync(boxBinary().file)]] : [["kuvo-start", "#!/bin/sh\nexit 1\n"]]) write(path.join(pc.home, "bin", name), bytes, { mode: 0o700 });
+  // What says to the app that its computer's Kuvo is set up here. (On Windows that's the updater in `bin`. Nothing
+  // runs this one: the test started the box.)
+  if (!windows) write(path.join(pc.home, "bin/kuvo-start"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
   write(path.join(pc.home, "box/kind"), "machine\n");
   const user = path.dirname(pc.home);
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("KUVO_"))), HOME: user, USERPROFILE: user, XDG_CONFIG_HOME: "", XDG_DATA_HOME: "", XDG_CACHE_HOME: "", XDG_STATE_HOME: "" };

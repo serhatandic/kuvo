@@ -131,9 +131,9 @@ test("a Kuvo people run now takes a release that names the app, and the new one 
   // (That app says nothing to its box, and knows of no restart.)
   const old = pc.open();
   await old.began();
-  pc.offer("0.8.1");
+  pc.offer("0.8.1", { updater: "works" });
   pc.look();
-  const box = await pc.on("0.8.1");
+  await pc.on("0.8.1");
   await pc.becomes("0.8.1");
   assert.equal(old.ended(), false);
   await old.close();

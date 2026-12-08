@@ -223,7 +223,8 @@ pub fn is_old(home: &Home) -> bool {
 struct Parts {
     /// What each is called in a release, what it's called in an updater's folder, and its sum.
     files: Vec<(String, String, String)>,
-    starter: Option<(String, String)>,
+    /// What starts it. (An older one wouldn't know how: a release without one replaces no updater.)
+    starter: (String, String),
     id: String,
 }
 
@@ -231,10 +232,11 @@ fn parts(home: &Home, release: &Release, keys: &[String]) -> io::Result<Option<P
     let Some(signed) = crate::staging::signed_file_list(home, release, keys)? else { return Ok(None) };
     let part = |name: String| signed.get(&name).cloned().map(|sum| (name, sum));
     let Some((program, sum)) = part(format!("bin/kuvo-keeper{EXE}")).or_else(|| part(format!("bin/{}", rescue::PROGRAM))) else { return Ok(None) };
+    let Some(starter) = part(format!("bin/kuvo-starter{EXE}")) else { return Ok(None) };
     let mut files = vec![(program, format!("kuvo-keeper{EXE}"), sum)];
     files.extend(part("bin/libunwind.dll".into()).map(|(name, sum)| (name, "libunwind.dll".into(), sum)));
     let id = Sha256::digest(files.iter().map(|(_, name, sum)| format!("{name} {sum}\n")).collect::<String>());
-    Ok(Some(Parts { id: format!("{id:x}")[..12].to_owned(), files, starter: part(format!("bin/kuvo-starter{EXE}")) }))
+    Ok(Some(Parts { id: format!("{id:x}")[..12].to_owned(), files, starter }))
 }
 
 /// Puts `release`'s updater beside this one and names it as the one that runs from now on, on trial. Whether
@@ -276,9 +278,7 @@ pub fn put(home: &Home, release: &Release, keys: &[String]) -> io::Result<bool> 
     kuvo_installed_app::versions::patiently(|| fs::rename(&next, &to))?;
     files::sync_parent(&to)?;
     cut(home, "in its place");
-    if let Some((name, sum)) = &parts.starter {
-        put_starter(home, &home.bin(), &from.join(name), sum)?;
-    }
+    put_starter(home, &home.bin(), &from.join(&parts.starter.0), &parts.starter.1)?;
     cut(home, "its starter in its place");
     state.previous = state.current.replace(parts.id);
     state.trial = Some(Trial { at: now_ms(), crashes: 0, from: state.version.replace(release.version().into()) });

@@ -380,8 +380,9 @@ pub struct Updater {
     verified: std::sync::atomic::AtomicBool,
     works: tokio::sync::Notify,
     began: std::time::Instant,
-    /// When replacing this updater didn't work, though nothing was wrong with the next one.
-    not_replaced: std::sync::Mutex<Option<std::time::Instant>>,
+    /// The releases whose updater this one offered its place (Windows); where something was in the way, when
+    /// it's tried again.
+    offered: std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Option<std::time::Instant>>>,
 }
 
 /// How long a keeper given updates has to take them before the one handing over goes back to the
@@ -413,7 +414,7 @@ impl Updater {
             verified: std::sync::atomic::AtomicBool::new(false),
             works: tokio::sync::Notify::new(),
             began: std::time::Instant::now(),
-            not_replaced: std::sync::Mutex::new(None),
+            offered: std::sync::Mutex::default(),
         })
     }
 
@@ -625,22 +626,16 @@ impl Updater {
         if !crate::own::here(home) || !self.verified.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
-        {
-            let mut adopted = self
-                .adopted
+        let whose = release.folder(home.root());
+        let offered = || {
+            self.offered
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let mut cut_short = self
-                .not_replaced
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let again = cut_short.is_some_and(|at| at.elapsed() > REPLACED_AGAIN);
-            if adopted.as_ref() == Some(&release) && !again {
-                return;
-            }
-            *adopted = Some(release.clone());
-            *cut_short = None;
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        };
+        if offered().get(&whose).is_some_and(|again| again.is_none_or(|again| std::time::Instant::now() < again)) {
+            return;
         }
+        offered().insert(whose.clone(), None);
         let (there, keys) = (home.clone(), self.keys.clone());
         let put = tokio::task::spawn_blocking(move || crate::own::put(&there, &release, &keys));
         let done = match put.await.map_err(io::Error::other).flatten() {
@@ -653,10 +648,7 @@ impl Updater {
             Ok(false) => {}
             Err(error) => {
                 eprintln!("Replacing the updater: {error}");
-                *self
-                    .not_replaced
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(std::time::Instant::now());
+                offered().insert(whose, Some(std::time::Instant::now() + REPLACED_AGAIN));
             }
         }
     }
@@ -1085,14 +1077,16 @@ impl Updater {
                     }
                 }
             }
-            let cut_short = *self
-                .not_replaced
+            let again = self
+                .offered
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(at) = cut_short {
-                let again = tokio::time::Instant::from_std(at + REPLACED_AGAIN + Duration::from_secs(1));
-                wake = Some(wake.map_or(again, |wake| wake.min(again)));
-            }
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .values()
+                .flatten()
+                .filter(|again| **again > std::time::Instant::now())
+                .min()
+                .map(|again| tokio::time::Instant::from_std(*again));
+            wake = [wake, again].into_iter().flatten().min();
             tokio::select! {
                 _ = files.changed() => {},
                 () = self.works.notified() => {},

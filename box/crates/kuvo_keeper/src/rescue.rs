@@ -423,10 +423,11 @@ pub(crate) fn copy_synced(from: &Path, to: &Path) -> io::Result<()> {
     let folder = to.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let draft = tempfile::Builder::new()
         .prefix(".kuvo-keeper-")
-        .tempfile_in(folder)?;
-    fs::copy(from, draft.path())?;
-    fs::File::open(draft.path())?.sync_all()?;
-    let draft = draft.into_temp_path();
+        .tempfile_in(folder)?
+        .into_temp_path();
+    fs::copy(from, &draft)?;
+    // (Windows flushes a file only through a handle that may write it.)
+    fs::File::options().read(true).write(cfg!(windows)).open(&draft)?.sync_all()?;
     files::replace_synced(&draft, to)?;
     // (Moved: nothing left to clean up.)
     let _ = draft.keep();
