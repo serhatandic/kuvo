@@ -290,7 +290,8 @@ impl Handle {
         F: Fn(ComputerKey, Read) -> Fut + Send + 'static,
         Fut: Future<Output = Answer> + Send + 'static,
     {
-        let events = self.relay.as_ref().and_then(RelayHandle::subscribe)?;
+        // (From the connection's start: a read asked before this is served is answered, not lost.)
+        let events = self.relay.as_ref().and_then(RelayHandle::subscribe_from_start)?;
         let handle = self.clone();
         Some(tokio::spawn(async move {
             handle.serve_events(events, handler).await

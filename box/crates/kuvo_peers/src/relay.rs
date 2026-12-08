@@ -152,6 +152,8 @@ type PeerMailSlot = Arc<std::sync::OnceLock<PeerMailReceiver>>;
 pub struct RelayHandle {
     pub sender: Sender,
     events: broadcast::WeakSender<Arc<RelayEvent>>,
+    /// Its events since the connection started, kept for the one reader that mustn't miss them.
+    from_start: Arc<std::sync::Mutex<Option<broadcast::Receiver<Arc<RelayEvent>>>>>,
     peer_mail: PeerMailSlot,
     delivery_pending: watch::Sender<bool>,
 }
@@ -168,6 +170,15 @@ impl RelayHandle {
 
     pub fn subscribe(&self) -> Option<broadcast::Receiver<Arc<RelayEvent>>> {
         self.events.upgrade().map(|events| events.subscribe())
+    }
+
+    /// The events since the connection started, for the one reader that answers what other
+    /// computers ask of this one: they ask as soon as they hear it, which can be before that reader
+    /// is ready on a computer that has just started, and a later subscriber never sees what came
+    /// before. Once; after that, as `subscribe`.
+    pub fn subscribe_from_start(&self) -> Option<broadcast::Receiver<Arc<RelayEvent>>> {
+        let kept = self.from_start.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        kept.or_else(|| self.subscribe())
     }
 
     /// Called only on authenticated peer mail, on the existing relay's receive path.
@@ -427,6 +438,7 @@ impl Relay {
         let handle = RelayHandle {
             sender: sender.clone(),
             events: observations.downgrade(),
+            from_start: Arc::new(std::sync::Mutex::new(Some(observations.subscribe()))),
             peer_mail: peer_mail.clone(),
             delivery_pending,
         };
