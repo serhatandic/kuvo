@@ -174,3 +174,90 @@ async fn a_start_names_its_skills_as_its_agent_knows_them_and_refuses_one_not_he
     );
     assert_eq!(agents.made.lock().unwrap().len(), made, "nothing was started for a refused one");
 }
+
+/// A coding agent's records as they are on disk: what's there now, whatever a list read last.
+#[derive(Default)]
+struct Records {
+    kept: std::sync::Mutex<Vec<serde_json::Map<String, Value>>>,
+    deleted: std::sync::Mutex<Vec<String>>,
+}
+
+impl Records {
+    fn keep(&self, header: Value) {
+        self.kept.lock().unwrap().push(header.as_object().unwrap().clone());
+    }
+}
+
+impl crate::AgentSessionSource for Records {
+    fn inventory(&self) -> crate::AgentSessionRead<'_> {
+        let rows = self.kept.lock().unwrap().iter().map(|header| crate::AgentSessionRow { header: header.clone(), running: false }).collect();
+        Box::pin(async move { Ok(rows) })
+    }
+    fn session<'a>(&'a self, id: &'a str) -> crate::AgentCall<'a, Option<serde_json::Map<String, Value>>> {
+        Box::pin(async move { Ok(self.kept.lock().unwrap().iter().find(|kept| kept["id"] == id).cloned()) })
+    }
+    fn delete<'a>(&'a self, id: &'a str) -> crate::AgentCall<'a, bool> {
+        let had = {
+            let mut kept = self.kept.lock().unwrap();
+            let before = kept.len();
+            kept.retain(|header| header["id"] != id);
+            before != kept.len()
+        };
+        self.deleted.lock().unwrap().push(id.to_owned());
+        Box::pin(async move { Ok(had) })
+    }
+}
+
+/// Deleting a conversation takes its side chats with it, one started a moment before too: read
+/// from the agents' own records, not only from the list, which may not have it yet.
+#[tokio::test]
+async fn deleting_a_conversation_takes_a_side_chat_started_a_moment_before() {
+    let home = tempfile::tempdir().unwrap();
+    for folder in ["box", "run", "chats"] {
+        std::fs::create_dir_all(home.path().join(folder)).unwrap();
+    }
+    let chats = home.path().join("chats");
+    let agents = Arc::new(Records::default());
+    let header = |id: &str, notes: Value| json!({ "id": id, "title": id, "location": { "directory": chats }, "time": { "created": 1, "updated": 1 }, "metadata": { "kuvo": notes } });
+    agents.keep(header("ses_main", json!({ "chat": chats })));
+    agents.keep(header("ses_listedSide", json!({ "sideOf": "ses_main" })));
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_session_ownership(Arc::new(MacSetup([5; 32])))
+        .with_agent_sessions(agents.clone());
+    let mut routes = Registry::new();
+    engine.register(&mut routes);
+    let dispatcher = routes.build(LineTiming::default());
+    let ask = |method: Method, path: &str| {
+        let name = method.to_string();
+        let request = DispatchRequest {
+            method,
+            path: path.into(),
+            headers: HeaderMap::new(),
+            body: "{}".into(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        };
+        let answer = dispatcher.dispatch(request, CancellationToken::new());
+        let path = path.to_owned();
+        async move {
+            let answer = answer.await;
+            let status = answer.status;
+            let bytes = answer.checked_body(&name, &path).await;
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+        }
+    };
+    // The list as it was read: the conversation and its one side chat.
+    let (status, listed) = ask(Method::GET, "kuvo/sessions/ses_main/sides").await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["sides"].as_array().map(Vec::len), Some(1), "{listed}");
+    // A side chat started a moment ago: in the agents' records, not yet in the list.
+    agents.keep(header("ses_newSide", json!({ "sideOf": "ses_main" })));
+
+    let (status, said) = ask(Method::DELETE, "kuvo/sessions/ses_main").await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    let deleted = agents.deleted.lock().unwrap().clone();
+    for id in ["ses_main", "ses_listedSide", "ses_newSide"] {
+        assert!(deleted.iter().any(|gone| gone == id), "{id} was left: deleted {deleted:?}");
+    }
+    assert!(agents.kept.lock().unwrap().is_empty(), "a side chat was left without its conversation");
+}

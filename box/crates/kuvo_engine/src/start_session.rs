@@ -597,6 +597,19 @@ async fn create_as(
     if let Some(model) = model {
         body["model"] = model;
     }
+    // A side chat is made only while its conversation stays here: not while it's being moved
+    // (it would be left behind) or deleted (it would be left without it).
+    let _beside = match &side {
+        Some(main) => {
+            let turn = engine.turn(&main.id).await;
+            let write = crate::session_move::admit(engine, &main.id, None).await?;
+            if engine.agent_session(&main.id).await?.is_none() {
+                return Err(Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here."));
+            }
+            Some((turn, write))
+        }
+        None => None,
+    };
     let result = create_on_agents(engine, agents.as_ref(), body).await;
     let made = match result {
         Ok(info) if info["id"].as_str().is_some_and(sessions::valid_id) => info,

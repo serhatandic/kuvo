@@ -88,6 +88,16 @@ impl SessionHeader {
         self.fields.get("parentID")?.as_str()
     }
 
+    /// The conversation it's a side chat of (`kuvo.sideOf`): a session of its own, beside it.
+    pub fn side_of(&self) -> Option<&str> {
+        self.fields.get("metadata")?.get("kuvo")?.get("sideOf")?.as_str().filter(|id| !id.is_empty())
+    }
+
+    /// When it was started (ms), where it says.
+    pub fn created(&self) -> u64 {
+        self.fields.get("time").and_then(|time| time.get("created")).and_then(Value::as_u64).unwrap_or_default()
+    }
+
     pub fn into_fields(self) -> Map<String, Value> {
         std::sync::Arc::unwrap_or_clone(self.fields)
     }

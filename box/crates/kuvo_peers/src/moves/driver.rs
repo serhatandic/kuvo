@@ -22,7 +22,7 @@ use kuvo_wire::{
     keys::{decode_exact, encode},
     mail::Envelope,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::{
     sync::{broadcast, mpsc, oneshot, watch},
@@ -31,7 +31,7 @@ use tokio::{
 };
 
 use super::{
-    Journal, Kind, Role, Stage, archive, background, forward_evidence, handoff, journals, left,
+    Journal, Kind, Role, SIDE_CHATS_MOVE, Stage, archive, background, forward_evidence, handoff, journals, left,
     listing,
     manifest::{Lane, Manifest, Origin},
     move_id,
@@ -388,6 +388,7 @@ impl Driver {
             name,
             lane,
             model,
+            sides,
             project_refusal,
             group_members,
             folder_refusal,
@@ -395,8 +396,10 @@ impl Driver {
         if let Some(reason) = project_refusal {
             return Err(Refusal::new(StatusCode::CONFLICT, reason.words()));
         }
+        // (Its side chats go with it: what keeps one here keeps it here.)
+        let family = || std::iter::once(root.as_str()).chain(sides.iter().map(|side| side.id.as_str()));
         if request.kind != Kind::Group
-            && let Some(reason) = background::refusal(self.run_dir(), [root.as_str()], &name, self.reader.now())
+            && let Some(reason) = background::refusal(self.run_dir(), family(), &name, self.reader.now())
         {
             return Err(Refusal::new(StatusCode::CONFLICT, reason));
         }
@@ -487,9 +490,16 @@ impl Driver {
                 listing::needs_update(place),
             ));
         }
+        if let Some(peer) = destination
+            && !sides.is_empty()
+            && !view.advertises(&peer.key, SIDE_CHATS_MOVE)
+        {
+            let place = listing::place_name(Some(&peer.name));
+            return Err(Refusal::new(StatusCode::CONFLICT, sides_need_update(&place, &name)));
+        }
         let now = self.reader.now();
         if request.kind != Kind::Group
-            && let Some(reason) = background::refusal(self.run_dir(), [root.as_str()], &name, now)
+            && let Some(reason) = background::refusal(self.run_dir(), family(), &name, now)
         {
             return Err(Refusal::new(StatusCode::CONFLICT, reason));
         }
@@ -527,6 +537,9 @@ impl Driver {
                 "model".into(),
                 serde_json::to_value(model).expect("a model serializes"),
             );
+        }
+        if !sides.is_empty() {
+            row.extra.insert("sides".into(), serde_json::to_value(&sides).expect("side chats serialize"));
         }
         self.reserve(&row)
             .map_err(|_| Refusal::new(StatusCode::CONFLICT, MOVING))?;
@@ -892,6 +905,9 @@ impl Driver {
                 if let Some(model) = row.extra.get("model") {
                     check["model"] = model.clone();
                 }
+                if let Some(sides) = row.extra.get("sides") {
+                    check["sides"] = sides.clone();
+                }
                 if self.tell(view, key, row, "check", check).await {
                     self.mark_retry(row);
                 } else {
@@ -1196,6 +1212,18 @@ impl Driver {
             .await
             .map_err(io::Error::other)?;
         let ids = if let Some(carry) = session.carrying() {
+            // (A side chat started since the move was asked for goes too, where it can.)
+            let takes_sides = view
+                .announced
+                .get(&row.peer)
+                .and_then(|entry| entry.features.as_ref())
+                .is_some_and(|features| features.iter().any(|feature| feature == SIDE_CHATS_MOVE));
+            if !takes_sides
+                && !carry.sides(root_of(row)).await?.is_empty()
+            {
+                let place = listing::place_name(listing::name_of(&view.roster, &row.peer));
+                return Err(io::Error::other(sides_need_update(&place, row.display_name())));
+            }
             carry.family(root_of(row)).await?
         } else {
             let exports = session
@@ -3009,7 +3037,6 @@ impl Driver {
         view: &View,
         given: &Value,
     ) -> Result<Option<String>, String> {
-        use kuvo_agents::session_store::carry::DestinationAccount;
         if serde_json::from_value::<Kind>(given["kind"].clone()).ok() == Some(Kind::Group) {
             return Ok(None);
         }
@@ -3018,35 +3045,72 @@ impl Driver {
         let lane = given["lane"] == true;
         let unavailable = || self.not_running(view, lane);
         let engine = self.ready_target(lane, deadline).await.ok_or_else(unavailable)?;
-        let Some(model) = model(given) else {
-            return Ok(None);
-        };
         let name = given["name"].as_str().unwrap_or("It");
+        let note = match model(given) {
+            Some(model) => Self::account_here(&engine, &place, name, name, &model, lane, deadline)
+                .await
+                .map_err(|refused| refused.unwrap_or_else(unavailable))?,
+            None => None,
+        };
+        // (Its side chats go with it: each one's agent is to be here too.)
+        let sides = given["sides"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|side| serde_json::from_value::<SideChat>(side.clone()).ok());
+        for side in sides {
+            let Some(model) = &side.model else { continue };
+            Self::account_here(&engine, &place, &side.name, name, model, lane, deadline)
+                .await
+                .map_err(|refused| refused.unwrap_or_else(unavailable))?;
+        }
+        Ok(note)
+    }
+
+    /// Whether `who` (the conversation `name`, or one of its side chats) can talk with its agent
+    /// here: a note where it'll use another account, or why not (none: this computer's agents
+    /// aren't running).
+    async fn account_here(
+        engine: &Session,
+        place: &str,
+        who: &str,
+        name: &str,
+        model: &Model,
+        lane: bool,
+        deadline: Instant,
+    ) -> Result<Option<String>, Option<String>> {
+        use kuvo_agents::session_store::carry::DestinationAccount;
         let checked =
             tokio::time::timeout_at(deadline, engine.destination_account(&model.provider)).await;
+        let side = who != name;
         match checked {
             Ok(Ok(DestinationAccount::Ready)) => Ok(None),
+            // (The note is the conversation's: a side chat just uses that account too.)
+            Ok(Ok(DestinationAccount::Other { .. })) if side => Ok(None),
             Ok(Ok(DestinationAccount::Other { agent, label })) => {
-                let who = label
+                let account = label
                     .filter(|label| !label.is_empty())
                     .map(|label| format!(" ({label})"))
                     .unwrap_or_default();
                 Ok(Some(format!(
-                    "On {place}, {name} uses the {agent} account signed in there{who}."
+                    "On {place}, {name} uses the {agent} account signed in there{account}."
                 )))
             }
-            Ok(Ok(DestinationAccount::NotInstalled { agent })) => Err(format!(
-                "{name} talks with {agent}, which isn’t installed on {place}. Install it in Settings › Accounts there, then move {name}."
-            )),
-            Ok(Ok(DestinationAccount::SignedOut { agent })) => Err(format!(
-                "{name} talks with {agent}, which isn’t signed in on {place}. Sign in to it in Settings › Accounts there, then move {name}."
-            )),
-            Ok(Ok(DestinationAccount::NeedsModelSignIn)) => Err(format!(
+            Ok(Ok(DestinationAccount::NotInstalled { agent })) => Err(Some(format!(
+                "{who} talks with {agent}, which isn’t installed on {place}. Install it in Settings › Accounts there, then move {name}."
+            ))),
+            Ok(Ok(DestinationAccount::SignedOut { agent })) => Err(Some(format!(
+                "{who} talks with {agent}, which isn’t signed in on {place}. Sign in to it in Settings › Accounts there, then move {name}."
+            ))),
+            Ok(Ok(DestinationAccount::NeedsModelSignIn)) if side => Err(Some(format!(
+                "{who} uses a model that needs a sign-in on {place}. Sign in to it in Settings › Accounts there, or choose another model in that side chat, then move {name}."
+            ))),
+            Ok(Ok(DestinationAccount::NeedsModelSignIn)) => Err(Some(format!(
                 "{name}’s model needs a sign-in on {place}. Sign in to it in Settings › Accounts there, or choose another model, then move {name}."
-            )),
+            ))),
             // The old engine's sign-in probe has always been advisory.
             _ if !lane => Ok(None),
-            _ => Err(unavailable()),
+            _ => Err(None),
         }
     }
 
@@ -3247,6 +3311,16 @@ fn check_chat(run: &Path, session: Value) -> Result<Value, Refusal> {
         return Err(Refusal::new(
             StatusCode::CONFLICT,
             "It isn’t a chat that moves on its own.",
+        ));
+    }
+    if session
+        .pointer("/metadata/kuvo/sideOf")
+        .and_then(Value::as_str)
+        .is_some_and(|main| !main.is_empty())
+    {
+        return Err(Refusal::new(
+            StatusCode::CONFLICT,
+            "It’s a side chat: it moves with the conversation it’s beside.",
         ));
     }
     Ok(session)
@@ -3833,10 +3907,35 @@ pub(super) struct Subject {
     pub name: String,
     pub lane: bool,
     pub model: Option<Model>,
+    /// Its side chats (`kuvo.sideOf`), which go with it, in the order they were started.
+    pub sides: Vec<SideChat>,
     pub project_refusal: Option<SubjectRefusal>,
     pub group_members: Option<Vec<String>>,
     pub folder_refusal: Option<super::wake_archive::Odd>,
 }
+/// A side chat going with the conversation it's beside: how its words name it, and its model.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct SideChat {
+    pub id: String,
+    pub name: String,
+    pub model: Option<Model>,
+}
+
+/// "Its side chat “Why 23505?”", or "One of its side chats" before it has a title.
+fn side_name(header: &Value) -> String {
+    let title = listing::plain_name(header["title"].as_str().unwrap_or_default());
+    if title.is_empty() || title == "New session" || title == "Side chat" {
+        "One of its side chats".into()
+    } else {
+        format!("Its side chat “{title}”")
+    }
+}
+
+/// Why a conversation with side chats can't go to `place`, a computer whose Kuvo Code can't take them.
+pub(super) fn sides_need_update(place: &str, what: &str) -> String {
+    format!("{place} needs a newer Kuvo Code to take side chats. Update Kuvo Code there, then move {what}.")
+}
+
 async fn subject(
     engine: &Engine,
     agents: Option<&AgentMoves>,
@@ -3859,6 +3958,7 @@ async fn subject(
                     name: "This group chat".into(),
                     lane: false,
                     model: None,
+                    sides: Vec::new(),
                     project_refusal: Some(SubjectRefusal::GroupUnread),
                     group_members: None,
                     folder_refusal: None,
@@ -3878,6 +3978,7 @@ async fn subject(
             name: format!("“{}”", if name.is_empty() { "Group chat" } else { &name }),
             lane: false,
             model: None,
+            sides: Vec::new(),
             project_refusal: reason,
             group_members: Some(group.members),
             folder_refusal: None,
@@ -3939,11 +4040,21 @@ async fn subject(
         None
     };
     let model = bot.and_then(|bot| bot.model).or_else(|| model(&header));
+    let mut sides = Vec::new();
+    if let Some(agents) = agents.filter(|_| lane) {
+        for id in agents.carrying.sides(&root).await.map_err(|_| unavailable())? {
+            let Some(header) = agents.sessions.lookup(&id).await.map_err(|_| unavailable())? else {
+                continue;
+            };
+            sides.push(SideChat { model: self::model(&header), name: side_name(&header), id });
+        }
+    }
     Ok(Subject {
         root,
         name,
         lane,
         model,
+        sides,
         project_refusal,
         group_members: None,
         folder_refusal,

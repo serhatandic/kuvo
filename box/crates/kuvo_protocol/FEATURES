@@ -194,6 +194,7 @@ models.starred
 moves
 moves.agents
 moves.check
+moves.side-chats
 moves.two-computers
 named
 names.titles

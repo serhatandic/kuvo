@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Moving a conversation or a bot to another of your computers takes its side chats with it, whole and in the same order, and their tabs open beside it there. If one can't go yet (it's working, or its coding agent isn't on that computer), the move says so before it starts and nothing moves. Deleting a conversation also deletes a side chat you started just before.
 - A notification whose first sentence ends in "…" arrives. It used to get lost.
 - A session or bot at work while Kuvo updates keeps its Kuvo tools. Before, until its turn ended it lost the Work Queue, the Vault and your integrations, and was given a bot's tools instead.
 - Skills you added in Marketplace before skills were shared between computers, ones from GitHub too, now reach all your computers by themselves. Where two computers have different skills of the same name, both are kept: the list says "Only on" the computer, and the skill's page says which computer has which.

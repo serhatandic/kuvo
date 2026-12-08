@@ -319,9 +319,19 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
     });
 }
 
-/// A deleted conversation's side chats go with it.
+/// A deleted conversation's side chats go with it: those listed, and (read from the agents' own
+/// records) one started a moment ago that the list doesn't have yet.
 async fn delete_sides(engine: &Engine, list: &crate::LocalSessions, main: &str) {
-    let sides = list.catalog().sides(main).into_iter().map(|(id, _)| id.to_owned()).collect::<Vec<_>>();
+    let mut sides = list.catalog().sides(main).into_iter().map(|(id, _)| id.to_owned()).collect::<BTreeSet<_>>();
+    if let Some(source) = engine.agent_sessions.get() {
+        match source.inventory().await {
+            Ok(rows) => sides.extend(rows.into_iter().filter_map(|row| {
+                let session: Session = serde_json::from_value(Value::Object(row.header)).ok()?;
+                (session.parent.is_none() && session.side_of() == Some(main)).then_some(session.id)
+            })),
+            Err(error) => eprintln!("Kuvo could not read the side chats of deleted conversation {main}: {error}"),
+        }
+    }
     for side in sides {
         let Ok(Some((source, _))) = engine.agent_session(&side).await else { continue };
         match source.delete(&side).await {
