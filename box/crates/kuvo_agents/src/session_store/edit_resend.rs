@@ -462,11 +462,12 @@ fn carry_over(original: &Value, input: &mut Input, names: Option<&EditNameLookup
     }
 }
 
-/// A message waiting in line that you wrote: not another agent's letter, a wake-up or a note of
-/// the box's.
+/// A message waiting in line that's yours: one you wrote, or your answer on a card (to a question
+/// of the turn being taken back). Not another agent's letter, a wake-up, a group chat's work or a
+/// note of the box's.
 fn yours(input: &Input) -> bool {
     let kuvo = input.metadata.as_ref().and_then(|metadata| metadata.get("kuvo"));
-    written_by_you(&Marks::of(kuvo), &input.text)
+    input.text.starts_with("[The user answered]") || written_by_you(&Marks::of(kuvo), &input.text)
 }
 
 fn empty(input: &Input) -> bool {

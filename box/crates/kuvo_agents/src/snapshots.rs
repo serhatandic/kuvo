@@ -154,7 +154,8 @@ impl Snapshots {
             Err(error) => return Err(error),
         };
         // In a plain chat folder there is no Git process to start at all.
-        if !marked(&directory) {
+        // (One whose `.git` couldn't be looked at is left to Git to tell.)
+        if !marked(&directory).unwrap_or(true) {
             return Ok(None);
         }
         let found = git(
@@ -1894,18 +1895,24 @@ fn canonical(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// A Git repository may hold this (canonical) folder: it or a folder above has a `.git`
-/// (normal repositories and linked worktrees both have one).
-fn marked(directory: &Path) -> bool {
-    directory
-        .ancestors()
-        .any(|folder| folder.join(".git").symlink_metadata().is_ok())
+/// (normal repositories and linked worktrees both have one). Only a `.git` that isn't there
+/// counts as none; one that couldn't be looked at (a network drive's error) is an error.
+fn marked(directory: &Path) -> io::Result<bool> {
+    for folder in directory.ancestors() {
+        match folder.join(".git").symlink_metadata() {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
 }
 
 /// The folder is here and no Git repository holds it, so no history of its files is kept
-/// (a bot's own folder, a chat's). One that's gone, or a broken repository, isn't such a folder:
-/// files may be kept for it.
+/// (a bot's own folder, a chat's). One that's gone, a broken repository, or one whose `.git`
+/// couldn't be looked at isn't such a folder: files may be kept for it.
 pub(crate) fn outside_repository(directory: &Path) -> io::Result<bool> {
-    Ok(!marked(&canonical(directory)?))
+    Ok(!marked(&canonical(directory)?)?)
 }
 
 fn tree_id(id: &str) -> io::Result<()> {

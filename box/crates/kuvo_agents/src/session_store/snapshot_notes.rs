@@ -96,23 +96,29 @@ impl Following {
     }
 }
 
-/// Whether a user row is the person's own: not another agent's letter, a wake-up or one of the
-/// box's notes, by their marks, or by how they open where they're from before the marks.
+/// How the messages the person didn't type open (as the engine's queue knows them, `own_steer`):
+/// another agent's letter, a wake-up, a group chat's work or news, the box's notes, an answer
+/// given on a card. Some carry no mark of their own.
+pub(super) const AUTOMATED: &[&str] = &[
+    "[Message from ",
+    "[Wake-up]",
+    "[Work from ",
+    "[Group chat \"",
+    "[Session ",
+    "[Goal started]",
+    "[Goal changed]",
+    "[Goal's end]",
+    "[Goal resumed]",
+    "[Goal] Nothing of the goal is at work now.",
+    "[Not now]",
+    "[Limit reset]",
+    "[The user answered]",
+];
+
+/// Whether a user row is the person's own words: not another agent's letter, a wake-up, a group
+/// chat's work or one of the box's notes, by their marks or by how they open.
 pub(super) fn written_by_you(marks: &Marks, text: &str) -> bool {
-    if marks.mail || marks.wake || marks.note {
-        return false;
-    }
-    let first = text.lines().next().unwrap_or_default();
-    let letter = first.strip_prefix("[Message from ").is_some_and(|rest| {
-        rest.rsplit_once(" · ").is_some_and(|(_, address)| {
-            (address.starts_with("ses_") || address.starts_with("unknown")) && address.contains(']')
-        })
-    });
-    let note = ["finished", "still working", "failed", "asks", "stopped"]
-        .iter()
-        .any(|kind| first.starts_with(&format!("[Session {kind}] \"")))
-        || first.starts_with("[Group chat \"");
-    !(letter || note || text.starts_with("[Wake-up] "))
+    !(marks.mail || marks.wake || marks.note || AUTOMATED.iter().any(|opening| text.starts_with(opening)))
 }
 
 pub(super) fn notes(agent: &Map<String, Value>) -> BTreeMap<String, Note> {
@@ -994,6 +1000,7 @@ mod tests {
         rows.extend(answer("msg_note"));
         rows.push(user("msg_old_letter", "[Message from Ada · ses_ada]\n\nAnd the docs"));
         rows.push(user("msg_old_wake", "[Wake-up] Every morning"));
+        rows.push(user("msg_group_work", "[Work from Team · Ada]\n\nWrite the release notes"));
         rows.push(user("msg_again", "And the docs too"));
         rows.extend(answer("msg_again"));
         let store = conversation(
@@ -1006,7 +1013,7 @@ mod tests {
         .await;
         assert_eq!(editable(&store, id).await, ["msg_yours", "msg_again"]);
         assert!(store.edit_available(id, "msg_yours", true).await.unwrap());
-        for theirs in ["msg_letter", "msg_wake", "msg_note", "msg_old_letter", "msg_old_wake"] {
+        for theirs in ["msg_letter", "msg_wake", "msg_note", "msg_old_letter", "msg_old_wake", "msg_group_work"] {
             assert!(!store.edit_available(id, theirs, true).await.unwrap(), "{theirs}");
             let refused = store
                 .edit_resend(id, theirs, replacement("Mine now"), None, None)
@@ -1014,7 +1021,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(refused.to_string(), NOT_EDITABLE);
         }
-        assert_eq!(user_rows(&store, id).await.len(), 7, "nothing was taken out");
+        assert_eq!(user_rows(&store, id).await.len(), 8, "nothing was taken out");
     }
 
     // In a chat's folder: editing takes the conversation back to the message and sends the new
@@ -1037,7 +1044,8 @@ mod tests {
         std::fs::write(folder.join("notes.txt"), "after\n").unwrap();
         std::fs::write(folder.join("new.txt"), "made\n").unwrap();
         assert_eq!(editable(&store, id).await, ["msg_first", "msg_edited", "msg_later"]);
-        // Waiting in line: one of yours, and another agent's letter.
+        // Waiting in line: one of yours, another agent's letter, your answer on a card, and a
+        // group chat's work.
         let record = home.path().join("agents/sessions").join(id).join("agent.json");
         let mut letter = crate::inbox::Input::new(
             "msg_waiting_letter".into(),
@@ -1054,7 +1062,19 @@ mod tests {
             Vec::new(),
             crate::inbox::Delivery::Queue,
         );
-        std::fs::write(&record, json!({"inbox": [waiting, letter]}).to_string()).unwrap();
+        let work = crate::inbox::Input::new(
+            "msg_waiting_work".into(),
+            "[Work from Team · Ada]\n\nWrite the release notes".into(),
+            Vec::new(),
+            crate::inbox::Delivery::Queue,
+        );
+        let answer = crate::inbox::Input::new(
+            "msg_waiting_answer".into(),
+            "[The user answered] Yes".into(),
+            Vec::new(),
+            crate::inbox::Delivery::Steer,
+        );
+        std::fs::write(&record, json!({"inbox": [waiting, letter, answer, work]}).to_string()).unwrap();
         let sent = store
             .edit_resend(id, "msg_edited", replacement("Write better notes"), None, None)
             .await
@@ -1063,7 +1083,11 @@ mod tests {
         assert_eq!(user_rows(&store, id).await, ["msg_first"], "taken back to the message");
         let agent = read_agent(&home.path().join("agents/sessions").join(id)).unwrap();
         let line: Vec<_> = agent["inbox"].as_array().unwrap().iter().map(|input| input["id"].as_str().unwrap()).collect();
-        assert_eq!(line, ["msg_replacement", "msg_waiting_letter"], "yours waiting go, the letter waits on");
+        assert_eq!(
+            line,
+            ["msg_replacement", "msg_waiting_letter", "msg_waiting_work"],
+            "yours waiting go (and your answer), the letter and the group's work wait on"
+        );
         assert_eq!(agent["inbox"][0]["text"], "Write better notes");
         assert_eq!(std::fs::read_to_string(folder.join("notes.txt")).unwrap(), "after\n");
         assert_eq!(std::fs::read_to_string(folder.join("new.txt")).unwrap(), "made\n");
