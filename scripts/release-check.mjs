@@ -34,10 +34,60 @@ export function realKeys() {
   if (!release || !sparkle) throw new Error("Kuvo's own keys couldn't be read from the checkout.");
   return { release, sparkle };
 }
-/** The files a release publishes on its own tag, by name. */
-export function expected(version) {
+/** The files a release publishes on its own tag, by name (with the TypeScript bridge's pack, of `bridge`'s version). */
+export function expected(version, bridge) {
   return ["KuvoCode.dmg", "appcast.xml", ...Object.keys(SETUPS), ...Object.keys(ARCHIVES), "install.sh", "boxes.json", "files.txt",
-    `box-${version}.tar.gz`, ...TARGETS.map(target => `box-${version}-${target}.tar.gz`), ...APP_TARGETS.map(target => `app-${version}-${target}.tar.gz`)];
+    `box-${version}.tar.gz`, ...TARGETS.map(target => `box-${version}-${target}.tar.gz`), ...APP_TARGETS.map(target => `app-${version}-${target}.tar.gz`),
+    ...(bridge ? [`box-${bridge}.tar.gz`] : [])];
+}
+
+/** Whether an address is one only some computers reach: this one, a local network's, a tailnet's. */
+export function privateAddress(url) {
+  let host;
+  try { host = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, ""); } catch { return true; }
+  if (host === "localhost" || /\.(localhost|local|lan|home|internal|intranet|corp|home\.arpa|ts\.net|tailscale\.net)$/.test(host) || !host.includes(".") && !host.includes(":")) return true;
+  const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host)?.slice(1).map(Number);
+  if (v4) {
+    const [a, b] = v4;
+    return a === 0 || a === 10 || a === 127 || a === 169 && b === 254 || a === 172 && b >= 16 && b <= 31 || a === 192 && b === 168 || a === 100 && b >= 64 && b <= 127;
+  }
+  if (host.includes(":")) return host === "::1" || host === "::" || /^(fc|fd|fe[89ab])/.test(host) || host.startsWith("::ffff:");
+  return false;
+}
+
+/** Every address a file names, inside the signed manifests it holds too. */
+export function addressesIn(text) {
+  const found = [];
+  const look = value => {
+    if (typeof value === "string") {
+      let inner;
+      try { inner = JSON.parse(value); } catch {}
+      if (inner && typeof inner === "object") return look(inner);
+      for (const match of value.matchAll(/[a-z][a-z0-9+.-]*:\/\/[^\s"'<>()\\]+/gi)) found.push(match[0]);
+      return;
+    }
+    if (Array.isArray(value)) return value.forEach(look);
+    if (value && typeof value === "object") {
+      if (typeof value.manifest === "string" && typeof value.signature === "string") {
+        try { look(JSON.parse(Buffer.from(value.manifest, "base64"))); } catch {}
+      }
+      Object.values(value).forEach(look);
+    }
+  };
+  look(text);
+  return found;
+}
+
+/** A fault for each address in `text` that isn't public, but for the release's own (a test's is local). */
+function publicOnly(text, own, where) {
+  for (const url of new Set(addressesIn(text.toString()))) {
+    if (!url.startsWith(`${own}/`) && privateAddress(url)) fault(`${where} names ${url}, which only some computers reach.`);
+  }
+}
+
+/** The bridge a manifest names, checked to be signed with `keys`. */
+function bridgeOf(manifest, keys, where) {
+  return manifest?.bridge ? signed(manifest.bridge, keys, `${where}: its bridge`) : undefined;
 }
 
 const faults = [];
@@ -150,12 +200,13 @@ function checkManifest(manifest, version, address, keys, where) {
   for (const target of TARGETS) {
     if (manifest.packs?.[target]?.url !== at(`box-${version}-${target}.tar.gz`)) fault(`${where}: ${target}'s pack is at ${manifest.packs?.[target]?.url}.`);
   }
-  if (!manifest.bridge) fault(`${where}: names no TypeScript bridge.`);
-  else signed(manifest.bridge, keys, `${where}: its bridge`);
+  if (!manifest.bridge) return fault(`${where}: names no TypeScript bridge.`);
+  const bridge = bridgeOf(manifest, keys, where);
+  if (bridge && bridge.pack?.url !== at(`box-${bridge.version}.tar.gz`)) fault(`${where}: its bridge's pack is at ${bridge.pack?.url}, not on its own tag.`);
 }
 
 /** Each pack the manifest names is the file staged under its name. */
-function checkPacks(manifest, files, version, where) {
+function checkPacks(manifest, files, version, where, bridge) {
   if (!manifest) return;
   const one = (entry, name, apps) => {
     const file = files.get(name);
@@ -165,6 +216,7 @@ function checkPacks(manifest, files, version, where) {
   };
   one(manifest.pack, `box-${version}.tar.gz`);
   for (const target of TARGETS) one(manifest.packs?.[target], `box-${version}-${target}.tar.gz`);
+  if (bridge) one(bridge.pack, `box-${bridge.version}.tar.gz`);
   for (const target of APP_TARGETS) one(manifest.apps?.[target], `app-${version}-${target}.tar.gz`, true);
 }
 
@@ -174,19 +226,23 @@ function staged(folder) {
   const short = commit.slice(0, 12);
   const dir = fs.existsSync(path.join(folder, "release.partial")) ? path.join(folder, "release.partial") : path.join(folder, "release");
   const names = fs.readdirSync(dir).filter(name => !name.startsWith("."));
-  const want = expected(version).filter(name => name !== "files.txt");
-  for (const name of want) if (!names.includes(name)) fault(`No ${name}.`);
-  for (const name of names) if (!expected(version).includes(name)) fault(`${name} isn't one of the release's files.`);
-  const files = new Map(names.filter(name => want.includes(name)).map(name => [name, fs.readFileSync(path.join(dir, name))]));
   const key = meta.test ? meta.testKeys.release : realKeys().release;
   const sparkle = meta.test ? meta.testKeys.sparkle : realKeys().sparkle;
-
   // The manifest people's computers read, and the one the installers carry (the same, but for the apps).
-  const manifest = files.has("boxes.json") ? signed(files.get("boxes.json"), [key], "boxes.json") : undefined;
+  const manifest = names.includes("boxes.json") ? signed(fs.readFileSync(path.join(dir, "boxes.json")), [key], "boxes.json") : undefined;
+  const bridge = bridgeOf(manifest, [key], "boxes.json");
+  const all = expected(version, bridge?.version);
+  const want = all.filter(name => name !== "files.txt");
+  for (const name of want) if (!names.includes(name)) fault(`No ${name}.`);
+  for (const name of names) if (!all.includes(name)) fault(`${name} isn't one of the release's files.`);
+  const files = new Map(names.filter(name => want.includes(name)).map(name => [name, fs.readFileSync(path.join(dir, name))]));
   checkManifest(manifest, version, address, [key], "boxes.json");
-  checkPacks(manifest, files, version, "boxes.json");
+  checkPacks(manifest, files, version, "boxes.json", bridge);
   const carriedText = fs.readFileSync(path.join(folder, "signed/carried/boxes.json"));
   const carried = signed(carriedText, [key], "the carried boxes.json");
+  // (No file people download names an address only some computers reach: the release's own is a test's.)
+  for (const name of ["boxes.json", "install.sh", "appcast.xml"]) if (files.has(name)) publicOnly(files.get(name), address, name);
+  publicOnly(carriedText, address, "the carried boxes.json");
   checkManifest(carried, version, address, [key], "the carried boxes.json");
   if (manifest && carried) {
     for (const field of ["pack", "packs", "bridge", "version", "engine", "launch"]) {
@@ -313,7 +369,11 @@ async function served(address, version, folder) {
     const [sum, size, name] = line.trim().split(/\s+/);
     listed.set(name, { sum, size: Number(size) });
   }
-  for (const name of expected(version).filter(name => !["files.txt", "boxes.json"].includes(name))) {
+  // The channel: what computers, install.sh and the Mac read.
+  const feed = await fetched(channel("boxes.json"));
+  const manifest = feed && signed(feed, keys, channel("boxes.json"));
+  const bridge = bridgeOf(manifest, keys, channel("boxes.json"));
+  for (const name of expected(version, bridge?.version).filter(name => !["files.txt", "boxes.json"].includes(name))) {
     if (text && !listed.has(name)) fault(`files.txt doesn't list ${name}.`);
   }
   const files = new Map();
@@ -323,19 +383,18 @@ async function served(address, version, folder) {
     if (sha256(data) !== sum || data.length !== size) fault(`${own(name)} isn't what files.txt says.`);
     files.set(name, data);
   }
-  // The channel: what computers, install.sh and the Mac read.
-  const feed = await fetched(channel("boxes.json"));
-  const manifest = feed && signed(feed, keys, channel("boxes.json"));
   checkManifest(manifest, version, address, keys, channel("boxes.json"));
+  if (feed) publicOnly(feed, meta?.test ? address : GITHUB, channel("boxes.json"));
   if (manifest) {
     if (!(Date.parse(manifest.switchAt) > Date.parse(manifest.released))) fault(`${channel("boxes.json")} has no switch time after its release.`);
-    for (const [target, entry] of [["(primary)", manifest.pack], ...Object.entries(manifest.packs ?? {}), ...Object.entries(manifest.apps ?? {})]) {
+    for (const [target, entry] of [["(primary)", manifest.pack], ...Object.entries(manifest.packs ?? {}), ...Object.entries(manifest.apps ?? {}), ...(bridge ? [["(bridge)", bridge.pack]] : [])]) {
       const data = await fetched(entry.url);
       if (data && (sha256(data) !== entry.sha256 || data.length !== entry.size)) fault(`${entry.url} (${target}) isn't what the manifest signs.`);
     }
     for (const target of APP_TARGETS) if (!manifest.apps?.[target]) fault(`${channel("boxes.json")} names no app for ${target}.`);
   }
   const script = await fetched(channel("install.sh"));
+  if (script) publicOnly(script, meta?.test ? address : GITHUB, channel("install.sh"));
   if (script) {
     const values = installScript(script.toString());
     if (values.version !== version || values.from !== `${address}/download/v${version}`) fault(`${channel("install.sh")} installs ${values.version} from ${values.from}.`);
@@ -346,6 +405,7 @@ async function served(address, version, folder) {
     }
   }
   const appcast = await fetched(channel("appcast.xml"));
+  if (appcast) publicOnly(appcast, meta?.test ? address : GITHUB, channel("appcast.xml"));
   if (appcast) checkFeed(appcast.toString(), version, files.get("KuvoCode.dmg") ?? await fetched(own("KuvoCode.dmg")), address, sparkle, channel("appcast.xml"));
   for (const name of ["KuvoCode.dmg", ...Object.keys(SETUPS)]) {
     const data = await fetched(channel(name));

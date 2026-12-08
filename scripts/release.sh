@@ -285,6 +285,7 @@ assemble() {
     for name in "$R"/pc/app-"$VERSION"-*.tar.gz; do copy "$name" "$dir/$(basename "$name")"; done
     copy "$R/signed/carried/box-$VERSION.tar.gz" "$dir/box-$VERSION.tar.gz"
     for name in $TARGETS; do copy "$R/signed/carried/box-$VERSION-$name.tar.gz" "$dir/box-$VERSION-$name.tar.gz"; done
+    copy "$R/signed/bridge-pack.tar.gz" "$dir/$(bridge_pack_name)"
     copy "$R/signed/boxes.json" "$dir/boxes.json"
     node scripts/release-check.mjs list "$R" || die "nothing staged: the release isn't whole (above)."
     check_dmg "$dir/KuvoCode.dmg" || die "nothing staged: the Mac's disk image isn't right (above)."
@@ -439,28 +440,42 @@ sign_box() {
     done
     for target in $TARGETS; do copy "$R/packs/$target/box-$VERSION-$target.tar.gz" "$R/signed/carried/box-$VERSION-$target.tar.gz"; done
     copy "$R/signed/carried/box-$VERSION-aarch64-apple-darwin.tar.gz" "$R/signed/carried/box-$VERSION.tar.gz"
-    # The stored bridge (a test signs its manifest again with its own key: the release's has to be one key's).
+    # The stored bridge, which older computers that run TypeScript take first: its manifest, checked to be
+    # Kuvo's, signed again with the release's key and its pack's address on this release's own tag, where
+    # the pack goes too, byte for byte as stored. (Its stored address is the private feed's.)
     local bridge
     bridge=$(json "$R/meta.json" bridge)
-    if [[ -n "$TEST" ]]; then
-        mkdir "$work/bridge"
-        node - "$bridge/boxes.json" "$TEST/release.pem" > "$work/bridge/boxes.json" <<'EOF'
+    mkdir "$work/bridge"
+    KUVO_BOX_SIGNING_KEY="$(release_key)" node - "$bridge/boxes.json" "$(sed -n 's/.*RELEASE_UPDATE_KEY: &str = "\(.*\)";/\1/p' box/crates/kuvo_keeper/src/manifest.rs)" \
+        "$ADDRESS/download/v$VERSION" > "$work/bridge/boxes.json" <<'EOF'
 const crypto = require("node:crypto"), fs = require("node:fs");
-const signed = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-const key = crypto.createPrivateKey(fs.readFileSync(process.argv[3], "utf8"));
-const bytes = Buffer.from(signed.manifest, "base64");
-process.stdout.write(JSON.stringify({ manifest: signed.manifest, signature: crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), key).toString("base64"),
-  key: crypto.createPublicKey(key).export({ type: "spki", format: "der" }).subarray(-32).toString("base64url") }) + "\n");
+const [file, pinned, address] = process.argv.slice(2);
+const stored = JSON.parse(fs.readFileSync(file, "utf8"));
+const spki = raw => crypto.createPublicKey({ type: "spki", format: "der", key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(raw, "base64")]) });
+const before = Buffer.from(stored.manifest, "base64");
+if (stored.key !== pinned || !crypto.verify(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), before]), spki(pinned), Buffer.from(stored.signature, "base64"))) {
+  console.error("The stored bridge isn't signed with Kuvo's release key."); process.exit(1);
+}
+const manifest = JSON.parse(before);
+manifest.pack = { ...manifest.pack, url: `${address}/box-${manifest.version}.tar.gz` };
+const bytes = Buffer.from(JSON.stringify(manifest));
+const key = crypto.createPrivateKey(process.env.KUVO_BOX_SIGNING_KEY);
+process.stdout.write(JSON.stringify({ manifest: bytes.toString("base64"), signature: crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), key).toString("base64"),
+  key: crypto.createPublicKey(key).export({ type: "spki", format: "der" }).subarray(-32).toString("base64") }) + "\n");
 EOF
-        cp -p "$bridge"/box-*.tar.gz "$work/bridge/"
-        bridge="$work/bridge"
-    fi
+    cp -p "$bridge"/box-*.tar.gz "$work/bridge/"
+    bridge="$work/bridge"
     KUVO_BOX_SIGNING_KEY="$(release_key)" KUVO_BOX_SPREADS=1 node scripts/sign-box.mjs "$VERSION" "$R/signed/carried/box-$VERSION.tar.gz" \
         "$ADDRESS/download/v$VERSION/box-$VERSION.tar.gz" --rust-packs --bridge "$bridge/boxes.json" > "$work/boxes.json"
     mv "$work/boxes.json" "$R/signed/carried/boxes.json"
     # (The bridge's pack, which the Mac app carries beside the release.)
     cp -p "$bridge"/box-*.tar.gz "$R/signed/bridge-pack.tar.gz"
     say "  signed the release every installer carries: boxes.json, naming the six packs and the bridge"
+}
+
+# The name of the bridge's pack, as the signed release names it.
+bridge_pack_name() {
+    node -e 'const m = JSON.parse(Buffer.from(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).manifest, "base64")); process.stdout.write(new URL(JSON.parse(Buffer.from(JSON.parse(m.bridge).manifest, "base64")).pack.url).pathname.split("/").pop())' "$R/signed/carried/boxes.json"
 }
 
 sign_apps() {
@@ -474,7 +489,7 @@ sign_apps() {
     rm -rf "$release"
     mkdir "$release"
     cp -p "$R/signed/carried/"* "$release/"
-    bridge_name=$(node -e 'const m = JSON.parse(Buffer.from(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).manifest, "base64")); process.stdout.write(new URL(JSON.parse(Buffer.from(JSON.parse(m.bridge).manifest, "base64")).pack.url).pathname.split("/").pop())' "$R/signed/carried/boxes.json")
+    bridge_name=$(bridge_pack_name)
     cp -p "$R/signed/bridge-pack.tar.gz" "$release/$bridge_name"
     cp -p "$R/packs/aarch64-apple-darwin/kuvo-install" "$R/packs/aarch64-apple-darwin/kuvo-install-bin" "$release/"
     if [[ "$id" == - ]]; then
