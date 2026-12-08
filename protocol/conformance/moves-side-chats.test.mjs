@@ -147,7 +147,7 @@ test("an older computer that can't take side chats is told so before the move, a
   timeout: 180000, skip: !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN && "Give the released beta.62 box: KUVO_CONFORMANCE_PREVIOUS_BOX_BIN",
 }, async t => {
   const { a, b, onA, lab, logs } = await pair(t, { older: process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN });
-  const why = "Lab needs a newer Kuvo Code to take side chats. Update Kuvo Code there, then move “Signup errors”.";
+  const why = "Lab needs a newer Kuvo Code to take side chats. Update it, then move “Signup errors”.";
   const offered = await places(onA, main, lab);
   assert.equal(offered.ok, false, JSON.stringify(offered));
   assert.equal(offered.why, why);

@@ -3942,7 +3942,7 @@ fn side_name(header: &Value) -> String {
 
 /// Why a conversation with side chats can't go to `place`, a computer whose Kuvo Code can't take them.
 pub(super) fn sides_need_update(place: &str, what: &str) -> String {
-    format!("{place} needs a newer Kuvo Code to take side chats. Update Kuvo Code there, then move {what}.")
+    format!("{place} needs a newer Kuvo Code to take side chats. Update it, then move {what}.")
 }
 
 async fn subject(
