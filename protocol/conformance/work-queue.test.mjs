@@ -1152,10 +1152,10 @@ const toMain = computer => jsonFiles(path.join(queueRoot(computer), "to-main"));
 
 /** Studio, the main, and Lab, joined to it; each has heard the other keeps the Work Queue on the
  * main, and Lab holds its copy of Studio's queue. */
-async function mainAndMember(t, { agents = false, handover = false, sessions = [] } = {}) {
+async function mainAndMember(t, { agents = false, handover = false, sessions = [], labWith } = {}) {
   const { computer, leases, relay } = await bench(t, { agents, handover });
   const studio = await computer("Studio");
-  const lab = await computer("Lab");
+  const lab = await computer("Lab", labWith);
   const primary = studio.start();
   const main = studio.connect(await primary.ready());
   const setup = await main("GET", "kuvo/setup");
@@ -1166,7 +1166,8 @@ async function mainAndMember(t, { agents = false, handover = false, sessions = [
   const joined = await lab.join(invite.json.code);
   assert.equal(joined.code, 0, joined.log);
   seedSessions(lab, ...sessions);
-  const member = lab.connect(await lab.start().ready());
+  const labProcess = lab.start();
+  const member = lab.connect(await labProcess.ready());
   const labSetup = await member("GET", "kuvo/setup");
   assert.equal(labSetup.status, 200, labSetup.text);
   const [studioKey, labKey] = [setup.json.you.key, labSetup.json.you.key];
@@ -1177,7 +1178,7 @@ async function mainAndMember(t, { agents = false, handover = false, sessions = [
   await until(() => readIf(path.join(queueRoot(lab), "copy", "state.json"))?.main === studioKey,
     "Lab never took its copy of Studio's Work Queue.", 45000, 100);
   const studioAddress = relayAddress(Buffer.from(readJSON(path.join(studio.home, "run", "link.json")).secret, "base64url"));
-  return { studio, lab, primary, main, member, setup: setup.json, studioKey, labKey, relay, studioAddress };
+  return { studio, lab, primary, main, member, labProcess, setup: setup.json, studioKey, labKey, relay, studioAddress };
 }
 
 test("notes edited and deleted by their author on a member and by the user on either computer", {
@@ -1572,6 +1573,49 @@ test("the main changing hands loses no confirmed Work Queue change, and the old 
   assert.equal(edited.json.item.priority, "high");
   assert.equal(queueRows(ownQueues(lab)).find(row => row.id === id)?.priority, "high");
   assert.equal(queueRows(ownQueues(studio)).length, 0);
+});
+
+// A member that holds the main's queue further on in its count than the main (an earlier release's
+// main counted from 0 again as it took the queue over a second time in its term) takes nothing from
+// it until the main counts past it. Once only the main is of this release, it does: the member,
+// still on the release before (KUVO_LEAD_BIN, this build by default), gets the whole queue, and its
+// changes after.
+const leadFile = process.env.KUVO_LEAD_BIN || process.env.KUVO_BOX_BIN;
+test("a member further on in the main's count than the main gets the whole queue and the main's changes after", {
+  timeout: 240000,
+}, async t => {
+  const lead = boxBinary(leadFile);
+  const { studio, lab, main, labProcess, studioKey } = await mainAndMember(t, { labWith: lead });
+  const app = { "x-kuvo-from": "app" };
+  const items = "kuvo/work-queue/items";
+  const first = await main("POST", items, { operation: "studio-before-the-gap", title: "Before the gap" }, app);
+  assert.equal(first.status, 200, first.text);
+  await until(() => queueRows(copyQueues(lab)).some(row => row.id === first.json.item.id), "Lab's copy did not take Studio's item.", 15000, 100);
+  const mainMark = readJSON(path.join(queueRoot(studio), "main.json"));
+  // Lab holds Studio's queue as if Studio had counted to 2,329 in this term and then from 0 again.
+  await labProcess.stop();
+  const markFile = path.join(queueRoot(lab), "copy", "state.json");
+  const mark = readJSON(markFile);
+  assert.deepEqual([mark.main, mark.term], [studioKey, mainMark.term]);
+  write(markFile, JSON.stringify({ ...mark, seq: 2329 }));
+  const member = lab.connect(await lab.start().ready());
+  // Studio, asking where Lab stands (as Lab is back, or within the minute), counts past it, and Lab
+  // takes the whole queue.
+  await until(() => readJSON(markFile).seq > 2329 && readJSON(path.join(queueRoot(studio), "main.json")).seq > 2329,
+    "Studio never counted past Lab.", 90000, 100);
+  const next = await main("POST", items, { operation: "studio-after-the-gap", title: "After the gap" }, app);
+  assert.equal(next.status, 200, next.text);
+  await until(() => queueRows(copyQueues(lab)).some(row => row.id === next.json.item.id), "Lab's copy did not take Studio's next item.", 30000, 100);
+  const changed = await main("PATCH", items + "/" + first.json.item.id, { title: "Changed after the gap" }, app);
+  assert.equal(changed.status, 200, changed.text);
+  await until(() => queueRows(copyQueues(lab)).find(row => row.id === first.json.item.id)?.title === "Changed after the gap",
+    "Lab's copy did not take Studio's later change.", 30000, 100);
+  // Lab's own change is made on Studio and comes back to Lab.
+  const edited = await member("PATCH", items + "/" + next.json.item.id, { priority: "high" }, app);
+  assert.equal(edited.status, 200, edited.text);
+  await until(() => queueRows(copyQueues(lab)).find(row => row.id === next.json.item.id)?.priority === "high",
+    "Lab's change did not come back to its copy.", 30000, 100);
+  assert.equal(queueRows(ownQueues(studio)).find(row => row.id === next.json.item.id)?.priority, "high");
 });
 
 test("a waiting Work Queue change the main refuses is dropped and told to the conversation that made it", {
