@@ -185,7 +185,7 @@ macro_rules! events {
 
 events! {
     Box BoxInstalled "box_installed" "The first time Kuvo starts on a computer." {}
-    Box BoxStarted "box_started" "Each time Kuvo starts, with how long each start-up step took." {
+    Box BoxStarted "box_started" "Each time Kuvo starts, with how long after the start each step was done." {
         start_ms: Ms, home_ms: Ms, engine_ms: Ms, link_ms: Ms, agents_ms: Ms, server_ms: Ms,
     }
     Box SystemUncleanExit "system_unclean_exit"

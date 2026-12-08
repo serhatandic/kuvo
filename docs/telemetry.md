@@ -79,7 +79,7 @@ The first time Kuvo starts on a computer.
 
 ### `box_started`
 
-Each time Kuvo starts, with how long each start-up step took.
+Each time Kuvo starts, with how long after the start each step was done.
 
 | Property | Values |
 |---|---|
