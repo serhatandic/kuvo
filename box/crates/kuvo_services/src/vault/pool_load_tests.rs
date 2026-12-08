@@ -47,6 +47,10 @@ const LONG_WAITS: usize = BLOCKING_THREADS + 16;
 const INSTALL_LIMIT: Duration = Duration::from_secs(8);
 /// What "at once" means for an answer here, with every thread busy on a loaded test machine.
 const PROMPT: Duration = Duration::from_secs(5);
+/// How long the work held behind a lock takes, all of it, once the lock frees: each piece still
+/// takes its turn on the pool the flood keeps full, so on a busy machine it's longer than `PROMPT`,
+/// and still far below a hang.
+const HELD_WORK: Duration = Duration::from_secs(30);
 
 /// A conversation's line that takes every message.
 #[derive(Default)]
@@ -316,8 +320,9 @@ fn a_full_blocking_pool_with_long_waits_never_deadlocks_and_a_send_is_taken_at_o
 
         // The deletes' lock frees: every one of them finishes, and every conversation is gone.
         drop(held);
+        let freed = tokio::time::Instant::now();
         for delete in deletes {
-            let deleted: io::Result<bool> = tokio::time::timeout(PROMPT, delete).await.expect("a delete finishes").unwrap();
+            let deleted: io::Result<bool> = tokio::time::timeout_at(freed + HELD_WORK, delete).await.expect("a delete finishes").unwrap();
             assert!(deleted.unwrap());
         }
         assert!(store.headers().await.unwrap().is_empty(), "every conversation is gone");

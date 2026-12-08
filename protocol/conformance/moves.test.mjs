@@ -1886,7 +1886,8 @@ test("a second computer cannot take over a held incoming move", {
   const hash = "A".repeat(43);
   const offer = { op: "offer", id, generation: 1, hash, kind: "chat", thing: session, name: "Notes",
     size: 30000, safeSwitch: true, twoComputers: true, lane: true };
-  assert.equal((await ask({ ...offer, from: member.key })).op, "ready");
+  const first = await ask({ ...offer, from: member.key });
+  assert.equal(first.op, "ready", JSON.stringify(first));
   const journal = path.join(here.home, "run/moves", id + ".json");
   for (const conflicting of [id, next]) {
     const response = await other({ ...offer, id: conflicting, from: spare.key });
@@ -2286,6 +2287,10 @@ test("a destination reports its first local reply after the carried transcript",
   assert.equal(premature, false, "A carried reply must not start the retention clock");
   const rows = [message("msg_localQuestion", "user", at + 50), message("msg_localFirst", "assistant", at + 100),
     message("msg_localSecond", "assistant", at + 500)];
+  // (The carried conversation is seeded as one array, as an earlier release kept it: its first read
+  // takes it into the transcript database, where the replies made here go.)
+  const read = await request(resident, "GET", `kuvo/agents/api/session/${session}/message?order=asc`, undefined, agentHeaders);
+  assert.equal(read.status, 200, read.text);
   const db = new DatabaseSync(path.join(agentFolder(here), session, "messages-v1.sqlite"));
   try {
     db.exec("PRAGMA busy_timeout=5000");
