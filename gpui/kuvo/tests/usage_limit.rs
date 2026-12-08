@@ -91,7 +91,7 @@ fn where_it_wont_go_on_by_itself_it_says_it_waits_for_you_and_why(cx: &mut TestA
     let (workspace, _stand_in, cx) = open(cx, "you", 1080.);
     assert_eq!(row(&workspace, cx), limit_row("waits for you"));
     assert_eq!(header(&workspace, cx), Some(("Usage limit · Claude Code · Max — Waits for you".to_owned(),
-        Some("Kuvo won't try again by itself: this account can cost money, or its limit can't be read. Send them when you're ready.".to_owned()))));
+        Some("Kuvo doesn't know when this limit resets, and trying again could cost money. Send them when you're ready.".to_owned()))));
     assert!(bounds(cx, "queue-limit-note").is_some());
 }
 

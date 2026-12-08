@@ -174,7 +174,7 @@ pub(super) fn said(home: &Path, account: Option<&str>, status: Status, now: u64)
             said["row"] = "waits for you".into();
             said["status"] = "Waits for you".into();
             said["note"] = match reason {
-                None => "Kuvo won't try again by itself: this account can cost money, or its limit can't be read. Send them when you're ready.",
+                None => "Kuvo doesn't know when this limit resets, and trying again could cost money. Send them when you're ready.",
                 Some(reason) => waits_line(reason),
             }.into();
         }
@@ -631,7 +631,7 @@ mod tests {
         let you = said(You(None));
         assert_eq!((&you["row"], &you["status"]), (&json!("waits for you"), &json!("Waits for you")));
         assert!(you["countdown"].is_null());
-        assert_eq!(you["note"], "Kuvo won't try again by itself: this account can cost money, or its limit can't be read. Send them when you're ready.");
+        assert_eq!(you["note"], "Kuvo doesn't know when this limit resets, and trying again could cost money. Send them when you're ready.");
         assert_eq!(said(You(Some(super::super::WaitReason::Folder)))["note"], "The limit reset, but this conversation’s folder is gone, so nothing was sent. Send or remove them.");
     }
 }

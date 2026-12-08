@@ -2359,7 +2359,7 @@ impl StandIn {
         }
         let (goes, said) = match state {
             "you" => ("you", json!({ "title": "Usage limit", "account": account, "row": "waits for you", "status": "Waits for you",
-                "note": "Kuvo won't try again by itself: this account can cost money, or its limit can't be read. Send them when you're ready." })),
+                "note": "Kuvo doesn't know when this limit resets, and trying again could cost money. Send them when you're ready." })),
             "folder" => ("you", json!({ "title": "Usage limit", "account": account, "row": "waits for you", "status": "Waits for you",
                 "note": "The limit reset, but this conversation’s folder is gone, so nothing was sent. Send or remove them." })),
             _ => ("reset", json!({ "title": "Usage limit", "account": account, "row": "goes on at 15:11", "status": "Goes on at 15:11", "countdown": "in 2 h 18 min" })),
