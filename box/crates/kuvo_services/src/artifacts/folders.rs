@@ -164,6 +164,7 @@ impl BotFolders {
     }
 
     pub async fn start(&self, watch: Option<&WatchHub>) {
+        let generation = self.generation.load(Ordering::SeqCst);
         self.looked_at.store(now_ms(), Ordering::SeqCst);
         for bot in self.list_bots() { self.baseline(&bot).await; }
         let Some(hub) = watch else { return };
@@ -171,6 +172,8 @@ impl BotFolders {
             self.watching.store(false, Ordering::SeqCst);
             return;
         };
+        // (Stopped while it took them as they are: it doesn't watch after.)
+        if generation != self.generation.load(Ordering::SeqCst) { return; }
         self.watching.store(true, Ordering::SeqCst);
         let this = self.clone();
         *self.watch_task.lock().unwrap() = Some(tokio::spawn(async move {

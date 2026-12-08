@@ -242,8 +242,11 @@ impl ResidentLibraryArtifacts {
             RecorderOptions { handed, ..Default::default() },
         );
         if let Some(folders) = &folders {
-            let hub = WatchHub::default();
-            folders.start(Some(&hub)).await;
+            // (Off the start: each bot file not kept yet is copied and written through first, a few
+            // synced writes each, and a bot's memory can be hundreds of files, all of them new
+            // the first start after an update. The routes after this one waited for every one.)
+            let folders = folders.clone();
+            tasks.push(tokio::spawn(async move { folders.start(Some(&WatchHub::default())).await }));
         }
         let artifact_handle = ArtifactHandle::Ready(store);
 
