@@ -161,6 +161,10 @@ struct Conversation {
     sides_discovered: bool,
     /// Its side chats put away (their tabs closed), as its box last said.
     sides_archived: HashSet<String>,
+    /// Each side chat's title as its box words it ("Side chat" until it has one), for its tab.
+    side_titles: HashMap<String, String>,
+    /// Its side chats, followed as they change: their titles come as their box sets them.
+    sides_follow: Option<(kuvo_box::Follow<kuvo_box::follow::Followed<kuvo_box::side_chats::SideChats>>, gpui::Task<()>)>,
 }
 
 pub struct SidePanel {
@@ -226,7 +230,7 @@ impl SidePanel {
     fn conversation(&mut self, _cx: &mut Context<Self>) -> &mut Conversation {
         if !self.conversations.contains_key(&self.key) {
             let strip = Strip::new(&mut self.next);
-            self.conversations.insert(self.key.clone(), Conversation { strip, bot: false, started: false, place: None, client: None, on: None, files: None, views: HashMap::new(), subscriptions: Vec::new(), browser_discovered: false, browser_discovering: false, closed_during_discovery: HashSet::new(), sides_discovered: false, sides_archived: HashSet::new() });
+            self.conversations.insert(self.key.clone(), Conversation { strip, bot: false, started: false, place: None, client: None, on: None, files: None, views: HashMap::new(), subscriptions: Vec::new(), browser_discovered: false, browser_discovering: false, closed_during_discovery: HashSet::new(), sides_discovered: false, sides_archived: HashSet::new(), side_titles: HashMap::new(), sides_follow: None });
         }
         self.conversations.get_mut(&self.key).expect("made above")
     }
@@ -239,7 +243,7 @@ impl SidePanel {
         }
         let start = crate::yours::now(cx).panel.starts_with;
         let next = &mut self.next;
-        let conversation = self.conversations.entry(self.key.clone()).or_insert_with(|| Conversation { strip: Strip::new(next), bot: false, started: false, place: None, client: None, on: None, files: None, views: HashMap::new(), subscriptions: Vec::new(), browser_discovered: false, browser_discovering: false, closed_during_discovery: HashSet::new(), sides_discovered: false, sides_archived: HashSet::new() });
+        let conversation = self.conversations.entry(self.key.clone()).or_insert_with(|| Conversation { strip: Strip::new(next), bot: false, started: false, place: None, client: None, on: None, files: None, views: HashMap::new(), subscriptions: Vec::new(), browser_discovered: false, browser_discovering: false, closed_during_discovery: HashSet::new(), sides_discovered: false, sides_archived: HashSet::new(), side_titles: HashMap::new(), sides_follow: None });
         if std::mem::replace(&mut conversation.started, true) || !conversation.strip.is_fresh() {
             return;
         }
@@ -337,24 +341,47 @@ impl SidePanel {
         let key = self.key.clone();
         if !self.live {
             let read = client.side_chats(&main);
-            self.take_side_chats(key, read, cx);
+            self.take_side_chats(key, read, true, cx);
             return;
         }
-        let read = cx.background_executor().spawn(async move { client.side_chats(&main) });
-        cx.spawn(async move |this, cx| {
-            let read = read.await;
-            this.update(cx, |this, cx| this.take_side_chats(key, read, cx)).ok();
-        })
-        .detach();
+        // (Followed: the first answer brings their tabs back; each after it, their titles.)
+        let follow = client.follow_side_chats(&main);
+        let updates = follow.updates().clone();
+        let task = cx.spawn(async move |this, cx| {
+            let mut first = true;
+            while let Ok(update) = updates.recv().await {
+                let read = match update {
+                    kuvo_box::follow::Followed::Now(sides) => Ok(sides),
+                    kuvo_box::follow::Followed::Failed(error) => Err(error),
+                };
+                let taken = this.update(cx, |this, cx| this.take_side_chats(key.clone(), read, std::mem::take(&mut first), cx));
+                if taken.is_err() {
+                    break;
+                }
+            }
+        });
+        self.conversation(cx).sides_follow = Some((follow, task));
     }
 
-    fn take_side_chats(&mut self, key: Option<String>, read: kuvo_box::Result<kuvo_box::side_chats::SideChats>, cx: &mut Context<Self>) {
+    /// Its side chats as its box lists them: their titles, and (`first`) their tabs brought back.
+    fn take_side_chats(&mut self, key: Option<String>, read: kuvo_box::Result<kuvo_box::side_chats::SideChats>, first: bool, cx: &mut Context<Self>) {
         let Some(conversation) = self.conversations.get_mut(&key) else { return };
         let Ok(read) = read else {
             // (Asked again the next time it shows.)
-            conversation.sides_discovered = false;
+            if first {
+                conversation.sides_discovered = false;
+                conversation.sides_follow = None;
+            }
             return;
         };
+        let titles = read.sides.iter().map(|side| (side.session.clone(), side.title.clone())).collect::<HashMap<_, _>>();
+        if conversation.side_titles != titles {
+            conversation.side_titles = titles;
+            cx.notify();
+        }
+        if !first {
+            return;
+        }
         let active = conversation.strip.active().id;
         let mut added = false;
         // (The latest first, as its box lists them: each after the tabs there are; one put away
@@ -391,6 +418,13 @@ impl SidePanel {
     /// The tab showing.
     pub fn active(&self) -> Option<&Tab> {
         self.strip().map(Strip::active)
+    }
+
+    /// The name tab `id` of the conversation in view goes by, as its strip draws it.
+    pub fn tab_title(&self, id: u64, cx: &App) -> Option<SharedString> {
+        let conversation = self.current()?;
+        let tab = conversation.strip.tabs().iter().find(|tab| tab.id == id)?;
+        Some(Self::title(conversation, tab, cx))
     }
 
     /// The folder the conversation in view works in.
@@ -464,6 +498,7 @@ impl SidePanel {
                 conversation.browser_discovered = false;
                 conversation.browser_discovering = false;
                 conversation.sides_discovered = false;
+                conversation.sides_follow = None;
                 conversation.closed_during_discovery.clear();
                 let browser_ids: Vec<_> = conversation.strip.tabs().iter().filter(|tab| matches!(tab.kind, Kind::Browser(_))).map(|tab| tab.id).collect();
                 for id in browser_ids { conversation.strip.close(id, &mut self.next); }
@@ -1011,6 +1046,8 @@ impl SidePanel {
             (_, Some(View::Process(view))) => view.read(cx).title(),
             (_, Some(View::Terminal(view))) => view.read(cx).title(),
             (_, Some(View::Browser(view))) => view.read(cx).title(),
+            // A side chat: its session's title as its box words it ("Side chat" until it has one).
+            (Kind::SideChat(Some(side)), _) => conversation.side_titles.get(side).filter(|title| !title.is_empty()).map_or_else(|| Self::named(tab), |title| title.clone().into()),
             _ => Self::named(tab),
         }
     }

@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Each side chat's tab is named after its conversation, as any session's title is set, instead of all saying "Side chat". A new one says "Side chat" until it has a title.
 - Moving a conversation or a bot to another of your computers takes its side chats with it, whole and in the same order, and their tabs open beside it there. If one can't go yet (it's working, or its coding agent isn't on that computer), the move says so before it starts and nothing moves. Deleting a conversation also deletes a side chat you started just before.
 - A notification whose first sentence ends in "…" arrives. It used to get lost.
 - A session or bot at work while Kuvo updates keeps its Kuvo tools. Before, until its turn ended it lost the Work Queue, the Vault and your integrations, and was given a bot's tools instead.

@@ -907,6 +907,36 @@ fn a_side_chat_beside_a_conversation_on_another_computer_starts_there(cx: &mut T
     assert!(stand_in.side_chats_of("ses_releases").is_empty());
 }
 
+/// Each side chat's tab goes by its session's title, as its box words it (#5643): "Side chat" only
+/// until it has one. A long title shortens as the strip's other tabs do.
+#[gpui::test]
+fn side_chat_tabs_are_named_after_their_sessions(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.add_side_chat("ses_signup", "ses_side_why", "Why 409?", false, Vec::new(), NOW - 600_000.);
+    let long = "Which of the sign-up form's errors keep what was typed, and which clear the field?";
+    stand_in.add_side_chat("ses_signup", "ses_side_long", long, false, Vec::new(), NOW - 300_000.);
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    cx.simulate_keystrokes("cmd-alt-i");
+    cx.run_until_parked();
+    let name = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext, kind: Kind| {
+        let id = tab_of(workspace, cx, &kind);
+        (id, workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).tab_title(id, cx)).map(|title| title.to_string()))
+    };
+    let (why, said) = name(&workspace, cx, Kind::SideChat(Some("ses_side_why".into())));
+    assert_eq!(said.as_deref(), Some("Why 409?"));
+    let (long_tab, said) = name(&workspace, cx, Kind::SideChat(Some("ses_side_long".into())));
+    assert_eq!(said.as_deref(), Some(long));
+    // A new one: "Side chat", until its session has a title.
+    workspace.update(cx, |workspace, cx| workspace.show_panel(Kind::SideChat(None), cx));
+    cx.run_until_parked();
+    let (_, said) = name(&workspace, cx, Kind::SideChat(None));
+    assert_eq!(said.as_deref(), Some("Side chat"));
+    // The long one shortened, as wide as any tab gets; the short one as wide as its name.
+    let (short, long) = (bounds(cx, &format!("panel-tab-{why}")).expect("its tab"), bounds(cx, &format!("panel-tab-{long_tab}")).expect("its tab"));
+    assert!(long.size.width <= px(201.), "the long name is cut short: {:?}", long.size.width);
+    assert!(short.size.width < long.size.width, "the short one is as wide as its name: {short:?} {long:?}");
+}
+
 #[gpui::test]
 fn a_bots_conversation_opens_the_panel_from_the_title_bar_and_its_side_chats_open_there(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
