@@ -1209,6 +1209,8 @@ pub async fn run(
     if let Some(browser_tools) = browser_tools {
         browser_tools.attach(&dispatcher);
     }
+    // Its routes, bots, Marketplace and skill editor are known: Kuvo's own tools answer from now on.
+    tools.started();
     kuvo_keeper::note_startup(home, generation, "Connecting the routes to the peers");
     peers.dispatch_with(dispatcher.clone()).await;
     // What other computers follow of this one's conversations, answered while they keep it.
