@@ -769,7 +769,10 @@ EOF
 }
 
 # Puts a file on the beta tag: uploaded beside the one there under another name, checked, then renamed in
-# its place, so its address never gives half a file or another release's.
+# its place, so its address never gives half a file or another release's. (GitHub takes no file under a name
+# that's in use, so the old one is deleted first: for that one request its address gives nothing. Nothing
+# comes between the two: Ctrl-C and a closed Terminal wait, and the rename is tried again before it gives up.
+# Cut short there all the same, the file is missing until publish is run again.)
 replace_on_beta() {
     local name=$1 file=$2 line id
     local next="$name.next"
@@ -784,8 +787,16 @@ replace_on_beta() {
     read_release beta
     id=$(asset "$next" | awk '{print $4}')
     [[ "$id" =~ ^[0-9]+$ ]] || die "$next isn't listed on beta yet: run publish again (the one there is as it was)."
-    [[ -z "$line" ]] || "$GH" release delete-asset beta "$name" --repo "$REPO" --yes >/dev/null
-    "$GH" api -X PATCH "repos/$REPO/releases/assets/$id" -f name="$name" >/dev/null || die "$next couldn't be renamed $name: run publish again."
+    local try renamed=0
+    trap '' INT TERM HUP
+    if [[ -z "$line" ]] || "$GH" release delete-asset beta "$name" --repo "$REPO" --yes >/dev/null; then
+        for try in 1 2 3 4 5 6; do
+            if "$GH" api -X PATCH "repos/$REPO/releases/assets/$id" -f name="$name" >/dev/null; then renamed=1; break; fi
+            sleep $((try * 2))
+        done
+    fi
+    trap 'exit 130' INT TERM HUP
+    ((renamed)) || die "$next couldn't be put in place of $name: run publish again."
     public_is "$GITHUB/download/beta/$name" "$file" || die "$GITHUB/download/beta/$name isn't the file: run publish again."
     say "✓ $name on beta"
 }
