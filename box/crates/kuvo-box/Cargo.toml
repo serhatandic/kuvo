@@ -41,14 +41,11 @@ percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-kuvo_app_update = { path = "../kuvo_app_update" }
+kuvo_installed_app = { path = "../kuvo_installed_app" }
 tokio = { version = "1", features = ["fs", "io-util", "io-std", "net", "rt-multi-thread", "signal", "time"] }
 tokio-util = "0.7"
 tempfile = "3"
 tar = "0.4"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-kuvo_installed_app = { path = "../kuvo_installed_app" }
 
 [dev-dependencies]
 rusqlite = "0.37"

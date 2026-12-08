@@ -17,17 +17,17 @@ use kuvo_installed_app::{
     version::order,
     versions::CARRIED_LAUNCHER,
 };
-use kuvo_keeper::{
-    fleet::{self, Candidate},
-    update_status, updater,
-};
 use kuvo_os::process::{AdoptedProcess, ProcessIdentity, ProcessState};
 use kuvo_store::now_ms;
 
-use crate::{
-    Timing, View, Waiting,
+use super::{
+    Back, Timing, View, Waiting, process_of,
     journal::{Attempt, Journal, Open, Refused, Trial},
     prepare::{NEXT, Place, Problem, Target},
+};
+use crate::{
+    fleet::{self, Candidate},
+    update_status, updater,
 };
 
 /// How soon something that's held now (the app's lock) is asked for again.
@@ -46,8 +46,10 @@ pub struct Desk {
     pub place: Arc<Place>,
     pub timing: Timing,
     journal: Journal,
-    /// When this box began (ms): what opened before it isn't judged, as nothing was there to hear it.
+    /// When this updater began (ms): what opened before it and is gone isn't judged. The power may have gone.
     began: i64,
+    /// Which updater this is ([`super::this_updater`]).
+    with: String,
     watched: HashMap<(u32, u64), Watched>,
     looked: Instant,
     /// Versions that are to go are still there.
@@ -82,7 +84,7 @@ enum Verdict {
 impl Desk {
     pub fn new(place: Arc<Place>, timing: Timing) -> Self {
         let journal = Journal::read(&Journal::path(&place.app));
-        Self { place, timing, journal, began: now_ms(), watched: HashMap::new(), looked: Instant::now(), untidy: true, caught_up: false, trouble: None }
+        Self { place, timing, journal, began: now_ms(), with: super::this_updater(), watched: HashMap::new(), looked: Instant::now(), untidy: true, caught_up: false, trouble: None }
     }
 
     fn app(&self) -> &App {
@@ -93,27 +95,21 @@ impl Desk {
         self.journal.write(&Journal::path(self.app()))
     }
 
-    /// The app that's open, as it says. Said by a version that's proving itself, it has.
-    pub fn opened(&mut self, version: String, id: u32) -> bool {
-        let Ok(Some(process)) = self.process_of(id, &version) else { return false };
-        if let Some(trial) = &mut self.journal.trial
-            && trial.version == version
-            && !trial.back
-        {
+    /// Hears the app that's open, as it says. Said by a version that's proving itself, it has.
+    fn hear(&mut self) {
+        let Some((version, id)) = self.app().open() else { return };
+        let proves = self.journal.trial.as_ref().is_some_and(|trial| trial.version == version && !trial.proved && !trial.back);
+        if !proves && self.journal.open.as_ref().is_some_and(|open| open.version == version && open.process.pid == id) {
+            return;
+        }
+        let Ok(Some(process)) = process_of(self.app(), id, &version) else { return };
+        if let Some(trial) = self.journal.trial.as_mut().filter(|_| proves) {
             trial.proved = true;
         }
         self.journal.open = Some(Open { version, process });
         if let Err(error) = self.keep() {
             eprintln!("Noting that Kuvo’s app is open: {error}");
         }
-        true
-    }
-
-    /// Process `id`, where it runs `version`'s program of this app; an error where that can't be told.
-    fn process_of(&self, id: u32, version: &str) -> io::Result<Option<ProcessIdentity>> {
-        let Some(own) = self.app().program(version) else { return Ok(None) };
-        let own = own.canonicalize()?;
-        AdoptedProcess::identify(id, |program| same(program, &own))
     }
 
     /// How making `target` ready came out.
@@ -166,6 +162,7 @@ impl Desk {
         {
             let _ = self.app().put_back();
         }
+        self.hear();
         let settled = self.settle(&current);
         let decides = matches!(settled, Ok(Some(_)));
         let done = settled.and_then(|waits| match waits {
@@ -289,7 +286,7 @@ impl Desk {
     }
 
     /// Whether the version that's proving itself opens: what its openings noted, and how long each has
-    /// been open without telling the box so.
+    /// been open without saying so.
     fn judge(&mut self, trial: &Trial) -> Verdict {
         let passed = self.looked.elapsed().min(5 * LOOKS);
         let notes = self.app().openings();
@@ -313,7 +310,7 @@ impl Desk {
             }
             let passed = if self.watched.contains_key(&key) { passed } else { Duration::ZERO };
             if !self.watched.contains_key(&key) {
-                let process = match version.map(|version| self.process_of(key.0, version)) {
+                let process = match version.map(|version| process_of(self.app(), key.0, version)) {
                     Some(Ok(process)) => process,
                     None => None,
                     // (It can't be told now: that's no reason to go back.)
@@ -465,7 +462,7 @@ impl Desk {
             return Ok((None, None));
         }
         let by = running.version().to_owned();
-        let last = self.journal.attempt.take().filter(|last| last.version == target.version && last.sha256 == target.pack.sha256 && last.by == by);
+        let last = self.journal.attempt.take().filter(|last| last.version == target.version && last.sha256 == target.pack.sha256 && last.by == by && last.with == self.with);
         let tries = last.as_ref().map_or(0, |last| last.tries);
         if let Some(last) = &last
             && !now
@@ -481,7 +478,7 @@ impl Desk {
                 return Ok((Some(left), None));
             }
         }
-        self.journal.attempt = Some(Attempt { version: target.version.clone(), sha256: target.pack.sha256.clone(), by, tries: tries + 1, at: now_ms(), said: last.and_then(|last| last.said) });
+        self.journal.attempt = Some(Attempt { version: target.version.clone(), sha256: target.pack.sha256.clone(), by, with: self.with.clone(), tries: tries + 1, at: now_ms(), said: last.and_then(|last| last.said) });
         self.keep()?;
         Ok((None, Some(Arc::new(target))))
     }
@@ -520,13 +517,14 @@ impl Desk {
             since: self.journal.trial.as_ref().map_or(self.began, |trial| trial.at),
         });
         let held = self.journal.refused.as_ref().filter(|refused| !refused.by_hand);
-        let said = held.map(|refused| format!("Kuvo {} didn’t open on this {}, so it went on with {}.", refused.version, kuvo_os::platform::KIND_NAME, refused.from));
-        View { installed, waiting, said: self.trouble.clone().or_else(|| self.journal.attempt.as_ref()?.said.clone()).or(said), preparing, looked: true }
+        let back = held.map(|refused| Back { from: refused.version.clone(), to: refused.from.clone() });
+        let said = back.as_ref().map(Back::words);
+        View { installed, waiting, said: self.trouble.clone().or_else(|| self.journal.attempt.as_ref()?.said.clone()).or(said), back, preparing }
     }
 }
 
 /// Whether `program`, as the system says it, is `own`.
-fn same(program: &Path, own: &Path) -> bool {
+pub fn same(program: &Path, own: &Path) -> bool {
     program.canonicalize().is_ok_and(|program| program == own)
 }
 

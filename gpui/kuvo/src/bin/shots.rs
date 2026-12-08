@@ -5110,7 +5110,7 @@ fn updater(slug: &str, cx: &mut gpui::App) {
         match state {
             "checking" => (facts.busy, facts.can_check) = (true, false),
             "ready" => facts.ready = Some("0.8.0-beta.63".into()),
-            "back" => facts.notice = Some("Kuvo 0.8.0-beta.63 didn’t open on this PC, so it went on with 0.8.0-beta.62.".into()),
+            "back" => facts.notice = Some("Kuvo 0.8.0-beta.63 didn’t open, so you’re back on beta.62.".into()),
             "held" => facts.notice = Some("Kuvo’s new version needs a library this computer doesn’t have: libxkbcommon-x11.so.0. To add it: sudo apt install libxkbcommon-x11-0. Kuvo then goes on by itself.".into()),
             "newer" => (facts.can_check, facts.notice) = (false, Some("Kuvo on this PC is newer than this app works with. Get the newest from kuvo.run/download and install it: your sessions and settings stay.".into())),
             _ => {}
@@ -7460,7 +7460,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
     // (And #772's: an older machine's page with its one card, waiting with Update Now, failing with
     // Try Again, under way, and offered by the box that lists it; a computer that can't be used,
     // older or out of reach, as the window shows it.)
-    for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-waiting", "update-running", "update-setup", "update-ssh", "update-own-waiting", "update-own-running", "page-update-waiting", "page-update-failed", "page-update-running", "page-older-offer", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-header-spinner"] {
+    for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-waiting", "update-running", "update-setup", "update-ssh", "update-own-waiting", "update-own-running", "page-update-waiting", "page-update-failed", "page-update-running", "page-older-offer", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-header-spinner", "restart-to-update", "restart-question", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
         if !only.is_empty() && !only.iter().any(|only| only == slug) {
             continue;
         }
@@ -7529,6 +7529,20 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 }))?))),
                 _ => None,
             };
+            // (An installed app on Windows or Linux: a newer version is ready, or one didn't open.)
+            let restarts = slug.starts_with("restart-") || slug.starts_with("went-back");
+            if restarts {
+                let updater = kuvo::updates::stand_in::StandIn::installed("0.8.0-beta.62", Some(NOW));
+                if slug.starts_with("went-back") {
+                    updater.facts.borrow_mut().back = Some(("0.8.0-beta.63".into(), "Kuvo 0.8.0-beta.63 didn’t open, so you’re back on beta.62.".into()));
+                } else {
+                    updater.facts.borrow_mut().ready = Some("0.8.0-beta.63".into());
+                }
+                cx.update(|cx| {
+                    kuvo::updates::Updates::install(std::rc::Rc::new(updater), None, cx);
+                    cx.set_global(kuvo::reopen::Restarts { go: std::rc::Rc::new(|_, _| Ok(())) });
+                });
+            }
             let boxes = kuvo::home::stand_in_boxes(stand_in);
             let first = boxes.nearest().expect("the stand-in is the nearest box");
             let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| cx.new(|cx| kuvo::Home::new(boxes, first, false, window, cx)))?;
@@ -7570,6 +7584,18 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                                 cx,
                             );
                         });
+                    }
+                    if restarts {
+                        home.workspace().clone().update(cx, |workspace, cx| workspace.open_read_at_once("ses_signup", window, cx));
+                    }
+                    if slug == "went-back-panel" {
+                        home.workspace().clone().update(cx, |workspace, cx| workspace.show_panel(Kind::Files, cx));
+                    }
+                    if slug == "went-back-group" {
+                        home.workspace().clone().update(cx, |workspace, cx| group_chat(workspace, window, cx));
+                    }
+                    if slug == "went-back-queue" {
+                        home.workspace().clone().update(cx, |workspace, cx| workspace.show_area(Area::Queue, window, cx));
                     }
                     if slug == "elsewhere" {
                         assert!(home.switch_to("key_devbox", window, cx));
@@ -7615,7 +7641,17 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
             cx.run_until_parked();
             cx.update_window(any, |_, window, _| window.refresh())?;
             cx.run_until_parked();
-            if slug.starts_with("fleet-header-") || slug.starts_with("fleet-phase-") || slug.starts_with("usage-note") {
+            if slug == "restart-question" {
+                // (New Item typed in, and the title bar's button pressed.)
+                let _title = cx.update_window(any, |_, window, cx| {
+                    let title = cx.new(|cx| kuvo_ui::TextField::new(cx).within("New Item"));
+                    title.update(cx, |title, cx| gpui::EntityInputHandler::replace_text_in_range(title, None, "Fix the form", window, cx));
+                    kuvo::home::ask_to_restart(cx);
+                    title
+                })?;
+                cx.run_until_parked();
+            }
+            if restarts || slug.starts_with("fleet-header-") || slug.starts_with("fleet-phase-") || slug.starts_with("usage-note") {
                 // (The notifier's card, its entry motion run to its end.)
                 cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
                 cx.run_until_parked();

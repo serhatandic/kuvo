@@ -76,16 +76,15 @@ def snapshot(output, root, runner, config, wsl, binary=None):
         if binary is not None:
             name = "kuvo-box" if wsl else "kuvo-box.exe"
             tar.add(binary, arcname=f".windows-checks/{name}", recursive=False)
-            # What stands in for the installed app (the app-updates area), where it was built too.
-            app = binary.with_name("kuvo-app-stand-in" + ("" if wsl else ".exe"))
-            if app.is_file():
-                tar.add(app, arcname=f".windows-checks/{app.name}", recursive=False)
+            # The updater and its starter, and what stands in for an installed app or a broken updater (the
+            # app-updates and updater-itself areas), where they were built too.
+            for program in ("kuvo-keeper", "kuvo-starter", "kuvo-app-stand-in", "kuvo-updater-stand-in"):
+                built = binary.with_name(program + ("" if wsl else ".exe"))
+                if built.is_file():
+                    tar.add(built, arcname=f".windows-checks/{built.name}", recursive=False)
             if not wsl:
                 dll = binary.with_name("libunwind.dll")
                 tar.add(dll, arcname=".windows-checks/libunwind.dll", recursive=False)
-                starter = binary.with_name("kuvo-starter.exe")
-                if starter.is_file():
-                    tar.add(starter, arcname=".windows-checks/kuvo-starter.exe", recursive=False)
         tar.addfile(tarfile.TarInfo(".windows-checks/ready"))
 
 

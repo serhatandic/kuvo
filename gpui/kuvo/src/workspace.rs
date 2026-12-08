@@ -328,8 +328,6 @@ pub struct Workspace {
     /// Each conversation's composer, kept with its draft (and any send on its way) while you're
     /// in another.
     composers: HashMap<String, (Entity<Composer>, Subscription)>,
-    /// What was written in conversations' composers before the app restarted, until each is opened.
-    written_before: std::collections::BTreeMap<String, crate::reopen::Written>,
     /// Where the landing view starts a new session: the newest project's, set as the list is first
     /// read and again as the landing view opens (so it doesn't move while you write), unless one's
     /// been picked.
@@ -377,6 +375,8 @@ pub struct Workspace {
     /// closed), and where a drag of its edge started (the pointer's x and the width then).
     panel: Entity<SidePanel>,
     panel_open: bool,
+    /// Another card is over the window ([`Workspace::set_noted`]).
+    noted: bool,
     /// What an agent showed in the side panel for a conversation not in view yet, by its session:
     /// opened as it comes into view.
     panel_shown_later: HashMap<String, (Kind, Option<String>)>,
@@ -700,7 +700,6 @@ impl Workspace {
             open: Open::Landing,
             landing,
             composers: HashMap::new(),
-            written_before: Default::default(),
             landing_place: None,
             landing_picked: false,
             started: HashMap::new(),
@@ -729,6 +728,7 @@ impl Workspace {
             card: Default::default(),
             panel: side_panel,
             panel_open: false,
+            noted: false,
             panel_shown_later: HashMap::new(),
             panel_width: panel::WIDTH,
             activity_open: false,
@@ -2750,38 +2750,8 @@ impl Workspace {
             composer.set_computer(asked, cx);
             composer.set_session_on(computer, named, cx);
         });
-        if let Some(written) = self.written_before.remove(session) {
-            composer.update(cx, |composer, cx| composer.write_again(&written, cx));
-        }
         self.composers.insert(session.to_owned(), (composer.clone(), subscription));
         composer
-    }
-
-    /// What's written and not sent, by conversation ("" for a new one's), for the app to come back with.
-    pub fn written(&self, cx: &App) -> std::collections::BTreeMap<String, crate::reopen::Written> {
-        let open = self.composers.iter().map(|(session, (composer, _))| (session.as_str(), composer)).chain([("", &self.landing)]);
-        let mut written = self.written_before.clone();
-        written.extend(open.map(|(session, composer)| (session.to_owned(), composer.read(cx).written(cx))));
-        written.retain(|_, written| !written.words.trim().is_empty() || !written.files.is_empty());
-        written
-    }
-
-    /// The composers [`Self::written`] holds the words of.
-    pub(crate) fn carried(&self) -> Vec<gpui::EntityId> {
-        self.composers.values().map(|(composer, _)| composer.entity_id()).chain([self.landing.entity_id()]).collect()
-    }
-
-    /// Puts back what was written before the app restarted: in each conversation as it's opened.
-    pub fn written_before(&mut self, mut written: std::collections::BTreeMap<String, crate::reopen::Written>, cx: &mut Context<Self>) {
-        if let Some(new) = written.remove("") {
-            self.landing.update(cx, |landing, cx| landing.write_again(&new, cx));
-        }
-        for (session, (composer, _)) in &self.composers {
-            if let Some(words) = written.remove(session) {
-                composer.update(cx, |composer, cx| composer.write_again(&words, cx));
-            }
-        }
-        self.written_before = written;
     }
 
     /// A new chat, in no project (the + at Chats): the new session's page, set to start there.
@@ -3009,6 +2979,21 @@ impl Workspace {
     /// landing view), or a bot's conversation in Bots.
     pub fn panel_here(&self) -> bool {
         self.area == Area::Sessions || self.bot_chat().is_some()
+    }
+
+    /// Whether the window has another card over it, as it's drawn.
+    pub(crate) fn set_noted(&mut self, noted: bool) {
+        self.noted = noted;
+    }
+
+    /// Where what's in view has a composer: how tall the bar of its own over the conversation is (a group chat's).
+    fn bar_over_conversation(&self, cx: &App) -> Option<Pixels> {
+        if self.panel_here() {
+            return Some(px(0.));
+        }
+        let bots = self.area_view(Area::Bots).filter(|_| self.area == Area::Bots)?.read(cx);
+        let chat = bots.selected().is_some_and(crate::areas::is_group_key) && matches!(bots.groups()?.read(cx).shown(), crate::groups::Shown::Chat(_));
+        chat.then_some(crate::groups::STRIP)
     }
 
     /// The conversation the side panel goes beside: a bot's in Bots, the open one in Sessions.
@@ -4147,6 +4132,7 @@ impl Workspace {
     /// (`yours::Place`), and keeps where it goes from now on. Called once, as the window makes it.
     pub fn restore(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
         let spot = crate::yours::place(cx).computers.get(&key).cloned().unwrap_or_default();
+        self.landing.update(cx, |landing, cx| landing.set_new_on(&key, cx));
         self.place_key = Some(key);
         self.folded = spot.sidebar_folded;
         self.kept_area = spot.area.clone();
@@ -5736,6 +5722,7 @@ impl Render for Workspace {
                 .children(offer)
                 .child(self.sidebar_handle(width, cx))
         });
+        let back = crate::restart::went_back(cx).filter(|_| !self.noted).map(|(version, words)| crate::restart::back_card(words, version, self.bar_over_conversation(cx), cx));
         let docks = self.panel_docks(viewport, cx);
         let activity = self.activity.as_ref().zip(self.activity_width(viewport, cx)).map(|((_, card), width)| crate::work_bars::column(card, width));
         let panel = (self.panel_shown(cx) && docks).then(|| self.panel_card(window, cx));
@@ -5855,7 +5842,7 @@ impl Render for Workspace {
                         .overflow_hidden()
                         .relative()
                         .children(sidebar)
-                        .child(div().debug_selector(|| "workspace-content".into()).relative().flex_1().min_w_0().h_full().child(content))
+                        .child(div().debug_selector(|| "workspace-content".into()).relative().flex_1().min_w_0().h_full().child(content).children(back))
                         .children(activity)
                         .children(panel)
                         .children(sheet)

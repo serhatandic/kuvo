@@ -32,7 +32,7 @@ What Windows knows of it, all in the account's own part of the registry and Star
 
 - A version's folder is whole or not there: it's unpacked under another name (`v_0.8.0.new`) and renamed.
 - `current` is replaced in one rename. Nothing else says which version opens.
-- The launcher reads `current` each time it's run, starts that version's `kuvo.exe` with the arguments it was given, and ends. If that version's program isn't there or won't start, it starts `previous`. While a setup or a removal is changing the app, it waits a moment and then says so. It decides nothing else, so it rarely changes.
+- The launcher reads `current` each time it's run, starts that version's `kuvo.exe` with the arguments it was given, and ends. If that version's program isn't there or won't start, or ended twice without having opened, it starts `previous`. While a setup or a removal is changing the app, it waits a moment and then says so. It decides nothing else, so it rarely changes.
 - Opened for a link, the launcher and the app take the link alone, never an argument after it: a link comes from anywhere.
 - Nothing Kuvo keeps for a person is in this folder. Deleting it loses no session and no setting.
 
@@ -58,7 +58,7 @@ In PowerShell, wait for a windowed program like this one with `Start-Process -Wa
 
 ## Switching versions
 
-An update needs no setup: the PC's own Kuvo makes the app's new version ready, switches to it, and goes back if it doesn't open ([how](updates-unstoppable.md#the-installed-app)). On Windows:
+An update needs no setup: the PC's updater makes the app's new version ready, switches to it, and goes back if it doesn't open ([how](updates-unstoppable.md#the-installed-app)). On Windows:
 
 - What's downloaded is `kuvo.exe` and `launcher.exe`. They're unpacked as `versions\v_<new>.next` and renamed to `versions\v_<new>`. If a virus scanner holds a file at that moment, the rename is tried again for a while.
 - `DisplayVersion` in Installed apps says the version that opens now, also after going back.

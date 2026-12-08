@@ -12,13 +12,18 @@ use std::{
 };
 
 use kuvo_installed_app::{
-    App, PROGRAM,
+    ASKED, App, PROGRAM,
     versions::{CARRIED_LAUNCHER, PICTURE, RELEASE, beside, discard, patiently, remove_folder},
 };
-use kuvo_keeper::{fleet::Candidate, manifest::AppPack, staging};
 use kuvo_os::{platform::available_space, process, threads};
 use kuvo_store::{files, home::Home};
 use sha2::{Digest, Sha256};
+
+use crate::{
+    fleet::{Candidate, Fetcher},
+    manifest::AppPack,
+    staging,
+};
 
 /// A version that's being made ready by an update. (Not `.new`: a setup takes those away, and one that
 /// comes meanwhile isn't held up by what this has open.)
@@ -33,8 +38,6 @@ const ANSWERS: Duration = Duration::from_secs(90);
 const SILENT: Duration = Duration::from_secs(60);
 /// How long one try at a download goes on for; the next goes on from there.
 const DOWNLOADS: Duration = Duration::from_secs(3600);
-/// How a program is asked what version it is: it loads what it needs, says so, and ends.
-pub const ASKED: &str = "--app-version";
 
 /// What an update is made ready from.
 pub struct Target {
@@ -64,7 +67,18 @@ impl From<io::Error> for Problem {
 }
 
 /// What the program of a version lacks on this computer, in a sentence; none where it lacks nothing.
-pub type Lacks = dyn Fn(&Path) -> io::Result<Option<String>> + Send + Sync;
+fn lacks(program: &Path) -> io::Result<Option<String>> {
+    #[cfg(target_os = "linux")]
+    {
+        use kuvo_installed_app::linux::lacks::{Packages, lacks, lacks_line};
+        Ok(lacks(program)?.map(|lacks| lacks_line(&lacks, Packages::here())))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = program;
+        Ok(None)
+    }
+}
 
 pub struct Place {
     /// A test's home, whose updates it may cut short.
@@ -72,7 +86,7 @@ pub struct Place {
     pub home: Home,
     pub app: App,
     pub keys: Vec<String>,
-    pub lacks: Arc<Lacks>,
+    pub fetcher: Fetcher,
 }
 
 impl Place {
@@ -86,7 +100,7 @@ impl Place {
         self.app.program(version).is_some() && fs::read_to_string(self.app.version_folder(version).join(MADE_FROM)).is_ok_and(|from| from.trim() == pack.sha256)
     }
 
-    /// Where the power goes, in a test: the box is gone at once at the step the test named, the once.
+    /// Where the power goes, in a test: the updater is gone at once at the step the test named, the once.
     pub fn cut(&self, step: &str) {
         let named = self.home.run().join("test-app-cut");
         if self.scratch && fs::read_to_string(&named).is_ok_and(|cut| cut.trim() == step) {
@@ -120,13 +134,15 @@ impl Place {
 pub async fn prepare(place: &Arc<Place>, target: &Arc<Target>) -> Result<(), Problem> {
     place.go_on()?;
     process::wait_for_background_memory().await;
-    let pack = download(place, target).await?;
+    // (The box's own pack, whole: where the one that's kept is damaged, it's downloaded again.)
+    let kept = target.release.whole_pack(&place.home, &place.keys, &place.fetcher).await?;
+    let pack = download(place, target, kept.metadata()?.len()).await?;
     let next = beside(&place.app.version_folder(&target.version), NEXT);
     let made = {
         let (place, target, next) = (place.clone(), target.clone(), next.clone());
         threads::own_thread("app-update", move || {
             process::lower_this_thread();
-            unpack_whole(&place, &target, pack, &next)
+            unpack_whole(&place, &target, pack, kept, &next)
         })
         .await?
     };
@@ -152,12 +168,12 @@ pub async fn prepare(place: &Arc<Place>, target: &Arc<Target>) -> Result<(), Pro
 // MARK: Downloading
 
 /// The pack, whole, as the signed manifest says it. What was downloaded before goes on from there.
-async fn download(place: &Arc<Place>, target: &Arc<Target>) -> Result<File, Problem> {
+async fn download(place: &Arc<Place>, target: &Arc<Target>, kept: u64) -> Result<File, Problem> {
     let path = place.downloads().join(format!("{}.part", target.pack.sha256));
     let (there, asked) = (place.clone(), target.clone());
     let (mut file, mut have) = threads::own_thread("app-update", {
         let path = path.clone();
-        move || begin_download(&there, &asked, &path)
+        move || begin_download(&there, &asked, &path, kept)
     })
     .await??;
     let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(30)).read_timeout(SILENT).build().map_err(io::Error::other)?;
@@ -189,7 +205,7 @@ async fn download(place: &Arc<Place>, target: &Arc<Target>) -> Result<File, Prob
     .await?
 }
 
-fn begin_download(place: &Place, target: &Target, path: &Path) -> Result<(File, u64), Problem> {
+fn begin_download(place: &Place, target: &Target, path: &Path, kept: u64) -> Result<(File, u64), Problem> {
     let folder = place.downloads();
     files::create_private_dirs(&folder)?;
     // (Another version's, which isn't wanted any more.)
@@ -205,8 +221,7 @@ fn begin_download(place: &Place, target: &Target, path: &Path) -> Result<(File, 
     file.seek(SeekFrom::Start(have))?;
     let left = target.pack.size - have;
     // (What its files take, and the box's release beside them: its pack, and its program out of it.)
-    let release = target.release.held(&place.home, &place.keys)?.map_or(0, |(pack, _)| pack.metadata().map_or(0, |pack| pack.len()) * 4);
-    let needed = left + target.pack.unpacked + release + ROOM;
+    let needed = left + target.pack.unpacked + kept * 4 + ROOM;
     for folder in [&folder, &place.app.versions()] {
         let free = place.free(folder)?;
         if free < needed {
@@ -283,7 +298,7 @@ fn check(file: &mut File, pack: &AppPack) -> Result<(), Problem> {
 // MARK: Unpacking
 
 /// Everything a version is, in `next`, on the disk.
-fn unpack_whole(place: &Place, target: &Target, pack: File, next: &Path) -> Result<(), Problem> {
+fn unpack_whole(place: &Place, target: &Target, pack: File, kept: File, next: &Path) -> Result<(), Problem> {
     remove_folder(next)?;
     fs::create_dir(next)?;
     unpack(pack, next, target.pack.unpacked, &mut || place.go_on())?;
@@ -293,7 +308,7 @@ fn unpack_whole(place: &Place, target: &Target, pack: File, next: &Path) -> Resu
     if !cfg!(windows) {
         fs::rename(next.join(INSTALLER), release.join(INSTALLER))?;
     }
-    carry_release(place, target, &release)?;
+    carry_release(place, target, kept, &release)?;
     fs::write(next.join(MADE_FROM), &target.pack.sha256)?;
     files::sync_tree(next, &place.app.versions())?;
     Ok(())
@@ -340,12 +355,10 @@ fn wrong() -> Problem {
 
 /// The box's release as a version carries it, to set this computer's Kuvo up or repair it: made from the
 /// pack the box runs from, so it isn't downloaded twice, and checked as one that came with an install is.
-fn carry_release(place: &Place, target: &Target, folder: &Path) -> Result<(), Problem> {
-    let Some((mut pack, name)) = target.release.held(&place.home, &place.keys)? else {
-        return Err(Problem::Said("Kuvo’s new version waits for this computer’s own Kuvo to be ready for it.".into()));
-    };
+fn carry_release(place: &Place, target: &Target, mut pack: File, folder: &Path) -> Result<(), Problem> {
     fs::write(folder.join(staging::SIGNED), target.release.envelope())?;
-    io::copy(&mut pack, &mut File::create_new(folder.join(name))?)?;
+    pack.seek(SeekFrom::Start(0))?;
+    io::copy(&mut pack, &mut File::create_new(folder.join(target.release.pack_name()?))?)?;
     pack.seek(SeekFrom::Start(0))?;
     let programs: &[(&str, &str)] = if cfg!(windows) { &[("bin/kuvo-box.exe", "kuvo-box.exe"), ("bin/libunwind.dll", "libunwind.dll")] } else { &[("bin/kuvo-box", "kuvo-install-bin")] };
     staging::take_out(pack, programs, folder)?;
@@ -359,8 +372,8 @@ fn carry_release(place: &Place, target: &Target, folder: &Path) -> Result<(), Pr
 /// version its release says.
 async fn try_it(place: &Arc<Place>, target: &Target, next: &Path) -> Result<(), Problem> {
     let program = next.join(PROGRAM);
-    let (there, asked) = (place.clone(), program.clone());
-    if let Some(lacks) = threads::own_thread("app-update", move || (there.lacks)(&asked)).await?? {
+    let asked = program.clone();
+    if let Some(lacks) = threads::own_thread("app-update", move || lacks(&asked)).await?? {
         return Err(Problem::Said(lacks));
     }
     let not_here = || Problem::Said(format!("Kuvo’s new version doesn’t run on this {}.", kuvo_os::platform::KIND_NAME));

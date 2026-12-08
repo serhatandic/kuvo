@@ -35,9 +35,12 @@ pub struct Attempt {
     /// by its own update was only cut short, and what was wrong with it may be right by now.
     #[serde(default)]
     pub by: String,
+    /// The updater that tried, for the same reason.
+    #[serde(default)]
+    pub with: String,
     pub tries: u32,
-    /// When the last one began (ms). Counted as it begins: a try that takes the box down with it isn't
-    /// made again as soon as the box is back.
+    /// When the last one began (ms). Counted as it begins: a try that takes the updater down with it isn't
+    /// made again as soon as the updater is back.
     pub at: i64,
     /// Why it didn't work, for a person.
     pub said: Option<String>,

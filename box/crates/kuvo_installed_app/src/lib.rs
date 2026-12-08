@@ -58,6 +58,8 @@ pub const NAME: &str = "Kuvo";
 pub const LAUNCHER: &str = if cfg!(windows) { "Kuvo.exe" } else { "kuvo" };
 /// The app's own program, in a version's folder.
 pub const PROGRAM: &str = if cfg!(windows) { "kuvo.exe" } else { "kuvo" };
+/// How a program is asked what version it is: it loads what it needs, says so, and ends.
+pub const ASKED: &str = "--app-version";
 
 const VERSIONS: &str = "versions";
 const CURRENT: &str = "current";
@@ -153,9 +155,13 @@ impl App {
     }
 
     /// The programs the launcher tries, in their order: the current version's, then the previous
-    /// one's.
+    /// one's. The previous one's is first where the current one crashes.
     pub fn openable(&self) -> impl Iterator<Item = PathBuf> {
-        [self.current(), self.previous()].into_iter().flatten().filter_map(|version| self.program(&version))
+        let mut versions = [self.current(), self.previous()];
+        if self.crashes() {
+            versions.reverse();
+        }
+        versions.into_iter().flatten().filter_map(|version| self.program(&version))
     }
 
     /// Makes `version` the one the launcher opens, in one step. `previous`: kept as the one to go
@@ -224,6 +230,24 @@ mod tests {
         // (A version that isn't there is never switched to.)
         assert!(app.select("0.8.2", None).is_err());
         assert_eq!(app.current().as_deref(), Some("0.8.1"));
+    }
+
+    /// Nothing decides it but the notes in the app's own folder: there's a window also where nothing else of
+    /// Kuvo's runs.
+    #[test]
+    fn the_launcher_opens_the_version_before_where_the_current_one_crashes() {
+        let (_folder, app) = app();
+        app.select("0.8.1", Some("0.8.0")).unwrap();
+        // (No process has these.)
+        let (gone, also) = (u32::MAX / 2 - 1, u32::MAX / 2 - 5);
+        fs::write(app.openings_file(), format!("began 0.8.1 {gone} 5\nbegan 0.8.1 {} 5\nbegan 0.8.0 {also} 5\n", std::process::id())).unwrap();
+        assert_eq!(app.opens(), app.program("0.8.1"), "once isn't enough");
+        fs::write(app.openings_file(), format!("began 0.8.1 {gone} 5\nbegan 0.8.1 {also} 5\nended {also}\n")).unwrap();
+        assert_eq!(app.opens(), app.program("0.8.1"), "it was closed");
+        fs::write(app.openings_file(), format!("began 0.8.1 {gone} 5\nbegan 0.8.1 {also} 5\n")).unwrap();
+        assert_eq!(app.opens(), app.program("0.8.0"));
+        app.note_open("0.8.1", also).unwrap();
+        assert_eq!(app.opens(), app.program("0.8.1"), "it did open");
     }
 
     #[test]

@@ -56,6 +56,7 @@ pub mod reduce_motion;
 pub mod read_all;
 pub mod remove_kuvo;
 pub mod reopen;
+pub mod restart;
 pub mod remove_project;
 pub mod rail;
 pub mod session_card;
@@ -74,6 +75,7 @@ pub mod todo_list;
 pub mod tool_step;
 #[cfg(windows)]
 pub mod uninstall;
+pub mod unsent;
 pub mod updates;
 pub mod usage_note;
 pub mod waking;
