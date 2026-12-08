@@ -32,7 +32,7 @@ use crate::bots::{BotsEvent, BotsView, There};
 use crate::computers::{ComputersEvent, ComputersView};
 use crate::groups::{GroupsEvent, GroupsView};
 use crate::moves::RemoteSource;
-use crate::queue::marks::label_dot;
+use crate::queue::marks::{label_dot, no_label_dot};
 use crate::queue::{Act as QueueAct, QueueEvent, QueueView};
 use crate::settings::{AddMachine, OpenMarketplace, Opened, Pick, SettingsView};
 use crate::time;
@@ -1503,6 +1503,19 @@ impl AreaView {
             let row = row.hover_trailing(more);
             let menu = ContextMenuArea::new(SharedString::from(format!("label-menu-{}", label.id)), row, build);
             rows.push(div().debug_selector(move || selector).pb(space::S0_5).child(menu).into_any_element());
+        }
+        // The open items without a label, last: in none of the rows above, they have one of their
+        // own while there are any (or it's open). Its count is the box's; a box that doesn't send
+        // it has no row. It's no label: nothing to edit or remove.
+        let key = crate::queue::NO_LABEL_KEY;
+        let selected = self.is_selected(key);
+        if let Some(n) = counts.no_label_open.filter(|n| !queue.labels.is_empty() && (*n > 0 || selected)) {
+            let row = NavRow::new("label-none", "No Label")
+                .leading(div().flex().items_center().justify_center().size(px(16.)).child(no_label_dot(cx)))
+                .trailing(open("label-none".into(), Some(n), selected))
+                .selected(selected)
+                .on_click(self.row_click(key.into(), cx));
+            rows.push(div().debug_selector(|| "label-none".into()).pb(space::S0_5).child(row).into_any_element());
         }
         rows
     }

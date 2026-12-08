@@ -132,6 +132,10 @@ pub struct Counts {
     /// The whole queue's open items, whatever narrows the view (None as for `labels_open`).
     #[serde(default)]
     pub open_total: Option<usize>,
+    /// The whole queue's open items without a label: those in none of the labels' rows, whatever
+    /// narrows the view. None from an older box, whose sidebar has no row for them.
+    #[serde(default)]
+    pub no_label_open: Option<usize>,
     /// The open items left by every narrowing but the statuses picked (the Open chip's count).
     /// None from an older box.
     #[serde(default)]

@@ -344,6 +344,46 @@ fn paged_design(stand_in: &StandIn) {
     stand_in.work_item_fixture("wqi_251", json!({ "labels": ["lbl_design"] }), None);
 }
 
+/// The open items without a label (#5694): in none of the labels' rows, they have one of their own,
+/// No Label, last under Labels, with the box's count; picked, it lists them as the box does with
+/// the chips on too. A box that doesn't count them has no such row.
+#[gpui::test]
+fn open_items_without_a_label_have_a_row_of_their_own(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    let whole = counts_said(&stand_in, "kuvo/work-queue?owner=all&counts=1");
+    let n = whole["no_label_open"].as_u64().expect("the box counts them");
+    assert!(n > 0, "the sample has some: {whole}");
+    assert!(shown(cx, &format!("label-none-open-{n}")), "No Label, {n} open");
+    // Last under Labels.
+    let row = bounds(cx, "label-none").expect("the row");
+    for label in ["lbl_design", "lbl_bug", "lbl_docs"] {
+        assert!(bounds(cx, &format!("label-{label}")).expect("a label's row").top() < row.top(), "{label} is above it");
+    }
+    let asked = |stand_in: &StandIn| stand_in.seen_at("GET", "kuvo/work-queue").last().map(|seen| seen.path.clone()).unwrap_or_default();
+    click(cx, "label-none");
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::List(Scope::NoLabel));
+    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&labels=none");
+    let listed = said(&stand_in, "kuvo/work-queue?owner=all&counts=1&rows=100&labels=none");
+    let ids: Vec<String> = listed["items"].as_array().unwrap().iter().map(|item| item["id"].as_str().unwrap().to_owned()).collect();
+    assert!(!ids.is_empty() && listed["items"].as_array().unwrap().iter().all(|item| item["labels"].as_array().is_none_or(Vec::is_empty)), "only items without a label: {ids:?}");
+    assert!(shown(cx, &format!("item-{}", ids[0])), "{} is listed", ids[0]);
+    assert!(!shown(cx, "item-wqi_233"), "a labelled item isn't");
+    assert!(shown(cx, &format!("label-none-open-{n}")), "the count stays the whole queue's");
+    // With a chip too: both go to the box.
+    click(cx, "queue-chip-todo");
+    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&labels=none&statuses=todo");
+}
+
+/// A box that doesn't count the items without a label: no No Label row.
+#[gpui::test]
+fn an_older_box_has_no_row_for_items_without_a_label(cx: &mut TestAppContext) {
+    let older = StandIn::at(Replies::Never, NOW);
+    older.queue_before_open_counts();
+    let (_workspace, _page, cx) = queue(cx, &older);
+    assert!(shown(cx, "label-lbl_design") && !shown(cx, "label-none"));
+}
+
 /// The sidebar shows the box's whole-queue counts, unaltered by filters or paging.
 #[gpui::test]
 fn the_sidebar_shows_open_counts_from_a_current_box(cx: &mut TestAppContext) {

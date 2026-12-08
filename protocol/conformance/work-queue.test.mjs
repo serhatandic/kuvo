@@ -1409,6 +1409,61 @@ test("label open counts and status chips stay whole while the main queue is filt
   }
 });
 
+// The user's 12-07 question (#5694): the labels' open counts didn't add up to All Items, for the
+// open items without a label were in none of the rows. They have a row of their own: its count
+// and its list are those items, from either computer, whatever else narrows the view.
+test("open items without a label are counted and listed as a row of their own on every computer", {
+  timeout: 150000,
+}, async t => {
+  const { main, member, lab } = await mainAndMember(t);
+  const app = { "x-kuvo-from": "app" };
+  const items = "kuvo/work-queue/items";
+  const ok = async (ask, method, route, body) => {
+    const answer = await ask(method, route, body, app);
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json;
+  };
+  // (A label a person called "No Label" is a label like any other.)
+  const design = (await ok(main, "POST", "kuvo/work-queue/labels", { add: "Design" })).label.id;
+  const named = (await ok(main, "POST", "kuvo/work-queue/labels", { add: "No Label" })).label.id;
+  assert.notEqual(named, "none");
+  const add = async (ask, title, status, labels) => {
+    const item = (await ok(ask, "POST", items, { title, operation: title.replaceAll(" ", "-"), labels })).item;
+    if (status !== "todo") await ok(ask, "PATCH", items + "/" + item.id, { status });
+    return item.id;
+  };
+  await add(main, "Labelled", "todo", [design]);
+  await add(main, "Called No Label", "todo", [named]);
+  const bare = await add(main, "Bare on Studio", "todo", []);
+  const fromLab = await add(member, "Bare from Lab", "waiting", []);
+  await add(main, "Bare and done", "done", []);
+  await until(() => queueRows(copyQueues(lab)).some(row => row.id === fromLab), "Lab did not keep its copy.", 45000, 100);
+  const route = "kuvo/work-queue?owner=all&glance=1&counts=1";
+  for (const ask of [main, member]) {
+    const whole = await until(async () => { const view = await ok(ask, "GET", route); return view.counts.open_total === 4 && view; }, "The queue did not settle.", 45000, 100);
+    assert.equal(whole.counts.no_label_open, 2);
+    assert.deepEqual(whole.counts.labels_open, { [design]: 1, [named]: 1 });
+    // Its list: those items, open; with the other filters too.
+    const listed = await ok(ask, "GET", route + "&labels=none&statuses=needs-you,in-review,in-progress,waiting,todo,backlog");
+    assert.deepEqual(listed.items.map(row => row.id).sort(), [bare, fromLab].sort());
+    assert.equal(listed.counts.no_label_open, 2, "the row's count is of the whole queue");
+    const searched = await ok(ask, "GET", route + "&labels=none&q=Lab");
+    assert.deepEqual(searched.items.map(row => row.id), [fromLab]);
+    const labelled = await ok(ask, "GET", route + "&labels=" + named);
+    assert.deepEqual(labelled.items.map(row => row.title), ["Called No Label"]);
+  }
+  // Given a label, it leaves the list and the count follows.
+  await ok(main, "PATCH", items + "/" + bare, { labels: [design] });
+  for (const ask of [main, member]) {
+    const after = await until(async () => { const view = await ok(ask, "GET", route + "&labels=none"); return view.counts.no_label_open === 1 && view; }, "The count did not follow.", 45000, 100);
+    assert.deepEqual(after.items.filter(row => row.status !== "done").map(row => row.id), [fromLab]);
+  }
+  // None left: nothing for the row to count (the app then shows no row).
+  await ok(main, "PATCH", items + "/" + fromLab, { labels: [design] });
+  const none = await until(async () => { const view = await ok(main, "GET", route + "&labels=none"); return view.counts.no_label_open === 0 && view; }, "The count did not reach none.", 45000, 100);
+  assert.deepEqual(none.items.filter(row => row.status !== "done"), []);
+});
+
 test("a member's app and agents write the Work Queue on the main and list it from their copy", {
   timeout: 150000,
 }, async t => {
@@ -2032,8 +2087,11 @@ test("a session an agent starts is linked to the item it names before it sees it
     else await lab.agents.finishTurn(scout.id);
     return ask("POST", route, { name, arguments: args, session: scout.id });
   };
+  // Added without a label (#5694): said, with the labels there are, so it isn't left unlabelled unnoticed.
+  assert.equal((await ask("POST", "kuvo/work-queue/labels", { add: "Release" }, app)).status, 200);
   const added = await call("kuvo/work-queue/tools", "queue_add", { title: "Ship the build", body: "Build notes" });
   assert.equal(added.json.isError, false, added.text);
+  assert.ok(added.json.text.endsWith(" It has no label. The labels are: Release. Give it one that fits with queue_update (labels)."), added.text);
   const number = /^Added #(\d+)/.exec(added.json.text)?.[1];
   assert.ok(number, added.text);
   const item = readdirSync(queues).flatMap(name => JSON.parse(readFileSync(path.join(queues, name), "utf8")).items ?? []).find(each => each.title === "Ship the build").id;
