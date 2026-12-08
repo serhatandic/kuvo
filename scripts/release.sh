@@ -453,7 +453,7 @@ const [file, pinned, address] = process.argv.slice(2);
 const stored = JSON.parse(fs.readFileSync(file, "utf8"));
 const spki = raw => crypto.createPublicKey({ type: "spki", format: "der", key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(raw, "base64")]) });
 const before = Buffer.from(stored.manifest, "base64");
-if (stored.key !== pinned || !crypto.verify(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), before]), spki(pinned), Buffer.from(stored.signature, "base64"))) {
+if (!Buffer.from(stored.key, "base64").equals(Buffer.from(pinned, "base64")) || !crypto.verify(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), before]), spki(pinned), Buffer.from(stored.signature, "base64"))) {
   console.error("The stored bridge isn't signed with Kuvo's release key."); process.exit(1);
 }
 const manifest = JSON.parse(before);
@@ -461,7 +461,7 @@ manifest.pack = { ...manifest.pack, url: `${address}/box-${manifest.version}.tar
 const bytes = Buffer.from(JSON.stringify(manifest));
 const key = crypto.createPrivateKey(process.env.KUVO_BOX_SIGNING_KEY);
 process.stdout.write(JSON.stringify({ manifest: bytes.toString("base64"), signature: crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), key).toString("base64"),
-  key: crypto.createPublicKey(key).export({ type: "spki", format: "der" }).subarray(-32).toString("base64") }) + "\n");
+  key: crypto.createPublicKey(key).export({ type: "spki", format: "der" }).subarray(-32).toString("base64url") }) + "\n");
 EOF
     cp -p "$bridge"/box-*.tar.gz "$work/bridge/"
     bridge="$work/bridge"
