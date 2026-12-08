@@ -768,8 +768,7 @@ async fn create_as(
                 };
                 let mut text = format!("[Message from {} on {} · {}] ({note})\n\n{task}", lead.name, lead.computer, lead.session);
                 if let Some(bot) = lead.works.as_ref().and_then(|works| works["name"].as_str()) {
-                    let review = given.get("review") != Some(&Value::Bool(false));
-                    text = format!("{text}\n\n{}", session_note(bot, heard, review));
+                    text = format!("{text}\n\n{}", session_note(bot, heard));
                 }
                 text
             }
@@ -790,10 +789,7 @@ async fn create_as(
                 };
                 let text = format!("[Message from {title} · {}] ({note})\n\n{task}", parent.id);
                 match local.and_then(|lead| lead.works.as_ref()?["name"].as_str()) {
-                    Some(bot) => {
-                        let review = given.get("review") != Some(&Value::Bool(false));
-                        format!("{text}\n\n{}", session_note(bot, heard, review))
-                    }
+                    Some(bot) => format!("{text}\n\n{}", session_note(bot, heard)),
                     None => text,
                 }
             },
@@ -1056,20 +1052,14 @@ pub fn started_instructions(name: &str, address: &str, provider: &str) -> String
 }
 
 /// What a session a bot started is told with its task: its half of the playbook. `heard`: its
-/// finish is told its bot with its last reply. `review`: false for a task its bot says needs no
-/// review.
-pub fn session_note(bot: &str, heard: bool, review: bool) -> String {
-    let done = if review {
-        "review your work (with reviewer subagents, if you have them), fix what you find, and end with a short report: what you did, what the review found, and anything left"
-    } else {
-        "end with a short report: what you did, and anything left"
-    };
+/// finish is told its bot with its last reply. A review is the bot's to ask for, in its task.
+pub fn session_note(bot: &str, heard: bool) -> String {
     let told = if heard {
         format!(" {bot} gets that report once you and anything you left running are done.")
     } else {
         format!(" {bot} reads it here.")
     };
-    format!("{bot} is a bot coordinating this work. When you're done, {done}.{told}")
+    format!("{bot} is a bot coordinating this work. When you're done, end with a short report: what you did, and anything left.{told}")
 }
 
 impl Engine {
