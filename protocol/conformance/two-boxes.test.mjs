@@ -255,11 +255,13 @@ async function livePage(read) {
 test("a conversation on another computer is read live, and from its last copy while that computer is away", { timeout: 120000 }, async t => {
   const { session, messages: seeded, member, labRun, lab, desktop, read } = await conversationPair(t);
   // (A box with Edit and resend, `agents.edit-resend`, says of each of your messages whether it can
-  // be: this one, with no snapshot of its files kept, can't. And it says the files each carries,
-  // #5557: none here. A turn's end says its line and tone, here none (#5615, f26daf58c). Read here,
-  // read on Lab itself, or from the copy kept while Lab is away.)
-  const messages = seeded.map(row => row.type === "user" ? { ...row, canEdit: false, attachments: [] }
+  // be: this one, in a folder that isn't a Git repository (its files stay as they are), can, read
+  // here or on Lab itself; from the copy kept while Lab is away, it can't. And it says the files
+  // each carries, #5557: none here. A turn's end says its line and tone, here none (#5615,
+  // f26daf58c).)
+  const shown = canEdit => seeded.map(row => row.type === "user" ? { ...row, canEdit, attachments: [] }
     : row.type === "idle" ? { ...row, line: null, tone: null } : row);
+  const messages = shown(true);
   let last;
   const live = await livePage(read);
   assert.deepEqual(live.json.data, messages);
@@ -277,7 +279,7 @@ test("a conversation on another computer is read live, and from its last copy wh
     last = await read("messages?limit=10");
     return last.status === 200 && last.json.away && last;
   }, () => `the last copy was not answered: ${last?.status} ${last?.text}`, 30000);
-  assert.deepEqual(kept.json.data, messages);
+  assert.deepEqual(kept.json.data, shown(false));
   assert.equal(kept.json.away.computer.id, lab);
 });
 

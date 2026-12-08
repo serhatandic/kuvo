@@ -2543,6 +2543,50 @@ for (const [mode, action] of [["paginated", "edit"], ["legacy", "undo"], ["unsup
   });
 }
 
+// A bot's folder and a chat's aren't Git repositories, so no files are kept there: Edit takes the
+// conversation (and Codex's own thread) back to the message, and the files stay as they are.
+for (const place of ["bot", "chat"]) {
+  test(`Codex: Edit in a ${place}'s conversation goes back to the message, its files staying as they are`, { timeout: 120000 }, async () => {
+    const codex = await scriptedCodex();
+    const id = `ses_codex_${place}_edit`;
+    try {
+      const directory = place === "bot" ? path.join(codex.home, "bots", "bot_mira") : path.join(codex.home, "chats", id);
+      write(path.join(directory, "notes.txt"), "before\n");
+      if (place === "bot") write(path.join(directory, "session"), id);
+      write(path.join(codex.root, "codex-rewind-mode"), "paginated");
+      codex.seed(id, { directory, ...(place === "bot" && { metadata: { kuvo: { bot: "bot_mira" } } }) });
+      await codex.start();
+      let count = 0;
+      for (const [num, [message, text]] of [["msg_kept", "Remember exact details"], ["msg_cut", "Remove this"], ["msg_later", "Remove later too"]].entries()) {
+        codex.script(text, [["item/completed", {item: {
+          type: "commandExecution", id: message + "_command", command: "cat notes.txt",
+          cwd: directory, status: "completed", aggregatedOutput: "native-output-" + num, exitCode: 0,
+        }}]]);
+        await codex.prompt(id, text, { id: message });
+        await codex.idles(id, ++count);
+        // (What the agent did, as the turn went.)
+        if (message === "msg_cut") write(path.join(directory, "notes.txt"), "after\n");
+      }
+      const users = rows => rows.filter(row => row.type === "user");
+      assert.deepEqual(users(await codex.rows(id)).map(row => [row.id, row.canEdit]), [["msg_kept", true], ["msg_cut", true], ["msg_later", true]]);
+      const old = codex.sent("turn/start")[0].params.threadId;
+      const replacement = {id: "msg_replacement", text: "Start here again"};
+      const edited = await request(codex.listener, "POST", codex.route(id) + "/edit-resend", { messageID: "msg_cut", ...replacement }, headers, 45000);
+      assert.equal(edited.status, 200, edited.text);
+      const incoming = await until(() => codex.heard().find(line => line.incoming === replacement.id), () => codex.log(), 30000);
+      const next = codex.sent("turn/start").find(line => line.params.clientUserMessageId === replacement.id);
+      assert.equal(incoming.threadId, old, "Codex's own thread was not taken back");
+      assert.deepEqual(incoming.context, ["msg_kept"]);
+      assert.deepEqual(incoming.outputs, ["native-output-0"]);
+      assert.doesNotMatch(JSON.stringify(next.params.input), /Remove this|Remove later too/);
+      const final = await codex.idles(id, 2);
+      assert.deepEqual(users(final).map(row => row.id), ["msg_kept", replacement.id]);
+      assert.equal(fs.readFileSync(path.join(directory, "notes.txt"), "utf8"), "after\n", "the files stay as they are");
+      assert.equal(fs.existsSync(path.join(directory, ".git")), false);
+    } finally { await codex.close(); }
+  });
+}
+
 // The scripted app-server sees only Kuvo's enabled skills; the account's own
 // configuration is retained, and a switch takes effect on the next turn.
 test("Codex receives Kuvo skills, with a switch taking effect without a new app-server", {timeout:60000}, async () => {

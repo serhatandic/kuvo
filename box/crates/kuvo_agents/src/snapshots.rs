@@ -153,12 +153,8 @@ impl Snapshots {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        // Normal repositories and linked worktrees both have a .git marker.
         // In a plain chat folder there is no Git process to start at all.
-        if !directory
-            .ancestors()
-            .any(|folder| folder.join(".git").symlink_metadata().is_ok())
-        {
+        if !marked(&directory) {
             return Ok(None);
         }
         let found = git(
@@ -1895,6 +1891,21 @@ fn nul<T: AsRef<str>>(paths: &[T]) -> Vec<u8> {
 fn canonical(path: &Path) -> io::Result<PathBuf> {
     let path = std::fs::canonicalize(path)?;
     Ok(kuvo_os::platform::windows_conventional_path(&path).unwrap_or(path))
+}
+
+/// A Git repository may hold this (canonical) folder: it or a folder above has a `.git`
+/// (normal repositories and linked worktrees both have one).
+fn marked(directory: &Path) -> bool {
+    directory
+        .ancestors()
+        .any(|folder| folder.join(".git").symlink_metadata().is_ok())
+}
+
+/// The folder is here and no Git repository holds it, so no history of its files is kept
+/// (a bot's own folder, a chat's). One that's gone, or a broken repository, isn't such a folder:
+/// files may be kept for it.
+pub(crate) fn outside_repository(directory: &Path) -> io::Result<bool> {
+    Ok(!marked(&canonical(directory)?))
 }
 
 fn tree_id(id: &str) -> io::Result<()> {

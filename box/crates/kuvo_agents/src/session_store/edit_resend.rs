@@ -1,7 +1,7 @@
 //! Edit-and-resend uses the durable inbox as its delivery boundary. Before it
 //! accepts the new input, a rollback record covers both the repository and the
 //! removed transcript. No native turn is started while that record exists.
-use super::snapshot_notes::notes;
+use super::snapshot_notes::{FILES_GONE, Going, Marks, NOT_EDITABLE, notes, written_by_you};
 use super::{SessionStore, TRANSCRIPT, open_transcript, read_agent, write_messages};
 use crate::{inbox::Input, session_runs::EditNameLookup};
 use kuvo_store::files;
@@ -42,10 +42,21 @@ fn retire_settled(folder: &Path) -> io::Result<()> {
 }
 
 
+/// The files an edit takes back: the tree from before the message, when it was kept, the tree
+/// of how they are now (to put them back if the edit fails), and the paths that change.
+struct FilesBack {
+    before: String,
+    at: Option<u64>,
+    now: String,
+    paths: Vec<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Rollback {
     directory: PathBuf,
-    tree: String,
+    /// The files as they were, where the edit takes them back too (none where they stay).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tree: Option<String>,
     paths: Vec<String>,
     agent: Map<String, Value>,
     rows: Vec<Value>,
@@ -105,9 +116,11 @@ impl SessionStore {
             }
             Journal::Settled(_) => return Err(ErrorKind::InvalidData.into()),
         };
-        self.snapshots
-            .restore_edit_rollback(&backup.directory, &backup.tree, &backup.paths)
-            .await?;
+        if let Some(tree) = &backup.tree {
+            self.snapshots
+                .restore_edit_rollback(&backup.directory, tree, &backup.paths)
+                .await?;
+        }
         let restored = self
             .mutate_during_edit(id, move |folder| {
                 write_messages(folder, backup.rows)?;
@@ -199,34 +212,43 @@ impl SessionStore {
             ));
         }
         let _pin = self.snapshots.pin(&directory).await?;
-        if !self.edit_available(id, message, false).await? {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "The files from before that message are no longer available.",
-            ));
-        }
-        let status = self.revert_status(id, message).await?;
-        if status["canRestoreFiles"] != true {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "The files from before that message are no longer available.",
-            ));
-        }
-        let paths: Vec<String> = serde_json::from_value(status["paths"].clone())?;
-        let agent = self.snapshot_agent(id).await?;
-        let marks = notes(&agent);
-        let mark = marks.get(message).ok_or(ErrorKind::NotFound)?;
-        let before = mark.before.as_deref().ok_or(ErrorKind::NotFound)?;
-        let now = self
-            .snapshots
-            .take(&directory)
-            .await?
-            .ok_or_else(|| io::Error::other("Couldn't keep the current files."))?;
-        self.snapshots
-            .check_edit_paths(&directory, &now, &paths)
-            .await?;
+        // The files go back too where they're kept (a Git repository); elsewhere they stay.
+        let restoring = match self.edit_candidates(id, message, false).await? {
+            Some(Going::Words(editable)) if editable.contains(message) => None,
+            Some(Going::Words(_)) => {
+                return Err(io::Error::new(ErrorKind::InvalidInput, NOT_EDITABLE));
+            }
+            Some(Going::Files(directory, candidates)) => {
+                let kept = match candidates.get(message) {
+                    Some(tree) => self.snapshots.available(&directory, tree).await?,
+                    None => false,
+                };
+                if !kept {
+                    return Err(io::Error::new(ErrorKind::InvalidInput, FILES_GONE));
+                }
+                let status = self.revert_status(id, message).await?;
+                if status["canRestoreFiles"] != true {
+                    return Err(io::Error::new(ErrorKind::InvalidInput, FILES_GONE));
+                }
+                let paths: Vec<String> = serde_json::from_value(status["paths"].clone())?;
+                let marks = notes(&self.snapshot_agent(id).await?);
+                let mark = marks.get(message).ok_or(ErrorKind::NotFound)?;
+                let before = mark.before.clone().ok_or(ErrorKind::NotFound)?;
+                let now = self
+                    .snapshots
+                    .take(&directory)
+                    .await?
+                    .ok_or_else(|| io::Error::other("Couldn't keep the current files."))?;
+                self.snapshots
+                    .check_edit_paths(&directory, &now, &paths)
+                    .await?;
+                Some(FilesBack { before, at: mark.at, now, paths })
+            }
+            None => return Err(io::Error::new(ErrorKind::InvalidInput, FILES_GONE)),
+        };
         let cut = message.to_owned();
-        let backup_paths = paths.clone();
+        let backup_tree = restoring.as_ref().map(|back| back.now.clone());
+        let backup_paths = restoring.as_ref().map(|back| back.paths.clone()).unwrap_or_default();
         let backup_directory = directory.clone();
         let names = names.cloned();
         let journal = self.mutate_existing_with(id, move |folder| {
@@ -241,7 +263,7 @@ impl SessionStore {
             let mut input = input;
             carry_over(&rows[0], &mut input, names.as_ref());
             if empty(&input) { return Err(empty_edit()); }
-            let backup = Rollback { directory: backup_directory, tree: now, paths: backup_paths, agent: read_agent(folder)?, rows };
+            let backup = Rollback { directory: backup_directory, tree: backup_tree, paths: backup_paths, agent: read_agent(folder)?, rows };
             files::write_atomic(&folder.join(JOURNAL), &serde_json::to_vec(&backup)?)?;
             Ok(input)
         }).await;
@@ -262,7 +284,9 @@ impl SessionStore {
         let accepted = input.clone();
         let expected_receipt = receipt.clone();
         let result = async {
-            self.snapshots.restore(&directory, before, &paths, mark.at).await?;
+            if let Some(back) = &restoring {
+                self.snapshots.restore(&directory, &back.before, &back.paths, back.at).await?;
+            }
             let cut = message.to_owned();
             let saved = self.mutate_during_edit(id, move |folder| {
                 let mut db = open_transcript(&folder.join(TRANSCRIPT))?;
@@ -281,9 +305,23 @@ impl SessionStore {
                 marks.retain(|id, _| !removed.contains(id));
                 agent.insert("snapshots".into(), json!(marks));
                 for key in super::LEGACY { agent.remove(key); }
-                // Everything waiting after the edited message leaves too.
+                // What you had waiting after the edited message leaves too. Another agent's
+                // letter, a wake-up or a note of the box's waiting there didn't follow it: it
+                // waits on, after the new words.
+                let others: Vec<Input> = agent.get("inbox").and_then(Value::as_array).into_iter().flatten()
+                    .filter_map(|waiting| serde_json::from_value::<Input>(waiting.clone()).ok())
+                    .filter(|waiting| waiting.id != input.id && waiting.synthetic.is_none() && waiting.card_answer.is_none() && !yours(waiting))
+                    .map(|mut waiting| {
+                        waiting.held = false;
+                        waiting.send_now = false;
+                        waiting.start_state = None;
+                        waiting.steer_receipt = None;
+                        waiting
+                    })
+                    .collect();
                 for key in ["inboxHeld", "inboxInTurn", "revertNow", "revertAt", "revertFiles"] { agent.remove(key); }
-                agent.insert("inbox".into(), json!([input]));
+                let line: Vec<Input> = std::iter::once(input).chain(others).collect();
+                agent.insert("inbox".into(), json!(line));
                 agent.insert("editResendReceipt".into(), receipt);
                 files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
                 tx.commit().map_err(io::Error::other)?;
@@ -422,6 +460,13 @@ fn carry_over(original: &Value, input: &mut Input, names: Option<&EditNameLookup
             .filter_map(sent_file)
             .collect();
     }
+}
+
+/// A message waiting in line that you wrote: not another agent's letter, a wake-up or a note of
+/// the box's.
+fn yours(input: &Input) -> bool {
+    let kuvo = input.metadata.as_ref().and_then(|metadata| metadata.get("kuvo"));
+    written_by_you(&Marks::of(kuvo), &input.text)
 }
 
 fn empty(input: &Input) -> bool {
