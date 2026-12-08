@@ -114,7 +114,7 @@ const sameBytes = (a, b) => a && b && a.length === b.length && a.equals(b);
 /** The values install.sh was written with. */
 function installScript(text) {
   const value = name => new RegExp(`${name}='([^']*)'`).exec(text)?.[1];
-  const line = processor => new RegExp(`${processor}\\) processor=${processor} sum='([0-9a-f]*)' bytes='(\\d+)'`).exec(text);
+  const line = processor => new RegExp(` processor=${processor} sum='([0-9a-f]*)' bytes='(\\d+)'`).exec(text);
   return { version: value("version"), from: value("from"),
     x86_64: line("x86_64")?.slice(1), aarch64: line("aarch64")?.slice(1) };
 }

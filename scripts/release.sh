@@ -137,13 +137,27 @@ step() {
     say "✓ $name ($(( $(date +%s) - began ))s)"
 }
 
+# Whether this checkout may go on with a release built from commit $1: it's that commit, or a later one that
+# changed only the release's own scripts and docs (a fix to a check needn't build hours again). What's built
+# is $1's either way, and carries $1.
+goes_on_from() {
+    local built=$1 head changed
+    head=$(git rev-parse HEAD)
+    [[ "$head" != "$built" ]] || return 0
+    git merge-base --is-ancestor "$built" "$head" 2>/dev/null || return 1
+    changed=$(git diff --name-only "$built" "$head" | grep -v -E '^(scripts/release\.sh|scripts/release-check\.mjs|docs/.*)$' || true)
+    [[ -z "$changed" ]] || return 1
+    say "Going on with the release scripts of $head; what's built is $built's."
+}
+
 start() {
     [[ -z "$(git status --porcelain --untracked-files=no)" ]] || die "this checkout has changes not committed: a release is built from one commit."
     COMMIT=$(git rev-parse HEAD)
     mkdir -p "$R/done" "$R/tmp"
     if [[ -f "$R/meta.json" ]]; then
-        [[ "$(json "$R/meta.json" commit)" == "$COMMIT" ]] ||
-            die "$R was started from $(json "$R/meta.json" commit), not $COMMIT: go on from that commit, or delete the folder to start again."
+        goes_on_from "$(json "$R/meta.json" commit)" ||
+            die "$R was started from $(json "$R/meta.json" commit), and this checkout ($COMMIT) changed more than the release scripts since: go on from that commit, or delete the folder to start again."
+        COMMIT=$(json "$R/meta.json" commit)
     else
         local bridge=${BRIDGE:-$(ls -d "$BUILD_HOME"/rust-release/*/bridge 2>/dev/null | sort -V | tail -n 1)}
         [[ -n "$bridge" && -f "$bridge/boxes.json" ]] || die "no stored signed bridge: give BRIDGE (a folder with its boxes.json and pack)."
@@ -330,7 +344,7 @@ sign() {
     [[ -f "$R/meta.json" ]] || die "nothing of $VERSION is built yet: scripts/release.sh build $VERSION first."
     COMMIT=$(json "$R/meta.json" commit)
     APP_ID=$(json "$R/meta.json" appId)
-    [[ "$(git rev-parse HEAD)" == "$COMMIT" && -z "$(git status --porcelain --untracked-files=no)" ]] ||
+    [[ -z "$(git status --porcelain --untracked-files=no)" ]] && goes_on_from "$COMMIT" ||
         die "sign from the commit $VERSION is built from ($COMMIT), with no changes."
     /usr/bin/shlock -f "$R/sign.lock" -p $$ || die "it's being signed already."
     trap 'rm -f "$R/sign.lock"' EXIT
