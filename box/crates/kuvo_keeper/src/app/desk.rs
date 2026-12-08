@@ -208,6 +208,9 @@ impl Desk {
     /// this updates the app where it is. Some: that's all for now.
     #[cfg(target_os = "macos")]
     fn mac_first(&mut self) -> Option<Round> {
+        // COMPAT(0.7 sparkle): an app that carries Sparkle updates with it where this doesn't update it, and
+        // is left to it until it opens with this updater. Goes on the user's word, once no 0.7 Mac is
+        // expected to update.
         use kuvo_installed_app::mac::{Says, Spot};
         let alone = |view: View| Some(Round { next: None, prepare: None, view });
         match self.app().adopt() {
@@ -243,6 +246,10 @@ impl Desk {
         let (Some(want), Some(at)) = (self.app().current(), self.app().bundle_info().map(|info| info.version)) else { return next };
         if want == at || self.app().spot() != kuvo_installed_app::mac::Spot::Writable || self.blocked.as_ref() == Some(&want) {
             return next;
+        }
+        // (The app's own program is bringing it back, and puts it in place itself.)
+        if self.app().restarting() {
+            return Some(next.map_or(SOON, |next| next.min(SOON)));
         }
         if !self.app().running().is_empty() {
             // (Its notes say when it closes; this looks again where it went without a word.)

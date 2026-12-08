@@ -172,6 +172,10 @@ impl App {
     /// Whether the app is there at all.
     pub fn adopt(&self) -> io::Result<bool> {
         let Some(info) = self.bundle_info() else { return Ok(false) };
+        // (A build to try, put where a release was, is never put another version in place of.)
+        if !self.bundle().is_some_and(|bundle| updates_itself(&bundle)) {
+            return Ok(false);
+        }
         fs::create_dir_all(self.versions())?;
         self.name_kept_bundles()?;
         let placed = self.placed();
@@ -207,9 +211,26 @@ impl App {
     pub(crate) fn mac_running(&self) -> Vec<(u32, PathBuf)> {
         let bundle = self.bundle().map(|bundle| bundle.canonicalize().unwrap_or(bundle));
         let versions = self.versions().canonicalize().unwrap_or_else(|_| self.versions());
-        let helper: Option<u32> = fs::read_to_string(self.folder.join(HELPER)).ok().and_then(|text| text.trim().parse().ok());
+        let ours = |program: &Path| bundle.as_ref().is_some_and(|bundle| program.starts_with(bundle.join("Contents/MacOS"))) || program.starts_with(&versions);
         let mine = std::process::id();
-        all_processes().into_iter().filter(|(id, program)| *id != mine && Some(*id) != helper && (bundle.as_ref().is_some_and(|bundle| program.starts_with(bundle.join("Contents/MacOS"))) || program.starts_with(&versions))).collect()
+        let helper = self.helper();
+        all_processes().into_iter().filter(|(id, program)| *id != mine && Some(*id) != helper && ours(program)).collect()
+    }
+
+    /// The app's own program that brings it back as it restarts, where it runs: noted by its number, which
+    /// counts only while that process still runs the app's program (it's the one before's after a swap).
+    fn helper(&self) -> Option<u32> {
+        let id: u32 = fs::read_to_string(self.folder.join(HELPER)).ok()?.trim().parse().ok()?;
+        let bundle = self.bundle().map(|bundle| bundle.canonicalize().unwrap_or(bundle));
+        let versions = self.versions().canonicalize().unwrap_or_else(|_| self.versions());
+        let program = program_of(id)?;
+        (bundle.is_some_and(|bundle| program.starts_with(bundle.join("Contents/MacOS"))) || program.starts_with(&versions)).then_some(id)
+    }
+
+    /// Whether the app's own program is bringing it back now: it puts the version that's chosen in place
+    /// itself, and the updater leaves that to it.
+    pub fn restarting(&self) -> bool {
+        self.helper().is_some()
     }
 
     /// Where the bundle is, as far as putting a version there goes.
@@ -232,8 +253,8 @@ impl App {
         if info.version == want {
             return Ok(true);
         }
-        // (Never over what this didn't put there: it's taken as what opens instead.)
-        if !self.placed().contains(&info.version) || !self.mac_running().is_empty() {
+        // (Never over what this didn't put there, or a build to try: it's taken as what opens instead.)
+        if !self.placed().contains(&info.version) || !updates_itself(&bundle) || !self.mac_running().is_empty() {
             return Ok(false);
         }
         let new = self.kept_bundle(&want);
@@ -270,7 +291,13 @@ pub fn spot(bundle: &Path, versions: &Path) -> Spot {
     if fs::metadata(parent).ok().zip(near).is_none_or(|(there, here)| there.dev() != here.dev()) {
         return Spot::Not("Kuvo is on another disk than your home folder, so it can’t update itself. Move it to Applications.".into());
     }
-    if writable(parent) && writable(bundle) { Spot::Writable } else { Spot::Administrator }
+    match (writable(parent), writable(bundle)) {
+        (true, true) => Spot::Writable,
+        // (Only where the account can't change the folder either: else it could put another bundle there,
+        // or rename what an administrator keeps, between the question and what's run.)
+        (false, _) => Spot::Administrator,
+        (true, false) => Spot::Not("Kuvo was put in Applications by another account, so it can’t update itself from this one. Update it from that account, or move it to Applications from this one.".into()),
+    }
 }
 
 // MARK: What the updater says to the app
@@ -302,12 +329,15 @@ impl App {
         let says = Says { updates: flag("updates"), administrator: flag("administrator"), process };
         // (Still Kuvo's updater, from Kuvo's own folder: its number may be another program's by now.)
         let home = self.folder.parent()?.canonicalize().ok()?;
-        program_of(says.process).is_some_and(|program| program.starts_with(&home)).then_some(says)
+        let updater = |program: &Path| program.starts_with(&home) && program.file_name().is_some_and(|name| name == "kuvo-box" || name == "kuvo-keeper");
+        program_of(says.process).is_some_and(|program| updater(&program)).then_some(says)
     }
 
     /// The app that opened last updates with Sparkle (the versions that carry it still, until each Mac's own
     /// updater does it), or not: nothing then puts another version where it is, so the two never meet.
     pub fn note_sparkle(&self, sparkle: bool) -> io::Result<()> {
+        // COMPAT(0.7 sparkle): the app that opened last updates with Sparkle, so its updater leaves it alone.
+        // Goes on the user's word, once no 0.7 Mac is expected to update.
         if sparkle {
             write_whole(&self.folder.join(SPARKLE), "")
         } else {
@@ -463,63 +493,93 @@ pub fn put_in_place_as_admin(arguments: &[String]) -> i32 {
     // (Only this very app's: the program that runs is its own, from the bundle the account can't change.)
     let own = std::env::current_exe().ok().and_then(|own| Some(own.parent()?.parent()?.parent()?.to_owned())).and_then(|own| Info::of(&own));
     let Some(first) = Info::of(&bundle).filter(|info| (info.version == *have || info.version == *want) && own.as_ref().is_some_and(|own| own.id == info.id)) else { return 2 };
-    let Some(parent) = bundle.parent() else { return 2 };
-    let kept = parent.join(KEPT);
-    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
-    // (Made by whoever runs this, an administrator, and only them.)
     // SAFETY: a plain call.
     let me = unsafe { libc::geteuid() };
+    // (Never where the app in place isn't signed by a team: then nothing says a bundle is Kuvo's. Only a
+    // test runs this as an account of its own.)
+    if me == 0 && team(&bundle).is_none() {
+        eprintln!("Kuvo in place isn’t signed by a team, so no other version is put there as an administrator.");
+        return 2;
+    }
+    let Some(parent) = bundle.parent() else { return 2 };
+    let kept = parent.join(KEPT);
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+    // (Made by whoever runs this, an administrator, and only they write there; the account reads it, as
+    // its updater looks there for the version to go back to.)
     if fs::symlink_metadata(&kept).is_ok_and(|there| !there.is_dir() || there.uid() != me) {
         return 2;
     }
-    if !kept.exists() && fs::DirBuilder::new().mode(0o700).create(&kept).is_err() {
+    if !kept.exists() && fs::DirBuilder::new().mode(0o755).create(&kept).is_err() {
         return 1;
     }
-    let owner = fs::metadata(&bundle).map(|there| (there.uid(), there.gid())).unwrap_or((0, 0));
+    if fs::set_permissions(&kept, fs::Permissions::from_mode(0o755)).is_err() || name_kept(&kept).is_err() {
+        return 1;
+    }
     let began = Instant::now();
     loop {
         let Some(at) = Info::of(&bundle).map(|info| info.version) else { return 1 };
         let chosen = app.current().filter(|chosen| chosen == have || chosen == want);
         if chosen.as_ref() == Some(&at) && app.previous().is_none() {
-            break;
+            // It's decided, and in place: what was kept for it goes.
+            let _ = fs::remove_dir_all(&kept);
+            return 0;
         }
+        // (No lock of the account's is taken: nothing of an administrator's is left in its folder. Its
+        // updater leaves the swap to this while the app's own program brings it back.)
         if let Some(chosen) = chosen.filter(|chosen| *chosen != at)
             && app.mac_running().is_empty()
-            && let Ok(Some(_lock)) = app.lock(Duration::from_secs(5))
-            && Info::of(&bundle).is_some_and(|info| info.version == at)
-            && let Err(error) = swap_as_admin(&app, &bundle, &kept, (&at, &chosen), &first, owner)
+            && let Err(error) = swap_as_admin(&app, &bundle, &kept, (&at, &chosen), &first, me)
         {
+            // (What's kept stays: it may be the version to go back to.)
             eprintln!("Kuvo {chosen} couldn’t be put in place: {error}");
-            break;
+            return 1;
         }
         if began.elapsed() > DECIDES {
             return 0;
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    let _ = fs::remove_dir_all(&kept);
-    0
 }
 
-fn swap_as_admin(app: &App, bundle: &Path, kept: &Path, (at, chosen): (&str, &str), first: &Info, owner: (u32, u32)) -> io::Result<()> {
+/// Each of the versions an administrator keeps named after the bundle in it (a power cut between a swap and
+/// its rename leaves the one that was in place under the other's name), and nothing else there.
+fn name_kept(kept: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(kept)?.flatten() {
+        let folder = entry.path();
+        let name = folder.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_owned();
+        match Info::of(&folder) {
+            Some(info) if name != format!("v_{}", info.version) && !name.ends_with(".next") => {
+                let right = kept.join(format!("v_{}", info.version));
+                if right.exists() { fs::remove_dir_all(&folder)? } else { fs::rename(&folder, &right)? }
+            }
+            Some(_) if !name.ends_with(".next") => {}
+            _ => fs::remove_dir_all(&folder)?,
+        }
+    }
+    Ok(())
+}
+
+fn swap_as_admin(app: &App, bundle: &Path, kept: &Path, (at, chosen): (&str, &str), first: &Info, me: u32) -> io::Result<()> {
     let ready = kept.join(format!("v_{chosen}"));
     if Info::of(&ready).is_none_or(|info| info.version != chosen) {
-        // (From the account's folder: copied here first, where the account can't change it, and only then
-        // checked against the one that's in place.)
+        // (From the account's folder: copied here first, where the account can't change it, without what
+        // would let it change it after (ACLs, write for others, setuid), and only then checked against the
+        // one in place.)
         let next = kept.join(format!("v_{chosen}.next"));
         let _ = fs::remove_dir_all(&next);
         let _ = fs::remove_dir_all(&ready);
-        let status = std::process::Command::new("/usr/bin/ditto").arg(app.kept_bundle(chosen)).arg(&next).status()?;
-        if !status.success() {
-            return Err(io::Error::other("it couldn’t be copied"));
-        }
+        let run = |tool: &str, arguments: &[&std::ffi::OsStr]| -> io::Result<()> {
+            let done = std::process::Command::new(tool).args(arguments).status()?;
+            if done.success() { Ok(()) } else { Err(io::Error::other(format!("{tool} failed"))) }
+        };
+        run("/usr/bin/ditto", &["--noacl".as_ref(), "--noqtn".as_ref(), app.kept_bundle(chosen).as_os_str(), next.as_os_str()])?;
+        run("/usr/sbin/chown", &["-R".as_ref(), format!("{me}:{}", if me == 0 { 0 } else { unsafe_getegid() }).as_ref(), next.as_os_str()])?;
+        run("/bin/chmod", &["-R".as_ref(), "-N".as_ref(), next.as_os_str()])?;
+        run("/bin/chmod", &["-R".as_ref(), "u-s,g-s,go-w".as_ref(), next.as_os_str()])?;
         Info::of(&next).filter(|info| info.version == chosen && info.id == first.id).ok_or_else(|| io::Error::other("it isn’t that version of Kuvo"))?;
         verify(&next, bundle).map_err(io::Error::other)?;
-        let status = std::process::Command::new("/usr/sbin/chown").arg("-R").arg(format!("{}:{}", owner.0, owner.1)).arg(&next).status()?;
-        if !status.success() {
-            return Err(io::Error::other("its owner couldn’t be set"));
-        }
         fs::rename(&next, &ready)?;
+        sync(kept);
     }
     swap(bundle, &ready)?;
     fs::rename(&ready, kept.join(format!("v_{at}")))?;
@@ -528,10 +588,22 @@ fn swap_as_admin(app: &App, bundle: &Path, kept: &Path, (at, chosen): (&str, &st
     Ok(())
 }
 
+fn unsafe_getegid() -> u32 {
+    // SAFETY: a plain call.
+    unsafe { libc::getegid() }
+}
+
+/// The team a bundle is signed by; none where it's signed ad hoc, or not at all.
+fn team(bundle: &Path) -> Option<String> {
+    let shown = std::process::Command::new("/usr/bin/codesign").arg("-dv").arg(bundle).output().ok()?;
+    String::from_utf8_lossy(&shown.stderr).lines().find_map(|line| line.strip_prefix("TeamIdentifier=").map(str::to_owned)).filter(|team| team != "not set" && team.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+}
+
 // MARK: Checking a version
 
 /// Whether `new` may take `old`'s place: whole, as its signature says, Kuvo with the same ID, signed as `old`
-/// is (by the same team, where it's signed by one), notarized where `old` is, and made for this Mac. Why not,
+/// is (by the same team, where it's signed by one), and made for this macOS. (That it's Kuvo's release is the
+/// signed manifest's, checked before.) Why not,
 /// in a sentence.
 pub fn verify(new: &Path, old: &Path) -> Result<(), String> {
     let bad = || "Kuvo’s new version isn’t signed as Kuvo is, so it wasn’t used.".to_owned();
@@ -544,19 +616,10 @@ pub fn verify(new: &Path, old: &Path) -> Result<(), String> {
     if !checked.status.success() {
         return Err(bad());
     }
-    let shown = codesign(&["-dv", &old.to_string_lossy()]).map_err(|_| bad())?;
-    let team = String::from_utf8_lossy(&shown.stderr).lines().find_map(|line| line.strip_prefix("TeamIdentifier=").map(str::to_owned)).filter(|team| team != "not set");
-    if let Some(team) = team {
-        if !team.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
-            return Err(bad());
-        }
+    if let Some(team) = team(old) {
         let requirement = format!("-R=anchor apple generic and certificate leaf[subject.OU] = \"{team}\" and identifier \"{}\"", info.id);
         if !codesign(&["--verify", &requirement, &new.to_string_lossy()]).is_ok_and(|done| done.status.success()) {
             return Err(bad());
-        }
-        let assessed = |bundle: &Path| std::process::Command::new("/usr/sbin/spctl").args(["--assess", "--type", "execute"]).arg(bundle).output().is_ok_and(|done| done.status.success());
-        if assessed(old) && !assessed(new) {
-            return Err("Kuvo’s new version isn’t notarized by Apple, so it wasn’t used.".into());
         }
     }
     if let Some(minimum) = &info.minimum
@@ -686,6 +749,8 @@ mod tests {
 	<string>0.8.1</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
+	<key>KuvoUpdates</key>
+	<true/>
 </dict></plist>"#;
 
     fn bundle(folder: &Path, plist: &str) -> PathBuf {
@@ -711,6 +776,53 @@ mod tests {
         assert!(older("15.7", "26.0") && !older("26.0", "26") && !older("26.1", "26.0"));
     }
 
+    /// An administrator is asked only where the account can't change the folder the app is in; an app another
+    /// account put in a folder this one can change isn't updated from it.
+    #[test]
+    fn an_administrator_is_asked_only_where_the_apps_folder_is_closed_to_the_account() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = tempfile::tempdir().unwrap();
+        let versions = scratch.path().join("app/versions");
+        fs::create_dir_all(&versions).unwrap();
+        let there = bundle(&scratch.path().join("Applications"), PLIST);
+        let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(spot(&there, &versions), Spot::Writable);
+        mode(&there, 0o555);
+        assert!(matches!(spot(&there, &versions), Spot::Not(why) if why.contains("another account")));
+        mode(there.parent().unwrap(), 0o555);
+        assert_eq!(spot(&there, &versions), Spot::Administrator);
+        mode(there.parent().unwrap(), 0o755);
+        mode(&there, 0o755);
+        assert!(matches!(spot(Path::new("/private/var/folders/x/AppTranslocation/y/Kuvo.app"), &versions), Spot::Not(_)));
+    }
+
+    /// What an administrator keeps is named after what's in it, after a power cut between a swap and its
+    /// rename; what isn't a bundle goes.
+    #[test]
+    fn an_administrators_kept_versions_are_named_after_what_they_hold() {
+        let scratch = tempfile::tempdir().unwrap();
+        let kept = scratch.path().join(KEPT);
+        let one = bundle(&kept.join("v_0.8.1"), PLIST);
+        fs::rename(&one, kept.join("x")).unwrap();
+        fs::remove_dir_all(kept.join("v_0.8.1")).unwrap();
+        fs::rename(kept.join("x"), kept.join("v_0.8.2")).unwrap();
+        fs::create_dir_all(kept.join("junk")).unwrap();
+        name_kept(&kept).unwrap();
+        let names: Vec<_> = fs::read_dir(&kept).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        assert_eq!(names, ["v_0.8.1"]);
+    }
+
+    /// A build to try, put where the app was, is never replaced.
+    #[test]
+    fn a_build_that_doesnt_update_itself_is_never_replaced() {
+        let scratch = tempfile::tempdir().unwrap();
+        let app = App::mac(scratch.path().join("app"));
+        let there = bundle(&scratch.path().join("Applications"), &PLIST.replace("<key>KuvoUpdates</key>", "<key>Other</key>"));
+        app.note_bundle(&there).unwrap();
+        assert!(!app.adopt().unwrap());
+        assert_eq!(app.current(), None);
+    }
+
     /// The app goes with the updater only where it's Kuvo's, from Kuvo's own folder, and runs: never on a
     /// number another program has by now, so Sparkle stays where the updater is gone.
     #[test]
@@ -727,7 +839,7 @@ mod tests {
         let _ = fs::remove_dir_all(ours.folder());
         fs::create_dir_all(ours.folder()).unwrap();
         fs::write(ours.folder().join(UPDATER), text).unwrap();
-        assert_eq!(ours.says(), Some(Says { updates: true, administrator: true, process: std::process::id() }));
+        assert_eq!(ours.says(), None, "a program from Kuvo's folder that isn't its updater");
         fs::remove_dir_all(ours.folder()).unwrap();
     }
 

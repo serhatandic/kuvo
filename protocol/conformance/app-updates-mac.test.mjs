@@ -48,6 +48,7 @@ function bundle(pc, version, opens = "stays", folder = pc.made) {
 	<key>CFBundleShortVersionString</key><string>${version}</string>
 	<key>LSMinimumSystemVersion</key><string>${opens === "future" ? "99.0" : "13.0"}</string>
 	<key>LSUIElement</key><true/>
+	<key>KuvoUpdates</key><true/>
 </dict></plist>
 `);
   write(path.join(app, "Contents/MacOS/kuvo"), fs.readFileSync(process.env.KUVO_CONFORMANCE_APP_BIN), { mode: 0o755 });
@@ -59,12 +60,12 @@ function bundle(pc, version, opens = "stays", folder = pc.made) {
 }
 
 /** A Mac's computer: its Kuvo runs 0.8.0, and the app of `version` is in its Applications folder. */
-async function macComputer(t, { version = "0.8.0", opens = "stays", admin: needsAdmin = false } = {}) {
+async function macComputer(t, { version = "0.8.0", opens = "stays", admin: needsAdmin = false, env = {} } = {}) {
   const id = `run.kuvo.code.updatetest${process.pid}${Math.floor(Math.random() * 1e6)}`;
   // (Registered before the bench's own, which takes the home away: it runs first.)
   let cleanUp = async () => {};
   t.after(() => cleanUp());
-  const pc = await computer(t, { app: null, env: { KUVO_TEST_APP_PROVES: "6000" } });
+  const pc = await computer(t, { app: null, env: { KUVO_TEST_APP_PROVES: "6000", ...env } });
   // (Set before the keeper reads it: it's started again with it.)
   await pc.powerGoes();
   const appFolder = path.join(pc.home, "app");
@@ -278,11 +279,14 @@ test("a new version that opens and never says so is ended and put back", { skip,
 
 for (const step of ["unpacked", "in its place", "before the switch", "after the switch", "before it's put in place", "after it's put in place", "before it stays", "after it stays"]) {
   test(`the power goes ${step}: the Mac's app is whole, opens, and the update goes on`, { skip, timeout: 300000 }, async t => {
-    const pc = await macComputer(t);
+    // (The app's part begins well after the updater does, so the cut is in it, and never in the box's own trial.)
+    const pc = await macComputer(t, { env: { KUVO_TEST_APP_SETTLES: "30000" } });
     pc.offerMac("0.8.1");
     write(path.join(pc.run, "test-app-cut"), step);
     pc.look();
-    await pc.on("0.8.1");
+    // Kuvo updates itself first, and the app only then: each waited for on its own (as on Windows and Linux).
+    const updated = () => { try { const last = readJSON(path.join(pc.run, "update.json")).last; return last?.result === "updated" && last.to === "0.8.1"; } catch { return false; } };
+    await until(updated, () => `Kuvo should update itself to 0.8.1 first\n${pc.log()}`, 120000);
     const late = ["before it stays", "after it stays"].includes(step);
     if (late) {
       await until(() => pc.at() === "0.8.1", () => `0.8.1 should be put in place\n${pc.log()}`, 90000);
@@ -377,6 +381,24 @@ test("where only an administrator may change the Mac's app, a version that doesn
   await until(() => pc.read("current") === "v_0.8.0" && pc.at() === "0.8.0" && pc.read("open")?.startsWith("0.8.0 ") && pc.opened().pid !== old.pid, () => `0.8.0 should be back\n${pc.log()}`, 150000);
   await until(() => !fs.existsSync(path.join(pc.applications, ".kuvo-update")), () => `what the administrator kept should go\n${pc.log()}`, 30000);
   if (!REAL_ADMIN) fs.chmodSync(pc.applications, 0o755);
+});
+
+test("a Mac app put by another account where this one may change the folder isn't updated from this account, and says why", { skip: skip || REAL_ADMIN && "not with a real administrator", timeout: 300000 }, async t => {
+  const pc = await macComputer(t);
+  const old = await pc.open();
+  // (Its folders read-only to this account, in a folder it may change: as another account's install.)
+  const contents = ["", "Contents", "Contents/MacOS", "Contents/Resources"].map(part => path.join(pc.app, part));
+  for (const folder of contents.reverse()) fs.chmodSync(folder, 0o555);
+  t.after(() => { for (const folder of contents.reverse()) try { fs.chmodSync(folder, 0o755); } catch {} });
+  pc.offerMac("0.8.1");
+  pc.look();
+  const box = await pc.on("0.8.1");
+  await until(async () => /another account/.test((await pc.app_(box))?.said ?? ""), () => `it should say why\n${pc.log()}`, 60000);
+  assert.ok(pc.read("updater.json")?.includes('"updates":false'), "Sparkle updates it while Macs cross over");
+  pc.ask(old, "close");
+  await pc.gone(old);
+  assert.equal(pc.at(), "0.8.0");
+  for (const folder of contents.reverse()) fs.chmodSync(folder, 0o755);
 });
 
 test("a new version not signed as the app is, or for a newer macOS, isn't used", { skip, timeout: 300000 }, async t => {

@@ -248,6 +248,8 @@ pub fn start(cx: &mut App) -> Entity<Updates> {
     #[cfg(target_os = "macos")]
     {
         let (tell, changes) = async_channel::unbounded();
+        // COMPAT(0.7 sparkle): Sparkle where its Mac's updater doesn't update the app. Goes on the user's word,
+        // once no 0.7 Mac is expected to update.
         // Its computer's Kuvo updates it, as on Windows and Linux, where that Kuvo's updater runs and says it
         // does it where the app is. Where it doesn't (it isn't running, is from before this, or can't put a
         // version there), Sparkle still does, and the updater leaves the app to it until it opens again.
