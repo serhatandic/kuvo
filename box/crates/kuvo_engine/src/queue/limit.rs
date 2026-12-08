@@ -106,8 +106,30 @@ impl LimitStop {
         if self.resets_at.is_some() || self.pays || self.releasing {
             return None;
         }
+        self.floor()
+    }
+
+    /// The soonest anything goes by itself on what Kuvo reads of the account (Usage), however
+    /// sure it is: a quarter of an hour after it stopped, then less often with each try that ended
+    /// at the limit again. What failed at a limit is never sent again at once (#5749).
+    pub(super) fn floor(&self) -> Option<u64> {
         let minutes = CHECKS[(self.tries as usize).min(CHECKS.len() - 1)];
         Some(self.stopped_at?.saturating_add(minutes * 60_000))
+    }
+
+    /// The stop as it's kept: a reset that isn't after it isn't one, and after a try Kuvo made by
+    /// itself that ended at the limit again, its reset is no sooner than its `floor`. So a limit
+    /// that says it resets at once, again and again, is tried less and less often (#5749).
+    pub(super) fn settle(&mut self) {
+        let Some(stopped) = self.stopped_at else { return };
+        if self.resets_at.is_some_and(|reset| reset <= stopped) {
+            self.resets_at = None;
+        }
+        if self.tries > 0
+            && let (Some(reset), Some(floor)) = (self.resets_at, self.floor())
+        {
+            self.resets_at = Some(reset.max(floor));
+        }
     }
 }
 
@@ -239,11 +261,15 @@ pub(super) async fn describe(engine: &Engine, session: &str, stop: &mut LimitSto
     stop.model = Some(context.model);
 }
 
+/// Whether the oldest of what waits in the box waited longer than `OLD`: it isn't sent by itself.
+pub(super) fn waited_too_long(saved: &super::Queue, now: u64) -> bool {
+    saved.waiting.iter().map(|row| row.at).filter(|at| *at > 0).min().is_some_and(|at| now.saturating_sub(at) > OLD)
+}
+
 /// Why what waits shouldn't go by itself now: its conversation's folder is gone, or the oldest
 /// waited too long.
 async fn held_back(engine: &Engine, session: &str, saved: &super::Queue) -> Option<super::WaitReason> {
-    let now = disk::now();
-    if saved.waiting.iter().map(|row| row.at).filter(|at| *at > 0).min().is_some_and(|at| now.saturating_sub(at) > OLD) {
+    if waited_too_long(saved, disk::now()) {
         return Some(super::WaitReason::Old);
     }
     let folder = match engine.agent_models.as_ref() {
@@ -336,9 +362,16 @@ pub(super) fn watch(engine: Engine, stop: CancellationToken) -> tokio::task::Joi
                         if let Some(reset) = stop.resets_at.or(stop.check_at()) {
                             if reset > now { next = Some(next.map_or(reset, |at: u64| at.min(reset))); }
                         }
+                        // (What Usage says is looked at again once the floor passes, as nothing else
+                        // may change then.)
+                        let floor = stop.floor().unwrap_or(0);
+                        if floor > now && !stop.releasing {
+                            next = Some(next.map_or(floor, |at: u64| at.min(floor)));
+                        }
                         if stop.due(now) || stop.check_at().is_some_and(|at| at <= now) {
                             due.push(session);
-                        } else if let Some(reset) = plan_reset(&engine, &session, &stop).await
+                        } else if floor <= now
+                            && let Some(reset) = plan_reset(&engine, &session, &stop).await
                             && (reset <= disk::now() || stop.resets_at.is_none()) {
                             due.push(session);
                         }
@@ -383,8 +416,13 @@ pub(crate) async fn release_ready(
     let Some(stop) = &saved.limit_stop else {
         return Ok(false);
     };
-    let mut probe = None;
     if !stop.due(disk::now()) {
+        let checked = stop.check_at().is_some_and(|at| at <= disk::now());
+        // (Usage saying it's over is believed only from the floor on: what failed at a limit isn't
+        // sent again at once, #5749.)
+        if !checked && stop.floor().is_some_and(|floor| floor > disk::now()) {
+            return Ok(false);
+        }
         let evidence = plan_reset(engine, session, stop).await;
         // The advertised reset may have passed while the optional reading was being checked.
         if !stop.due(disk::now()) {
@@ -403,13 +441,14 @@ pub(crate) async fn release_ready(
                     return Ok(false);
                 }
                 Some(_) => {}
-                // (No reset known: a try at its time, counted for the next wait if it stops again.)
-                None if stop.check_at().is_some_and(|at| at <= disk::now()) => probe = Some(stop.tries.saturating_add(1)),
+                None if checked => {}
                 None => return Ok(false),
             }
         }
     }
-    release_now(engine, target, session, saved, probe, true).await
+    // (A try Kuvo makes by itself, at a reset or without one: counted, so one that ends at the
+    // limit again waits longer for the next.)
+    release_now(engine, target, session, saved, Some(stop.tries.saturating_add(1)), true).await
 }
 
 /// The box's word to an agent that stopped at its usage limit, once it reset with nothing
@@ -429,8 +468,8 @@ async fn go_on_note(engine: &Engine, target: super::Target<'_>, session: &str) -
 
 /// Called with the conversation's turn lock and move admission held: the limit is over (its reset,
 /// a try, another account or model), so what waited goes, in order, unless its folder is gone or
-/// it waited too long, when it waits for the person instead. `probe`: a try without a known reset,
-/// the count of tries so far.
+/// it waited too long, when it waits for the person instead. `probe`: a try Kuvo makes by itself,
+/// the count of its tries so far.
 pub(crate) async fn release_now(
     engine: &Engine,
     target: super::Target<'_>,

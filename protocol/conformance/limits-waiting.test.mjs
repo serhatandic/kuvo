@@ -2,7 +2,9 @@
 // conversation, not words; what's sent meanwhile waits, the person's own messages as another
 // agent's, in the order they came, and goes by itself once the limit resets, each once, also after
 // Kuvo restarts. One can be taken back, or sent now (after a change of model, say); a conversation
-// whose folder is gone, or whose messages waited over a week, gets none of them by itself.
+// whose folder is gone, or whose messages waited over a week, gets none of them by itself. What
+// failed at a limit is never sent again at once, though the limit says it reset (#5749), and a
+// queue an older Kuvo kept, its messages weeks old, sends none of them by itself.
 //
 // Real: the resident, the coding agents' turns, the queue, the letters between conversations and
 // a restart of the box. Stand-ins: Claude Code, Codex and Antigravity (the scripted programs of
@@ -30,6 +32,11 @@ const agents = {
       { type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour", resetsAt: String(Math.floor(Date.now() / 1000) + seconds), utilization: 1 } },
       result(["$UUID"], "error_during_execution"),
     ],
+    // (Its limit, with no word of when it resets.)
+    limitedNow: () => [
+      ...streams("$UUID", [{ type: "text", text: "Reading the notes." }]),
+      result(["$UUID"], "error_during_execution", { result: "Claude AI usage limit reached", errors: ["Claude AI usage limit reached"] }),
+    ],
   },
   Codex: {
     provider: codexProvider,
@@ -43,6 +50,10 @@ const agents = {
         ["error", { error, willRetry: false }],
         { end: { status: "failed", error } },
       ];
+    },
+    limitedNow: () => {
+      const error = { message: "You've hit your usage limit.", codexErrorInfo: "usageLimitExceeded" };
+      return [["error", { error, willRetry: false }], { end: { status: "failed", error } }];
     },
   },
   Antigravity: {
@@ -58,8 +69,15 @@ const agents = {
         words(`Usage Limit Reached. You have reached your current quota for this period. Your limit will reset in ${seconds} seconds.`),
       ];
     },
+    limitedNow: () => [{ end: "rate_limit" }],
   },
 };
+
+const day = 24 * 3_600_000;
+/** A queue as Kuvo Code beta.62 kept one (#5749): not paused, no stop kept, a limit it went on
+ * from days ago, and two messages from another agent that waited weeks. (Made-up words.) */
+const keptQueue = (now, rows) => ({ paused: false, held: [], resumedLimitAt: now - 5 * day, formatVersion: 1,
+  waiting: rows.map(([id, text, at]) => ({ id, text, from: "The lead", at })) });
 
 for (const [name, agent] of Object.entries(agents)) {
   describe(`${name} at its usage limit`, () => {
@@ -68,11 +86,17 @@ for (const [name, agent] of Object.entries(agents)) {
     const starter = "ses_limitLead";
     before(async () => {
       box = await agent.make();
-      for (const id of [starter, "ses_limitHolds", "ses_limitAlone", "ses_limitTaken", "ses_limitGone", "ses_limitOld"]) {
+      for (const id of [starter, "ses_limitHolds", "ses_limitAlone", "ses_limitTaken", "ses_limitGone", "ses_limitOld", "ses_limitAgain", "ses_limitKept"]) {
         folders[id] = path.join(box.home, "projects", id);
         write(path.join(folders[id], "notes.txt"), "line one\n");
         agent.seed(box, id, folders[id]);
       }
+      // (As someone who updates from beta.62 may have it.)
+      const now = Date.now();
+      const kept = [["msg_keptFirst", "From the lead: finish the drafts.", now - 18 * day], ["msg_keptSecond", "From the lead: one more for the icons.", now - 18 * day + 3_600_000]];
+      write(path.join(box.home, "run", "queues.json"), JSON.stringify({ ses_limitKept: keptQueue(now, kept) }));
+      for (const [id, text] of kept) write(path.join(box.home, "run", "waiting", `${id}.json`), JSON.stringify({ id, text, delivery: "queue", formatVersion: 1 }));
+      box.script("From the lead: finish the drafts.", agent.limitedNow());
       await box.start();
     });
     after(async () => box?.close());
@@ -210,6 +234,50 @@ for (const [name, agent] of Object.entries(agents)) {
       const now = await request(box.listener, "POST", `kuvo/sessions/${old}/queue/msg_weekOld/now`, {}, headers, 20000);
       assert.equal(now.status, 200, now.text);
       await until(async () => await told(old, "From last week.") === 1, "Send Now never sent the week-old message.", 30000, 100);
+    });
+
+    /** No sooner than a quarter of an hour after it stopped does anything go by itself, or it
+     * waits for you: what its queue says of how it goes on. */
+    const waitsAWhile = shown => {
+      const limit = shown.limit;
+      assert.ok(limit, JSON.stringify(shown));
+      if (limit.goesOn === "you") return;
+      const at = limit.resetsAt ?? limit.checkAt;
+      assert.ok(at - limit.since >= 15 * 60_000, `It goes on ${Math.round((at - limit.since) / 1000)} s after it stopped: ${JSON.stringify(limit)}`);
+    };
+
+    test("what failed at its limit isn't sent again at once, though the limit said it resets at once", { timeout: 90000 }, async () => {
+      const id = "ses_limitAgain";
+      const first = (await limit(id, 2)).limit;
+      box.script("Try the tests again.", agent.limited(2));
+      assert.deepEqual(await send(id, "msg_againTests", "Try the tests again."), { waits: true });
+      // The reset passes: it goes, once, and ends at the limit again.
+      await until(async () => await told(id, "Try the tests again.") === 1, () => `It never went at the reset.\n${box.log()}`, 30000, 100);
+      await box.idles(id, 2, "Its try never ended.");
+      const again = await until(async () => { const shown = await queue(id); return shown.limit?.since > first.since && shown; },
+        () => `It never stopped at the limit again.\n${box.log()}`, 20000, 50);
+      waitsAWhile(again);
+      assert.equal(await told(id, "Try the tests again."), 1);
+      assert.equal((await box.rows(id)).filter(row => row.type === "idle" && row.outcome === "failed").length, 2);
+    });
+
+    test("a queue an older Kuvo kept, its messages weeks old, sends none by itself, and one sent at the limit isn't sent again", { timeout: 90000 }, async () => {
+      const id = "ses_limitKept";
+      const waits = await until(async () => { const shown = await queue(id); return shown.waitsForYou && shown.items?.length === 2 && shown; },
+        () => `It never waited for the person.\n${box.log()}`, 30000, 100);
+      assert.equal(waits.waitsForYou.reason, "old");
+      assert.equal(waits.paused, true);
+      assert.deepEqual(waits.items.map(item => item.words), ["From the lead: finish the drafts.", "From the lead: one more for the icons."]);
+      assert.equal(await told(id, "From the lead"), 0);
+      // The person sends the first: it goes once, and stops at the limit, which isn't tried at once.
+      const now = await request(box.listener, "POST", `kuvo/sessions/${id}/queue/msg_keptFirst/now`, {}, headers, 20000);
+      assert.equal(now.status, 200, now.text);
+      await box.idles(id, 1, "The one sent never ended.");
+      const held = await until(async () => { const shown = await queue(id); return shown.limit && shown.items?.length === 1 && shown; }, () => `It never stopped at the limit.\n${box.log()}`, 20000, 50);
+      waitsAWhile(held);
+      assert.deepEqual(held.items.map(item => item.words), ["From the lead: one more for the icons."]);
+      assert.equal(await told(id, "From the lead: finish the drafts."), 1);
+      assert.equal(await told(id, "From the lead: one more for the icons."), 0);
     });
   });
 }
