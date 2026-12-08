@@ -118,6 +118,19 @@ async fn help_an_agent_asks_offline_about_this_release_and_setup() {
             .iter()
             .any(|section| section["page"] == "computers")
     );
+    // Asked how to add an MCP server with a key, it names Add Integration, and nothing only an
+    // older computer showed (Settings' MCP Servers, Your Servers, Add Server).
+    let answer = ask(json!({"question":"How do I add an MCP server with an API key?","platform":"mac"})).await;
+    let text = answer["content"][0]["text"].as_str().unwrap();
+    let mcp: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(
+        mcp["paths"][0]["steps"],
+        json!(["Sidebar", "Marketplace", "Integrations", "Add Integration"]),
+        "{text}"
+    );
+    for gone in ["MCP Servers", "Your Servers", "Add Server"] {
+        assert!(!text.contains(gone), "{gone}: {text}");
+    }
     assert_eq!(ask(json!({"question":""})).await["isError"], true);
     assert_eq!(
         ask(json!({"question":"How?", "platform":"invalid"})).await["isError"],

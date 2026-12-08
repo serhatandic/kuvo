@@ -410,6 +410,17 @@ impl Navigation {
             return path;
         }
         if let Some(file) = source.strip_prefix(&format!("{SETTINGS}/")) {
+            // A section the app draws elsewhere (`ELSEWHERE`) isn't drawn from the box's words with a
+            // current box: its servers' page (and its sign-in) shows only for an older one, which
+            // has no one Integrations list; skills and archived sessions are drawn by the app.
+            let own = file.trim_end_matches(".rs").replace('_', "-");
+            if self
+                .elsewhere
+                .iter()
+                .any(|gone| own == *gone || own.starts_with(&format!("{gone}-")))
+            {
+                return Vec::new();
+            }
             let id = if file == "pages.rs" {
                 match function {
                     "git" => "git",
@@ -436,6 +447,9 @@ impl Navigation {
                     self.settings(section, function == "yours")
                 } else if matches!(file, "settings/sign_in.rs") {
                     self.settings("accounts", false)
+                } else if file == "settings/mod.rs" && function == "pointer" {
+                    // (What a computer's Agents tab says is in Marketplace.)
+                    self.settings("agents", false)
                 } else if file == "settings/rows.rs"
                     && matches!(
                         function,
@@ -519,6 +533,8 @@ impl Navigation {
             ("terminal/element.rs" | "terminal/mod.rs", _) => &["Terminal"],
             ("settings/sign_in.rs", _) => &["{account}", "Sign In"],
             ("marketplace.rs", "app_sheet") => &["Apps", "{app}"],
+            // (Add Integration's own words, where the box doesn't give them.)
+            ("marketplace.rs", "default") => &["Apps"],
             ("marketplace.rs", "agent_sheet") => &["Agents", "{agent}"],
             ("marketplace.rs", "skill_sheet" | "preview_sheet") => &["Skills", "{skill}"],
             _ => &[],
@@ -563,7 +579,9 @@ impl Scanner<'_> {
         platforms: &[&str],
         keywords: Vec<String>,
     ) {
-        if label.trim().is_empty()
+        // (No path: a view a current box never shows.)
+        if path.is_empty()
+            || label.trim().is_empty()
             || !label.chars().any(char::is_alphabetic)
             || label.chars().count() > 96
             || platforms.is_empty()
@@ -599,6 +617,10 @@ impl Scanner<'_> {
         // Search words describe an action without changing the literal UI label.
         if label.starts_with("New ") {
             keywords.push("create".into());
+        }
+        // Add Integration is where an MCP server is added, by its link or its command.
+        if label == "Add Integration" {
+            keywords.push("mcp server custom tools api key token header".into());
         }
         if self.source.ends_with("/settings/new_sessions.rs") {
             keywords.push("new sessions start default".into());
@@ -749,6 +771,12 @@ impl Scanner<'_> {
                     _ => {}
                 }
             }
+            // Skills' own Recently Deleted and Other Places, which name no id of their own.
+            if parts.iter().any(|part| {
+                matches!(part, TokenTree::Literal(key) if matches!(key.to_string().as_str(), "\"places\"" | "\"deleted\""))
+            }) {
+                self.section = Some("Skills".into());
+            }
         }
         for (i, part) in parts.iter().enumerate() {
             if let TokenTree::Group(group) = part {
@@ -824,6 +852,40 @@ fn automatic(condition: &Expr) -> Option<bool> {
         _ => None,
     }
 }
+/// Which of an `if`'s branches a current box can show in Marketplace (then, else), where its
+/// condition is whether the box lists integrations as one (`chips`, `integrations()`) or has Your
+/// Servers open (`servers_open()`, only for an older one). Another part joined by `&&` leaves the
+/// else branch for the rest.
+fn current_box(condition: &Expr) -> Option<(bool, bool)> {
+    fn newer(e: &Expr) -> Option<bool> {
+        match e {
+            Expr::Unary(not) if matches!(not.op, syn::UnOp::Not(_)) => newer(&not.expr).map(|b| !b),
+            Expr::Paren(p) => newer(&p.expr),
+            Expr::Let(l) => newer(&l.expr),
+            Expr::Path(p) if p.path.is_ident("chips") => Some(true),
+            Expr::MethodCall(m) => match m.method.to_string().as_str() {
+                "integrations" => Some(true),
+                "servers_open" => Some(false),
+                _ => m
+                    .args
+                    .iter()
+                    .find_map(|arg| match arg {
+                        Expr::Closure(c) => newer(&c.body),
+                        other => newer(other),
+                    })
+                    .or_else(|| newer(&m.receiver)),
+            },
+            _ => None,
+        }
+    }
+    match condition {
+        Expr::Binary(both) if matches!(both.op, syn::BinOp::And(_)) => {
+            newer(&both.left).or_else(|| newer(&both.right)).map(|then| (then, true))
+        }
+        other => newer(other).map(|then| (then, !then)),
+    }
+}
+
 fn cfg_condition(e: &Expr) -> Option<Meta> {
     let Expr::Macro(m) = e else { return None };
     if !m.mac.path.is_ident("cfg") {
@@ -941,6 +1003,19 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             && let Some(label) = lit(e)
         {
             self.emit(label, "section", e.span());
+        }
+        // Marketplace drawn for an older box (no one Integrations list: Your Servers, its own
+        // header) is out of the map: every computer runs its own current Kuvo.
+        if self.source.ends_with("/marketplace.rs")
+            && let Some((then, otherwise)) = current_box(&node.cond)
+        {
+            if then {
+                self.visit_block(&node.then_branch);
+            }
+            if otherwise && let Some((_, other)) = &node.else_branch {
+                self.visit_expr(other);
+            }
+            return;
         }
         if let Some(cfg) = cfg_condition(&node.cond) {
             let old = self.platforms.clone();

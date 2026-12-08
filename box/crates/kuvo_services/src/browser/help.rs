@@ -305,3 +305,95 @@ pub(super) async fn answer(server: &ToolServer, args: &Value, cancel: Cancellati
     });
     super::tools::text(result.to_string(), false)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::corpus;
+
+    /// The ways to somewhere a guide page names: `**A › B**`, bold steps joined by ` › `, and
+    /// "**Settings**, pick the computer, then **B**" (the computer is `{computer}`).
+    fn guide_paths(markdown: &str) -> Vec<Vec<String>> {
+        let mut paths = Vec::new();
+        for line in markdown.lines() {
+            let mut path: Vec<String> = Vec::new();
+            let mut rest = line;
+            let mut first = true;
+            while let Some(start) = rest.find("**") {
+                let between = &rest[..start];
+                let Some(end) = rest[start + 2..].find("**") else { break };
+                let bold = &rest[start + 2..start + 2 + end];
+                let steps = bold.split('›').map(|step| step.trim().to_owned()).filter(|step| !step.is_empty());
+                let joined = between.trim() == "›" || between.trim_end().ends_with(" ›") || bold.trim_start().starts_with('›');
+                let computer = matches!(between.trim(), ", pick the computer, then" | ", pick a computer, then");
+                if !first && (joined || computer) {
+                    if computer {
+                        path.push("{computer}".into());
+                    }
+                } else {
+                    if path.len() > 1 {
+                        paths.push(std::mem::take(&mut path));
+                    }
+                    path.clear();
+                }
+                path.extend(steps);
+                first = false;
+                rest = &rest[start + 2 + end + 2..];
+            }
+            if path.len() > 1 {
+                paths.push(path);
+            }
+        }
+        paths
+    }
+
+    /// Whether the map has `wanted` as steps in a row, the computer picked on the way where the
+    /// guide doesn't name it.
+    fn mapped(map: &[Vec<String>], wanted: &[String]) -> bool {
+        map.iter().any(|path| {
+            let steps: Vec<&String> = path.iter().filter(|step| *step != "Sidebar").collect();
+            (0..steps.len()).any(|from| {
+                let mut at = from;
+                wanted.iter().all(|want| {
+                    if at < steps.len() && *want != "{computer}" && steps[at] == "{computer}" {
+                        at += 1;
+                    }
+                    let found = at < steps.len() && steps[at] == want;
+                    at += 1;
+                    found
+                })
+            })
+        })
+    }
+
+    #[test]
+    fn every_way_a_guide_page_names_is_in_the_app() {
+        let (map, docs) = corpus();
+        let map: Vec<Vec<String>> = map.entries.iter().map(|entry| entry.path.clone()).collect();
+        let mut named = 0;
+        let mut missing = Vec::new();
+        for doc in docs {
+            for path in guide_paths(&doc.markdown) {
+                named += 1;
+                if !mapped(&map, &path) {
+                    missing.push(format!("{}: {}", doc.page, path.join(" › ")));
+                }
+            }
+        }
+        assert!(named > 10, "the guide's ways somewhere weren't read");
+        assert!(missing.is_empty(), "guide pages name places the app doesn't have:\n{}", missing.join("\n"));
+    }
+
+    #[test]
+    fn a_guide_path_is_read_as_written() {
+        let read = guide_paths("Open **Settings**, pick the computer, then **MCP Servers**. Or **Marketplace › Skills**, or **Settings** › **Vault**.");
+        assert_eq!(read, vec![
+            vec!["Settings".to_owned(), "{computer}".into(), "MCP Servers".into()],
+            vec!["Marketplace".into(), "Skills".into()],
+            vec!["Settings".into(), "Vault".into()],
+        ]);
+        let map = vec![vec!["Sidebar".to_owned(), "Settings".into(), "{computer}".into(), "Vault".into()]];
+        assert!(mapped(&map, &["Settings".into(), "Vault".into()]));
+        assert!(mapped(&map, &["Settings".into(), "{computer}".into(), "Vault".into()]));
+        assert!(!mapped(&map, &["Settings".into(), "MCP Servers".into()]));
+    }
+}

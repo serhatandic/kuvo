@@ -1,7 +1,7 @@
 ---
 title: Agents
 description: The coding agents Kuvo runs, signed in with your own plans, and how much of each plan is left.
-updated: 2026-11-27
+updated: 2026-12-08
 ---
 
 Kuvo runs these coding agents as their makers built them, with your own subscriptions:
@@ -23,7 +23,7 @@ Each computer has its own sign-ins. To sign in on another computer, pick it at t
 
 ## Pick a model
 
-Every session picks its agent and model in the message field's model menu (⇧⌘M). **Settings › Models** sets what new sessions start with.
+Every session picks its agent and model in the message field's model menu (⇧⌘M). To set what new sessions start with, open **Settings**, pick the computer, then **Agents › Models**.
 
 <!-- picture: the rail's usage circles with one card open -->
 
@@ -37,6 +37,6 @@ Rest the pointer on a circle to see its card:
 - **runs out ~** a time, when you're on pace to run out before it resets;
 - **Use a reset**, where your plan has one to spend.
 
-**Settings › Usage** sends notices when a limit is **Almost Out**, when you're **Cutting It Close**, or when it **Will Run Out**.
+Kuvo sends notices when a limit is **Almost Out**, when you're **Cutting It Close**, or when it **Will Run Out**. To choose which, open **Settings**, pick the computer, then **Accounts › Usage**.
 
 **Insights** (⌃6) looks back at where your usage went, by bot, provider, model and computer.

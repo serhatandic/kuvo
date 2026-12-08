@@ -1,7 +1,7 @@
 ---
 title: Bots
 description: Agents with a name and one job, that remember what they learn, wake themselves up and talk it through in group chats.
-updated: 2026-11-27
+updated: 2026-12-08
 ---
 
 A bot is an agent with a name, a look and one job, like keeping a build green or sending a morning summary. It lives on one of your computers and works there by itself, telling you when it needs you.
@@ -29,7 +29,7 @@ A bot keeps what it learns in a memory, in its own folder on its computer, so it
 
 Tell a bot when to work, like "every weekday at 9", and it schedules its own wake-ups. A watch is a check it runs, like a page or a command, that wakes it only when what it sees changes.
 
-Its page shows what's scheduled under **Wake-ups & Watches**. Click one to see when it's next due, or to cancel it. Times follow the time zone in **Settings › Clock**.
+Its page shows what's scheduled under **Wake-ups & Watches**. Click one to see when it's next due, or to cancel it. Times follow the time zone in **Settings › General › Clock**.
 
 ## A bot's sessions
 
