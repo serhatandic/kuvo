@@ -27,7 +27,7 @@ use crate::{
 /// A start's fields a call carries to another computer (the item, too, apart).
 const START_FIELDS: &[&str] = &[
     "task", "title", "project", "folder", "chat", "worktree", "model", "effort",
-    "approval", "wake", "review", "skills",
+    "approval", "wake", "skills",
 ];
 /// The most rules a start carries.
 const MOST_HELD: usize = 300;
@@ -407,6 +407,8 @@ impl Work {
             .filter_map(|field| Some(((*field).to_owned(), given(field)?.clone())))
             .collect();
         sent.insert("task".into(), json!(task));
+        // (A computer on beta.62 or older tells the session to review its work unless told not to.)
+        sent.insert("review".into(), json!(false));
         if let Some(item) = item.filter(|item| !item.is_null()) {
             sent.insert("item".into(), item);
         }
