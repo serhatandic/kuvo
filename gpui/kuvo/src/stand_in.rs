@@ -3831,7 +3831,7 @@ impl StandIn {
                 return answer(503, json!({ "message": format!("{name} isn't answering; try again when it's back.") }));
             }
             if peer.state().lacks.iter().any(|lacks| lacks == kuvo_box::session_actions::REMOVE_REMOTE) {
-                return answer(501, json!({ "message": format!("{name} needs a newer Kuvo to remove projects from here.") }));
+                return answer(501, json!({ "message": format!("{name} needs a newer Kuvo Code to remove projects from here. It updates by itself: try again once it has.") }));
             }
             let there = format!("{}&computer=here", path.split_once("&computer=").map_or(path, |(before, _)| before));
             return Transport::send(&peer, &Request { path: there, ..request.clone() });

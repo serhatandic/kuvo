@@ -21,7 +21,7 @@ use super::{
 pub(super) const CLIENTS_ONLY: &str = "Only the Kuvo app can do this.";
 
 /// Why another computer, or an app reaching this one through it, isn't sent a saved value.
-const VALUES_HERE_ONLY: &str = "Saved values are shown only in Kuvo on the computer that keeps them, never sent to another computer. Open it on that computer, or show it from Kuvo on your own computer if it’s shared there.";
+const VALUES_HERE_ONLY: &str = "Saved values never leave the computer that keeps them, so this one can’t be shown here.";
 
 /// Whether the request came straight from this computer itself (its app's line, or its vault
 /// socket), not over the relay or SSH from another computer, nor read on one's behalf.

@@ -112,7 +112,7 @@ impl Workspace {
                 Ok(words) => (words, None),
                 // (This computer's box can't take it to the other computer yet.)
                 Err(kuvo_box::Error::NeedsUpdating { .. }) if removing.on.is_some() => {
-                    (None, Some(format!("{here} needs a newer Kuvo to remove projects on {}.", removing.computer)))
+                    (None, Some(format!("{here} needs a newer Kuvo Code to remove projects on {}. It updates by itself: try again once it has.", removing.computer)))
                 }
                 Err(error) => (None, Some(error.to_string())),
             };

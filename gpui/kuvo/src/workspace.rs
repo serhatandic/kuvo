@@ -1804,7 +1804,7 @@ impl Workspace {
         {
             let computer = crate::launch::in_words(&name);
             let title = format!("Kuvo on {computer} needs to update to show {page}");
-            let fallback_detail = format!("Update Kuvo on {computer} to see {shows} here.");
+            let fallback_detail = format!("It updates by itself, then shows {shows} here.");
             let (detail, busy, attention, action) = if let Some(update) = self.listed_update() {
                 let action = update.action.as_ref().filter(|action| action.why.is_none() && update.does.is_some()).map(|action| (action.label.clone(), BlockedDo::Update));
                 let detail = if update.detail.is_empty() { fallback_detail } else { update.detail };

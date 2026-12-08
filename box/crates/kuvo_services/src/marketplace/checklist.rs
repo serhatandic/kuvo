@@ -303,7 +303,7 @@ fn sign_in_row(row: &ComputerConnection, computer: Option<&MarketplaceComputer>,
         ConnectionState::Away => ("away", "Away", None, vec![]),
         // (Another computer's row names nothing to do there: a server or sandbox has no app.)
         ConnectionState::Locked => ("vault-locked", "Vault locked", Some(if here { "Unlock the vault on this computer first." } else { "Its vault is locked, so it can’t keep sign-ins yet." }), vec![]),
-        ConnectionState::Unavailable => ("cant-keep", "Can’t keep sign-ins yet", Some(if here { "Update Kuvo Code on this computer first." } else { "It can keep sign-ins once its Kuvo Code updates." }), vec![]),
+        ConnectionState::Unavailable => ("cant-keep", "Can’t keep sign-ins yet", Some("It can keep sign-ins once its Kuvo Code updates by itself."), vec![]),
         ConnectionState::WaitingForIntegration => ("cant-keep", "Waiting for integration", Some(if here { "The integration hasn’t reached this computer yet." } else { "The integration hasn’t reached it yet." }), vec![]),
     };
     if token {

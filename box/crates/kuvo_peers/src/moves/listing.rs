@@ -140,7 +140,7 @@ pub(super) fn still_starting(name: &str) -> String {
 }
 
 pub(super) fn needs_update(name: &str) -> String {
-    format!("{name} needs a newer Kuvo Code before things can move to or from it.")
+    format!("{name} needs a newer Kuvo Code before things can move to or from it. It updates by itself: try again once it has.")
 }
 
 fn show(record: &Journal, view: &View) -> Option<WithWords> {

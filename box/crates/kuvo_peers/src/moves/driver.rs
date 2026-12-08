@@ -1096,7 +1096,7 @@ impl Driver {
                             view,
                             key,
                             &mut row,
-                            "Update Kuvo on the destination computer before trying the move again."
+                            "The computer it’s moving to needs a newer Kuvo Code for this move. It updates by itself: try the move again once it has."
                                 .into(),
                             409,
                         )
@@ -2037,7 +2037,7 @@ impl Driver {
                 &self.relay,
                 view,
                 key,
-                refused("Update Kuvo on the source computer before trying the move again."),
+                refused("The computer it’s moving from needs a newer Kuvo Code for this move. It updates by itself: try the move again once it has."),
             )
             .await;
             return Ok(());
@@ -2613,7 +2613,7 @@ impl Driver {
             .and_then(|key| self.reader.view().roster.member(&key).map(|member| member.name.clone()))
             .unwrap_or_else(|| "the computer it came from".to_owned());
         io::Error::other(format!(
-            "Update Kuvo Code on {name} first, so its Work Queue items go to your main computer, then move it again."
+            "{name} needs a newer Kuvo Code for this move, so its Work Queue items go to your main computer first. It updates by itself: move it again once it has."
         ))
     }
 
@@ -3942,7 +3942,7 @@ fn side_name(header: &Value) -> String {
 
 /// Why a conversation with side chats can't go to `place`, a computer whose Kuvo Code can't take them.
 pub(super) fn sides_need_update(place: &str, what: &str) -> String {
-    format!("{place} needs a newer Kuvo Code to take side chats. Update it, then move {what}.")
+    format!("{place} needs a newer Kuvo Code to take side chats. It updates by itself: move {what} once it has.")
 }
 
 async fn subject(

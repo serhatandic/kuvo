@@ -683,9 +683,10 @@ impl MarketplaceService {
                 return no(503, "Marketplace changes are waiting for the main computer.");
             };
             if matches!(item, "remove-skill-everywhere" | "restore-skill") && !p.supports_skill_removal {
-                return no(409, &format!("Update Kuvo Code on {} to remove or restore setup-wide skills.", p.name));
+                return no(409, &format!("{}, your main computer, needs a newer Kuvo Code to remove or restore skills for all your computers. It updates by itself: try again once it has.", p.name));
             }
-            if !p.available { return no(409, &format!("Update Kuvo Code on {} to use Marketplace there.", p.name)); }
+            if !p.present { return no(409, &format!("{}, your main computer, isn’t answering, so nothing was changed. Try again once it’s back.", p.name)); }
+            if !p.available { return no(409, &format!("{}, your main computer, needs a newer Kuvo Code for Marketplace changes. It updates by itself: try again once it has.", p.name)); }
             let removal = (item == "remove-app").then(|| str_at(&body, "id").to_owned());
             let mut body = body;
             let changes_app = matches!(item, "save-app" | "replace-app" | "rename-app" | "remove-app");

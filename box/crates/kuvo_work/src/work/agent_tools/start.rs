@@ -308,7 +308,7 @@ impl Work {
             && !self.peers.view().advertises(&peer.key, "work.start.skills")
         {
             return refused(format!(
-                "{name} can't be given skills to use yet: update Kuvo there, or start it without skills."
+                "{name} needs a newer Kuvo Code to give a session skills. It updates by itself: try again once it has, or start it without skills."
             ));
         }
         if given("approval").is_some_and(|approval| Approval::of(approval).is_none()) {

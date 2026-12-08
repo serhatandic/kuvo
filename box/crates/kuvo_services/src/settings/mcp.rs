@@ -72,7 +72,7 @@ fn form(known: &Facts, name: Option<&str>, entry: &Value) -> Value {
     let mut oauth = json!({"id":"oauth","title":"Sign in when the server asks","kind":"switch","value":custom||entry["oauth"]!=false,"shown":{"field":"runs","is":["remote"]},"line":if custom{"With the sign-in set up in the settings file."}else{"Turn off for a server that takes an API key in a header instead."}});
     if custom {
         oauth["can"] =
-            json!({"why":"Its sign-in is set up in the settings file: change it there."});
+            json!({"why":"Its sign-in is set up in the settings file, so it can’t be changed here."});
     }
     fields.extend([
         json!({"id":"runs","title":"Runs","kind":"choice","value":if remote{"remote"}else{"local"},"choices":[{"id":"local","title":format!("On {where_}")},{"id":"remote","title":"On the web"}]}),

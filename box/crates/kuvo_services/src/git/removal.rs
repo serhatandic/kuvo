@@ -501,7 +501,7 @@ impl Removal {
         if !view.advertises(&key, FEATURE) {
             return Err(Refusal::new(
                 StatusCode::NOT_IMPLEMENTED,
-                format!("{name} needs a newer Kuvo to remove projects from here."),
+                format!("{name} needs a newer Kuvo Code to remove projects from here. It updates by itself: try again once it has."),
             ));
         }
         drop(view);

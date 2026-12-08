@@ -393,7 +393,7 @@ async fn git(ctx: &Context) -> Value {
     };
     page("git","Git",GIT_ROWS.iter().map(|def| {
         let value = config.get(def.key);
-        let can = if value.is_none_or(Value::is_string) { json!(true) } else { json!({"why":"This value is set in the settings file as something other than text. Change it there."}) };
+        let can = if value.is_none_or(Value::is_string) { json!(true) } else { json!({"why":"This value is set in the settings file as something other than text, so it can’t be changed here."}) };
         let mut row = json!({"id":def.id,"title":def.title,"placeholder":def.placeholder,"kind":"text","value":git_value(def,value),"can":can});
         if def.heading.is_some() { row["lines"] = json!({"min":5,"max":12}); } else { row["line"] = json!(def.line); }
         let mut card = group(def.group,vec![row]);

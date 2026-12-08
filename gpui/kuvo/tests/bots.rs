@@ -348,7 +348,7 @@ fn an_older_computer_keeps_the_job_draft_and_asks_for_an_update(cx: &mut TestApp
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("Keeps the website working");
     cx.simulate_keystrokes("enter");
-    assert!(shown(cx, "bot-edit-error-Couldn’t save the change. Update Kuvo and try again."));
+    assert!(shown(cx, "bot-edit-error-Couldn’t save the change. Its computer needs a newer Kuvo Code. It updates by itself: try again once it has."));
     // (Asked of the box, which answers as an older one does: this app refuses nothing itself.)
     assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_mira").len(), 1);
     assert_eq!(page.read_with(cx, |page, cx| page.job_fields().0.read(cx).text().to_owned()), "Keeps the website working");
@@ -367,7 +367,7 @@ fn a_bare_refusal_from_a_computer_with_the_job_fields_never_asks_for_an_update(c
     cx.simulate_input("Keeps the website working");
     cx.simulate_keystrokes("enter");
     assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_mira").len(), 1);
-    assert!(!shown(cx, "bot-edit-error-Couldn’t save the change. Update Kuvo and try again."), "its computer isn't behind");
+    assert!(!shown(cx, "bot-edit-error-Couldn’t save the change. Its computer needs a newer Kuvo Code. It updates by itself: try again once it has."), "its computer isn't behind");
     assert!(shown(cx, "bot-edit-error"), "it says it couldn't save");
     assert_eq!(page.read_with(cx, |page, cx| page.job_fields().0.read(cx).text().to_owned()), "Keeps the website working");
 }

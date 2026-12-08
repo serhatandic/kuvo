@@ -806,7 +806,7 @@ impl Owner {
                 .is_some_and(|rows| rows.values().any(|old| old["peer"]["sign"] == *sign))
         {
             return Ok(Some(format!(
-                "{} presented membership keys that cannot be used. Update Kuvo Code there and add it again.",
+                "{0} offered keys that can’t join your setup again. Its Kuvo Code makes new ones once it updates by itself: add {0} again then.",
                 peer.name
             )));
         }

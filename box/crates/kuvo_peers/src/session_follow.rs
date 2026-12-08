@@ -449,7 +449,7 @@ impl Follows {
         {
             return refused(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "Update Kuvo Code on that computer to follow it from here.",
+                &format!("{} needs a newer Kuvo Code to follow it from here. It updates by itself: try again once it has.", peer.name),
             );
         }
         // The newest page is kept as it's carried, and answered from there while its computer
