@@ -1218,11 +1218,20 @@ impl Driver {
                 .get(&row.peer)
                 .and_then(|entry| entry.features.as_ref())
                 .is_some_and(|features| features.iter().any(|feature| feature == SIDE_CHATS_MOVE));
-            if !takes_sides
-                && !carry.sides(root_of(row)).await?.is_empty()
-            {
+            let sides = carry.sides(root_of(row)).await?;
+            if !takes_sides && !sides.is_empty() {
                 let place = listing::place_name(listing::name_of(&view.roster, &row.peer));
                 return Err(io::Error::other(sides_need_update(&place, row.display_name())));
+            }
+            // (One started since the other computer checked them hasn't been checked there.)
+            let checked = row.extra.get("sides").and_then(Value::as_array).into_iter().flatten()
+                .filter_map(|side| side["id"].as_str())
+                .collect::<HashSet<_>>();
+            if sides.iter().any(|side| !checked.contains(side.as_str())) {
+                return Err(io::Error::other(format!(
+                    "A side chat was started beside {} as it was getting ready to move, so it stayed here. Try again.",
+                    row.display_name()
+                )));
             }
             carry.family(root_of(row)).await?
         } else {

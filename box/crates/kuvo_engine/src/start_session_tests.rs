@@ -260,4 +260,11 @@ async fn deleting_a_conversation_takes_a_side_chat_started_a_moment_before() {
         assert!(deleted.iter().any(|gone| gone == id), "{id} was left: deleted {deleted:?}");
     }
     assert!(agents.kept.lock().unwrap().is_empty(), "a side chat was left without its conversation");
+
+    // One a delete stopped partway left (the conversation gone, its side chat not): deleting the
+    // conversation again takes it.
+    agents.keep(header("ses_leftSide", json!({ "sideOf": "ses_main" })));
+    let (status, said) = ask(Method::DELETE, "kuvo/sessions/ses_main").await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    assert!(agents.kept.lock().unwrap().is_empty(), "the side chat left behind is still there");
 }
