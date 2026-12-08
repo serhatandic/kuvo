@@ -138,10 +138,35 @@ async fn until(list: &LocalSessions, what: &str, holds: impl Fn(&SessionCatalog)
     waited.unwrap_or_else(|_| panic!("the list never said {what}: {:#}", said(&list.catalog())))
 }
 
-/// What a list started fresh on the same home says, once it holds `holds`.
+/// What a list started fresh on the same home says, once it holds `holds`: on a copy of it, as a
+/// box has one list for its home. (On the home itself, the fresh list keeps its own copy there as
+/// it stops, after the test has gone on: the list under test once read that back, seq 1 for 2.)
 async fn fresh(engine: &Engine, what: &str, holds: impl Fn(&SessionCatalog) -> bool) -> Value {
-    let list = LocalSessions::start(engine.clone());
+    let copy = tempfile::tempdir().unwrap();
+    copy_folder(&engine.home, copy.path());
+    let source = engine.agent_sessions.get().expect("the coding agents' store").clone();
+    let engine = Engine::new(copy.path().to_owned(), Default::default()).unwrap().with_agent_sessions(source);
+    let list = LocalSessions::start(engine);
     said(&until(&list, what, holds).await)
+}
+
+/// (A file the running list replaces meanwhile is gone by the time it's copied: its new one is.)
+fn copy_folder(from: &std::path::Path, to: &std::path::Path) {
+    let gone = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => copy_folder(&entry.path(), &target),
+            Ok(_) => match std::fs::copy(entry.path(), target) {
+                Err(error) if gone(&error) => {}
+                copied => { copied.unwrap(); }
+            },
+            Err(error) if gone(&error) => {}
+            Err(error) => panic!("{error}"),
+        }
+    }
 }
 
 fn seqs(catalog: &SessionCatalog) -> BTreeMap<String, u64> {
@@ -280,11 +305,12 @@ async fn read_only_helpers_name_the_conversation_to_write_to() {
     assert_eq!(said(&direct)["sessions"]["ses_help"]["messages"], json!({"via": "direct"}));
 }
 
-/// A subagent's row says whether it's at work by the box's one rule, the Subagents tab's (#5606):
-/// while its own turn runs under its lead's; never while only a command it left running goes on
-/// (it's still `running`: the command is in its Processes); while its agent keeps it going in the
-/// background, whatever its lead does; and not once its lead's turn has ended though its own end
-/// was missed.
+/// Every row says whether it's at work by the box's one rule (#5606, #5751): a subagent while its
+/// own turn runs under its lead's, or while its agent keeps it going in the background, whatever
+/// its lead does, and not once its lead's turn has ended though its own end was missed; a lead
+/// while its turn runs or a subagent of it is at work. Never while only a command one of them left
+/// running goes on (#5633): it's still `running`, as what waits for all of it to end reads it, and
+/// the command is in its Processes.
 #[tokio::test]
 async fn a_subagents_row_says_at_work_by_the_one_rule_and_never_for_a_command_it_left_running() {
     let home = tempfile::tempdir().unwrap();
@@ -301,21 +327,23 @@ async fn a_subagents_row_says_at_work_by_the_one_rule_and_never_for_a_command_it
         .unwrap()
         .with_agent_sessions(stand.clone());
     let list = LocalSessions::start(engine.clone());
-    let marks = |list: &SessionCatalog| {
-        let row = list.row("ses_help").unwrap();
+    let marks = |list: &SessionCatalog, id: &str| {
+        let row = list.row(id).unwrap();
         (row.fact("atWork").cloned(), row.flag("running"))
     };
-    let holds = |at_work: bool, running: bool| move |list: &SessionCatalog| {
-        list.row("ses_help").is_some() && marks(list) == (Some(json!(at_work)), running)
+    // (The subagent's marks, and its lead's.)
+    let holds = |help: (bool, bool), lead: (bool, bool)| move |list: &SessionCatalog| {
+        list.row("ses_help").is_some() && list.row("ses_lead").is_some()
+            && marks(list, "ses_help") == (Some(json!(help.0)), help.1)
+            && marks(list, "ses_lead") == (Some(json!(lead.0)), lead.1)
     };
-    let idle = until(&list, "the subagent not at work", holds(false, false)).await;
-    assert_eq!(said(&idle)["sessions"]["ses_lead"].get("atWork"), None, "only a subagent's row says it");
+    until(&list, "neither at work", holds((false, false), (false, false))).await;
 
     // Its own turn runs under its lead's: at work.
     stand.run("ses_lead", true);
     stand.run("ses_help", true);
-    let working = until(&list, "the subagent at work", holds(true, true)).await;
-    assert_eq!(said(&working), fresh(&engine, "the subagent at work", holds(true, true)).await);
+    let working = until(&list, "the subagent at work", holds((true, true), (true, true))).await;
+    assert_eq!(said(&working), fresh(&engine, "the subagent at work", holds((true, true), (true, true))).await);
 
     // Its turn ends and a command it left running goes on: running, and not at work.
     let now = crate::disk::now();
@@ -324,20 +352,33 @@ async fn a_subagents_row_says_at_work_by_the_one_rule_and_never_for_a_command_it
         "ses_help": {"commands": [{"id": "shl_dev", "command": "npm run dev", "started": now}]},
     }}}));
     list.refresh();
-    let holding = until(&list, "the subagent only holding a command", holds(false, true)).await;
-    assert_eq!(said(&holding), fresh(&engine, "the subagent only holding a command", holds(false, true)).await);
+    let holding = until(&list, "the subagent only holding a command", holds((false, true), (true, true))).await;
+    assert_eq!(said(&holding), fresh(&engine, "the subagent only holding a command", holds((false, true), (true, true))).await);
 
-    // Its agent keeps it going in the background: at work, though its lead's turn has ended.
+    // The lead's turn ends too: the subagent's command doesn't make the lead at work (#5633).
     stand.run("ses_lead", false);
+    list.refresh();
+    let left = until(&list, "the lead not at work for its subagent's command", holds((false, true), (false, true))).await;
+    assert_eq!(said(&left), fresh(&engine, "the lead not at work for its subagent's command", holds((false, true), (false, true))).await);
+
+    // Nor does a command the lead left running itself (#5751).
+    write("run/work/background.json", json!({"bridge": {"sessions": {
+        "ses_lead": {"commands": [{"id": "shl_watch", "command": "sleep 600", "started": now}]},
+    }}}));
+    list.refresh();
+    until(&list, "the lead not at work for its own command", holds((false, false), (false, true))).await;
+
+    // Its agent keeps it going in the background: at work, though its lead's turn has ended, and
+    // so is its lead.
     write("run/work/background.json", json!({"bridge": {"sessions": {
         "ses_lead": {"subagents": [{"id": "ses_help", "since": now}]},
     }}}));
     list.refresh();
-    until(&list, "the subagent at work in the background", holds(true, false)).await;
+    until(&list, "the subagent at work in the background", holds((true, false), (true, true))).await;
 
     // Its end was missed (its turn still said to run) once its lead's turn ended: not at work.
     write("run/work/background.json", json!({}));
     stand.run("ses_help", true);
     list.refresh();
-    until(&list, "a missed end no longer at work", holds(false, true)).await;
+    until(&list, "a missed end no longer at work", holds((false, true), (false, true))).await;
 }

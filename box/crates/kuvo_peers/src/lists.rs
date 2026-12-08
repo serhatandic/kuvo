@@ -183,6 +183,13 @@ pub struct LocalSession {
     pub has_run: bool,
 }
 
+/// Whether a row is at work by its box's one rule (`atWork`, #5751): a turn, its own or a
+/// subagent's, never only a command left running. A row from a box before `atWork` goes by
+/// `running`.
+pub(crate) fn at_work(facts: &Facts) -> bool {
+    facts.at_work.unwrap_or(facts.running == Some(true))
+}
+
 impl LocalSession {
     /// Its turn runs (where the list doesn't say, as it's at work).
     pub fn turn_runs(&self) -> bool {
@@ -269,7 +276,7 @@ impl LocalList {
     pub fn working(&self) -> Vec<(&String, &Facts)> {
         let mut rows: Vec<_> = self
             .visible()
-            .filter(|(_, facts)| facts.running == Some(true) && facts.asked.is_none())
+            .filter(|(_, facts)| at_work(facts) && facts.asked.is_none())
             .collect();
         rows.sort_by(|(a_id, a), (b_id, b)| {
             b.updated
@@ -1391,7 +1398,7 @@ fn archived(
 fn rank(facts: &Facts) -> u8 {
     if facts.pinned == Some(true) {
         0
-    } else if facts.away != Some(true) && (facts.asked.is_some() || facts.running == Some(true)) {
+    } else if facts.away != Some(true) && (facts.asked.is_some() || at_work(facts)) {
         1
     } else {
         2
@@ -1462,7 +1469,7 @@ fn peer_projects(
         if facts.away != Some(true) {
             if facts.asked.is_some() {
                 *asking += 1;
-            } else if facts.running == Some(true) {
+            } else if at_work(facts) {
                 *working += 1;
             }
         }

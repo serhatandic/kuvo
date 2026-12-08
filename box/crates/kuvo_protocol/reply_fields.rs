@@ -145,7 +145,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             | "GET kuvo/sessions/list/events"
             | "GET kuvo/setup/sessions/list/events" => {
                 add(answer, &["projects", "*"], "folders", r#"{"list":"string"}"#)?;
-                // A subagent's: at work by the box's one rule (#5606), said on every subagent row.
+                // At work by the box's one rule (#5606, #5751), said on every row.
                 add(answer, &["sessions", "*"], "atWork", r#""bool""#)?;
             }
             "GET kuvo/setup/sessions/events" => {

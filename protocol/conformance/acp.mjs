@@ -17,7 +17,7 @@ export const providers = { grok: "grok-cli", agy: "antigravity" };
  * params]}`, a request that waits for its answer `{ask: [method, params]}`, `{until: file}` (waits
  * for a file in its root), `"hang"` (until it's told to cancel), `{end: stopReason}`, `{error:
  * {code, message}}`, `{own: {until, steps}}` (what it says or asks by itself once its answer went: `update`, `ext`
- * and `ask` steps),
+ * and `ask` steps, and `until` to wait for a file between them),
  * `{opens: url}` (a command of its own opens a page: through `$BROWSER` where it's set, and
  * writing it to `$TMPDIR/url`), `{say: line}` (a line of its own on stdout, not ACP) or `{wait:
  * ms}`. As `agy`, its models have a `<model>-<level>` entry for each thinking level, as agy's do.
@@ -153,6 +153,7 @@ async function play(sessionId, id, steps) {
   if (own) {
     await wait(own.until);
     for (const step of own.steps) {
+      if (step.until) await wait(step.until);
       if (step.update) send({ method: "session/update", params: { sessionId, update: step.update } });
       if (step.ext) send({ method: step.ext[0], params: { sessionId, ...step.ext[1] } });
       if (step.ask) await askBox(sessionId, step.ask);

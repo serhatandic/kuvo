@@ -106,8 +106,9 @@ impl Facts for &Value {
 ///
 /// Only the bot's own conversation (`own`: each bot's, by its id) blocks it, where its last turn
 /// stopped on an error or a limit you haven't seen and it hasn't run since: a session it started
-/// that failed is its to deal with (it's woken for it) and shows on that session's row, and one
-/// retrying is still at work.
+/// that failed is its to deal with (it's woken for it) and shows on that session's row, not as the
+/// bot's news, and one retrying is still at work. At work is the box's one rule (`atWork`, #5751):
+/// a turn, never only a command left running.
 pub fn counts<'a, F: Facts>(
     sessions: impl IntoIterator<Item = (&'a str, F)>,
     seen: &HashMap<String, i64>,
@@ -126,7 +127,11 @@ pub fn counts<'a, F: Facts>(
         let now = bots.entry(bot.to_owned()).or_default();
         let updated = facts.updated().unwrap_or_default();
         let asking = facts.fact("asked").is_some();
-        let running = flag("running");
+        // (A row from a list before `atWork` goes by `running`.)
+        let running = match facts.fact("atWork") {
+            Some(at_work) => at_work == &Value::Bool(true),
+            None => flag("running"),
+        };
         let stands = if asking {
             Some(true)
         } else if running {
@@ -167,7 +172,9 @@ pub fn counts<'a, F: Facts>(
                 newest_blocked.insert(bot.to_owned(), updated);
                 now.blocked_by = Some(by);
             }
-        } else if stands.is_none() && news {
+        } else if stands.is_none() && news && blocked.is_none() {
+            // (A turn that stopped on an error or a limit finished nothing: it isn't news for its
+            // bot, however often it fails again, #5749. It shows on its own row.)
             now.unseen = Some(now.unseen.unwrap_or(0).max(unread.unwrap_or_default()));
         }
     }

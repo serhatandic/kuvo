@@ -25,6 +25,9 @@ pub struct AtWork {
     pub until: u64,
     /// Only subagents: no command or task of its own.
     pub only_subagents: bool,
+    /// Subagents its agent keeps going in the background, still counting: at work (#5751), as
+    /// a command it left isn't.
+    pub subagents: bool,
 }
 
 /// Each session with background work still counting, from `run/work/background.json`.
@@ -58,10 +61,11 @@ impl Kept {
                 .map(|at| (at + AT_WORK_LIMIT as f64).ceil() as u64)
                 .max();
             let own = counting("commands", "started").max(counting("tasks", "since"));
-            let Some(until) = own.max(counting("subagents", "since")) else { continue };
-            let found = AtWork { until, only_subagents: own.is_none() };
+            let subagents = counting("subagents", "since");
+            let Some(until) = own.max(subagents) else { continue };
+            let found = AtWork { until, only_subagents: own.is_none(), subagents: subagents.is_some() };
             rows.entry(id.clone())
-                .and_modify(|was| *was = AtWork { until: was.until.max(until), only_subagents: was.only_subagents && found.only_subagents })
+                .and_modify(|was| *was = AtWork { until: was.until.max(until), only_subagents: was.only_subagents && found.only_subagents, subagents: was.subagents || found.subagents })
                 .or_insert(found);
         }
         rows

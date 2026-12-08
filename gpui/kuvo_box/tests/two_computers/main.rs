@@ -180,6 +180,8 @@ struct Watched {
     sessions: kuvo_box::Follow<kuvo_box::follow::ListUpdate>,
     bot: Option<kuvo_box::areas::BotNow>,
     running: Option<bool>,
+    /// The conversation's row, as A's list says it.
+    facts: Option<kuvo_box::sessions::Facts>,
 }
 
 impl Watched {
@@ -192,6 +194,7 @@ impl Watched {
         while let Ok(update) = self.sessions.updates().try_recv() {
             if let kuvo_box::follow::ListUpdate::Listing(listing) = update {
                 self.running = listing.facts(session).map(|facts| facts.is_running());
+                self.facts = listing.facts(session).cloned();
             }
         }
     }
@@ -223,7 +226,7 @@ fn a_bot_on_b(two: &TwoComputers, id: &str, session: &str) {
 /// and the conversation `session`, the bot not at work.
 fn watched_on_a(two: &TwoComputers, id: &str, session: &str) -> Watched {
     let app = two.app();
-    let mut watched = Watched { bots: app.follow_bots(), sessions: app.follow_sessions(FollowTiming::default()), bot: None, running: None };
+    let mut watched = Watched { bots: app.follow_bots(), sessions: app.follow_sessions(FollowTiming::default()), bot: None, running: None, facts: None };
     until("A to list B's bot, and the conversation", Duration::from_secs(60), || {
         watched.take(id, session);
         (watched.bot.is_some() && watched.running.is_some()).then_some(())
@@ -299,6 +302,143 @@ fn a_bot_on_b_at_work_on_a_shows_working_in_the_app_on_a_and_idle_after() {
         watched.take(id, there);
         watched.bot.as_ref().is_some_and(|now| matches!(now.state, State::Idle | State::Done) && now.working == 0).then_some(())
     });
+}
+
+// MARK: A bot's row says only what's true (#5749, #5751)
+
+/// Every state B's bot `id` was said to be in, as the app on A follows its bots (`a`) and as an app
+/// on B does (`b`): each change, not only the last, so a moment's wrong state shows.
+struct States {
+    a: kuvo_box::Follow<kuvo_box::follow::Followed<kuvo_box::bots::BotsSaid>>,
+    b: kuvo_box::Follow<kuvo_box::follow::Followed<kuvo_box::bots::BotsSaid>>,
+    on_a: Vec<kuvo_box::areas::BotNow>,
+    on_b: Vec<kuvo_box::areas::BotNow>,
+}
+
+impl States {
+    fn follow(two: &TwoComputers) -> States {
+        States { a: two.app().follow_bots(), b: two.on_b().follow_bots(), on_a: Vec::new(), on_b: Vec::new() }
+    }
+
+    fn take(&mut self, id: &str) {
+        while let Ok(update) = self.a.updates().try_recv() {
+            if let kuvo_box::follow::Followed::Now(said) = update
+                && let Some(now) = said.elsewhere.into_iter().find(|bot| bot.id == id).and_then(|bot| bot.now)
+            {
+                self.on_a.push(now);
+            }
+        }
+        while let Ok(update) = self.b.updates().try_recv() {
+            if let kuvo_box::follow::Followed::Now(said) = update
+                && let Some(bot) = said.bots.into_iter().find(|bot| bot.id == id)
+            {
+                self.on_b.push(bot.now);
+            }
+        }
+    }
+
+    fn last_on_a(&self) -> Option<&kuvo_box::areas::BotNow> {
+        self.on_a.last()
+    }
+
+    fn ever(&self, state: kuvo_box::areas::BotState) -> bool {
+        self.on_a.iter().chain(&self.on_b).any(|now| now.state == state)
+    }
+}
+
+/// A session on B its bot started: it fails at its plan's limit, and the person sends to it again
+/// at the limit, which fails the same way. Nothing it finished is new: its bot is never Done, on B
+/// or in the app on A (so nothing plays the finished animation, and nothing says it's seen over
+/// and over), the session's row says it's stopped at its limit, and you're told of the failure once.
+#[test]
+fn a_bots_session_on_b_failing_at_its_limit_again_never_makes_the_bot_done_on_a_nor_tells_you_again() {
+    use kuvo_box::areas::BotState as State;
+    let two = TwoComputers::start();
+    let (id, session, work) = ("bot_limits1", "ses_botlimits1", "ses_limitwork1");
+    a_bot_on_b(&two, id, session);
+    two.agents("B", "agents.seed", json!([work, { "title": "Exports", "directory": two.b.home, "metadata": { "kuvo": { "bot": id } } }]));
+    two.agents("B", "agents.script", json!(["write the exports", [{ "end": "rate_limit" }]]));
+    two.agents("B", "agents.script", json!(["try the exports again", [{ "end": "rate_limit" }]]));
+    let mut watched = watched_on_a(&two, id, work);
+    let mut states = States::follow(&two);
+    let on_b = two.on_b();
+    let failed = |on_b: &kuvo_box::BoxClient| on_b.open_conversation(work, 100).ok().map(|opened| {
+        opened.page.data.iter().filter(|message| matches!(message, Message::Idle { outcome, .. } if outcome == "failed")).count()
+    });
+
+    start_turn(&on_b, work, "write the exports");
+    until("B to hold it at its limit", Duration::from_secs(30), || on_b.queue(work).ok().filter(|queue| queue.limit.is_some()));
+    // The person sends to it again: it waits at the limit, and they send it now.
+    start_turn(&on_b, work, "try the exports again");
+    let item = until("the message to wait at the limit", Duration::from_secs(30), || {
+        on_b.queue(work).ok()?.items?.into_iter().find(|item| item.words == "try the exports again")
+    });
+    on_b.send_queued_now(work, &item.id).expect("Send Now, on B");
+    until("its second try to fail at the limit", Duration::from_secs(30), || (failed(&on_b)? == 2).then_some(()));
+    until("B to hold it at its limit again", Duration::from_secs(30), || on_b.queue(work).ok().filter(|queue| queue.limit.is_some()));
+    // (B's list of sessions on A says the session stopped at its limit: what changed shows.)
+    until("A's list of sessions to say it stopped at its limit", Duration::from_secs(30), || {
+        watched.take(id, work);
+        (watched.facts.as_ref()?.blocked.as_deref() == Some("limit")).then_some(())
+    });
+    // Given B's bots' state time to reach A as it would (about 2 s).
+    let settled = std::time::Instant::now() + SHOWS_WITHIN;
+    until("A to have heard B's bot since", SHOWS_WITHIN + Duration::from_secs(5), || {
+        states.take(id);
+        (std::time::Instant::now() >= settled && states.last_on_a().is_some()).then_some(())
+    });
+    assert!(!states.ever(State::Done), "its bot was Done for a failure: on A {:?}, on B {:?}", states.on_a, states.on_b);
+    // Told once that it failed, not again for the same limit.
+    let told = on_b.notices().expect("B's notices");
+    let failures = told.notices.iter().filter(|told| told.notice.category == "failed" && told.notice.session() == Some(work)).count();
+    assert_eq!(failures, 1, "{:#?}", told.notices);
+}
+
+/// B's bot's turn ends, leaving a command running in the background: it isn't at work, on B or in
+/// the app on A (row, face, dot, count), and its conversation's row doesn't say so either; the
+/// command is still among its Processes. When the command ends and its agent goes on, it's at work
+/// again, and idle once that turn ends.
+#[test]
+fn a_bot_on_b_with_only_a_command_left_running_is_not_at_work_on_a_and_is_again_when_the_command_wakes_it() {
+    use kuvo_box::areas::BotState as State;
+    let two = TwoComputers::start();
+    let (id, session) = ("bot_sampler1", "ses_botsampler1");
+    a_bot_on_b(&two, id, session);
+    let tasks = |running: bool| json!({ "ext": ["_x.ai/session/update", { "update": { "sessionUpdate": "background_tasks",
+        "tasks": if running { json!([{ "task_id": "bg1", "status": "running", "command": "sleep 600" }]) } else { json!([]) } } }] });
+    two.agents("B", "agents.script", json!(["start the sampler", [words("Started the sampler."), tasks(true),
+        { "own": { "until": "b-sampled", "steps": [tasks(false), words("The sampler finished; reading it."), { "until": "b-read" }, words("Read it."),
+            { "ext": ["_x.ai/session/prompt_complete", { "promptId": "task-completed-1", "stopReason": "end_turn" }] }] } }]]));
+    let mut watched = watched_on_a(&two, id, session);
+    let on_b = two.on_b();
+    let at_work_on_a = |watched: &mut Watched| {
+        watched.take(id, session);
+        watched.bot.as_ref().is_some_and(|now| matches!(now.state, State::Working | State::Thinking) || now.working > 0)
+    };
+
+    // (What it left running, as B lists it: the agent's own background task.)
+    let left = |on_b: &kuvo_box::BoxClient| on_b.get::<serde_json::Value>("kuvo/work/background").ok()
+        .and_then(|work| work["sessions"][session]["tasks"].as_u64()).unwrap_or(0);
+    start_turn(&on_b, session, "start the sampler");
+    until("B to list the command it left running", Duration::from_secs(30), || (left(&on_b) == 1).then_some(()));
+    until("B to say its bot's turn ended", Duration::from_secs(30), || state_on_b(&on_b, id).filter(|state| !matches!(state, State::Working | State::Thinking)));
+    // As long as A takes to hear B, and then some: still not at work, on either.
+    let settled = std::time::Instant::now() + SHOWS_WITHIN;
+    until("B's bot not at work in the app on A", SHOWS_WITHIN + Duration::from_secs(5), || {
+        let working = at_work_on_a(&mut watched);
+        assert!(!working || std::time::Instant::now() < settled, "B's bot is shown at work on A for a command it left running: {:?}", watched.bot);
+        (std::time::Instant::now() >= settled && !working).then_some(())
+    });
+    assert!(!matches!(state_on_b(&on_b, id), Some(State::Working | State::Thinking)), "B says its bot is at work");
+    let facts = watched.facts.clone().expect("its conversation on A's list");
+    assert!(!facts.is_at_work() && facts.is_running(), "its row: at work {:?}, running {:?}", facts.at_work, facts.running);
+    assert_eq!(left(&on_b), 1, "the command is still left running, as B lists it");
+
+    // The command ends and wakes it: at work again, then idle once that turn ends.
+    two.agents("B", "agents.go", json!(["b-sampled"]));
+    until("B's bot at work again in the app on A", Duration::from_secs(30), || at_work_on_a(&mut watched).then_some(()));
+    two.agents("B", "agents.go", json!(["b-read"]));
+    until("B's bot no longer at work in the app on A", Duration::from_secs(30), || (!at_work_on_a(&mut watched)).then_some(()));
 }
 
 // MARK: A half-made bot on B, deleted from the app on A (#5227)

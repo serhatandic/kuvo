@@ -87,8 +87,8 @@ pub struct Facts {
     /// At work: its own turn, or what it left running (Background work).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<bool>,
-    /// A subagent's: whether it's at work by its box's one rule, the Activity card's and the
-    /// Subagents tab's (#5606): never only for a command it left running.
+    /// Whether it's at work by its box's one rule, the Activity card's and the Subagents tab's
+    /// (#5606, #5751): never only for a command it left running.
     #[serde(default, rename = "atWork", skip_serializing_if = "Option::is_none")]
     pub at_work: Option<bool>,
     /// Since when it's waited on you (ms).
@@ -261,9 +261,9 @@ impl Facts {
     pub fn is_ongoing(&self) -> bool {
         self.is_at_work() || self.asked.is_some()
     }
-    /// Whether its row shows it at work: a subagent's by its box's one rule (`atWork`), any other
-    /// row's while it runs. (COMPAT (2026-12-06): a subagent from a box before `atWork` goes by
-    /// `running`. Goes once every box says `atWork`.)
+    /// Whether its row shows it at work, by its box's one rule (`atWork`): never only for a command
+    /// it left running. (COMPAT (2026-12-06): a row from a box before `atWork` goes by `running`.
+    /// Goes once every box says `atWork`.)
     pub fn is_at_work(&self) -> bool {
         self.at_work.unwrap_or_else(|| self.is_running())
     }

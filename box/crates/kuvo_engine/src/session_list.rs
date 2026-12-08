@@ -106,8 +106,14 @@ impl SessionCatalog {
         }))
     }
 
+    /// Anything of it goes on, what it left running too (`running`).
     pub fn running(&self, id: &str) -> bool {
         self.facts(id).is_some_and(|facts| facts.flag("running"))
+    }
+
+    /// It's at work, by the box's one rule (`atWork`, #5751): never only a command left running.
+    pub fn at_work(&self, id: &str) -> bool {
+        self.facts(id).is_some_and(Facts::at_work)
     }
 
     /// Whether the list has been read yet.
@@ -1579,12 +1585,23 @@ impl Facts {
         self.extra.get(field) == Some(&Value::Bool(true))
     }
 
+    /// Whether it's at work by the box's one rule (`atWork`, #5751): its own turn, or a subagent
+    /// of it at work; never only a command it left running (that's `running`). A row kept by a box
+    /// before `atWork` goes by `running`.
+    fn at_work(&self) -> bool {
+        match self.extra.get("atWork") {
+            Some(at_work) => at_work == &Value::Bool(true),
+            None => self.flag("running"),
+        }
+    }
+
     /// What its events say of it now (`Moments`): whether it's thinking, a bot's turn a wake-up
     /// began (`wakeTurn`), and what blocks it (`blocked`): a retry while it goes on a while
     /// (`retrying`), or a failed turn that is still unread and, for a limit, still waiting to reset.
     /// Whether any of them changed.
     fn moment_fields(&self, id: &str, moments: &Moments) -> MomentFields {
-        let running = self.flag("running");
+        // (A command it left running isn't a turn: a turn that stopped is stopped beside it.)
+        let running = self.at_work();
         let retry = moments.retrying.get(id).filter(|_| running);
         let stop = moments.stopped.get(id).filter(|_| !running && self.extra.contains_key("unread"));
         MomentFields {
@@ -2534,9 +2551,13 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
     if let Some(bot) = bot {
         set("bot", json!(bot));
     }
+    // (`running`: anything of it goes on, what it left running too, for what waits for all of it
+    // to end; `atWork`: it's at work, by the one rule, its turn or a subagent's, #5751. A subagent
+    // of it at work makes it at work too: `derive::decorate`.)
     if turn || left_running.is_some() {
         set("running", json!(true));
     }
+    set("atWork", json!(turn || left_running.is_some_and(|work| work.subagents)));
     // (At work only through its subagents: not working itself.)
     if !turn && left_running.is_some_and(|work| work.only_subagents) {
         set("childOnly", json!(true));
@@ -2579,14 +2600,14 @@ fn project_rows<'a>(
     let asking = rows.iter().filter(|(_, facts)| facts.waiting()).count();
     let working = rows
         .iter()
-        .filter(|(_, facts)| !facts.flag("away") && !facts.waiting() && facts.flag("running"))
+        .filter(|(_, facts)| !facts.flag("away") && !facts.waiting() && facts.at_work())
         .count();
     let updated = rows.iter().map(|(_, facts)| facts.updated).max();
     let rank = |facts: &Facts| {
         if facts.flag("pinned") {
             0
         } else if !facts.flag("away")
-            && (facts.flag("running") || facts.extra.contains_key("asked"))
+            && (facts.at_work() || facts.extra.contains_key("asked"))
         {
             1
         } else {

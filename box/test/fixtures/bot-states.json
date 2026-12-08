@@ -5,7 +5,7 @@
   "newest turn you haven't read ended); or, in its place, `sessions` (the bot's sessions' facts, as the session list says them) and `seen`",
   "(when you last saw each bot, ms, `POST kuvo/bots/<id>/seen`), which `counts` makes them from for `bot`: a turn that ended then or before",
   "isn't unseen. Only the bot's own conversation (`kind` bot) blocks it, where its last turn stopped and it isn't running: a session it",
-  "started that stopped is a turn you haven't read, and a retry under way is at work. `rest` is its `paused` and next wake-up (`wakes`,",
+  "started that stopped is no news of the bot's (its own row says it, #5749), and a retry under way is at work. `rest` is its `paused` and next wake-up (`wakes`,",
   "seconds), `at` now (ms) and `before` what the box last said of it. `expect.now` is its `now` in `kuvo/bots`: the first state that holds of",
   "needsYou, thinking (every one at work thinks), working, blocked, done, asleep (paused, or its next wake-up more than 12 hours away) and",
   "idle, and since when (`at` for a state new since `before`, `before`'s for the same, and for done when the turn ended). `expect.turns`:",
@@ -667,7 +667,7 @@
    }
   },
   {
-   "name": "a session it started that stopped after you last saw it: done, not blocked",
+   "name": "a session it started that stopped after you last saw it: no news of the bot's, nor blocked (its own row says it)",
    "bot": "bot_ada",
    "sessions": {
     "ses_conv": {
@@ -686,6 +686,47 @@
      "updated": 1000,
      "unread": 1000,
      "blocked": "error"
+    }
+   },
+   "seen": {
+    "bot_ada": 950
+   },
+   "rest": {
+    "paused": false
+   },
+   "at": 1800000000000,
+   "expect": {
+    "now": {
+     "working": 0,
+     "asking": 0,
+     "finished": 1000,
+     "state": "idle",
+     "since": 1800000000000
+    },
+    "turns": null
+   }
+  },
+  {
+   "name": "a session it started that only left a command running: not at work, and its turn that ended well is done",
+   "bot": "bot_ada",
+   "sessions": {
+    "ses_conv": {
+     "kind": "bot",
+     "directory": "/bots/bot_ada",
+     "created": 100,
+     "bot": "bot_ada",
+     "updated": 900
+    },
+    "ses_work": {
+     "kind": "project",
+     "project": "/work",
+     "directory": "/work",
+     "created": 800,
+     "bot": "bot_ada",
+     "updated": 1000,
+     "unread": 1000,
+     "running": true,
+     "atWork": false
     }
    },
    "seen": {

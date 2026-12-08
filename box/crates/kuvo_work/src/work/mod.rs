@@ -83,6 +83,9 @@ pub struct Work {
     resets: Option<kuvo_services::usage::resets::Resets>,
     reset_asks: reset_asks::ResetAsks,
     names: kuvo_services::git::ProjectNames,
+    /// Each conversation's failure last told you, by its words, until a turn of it ends well: the
+    /// same failure again isn't news (#5749).
+    failures_told: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
 }
 
 impl Work {
@@ -105,6 +108,7 @@ impl Work {
             resets: None,
             reset_asks: reset_asks::ResetAsks::default(),
             names: kuvo_services::git::ProjectNames::default(),
+            failures_told: std::sync::Arc::default(),
             settings,
             records: Records::new(&home.join("run")),
             unanswering: Unanswerings::new(&home.join("run")),
@@ -227,6 +231,19 @@ impl Work {
                 home: &work.home,
                 names: &work.names,
             };
+            // (A turn failing again as the last that was told failed, with none ended well since:
+            // a limit tried again, say. Told once.)
+            let session = data["sessionID"].as_str().unwrap_or_default().to_owned();
+            let failure = (kind == "session.execution.failed").then(|| data["error"]["message"].as_str().or(data["error"].as_str()).unwrap_or_default().to_owned());
+            {
+                let mut told = work.failures_told.lock().expect("failures told");
+                match &failure {
+                    Some(failure) if told.get(&session) == Some(failure) => return,
+                    Some(failure) => { told.insert(session.clone(), failure.clone()); }
+                    None if kind == "session.execution.succeeded" => { told.remove(&session); }
+                    None => {}
+                }
+            }
             if let Some(notice) = news.notice_for(&kind, &data, &location).await {
                 work.notices.tell(notice);
             } else if kind == "session.execution.succeeded"

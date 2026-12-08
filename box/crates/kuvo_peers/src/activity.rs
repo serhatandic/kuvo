@@ -190,7 +190,9 @@ pub(crate) fn local(local: &Local) -> Vec<Fact> {
             let facts = &row.facts;
             let asking =
                 facts.own_ask.is_some() || (facts.asked.is_some() && facts.child_ask.is_none());
-            let working = facts.running == Some(true)
+            // (At work by the box's one rule, never only for a command left running, #5751; a
+            // list kept before `atWork` goes by `running`.)
+            let working = crate::lists::at_work(facts)
                 && facts.child_only.is_none()
                 && facts.child_ask.is_none();
             if facts.away == Some(true)

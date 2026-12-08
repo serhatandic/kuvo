@@ -827,10 +827,12 @@ that waits on you is never counted as at work.
 
 ### What's at work
 
-One rule, the box's (#5601, #5606): a subagent is at work while its agent keeps it going in the
-background, or while its own turn runs and what started it is at work. A command it only left
-running never makes it so (`running` still says it: the command is in its Processes). The session
-list says it on each subagent's row (`atWork`), the Subagents tab lists by it (`active`), and a
+One rule, the box's (#5601, #5606, #5751): a subagent is at work while its agent keeps it going in
+the background, or while its own turn runs and what started it is at work; any other conversation
+while its own turn runs or a subagent of it is at work. A command one of them only left running
+never makes it so (`running` still says it, for what waits for all of it to end: the command is in
+its Processes). The session list says it on every row (`atWork`), a project's `working` and a bot's
+`now` count by it, the Subagents tab lists by it (`active`), and a
 conversation's Activity feed (`kuvo/work/background/<session>`) says `atWork` for what's at work
 besides its own turn: a command it left running, or a subagent at work that isn't waiting on you.
 A bot's other sessions never count there: they're rows of their own. That feed is Activity's one
@@ -840,7 +842,8 @@ its older reading.
 
 - A bot's `state` is the first of these that holds: `needsYou`; `thinking`; `working`; `blocked`
   (its own conversation's last turn stopped on an error or a limit, not seen and not run since; a
-  session it started that failed counts as `done`); `done` (a turn ended that you haven't seen);
+  session it started that failed is no news of the bot's: its own row says it); `done` (a turn
+  ended well that you haven't seen);
   `asleep`; `idle`. Vectors: `box/test/fixtures/bot-states.json`.
 - A bot shows offline while its computer's `reach` is `away`: that's the client's to show. Seen
   (`POST kuvo/bots/<id>/seen`) clears `done` and `blocked` on every client.
