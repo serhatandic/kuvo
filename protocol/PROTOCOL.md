@@ -1243,8 +1243,12 @@ What a client must know that the routes don't say.
   (clears an already-seen finished run), retry one failed bot with `POST kuvo/bot-import/run/retry`,
   and finish with `POST kuvo/bot-import/run/done`. Live missing Vault keys are computed by the box
   on every run snapshot and on `GET kuvo/bot-import/reminders` (`bots.import.reminders`).
-- **Vault.** Each box keeps its own vault, and nothing is synced. No answer an agent can get holds a
-  value: the box fills an item into a page, a command's environment or a temporary file. The vault's
+- **Vault.** The main computer keeps the setup's list of items (names, sites, who may use each,
+  never values), and every box keeps a sealed copy of each value it's shared with (`vault.copies`):
+  a value goes between computers only as peer mail sealed to the one computer it's for, an item
+  marked `onlyHere` stays on its own computer, and the activity stays in each box's own journal
+  ([vault-08](../docs/architecture/vault-08.md)). No answer an agent or another computer can get holds
+  a value: the box fills an item into a page, a command's environment or a temporary file. The vault's
   files are signed and counted by generation; one that goes back pauses agents' use.
 - **Artifacts and the Library.** Each box keeps what agents made and
   what was handed to you. The box passes those routes on as they are.
