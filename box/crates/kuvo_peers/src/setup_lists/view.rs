@@ -543,7 +543,7 @@ impl View {
                 ],
                 self.transfers,
             ),
-            (&["moves.agents"], self.agent_moves),
+            (&["moves.agents", crate::moves::SIDE_CHATS_MOVE], self.agent_moves),
             (&["typed.submission-recovery"], self.submission_recovery),
             (
                 &[

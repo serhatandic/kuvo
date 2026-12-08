@@ -13,6 +13,9 @@ pub enum Scenario {
     Copying,
     Failed,
     ReceiptRevoked,
+    /// The bot has two side chats beside its conversation: they come along (#5645), and a
+    /// computer too old to take them says so.
+    SideChats,
 }
 
 impl StandIn {
@@ -60,6 +63,18 @@ pub(super) fn answer(state: &mut State, request: &Request) -> Option<(u16, Value
                 { "key": "key_lab", "name": "lab", "kind": "machine", "ok": false, "why": why },
             ]}))
         }
+        ("GET", "kuvo/moves/places", Some(SideChats)) => (
+            200,
+            json!({ "places": [
+                { "key": "key_studio", "name": "Studio", "kind": "machine", "ok": true, "confirm": {
+                    "title": "Move “Mira” to Studio?",
+                    "message": "Its memory, files, wake-ups and conversation move with it. Its 2 side chats move with it too and open beside it there. New messages and wake-ups wait during the move. Vault items, integrations and browser sign-ins stay on Studio Mac. The original goes to the Trash on Studio Mac.",
+                    "label": "Move",
+                }},
+                { "key": "key_lab", "name": "lab", "kind": "machine", "ok": false,
+                  "why": "lab needs a newer Kuvo Code to take side chats. Update it, then move “Mira”.", "note": "Needs a newer Kuvo Code" },
+            ]}),
+        ),
         ("GET", "kuvo/moves/places", Some(_)) => (
             200,
             json!({ "places": [

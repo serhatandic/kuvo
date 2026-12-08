@@ -679,6 +679,7 @@ impl Workspace {
                 }
             }
             PanelEvent::OpenSession(session) => this.open_session_now(session, window, cx),
+            PanelEvent::Accounts { session, computer } => this.open_accounts(session, computer.as_deref(), window, cx),
         }));
         let mut workspace = Workspace {
             client: client.clone(),
@@ -2585,7 +2586,8 @@ impl Workspace {
         }
         let view = self.bot_chat().map(|(_, view)| view).or_else(|| self.conversation());
         let on = view.and_then(|view| view.read(cx).composer().read(cx).session_on_name().map(str::to_owned));
-        self.panel.update(cx, |panel, cx| panel.set_computer_named(on, cx));
+        let key = view.and_then(|view| view.read(cx).composer().read(cx).session_on().map(str::to_owned));
+        self.panel.update(cx, |panel, cx| panel.set_computer(key, on, cx));
     }
 
     /// The bot `bot` on another of your computers, as the box lists it.
@@ -2931,13 +2933,17 @@ impl Workspace {
             }
             // Its model's Sign In (or Install, Add Key): the accounts of the computer it runs on.
             // (Its composer knows its computer, a bot's on another before any list has it too.)
-            ComposerEvent::Accounts { session, computer } => {
-                let computer = computer.clone().or_else(|| self.listing.computer_of(session).map(|on| on.id.clone())).or_else(|| self.started_on.get(session).cloned()).unwrap_or_default();
-                self.show_setting(&crate::settings::box_key(&computer, "accounts"), window, cx);
-            }
+            ComposerEvent::Accounts { session, computer } => self.open_accounts(session, computer.as_deref(), window, cx),
             // (A group chat's composer is its chat's; what's on its way, its conversation's.)
             ComposerEvent::Wrote | ComposerEvent::Outgoing => {}
         }
+    }
+
+    /// A model's Sign In (or Install, Add Key), from `session`'s composer or its side chat's: the
+    /// accounts of the computer it runs on (`computer`, by its key; none: as the lists say).
+    fn open_accounts(&mut self, session: &str, computer: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let computer = computer.map(str::to_owned).or_else(|| self.listing.computer_of(session).map(|on| on.id.clone())).or_else(|| self.started_on.get(session).cloned()).unwrap_or_default();
+        self.show_setting(&crate::settings::box_key(&computer, "accounts"), window, cx);
     }
 
     // MARK: The side panel
@@ -3127,13 +3133,14 @@ impl Workspace {
             .cloned();
         // (Its computer by name, as its composer's chip says it, for a side chat's.)
         let on = view.and_then(|view| view.read(cx).composer().read(cx).session_on_name().map(str::to_owned));
+        let on_key = view.and_then(|view| view.read(cx).composer().read(cx).session_on().map(str::to_owned));
         let waking = view.map(|view| view.read(cx).waking().clone());
         let shown = key.as_ref().and_then(|key| self.panel_shown_later.remove(key));
         let bot = self.bot_chat().is_some();
         let shown_opens = shown.is_some();
         self.panel.update(cx, |panel, cx| {
             panel.set_conversation_on(key, place, elsewhere, bot, cx);
-            panel.set_computer_named(on, cx);
+            panel.set_computer(on_key, on, cx);
             panel.set_waking(waking, cx);
             match shown {
                 Some((_, Some(folder))) => panel.reveal_folder(&folder, cx),

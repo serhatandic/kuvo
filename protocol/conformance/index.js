@@ -18,6 +18,7 @@ const areas = new Map([
   ["adding-work", "./adding-work.test.mjs"],
   ["two-boxes", "./two-boxes.test.mjs"],
   ["moves", "./moves.test.mjs"],
+  ["moves-side-chats", "./moves-side-chats.test.mjs"],
   ["rehome", "./rehome.test.mjs"],
   ["holder", "./holder.test.mjs"],
   ["agents", "./holder.test.mjs"],

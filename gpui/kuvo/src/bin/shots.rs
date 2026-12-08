@@ -810,6 +810,14 @@ const SCREENS: &[Screen] = &[
     // (#989) Mira busy: every computer's reason the same, said once over them.
     Screen { slug: "bot-move-menu-busy", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_menu) },
     Screen { slug: "bot-move-confirm", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_confirm) },
+    // #5645: a bot with two side chats: they come along, said in the sheet; a computer too old to
+    // take them says so in the menu.
+    Screen { slug: "bot-move-sides-confirm-5645", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_confirm) },
+    Screen { slug: "bot-move-sides-menu-5645", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_menu) },
+    // #5643: side chat tabs named after their sessions, a long one shortened.
+    Screen { slug: "side-chat-tabs-5643", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_side_chat_named) },
+    // #5694: the open items without a label, a row of their own under Labels, and its list.
+    Screen { slug: "queue-no-label-5694", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_no_label) },
     Screen { slug: "bot-move-moving", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bot-move-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_result) },
     Screen { slug: "bot-move-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_result) },
@@ -2069,6 +2077,10 @@ fn queue_statuses(workspace: &mut Workspace, statuses: &[&str], window: &mut Win
 }
 fn queue_status(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     queue_statuses(workspace, &["todo"], window, cx);
+}
+/// The open items without a label: their row under Labels, picked.
+fn queue_no_label(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Queue, kuvo::queue::NO_LABEL_KEY, window, cx);
 }
 fn queue_label(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Queue, "label:lbl_design", window, cx);
@@ -3529,6 +3541,12 @@ fn composer_edited(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<W
 /// A side chat, its session's tab showing: its question, its agent's steps (the conversation
 /// read, a page fetched, a file read) and its answer.
 fn panel_side_chat(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.show_panel(Kind::SideChat(Some("ses_side_shot".into())), cx);
+}
+
+/// Two side chats' tabs, each named after its session, the long one shortened.
+fn panel_side_chat_named(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.show_panel(Kind::SideChat(Some("ses_side_long".into())), cx);
     workspace.show_panel(Kind::SideChat(Some("ses_side_shot".into())), cx);
 }
 
@@ -5855,6 +5873,7 @@ fn main() -> anyhow::Result<()> {
                     "bot-move-moving" => MoveScenario::Copying,
                     "bot-move-menu-busy" => MoveScenario::Busy,
                     "bot-move-failed" | "bot-move-failed-notifications" => MoveScenario::Failed,
+                    "bot-move-sides-confirm-5645" | "bot-move-sides-menu-5645" => MoveScenario::SideChats,
                     _ => MoveScenario::Ready,
                 });
             }
@@ -5908,6 +5927,10 @@ fn main() -> anyhow::Result<()> {
                 use base64::Engine as _;
                 let picture = (screen.slug == "side-chat-picture-5639").then(|| serde_json::json!({ "mime": "image/png", "name": "signup-error.png", "source": { "type": "uri", "uri": format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(side_chat_png(true))) } }));
                 stand_in.add_side_chat_example("ses_signup", "ses_side_shot", NOW - 600_000., screen.slug == "side-chat-working-5639", picture);
+            }
+            if screen.slug == "side-chat-tabs-5643" {
+                stand_in.add_side_chat_example("ses_signup", "ses_side_shot", NOW - 600_000., false, None);
+                stand_in.add_side_chat("ses_signup", "ses_side_long", "Which sign-up errors keep what was typed, and which clear the field?", false, Vec::new(), NOW - 900_000.);
             }
             if screen.slug == "panel-bot-side-chat" {
                 stand_in.add_side_chat_example("ses_mira", "ses_mira_side", NOW - 600_000., false, None);

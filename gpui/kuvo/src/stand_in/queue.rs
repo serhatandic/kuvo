@@ -590,6 +590,7 @@ impl Queue {
             if self.old_peer_untold == 0 {
                 counts["labels_open"] = labels_open.into();
                 counts["open_total"] = json!(open.len());
+                counts["no_label_open"] = json!(open.iter().filter(|item| item["labels"].as_array().is_none_or(Vec::is_empty)).count());
             }
             counts["open_matching"] = json!(open_matching);
             counts["selected_statuses"] = counts["statuses"].clone();

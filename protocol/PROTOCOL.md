@@ -773,9 +773,12 @@ words.
   the lists, and listed only by `kuvo/sessions/:id/sides`. It runs as any session (tools, pictures,
   asks, Stop); its own instructions name the conversation, which it reads as it is now with
   `read_conversation`. It never writes into it (`send_message` to it is refused) and goes when it's
-  deleted. A client shows its tabs beside that conversation, never in a sidebar list: closing one
-  archives it, and the tabs of those not archived come back as the conversation opens. Its asks
-  and notices open that conversation with its tab.
+  deleted. It moves only with that conversation, in the same move (`moves.side-chats` on the other
+  computer; one without it is refused while there are side chats), and isn't started while it moves.
+  A client shows its tabs beside that conversation, never in a sidebar list, each named by its
+  `title`: closing one archives it, and the tabs of those not archived come back as the
+  conversation opens (on its new computer too, after a move). Its asks and notices open that
+  conversation with its tab.
   Compatibility: the side questions before them (`btw.*`, kept in `agents/side-questions.json`)
   are gone. They were one-off answers with no session to carry on in, so a box with side chats
   neither reads nor shows them; the file stays for a box from before, which still answers them.

@@ -41,6 +41,16 @@ pub(super) fn shown(store: &Store, setup: Option<&QueueSetup>) -> Result<Vec<Que
     Ok(local(store, setup)?.library.labels)
 }
 
+/// What queue_add says of an item added without a label: that it has none, and the labels there
+/// are to give it one with.
+pub(super) fn unlabelled(labels: &[QueueLabel]) -> String {
+    if labels.is_empty() {
+        return "It has no label, and there are no labels yet: add one with queue_labels if it helps.".into();
+    }
+    let names = labels.iter().map(|label| label.name.as_str()).collect::<Vec<_>>().join(", ");
+    format!("It has no label. The labels are: {names}. Give it one that fits with queue_update (labels).")
+}
+
 pub(super) fn clean_label(id: &str, name: &str, color: &str) -> Option<QueueLabel> {
     if !label_id(id) {
         return None;

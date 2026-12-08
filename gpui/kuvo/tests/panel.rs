@@ -907,6 +907,80 @@ fn a_side_chat_beside_a_conversation_on_another_computer_starts_there(cx: &mut T
     assert!(stand_in.side_chats_of("ses_releases").is_empty());
 }
 
+/// Each side chat's tab goes by its session's title, as its box words it (#5643): "Side chat" only
+/// until it has one. A long title shortens as the strip's other tabs do.
+#[gpui::test]
+fn side_chat_tabs_are_named_after_their_sessions(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.add_side_chat("ses_signup", "ses_side_why", "Why 409?", false, Vec::new(), NOW - 600_000.);
+    let long = "Which of the sign-up form's errors keep what was typed, and which clear the field?";
+    stand_in.add_side_chat("ses_signup", "ses_side_long", long, false, Vec::new(), NOW - 300_000.);
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    cx.simulate_keystrokes("cmd-alt-i");
+    cx.run_until_parked();
+    let name = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext, kind: Kind| {
+        let id = tab_of(workspace, cx, &kind);
+        (id, workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).tab_title(id, cx)).map(|title| title.to_string()))
+    };
+    let (why, said) = name(&workspace, cx, Kind::SideChat(Some("ses_side_why".into())));
+    assert_eq!(said.as_deref(), Some("Why 409?"));
+    let (long_tab, said) = name(&workspace, cx, Kind::SideChat(Some("ses_side_long".into())));
+    assert_eq!(said.as_deref(), Some(long));
+    // A new one: "Side chat", until its session has a title.
+    workspace.update(cx, |workspace, cx| workspace.show_panel(Kind::SideChat(None), cx));
+    cx.run_until_parked();
+    let (_, said) = name(&workspace, cx, Kind::SideChat(None));
+    assert_eq!(said.as_deref(), Some("Side chat"));
+    // The long one shortened, as wide as any tab gets; the short one as wide as its name.
+    let (short, long) = (bounds(cx, &format!("panel-tab-{why}")).expect("its tab"), bounds(cx, &format!("panel-tab-{long_tab}")).expect("its tab"));
+    assert!(long.size.width <= px(201.), "the long name is cut short: {:?}", long.size.width);
+    assert!(short.size.width < long.size.width, "the short one is as wide as its name: {short:?} {long:?}");
+}
+
+/// Beside a conversation on another of your computers, a side chat's messages go through this
+/// computer's delivery to it, as a session's there do, and its model's Sign In opens that
+/// computer's Accounts (#5644).
+#[gpui::test]
+fn a_side_chat_on_another_computer_sends_through_this_computers_delivery_and_signs_in_there(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    stand_in.enable_delivery();
+    let machine = stand_in.peer_box("key_devbox").expect("the machine");
+    machine.add_side_chat("ses_releases", "ses_releases_side", "What's the release waiting on?", false, Vec::new(), NOW - 300_000.);
+    let refusal = "opus needs a sign-in to Claude Code: sign in, or choose another model.";
+    let state = json!({
+        "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": "signIn",
+        "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": refusal,
+        "action": { "do": "signIn", "label": "Sign In", "help": "Sign in to Claude Code" },
+    });
+    machine.set_model_state("ses_releases_side", state.clone());
+    stand_in.set_model_state("ses_releases_side", state);
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_releases");
+    workspace.update(cx, |workspace, cx| workspace.show_panel(Kind::SideChat(Some("ses_releases_side".into())), cx));
+    cx.run_until_parked();
+    let view = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).side_chat()).unwrap();
+    let composer = view.read_with(cx, |view, cx| view.composer(cx));
+    assert_eq!(composer.read_with(cx, |composer, _| composer.session_on().map(str::to_owned)).as_deref(), Some("key_devbox"));
+
+    // Its model's Sign In: devbox's accounts, never this computer's.
+    composer.update(cx, |composer, cx| composer.take_model_action(cx));
+    cx.run_until_parked();
+    let place = workspace.read_with(cx, |workspace, cx| {
+        let area = if workspace.area() == kuvo::area::Area::Computers { kuvo::area::Area::Computers } else { kuvo::area::Area::Settings };
+        workspace.area_view(area).and_then(|view| view.read(cx).settings().map(|settings| settings.read(cx).place()))
+    });
+    assert_eq!(place.as_deref(), Some("box/key_devbox/accounts"), "devbox's accounts, not this computer's");
+
+    // A message: handed to this computer's box, for devbox.
+    composer.update(cx, |composer, cx| composer.field().update(cx, |field, cx| field.set_text("And the changelog?", cx)));
+    composer.update(cx, |composer, cx| composer.send(cx));
+    cx.run_until_parked();
+    let local = stand_in.seen_at("POST", "kuvo/sessions/ses_releases_side/delivery");
+    assert_eq!(local.len(), 1, "handed to this computer's delivery");
+    assert!(local[0].path.ends_with("?computer=key_devbox"), "for devbox: {}", local[0].path);
+    assert!(machine.seen_at("POST", "kuvo/sessions/ses_releases_side/delivery").is_empty(), "not to devbox's own");
+}
+
 #[gpui::test]
 fn a_bots_conversation_opens_the_panel_from_the_title_bar_and_its_side_chats_open_there(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

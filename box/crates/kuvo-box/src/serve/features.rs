@@ -65,6 +65,8 @@ pub(super) fn advertised(
         features.extend([
             "agents.accounts",
             "moves.agents",
+            // A conversation's side chats move with it (kuvo_peers/moves).
+            "moves.side-chats",
         ]);
     }
     // Capabilities are advertised when their resident routes/fields are implemented, not by

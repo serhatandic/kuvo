@@ -574,3 +574,5 @@ pub fn protects_attachments(run: &Path, session: &str, now: Millis) -> bool {
 // Peer-only, temporary capabilities: the installed move worker is not attached yet.
 pub(crate) const STARTING: &str = "moves.starting";
 pub(crate) const AGENTS_STARTING: &str = "moves.agents.starting";
+/// A computer that takes a conversation's side chats with it (`kuvo.sideOf`) as part of its move.
+pub(crate) const SIDE_CHATS_MOVE: &str = "moves.side-chats";

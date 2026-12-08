@@ -228,6 +228,8 @@ impl Carrying {
         }
     }
 
+    /// A conversation and everything that goes with it: its subagents' sessions, and its side
+    /// chats (`kuvo.sideOf`, in the order they were started) with theirs.
     pub async fn family(&self, root: &str) -> io::Result<Vec<String>> {
         let all = self.store.headers().await?;
         if !all.iter().any(|header| header.id() == root) {
@@ -246,9 +248,26 @@ impl Carrying {
             {
                 pending.push_back(child.id().to_owned());
             }
+            let mut sides = all
+                .iter()
+                .filter(|header| header.parent().is_none() && header.side_of() == Some(id.as_str()))
+                .collect::<Vec<_>>();
+            sides.sort_by(|one, other| one.created().cmp(&other.created()).then_with(|| one.id().cmp(other.id())));
+            pending.extend(sides.into_iter().map(|side| side.id().to_owned()));
             family.push(id);
         }
         Ok(family)
+    }
+
+    /// The side chats kept beside `root` (`kuvo.sideOf`), in the order they were started.
+    pub async fn sides(&self, root: &str) -> io::Result<Vec<String>> {
+        let all = self.store.headers().await?;
+        let mut sides = all
+            .iter()
+            .filter(|header| header.parent().is_none() && header.side_of() == Some(root))
+            .collect::<Vec<_>>();
+        sides.sort_by(|one, other| one.created().cmp(&other.created()).then_with(|| one.id().cmp(other.id())));
+        Ok(sides.into_iter().map(|side| side.id().to_owned()).collect())
     }
 
     pub async fn destination_account(&self, provider: &str) -> DestinationAccount {
@@ -1032,21 +1051,25 @@ fn manifest(from: &Path, root: &str) -> io::Result<Verified> {
     let mut headers = BTreeMap::new();
     for session in &manifest.sessions {
         if !valid_id(&session.id)
-            || !ids.insert(session.id.clone())
+            || ids.contains(&session.id)
             || session.id == root && session.parent.is_some()
-            || session.id != root
-                && session
-                    .parent
-                    .as_ref()
-                    .is_none_or(|parent| !ids.contains(parent))
+            || session
+                .parent
+                .as_ref()
+                .is_some_and(|parent| !ids.contains(parent))
         {
             return Err(invalid("Its conversations aren't its own."));
         }
         let folder = under(from, &clean(&format!("sessions/{}", session.id))?)?;
         let header = read_header(&folder, &session.id)?.ok_or(ErrorKind::InvalidData)?;
-        if header.parent() != session.parent.as_deref() {
+        // (Each one after the root is a subagent's of one before it, or a side chat beside one.)
+        let side = header.side_of().filter(|main| ids.contains(*main));
+        if header.parent() != session.parent.as_deref()
+            || session.id != root && session.parent.is_none() && side.is_none()
+        {
             return Err(invalid("Its conversations aren't its own."));
         }
+        ids.insert(session.id.clone());
         let fields = header.into_fields();
         let metadata = fields.get("metadata");
         let archived = fields
