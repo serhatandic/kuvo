@@ -107,6 +107,53 @@ for (const mode of ["edit", "undo", "crash"]) {
   });
 }
 
+// A bot's folder and a chat's aren't Git repositories, so no files are kept there: Edit takes the
+// conversation (and Claude Code's own) back to the message, and the files stay as they are.
+for (const place of ["bot", "chat"]) {
+  test(`Claude Code: Edit in a ${place}'s conversation goes back to the message, its files staying as they are`, { timeout: 90000 }, async t => {
+    const claude = await scriptedClaude({ nativeHistory: true });
+    t.after(() => claude.close());
+    const id = `ses_claude_${place}_edit`;
+    const directory = place === "bot" ? path.join(claude.home, "bots", "bot_mira") : path.join(claude.home, "chats", id);
+    write(path.join(directory, "notes.txt"), "before\n");
+    if (place === "bot") write(path.join(directory, "session"), id);
+    claude.seed(id, { directory, model: "default", ...(place === "bot" && { metadata: { kuvo: { bot: "bot_mira" } } }) });
+    for (const text of ["Replacement", "Earlier", "At the cut", "Later"]) {
+      claude.script(text, [...streams("$UUID", [{ type: "text", text: "Answered " + text }]), result(["$UUID"])]);
+    }
+    await claude.start();
+    let count = 0;
+    for (const [message, text] of [["msg_earlier", "Earlier"], ["msg_cut", "At the cut"], ["msg_later", "Later"]]) {
+      await claude.prompt(id, text, { id: message });
+      await claude.idles(id, ++count);
+      // (What the agent did, as the turn went.)
+      if (message === "msg_cut") write(path.join(directory, "notes.txt"), "after\n");
+    }
+    const heard = claude.heard().filter(row => row.beforePrompt);
+    const prior = heard[1].context;
+    const users = rows => rows.filter(row => row.type === "user");
+    assert.deepEqual(users(await claude.rows(id)).map(row => [row.id, row.canEdit]), [["msg_earlier", true], ["msg_cut", true], ["msg_later", true]]);
+    const answer = await request(claude.listener, "POST", claude.route(id) + "/edit-resend", { messageID: "msg_cut", id: "msg_replacement", text: "Replacement" }, headers, 45000);
+    assert.equal(answer.status, 200, answer.text);
+    await until(async () => {
+      const rows = await claude.rows(id);
+      return rows.at(-1)?.type === "idle" && idles(rows).length === 2 && rows.some(row => row.id === "msg_replacement");
+    }, () => claude.log(), 30000);
+    const replacement = claude.heard().filter(row => row.beforePrompt).at(-1);
+    const fork = claude.heard().find(row => row.pid === replacement.pid && row.resumeAt);
+    assert.equal(fork?.resumed, heard[0].native, "Claude Code's own conversation was not taken back");
+    assert.equal(fork?.resumeAt, prior.at(-1).uuid, "Claude Code was taken back to the wrong message");
+    assert.deepEqual(replacement.context.map(row => row.message), prior.map(row => row.message));
+    assert.match(JSON.stringify(replacement.context), /native-only:Earlier/);
+    assert.doesNotMatch(JSON.stringify(replacement.context), /At the cut|Later/);
+    const rows = await claude.rows(id);
+    assert.deepEqual(users(rows).map(row => row.id), ["msg_earlier", "msg_replacement"]);
+    assert.ok(texts(rows).includes("Answered Replacement"));
+    assert.equal(fs.readFileSync(path.join(directory, "notes.txt"), "utf8"), "after\n", "the files stay as they are");
+    assert.equal(fs.existsSync(path.join(directory, ".git")), false);
+  });
+}
+
 /**
  * One resident for a describe's cases, with sessions seeded before it starts: plain ones, and
  * Ask First ones.

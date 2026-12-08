@@ -1671,12 +1671,7 @@ impl Service {
                             "Give the replacement a new message ID.",
                         ));
                     }
-                    if !self.store.edit_available(&session, &message, true).await? {
-                        return Err(io::Error::new(
-                            ErrorKind::InvalidInput,
-                            "The files from before that message are no longer available.",
-                        ));
-                    }
+                    self.store.check_editable(&session, &message, true).await?;
                     self.store
                         .check_edit_content(&session, &message, &input)
                         .await?;

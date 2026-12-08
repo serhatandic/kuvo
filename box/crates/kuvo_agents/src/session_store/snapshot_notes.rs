@@ -36,6 +36,91 @@ fn committing_revert(header: &Map<String, Value>, agent: &Map<String, Value>) ->
 const UNDO_WARNING: &str = "Files from before this message are no longer kept (Undo keeps 7 days). You can still take the conversation back to here; your files stay as they are now.";
 const INCOMPLETE_WARNING: &str = "Kuvo couldn't keep what the files were around one of these messages. You can still take the conversation back to here; your files stay as they are now.";
 
+pub(super) const FILES_GONE: &str = "The files from before that message are no longer available.";
+pub(super) const NOT_EDITABLE: &str = "That message can’t be edited any more. Send a new one instead.";
+
+/// What editing a message takes back with the conversation.
+pub(super) enum Going {
+    /// The files too, in this repository: each message that can be edited, with the tree of
+    /// the files from before it.
+    Files(PathBuf, BTreeMap<String, String>),
+    /// Only the conversation (its folder isn't in a Git repository, so its files stay as they
+    /// are): the messages that can be edited.
+    Words(BTreeSet<String>),
+}
+
+/// The rows from a message of the person's on, in order, with what edits need of them.
+#[derive(Default)]
+struct Following {
+    ids: Vec<String>,
+    /// When the first was written.
+    at: Option<u64>,
+    /// The user rows.
+    users: BTreeSet<String>,
+    /// The user rows the person didn't write: another agent's letter, a wake-up, the box's note.
+    not_yours: BTreeSet<String>,
+    /// Summaries of the conversation that didn't fail (one under way may yet be kept).
+    summaries: BTreeSet<String>,
+}
+
+/// A user row's marks of who it's from (`metadata.kuvo`).
+pub(super) struct Marks {
+    pub(super) mail: bool,
+    pub(super) wake: bool,
+    pub(super) note: bool,
+}
+
+impl Marks {
+    /// The marks in a message's `metadata.kuvo` (one there is one not null).
+    pub(super) fn of(kuvo: Option<&Value>) -> Self {
+        let marked = |path: &str| kuvo.and_then(|kuvo| kuvo.pointer(path)).is_some_and(|mark| !mark.is_null());
+        Self { mail: marked("/parts/mail"), wake: marked("/wake"), note: marked("/note") }
+    }
+}
+
+impl Following {
+    fn add(&mut self, id: String, kind: Option<&str>, status: Option<&str>, marks: Marks, text: &str) {
+        match kind {
+            Some("user") => {
+                if !written_by_you(&marks, text) {
+                    self.not_yours.insert(id.clone());
+                }
+                self.users.insert(id.clone());
+            }
+            Some("compaction") if status != Some("failed") => {
+                self.summaries.insert(id.clone());
+            }
+            _ => {}
+        }
+        self.ids.push(id);
+    }
+}
+
+/// How the messages the person didn't type open (as the engine's queue knows them, `own_steer`):
+/// another agent's letter, a wake-up, a group chat's work or news, the box's notes, an answer
+/// given on a card. Some carry no mark of their own.
+pub(super) const AUTOMATED: &[&str] = &[
+    "[Message from ",
+    "[Wake-up]",
+    "[Work from ",
+    "[Group chat \"",
+    "[Session ",
+    "[Goal started]",
+    "[Goal changed]",
+    "[Goal's end]",
+    "[Goal resumed]",
+    "[Goal] Nothing of the goal is at work now.",
+    "[Not now]",
+    "[Limit reset]",
+    "[The user answered]",
+];
+
+/// Whether a user row is the person's own words: not another agent's letter, a wake-up, a group
+/// chat's work or one of the box's notes, by their marks or by how they open.
+pub(super) fn written_by_you(marks: &Marks, text: &str) -> bool {
+    !(marks.mail || marks.wake || marks.note || AUTOMATED.iter().any(|opening| text.starts_with(opening)))
+}
+
 pub(super) fn notes(agent: &Map<String, Value>) -> BTreeMap<String, Note> {
     agent
         .get("snapshots")
@@ -256,45 +341,67 @@ impl SessionStore {
     }
 
     /// All rows starting at the requested user message, in their saved order.
-    /// The SQLite path reads only the IDs; no tool outputs or pictures.
-    async fn after_user(
-        &self,
-        id: &str,
-        message: &str,
-    ) -> io::Result<(Vec<String>, Option<u64>, Vec<String>)> {
+    /// The SQLite path reads only the IDs and a few marks; no tool outputs or pictures.
+    async fn after_user(&self, id: &str, message: &str) -> io::Result<Following> {
         let folder = self.folder(id).ok_or(ErrorKind::NotFound)?;
         let message = message.to_owned();
         tokio::task::spawn_blocking(move || {
             let db = folder.join(TRANSCRIPT);
             let missing = || io::Error::new(ErrorKind::NotFound, "No such message of yours.");
+            let mut following = Following::default();
             if db.exists() {
                 let db = sqlite::open_agent_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
                 let body: String = db.query_row("SELECT body FROM message WHERE id=?1", [&message], |row| row.get(0)).map_err(|_| missing())?;
                 let row: Value = serde_json::from_str(&body)?;
                 if row["type"] != "user" { return Err(missing()); }
-                let mut stmt = db.prepare("SELECT id, json_extract(body, '$.type') FROM message WHERE position >= (SELECT position FROM message WHERE id=?1) ORDER BY position").map_err(io::Error::other)?;
-                let ids = stmt.query_map([message], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))).map_err(io::Error::other)?.collect::<Result<Vec<_>, _>>().map_err(io::Error::other)?;
-                let users = ids.iter().filter(|(_, kind)| kind.as_deref() == Some("user")).map(|(id, _)| id.clone()).collect();
-                Ok((ids.into_iter().map(|(id, _)| id).collect(), row["time"]["created"].as_u64(), users))
+                following.at = row["time"]["created"].as_u64();
+                // (A mark there is one not null; a user row's words, only as far as their opening.)
+                let marked = |path: &str| format!("IFNULL(json_type(body, '$.metadata.kuvo.{path}'), 'null') != 'null'");
+                let query = format!(
+                    "SELECT id, json_extract(body, '$.type'), json_extract(body, '$.status'), {}, {}, {}, \
+                     CASE WHEN json_extract(body, '$.type') = 'user' THEN substr(json_extract(body, '$.text'), 1, 300) END \
+                     FROM message WHERE position >= (SELECT position FROM message WHERE id=?1) ORDER BY position",
+                    marked("parts.mail"), marked("wake"), marked("note"),
+                );
+                let mut stmt = db.prepare(&query).map_err(io::Error::other)?;
+                let rows = stmt.query_map([message], |row| Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    Marks { mail: row.get(3)?, wake: row.get(4)?, note: row.get(5)? },
+                    row.get::<_, Option<String>>(6)?,
+                ))).map_err(io::Error::other)?.collect::<Result<Vec<_>, _>>().map_err(io::Error::other)?;
+                for (id, kind, status, marks, text) in rows {
+                    following.add(id, kind.as_deref(), status.as_deref(), marks, text.as_deref().unwrap_or_default());
+                }
             } else {
                 let bytes = files::read(&folder.join("messages.json"))?.ok_or_else(missing)?;
                 let rows: Vec<Value> = serde_json::from_slice(&bytes)?;
                 let start = rows.iter().position(|row| row["id"] == message && row["type"] == "user").ok_or_else(missing)?;
-                let at = rows[start]["time"]["created"].as_u64();
-                let users = rows.iter().skip(start).filter(|row| row["type"] == "user").filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();
-                Ok((rows.into_iter().skip(start).filter_map(|row| row["id"].as_str().map(str::to_owned)).collect(), at, users))
+                following.at = rows[start]["time"]["created"].as_u64();
+                for row in rows.into_iter().skip(start) {
+                    let Some(id) = row["id"].as_str() else { continue };
+                    let marks = Marks::of(row.pointer("/metadata/kuvo"));
+                    following.add(id.to_owned(), row["type"].as_str(), row["status"].as_str(), marks, row["text"].as_str().unwrap_or_default());
+                }
             }
+            Ok(following)
         }).await?
     }
 
-    /// Eligibility uses the same snapshot marks as the edit itself. Open marks
-    /// are allowed before Stop; the interrupted turn must finalize them first.
-    async fn edit_candidates(
+    /// Which messages can be edited, by the same marks as the edit itself. Where the
+    /// conversation's folder is in a Git repository, an edit takes the files back too, so only
+    /// a message with the files from before it kept (for 7 days) can be. Where it isn't (a bot's
+    /// folder, a chat's), no files are kept and they stay as they are: any message the person
+    /// wrote can be. Never one from before a summary: the agent's own history may hold no way
+    /// back there, or still know what came after it in the summary.
+    /// Open marks are allowed before Stop; the interrupted turn must finalize them first.
+    pub(super) async fn edit_candidates(
         &self,
         id: &str,
         earliest: &str,
         allow_open: bool,
-    ) -> io::Result<Option<(PathBuf, BTreeMap<String, String>)>> {
+    ) -> io::Result<Option<Going>> {
         self.prepare(id).await;
         let Some(header) = self.read(id).await? else {
             return Ok(None);
@@ -311,32 +418,50 @@ impl SessionStore {
         {
             return Ok(None);
         }
-        let (after, earliest_at, users) = self.after_user(id, earliest).await?;
-        let users: BTreeSet<_> = users.into_iter().collect();
+        let following = self.after_user(id, earliest).await?;
+        let outside = {
+            let directory = directory.clone();
+            tokio::task::spawn_blocking(move || crate::snapshots::outside_repository(&directory))
+                .await??
+        };
+        if outside {
+            let mut editable = BTreeSet::new();
+            for row in following.ids.into_iter().rev() {
+                if following.summaries.contains(&row) {
+                    break;
+                }
+                if following.users.contains(&row) && !following.not_yours.contains(&row) {
+                    editable.insert(row);
+                }
+            }
+            return Ok(Some(Going::Words(editable)));
+        }
         let notes = notes(&self.snapshot_agent(id).await?);
         let cutoff = crate::snapshots::cutoff(crate::turn_projection::now());
         let mut candidates = BTreeMap::new();
         // Walk once from the newest row: a missing or unfinished mark makes
-        // every earlier cut incomplete.
-        for row in after.into_iter().rev() {
+        // every earlier cut incomplete, and so does a summary.
+        for row in following.ids.into_iter().rev() {
             let note = notes.get(&row);
-            let user = users.contains(&row);
-            if note.is_some_and(|note| {
-                note.failed || note.before.is_none() || (!allow_open && note.files.is_none())
-            }) || user && note.is_none()
+            let user = following.users.contains(&row);
+            if following.summaries.contains(&row)
+                || note.is_some_and(|note| {
+                    note.failed || note.before.is_none() || (!allow_open && note.files.is_none())
+                })
+                || user && note.is_none()
             {
                 break;
             }
             if user
                 && let Some(note) = note
                 && note.at.is_none_or(|at| at >= cutoff)
-                && (row != earliest || earliest_at.is_none_or(|at| at >= cutoff))
+                && (row != earliest || following.at.is_none_or(|at| at >= cutoff))
                 && let Some(tree) = &note.before
             {
                 candidates.insert(row, tree.clone());
             }
         }
-        Ok(Some((directory, candidates)))
+        Ok(Some(Going::Files(directory, candidates)))
     }
 
     pub(crate) async fn edit_available(
@@ -345,14 +470,36 @@ impl SessionStore {
         message: &str,
         allow_open: bool,
     ) -> io::Result<bool> {
-        let Some((directory, candidates)) = self.edit_candidates(id, message, allow_open).await?
-        else {
-            return Ok(false);
-        };
-        let Some(tree) = candidates.get(message) else {
-            return Ok(false);
-        };
-        self.snapshots.available(&directory, tree).await
+        Ok(match self.edit_candidates(id, message, allow_open).await? {
+            None => false,
+            Some(Going::Words(editable)) => editable.contains(message),
+            Some(Going::Files(directory, candidates)) => match candidates.get(message) {
+                Some(tree) => self.snapshots.available(&directory, tree).await?,
+                None => false,
+            },
+        })
+    }
+
+    /// Refused, in the box's words, where the message can't be edited.
+    pub(crate) async fn check_editable(
+        &self,
+        id: &str,
+        message: &str,
+        allow_open: bool,
+    ) -> io::Result<()> {
+        match self.edit_candidates(id, message, allow_open).await? {
+            Some(Going::Words(editable)) if editable.contains(message) => Ok(()),
+            Some(Going::Words(_)) => Err(io::Error::new(ErrorKind::InvalidInput, NOT_EDITABLE)),
+            Some(Going::Files(directory, candidates))
+                if match candidates.get(message) {
+                    Some(tree) => self.snapshots.available(&directory, tree).await?,
+                    None => false,
+                } =>
+            {
+                Ok(())
+            }
+            _ => Err(io::Error::new(ErrorKind::InvalidInput, FILES_GONE)),
+        }
     }
 
     /// Derived on every transcript read, so expiration doesn't require rewriting rows.
@@ -369,9 +516,16 @@ impl SessionStore {
         let Some(earliest) = earliest else {
             return;
         };
-        let Ok(Some((directory, candidates))) = self.edit_candidates(id, earliest, true).await
-        else {
-            return;
+        let (directory, candidates) = match self.edit_candidates(id, earliest, true).await {
+            Ok(Some(Going::Files(directory, candidates))) => (directory, candidates),
+            Ok(Some(Going::Words(editable))) => {
+                for row in rows.iter_mut().filter(|row| row["type"] == "user") {
+                    row["canEdit"] =
+                        json!(row["id"].as_str().is_some_and(|id| editable.contains(id)));
+                }
+                return;
+            }
+            _ => return,
         };
         let trees: BTreeSet<String> = rows
             .iter()
@@ -405,7 +559,7 @@ impl SessionStore {
         self.prepare(id).await;
         let header = self.read(id).await?.ok_or(ErrorKind::NotFound)?;
         let directory = PathBuf::from(header.directory().ok_or(ErrorKind::NotFound)?);
-        let (after, at, _) = self.after_user(id, message).await?;
+        let Following { ids: after, at, .. } = self.after_user(id, message).await?;
         let agent = self.snapshot_agent(id).await?;
         let notes = notes(&agent);
         let mut answer = self.undo_availability(&directory, message, &after, at, &notes).await?;
@@ -463,7 +617,7 @@ impl SessionStore {
         let header = self.read(id).await?.ok_or(ErrorKind::NotFound)?;
         let directory = PathBuf::from(header.directory().ok_or(ErrorKind::NotFound)?);
         let header = header.into_fields();
-        let (after, message_at, _) = self.after_user(id, message).await?;
+        let Following { ids: after, at: message_at, .. } = self.after_user(id, message).await?;
         let agent = self.snapshot_agent(id).await?;
         if committing_revert(&header, &agent) {
             return Err(io::Error::new(
@@ -730,6 +884,311 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success(), "git {args:?}");
+    }
+
+    /// A conversation in `directory`, its header's metadata `metadata`, and its rows.
+    async fn conversation(
+        home: &Path,
+        id: &str,
+        directory: &Path,
+        metadata: Value,
+        rows: Vec<Value>,
+    ) -> SessionStore {
+        let store = SessionStore::new(home.join("agents/sessions"));
+        let folder = home.join("agents/sessions").join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("session.json"),
+            json!({
+                "id": id, "projectID": "stand", "agent": "build", "metadata": metadata,
+                "location": {"directory": directory},
+                "model": {"providerID": "codex-cli", "id": "one"},
+                "time": {"created": 1, "updated": 1},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(store.write_messages(id, rows).await.unwrap());
+        store
+    }
+
+    fn now() -> u64 {
+        crate::turn_projection::now()
+    }
+    fn user(id: &str, text: &str) -> Value {
+        json!({"type": "user", "id": id, "text": text, "time": {"created": now()}})
+    }
+    fn marked(id: &str, text: &str, kuvo: Value) -> Value {
+        let mut row = user(id, text);
+        row["metadata"] = json!({"kuvo": kuvo});
+        row
+    }
+    fn answer(id: &str) -> Vec<Value> {
+        vec![
+            json!({"type": "assistant", "id": format!("{id}_said"), "time": {"created": now()},
+                "parts": [{"type": "text", "text": "Done."}]}),
+            json!({"type": "idle", "id": format!("{id}_end"), "outcome": "succeeded", "time": {"created": now()}}),
+        ]
+    }
+    fn summary(id: &str, status: &str) -> Value {
+        json!({"type": "compaction", "id": id, "reason": "auto", "status": status, "time": {"created": now(), "completed": now()}})
+    }
+
+    /// Which of the person's messages show Edit, as a read of the conversation says.
+    async fn editable(store: &SessionStore, id: &str) -> Vec<String> {
+        let mut page = store
+            .message_page(id, None, 50, super::super::MessageOrder::OldestFirst)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .mark_editable(id, &mut page.messages, super::super::MessageOrder::OldestFirst)
+            .await;
+        page.messages
+            .iter()
+            .filter(|row| row["canEdit"] == true)
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn replacement(words: &str) -> crate::inbox::Input {
+        crate::inbox::Input::new(
+            "msg_replacement".into(),
+            words.into(),
+            Vec::new(),
+            crate::inbox::Delivery::Steer,
+        )
+    }
+
+    async fn user_rows(store: &SessionStore, id: &str) -> Vec<String> {
+        let page = store
+            .message_page(id, None, 50, super::super::MessageOrder::OldestFirst)
+            .await
+            .unwrap()
+            .unwrap();
+        page.messages
+            .iter()
+            .filter(|row| row["type"] == "user")
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    // In a bot's own folder (no Git there, so no files kept): Edit is on each message the person
+    // wrote, and on no other agent's letter, wake-up or note of the box's, new or from before marks.
+    #[tokio::test]
+    async fn in_a_bots_conversation_the_messages_you_wrote_can_be_edited_and_no_one_elses() {
+        let home = tempfile::tempdir().unwrap();
+        let id = "ses_mira";
+        let folder = home.path().join("bots/bot_mira");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("session"), id).unwrap();
+        let mut rows = vec![user("msg_yours", "Check the build")];
+        rows.extend(answer("msg_yours"));
+        rows.push(marked(
+            "msg_letter",
+            "[Message from Ada · ses_ada]\n\nLook at the tests",
+            json!({"parts": {"words": "Look at the tests", "mail": {"name": "Ada", "session": "ses_ada"}}}),
+        ));
+        rows.extend(answer("msg_letter"));
+        rows.push(marked("msg_wake", "[Wake-up] Check the build", json!({"wake": {"occurrence": 1}})));
+        rows.extend(answer("msg_wake"));
+        rows.push(marked(
+            "msg_note",
+            "[Session finished] \"Parser\" (address ses_p), after 3 min:\nAll done.",
+            json!({"note": {"from": "Its sessions", "line": "“Parser” finished"}}),
+        ));
+        rows.extend(answer("msg_note"));
+        rows.push(user("msg_old_letter", "[Message from Ada · ses_ada]\n\nAnd the docs"));
+        rows.push(user("msg_old_wake", "[Wake-up] Every morning"));
+        rows.push(user("msg_group_work", "[Work from Team · Ada]\n\nWrite the release notes"));
+        rows.push(user("msg_again", "And the docs too"));
+        rows.extend(answer("msg_again"));
+        let store = conversation(
+            home.path(),
+            id,
+            &folder,
+            json!({"kuvo": {"bot": "bot_mira"}}),
+            rows,
+        )
+        .await;
+        assert_eq!(editable(&store, id).await, ["msg_yours", "msg_again"]);
+        assert!(store.edit_available(id, "msg_yours", true).await.unwrap());
+        for theirs in ["msg_letter", "msg_wake", "msg_note", "msg_old_letter", "msg_old_wake", "msg_group_work"] {
+            assert!(!store.edit_available(id, theirs, true).await.unwrap(), "{theirs}");
+            let refused = store
+                .edit_resend(id, theirs, replacement("Mine now"), None, None)
+                .await
+                .unwrap_err();
+            assert_eq!(refused.to_string(), NOT_EDITABLE);
+        }
+        assert_eq!(user_rows(&store, id).await.len(), 8, "nothing was taken out");
+    }
+
+    // In a chat's folder: editing takes the conversation back to the message and sends the new
+    // words; the files stay as they are now, and no history of them is started there.
+    #[tokio::test]
+    async fn editing_in_a_chat_takes_the_conversation_back_and_leaves_its_files_as_they_are() {
+        let home = tempfile::tempdir().unwrap();
+        let id = "ses_chat";
+        let folder = home.path().join("chats/chat_1");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("notes.txt"), "before\n").unwrap();
+        let mut rows = vec![user("msg_first", "Hello")];
+        rows.extend(answer("msg_first"));
+        rows.push(user("msg_edited", "Write the notes"));
+        rows.extend(answer("msg_edited"));
+        rows.push(user("msg_later", "Shorter"));
+        rows.extend(answer("msg_later"));
+        let store = conversation(home.path(), id, &folder, json!({}), rows).await;
+        // What the agent wrote meanwhile.
+        std::fs::write(folder.join("notes.txt"), "after\n").unwrap();
+        std::fs::write(folder.join("new.txt"), "made\n").unwrap();
+        assert_eq!(editable(&store, id).await, ["msg_first", "msg_edited", "msg_later"]);
+        // Waiting in line: one of yours, another agent's letter, your answer on a card, and a
+        // group chat's work.
+        let record = home.path().join("agents/sessions").join(id).join("agent.json");
+        let mut letter = crate::inbox::Input::new(
+            "msg_waiting_letter".into(),
+            "[Message from Ada · ses_ada]\n\nThe tests pass".into(),
+            Vec::new(),
+            crate::inbox::Delivery::Queue,
+        );
+        letter.metadata = json!({"kuvo": {"parts": {"words": "The tests pass", "mail": {"name": "Ada", "session": "ses_ada"}}}})
+            .as_object()
+            .cloned();
+        let waiting = crate::inbox::Input::new(
+            "msg_waiting_yours".into(),
+            "And a summary".into(),
+            Vec::new(),
+            crate::inbox::Delivery::Queue,
+        );
+        let work = crate::inbox::Input::new(
+            "msg_waiting_work".into(),
+            "[Work from Team · Ada]\n\nWrite the release notes".into(),
+            Vec::new(),
+            crate::inbox::Delivery::Queue,
+        );
+        let answer = crate::inbox::Input::new(
+            "msg_waiting_answer".into(),
+            "[The user answered] Yes".into(),
+            Vec::new(),
+            crate::inbox::Delivery::Steer,
+        );
+        std::fs::write(&record, json!({"inbox": [waiting, letter, answer, work]}).to_string()).unwrap();
+        let sent = store
+            .edit_resend(id, "msg_edited", replacement("Write better notes"), None, None)
+            .await
+            .unwrap();
+        assert_eq!(sent.text, "Write better notes");
+        assert_eq!(user_rows(&store, id).await, ["msg_first"], "taken back to the message");
+        let agent = read_agent(&home.path().join("agents/sessions").join(id)).unwrap();
+        let line: Vec<_> = agent["inbox"].as_array().unwrap().iter().map(|input| input["id"].as_str().unwrap()).collect();
+        assert_eq!(
+            line,
+            ["msg_replacement", "msg_waiting_letter", "msg_waiting_work"],
+            "yours waiting go (and your answer), the letter and the group's work wait on"
+        );
+        assert_eq!(agent["inbox"][0]["text"], "Write better notes");
+        assert_eq!(std::fs::read_to_string(folder.join("notes.txt")).unwrap(), "after\n");
+        assert_eq!(std::fs::read_to_string(folder.join("new.txt")).unwrap(), "made\n");
+        assert!(!folder.join(".git").exists(), "no repository made");
+        assert!(!home.path().join("agents/snapshots").exists(), "no history of the files kept");
+        assert!(!home.path().join("agents/sessions").join(id).join(super::super::edit_resend::JOURNAL).exists());
+    }
+
+    // A summary the agent made: going back to before it isn't offered (the agent may hold no way
+    // back there, or know what came after from the summary); one that failed doesn't count.
+    #[tokio::test]
+    async fn nothing_from_before_a_summary_can_be_edited() {
+        let home = tempfile::tempdir().unwrap();
+        let id = "ses_long";
+        let folder = home.path().join("chats/chat_2");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut rows = vec![user("msg_before", "Start")];
+        rows.extend(answer("msg_before"));
+        rows.push(summary("msg_summary", "completed"));
+        rows.push(user("msg_after", "Go on"));
+        rows.extend(answer("msg_after"));
+        rows.push(summary("msg_failed", "failed"));
+        rows.push(user("msg_last", "Again"));
+        rows.extend(answer("msg_last"));
+        let store = conversation(home.path(), id, &folder, json!({}), rows).await;
+        assert_eq!(editable(&store, id).await, ["msg_after", "msg_last"]);
+        let refused = store
+            .edit_resend(id, "msg_before", replacement("Begin"), None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.to_string(), NOT_EDITABLE);
+        assert_eq!(user_rows(&store, id).await.len(), 3);
+    }
+
+    // In a project, where an edit takes the files back too, a summary stops it the same way.
+    #[tokio::test]
+    async fn in_a_project_nothing_from_before_a_summary_can_be_edited_either() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        git(&project, &["init", "-q"]);
+        std::fs::write(project.join("notes.txt"), "before\n").unwrap();
+        let id = "ses_project";
+        let store = conversation(home.path(), id, &project, json!({}), Vec::new()).await;
+        for message in ["msg_before", "msg_after"] {
+            assert!(store.snapshot_start(id, message, &project).await.unwrap());
+        }
+        store
+            .snapshot_finish(id, vec!["msg_before".into(), "msg_after".into()])
+            .await
+            .unwrap();
+        let mut rows = vec![user("msg_before", "Start")];
+        rows.extend(answer("msg_before"));
+        rows.push(summary("msg_summary", "completed"));
+        rows.push(user("msg_after", "Go on"));
+        rows.extend(answer("msg_after"));
+        assert!(store.write_messages(id, rows).await.unwrap());
+        assert_eq!(editable(&store, id).await, ["msg_after"]);
+    }
+
+    // A project whose Git folder is gone: as in a chat, with no error. A folder that gets Git
+    // later: the project's rule, so a message from before has no files kept and no Edit.
+    #[tokio::test]
+    async fn a_folder_that_loses_or_gains_git_follows_the_rule_it_has_now() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        git(&project, &["init", "-q"]);
+        std::fs::write(project.join("notes.txt"), "before\n").unwrap();
+        let id = "ses_was_git";
+        let store = conversation(home.path(), id, &project, json!({}), Vec::new()).await;
+        assert!(store.snapshot_start(id, "msg_kept", &project).await.unwrap());
+        store.snapshot_finish(id, vec!["msg_kept".into()]).await.unwrap();
+        let mut rows = vec![user("msg_kept", "Write the notes")];
+        rows.extend(answer("msg_kept"));
+        assert!(store.write_messages(id, rows).await.unwrap());
+        std::fs::write(project.join("notes.txt"), "after\n").unwrap();
+        std::fs::remove_dir_all(project.join(".git")).unwrap();
+        assert_eq!(editable(&store, id).await, ["msg_kept"]);
+        store
+            .edit_resend(id, "msg_kept", replacement("Write better notes"), None, None)
+            .await
+            .unwrap();
+        assert!(user_rows(&store, id).await.is_empty());
+        assert_eq!(std::fs::read_to_string(project.join("notes.txt")).unwrap(), "after\n");
+
+        let chat = home.path().join("chats/chat_3");
+        std::fs::create_dir_all(&chat).unwrap();
+        let id = "ses_now_git";
+        let mut rows = vec![user("msg_before_git", "Hello")];
+        rows.extend(answer("msg_before_git"));
+        let store = conversation(home.path(), id, &chat, json!({}), rows).await;
+        assert_eq!(editable(&store, id).await, ["msg_before_git"]);
+        git(&chat, &["init", "-q"]);
+        assert!(editable(&store, id).await.is_empty());
+        let refused = store
+            .edit_resend(id, "msg_before_git", replacement("Hi"), None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.to_string(), FILES_GONE);
+        assert_eq!(user_rows(&store, id).await, ["msg_before_git"]);
     }
 
     async fn idle_rows(store: &SessionStore, id: &str) -> usize {
