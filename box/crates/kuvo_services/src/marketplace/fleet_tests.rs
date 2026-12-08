@@ -1926,17 +1926,18 @@ use std::collections::BTreeMap;
 #[tokio::test]
 async fn an_older_skill_from_github_reaches_the_other_computer_with_its_source_by_itself() {
     let root = tempfile::tempdir().unwrap();
-    let network = network(true);
+    let network = network(false);
     let (_, client, server) = provider().await;
     let (studio, _, studio_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
-    let (desk, _, desk_relay) = computer(root.path(), "Desk", network, client, None).await;
+    let (desk, _, desk_relay) = computer(root.path(), "Desk", network.clone(), client.clone(), None).await;
+    let (_lab, _, lab_relay) = computer(root.path(), "Lab", network, client, None).await;
     let folder = older(&studio, "frontend-design", "Distinctive front ends");
     let source = json!({"repository":"anthropics/skills","path":"skills/frontend-design","commit":COMMIT});
     std::fs::write(folder.join(".kuvo-source.json"), source.to_string()).unwrap();
     let before = tree(&folder);
     assert_eq!(row(&studio, "frontend-design").await["detail"], "Only on Studio");
 
-    // (Lab is away: it can't lose a skill of its own by this, so it doesn't hold this up.)
+    // (Desk and Lab have none by its name: every computer has answered.)
     assert!(!studio.share_legacy_skills().await, "nothing waits");
     let state = studio.installations.read().unwrap();
     let shared = state.skills.iter().find(|s| s.name == "frontend-design").expect("in the library");
@@ -1958,7 +1959,7 @@ async fn an_older_skill_from_github_reaches_the_other_computer_with_its_source_b
     // Once is enough: shared, it isn't taken in again.
     assert!(!studio.share_legacy_skills().await);
     assert_eq!(studio.installations.read().unwrap(), state);
-    for relay in [studio_relay, desk_relay] { relay.stop().await; }
+    for relay in [studio_relay, desk_relay, lab_relay] { relay.stop().await; }
     server.abort();
 }
 
