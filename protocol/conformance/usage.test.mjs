@@ -232,7 +232,7 @@ test('a remote usage warning is visible in the existing merged notice feed witho
   assert.equal((await main('PUT',route,{notifications:{underTenPercent:true,healthyToClose:false,closeToRunningOut:false}})).status,200);
   const refresh=async value=>{
     assert.equal((await main('POST',base+'/refresh',{})).status,200);
-    return until(async()=>{const data=(await main('GET',base)).json.data;return !data.refreshPending&&data.rows.find(r=>r.provider==='openai')?.rings.short?.used===value&&data;},'Notice maker reading did not settle');
+    return until(async()=>{const data=(await main('GET',base)).json.data;return !data.refreshPending&&data.rows.find(r=>r.provider==='openai')?.rings?.short?.used===value&&data;},'Notice maker reading did not settle');
   };
   await refresh(.89);
   const setup=await main('GET','kuvo/setup');
@@ -240,7 +240,7 @@ test('a remote usage warning is visible in the existing merged notice feed witho
   await until(()=>leases.leaseFor(setup.json.setup),'NoticeStudio did not claim its relay lease');
   const joined=await lab.join(invite.json.code);assert.equal(joined.code,0,joined.log);
   const listener=await lab.start().ready(),other=lab.connect(listener);
-  await until(async()=>{const data=(await other('GET',base)).json.data;return data.rows.find(r=>r.provider==='openai')?.rings.short?.used===.89;},'Lab did not learn the source account',30000,100);
+  await until(async()=>{const data=(await other('GET',base)).json.data;return data.rows.find(r=>r.provider==='openai')?.rings?.short?.used===.89;},'Lab did not learn the source account',30000,100);
   const line=await openLine(listener,'','kuvo/setup/notices/events',{},30000);
   try{
     assert.equal(line.status,200);
@@ -1332,7 +1332,7 @@ test('two computers keep one account ring and never replace it with a peer’s o
   let resident=lab.start();
   let call=lab.connect(await resident.ready());
   const view=async call=>(await call('GET',base)).json.data;
-  await until(async()=>{const data=await view(call);return data.rows.find(r=>r.id===original.id)?.rings.short?.used===0.17;},'Lab did not receive Studio’s limit reading',30000,250);
+  await until(async()=>{const data=await view(call);return data.rows.find(r=>r.id===original.id)?.rings?.short?.used===0.17;},'Lab did not receive Studio’s limit reading',30000,250);
   await refresh(call);
   let last;
   const agrees=async call=>{
@@ -1344,11 +1344,11 @@ test('two computers keep one account ring and never replace it with a peer’s o
   assert.ok(await until(()=>agrees(call),()=> 'Lab did not merge the account consistently: '+JSON.stringify(last),10000,250));
   first=18;
   await refresh(main);
-  await until(async()=>{const data=await view(call);return data.rows.find(r=>r.id===original.id)?.rings.short?.used===0.18;},'Fresh peer reading did not reach Lab',30000,250);
+  await until(async()=>{const data=await view(call);return data.rows.find(r=>r.id===original.id)?.rings?.short?.used===0.18;},'Fresh peer reading did not reach Lab',30000,250);
   await resident.stop();
   resident=lab.start();
   call=lab.connect(await resident.ready());
-  await until(async()=>{const data=await view(call);return data.rows.find(r=>r.id===original.id)?.rings.short?.used===0.18;},'Peer reading did not survive restart',30000,250);
+  await until(async()=>{const data=await view(call);return data.rows.find(r=>r.id===original.id)?.rings?.short?.used===0.18;},'Peer reading did not survive restart',30000,250);
 });
 
 test('Insights watches the engine SQLite channel and counts only new or changed calls',async t=>{
@@ -2056,7 +2056,7 @@ test('a peer remembers a crossing even after its visible notice expires (Rust co
   const read=async call=>(await call('GET',base)).json.data;
   const refresh=async(call,expected)=>{
     assert.equal((await call('POST',base+'/refresh',{})).status,200);
-    return until(async()=>{const data=await read(call);return !data.refreshPending&&data.rows.find(r=>r.provider==='openai')?.rings.short?.used===expected&&data;},'The crossing fixture reading did not settle');
+    return until(async()=>{const data=await read(call);return !data.refreshPending&&data.rows.find(r=>r.provider==='openai')?.rings?.short?.used===expected&&data;},'The crossing fixture reading did not settle');
   };
   await refresh(main,0.89);studioPercent=91;
   const crossed=await refresh(main,0.91);
@@ -2074,7 +2074,7 @@ test('a peer remembers a crossing even after its visible notice expires (Rust co
   assert.equal((await lab.join(invite.json.code)).code,0);
   setEngineCredentials(lab,sign('fixture-lab'));
   const call=lab.connect(await lab.start().ready());
-  await until(async()=>{const value=await read(call);return value.rows.find(r=>r.provider==='openai')?.rings.short?.used===0.91;},'Lab did not receive Studio’s accepted window',30000,250);
+  await until(async()=>{const value=await read(call);return value.rows.find(r=>r.provider==='openai')?.rings?.short?.used===0.91;},'Lab did not receive Studio’s accepted window',30000,250);
   await refresh(call,0.90);
   await until(async()=>{const data=(await call('GET',route)).json.data;return data.settings.notifications?.underTenPercent===true;},'Lab did not receive notification settings');
   labPercent=92;
@@ -2972,7 +2972,7 @@ test('a connected menu borrows a fresh account reading from another computer wit
   let resident=lab.start();
   const listener=await resident.ready();
   let call=lab.connect(listener);
-  await until(async()=>{const data=(await call('GET',base)).json.data;return data.rows.find(r=>r.id===original.id)?.rings.short?.used===0.23;},'Lab did not receive fresh peer evidence',30000,100);
+  await until(async()=>{const data=(await call('GET',base)).json.data;return data.rows.find(r=>r.id===original.id)?.rings?.short?.used===0.23;},'Lab did not receive fresh peer evidence',30000,100);
   const line=await openLine(listener,'','kuvo/box/at-work/events',{},30000);
   try{
     assert.equal(line.status,200);
@@ -4222,7 +4222,7 @@ test('a Codex circle on another computer follows a sign-in switch even across a 
   const row=(data,email)=>data.rows.find(r=>r.identity===identity(email));
   const refresh=async call=>assert.equal((await call('POST',base+'/refresh',{})).status,200);
   await refresh(call);
-  await until(async()=>row(await read(main),first)?.rings.short?.used===.71,'First account did not reach viewing computer',30000,100);
+  await until(async()=>row(await read(main),first)?.rings?.short?.used===.71,'First account did not reach viewing computer',30000,100);
   // A held app-server is deliberately still signed in as A after the resident goes.
   const heard=()=>fs.readFileSync(path.join(b.env.HOME,'codex-heard.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
   const old=heard().find(r=>r.message?.method==='account/rateLimits/read').pid;
@@ -4232,7 +4232,7 @@ test('a Codex circle on another computer follows a sign-in switch even across a 
   resident=b.start();call=b.connect(await resident.ready());
   await until(async()=>{const data=await read(main);return row(data,second)&&!row(data,first);},'New sign-in did not reach viewing computer',30000,100);
   await refresh(main);
-  const next=await until(async()=>{const data=await read(main),shown=row(data,second);return shown?.rings.short&&shown;},'New account did not get its next reading',30000,100);
+  const next=await until(async()=>{const data=await read(main),shown=row(data,second);return shown?.rings?.short&&shown;},'New account did not get its next reading',30000,100);
   assert.equal(next.rings.short.used,.03,JSON.stringify(next));
   assert.ok(heard().some(r=>r.pid!==old&&r.message?.method==='account/rateLimits/read'),'The new sign-in needs its own reader');
   assert.ok(!row(await read(main),first));
@@ -4300,7 +4300,7 @@ test('an accepted quota expires on the open limits feed without starting another
   write(path.join(own,'claude-usage.json'),JSON.stringify({subscription_type:'pro',rate_limits_available:true,rate_limits:{five_hour:{utilization:95,resets_at:new Date(reset).toISOString()},seven_day:{utilization:75,resets_at:new Date(long).toISOString()}}}));
   const reply=await request(listener,'POST',base+'/refresh',{});assert.equal(reply.status,200,reply.text);
   const get=async()=>{const r=await request(listener,'GET',base);assert.equal(r.status,200,r.text);return r.json.data.rows.find(r=>r.provider==='claude-code');};
-  const before=await until(async()=>{const r=await get();return r?.rings.short?.used===.95&&r;},'The first short window did not arrive');
+  const before=await until(async()=>{const r=await get();return r?.rings?.short?.used===.95&&r;},'The first short window did not arrive');
   assert.equal(before.bar,'short');assert.equal(before.title,'Claude');
   assert.notEqual(before.extras,null,'An absent extra must not turn into a null array');
   const known=await request(listener,'POST','kuvo/agent-tools',{name:'plan_limits',arguments:{},session:id});assert.equal(known.status,200,known.text);assert.match(known.json.text,/5-hour window: 95% used/);
@@ -4344,7 +4344,7 @@ test('three account holders borrow one reading, a remote-only refresh chooses on
     setEngineCredentials(computer,sign(computer===lab?'fixture-lab':'fixture-third'));
     const resident=computer.start(),listener=await resident.ready(),call=computer.connect(listener);residents.push(resident);calls.push(call);
     // (Until it has, the joining computer may show the account waiting for its first reading, with no ring.)
-    await until(async()=>{const d=await read(call);return d.rows.find(r=>r.id===first.id)?.rings.short?.used===.23;},'Joining computer did not learn the reading',30000,100);
+    await until(async()=>{const d=await read(call);return d.rows.find(r=>r.id===first.id)?.rings?.short?.used===.23;},'Joining computer did not learn the reading',30000,100);
     const line=await openLine(listener,'','kuvo/box/at-work/events',{},30000);t.after(()=>line.close());
     try{await until(async()=>{const d=await read(call);return d.accounts.find(a=>a.provider==='openai')?.windows[0]?.used===.23&&d.accounts.find(a=>a.provider==='openai')?.checked===undefined;},'Joining computer did not borrow the peer’s fresh reading',20000,100);}finally{line.close();}
   }
@@ -4362,9 +4362,9 @@ test('three account holders borrow one reading, a remote-only refresh chooses on
   const address=relayAddress(Buffer.from(local.secret,'base64url'));const reconnect=relay.disconnect(address);t.after(reconnect);
   await until(()=>!relay.has(address),'The test relay did not disconnect the studio');
   common=37;await refresh(calls[2]);
-  await until(async()=>{const d=await read(calls[1]);return d.rows.find(r=>r.id===first.id)?.rings.short.used===.37;},'The connected peer did not get the new reading',30000,100);
+  await until(async()=>{const d=await read(calls[1]);return d.rows.find(r=>r.id===first.id)?.rings?.short?.used===.37;},'The connected peer did not get the new reading',30000,100);
   reconnect();
-  await until(async()=>{const d=await read(studioCall);return d.rows.find(r=>r.id===first.id)?.rings.short.used===.37;},'The returning computer did not catch up on the missed reading',30000,100);
+  await until(async()=>{const d=await read(studioCall);return d.rows.find(r=>r.id===first.id)?.rings?.short?.used===.37;},'The returning computer did not catch up on the missed reading',30000,100);
   for(const view of await Promise.all(calls.map(read)))for(const secret of ['fixture-studio','fixture-lab','fixture-third','fixture-common-account','fixture-other-account'])assert.ok(!JSON.stringify(view).includes(secret));
 });
 
@@ -4379,7 +4379,7 @@ test('accepted session pace warnings publish their exact named account and miles
   const listener=await codex.start(),id='ses_pace_warning';codex.seed(id);
   assert.equal((await request(listener,'PUT',route,{notifications:{healthyToClose:true,closeToRunningOut:true,underTenPercent:true}})).status,200);
   const base='kuvo/agents/api/kuvo/limits';const answer=async()=>{const r=await request(listener,'GET',base);assert.equal(r.status,200,r.text);return r.json.data;};
-  let count=0;const sample=async used=>{const label='pace '+ ++count;codex.script(label,[['account/rateLimits/updated',{rateLimits:{primary:{usedPercent:used,windowDurationMins:300,resetsAt:Math.floor(reset/1000)}}}]]);await codex.prompt(id,label);await codex.idles(id,count);return until(async()=>{const d=await answer();return d.rows.find(r=>r.provider==='codex-cli')?.rings.short.used===used/100&&d;},'The pace turn was not accepted');};
+  let count=0;const sample=async used=>{const label='pace '+ ++count;codex.script(label,[['account/rateLimits/updated',{rateLimits:{primary:{usedPercent:used,windowDurationMins:300,resetsAt:Math.floor(reset/1000)}}}]]);await codex.prompt(id,label);await codex.idles(id,count);return until(async()=>{const d=await answer();return d.rows.find(r=>r.provider==='codex-cli')?.rings?.short?.used===used/100&&d;},'The pace turn was not accepted');};
   assert.deepEqual((await answer()).notices,[]);
   const close=await sample(28.5);assert.deepEqual(close.notices.map(n=>n.milestone),['healthyToClose']);
   const row=close.rows.find(r=>r.provider==='codex-cli'),fact=close.notices[0];assert.equal(fact.accountName,row.title);assert.equal(fact.windowName,row.windows[0].title);
@@ -4398,7 +4398,7 @@ test('a setup change invalidates kept warning decisions without removing its acc
   saved.notice_setup='set_previous';write(file,JSON.stringify(saved));
   write(path.join(codex.home,'agents','usage','accepted-limits-peers.json'),JSON.stringify({peers:{},groups:{},scope:'set_previous'}));
   const listener=await codex.start(),base='kuvo/agents/api/kuvo/limits';
-  const data=await until(async()=>{const r=await request(listener,'GET',base);assert.equal(r.status,200,r.text);return r.json.data.rows.find(r=>r.provider==='codex-cli')?.rings.short.used===.91&&r.json.data;},'The account reading did not survive setup change');
+  const data=await until(async()=>{const r=await request(listener,'GET',base);assert.equal(r.status,200,r.text);return r.json.data.rows.find(r=>r.provider==='codex-cli')?.rings?.short?.used===.91&&r.json.data;},'The account reading did not survive setup change');
   assert.ok(!data.notices.some(n=>n.id===fact.id),'A warning from the previous setup is still listed');
   assert.ok(!data.ownNotices.some(n=>n.id===fact.id));
 });
@@ -4412,7 +4412,7 @@ test('two local warning decisions for one account converge on the smaller pin an
   const sign=token=>[{integrationID:'openai',active:true,value:{type:'oauth',access:token,expires:now+3600000,metadata:{accountID:'fixture-pinned-account'}}}];setEngineCredentials(a,sign('fixture-a'));
   const base='kuvo/agents/api/kuvo/limits';let ar=a.start(),ac=a.connect(await ar.ready());
   const reading=async call=>{const result=await call('GET',base);assert.equal(result.status,200,result.text);return result.json.data;};
-  const refresh=async call=>{assert.equal((await call('POST',base+'/refresh',{})).status,200);return until(async()=>{const d=await reading(call);return !d.refreshPending&&d.rows.find(r=>r.provider==='openai')?.rings.short.used===used/100&&d;},'The maker reading did not settle');};
+  const refresh=async call=>{assert.equal((await call('POST',base+'/refresh',{})).status,200);return until(async()=>{const d=await reading(call);return !d.refreshPending&&d.rows.find(r=>r.provider==='openai')?.rings?.short?.used===used/100&&d;},'The maker reading did not settle');};
   assert.equal((await ac('PUT',route,{notifications:{underTenPercent:true,healthyToClose:false,closeToRunningOut:false}})).status,200);
   await refresh(ac);const setup=await ac('GET','kuvo/setup');const invite=await ac('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});assert.equal(invite.status,201,invite.text);await until(()=>leases.leaseFor(setup.json.setup),'PinA lease unavailable');
   const joined=await b.join(invite.json.code);assert.equal(joined.code,0,joined.log);setEngineCredentials(b,sign('fixture-b'));let br=b.start(),bc=b.connect(await br.ready());await refresh(bc);
@@ -4453,8 +4453,8 @@ test('one computer’s refused sign-in cannot stand in for another computer’s 
   const joined=await second.join(invite.json.code);assert.equal(joined.code,0,joined.log);setEngineCredentials(second,sign('fixture-good'));const listener=await second.start().ready(),call=second.connect(listener);
   await until(async()=>{const d=(await call('GET',base)).json.data;return d.rows.some(r=>r.id===refused.id&&r.problem?.kind==='expired');},'The second computer never heard the refusal',30000,100);
   const line=await openLine(listener,'','kuvo/box/at-work/events',{},30000);t.after(()=>line.close());
-  try{await until(async()=>{const d=(await call('GET',base)).json.data;return !d.refreshPending&&d.rows.find(r=>r.id===refused.id)?.rings.short.used===.23;},'A failed peer reading prevented the healthy holder from reading',20000,100);}finally{line.close();}
-  await until(async()=>{const d=(await main('GET',base)).json.data;return d.rows.find(r=>r.id===refused.id)?.rings.short.used===.23;},'The first computer did not receive the healthy reading',30000,100);
+  try{await until(async()=>{const d=(await call('GET',base)).json.data;return !d.refreshPending&&d.rows.find(r=>r.id===refused.id)?.rings?.short?.used===.23;},'A failed peer reading prevented the healthy holder from reading',20000,100);}finally{line.close();}
+  await until(async()=>{const d=(await main('GET',base)).json.data;return d.rows.find(r=>r.id===refused.id)?.rings?.short?.used===.23;},'The first computer did not receive the healthy reading',30000,100);
   assert.deepEqual(asked,['Bearer fixture-refused','Bearer fixture-good']);
 });
 
@@ -4539,7 +4539,7 @@ test('a Claude account heard only through turns inherits the peer’s earlier wa
   await sample(a,ac,.89);const crossed=await sample(a,ac,.91);assert.equal(crossed.notices.length,1);const fact=crossed.notices[0];
   const setup=await ac('GET','kuvo/setup'),invite=await ac('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});assert.equal(invite.status,201,invite.text);await until(()=>leases.leaseFor(setup.json.setup),'Studio lease unavailable');
   const joined=await b.join(invite.json.code);assert.equal(joined.code,0,joined.log);seedSession(b.home,'ses_claude_peer_turn_lab');const br=b.start(),bc=b.connect(await br.ready());
-  await until(async()=>{const d=await read(bc);return d.notices.some(n=>n.id===fact.id)&&d.rows.find(r=>r.id===fact.row)?.rings.short.used===.91;},'Lab did not learn the turn warning',30000,100);
+  await until(async()=>{const d=await read(bc);return d.notices.some(n=>n.id===fact.id)&&d.rows.find(r=>r.id===fact.row)?.rings?.short?.used===.91;},'Lab did not learn the turn warning',30000,100);
   await until(async()=>{const r=await bc('GET',route);return r.json.data.settings.notifications?.underTenPercent===true;},'Lab did not learn the notification settings');
   const repeated=await sample(b,bc,.92);assert.deepEqual(repeated.notices.map(n=>n.id),[fact.id]);
   assert.equal(repeated.accounts.find(a=>a.provider==='claude-code').checked,undefined);
