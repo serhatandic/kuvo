@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { bench } from "./bench.mjs";
-import { request, write } from "./adapter.mjs";
+import { request, until, write } from "./adapter.mjs";
 
 const fixtures = fileURLToPath(new URL("./fixtures/bot-import/", import.meta.url));
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
@@ -245,10 +245,15 @@ test("One bot failing leaves the others, and Try Again brings only that bot", { 
   noSecret(home);
   assert.deepEqual(JSON.parse(fs.existsSync(path.join(home, "box", "kuvo-settings-v1.json")) ? fs.readFileSync(path.join(home, "box", "kuvo-settings-v1.json"), "utf8") : "{}").mcp?.servers ?? {}, {});
 
-  // Bell announced the partial finish once (no watcher was connected).
-  const notices = await call("GET", "kuvo/notices");
-  assert.equal(notices.status, 200, notices.text);
-  const bellNotices = notices.json.notices.filter(n => n.notice.category === "bot-import");
+  // Bell announced the partial finish once (no watcher was connected). (It's told just after the
+  // run is saved as done, so it's waited for; once there, it's there once.)
+  const told = async () => {
+    const notices = await call("GET", "kuvo/notices");
+    assert.equal(notices.status, 200, notices.text);
+    return notices.json.notices.filter(n => n.notice.category === "bot-import");
+  };
+  await until(async () => (await told()).length > 0, "the bell should say the import finished", 10000);
+  const bellNotices = await told();
   assert.equal(bellNotices.length, 1, JSON.stringify(bellNotices));
   assert.equal(bellNotices[0].notice.title, "1 of 2 bots are in Kuvo");
   assert.equal(bellNotices[0].notice.data.open, "bot-import");
