@@ -18,6 +18,8 @@ use kuvo_ui::{Appearance, Theme};
 
 struct Opened<'a> {
     home: Entity<Home>,
+    /// This computer's Kuvo.
+    kuvo: StandIn,
     updater: Rc<Updater>,
     tell: async_channel::Sender<()>,
     /// What it noted each time it went.
@@ -44,7 +46,8 @@ fn open_after<'a>(cx: &'a mut TestAppContext, folder: &Path, restarted: Option<R
         kuvo::yours::init(Some(folder.join("settings.json")), cx);
         kuvo::unsent::init(folder.to_owned(), restarted.as_ref().map(|noted| (noted.at(), noted.written.clone())), cx);
     });
-    let boxes = kuvo::home::stand_in_boxes(StandIn::new(Replies::Never));
+    let kuvo = StandIn::new(Replies::Never);
+    let boxes = kuvo::home::stand_in_boxes(kuvo.clone());
     let first = boxes.nearest().expect("the nearest box");
     let window = cx.add_window(move |window, cx| Home::new(boxes, first, false, window, cx));
     let home = window.root(cx).unwrap();
@@ -55,7 +58,7 @@ fn open_after<'a>(cx: &'a mut TestAppContext, folder: &Path, restarted: Option<R
         window.activate_window();
     });
     cx.run_until_parked();
-    Opened { home, updater, tell, went, cx }
+    Opened { home, kuvo, updater, tell, went, cx }
 }
 
 impl Opened<'_> {
@@ -251,6 +254,37 @@ fn whats_typed_is_there_again_wherever_it_was_typed(cx: &mut TestAppContext) {
     let dark = app.conversation("ses_dark");
     assert!(dark.read_with(app.cx, |composer, _| composer.attached().is_empty()));
     assert_eq!(app.text(&dark), "in this one");
+}
+
+/// Sent while its computer's Kuvo doesn't answer, as it may around an update: those words are nowhere else.
+#[gpui::test]
+fn a_message_its_computer_doesnt_have_yet_is_there_again(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = open(cx, folder.path());
+    let dark = app.conversation("ses_dark");
+    app.kuvo.set_down(true);
+    app.write_in(&dark, "sent meanwhile");
+    app.cx.simulate_keystrokes("enter");
+    app.write_in(&dark, "and half a thought");
+    assert_eq!(app.text(&dark), "and half a thought");
+    let words = |app: &mut Opened<'_>, composer: &Entity<Composer>| composer.read_with(app.cx, |composer, cx| composer.written(cx).words);
+    assert_eq!(words(&mut app, &dark), "sent meanwhile\n\nand half a thought");
+    app.waits(Some("0.8.1"));
+    app.click("restart-to-update");
+    assert_eq!(app.went(), 1);
+    app.goes();
+
+    let mut app = open(cx, folder.path());
+    let dark = app.conversation("ses_dark");
+    assert_eq!(app.text(&dark), "sent meanwhile\n\nand half a thought");
+    // One its computer takes is gone from here.
+    app.cx.simulate_keystrokes("enter");
+    app.cx.run_until_parked();
+    assert_eq!(words(&mut app, &dark), "");
+    app.goes();
+    let mut app = open(cx, folder.path());
+    let dark = app.conversation("ses_dark");
+    assert_eq!(app.text(&dark), "");
 }
 
 /// The app before this one noted what was typed where it restarts: this one takes it, the once.

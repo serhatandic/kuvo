@@ -334,6 +334,8 @@ pub struct Composer {
     /// Whether the conversation has a run under way (Send turns to Stop with nothing written).
     running: bool,
     sending: bool,
+    /// What starts a conversation or goes to a group chat now, until its box has it.
+    starting: Option<Written>,
     /// The message on its way to the conversation's box (or waiting to be asked again), for Stop
     /// to take with it.
     on_its_way: Option<String>,
@@ -558,7 +560,7 @@ impl Composer {
         }
     }
 
-    /// What's typed and added here that its box doesn't have: what waits to go, then what's written. A
+    /// What's typed and added here that its box doesn't have: what's on its way, then what's written. A
     /// message being changed is there with its changes, after what was written before.
     pub fn written(&self, cx: &App) -> Written {
         let field = self.field.read(cx);
@@ -578,7 +580,11 @@ impl Composer {
             now.files.extend(reply.attached.iter().cloned());
             now.names.extend(self.sent_names(&reply.attached));
         }
-        let mut parts: Vec<Written> = self.to_go.iter().map(|going| Written { words: going.text.clone(), pasted: Vec::new(), files: going.files.clone(), names: going.names.clone(), quotes: pairs(&going.quotes) }).collect();
+        // (One its box turned down, or whose answer was lost, is shown here alone too.)
+        let here_only = |outgoing: &&Outgoing| !outgoing.taken && !outgoing.arrived && outgoing.at_box == AtBox::Unseen && !matches!(outgoing.owner_receipt, Some(OwnerReceipt::Pending));
+        let mut parts: Vec<Written> = self.starting.iter().cloned().collect();
+        parts.extend(self.outgoing.iter().filter(here_only).map(|outgoing| Written { words: outgoing.words.clone(), files: outgoing.files.clone(), names: outgoing.names.clone(), ..Written::default() }));
+        parts.extend(self.to_go.iter().filter(|going| !going.shows).map(|going| Written { words: going.text.clone(), pasted: Vec::new(), files: going.files.clone(), names: going.names.clone(), quotes: pairs(&going.quotes) }));
         let (before, unchanged) = match (&self.editing, &self.browsing) {
             (Some(editing), _) => editing.before(&now.words),
             (None, Some(browsing)) => browsing.before(&now.words),
@@ -602,7 +608,7 @@ impl Composer {
     /// Whether something here would be gone with the app.
     fn loses(&self, window: &Window, cx: &App) -> bool {
         if self.whose().is_some() && crate::unsent::kept(cx) {
-            return self.sending || self.files_coming.is_some();
+            return self.files_coming.is_some();
         }
         self.sending || !self.to_go.is_empty() || self.files_coming.is_some() || !self.quotes.is_empty() || self.reply.is_some() || self.editing.is_some() || self.holds_words(window, cx)
     }
@@ -715,6 +721,7 @@ impl Composer {
             field_held: false,
             running: false,
             sending: false,
+            starting: None,
             on_its_way: None,
             to_go: std::collections::VecDeque::new(),
             unanswered: false,
@@ -791,6 +798,12 @@ impl Composer {
             _previews: watching,
         };
         cx.observe_self(|this, cx| this.keep(cx)).detach();
+        cx.subscribe_self(|this, event: &ComposerEvent, cx| {
+            if *event == ComposerEvent::Outgoing {
+                this.keep(cx);
+            }
+        })
+        .detach();
         cx.on_release(move |_, cx| crate::unsent::let_go(id, cx)).detach();
         composer.take_kept(cx);
         // A group chat has no model of its own to pick: its bots each have theirs.
@@ -1671,6 +1684,10 @@ impl Composer {
             return;
         }
         self.sending = !session;
+        if !session {
+            let quotes = self.quotes.iter().map(|quote| (quote.text.clone(), quote.response.clone())).collect();
+            self.starting = Some(Written { words: text.clone(), pasted: Vec::new(), names: self.sent_names(&files), files: files.clone(), quotes });
+        }
         self.note = None;
         self.list_dismissed = None;
         // (Sent from history: what was being written before ↑ comes back after it.)
@@ -1692,6 +1709,7 @@ impl Composer {
                 let pasted = kuvo_box::parts::pasted_for(&text, &words, &draft.pasted);
                 self.spawn(cx, move || client.write_to_group(&id, &words, &pasted), move |this, result, cx| {
                     this.sending = false;
+                    this.starting = None;
                     match result {
                         Ok(()) => cx.emit(ComposerEvent::Wrote),
                         // Turned down (moving, its bridge not there): it stays to send again, with why.
@@ -1747,6 +1765,7 @@ impl Composer {
                     },
                     move |this, result, cx| {
                         this.sending = false;
+                        this.starting = None;
                         match result {
                             // Started: what was written, its attached files, and what the box said
                             // of it go with the conversation; this composer is left empty for the

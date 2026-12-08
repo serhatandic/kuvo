@@ -127,9 +127,29 @@ impl Disk {
     }
 }
 
-/// What's kept in `folder`: an entry that can't be read is none.
+/// What's kept in `folder`: an entry that can't be read is none. A file that can't be read at all is put aside,
+/// so it isn't written over.
 fn read(folder: &Path) -> BTreeMap<String, Kept> {
-    let file: Map<String, Value> = fs::read(folder.join(FILE)).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+    let path = folder.join(FILE);
+    // (Something may hold it for a moment: a virus scan.)
+    let text = (0..10).find_map(|_| match fs::read(&path) {
+        Ok(text) => Some(Ok(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(Err(())),
+        Err(_) => {
+            std::thread::sleep(Duration::from_millis(100));
+            None
+        }
+    });
+    if matches!(text, Some(Err(()))) {
+        return BTreeMap::new();
+    }
+    let file: Map<String, Value> = match text.and_then(Result::ok).and_then(|text| serde_json::from_slice(&text).ok()) {
+        Some(file) => file,
+        None => {
+            let _ = fs::rename(&path, folder.join(format!("{FILE}.unread")));
+            return BTreeMap::new();
+        }
+    };
     let oldest = now().saturating_sub(KEPT.as_millis() as u64);
     file.into_iter().filter_map(|(whose, kept)| Some((whose, serde_json::from_value::<Kept>(kept).ok()?))).filter(|(_, kept)| kept.at >= oldest && !kept.written.is_empty()).collect()
 }
@@ -185,7 +205,7 @@ pub fn take(whose: &str, id: EntityId, cx: &mut App) -> Option<Written> {
     Some(kept.written)
 }
 
-/// The composer `id` holds `written` now, for `whose`. Whether that's kept.
+/// The composer `id` holds `written` now, for `whose`.
 pub fn keep(whose: &str, id: EntityId, written: Written, cx: &mut App) {
     if !cx.has_global::<Unsent>() {
         return;
@@ -272,6 +292,7 @@ mod tests {
         assert_eq!(kept["ses_1"].written.words, "a line");
         fs::write(folder.path().join(FILE), "{\"ses").unwrap();
         assert!(read(folder.path()).is_empty());
+        assert_eq!(fs::read(folder.path().join(format!("{FILE}.unread"))).unwrap(), b"{\"ses", "put aside, never written over");
     }
 
     #[test]

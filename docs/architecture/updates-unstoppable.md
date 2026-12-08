@@ -175,12 +175,14 @@ next release.
    names the new updater, in one write.
 2. The starter starts it while the old one still runs. They hand the box over, which
    goes on.
-3. It stays once it has read and verified the feed by itself. Only then is the rescue
-   task's starter replaced.
+3. It stays once it has read and verified the feed by itself and has run for two
+   minutes. Only then is the rescue task's starter replaced.
 
 **Going back.** Two crashes, and the starter starts the one before. After ten minutes
 without a verified feed, the one before is asked (`keep judge`): only if that one can
-read the feed is it the new one's fault, and not the network's. An updater that was
+read the feed is it the new one's fault, and not the network's. One from before this
+can't be asked, so it's gone back to after an hour. Something in the way for a moment
+(a file that's held, a box that's just starting) is no crash. An updater that was
 gone back from isn't tried again, a newer one is, and the box and the app of that
 release are updated all the same, by the old updater.
 
@@ -242,7 +244,8 @@ came with a setup. A stored pack that's damaged or gone is downloaded again.
    its place with the same conversation. (`gpui/kuvo/src/{restart,reopen}.rs`)
 4. *Prove it.* The app writes that it's open to a file in its own folder (`open`)
    once its window is drawn, or ten seconds after it opened where nothing asks it
-   to draw: the screen is locked, or another window covers it. The updater reads it
+   to draw: the screen is locked, or another window covers it. One that waits for its
+   computer's Kuvo says it after a minute. The updater reads it
    there, so a box that's restarting or broken is no matter. Then the new version
    stays, the launcher is replaced if it changed, and the old version's folder goes
    once nothing in it is open. Two openings that crash, or one that's open for two
@@ -252,11 +255,13 @@ came with a setup. A stored pack that's damaged or gone is downloaded again.
    before after two crashes.
 
 **What's typed stays** in a conversation, a new one, a side chat and a group chat:
-`unsent.json` in the app's own folder, on every system, the Mac too. It's written
-as it changes, so it's there after Restart, after closing Kuvo, after a crash and
-after going back (`gpui/kuvo/src/unsent.rs`). Other fields aren't kept: Restart asks
-first where something typed there would be lost, and closing doesn't. An app reads of
-its own files what it knows and passes over the rest, so an older one opens with what a newer one saved.
+`unsent.json` in the app's own folder, on every system, the Mac too. So does a message
+that was sent and that its computer doesn't have yet. It's written as it changes, so
+it's there after Restart, after closing Kuvo, after a crash and after going back
+(`gpui/kuvo/src/unsent.rs`). Other fields aren't kept: Restart asks first where
+something typed there would be lost, and closing doesn't. An app reads of its own files
+what it knows and passes over the rest, so an older one opens with what a newer one
+saved.
 
 **Going back is the app's alone.** The box keeps its new release, and agents'
 turns go on. The version that didn't open isn't taken again. A newer one is.
