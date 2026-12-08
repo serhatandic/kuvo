@@ -80,7 +80,6 @@ pub fn title(name: &str) -> Option<(&'static str, &'static str)> {
         "kuvo::ToggleSidebar" => ("General", "Show or hide the sidebar"),
         "kuvo::ShowChanges" => ("General", "Show Changes"),
         "kuvo::ShowFiles" => ("General", "Show Files"),
-        "plan_dock::TogglePlan" => ("General", "Fold or unfold the to-do list"),
         "area::ShowSettings" => ("Going places", "Open Settings"),
         "area::ShowAccounts" => ("Going places", "Open Accounts"),
         "area::ShowQueue" => ("Going places", "Show Work Queue"),

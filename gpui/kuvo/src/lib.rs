@@ -18,6 +18,7 @@ pub mod bot_face;
 pub mod bot_import;
 pub mod bots;
 pub mod browser_view;
+pub mod checklist;
 pub mod composer;
 pub mod confirm_you;
 pub mod create_project;
@@ -72,7 +73,6 @@ pub mod stand_in;
 pub mod terminal;
 pub mod time;
 pub mod title_bar;
-pub mod todo_list;
 pub mod tool_step;
 #[cfg(windows)]
 pub mod uninstall;

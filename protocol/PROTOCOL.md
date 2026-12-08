@@ -667,8 +667,7 @@ that stopped with an error has `metadata.kuvo.stopped: {title, line}`. A page's 
 thinking are grouped in `metadata.kuvo.stepGroups` on each row a group reaches: `{key, parts, line?,
 done?}`, `parts` being which of the row's `content` are in it. A group with `line` folds to it
 (`done` counts the finished steps, for while one is under way); a failed step still shows. A row
-read alone carries no groups. A to-do list's row ends a group, as anything else the conversation shows
-does: each of `plan.earlier`, and `plan` once it `shows: row`, drawn after its `at`. A group nothing on the page comes before says `partial`: it may go
+read alone carries no groups. A group nothing on the page comes before says `partial`: it may go
 on from before the page, and its key and count are the page's. A client draws it as the page says;
 one that joins pages joins it to the steps before it (that rule moves to the box with #5636). `kuvo/sessions/:session/open` says `workingTitle` for a running
 turn's row. A client draws these; where a box sends none (before #5615), the steps between two
@@ -708,38 +707,13 @@ Completed `cancel_wake_up` and `queue_add` steps optionally carry `cancelSummary
 wake-up's summary) and `queueNumber` (the new item's number). Missing fields mean no summary
 or number is known; clients never extract them from reply text.
 
-### A conversation's to-do list
+### An agent's to-do list
 
-Every coding agent's to-do tool (Claude Code's `TodoWrite` and task tools, Codex's `update_plan`,
-OpenCode's `todowrite`, Gemini's `write_todos`, Cursor's `todo_write`) and Kuvo's own
-`update_todos` make one list, which the newest page of a conversation says as `plan` (feature
-`agents.plan`). Its own steps are never rows. A client draws it as given and parses no tool call:
-
-- `items`: `{title, active, state, blocked?}`, `state` one of `pending`, `in_progress`, `done`. A
-  blocked item is drawn pending, with `blockedWord` after its words. Nothing is under way once
-  the turn stops, fails or asks you something.
-- `shows`: `dock` (over the composer, `title` as its header, every item in a scrollable list) or `row` (one row in the transcript after the message `at`, in `row`'s words, that
-  opens to the list; `ended` when every item is done). Never both. A client that saw the list end
-  may keep the dock a few seconds first.
-- `stale`: offer a × that sends `POST kuvo/agents/api/session/<id>/plan/dismiss {plan: id}`.
-- `short` ("3/5") is the sidebar's while it runs, with `line` ("3/5 · Running tests") under the
-  pointer; a list row says them as `plan` and `planLine`. `count`, `name`, `from`, `to` and `more`
-  are kept on `plan` for older apps (beta.61); current apps ignore them.
-- `earlier`: the lists before it, oldest first, each one row at its own `at`. A new list begins
-  when one is written whose items don't go on from the open one (or that one was all done).
-- `session.plan.updated` on its events says to read the page again.
-- A client from before draws no list: these steps are no longer rows (#5627).
-- The box keeps it from going stale: a card on screen is never older than the last turn that did
-  any work. Every turn's message reaches the agent with its open items ahead of it (where it
-  stands, how long ago it changed) and one line asking it to bring the list up to date, every
-  agent alike (at most 10 items, each on one line); never kept in the transcript. A turn that
-  takes 20 tool steps (`STEPS_UNTOUCHED`) with items open and the list untouched gets that line
-  once more, in one of Kuvo's own tools' answers (to whatever calls them for the conversation, a
-  subagent of its agent too), and not again until the list changes; the step keeps no trace of
-  it. A turn that took a tool step and ended without changing the list folds it to `row` as it
-  ends; one that only answered in words leaves it. The agent's next update brings it back. A list
-  put away with × is still the agent's: it's still said ahead of each message until the agent
-  drops or finishes it. A client reads only `shows`.
+An agent's own to-do tool (Claude Code's `TodoWrite`, Codex's `update_plan`, OpenCode's
+`todowrite`) is an ordinary step of its conversation, and Kuvo says nothing of the list to the
+agent (#5750). A box from beta.61 to #5750 also sends `plan` on a page, `plan` and `planLine` on a
+list row and `session.plan.updated` events, and serves `POST …/plan/dismiss` (`agents.plan`): a
+client ignores them all.
 
 ### A computer that isn't answering
 

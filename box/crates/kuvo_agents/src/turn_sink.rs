@@ -174,13 +174,6 @@ impl TurnSink for ResidentSink {
                 self.roster.as_deref(),
             ).await?;
             handover.process_recovery = anchor.is_some();
-            // (Its open to-do list, whatever the turn: yours, a wake-up's, another agent's message,
-            // a session's report. One that can't be read now says nothing.)
-            if let Ok(Some(rows)) = self.store.todo_list_rows(&self.session).await
-                && let Some(open) = kuvo_store::todos::open(&rows)
-            {
-                handover.todo = Some(kuvo_store::todos::open_note(&open, crate::todo_now()));
-            }
             Ok(handover)
         })
     }

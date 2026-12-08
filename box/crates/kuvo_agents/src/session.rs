@@ -290,9 +290,6 @@ pub struct Handover {
     pub history: Option<String>,
     pub has_prompt: bool,
     pub(crate) process_recovery: bool,
-    /// The conversation's to-do list, where it has items open (`kuvo_store::todos::open_note`):
-    /// said ahead of every turn's message, never kept in the transcript.
-    pub(crate) todo: Option<String>,
 }
 impl Handover {
     pub fn apply(self, prompt: &mut Prompt) {
@@ -306,9 +303,6 @@ impl Handover {
         }
         if let Some(history) = self.history {
             prompt.text = format!("{history}\n\nUser message:\n{}", prompt.text);
-        }
-        if let Some(todo) = self.todo {
-            prompt.text = format!("{todo}\n\n{}", prompt.text);
         }
     }
 }

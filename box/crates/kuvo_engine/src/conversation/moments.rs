@@ -47,9 +47,6 @@ pub(crate) struct Moments {
     pub retrying: BTreeMap<String, Blocked>,
     /// Those whose turn under way began with a wake-up.
     pub waking: BTreeSet<String>,
-    /// The to-do list of those that have one, as their list row says it while they run
-    /// (`crate::plan`): how far it is ("3/5"), and with what it's doing ("3/5 · Running tests").
-    pub plans: BTreeMap<String, (String, String)>,
 }
 
 /// Follows the events, keeping what `Moments` says.
@@ -146,7 +143,6 @@ impl Follow {
             stopped: self.stopped.clone(),
             retrying: self.retries.iter().filter(|(_, (at, _))| *at <= now).map(|(id, (_, by))| (id.clone(), *by)).collect(),
             waking: self.turns.iter().filter(|(_, wakes)| **wakes).map(|(id, _)| id.clone()).collect(),
-            plans: BTreeMap::new(),
         }
     }
 }

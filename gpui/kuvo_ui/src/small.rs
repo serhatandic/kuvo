@@ -527,10 +527,10 @@ pub fn ring(size: Pixels, stroke: Pixels, share: f32, color: Hsla, track: Hsla) 
     .size(size)
 }
 
-/// A to-do item's mark, the same for every agent: a dashed circle for one still to do, and a
-/// filled circle with a check for one done (`color` fills it, `on` draws the check). One under way
-/// is a [`spinner`]. `size` across; it holds its place in a row.
-pub fn todo_mark(done: bool, size: Pixels, color: Hsla, on: Hsla) -> impl IntoElement {
+/// A checklist item's mark (Chief's getting-started checklist): a dashed circle for one still to
+/// do, and a filled circle with a check for one done (`color` fills it, `on` draws the check). One
+/// under way is a [`spinner`]. `size` across; it holds its place in a row.
+pub fn check_mark(done: bool, size: Pixels, color: Hsla, on: Hsla) -> impl IntoElement {
     use gpui::{LineCap, PathBuilder, PathStyle, StrokeOptions, canvas, point};
     canvas(
         |_, _, _| (),

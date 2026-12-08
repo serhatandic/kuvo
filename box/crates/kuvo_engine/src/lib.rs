@@ -28,7 +28,6 @@ mod opencode_server;
 mod ownership;
 mod parts;
 pub use parts::parts_metadata;
-pub mod plan;
 mod proxy;
 mod queue;
 mod raw_prompts;

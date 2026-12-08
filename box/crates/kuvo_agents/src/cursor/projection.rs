@@ -420,11 +420,7 @@ pub fn kuvo_tool(call: &Value) -> (String, Value) {
                     Value::Object(o)
                 })
                 .collect();
-            // (Asked to merge, it names only the items it changes, by id.)
-            match a["merge"].as_bool() {
-                Some(true) => ("todowrite".into(), json!({ "todos": todos, "merge": true })),
-                _ => ("todowrite".into(), json!({ "todos": todos })),
-            }
+            ("todowrite".into(), json!({ "todos": todos }))
         }
         Some("generateImage") => (
             "generate_image".into(),
