@@ -268,6 +268,11 @@ impl Copies {
             .is_some_and(|mark| mark.setup == setup && mark.term == term && mark.ready)
     }
 
+    /// Whether its own mark says it took the queue over in this term already.
+    fn main_in(&self, setup: &str, term: u64) -> bool {
+        files::read_main(&self.0.store).is_some_and(|mark| mark.setup == setup && mark.term == term && mark.ready)
+    }
+
     /// The other computers to send to: in the setup, online, and keeping copies.
     fn online(&self) -> Vec<(ComputerKey, kuvo_wire::keys::Host)> {
         let view = self.0.peers.view();
@@ -336,11 +341,19 @@ impl Copies {
             Role::Alone => Ok(None),
             Role::Main { setup, term } => {
                 if !self.ready(&setup, term) {
+                    // Already the main in this term, its journal on disk: a change of its own being
+                    // made (one cut short is finished by `upkeep` before a round). It is the main
+                    // still, not one taking the queue over again.
+                    if self.main_in(&setup, term) {
+                        return Ok(Some(now + 500));
+                    }
                     return self.catch_up(&setup, term).await;
                 }
                 self.publish(&setup, term).await?;
                 let online = self.online();
                 let mut main = self.0.main.lock().await;
+                // (Caught up: what it asked while it wasn't is over.)
+                main.catching = None;
                 let every = now.saturating_sub(main.said) >= SAYING;
                 // (One gone offline is told again when it's back.)
                 main.heard.retain(|key| online.iter().any(|(each, _)| each == key));
@@ -355,10 +368,14 @@ impl Copies {
                 }
                 main.heard.extend(told.iter().map(|(key, _)| *key));
                 let at = json!({"copyAt":{"setup":setup,"term":main.term,"seq":main.seq}});
+                // (Each is asked where it stands too: one further on in this term than the count,
+                // which says nothing of it, is counted past, `count_past`.)
+                let state = json!({"copyState":{"setup":setup,"term":term}});
                 let next = main.said + SAYING;
                 drop(main);
                 for (_, host) in told {
-                    self.send(host, at.clone());
+                    self.send(host.clone(), at.clone());
+                    self.send(host, state.clone());
                 }
                 Ok(Some(next))
             }
@@ -500,6 +517,50 @@ impl Copies {
         Ok(delta.seq)
     }
 
+    /// A computer says it's at `at`, further on in this term than the main's own count (one an
+    /// earlier release started again from 0 as it took the queue over a second time): the main
+    /// counts on past it, so that computer takes its changes again. Its next ask from there gets the
+    /// whole queue. True where it counted past.
+    ///
+    /// Only for a main that's caught up: its rows are the ones that count in its term (a copy of this
+    /// term is only ever of them), and a computer's own changes are on their way to it apart from its
+    /// copy. Taking the queue over, the furthest copy is caught up from as before.
+    async fn count_past(&self, setup: &str, term: u64, at: (u64, u64)) -> Result<bool, Error> {
+        if at.0 != term {
+            return Ok(false);
+        }
+        let counted = self.publish(setup, term).await?;
+        if at.1 <= counted {
+            return Ok(false);
+        }
+        let guard = self.lock().await?;
+        let mut main = self.0.main.lock().await;
+        if self.role() != (Role::Main { setup: setup.into(), term }) || !self.ready(setup, term)
+            || main.setup != setup || main.term != term
+        {
+            return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
+        }
+        if at.1 <= main.seq {
+            return Ok(false);
+        }
+        let seq = at.1 + 1;
+        let mark = MainMark { setup: setup.into(), term, seq, ready: true };
+        let sent = main.sent.clone();
+        self.blocking(move |store| files::write_counted(store, &mark, sent)).await?;
+        main.seq = seq;
+        // (What it kept to send is of the count before: an ask from there gets the whole queue.)
+        main.history.clear();
+        main.full_offers.clear();
+        drop(guard);
+        let said = json!({"copyAt":{"setup":setup,"term":term,"seq":seq}});
+        for (_, host) in self.online() {
+            self.send(host, said.clone());
+        }
+        drop(main);
+        eprintln!("Work Queue: a computer was at {} of this term's changes, past this main's {}; counting on from {seq}.", at.1, counted);
+        Ok(true)
+    }
+
     /// Where the main is in its count of changes, once it's sent them on.
     pub async fn main_position(&self) -> Option<(u64, u64)> {
         let Role::Main { setup, term } = self.role() else {
@@ -636,7 +697,26 @@ impl Copies {
     ) -> Result<Option<i64>, Error> {
         let guard = self.lock().await?;
         if self.role() != (Role::Main { setup: setup.into(), term }) { return Ok(None); }
-        let mark = MainMark { setup: setup.into(), term, seq: 0, ready: true };
+        // (Under the lock, with any journal finished: one that took the queue over in this term
+        // already doesn't take it over again.)
+        if self.ready(setup, term) {
+            self.0.main.lock().await.catching = None;
+            return Ok(Some(jiff::Timestamp::now().as_millisecond() + 1_000));
+        }
+        // In a term that had a count, it counts on from the furthest of it anyone holds: its own
+        // (as the main, or kept as it stepped down) and what the others said. From 0, a computer
+        // further on in the count would take none of its changes.
+        let heard = self.0.main.lock().await.catching.as_ref()
+            .filter(|catching| catching.term == term)
+            .and_then(|catching| catching.answers.values().filter(|at| at.0 == term).map(|at| at.1).max())
+            .unwrap_or(0);
+        let held = setup.to_owned();
+        let seq = self.blocking(move |store| {
+            let main = files::checked_main(store)?.filter(|mark| mark.setup == held && mark.term == term).map(|mark| mark.seq);
+            let copy = files::checked_mark(store)?.filter(|mark| mark.setup == held && mark.term == term).map(|mark| mark.seq);
+            Ok(main.max(copy).unwrap_or(0))
+        }).await?.max(heard);
+        let mark = MainMark { setup: setup.into(), term, seq, ready: true };
         self.blocking(move |store| {
             files::take_over(store, &mark, caught_up)
         })
@@ -676,10 +756,21 @@ impl Copies {
             if let Role::Main { term, .. } = role
                 && self.ready(&setup, term)
             {
+                if let Some(at) = position(ask) {
+                    self.count_past(&setup, term, at).await?;
+                }
                 self.answer_ask(&setup, term, from, ask).await?;
             }
         } else if let Some(held) = field("copyHeld") {
             if let Some(at) = position(held) {
+                // (A position past the main's own count isn't one of its changes held: it's of a
+                // count it started again. It counts past it, and that computer asks for the queue.)
+                if let Role::Main { term, .. } = role
+                    && self.ready(&setup, term)
+                    && self.count_past(&setup, term, at).await?
+                {
+                    return Ok(true);
+                }
                 self.0.held.send_modify(|held| {
                     let before = held.entry(from).or_default();
                     *before = (*before).max(at);
@@ -697,6 +788,14 @@ impl Copies {
                 && let Some(at) = position(&has["has"])
             {
                 catching.answers.insert(from, at);
+            } else if let Role::Main { term, .. } = role
+                && has["term"] == term
+                && let Some(at) = position(&has["has"])
+            {
+                drop(main);
+                if self.ready(&setup, term) {
+                    self.count_past(&setup, term, at).await?;
+                }
             }
         } else if let Some(merge) = field("copyMerge") {
             // (A computer that held the queue under an earlier main gives what it changed later.)
