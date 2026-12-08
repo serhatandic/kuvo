@@ -328,3 +328,50 @@ fn going_back_is_said_once(cx: &mut TestAppContext) {
     assert!(!back(&mut app, "0.8.1"));
     assert!(back(&mut app, "0.8.2"));
 }
+
+/// It's away from what a person works with: the composer, the title bar's buttons, and the side panel, beside the
+/// conversation in a wide window and over it in a narrow one.
+#[gpui::test]
+fn the_card_of_going_back_covers_nothing_thats_worked_with(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = open(cx, folder.path());
+    app.conversation("ses_dark");
+    app.updater.facts.borrow_mut().back = Some(("0.8.1".into(), "Kuvo 0.8.1 didn’t open, so you’re back on 0.8.0.".into()));
+    app.tell.try_send(()).unwrap();
+    for (wide, panel) in [(1280., false), (1280., true), (1600., true), (860., false)] {
+        app.cx.simulate_resize(gpui::size(gpui::px(wide), gpui::px(820.)));
+        app.home.update(app.cx, |home, cx| home.workspace().clone().update(cx, |workspace, cx| if workspace.is_panel_open() != panel { workspace.toggle_panel(cx) }));
+        app.cx.run_until_parked();
+        let at = |app: &mut Opened<'_>, selector| app.cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} isn't on screen at {wide}"));
+        let card = at(&mut app, "went-back");
+        assert!(card.top() >= gpui::px(kuvo::title_bar::HEIGHT), "under the title bar at {wide}: {card:?}");
+        assert!(card.bottom() <= at(&mut app, "composer-card").top(), "above the composer at {wide}: {card:?}");
+        let view = at(&mut app, "workspace-content");
+        assert!(card.left() >= view.left() && card.right() <= view.right(), "in the main view at {wide}: {card:?} in {view:?}");
+        if panel {
+            assert!(card.right() <= at(&mut app, "panel-strip").left(), "beside the panel at {wide}: {card:?}");
+        }
+        assert!(app.cx.debug_bounds("went-back-close").is_some());
+    }
+    // Over the conversation, the panel is over the card too: what's pressed there is the panel's.
+    app.home.update(app.cx, |home, cx| home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_panel(cx)));
+    app.cx.run_until_parked();
+    assert!(app.shows("panel-sheet"));
+    app.click("went-back-close");
+    assert!(app.shows("went-back"), "the panel covers it");
+    app.home.update(app.cx, |home, cx| home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_panel(cx)));
+    app.cx.run_until_parked();
+    // A group chat has a strip of its own; a page without a composer has its buttons at its top.
+    app.cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(820.)));
+    app.home.update_in(app.cx, |home, window, cx| home.workspace().clone().update(cx, |workspace, cx| workspace.open_group("grp_launch", window, cx)));
+    app.cx.run_until_parked();
+    let at = |app: &mut Opened<'_>, selector| app.cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} isn't on screen"));
+    let card = at(&mut app, "went-back");
+    assert!(card.top() >= at(&mut app, "group-strip").bottom() && card.bottom() <= at(&mut app, "composer-card").top(), "{card:?}");
+    app.home.update_in(app.cx, |home, window, cx| home.workspace().clone().update(cx, |workspace, cx| workspace.show_area(kuvo::area::Area::Queue, window, cx)));
+    app.cx.run_until_parked();
+    let (card, view) = (at(&mut app, "went-back"), at(&mut app, "workspace-content"));
+    assert!(card.top() > view.center().y && card.bottom() < view.bottom(), "{card:?} in {view:?}");
+    app.click("went-back-close");
+    assert!(!app.shows("went-back"));
+}

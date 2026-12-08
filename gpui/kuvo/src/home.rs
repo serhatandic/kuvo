@@ -885,13 +885,13 @@ impl Render for Home {
             // (Quit meanwhile: its note, over it.)
             return div().debug_selector(|| "window-restoring".into()).relative().size_full().bg(cx.theme().colors.background).children(note).into_any_element();
         }
-        // (One card at a time, in the same corner.)
-        let back = crate::restart::went_back(cx).filter(|_| !usage_ready).map(|(version, words)| crate::restart::back_card(words, version, cx));
+        // (One card at a time: that a version didn't open is said once the usage note is gone.)
+        self.workspace().clone().update(cx, |workspace, _| workspace.set_noted(usage_ready));
         let asks = self.restart_asks.as_ref().map(|(focus, words)| {
             let this = cx.entity().downgrade();
             crate::restart::question(focus, words, move |go, window: &mut Window, cx: &mut App| drop(this.update(cx, |home, cx| home.restart_answered(go, window, cx))), cx)
         });
-        div().relative().size_full().child(self.workspace().clone()).children(usage_note).children(back).children(asks).children(note).into_any_element()
+        div().relative().size_full().child(self.workspace().clone()).children(usage_note).children(asks).children(note).into_any_element()
     }
 }
 

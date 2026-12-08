@@ -2,7 +2,7 @@
 //! first, where something typed would be gone; and the card that says once that a new version didn't open.
 //! (How the app goes and comes back: [`crate::reopen`].)
 
-use gpui::{AnyElement, App, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, SharedString, Styled, Window, deferred, div, px};
+use gpui::{AnyElement, App, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, SharedString, Styled, Window, div, px};
 use kuvo_ui::motion::{Direction, MotionExt as _};
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize, theme::{radius, space}};
 
@@ -56,8 +56,9 @@ pub fn went_back(cx: &App) -> Option<(String, String)> {
     (crate::yours::now(cx).went_back_seen.as_deref() != Some(back.0.as_str())).then_some(back)
 }
 
-/// The card of it, at the window's corner as the usage note is.
-pub fn back_card(words: String, version: String, cx: &App) -> AnyElement {
+/// The card of it, in the main view, beside the side panel. With a conversation it's at the top right, away from the
+/// composer, under the conversation's own `bar`; on another page at the bottom right, whose buttons are at its top.
+pub fn back_card(words: String, version: String, bar: Option<gpui::Pixels>, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
     let close = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| crate::yours::change(crate::yours::Change::WentBackSeen(version.clone()), cx);
     let card = div()
@@ -79,8 +80,14 @@ pub fn back_card(words: String, version: String, cx: &App) -> AnyElement {
         .shadow(cx.theme().elevated_shadow())
         .child(div().min_w_0().py(space::S1).text_ui(TypeSize::Small).text_color(c.text).child(words))
         .child(Button::icon_only("went-back-close", IconName::Close, "Close").size(ButtonSize::Small).on_click(close))
-        .animate_in(Direction::FromBottom, true);
-    deferred(div().absolute().bottom(space::S4).right(space::S4).child(card)).into_any_element()
+        .animate_in(if bar.is_some() { Direction::FromTop } else { Direction::FromBottom }, true);
+    let at = div().absolute().right(space::S4);
+    match bar {
+        Some(bar) => at.top(bar + space::S3),
+        None => at.bottom(space::S4),
+    }
+    .child(card)
+    .into_any_element()
 }
 
 #[cfg(test)]

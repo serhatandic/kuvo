@@ -375,6 +375,8 @@ pub struct Workspace {
     /// closed), and where a drag of its edge started (the pointer's x and the width then).
     panel: Entity<SidePanel>,
     panel_open: bool,
+    /// Another card is over the window ([`Workspace::set_noted`]).
+    noted: bool,
     /// What an agent showed in the side panel for a conversation not in view yet, by its session:
     /// opened as it comes into view.
     panel_shown_later: HashMap<String, (Kind, Option<String>)>,
@@ -726,6 +728,7 @@ impl Workspace {
             card: Default::default(),
             panel: side_panel,
             panel_open: false,
+            noted: false,
             panel_shown_later: HashMap::new(),
             panel_width: panel::WIDTH,
             activity_open: false,
@@ -2976,6 +2979,21 @@ impl Workspace {
     /// landing view), or a bot's conversation in Bots.
     pub fn panel_here(&self) -> bool {
         self.area == Area::Sessions || self.bot_chat().is_some()
+    }
+
+    /// Whether the window has another card over it, as it's drawn.
+    pub(crate) fn set_noted(&mut self, noted: bool) {
+        self.noted = noted;
+    }
+
+    /// Where what's in view has a composer: how tall the bar of its own over the conversation is (a group chat's).
+    fn bar_over_conversation(&self, cx: &App) -> Option<Pixels> {
+        if self.panel_here() {
+            return Some(px(0.));
+        }
+        let bots = self.area_view(Area::Bots).filter(|_| self.area == Area::Bots)?.read(cx);
+        let chat = bots.selected().is_some_and(crate::areas::is_group_key) && matches!(bots.groups()?.read(cx).shown(), crate::groups::Shown::Chat(_));
+        chat.then_some(crate::groups::STRIP)
     }
 
     /// The conversation the side panel goes beside: a bot's in Bots, the open one in Sessions.
@@ -5704,6 +5722,7 @@ impl Render for Workspace {
                 .children(offer)
                 .child(self.sidebar_handle(width, cx))
         });
+        let back = crate::restart::went_back(cx).filter(|_| !self.noted).map(|(version, words)| crate::restart::back_card(words, version, self.bar_over_conversation(cx), cx));
         let docks = self.panel_docks(viewport, cx);
         let activity = self.activity.as_ref().zip(self.activity_width(viewport, cx)).map(|((_, card), width)| crate::work_bars::column(card, width));
         let panel = (self.panel_shown(cx) && docks).then(|| self.panel_card(window, cx));
@@ -5823,7 +5842,7 @@ impl Render for Workspace {
                         .overflow_hidden()
                         .relative()
                         .children(sidebar)
-                        .child(div().debug_selector(|| "workspace-content".into()).relative().flex_1().min_w_0().h_full().child(content))
+                        .child(div().debug_selector(|| "workspace-content".into()).relative().flex_1().min_w_0().h_full().child(content).children(back))
                         .children(activity)
                         .children(panel)
                         .children(sheet)
