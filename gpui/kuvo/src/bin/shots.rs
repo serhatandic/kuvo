@@ -891,6 +891,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "group-narrow", width: 760., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
     // A bot finishing a task of its own before it answers the chat.
     Screen { slug: "group-busy", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
+    // What its bots ask you in its turns, in the chat: one, two at once, and the line once answered.
+    Screen { slug: "group-ask-one", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
+    Screen { slug: "group-ask-two", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
+    Screen { slug: "group-ask-answered", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
     Screen { slug: "group-first-run", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     // The Work Queue (`kuvo/src/queue`): the queue under each scope, filtered and searched, an
     // item's page and its chips' menus, New Item with each of its menus, and the labels' sheets.
@@ -5754,6 +5758,24 @@ fn main() -> anyhow::Result<()> {
             stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission(), second]);
             if screen.slug == "asking-vault" {
                 stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask()]);
+            }
+            if screen.slug.starts_with("group-ask-") {
+                let ours = |mut ask: serde_json::Value, session: &str| {
+                    ask["group"] = serde_json::json!("grp_launch");
+                    ask["session"] = serde_json::json!(session);
+                    ask
+                };
+                let mut vault = kuvo::stand_in::vault_ask();
+                vault["title"] = serde_json::json!("Mira needs the staging Redis password");
+                if screen.slug == "group-ask-answered" {
+                    stand_in.group_note("grp_launch", "Mira got “Staging Redis”, this once.");
+                } else {
+                    stand_in.set_asks("ses_mira", vec![ours(vault, "ses_mira")]);
+                    stand_in.group_asking("grp_launch", true);
+                }
+                if screen.slug == "group-ask-two" {
+                    stand_in.set_asks("ses_release", vec![ours(kuvo::stand_in::redis_permission(), "ses_release")]);
+                }
             }
             if screen.slug.starts_with("asking-vault-run") {
                 stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_run_ask(screen.slug.ends_with("-long"), !screen.slug.ends_with("-mode"))]);

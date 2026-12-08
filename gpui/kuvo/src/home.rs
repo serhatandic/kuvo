@@ -550,7 +550,19 @@ impl Home {
         if shown {
             self.keep_shown(cx);
         }
-        if let (true, Some(session)) = (shown, &open.session) {
+        // (A group chat's ask opens the group, where it's answered: not its bot's conversation.)
+        let group = open.open.as_deref().and_then(|open| open.strip_prefix("group:"));
+        if let (true, Some(group)) = (shown, group) {
+            let key = format!("group:{group}");
+            let workspace = self.workspace().clone();
+            workspace.update(cx, |workspace, cx| {
+                workspace.show_area(crate::area::Area::Bots, window, cx);
+                if let Some(view) = workspace.area_view(crate::area::Area::Bots).cloned() {
+                    view.update(cx, |view, cx| view.select(Some(key), cx));
+                }
+            });
+        }
+        if let (true, Some(session), None) = (shown, &open.session, group) {
             let workspace = self.workspace().clone();
             workspace.update(cx, |workspace, cx| workspace.open_session_now(session, window, cx));
         }
