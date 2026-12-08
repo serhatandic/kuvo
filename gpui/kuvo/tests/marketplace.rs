@@ -660,6 +660,22 @@ fn the_skills_page_has_no_other_places(cx: &mut TestAppContext) {
     assert!(!shown(cx, "market-place-add"), "no Add Place, though the box still says its places");
 }
 
+/// A skill two computers have differently: its page says which has which, in the box's words;
+/// one without, says nothing of it.
+#[gpui::test]
+fn a_skill_page_says_which_computer_has_which_version(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-section-skills");
+    click(cx, "market-item-frontend-design");
+    assert_eq!(stand_in.seen_at("GET", "kuvo/marketplace/skills/frontend-design").len(), 1);
+    assert!(shown(cx, "market-skill-sheet") && shown(cx, "market-skill-status-frontend-design"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    click(cx, "market-item-release");
+    assert!(shown(cx, "market-skill-sheet") && !shown(cx, "market-skill-status-release"));
+}
+
 #[gpui::test]
 fn agents_and_skills_have_chips_too(cx: &mut TestAppContext) {
     let (_, workspace, cx) = open(cx, Sample::InUse);

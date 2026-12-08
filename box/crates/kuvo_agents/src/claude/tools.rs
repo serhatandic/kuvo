@@ -84,7 +84,12 @@ pub(super) fn kuvo_tool(name: &str, input: &Value) -> (String, Value) {
                 .into_iter()
                 .find(|value| !value.is_null())
             {
-                out.insert("name".into(), skill.clone());
+                // (One of Kuvo's, from its plugin: by the name Marketplace shows.)
+                let skill = match skill.as_str().and_then(|name| name.strip_prefix("kuvo-code:")) {
+                    Some(name) => Value::String(name.to_owned()),
+                    None => skill.clone(),
+                };
+                out.insert("name".into(), skill);
             }
             ("skill", out)
         }
@@ -114,6 +119,18 @@ mod tests {
         assert_eq!(
             kuvo_tool("NotebookEdit", &json!({"notebook_path":"/notes.ipynb"})),
             ("edit".into(), json!({"path":"/notes.ipynb"}))
+        );
+    }
+
+    #[test]
+    fn a_kuvo_skill_is_used_by_the_name_marketplace_shows() {
+        assert_eq!(
+            kuvo_tool("Skill", &json!({"skill":"kuvo-code:ux-copy"})),
+            ("skill".into(), json!({"name":"ux-copy"}))
+        );
+        assert_eq!(
+            kuvo_tool("Skill", &json!({"skill":"dataviz"})),
+            ("skill".into(), json!({"name":"dataviz"}))
         );
     }
 

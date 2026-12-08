@@ -402,6 +402,8 @@ impl MarketplaceService {
             card["title"] = json!(opt(&card, "name").unwrap_or(&s.name));
             card["summary"] = json!(str_at(&card, "description"));
             card["category"] = json!(YOUR_SKILLS);
+            // (This computer kept an older one by its name, different: its agents use that.)
+            if self.files_on_this_box(&s.name) { card["detail"] = json!(format!("{} uses its own version", self.computer_name)); }
             skill_cards.push(card);
         }
 
@@ -418,6 +420,9 @@ impl MarketplaceService {
                 "category": YOUR_SKILLS, "origin": "found", "installed": true, "actions": if own { vec![remove_action(&f.title, false)] } else { vec![] },
             });
             if !own { card["switchWhy"] = json!("Project skills are managed in the project."); }
+            // (Not in the shared library: one older than it, or one that differs from another
+            // computer's by its name.)
+            else { card["detail"] = json!(format!("Only on {}", self.computer_name)); }
             skill_cards.push(card);
         }
         let mut bi_list: Vec<(BuiltinSkill, bool)> = builtins.into_iter().map(|b| { let r = removal_for(&state, &b.skill.id).is_some(); (b.skill, r) }).collect();
@@ -528,7 +533,7 @@ impl MarketplaceService {
             }
             "adopt-skill" => {
                 let skill: InstalledSkill = serde_json::from_value(body["skill"].clone()).map_err(|_| no(400,"Invalid old skill."))?;
-                if !valid_installed_skill(&skill) || skill.origin != "created" { return Err(no(422,"This old skill cannot be shared.")); }
+                if !valid_installed_skill(&skill) || !matches!(skill.origin.as_str(), "created" | "github") { return Err(no(422,"This old skill cannot be shared.")); }
                 if let Some(old) = state.skills.iter().find(|s| s.name == skill.name) {
                     if skill_editor::package_digest(&old.files) == skill_editor::package_digest(&skill.files) && old.source == skill.source {
                         return Err((200,json!({"installed":true})));
@@ -536,7 +541,7 @@ impl MarketplaceService {
                     return Err(no(409,"Different skills use the same name. Neither copy was changed."));
                 }
                 if removal_for(&state,&skill.name).is_some() { return Err(no(409,"This skill has been deleted elsewhere. Restore it first.")); }
-                if self.files_on_this_box(&skill.name) && !self.skills.matching_legacy(&crate::skills::store::SkillPackage {name:skill.name.clone(),files:skill.files.clone(),source:None}) {
+                if self.files_on_this_box(&skill.name) && !self.skills.matching_legacy(&crate::skills::store::SkillPackage {name:skill.name.clone(),files:skill.files.clone(),source:skill.source.clone()}) {
                     return Err(no(409,"Different skills use the same name on the main computer. Neither copy was changed."));
                 }
                 state.skills.push(skill);
@@ -894,10 +899,20 @@ impl MarketplaceService {
     }
 
     async fn skill_get(&self, id: &str) -> (u16, Value) {
-        if self.files_on_this_box(id) && owned_skill_path(&self.home,&self.skills.skills_dir,&self.skills.skills_dir.join(id)) && !self.skills.skill_sources().contains_key(id) {
-            if let Err(answer) = self.adopt_legacy_skill(id).await { return answer; }
+        // An older one of this computer's own is shared as it's opened; one another computer has
+        // differently by its name stays here, and its page says which has which.
+        let mut different = None;
+        if self.files_on_this_box(id) && owned_skill_path(&self.home,&self.skills.skills_dir,&self.skills.skills_dir.join(id))
+            && self.read_state().is_ok_and(|state| !state.skills.iter().any(|s| s.name == id) && removal_for(&state, id).is_none())
+            && let skill_editor::Adoption::Different(on) = self.adopt_legacy(id).await
+        {
+            different = Some(skill_editor::different_words(id, &on));
         }
         let state = match self.read_state() { Ok(s) => s, Err(e) => return e };
+        // A shared one this computer has its own, different, version of.
+        if different.is_none() && state.skills.iter().any(|s| s.name == id) && self.files_on_this_box(id) {
+            different = Some(format!("{} keeps its own {id}. Agents there use that one.", self.computer_name));
+        }
         let skill = state.skills.iter().find(|x| x.name == id);
         let listed = self.catalog.catalog().skills.into_iter().find(|x| x.id == id);
         if skill.is_some() || listed.is_some() {
@@ -916,6 +931,7 @@ impl MarketplaceService {
             card["category"] = json!(listed.as_ref().map_or(YOUR_SKILLS, |l| l.category.as_str()));
             card["files"] = json!(info.files);
             card["actions"] = Value::Array(actions);
+            if let Some(words) = &different { card["status"] = json!({"words": words, "tone": "quiet"}); }
             if let Some(l) = &listed { card["available"] = json!({ "version": l.version, "revision": skill_revision(&Self::offer_skill(l)), "files": l.files }); }
             return (200, card);
         }
@@ -938,6 +954,8 @@ impl MarketplaceService {
                 "files": [skill_md_file(&f.text)],
             });
             if let Some(src) = source { out["source"] = src; }
+            if own { out["detail"] = json!(format!("Only on {}", self.computer_name)); }
+            if let Some(words) = different { out["status"] = json!({"words": words, "tone": "quiet"}); }
             return (200, out);
         }
         if let Some(b) = builtins.into_iter().find(|x| x.skill.id == id) {

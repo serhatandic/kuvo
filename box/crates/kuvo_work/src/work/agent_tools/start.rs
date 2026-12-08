@@ -27,7 +27,7 @@ use crate::{
 /// A start's fields a call carries to another computer (the item, too, apart).
 const START_FIELDS: &[&str] = &[
     "task", "title", "project", "folder", "chat", "worktree", "model", "effort",
-    "approval", "wake", "review",
+    "approval", "wake", "review", "skills",
 ];
 /// The most rules a start carries.
 const MOST_HELD: usize = 300;
@@ -303,6 +303,14 @@ impl Work {
         }
         let data = &caller.data;
         let given = |field: &str| args.get(field).filter(|value| !value.is_null());
+        // (One that would leave them out: the session would start without them.)
+        if given("skills").is_some()
+            && !self.peers.view().advertises(&peer.key, "work.start.skills")
+        {
+            return refused(format!(
+                "{name} can't be given skills to use yet: update Kuvo there, or start it without skills."
+            ));
+        }
         if given("approval").is_some_and(|approval| Approval::of(approval).is_none()) {
             return refused("approval is askFirst, acceptEdits, auto or fullAccess.");
         }

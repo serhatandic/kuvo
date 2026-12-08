@@ -229,6 +229,7 @@ pub(super) fn advertised(
         "work.elsewhere",
         "work.elsewhere.start",
         "work.projects",
+        "work.start.skills",
         "work.unanswering",
     ]);
     // work queue views and mutations (kuvo_work/queue/routes.rs, view.rs, items).

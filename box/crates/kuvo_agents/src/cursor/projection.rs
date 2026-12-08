@@ -383,7 +383,11 @@ pub fn kuvo_tool(call: &Value) -> (String, Value) {
             "write".into(),
             json!({ "path": a["path"], "content": a["fileText"] }),
         ),
-        Some("read") => ("read".into(), json!({ "path": a["path"] })),
+        Some("read") => match a["path"].as_str().and_then(crate::skills::read_skill) {
+            // (A skill it loads, as it does, by reading it.)
+            Some(name) => ("skill".into(), json!({ "name": name, "path": a["path"] })),
+            None => ("read".into(), json!({ "path": a["path"] })),
+        },
         Some("glob") => (
             "glob".into(),
             json!({ "pattern": a["globPattern"], "path": a["targetDirectory"] }),

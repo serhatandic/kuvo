@@ -3010,6 +3010,11 @@ impl MarketplaceView {
                 let source = details.item.source.as_ref().and_then(|source| source.get("repository")).and_then(|repository| repository.as_str()).map(str::to_owned);
                 let tile = self.tile(Section::Skills, &details.item, 44., cx);
                 body.push(self.heading(tile, details.item.title.clone(), details.item.summary.clone(), source, cx));
+                // (Which computer has which, where two have different skills by its name.)
+                if let Some(status) = &details.item.status {
+                    let key = format!("market-skill-status-{}", details.item.id);
+                    body.push(div().debug_selector(move || key).child(self.status(status, cx)).into_any_element());
+                }
                 body.push(self.files(&details.files, file, cx));
                 for action in details.item.actions.clone() {
                     let id = action.id.clone();
@@ -3129,6 +3134,8 @@ impl MarketplaceView {
             "market-connect-oauth" => self.open_app("linear", None, window, cx),
             "market-add-agent" => self.open_agent("bug-triager", window, cx),
             "market-preview" => self.preview_from("https://github.com/acme/agent-skills/tree/main/pr-checklist".into(), window, cx),
+            "market-skill-only-here" => self.open_skill("frontend-design", window, cx),
+            "market-skill-own-version" => self.open_skill("write-changelog", window, cx),
             "market-add-link" | "market-add-command" | "market-add-taken" => {
                 self.open_add(window, cx);
                 let typed = match slug {

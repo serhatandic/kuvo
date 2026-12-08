@@ -7,6 +7,10 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - A notification whose first sentence ends in "…" arrives. It used to get lost.
+- Skills you added in Marketplace before skills were shared between computers, ones from GitHub too, now reach all your computers by themselves. Where two computers have different skills of the same name, both are kept: the list says "Only on" the computer, and the skill's page says which computer has which.
+- Agents and bots are told to use a skill you added when it fits the task, without being asked. A bot that starts a session can give it the skills to use, and a skill an agent uses shows in the conversation.
+- A skill you removed in Marketplace is hidden from Claude Code too, even where Claude Code has its own copy. Its files stay where they are.
+
 - Asking a computer that has only just started for something (a conversation's outputs, a search) is answered, instead of waiting 20 seconds and then showing only this computer's.
 - Moving a conversation to a computer that has only just started waits for its coding agents to be ready, instead of being refused with "The engine on … isn’t running".
 - A computer whose Work Queue stopped changing (changes made there were confirmed but never showed, and new items couldn't be opened) catches up again on its own once the main computer has this version, even while it still runs the one before. The main computer no longer starts its count of changes over while it keeps the queue, which is what left the others behind.
