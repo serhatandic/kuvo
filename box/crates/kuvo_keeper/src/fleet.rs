@@ -139,17 +139,38 @@ impl Candidate {
         self.signed.app_for(local_target().ok()?)
     }
 
-    /// This computer's own pack of this release as it's kept here, checked against its signed
-    /// manifest, and the name it's published under; none where it isn't kept here.
-    pub fn held(&self, home: &Home, keys: &[String]) -> io::Result<Option<(File, String)>> {
-        let local = self.local()?;
-        let name = self.signed.pack_for(local_target()?)?.filename()?;
-        let Some(mut held) = HeldPack::find(home, keys, &local.version, Some(&local.sha256))?
-        else {
-            return Ok(None);
-        };
-        staging::verify_pack(&mut held.file, &local.sha256)?;
-        Ok(Some((held.file, name)))
+    /// The name this computer's own pack of this release is published under.
+    pub fn pack_name(&self) -> io::Result<String> {
+        self.signed.pack_for(local_target()?)?.filename()
+    }
+
+    /// This computer's own pack of this release, checked against its signed manifest: the one that's
+    /// kept here, or, where that's damaged or gone, downloaded again and kept in its place.
+    pub(crate) async fn whole_pack(
+        &self,
+        home: &Home,
+        keys: &[String],
+        fetcher: &Fetcher,
+    ) -> io::Result<File> {
+        let mut file = self.archive(home, keys, fetcher).await?;
+        let folder = self.local()?.target()?.folder(home.root());
+        let sha256 = self.local()?.sha256;
+        tokio::task::spawn_blocking(move || {
+            let kept = folder.join("pack");
+            let whole = File::open(&kept)
+                .is_ok_and(|mut kept| staging::verify_pack(&mut kept, &sha256).is_ok());
+            if !whole && folder.is_dir() {
+                file.seek(SeekFrom::Start(0))?;
+                let mut again = tempfile::NamedTempFile::new_in(&folder)?;
+                io::copy(&mut file, &mut again)?;
+                again.as_file().sync_all()?;
+                files::replace_synced(&again.into_temp_path(), &kept)?;
+            }
+            file.seek(SeekFrom::Start(0))?;
+            Ok(file)
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 
     pub fn local(&self) -> io::Result<ReleaseRef> {

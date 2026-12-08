@@ -338,6 +338,33 @@ fn the_launcher_opens_the_version_before_where_the_current_one_isnt_there() {
     }
 }
 
+/// Nothing else of Kuvo's has to run for a new version that crashes to be gone back from.
+#[test]
+fn the_launcher_opens_the_version_before_where_the_current_one_crashes() {
+    let account = Account::new();
+    let app = account.app();
+    account.put("0.8.0").unwrap();
+    account.put("0.8.1").unwrap();
+    app.select("0.8.1", Some("0.8.0")).unwrap();
+    let gone = || {
+        let mut ended = Run::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        ended.id()
+    };
+    let (first, second) = (gone(), gone());
+    for (notes, opens) in [
+        (format!("began 0.8.1 {first} 5\nbegan 0.8.0 {second} 5\nbegan 0.8.1 {} 5\n", std::process::id()), "0.8.1"),
+        (format!("began 0.8.1 {first} 5\nbegan 0.8.1 {second} 5\nended {second}\n"), "0.8.1"),
+        (format!("began 0.8.1 {first} 5\nbegan 0.8.1 {second} 5\n"), "0.8.0"),
+    ] {
+        fs::write(app.openings_file(), &notes).unwrap();
+        assert_eq!(account.opens(), format!("{opens} kuvo-code://x y"), "{notes}");
+        assert_eq!(app.opens(), app.program(opens), "{notes}");
+    }
+    app.note_open("0.8.1", second).unwrap();
+    assert_eq!(account.opens(), "0.8.1 kuvo-code://x y", "it did open");
+}
+
 /// Entries written under another data folder move with the account's setting.
 #[test]
 fn the_menu_entry_is_found_again_where_it_was_written() {

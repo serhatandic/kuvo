@@ -18,7 +18,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("kuvo-keeper: {error}");
-            ExitCode::FAILURE
+            if kuvo_keeper::own::not_now(&error) { ExitCode::from(kuvo_keeper::own::NOT_NOW) } else { ExitCode::FAILURE }
         }
     }
 }
@@ -40,6 +40,10 @@ fn run() -> io::Result<()> {
     } else if args == ["keep", "updates"] {
         // (How a keeper hands updates to the one it adopted.)
         Command::Updates
+    } else if args == ["keep", "judge"] {
+        Command::Judge
+    } else if args == ["keep", "handover"] {
+        Command::Handover
     } else if home.root().join(SELECTOR).is_file() {
         Command::Run
     } else {

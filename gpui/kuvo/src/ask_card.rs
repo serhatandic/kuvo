@@ -161,7 +161,7 @@ impl Focusable for AskCard {
 
 impl AskCard {
     pub fn new(client: BoxClient, session: String, cx: &mut Context<Self>) -> AskCard {
-        let words = cx.new(|cx| TextField::new(cx).bare().submits_on_enter(true));
+        let words = cx.new(|cx| TextField::new(cx).within("your answer").bare().submits_on_enter(true));
         let subscription = cx.subscribe(&words, |this: &mut AskCard, _, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Submit(_) => this.submit_words(cx),
             TextFieldEvent::Cancel => {

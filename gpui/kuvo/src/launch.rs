@@ -189,12 +189,26 @@ pub struct Launch {
     _home: Option<gpui::Subscription>,
 }
 
+/// How long the app has to come to its window before it counts as open without it: less than its updater waits.
+const OPEN_AT_MOST: Duration = Duration::from_secs(60);
+
 impl Launch {
     /// `live`: whether the app it opens follows your boxes (the app), or shows what it's handed
     /// (tests and shots).
     pub fn new(opens: Opens, live: bool, window: &mut Window, cx: &mut Context<Self>) -> Launch {
         let mut launch = Launch { opens, live, stage: Stage::Asking, card: false, setting_up: false, waited: Duration::ZERO, moving: None, left: None, helper: None, allow: None, focus: cx.focus_handle(), wants_focus: true, _work: None, _home: None };
         launch.begin(window, cx);
+        if live {
+            // (Its computer's Kuvo is slow, or being set up: the app is open all the same.)
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(OPEN_AT_MOST).await;
+                let waits = this.read_with(cx, |launch, _| launch.home().is_none());
+                if waits.unwrap_or(false) {
+                    crate::reopen::is_open();
+                }
+            })
+            .detach();
+        }
         launch
     }
 
@@ -968,6 +982,10 @@ impl Render for Launch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Stage::Open(home) = &self.stage {
             return div().size_full().child(home.clone()).into_any_element();
+        }
+        if self.live && matches!(self.stage, Stage::ReinstallOffered | Stage::Stopped { .. } | Stage::Said { .. } | Stage::Allow { .. }) {
+            // (The app is open, whatever its computer's Kuvo is at: that's no reason to go back.)
+            window.on_next_frame(|_, _| crate::reopen::is_open());
         }
         if std::mem::take(&mut self.wants_focus) {
             window.focus(&self.focus, cx);

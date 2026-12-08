@@ -13,8 +13,7 @@ use std::{
     time::Duration,
 };
 
-use kuvo_app_update::ASKED;
-use kuvo_installed_app::App;
+use kuvo_installed_app::{ASKED, App};
 
 fn main() -> ExitCode {
     let own = std::env::current_exe().expect("its own path");

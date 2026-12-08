@@ -4,7 +4,7 @@
 // Real: the keeper, the box and their signed releases, switched and confirmed as they are anywhere; the
 // app's folder, its versions, its lock and its launcher; a web server in place of GitHub. A stand-in: the
 // app's own program (`kuvo-app-stand-in`), which opens nothing. It notes its openings as the app does, and
-// the test tells the box that it's open, as the app would once its window is drawn.
+// the test says for it that it's open, as the app would once its window is drawn.
 // A Mac has no such app: these run there only with a folder of the test's own for one.
 //
 //   KUVO_BOX_BIN=… KUVO_CONFORMANCE_APP_BIN=<kuvo-app-stand-in> node --test protocol/conformance/app-updates.test.mjs
@@ -27,7 +27,7 @@ test("the app is switched with its computer's Kuvo, and the one before goes once
   const old = pc.open();
   await old.began();
   let box = await pc.on("0.8.0");
-  assert.equal((await pc.say(box, old)).status, 200);
+  pc.say(old);
   assert.deepEqual(await pc.app_(box).then(({ checked, busy, ...rest }) => rest), { installed: "0.8.0" });
   // Prepared ahead of its time, beside the one that's open.
   const at = new Date(Date.now() + 3_600_000).toISOString();
@@ -64,7 +64,7 @@ test("the app is switched with its computer's Kuvo, and the one before goes once
   assert.deepEqual(pc.app.launcher(), before, "the launcher stays until the new version is known to open");
   const opened = pc.open();
   await opened.began();
-  assert.equal((await pc.say(box, opened)).status, 200);
+  pc.say(opened);
   await settled(pc, "the new version proved itself");
   await until(() => pc.app.versions().length === 1, "one version is left");
   assert.deepEqual([pc.app.current(), pc.app.versions()], ["v_0.8.1", ["v_0.8.1"]]);
@@ -126,19 +126,20 @@ test("a release that names no app, or one it can't name, updates the computer an
 test("a Kuvo people run now takes a release that names the app, and the new one updates the app", { timeout: 300000 }, async t => {
   const released = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
   if (!released) return t.skip("Supply the released executable people run now in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.");
-  const pc = await computer(t, { binary: boxBinary(released) });
+  // (Its keeper can't update the app, nor replace itself: the new box puts its own updater in its place.)
+  const pc = await computer(t, { binary: boxBinary(released), starts: true });
   // (That app says nothing to its box, and knows of no restart.)
   const old = pc.open();
   await old.began();
-  pc.offer("0.8.1");
+  pc.offer("0.8.1", { updater: "works" });
   pc.look();
-  const box = await pc.on("0.8.1");
+  await pc.on("0.8.1");
   await pc.becomes("0.8.1");
   assert.equal(old.ended(), false);
   await old.close();
   const opened = pc.open();
   await opened.began();
-  assert.equal((await pc.say(box, opened)).status, 200);
+  pc.say(opened);
   await settled(pc, "it opened");
   await until(() => pc.app.versions().length === 1, () => `one version: ${pc.app.versions()}`);
 });
@@ -180,6 +181,31 @@ for (const [name, wrong, words, fix] of [
     await until(async () => (await pc.app_(again)).said === undefined, "it isn't said any more");
   });
 }
+
+test("the box's pack, which a version carries for repairs, is downloaded again where the stored one is damaged or gone", { timeout: 240000 }, async t => {
+  const pc = await computer(t);
+  for (const [version, harms] of [["0.8.1", file => fs.writeFileSync(file, "damaged")], ["0.8.2", file => fs.rmSync(file)]]) {
+    // The app can't be had until the box runs it, so the box's pack is needed later.
+    pc.offer(version);
+    pc.feed.faults.set(`/app-${version}.tar.gz`, { status: 503 });
+    pc.look();
+    const box = await pc.on(version);
+    await until(() => { const { by, said } = pc.app.journal().attempt ?? {}; return by === version && said; }, () => pc.log(), 60000);
+    const stored = path.join(pc.home, "versions", fs.readdirSync(path.join(pc.home, "versions")).find(name => name.startsWith(version)), "pack");
+    const whole = digest(fs.readFileSync(stored)), asked = pc.feed.times(`/box-${version}.tar.gz`);
+    harms(stored);
+    pc.feed.faults.clear();
+    await request(box, "POST", "kuvo/update", { now: true });
+    await pc.becomes(version);
+    assert.equal(pc.feed.times(`/box-${version}.tar.gz`), asked + 1);
+    assert.equal(digest(fs.readFileSync(stored)), whole, "it's whole again");
+    const opened = pc.open();
+    await opened.began();
+    pc.say(opened);
+    await settled(pc, "it opened");
+    await opened.close();
+  }
+});
 
 for (const [opens, name] of [["fails", "doesn't run here"], ["lies", "is another version than its release says"]]) {
   test(`an app that ${name} is found out before it's switched to`, { timeout: 240000 }, async t => {
@@ -228,13 +254,14 @@ test("an app that crashes twice goes back by itself, isn't taken again, and a ne
   await pc.becomes("0.8.0", "again");
   await settled(pc, "it went back");
   const said = await until(async () => (await pc.app_(box))?.said, () => `why it's the one before should be said\n${pc.log()}`);
-  assert.match(said, /^Kuvo 0\.8\.1 didn’t open on this (Mac|PC|computer), so it went on with 0\.8\.0\.$/);
+  assert.equal(said, "Kuvo 0.8.1 didn’t open, so you’re back on 0.8.0.");
+  assert.deepEqual((await pc.app_(box)).back, { version: "0.8.1", words: "Kuvo 0.8.1 didn’t open, so you’re back on 0.8.0." });
   await until(() => pc.app.versions().length === 1, "the broken one is gone");
   assert.equal((await request(box, "GET", "kuvo/update")).json.version, "0.8.1", "its Kuvo is healthy, and stays");
   // The app before it works with the newer Kuvo, and isn't asked to restart.
   const old = pc.open();
   await old.began();
-  assert.equal((await pc.say(box, old)).status, 200);
+  pc.say(old);
   assert.equal((await pc.app_(box)).waiting, undefined);
   // Not taken again, asked or restarted.
   const asked = pc.feed.times("/app-0.8.1.tar.gz");
@@ -250,9 +277,9 @@ test("an app that crashes twice goes back by itself, isn't taken again, and a ne
   await pc.becomes("0.8.2");
   const opened = pc.open();
   await opened.began();
-  await pc.say(next, opened);
+  pc.say(opened);
   await settled(pc, "the newer one opened");
-  assert.equal((await pc.app_(next)).said, undefined);
+  await until(async () => { const { said, back } = await pc.app_(next); return said === undefined && back === undefined; }, "it isn't said any more");
 });
 
 test("an app that hangs as it opens is ended and goes back, and an agent's turn goes on through it", { timeout: 300000 }, async t => {
@@ -286,7 +313,7 @@ test("an app that hangs as it opens is ended and goes back, and an agent's turn 
   // The app before it is the one that answers.
   const old = pc.open();
   await old.began();
-  assert.equal((await pc.say(box, old)).status, 200);
+  pc.say(old);
   assert.equal((await request(box, "POST", `${route}/form/${encodeURIComponent(question.id)}/reply`, { answer: { q0: "Tea" } }, { ...headers, "x-kuvo-from": "app" })).status, 200);
   const rows = await until(async () => { const all = await transcript(box, route); return all.at(-1)?.outcome === "succeeded" && all; }, () => `the turn should finish\n${pc.log()}`, 20000);
   assert.ok(rows.some(row => row.type === "assistant" && row.content?.some(part => part.text === "After the answer.")));
@@ -305,11 +332,12 @@ test("an app a person closes before it's ready, or that nobody opens, isn't take
   }
   const opened = pc.open();
   await opened.began();
-  assert.equal((await pc.say(box, opened)).status, 200);
+  // (As an app does that's from before it said so itself.)
+  assert.equal((await pc.tell(box, opened)).status, 200);
   await settled(pc, "it opened");
   assert.equal(pc.app.current(), "v_0.8.1");
   // What says it's the app, and isn't, proves nothing.
-  const not = await pc.say(box, { pid: process.pid, version: "0.8.1" });
+  const not = await pc.tell(box, { pid: process.pid, version: "0.8.1" });
   assert.deepEqual([not.status, not.json], [409, { message: "That isn’t the app that’s installed here." }]);
   const direct = await request(box, "POST", "kuvo/box/app", { version: "0.8.1", process: opened.pid });
   assert.equal(direct.status, 403);
@@ -338,7 +366,7 @@ for (const step of ["unpacked", "in its place", "before the switch", "after the 
     await until(() => pc.app.previous() === "v_0.8.0" && pc.app.versions().length === 2, () => `what was cut short is finished, and nothing is left of it\n${pc.log()}`, 30000);
     const opened = pc.open();
     await opened.began();
-    await pc.say(box, opened);
+    pc.say(opened);
     await settled(pc, "it opened");
   });
 }
@@ -390,7 +418,7 @@ for (const step of ["before it stays", "after it stays", "before going back", "b
     if (stays) {
       const opened = pc.open();
       await opened.began();
-      await pc.say(box, opened).catch(() => {});
+      pc.say(opened);
     } else {
       await pc.open().exited;
       await pc.open().exited;
@@ -418,7 +446,7 @@ test("a file of the old version that something holds doesn't hold the update up,
   await pc.becomes("0.8.1");
   const opened = pc.open();
   await opened.began();
-  await pc.say(box, opened);
+  pc.say(opened);
   await settled(pc, "it opened");
   assert.ok(pc.app.versions().includes("v_0.8.0"), "held");
   // (Nothing is in the way of a setup meanwhile: the app's lock is free.)
@@ -459,7 +487,7 @@ test("an older version a person puts there stays until there's a newer release t
   await pc.becomes("0.8.1");
   const opened = pc.open();
   await opened.began();
-  await pc.say(box, opened);
+  pc.say(opened);
   await settled(pc, "it opened");
   await opened.close();
   pc.app.put("0.8.0");

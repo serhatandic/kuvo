@@ -175,13 +175,13 @@ The setup test's own account never signs in, and the test compares those rules b
 
 ### The installed app's updates
 
-`protocol/conformance/app-updates.test.mjs` runs a real keeper, box and app folder against releases from a web server of the test's own. The app's program is a stand-in (`kuvo-app-stand-in`, from `kuvo_app_update`) that opens no window. It runs on a Mac too:
+`protocol/conformance/app-updates.test.mjs` runs a real keeper, box and app folder against releases from a web server of the test's own. The app's program is a stand-in (`kuvo-app-stand-in`, from `kuvo_keeper`) that opens no window. `updater-itself.test.mjs` replaces the updater, also with one that crashes or can't read the feed (`kuvo-updater-stand-in`). Both run on a Mac too:
 
-It needs `KUVO_CONFORMANCE_APP_BIN` (the stand-in) and `KUVO_CONFORMANCE_PREVIOUS_BOX_BIN` besides `KUVO_BOX_BIN`; the file says the rest at its top.
+They need `KUVO_CONFORMANCE_APP_BIN` (the stand-in), `KUVO_CONFORMANCE_KEEPER_BIN` and `KUVO_CONFORMANCE_PREVIOUS_BOX_BIN` besides `KUVO_BOX_BIN` (`scripts/cargo-box.sh build -p kuvo-box -p kuvo_keeper --bins` builds all but the previous one); the files say the rest at their top.
 
 For Windows and WSL, build the stand-in beside the box and run `scripts/windows-box-check.sh … --conformance … app-updates`.
 
-`app-updates-real.test.mjs` does the same with built apps, which open their window, restart when Restart is pressed, open as the new version the next time, and go back. It needs a screen (a signed-in desktop on Windows, Xvfb with a window manager on Linux) and the apps of three versions, as the file says at its top. Run it before a release that changes how the app updates.
+`app-updates-real.test.mjs` does the same with built apps, which open their window, restart when Restart to Update is pressed, open as the new version the next time, and go back. It needs a screen (a signed-in desktop on Windows, Xvfb with a window manager on Linux) and the apps of three versions, as the file says at its top. Run it before a release that changes how the app updates.
 
 ### The thin client
 

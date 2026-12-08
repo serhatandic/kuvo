@@ -120,6 +120,7 @@ fn in_a_multi_line_draft_up_and_down_move_the_caret_until_its_first_or_last_line
     let (words, caret) = written(&composer, cx);
     assert_eq!(words, "Swap the rice\nfor couscous.", "the caret moved down within it");
     assert!(caret > "Swap the rice".len(), "the caret on its last line: {caret}");
+    assert_eq!(composer.read_with(cx, |composer, cx| composer.written(cx).words), "one\ntwo", "what's kept is the draft");
     press(cx, "down");
     assert_eq!(text(&composer, cx), "one\ntwo", "from its last line, the draft back");
 }
@@ -134,6 +135,9 @@ fn esc_puts_your_draft_back_even_after_a_brought_back_message_was_changed(cx: &m
     cx.run_until_parked();
     assert_eq!(text(&composer, cx), "Much Make the second one spicier.");
     assert!(composer.read_with(cx, |composer, _| composer.recalling()));
+    // (What's kept for the next time the app opens: the draft, and the one that was changed.)
+    let kept = composer.read_with(cx, |composer, cx| composer.written(cx).words);
+    assert_eq!(kept, "half a thought\n\nMuch Make the second one spicier.");
 
     press(cx, "escape");
     assert_eq!(text(&composer, cx), "half a thought");

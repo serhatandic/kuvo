@@ -4,6 +4,7 @@
 
 mod entries;
 mod install;
+pub mod lacks;
 mod lock;
 mod open;
 mod removal;

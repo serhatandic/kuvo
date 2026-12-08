@@ -83,6 +83,7 @@ if (kind !== "conformance") throw new Error("Only native conformance checks are 
     if (made.status === 0) process.env.KUVO_CONFORMANCE_RELEASED_MACHINES = cache;
     else { console.error("Released machine fixtures could not be made."); preparationFailed = true; }
   }
+  const keeper = path.join(repo, ".windows-checks", `kuvo-keeper${native ? ".exe" : ""}`);
   const tally = { pass: 0, fail: 0, skipped: 0 };
   const failed = [], skippedAreas = [];
   for (const area of areas) {
@@ -92,6 +93,7 @@ if (kind !== "conformance") throw new Error("Only native conformance checks are 
       env: {
         ...process.env, KUVO_BOX_BIN: binary, KUVO_CONFORMANCE_AREA: area,
         KUVO_CONFORMANCE_APP_BIN: path.join(repo, ".windows-checks", `kuvo-app-stand-in${native ? ".exe" : ""}`),
+        ...(fs.existsSync(keeper) ? { KUVO_CONFORMANCE_KEEPER_BIN: keeper } : {}),
         KUVO_CONFORMANCE_BUN: "bun", KUVO_CONFORMANCE_AGENT_FIXTURE: "1",
         ...(fs.existsSync(path.join(repo, ".windows-checks", "bridge", "boxes.json")) ? { KUVO_CONFORMANCE_BRIDGE: path.join(repo, ".windows-checks", "bridge") } : {}),
         KUVO_CONFORMANCE_TAGGED_ROOT: path.join(repo, ".windows-checks", "tagged"),

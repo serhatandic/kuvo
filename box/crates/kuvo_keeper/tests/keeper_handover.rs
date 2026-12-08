@@ -1,10 +1,12 @@
 //! The real keeper adopts a confirmed release's keeper for the rescue job and hands updating to it,
 //! or goes back to the last good one when it doesn't take over. Scratch homes, stand-in releases,
-//! a feed nobody answers; nothing outside the test's own folder.
+//! a feed of the test's own (or one nobody answers); nothing outside the test's own folder.
 #![cfg(unix)]
 
 use std::{
     fs,
+    io::{Read as _, Write as _},
+    net::TcpListener,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -80,17 +82,34 @@ impl Scratch {
         }
     }
 
-    fn updater(&self, program: &Path) -> Child {
+    /// Where its signed release is the feed's, for as long as the test runs.
+    fn feed(&self) -> String {
+        let signed = fs::read(self.home.join("versions").join(self.release()).join("boxes.json")).unwrap();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/boxes-beta.json", server.local_addr().unwrap());
+        thread::spawn(move || {
+            for mut asked in server.incoming().flatten() {
+                let _ = asked.read(&mut [0; 4096]);
+                let _ = write!(asked, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", signed.len());
+                let _ = asked.write_all(&signed);
+            }
+        });
+        url
+    }
+
+    fn release(&self) -> String {
+        let active = fs::read_to_string(self.home.join("active-release")).unwrap();
+        active.trim().split('/').nth(1).unwrap().to_owned()
+    }
+
+    fn updater(&self, program: &Path, feed: &str) -> Child {
         Command::new(program)
             .args(["keep", "updates"])
             .env_clear()
             .env("HOME", &self.profile)
             .env("PATH", "/usr/bin:/bin")
             .env("KUVO_HOME", &self.home)
-            .env(
-                "KUVO_TEST_RELEASE_FEED",
-                "http://127.0.0.1:9/boxes-beta.json",
-            )
+            .env("KUVO_TEST_RELEASE_FEED", feed)
             .env(
                 "KUVO_TEST_RELEASE_KEY",
                 STANDARD.encode(SigningKey::from_bytes(&SIGNER).verifying_key().to_bytes()),
@@ -164,7 +183,7 @@ fn old_keeper() -> String {
 #[test]
 fn a_confirmed_releases_keeper_takes_updating_over_from_the_old_one() {
     let scratch = Scratch::new(&old_keeper(), &keeper());
-    let mut old = scratch.updater(&scratch.home.join("rescue/kuvo-box"));
+    let mut old = scratch.updater(&scratch.home.join("rescue/kuvo-box"), &scratch.feed());
     let status = until(Duration::from_secs(60), || old.try_wait().unwrap())
         .expect("the old updater hands over and ends");
     assert!(status.success());
@@ -188,7 +207,7 @@ fn a_keeper_that_answers_but_never_takes_over_gives_way_to_the_last_good_one() {
         b"#!/bin/sh\n[ \"$1 $2\" = 'keep probe' ] && echo 'kuvo-keeper probe ok'\nexit 0\n",
     );
     let scratch = Scratch::new(&old_keeper(), &quitter);
-    let mut old = scratch.updater(&scratch.home.join("rescue/kuvo-box"));
+    let mut old = scratch.updater(&scratch.home.join("rescue/kuvo-box"), "http://127.0.0.1:9/boxes-beta.json");
     let pid = old.id();
     until(Duration::from_secs(60), || {
         (scratch.rescue("kuvo-box") == old_keeper().as_bytes()

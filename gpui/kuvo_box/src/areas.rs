@@ -880,12 +880,22 @@ pub struct AppUpdate {
     /// Why the app isn't as new as it could be, in the box's words.
     #[serde(default)]
     pub said: Option<String>,
+    /// The version that didn't open, so the app went back from it.
+    #[serde(default)]
+    pub back: Option<AppWentBack>,
     /// When its computer last looked for a release (ms).
     #[serde(default)]
     pub checked: Option<f64>,
     /// It looks for one, or makes one ready.
     #[serde(default)]
     pub busy: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct AppWentBack {
+    pub version: String,
+    /// One sentence of it, in the box's words.
+    pub words: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -1546,12 +1556,6 @@ impl BoxClient {
     /// How this computer's installed app stands, where its box updates it (Windows and Linux).
     pub fn app_update(&self) -> Result<Option<AppUpdate>> {
         self.get::<AppStands>("kuvo/box/app").map(|stands| stands.update)
-    }
-
-    /// Tells this computer's box that its installed app is open, as `version` and process `id`, its window
-    /// drawn; how it stands.
-    pub fn app_opened(&self, version: &str, id: u32) -> Result<Option<AppUpdate>> {
-        self.value::<AppStands>(&Request::post("kuvo/box/app", serde_json::json!({ "version": version, "process": id }))).map(|stands| stands.update)
     }
 
     /// How many things wait on you in each area across your computers.

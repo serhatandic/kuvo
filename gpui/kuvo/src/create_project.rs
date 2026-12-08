@@ -68,7 +68,7 @@ impl Focusable for CreateProject {
 
 impl CreateProject {
     pub fn new(home: BoxClient, live: bool, computers: Vec<RunsOnComputer>, cx: &mut Context<Self>) -> Self {
-        let name = cx.new(|cx| TextField::new(cx).placeholder("Project name").bare());
+        let name = cx.new(|cx| TextField::new(cx).within("Create Project").placeholder("Project name").bare());
         let name_events = cx.subscribe(&name, |this: &mut Self, _, event: &TextFieldEvent, cx| {
             match event {
                 TextFieldEvent::Submit(_) => this.create(cx),
