@@ -1,7 +1,7 @@
 ---
 title: Bots
 description: Agents with a name and one job, that remember what they learn, wake themselves up and talk it through in group chats.
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 A bot is an agent with a name, a look and one job, like keeping a build green or sending a morning summary. It lives on one of your computers and works there by itself, telling you when it needs you.
@@ -44,3 +44,5 @@ A group chat brings a few bots together to talk something through.
 3. Click **Create Group**.
 
 Write in the chat and the bots weigh in and answer each other. Type `&` and a name to ask one directly. When the bots agree on who does what, click **Hand Out the Work**: each bot does its part in its own conversation, and reports back in the chat.
+
+When a bot needs you while it answers in the chat (to run a command, an answer to a question, or something from the Vault), its card shows in the chat above the message field, under its name, as it does in its own conversation. Answer it in either place, or from the bell: it's answered everywhere, on all your computers. The chat keeps one line saying what you chose, never what you typed. Until then, the chat's row in **Bots** and the bell say it's waiting on you.

@@ -106,6 +106,10 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             "GET kuvo/groups/:id" | "GET kuvo/groups/:id/events" => {
                 add(answer, &[], "busy", r#""bool""#)?
             }
+            // (A group waiting on you: the bell has an ask of one of its bots, in its turn.)
+            "GET kuvo/groups" | "GET kuvo/groups/events" => {
+                add(answer, &["groups", "*"], "asking", r#""bool""#)?
+            }
             "GET kuvo/settings/:section"
             | "GET kuvo/settings/:section/events"
             | "PATCH kuvo/settings/:section"
@@ -229,6 +233,8 @@ fn ask_marks(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
         let (Child::Owned(card) | Child::Named { shape: card, .. }) = kind else { continue };
         let named = serde_json::to_value(&**card)?;
         add(card, &[], "of", r#""string""#)?;
+        // (The group chat whose turn asks it, where one does: shown and answered there too.)
+        add(card, &[], "group", r#""string""#)?;
         match named["object"]["kind"]["literal"].as_str() {
             Some("permission" | "vault") => add(card, &[], "keys", r#"{"object":{"return?":"string","escape?":"string"}}"#)?,
             Some("question") => add(card, &["questions", "*"], "of", r#""string""#)?,

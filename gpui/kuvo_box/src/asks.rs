@@ -39,7 +39,7 @@ pub enum Ask {
     /// Anything else it waits on you for (a form a card can't take, an MCP server's), answered where
     /// it was asked; `dismiss`: whether it can be put away unanswered from here; `of`: where it is
     /// among the asks, in its box's words.
-    Other { id: String, session: String, title: String, message: String, dismiss: bool, #[serde(default)] of: Option<String> },
+    Other { id: String, session: String, title: String, message: String, dismiss: bool, #[serde(default)] of: Option<String>, #[serde(default)] group: Option<String> },
     /// A kind this client doesn't know yet (a newer box's): left out, the rest still read.
     #[serde(other)]
     Unknown,
@@ -64,6 +64,17 @@ impl Ask {
             Ask::Question(question) => question.of.as_deref(),
             Ask::Vault(vault) => vault.of.as_deref(),
             Ask::Other { of, .. } => of.as_deref(),
+            Ask::Unknown => None,
+        }
+    }
+
+    /// The group chat whose turn asks it, where one does (its id): a box from before says none.
+    pub fn group(&self) -> Option<&str> {
+        match self {
+            Ask::Permission(permission) => permission.group.as_deref(),
+            Ask::Question(question) => question.group.as_deref(),
+            Ask::Vault(vault) => vault.group.as_deref(),
+            Ask::Other { group, .. } => group.as_deref(),
             Ask::Unknown => None,
         }
     }
@@ -118,6 +129,9 @@ pub struct Permission {
     pub keys: Option<Keys>,
     #[serde(default)]
     pub of: Option<String>,
+    /// The group chat whose turn asks it (its id), where one does: shown and answered there too.
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 /// A file a permission would change: its patch, as a step's changes are kept.
@@ -172,6 +186,9 @@ pub struct Vault {
     pub keys: Option<Keys>,
     #[serde(default)]
     pub of: Option<String>,
+    /// The group chat whose turn asks it (its id), where one does: shown and answered there too.
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 /// The agent's questions.
@@ -183,6 +200,9 @@ pub struct Question {
     pub questions: Vec<Asked>,
     #[serde(default)]
     pub of: Option<String>,
+    /// The group chat whose turn asks it (its id), where one does: shown and answered there too.
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 /// One of a question's: what it asks, its choices, whether it takes several, words of your own,

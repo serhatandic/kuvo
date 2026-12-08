@@ -28,6 +28,8 @@ struct Chat {
     busy: bool,
     /// The bots whose working part waits on their own conversation, stopped.
     stopped: Vec<String>,
+    /// Waiting on you: an ask of one of its bots in its turn.
+    asking: bool,
 }
 
 /// The stand-in's group chats.
@@ -91,6 +93,7 @@ impl Groups {
             activity: vec![json!({ "kind": "tool", "call": { "type": "tool", "id": "st_l6", "name": "read", "state": { "status": "running", "input": { "filePath": "/Users/sam/Projects/website/CHANGELOG.md" } } } })],
             busy: false,
             stopped: Vec::new(),
+            asking: false,
         };
         let mut wrap = message(
             "gm_d4",
@@ -123,6 +126,7 @@ impl Groups {
             // Inbox Helper's conversation was stopped while it did its part.
             busy: false,
             stopped: vec!["bot_inbox".into()],
+            asking: false,
         };
         let planning = Chat {
             id: "grp_planning".into(),
@@ -137,6 +141,7 @@ impl Groups {
             activity: Vec::new(),
             busy: false,
             stopped: Vec::new(),
+            asking: false,
         };
         Groups { chats: vec![launch, design, planning], next: 1, down: false }
     }
@@ -165,7 +170,7 @@ impl Groups {
                 let id = format!("grp_new{}", self.next);
                 self.next += 1;
                 let purpose = body["purpose"].as_str().map(str::trim).filter(|purpose| !purpose.is_empty()).map(str::to_owned);
-                let chat = Chat { id: id.clone(), name: body["name"].as_str().unwrap_or("").trim().to_owned(), purpose, members, messages: Vec::new(), speaking: None, discussing: false, paused: false, unread: false, activity: Vec::new(), busy: false, stopped: Vec::new() };
+                let chat = Chat { id: id.clone(), name: body["name"].as_str().unwrap_or("").trim().to_owned(), purpose, members, messages: Vec::new(), speaking: None, discussing: false, paused: false, unread: false, activity: Vec::new(), busy: false, stopped: Vec::new(), asking: false };
                 let said = listed(&chat, bots);
                 self.chats.push(chat);
                 (201, json!({ "group": said }), Some(id))
@@ -368,6 +373,21 @@ impl Groups {
         }
     }
 
+    /// A quiet line of the box's own in `group` now (ms): what an ask of one of its bots was answered with.
+    pub fn note(&mut self, group: &str, text: &str, now: f64) {
+        let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == group) else { return };
+        let id = format!("gm_note{}", self.next);
+        self.next += 1;
+        chat.messages.push(json!({ "id": id, "text": text, "time": now / 1000.0, "kind": "note" }));
+    }
+
+    /// Whether `group` waits on you (an ask of one of its bots in its turn), as its box lists it.
+    pub fn asking(&mut self, group: &str, asking: bool) {
+        if let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == group) {
+            chat.asking = asking;
+        }
+    }
+
     /// Makes `bot` say `text` in `group` now (ms), and ends its turn.
     pub fn say(&mut self, group: &str, bot: &str, text: &str, now: f64) {
         let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == group) else { return };
@@ -397,6 +417,9 @@ fn member(bot: &Value) -> Value {
 fn listed(chat: &Chat, bots: &[Value]) -> Value {
     let members: Vec<Value> = chat.members.iter().filter_map(|id| bots.iter().find(|bot| bot["id"] == json!(id))).map(member).collect();
     let mut listed = json!({ "id": chat.id, "name": chat.name, "members": members, "discussing": chat.discussing, "paused": chat.paused, "unread": chat.unread });
+    if chat.asking {
+        listed["asking"] = json!(true);
+    }
     if let Some(purpose) = &chat.purpose {
         listed["purpose"] = json!(purpose);
     }

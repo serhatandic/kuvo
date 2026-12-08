@@ -1391,7 +1391,9 @@ impl AreaView {
             };
             let target = MoveTarget::new(MoveKind::Group, &group.id);
             let detail = self.moves.as_ref().and_then(|moves| moves.read(cx).row_status(&target, cx));
-            let trailing = detail.unwrap_or_else(|| {
+            // (Waiting on you, as the box says it, with a bot's mark: before what's unread.)
+            let asking = (group.asking && detail.is_none()).then(|| crate::bot_face::SidebarMark::NeedsYou.trailing(&format!("group-{}", group.id), &c, Some(row_bg), cx));
+            let trailing = asking.or(detail).unwrap_or_else(|| {
                 let unread = group.unread.then(|| {
                     let dot = if selected {
                         let color = ensure_minimum_contrast(c.accent, row_bg, APCA_MARK);

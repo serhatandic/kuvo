@@ -94,10 +94,41 @@ impl Groups {
                 Groups(inner).forget_bot(&bot).await
             })
         }));
+        // (A line for a chat hosted here, from the computer where one of its bots' asks was answered.)
+        if let Some(network) = &service.0.network {
+            let weak = Arc::downgrade(&service.0);
+            network.on_note(Arc::new(move |chat, text| {
+                if let Some(inner) = weak.upgrade() {
+                    tokio::spawn(async move {
+                        let _ = Groups(inner).request(&chat, runner::Request::Note(text)).await;
+                    });
+                }
+            }));
+        }
         if has_groups {
             service.start_follow();
         }
         service
+    }
+
+    /// The line a bot's ask answered in a group's turn leaves there, on the group's own computer:
+    /// added here, or sent to it.
+    async fn note_answer(&self, answer: kuvo_engine::group_turn::GroupAnswer) {
+        let Some(bot) = self.members().into_iter().find(|member| member.session == answer.session) else {
+            return;
+        };
+        let text = answered_line(&bot.name, &answer.answered);
+        let owner = self.0.peers.view().owner_of(RecordScope::Group, &answer.group, self.0.peers.now());
+        match owner {
+            Some(owner) if !owner.local => {
+                if let (Some(key), Some(network)) = (owner.key, &self.0.network) {
+                    network.send_note(key, answer.group, text).await;
+                }
+            }
+            _ => {
+                let _ = self.request(&answer.group, runner::Request::Note(text)).await;
+            }
+        }
     }
 
     pub fn changes(&self) -> watch::Receiver<u64> {
@@ -341,11 +372,26 @@ impl Groups {
 
     pub async fn list(&self) -> Value {
         let bots = self.members();
+        let asking = self.asking();
         let chats = self.0.chats.read().await;
         json!({"groups":chats.values().filter_map(|chat| {
             let snapshot=chat.snapshot();
-            view::listed(&snapshot.kept,&bots,&snapshot.state)
+            let mut listed=view::listed(&snapshot.kept,&bots,&snapshot.state)?;
+            // (Waiting on you while the bell has one of its bots' asks in its turns, as the bell says it.)
+            if asking.contains(&snapshot.kept.record.group.id) { listed["asking"]=json!(true); }
+            Some(listed)
         }).collect::<Vec<_>>()})
+    }
+
+    /// The groups the bell has an ask of now, on any computer: asked in a turn the group began.
+    fn asking(&self) -> std::collections::BTreeSet<String> {
+        let view = self.0.peers.view();
+        view.merged_notices(self.0.peers.now())
+            .notices
+            .into_iter()
+            .filter(|entry| matches!(entry.notice.category.as_str(), "permission" | "question"))
+            .filter_map(|entry| entry.notice.data.as_ref()?.get("group").cloned())
+            .collect()
     }
 
     pub async fn get(&self, id: &str) -> Result<Chat, changes::Error> {
@@ -590,5 +636,27 @@ fn unavailable(error: impl std::fmt::Display) -> changes::Error {
     changes::Error {
         status: http::StatusCode::SERVICE_UNAVAILABLE,
         message: error.to_string(),
+    }
+}
+
+impl kuvo_engine::group_turn::GroupAnswers for Groups {
+    fn answered(&self, answer: kuvo_engine::group_turn::GroupAnswer) {
+        let groups = self.clone();
+        tokio::spawn(async move { groups.note_answer(answer).await });
+    }
+}
+
+/// What a group's line says of a bot's ask once it's answered: what was chosen, and an item by its
+/// name, never a value or what was typed.
+fn answered_line(bot: &str, answered: &kuvo_engine::group_turn::Answered) -> String {
+    use kuvo_engine::group_turn::Answered;
+    match answered {
+        Answered::Given { item, always: false } => format!("{bot} got “{item}”, this once."),
+        Answered::Given { item, always: true } => format!("{bot} got “{item}”, from now on."),
+        Answered::Allowed { always: false } => format!("{bot} was allowed, this once."),
+        Answered::Allowed { always: true } => format!("{bot} was allowed, from now on."),
+        Answered::Instead => format!("{bot} was told what to do instead."),
+        Answered::Refused => format!("{bot} went on without it."),
+        Answered::Answered => format!("{bot}’s question was answered."),
     }
 }

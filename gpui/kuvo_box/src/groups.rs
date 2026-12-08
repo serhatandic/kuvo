@@ -125,6 +125,9 @@ pub struct Group {
     pub paused: bool,
     #[serde(default)]
     pub unread: bool,
+    /// Waiting on you: the bell has an ask of one of its bots, in its turn.
+    #[serde(default)]
+    pub asking: bool,
     #[serde(default, deserialize_with = "lenient")]
     pub last: Option<GroupMessage>,
     #[serde(default, deserialize_with = "lenient")]

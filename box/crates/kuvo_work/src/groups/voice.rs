@@ -184,16 +184,18 @@ impl Voices {
         if bot.moving() {
             return Err(error("it’s moving to another computer."));
         }
-        let metadata = told
-            .card
-            .as_ref()
-            .map(|card| {
+        let metadata = match (&told.card, &told.group) {
+            (Some(card), group) => {
                 let mut news = json!({"title":told.from,"said":card});
-                if let Some(group) = &told.group {
+                if let Some(group) = group {
                     news["group"] = json!(group);
                 }
-                json!({"kuvo":{"news":[news]}})
-            });
+                Some(json!({"kuvo":{"news":[news]}}))
+            }
+            // (Shown as its words; the group it's from kept with it, for what its turn asks.)
+            (None, Some(group)) => Some(json!({"kuvo":{"groupCard":group}})),
+            (None, None) => None,
+        };
         let words = told.card.as_deref().unwrap_or(&told.text);
         self.agents()?
             .tell(

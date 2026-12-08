@@ -380,6 +380,7 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
         // (Said as the conversation's asks are read: the answers its keys give, where it is.)
         keys: None,
         of: None,
+        group: None,
     }
 }
 

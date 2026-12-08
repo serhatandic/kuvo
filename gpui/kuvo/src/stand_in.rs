@@ -1776,6 +1776,21 @@ impl StandIn {
         state.group_changed(group);
     }
 
+    /// A quiet line in `group` (an ask answered), as followers hear it.
+    pub fn group_note(&self, group: &str, text: &str) {
+        let mut state = self.state();
+        let now = state.made.unwrap_or_else(now_ms) + 60_000.0;
+        state.groups.note(group, text, now);
+        state.group_changed(group);
+    }
+
+    /// Whether `group` waits on you, as its box lists it.
+    pub fn group_asking(&self, group: &str, asking: bool) {
+        let mut state = self.state();
+        state.groups.asking(group, asking);
+        state.group_changed(group);
+    }
+
     /// `bot` says `text` in `group`, ending its turn (a reply come in), as followers hear it.
     pub fn group_says(&self, group: &str, bot: &str, text: &str) {
         let mut state = self.state();
@@ -4636,7 +4651,7 @@ impl StandIn {
                 state.told(&session, Followed::Queue);
                 answer(200, json!({ "paused": false, "held": [], "removed": { "id": item, "text": words, "words": words, "draft": removed.get("draft").cloned().unwrap_or(words), "files": files, "attached": files, "delivery": removed["delivery"] } }))
             }
-            ("GET", ["kuvo", "sessions", session, "asks"]) if state.sessions.contains_key(*session) => answer(200, json!({ "asks": state.asks.get(*session).cloned().unwrap_or_default() })),
+            ("GET", ["kuvo", "sessions", session, "asks"]) if state.sessions.contains_key(*session) || state.asks.contains_key(*session) => answer(200, json!({ "asks": state.asks.get(*session).cloned().unwrap_or_default() })),
             ("GET", ["kuvo", "sessions", _, "asks"]) => answer(404, json!({ "message": "There's no such conversation here." })),
             ("POST", ["kuvo", "sessions", session, "asks", ask]) => {
                 let Some(asks) = state.asks.get_mut(*session) else { return answer(404, json!({ "message": "There's no such conversation here." })) };

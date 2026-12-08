@@ -522,6 +522,14 @@ sent to the box that lists `to`.
   that conversation is read from another computer. On older stored cards the box supplies it
   when the resumed turn or its posted answer identifies the group; otherwise it is absent, never guessed
   from a group name.
+- **What a group's turn asks.** An ask raised in a turn that a group's message began (permission,
+  question, Vault, any card of `sessions.asks`) carries that group's id as `group`; one from the
+  bot's other work never does. A client shows those cards in that group too, with the bot's name,
+  read and answered on the bot's own computer as its conversation's are, so one answer answers it
+  everywhere. Its notice has `data.group` and `data.open: "group:<id>"` (its bell row opens the
+  group, with no `session`); `kuvo/groups` says `asking: true` while the bell has one. Once one is
+  answered, the box adds the group one `note` saying what was chosen (never what was typed), which
+  the group's bots don't read; a host from before this leaves none.
 - **Posted answers.** A bot is never told its own lines again: its conversation has them. Once
   the host posts a bot's answer it marks the rows the words came from (`metadata.kuvo.posted`,
   `{group, title}`) where the bot lives, by word (`posted`, once, to a home that knows it) for a

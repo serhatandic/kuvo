@@ -445,6 +445,23 @@ impl News<'_> {
         (rows, whole)
     }
 
+    /// A notice about what a group chat's turn asks: it names the group after its bot and opens
+    /// the group, where it's answered too (`data.group`, `data.open`).
+    async fn in_group(&self, notice: Notice) -> Notice {
+        let mut notice = notice;
+        let Some(session) = notice.data.get("session").and_then(Value::as_str).map(str::to_owned) else {
+            return notice;
+        };
+        if let Some(group) = self.engine.turn_group(&session).await {
+            if let Some(name) = group.name {
+                notice.subtitle = Some(name);
+            }
+            notice.data.insert("group".to_owned(), json!(group.id));
+            notice.data.insert("open".to_owned(), json!(format!("group:{}", group.id)));
+        }
+        notice
+    }
+
     /// A Vault ask's notice, as the other asks have theirs: an item to give is a `question`, one
     /// to use a `permission`. It says who asks for what by name, never a value (and what the agent
     /// wrote is masked as a notice's words are). It's answered on its card, where it opens.
@@ -480,7 +497,7 @@ impl News<'_> {
             VaultNeed::Item => "question",
             VaultNeed::Use => "permission",
         };
-        Some(self.about(&shown, category, body, extra, false, "Kuvo Code"))
+        Some(self.in_group(self.about(&shown, category, body, extra, false, "Kuvo Code")).await)
     }
 
     /// The notice for an event, or none for one that isn't news.
@@ -512,7 +529,7 @@ impl News<'_> {
                     always_title(action, &data["resources"], &data["save"], home.as_deref());
                 extra.insert("alwaysTitle".to_owned(), json!(masked(&title)));
                 let answerable = whole && shows_all(&body);
-                Some(self.about(&shown, "permission", body, extra, answerable, "Kuvo Code"))
+                Some(self.in_group(self.about(&shown, "permission", body, extra, answerable, "Kuvo Code")).await)
             }
             "form.created" => {
                 let form = if data["form"].is_object() {
@@ -549,7 +566,7 @@ impl News<'_> {
                     request_session(&shown, form["sessionID"].as_str().unwrap_or_default());
                 extra.insert("request".to_owned(), form["id"].clone());
                 let answerable = !body.ends_with('…') && shows_all(&body) && choices_shown;
-                Some(self.about(&shown, "question", body, extra, answerable, "Kuvo Code"))
+                Some(self.in_group(self.about(&shown, "question", body, extra, answerable, "Kuvo Code")).await)
             }
             "session.execution.succeeded" | "session.execution.failed" => {
                 let id = data["sessionID"].as_str()?;

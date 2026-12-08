@@ -61,6 +61,9 @@ pub struct Engine {
     /// The Work Queue's items as its store keeps them, for the waiting count, once attached.
     pub(crate) queue_items:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::QueueItems>>>,
+    /// Where a group chat's asks answered here are told, for the line each leaves in its group.
+    pub(crate) group_answers:
+        std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::group_turn::GroupAnswers>>>,
     /// How OpenCode's one server is, as its events say.
     pub(crate) state: watch::Sender<State>,
 }
@@ -120,6 +123,7 @@ impl Engine {
             session_writes: Default::default(),
             work_stops: std::sync::Arc::default(),
             queue_items: std::sync::Arc::default(),
+            group_answers: std::sync::Arc::default(),
             context_windows: crate::context::Windows::open(&home),
             catalogs: crate::models::CatalogCache::new(),
             queues: crate::queue::QueueStore::open(&home),

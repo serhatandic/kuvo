@@ -16,6 +16,7 @@ use gpui::{
 };
 use kuvo_box::BoxClient;
 use kuvo_box::areas::{Bot, Look};
+use kuvo_box::asks::Asks;
 use kuvo_box::follow::{Follow, Followed};
 use kuvo_box::groups::{Activity, Chat, Group, GroupMessage, GroupTask};
 use kuvo_box::messages::{Content, Message, Step, Time, UserMessage};
@@ -30,6 +31,7 @@ use kuvo_ui::{
 };
 
 use crate::areas::bot_face;
+use crate::ask_card::AskCard;
 use crate::composer::{Composer, ComposerEvent};
 use crate::entries::{self, COLUMN, Fold};
 
@@ -79,8 +81,24 @@ impl Row {
     }
 }
 
+/// One of the chat's bots asking you in the chat's turns: the same card as in its own conversation,
+/// fed only what its computer says this chat's turns ask, and answered there.
+struct Asking {
+    bot: String,
+    card: Entity<AskCard>,
+    _follow: Option<Follow<Followed<Asks>>>,
+    _task: Option<Task<()>>,
+}
+
+/// What `asks` this chat's turns ask (`group`), as their box marks them.
+fn of_chat(asks: Asks, group: &str) -> Asks {
+    Asks { asks: asks.asks.into_iter().filter(|ask| ask.group() == Some(group)).collect() }
+}
+
 pub struct GroupChatView {
     client: BoxClient,
+    /// What its bots ask you in its turns, each bot's followed while it's on screen.
+    asking: Vec<Asking>,
     chat_references: crate::queue::chat_references::ChatReferences,
     live: bool,
     id: String,
@@ -143,6 +161,7 @@ impl GroupChatView {
         });
         let mut view = GroupChatView {
             client: client.clone(),
+            asking: Vec::new(),
             chat_references: Default::default(),
             live,
             id: id.clone(),
@@ -172,6 +191,7 @@ impl GroupChatView {
         // (The app follows it while it's on screen: `set_shown`.)
         if !live {
             view.refresh(cx);
+            view.follow_asks(cx);
         }
         view
     }
@@ -191,6 +211,88 @@ impl GroupChatView {
                 }
             }
         }));
+    }
+
+    /// Follows what each of its bots asks you in its turns, on the bot's own computer (through this
+    /// one's box, as its conversation is), answered there: none until the chat's bots are known.
+    fn follow_asks(&mut self, cx: &mut Context<Self>) {
+        let Some(group) = self.group.clone().filter(|_| self.asking.is_empty()) else { return };
+        for member in group.members.iter().filter(|member| !member.session.is_empty()) {
+            let answers = match &member.computer {
+                Some(key) => match self.client.peer(key) {
+                    Some(client) => client,
+                    None => continue,
+                },
+                None => self.client.clone(),
+            };
+            let card = cx.new(|cx| AskCard::new(answers.clone(), member.session.clone(), cx));
+            let (follow, task) = if self.live {
+                let follow = match &member.computer {
+                    Some(key) => self.client.follow_peer_asks(&member.session, key),
+                    None => self.client.follow_asks(&member.session),
+                };
+                let (updates, chat, shown) = (follow.updates().clone(), self.id.clone(), card.clone());
+                let task = cx.spawn(async move |this, cx| {
+                    while let Ok(update) = updates.recv().await {
+                        // (What couldn't be read leaves what was shown: its conversation says why.)
+                        let Followed::Now(asks) = update else { continue };
+                        let taken = this.update(cx, |_, cx| {
+                            shown.update(cx, |card, cx| card.take(of_chat(asks, &chat), cx));
+                            cx.notify();
+                        });
+                        if taken.is_err() {
+                            break;
+                        }
+                    }
+                });
+                (Some(follow), Some(task))
+            } else {
+                // (Tests and shots: read once, as the chat is.)
+                if let Ok(asks) = answers.asks(&member.session) {
+                    let chat = self.id.clone();
+                    card.update(cx, |card, cx| card.take(of_chat(asks, &chat), cx));
+                }
+                (None, None)
+            };
+            self.asking.push(Asking { bot: member.id.clone(), card, _follow: follow, _task: task });
+        }
+    }
+
+    /// The bots asking you now, each with its card, in the chat's order.
+    pub fn asking_cards(&self, cx: &App) -> Vec<(String, Entity<AskCard>)> {
+        self.asking.iter().filter(|asking| asking.card.read(cx).is_asking()).map(|asking| (asking.bot.clone(), asking.card.clone())).collect()
+    }
+
+    /// Each bot asking you, over the composer: its face and name, then its card.
+    fn asks_over(&self, cx: &App) -> Vec<AnyElement> {
+        let c = &cx.theme().colors;
+        self.asking_cards(cx)
+            .into_iter()
+            .map(|(bot, card)| {
+                let (name, look) = match self.author(&bot) {
+                    Author::Member { name, look, .. } => (name, look),
+                    Author::Left { name, look } => (name, Some(look)),
+                    Author::Gone => ("A bot".into(), None),
+                };
+                let selector = format!("group-ask-{bot}");
+                div()
+                    .debug_selector(move || selector)
+                    .pb(space::S2)
+                    .flex()
+                    .flex_col()
+                    .gap(space::S1)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::S2)
+                            .child(face(&bot, look.as_ref(), px(20.), cx))
+                            .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(format!("{name} asks"))),
+                    )
+                    .child(card)
+                    .into_any_element()
+            })
+            .collect()
     }
 
     /// Lets it go, off screen: it's followed again as it comes back.
@@ -250,8 +352,15 @@ impl GroupChatView {
             self.take(read, cx);
         }
         let redraw = authors(self.group.as_ref(), &self.bots) != authors(group.as_ref(), &bots);
+        let sessions = |group: Option<&Group>| group.map(|group| group.members.iter().map(|member| (member.session.clone(), member.computer.clone())).collect::<Vec<_>>());
+        let refollow = sessions(self.group.as_ref()) != sessions(group.as_ref());
         self.group = group;
         self.bots = bots;
+        // (Its bots changed, or became known: what each asks is followed again.)
+        if refollow && (self.shown || !self.live) {
+            self.asking.clear();
+            self.follow_asks(cx);
+        }
         if redraw {
             for ix in 0..self.rows.len() {
                 self.list.changed(ix);
@@ -269,9 +378,11 @@ impl GroupChatView {
         self.composer.update(cx, |composer, cx| composer.set_shown(shown, cx));
         if shown {
             self.follow(cx);
+            self.follow_asks(cx);
             self.mark_viewed(cx);
         } else {
             self.unfollow();
+            self.asking.clear();
         }
     }
 
@@ -952,7 +1063,8 @@ impl Render for GroupChatView {
             .child(div().relative().flex_1().min_h_0().child(div().size_full().when(!listed, |d| d.pb(inset)).child(body)).child({
                 // The chat's notices with its composer's, in the one slot; its pause over the box.
                 let notices: Vec<kuvo_ui::Said> = banner.map(|why| kuvo_ui::Said::new("group-problem", kuvo_ui::Tone::Warning, why)).into_iter().chain(self.composer.read(cx).notices()).collect();
-                let over: Vec<AnyElement> = self.paused_bar(cx).into_iter().map(IntoElement::into_any_element).collect();
+                let mut over: Vec<AnyElement> = self.asks_over(cx);
+                over.extend(self.paused_bar(cx).into_iter().map(IntoElement::into_any_element));
                 let row = self.composer.update(cx, |composer, cx| composer.row(notices, window, cx));
                 crate::composer::dock::dock("group-composer-stack", &self.list, over, crate::composer::dock::with_row(self.composer.clone(), row), cx)
             }))
