@@ -264,7 +264,7 @@ impl MarketplaceService {
         let actions = if installed {
             let mut list = Vec::new();
             if app.auth != "open" {
-                list.push(json!({ "id": "connect", "title": if conn == Some("ready") { "Reconnect" } else { "Connect" }, "enabled": conn != Some("locked") }));
+                list.push(json!({ "id": "connect", "title": if conn == Some("ready") { "Reconnect" } else { "Sign In" }, "enabled": conn != Some("locked") }));
                 if conn == Some("ready") { list.push(json!({ "id": "disconnect", "title": "Disconnect on This Computer" })); }
             }
             list.push(json!({

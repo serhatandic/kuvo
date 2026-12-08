@@ -370,7 +370,7 @@ impl Market {
         card["actions"] = if installed {
             let mut actions = Vec::new();
             if !open {
-                actions.push(json!({ "id": "connect", "title": if ready { "Reconnect" } else { "Connect" } }));
+                actions.push(json!({ "id": "connect", "title": if ready { "Reconnect" } else { "Sign In" } }));
                 if ready {
                     actions.push(json!({ "id": "disconnect", "title": "Disconnect on This Computer" }));
                 }
