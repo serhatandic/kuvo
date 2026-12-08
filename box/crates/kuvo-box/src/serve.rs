@@ -397,7 +397,12 @@ pub async fn run(
             },
             usage::Turns::start(limits.clone(), accounts.clone()),
         );
-        peers.follow_notice_asks(runs.notice_requests()).await?;
+        peers
+            .follow_notice_asks(
+                runs.notice_requests()
+                    .with_more(super::vault_asks::live_requests(&vault)),
+            )
+            .await?;
         agent_handover = Some((runs.clone(), runtime.clone()));
         if analytics.is_some() {
             analytics::watch_stalls(runs.changes());
@@ -842,6 +847,8 @@ pub async fn run(
     .with_resets(resets.clone());
     work.attach_start_link(work_queue.start_link());
     bots.set_notices(work.notices.clone());
+    // (A bot's Vault ask is told as the agents' asks are, and leaves the bell as they do.)
+    let _vault_news = work.follow_vault_asks(vault.session_waiting());
     if let Some(native) = browser_tools.as_ref() {
         native.set_bots(Arc::new(work.clone()));
     }

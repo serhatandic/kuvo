@@ -1090,6 +1090,9 @@ const SCREENS: &[Screen] = &[
     // Projects header's menu and Mark as Read in a project's; a refused send, folded and whole.
     Screen { slug: "bell5382-kept", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5382_kept) },
     Screen { slug: "bell5534-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5534_states) },
+    // A bot's Vault request in the bell, as its computer words it, and the bell once it's answered.
+    Screen { slug: "bell-vault-ask", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell_vault_ask) },
+    Screen { slug: "bell-vault-answered", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell_vault_answered) },
     Screen { slug: "chip5533-unavailable", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_unavailable) },
     Screen { slug: "chip5533-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_picker) },
     Screen { slug: "picker5579-signed-out", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_picker) },
@@ -2784,6 +2787,49 @@ fn bell5534_states(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Wor
     })).expect("told");
     notifier.update(cx, |notifier, cx| notifier.take_setup(told, Some(client), cx));
     w.toggle_notifications(cx);
+}
+
+/// The bell with Scout's request for a Vault item on hetzner beside a session's permission here,
+/// each row as its box words it (the notice and the row a box gives); `answered`: Scout's
+/// answered on another computer, gone.
+fn bell_vault(w: &mut Workspace, cx: &mut Context<Workspace>, answered: bool) {
+    use kuvo::notifications::{Effects, Notifier, Shared};
+    let client = w.client().clone();
+    let notifier = cx.new(|cx| {
+        let mut notifier = Notifier::new(Effects::none(), cx);
+        let reach = client.clone();
+        notifier.reach_with(move |_| Some(reach.clone()));
+        notifier
+    });
+    cx.set_global(Shared(notifier.clone()));
+    let open = serde_json::json!({ "id": "open", "title": "Open" });
+    let vault = (
+        serde_json::json!({ "id": "ntc_vault", "at": 2, "computer": { "id": "key_hetzner", "name": "hetzner" }, "notice": { "title": "Scout", "body": "Scout needs the staging deploy token: deploy the release to staging.", "category": "question", "thread": "ses_scout", "data": { "session": "ses_scout", "request": "q_staging", "always": "0", "answerable": "0", "analyticsKind": "ask" } } }),
+        serde_json::json!({ "id": "ntc_vault", "at": 2, "computer": "key_hetzner", "session": "ses_scout", "title": "Scout", "detail": "Scout needs the staging deploy token: deploy the release to staging.", "seen": false, "action": open }),
+    );
+    let permission = (
+        serde_json::json!({ "id": "ntc_perm", "at": 1, "computer": { "id": "here", "name": "This Mac" }, "notice": { "title": "Rate limits per API key", "subtitle": "API", "body": "May it run npm install?", "category": "permission", "thread": "ses_limits", "data": { "session": "ses_limits", "request": "per_1", "analyticsKind": "ask" } } }),
+        serde_json::json!({ "id": "ntc_perm", "at": 1, "computer": "here", "session": "ses_limits", "title": "Rate limits per API key · API", "detail": "May it run npm install?", "seen": false, "action": open }),
+    );
+    let rows: Vec<_> = if answered { vec![permission] } else { vec![vault, permission] };
+    let told = serde_json::from_value::<kuvo_box::notices::SetupTold>(serde_json::json!({
+        "origins": [
+            { "computer": { "id": "here", "name": "This Mac" }, "telling": true, "away": false },
+            { "computer": { "id": "key_hetzner", "name": "hetzner" }, "telling": true, "away": false },
+        ],
+        "notices": rows.iter().map(|(notice, _)| notice.clone()).rev().collect::<Vec<_>>(),
+        "bell": rows.iter().map(|(_, row)| row.clone()).collect::<Vec<_>>(),
+        "bellCount": rows.len(),
+        "unseenCount": rows.len(),
+    })).expect("told");
+    notifier.update(cx, |notifier, cx| notifier.take_setup(told, Some(client), cx));
+    w.toggle_notifications(cx);
+}
+fn bell_vault_ask(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    bell_vault(w, cx, false);
+}
+fn bell_vault_answered(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    bell_vault(w, cx, true);
 }
 
 /// Mira's conversation on a computer where Claude Code isn't signed in (#5533): its chip says so.

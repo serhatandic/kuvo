@@ -1,0 +1,158 @@
+// A bot's request for a Vault item reaches the person wherever they are: it's in the bell as the
+// agents' asks are (Needs You, its notification), on every computer, until it's answered anywhere.
+// Real residents; the engine and the relay are stand-ins, and the values are made up for the test.
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { openLine, until, write } from "./adapter.mjs";
+import { bench } from "./bench.mjs";
+import { sessionOf } from "./engine.mjs";
+import { providers, seedAcpSession } from "./acp.mjs";
+import { hasWire, relayDesktop } from "./paired.mjs";
+
+const VAULT = "kuvo/vault";
+const header = { "x-kuvo-from": "app" };
+const BELL = "kuvo/setup/notices/events";
+
+/** A bot, Scout, whose own conversation asks: its folder, its bot.json and its session. */
+function scout(box) {
+  const folder = path.join(box.home, "bots", "bot_scout");
+  const directory = path.join(folder, "workspace");
+  fs.mkdirSync(directory, { recursive: true });
+  write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id: "bot_scout", name: "Scout", created: "2026-12-01T08:00:00Z" }));
+  for (const [file, value] of [["directory", directory], ["session", "ses_scout"], ["MEMORY.md", ""]]) write(path.join(folder, file), value);
+  const session = { ...sessionOf({ id: "ses_scout", title: "Scout", directory }), metadata: { kuvo: { approval: "fullAccess", applied: "fullAccess" } } };
+  box.engine.sessions.push(session);
+  seedAcpSession(box.home, session.id, providers.grok, { title: session.title, directory });
+  return session;
+}
+
+/** The vault_ask call running in its conversation's turn, as the tool gate checks it. */
+async function asking(box, session, args) {
+  await box.agents.holdTurn(session.id, { name: "vault_ask", args, callId: "call_ask" });
+}
+
+/** The bell as a device following it now (its first frame), as `hide` asks. */
+async function bell(record, hide = "") {
+  const line = await openLine(record, hide ? `?hide=${hide}` : "", BELL, header, 20000);
+  try {
+    const first = await line.frames().next();
+    assert.equal(first.done, false, "The bell's line ended before its first frame.");
+    return first.value;
+  } finally {
+    line.close();
+  }
+}
+
+const rowFor = (frame, request) => {
+  const notice = frame.notices.find(entry => entry.notice.data?.request === request);
+  return notice && { notice, row: frame.bell.find(row => row.id === notice.id) };
+};
+
+async function addKey(ask, name, value) {
+  const added = await ask("POST", VAULT + "/items", { kind: "key", name, values: { value } }, header);
+  assert.equal(added.status, 200, added.text);
+  return added.json.item;
+}
+
+test("a bot's request for a Vault item is in the bell as Needs You, by name only, until it's answered", { timeout: 60000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const box = await computer("Studio");
+  const session = scout(box);
+  const proc = box.start();
+  const record = await proc.ready();
+  const ask = box.connect(record);
+  const secret = "fixture-" + randomBytes(18).toString("base64url");
+  const item = await addKey(ask, "STAGING_TOKEN", secret);
+  const args = { need: "the staging deploy token", why: "Deploy the release to staging.", kind: "api-key" };
+  await asking(box, session, args);
+  const waiting = ask("POST", VAULT + "/tools", { session: session.id, name: "vault_ask", arguments: args });
+  waiting.catch(() => {});
+  const card = await until(async () => (await ask("GET", VAULT + "/asks", undefined, header)).json?.asks?.[0], "Scout's request never arrived.");
+
+  const found = await until(async () => rowFor(await bell(record), card.id), "Scout's request never reached the bell.", 20000);
+  assert.equal(found.notice.notice.category, "question");
+  assert.equal(found.notice.notice.data.session, session.id);
+  assert.equal(found.notice.notice.data.analyticsKind, "ask");
+  assert.equal(found.row.session, session.id);
+  assert.equal(found.row.title, "Scout");
+  assert.equal(found.row.detail, "Scout needs the staging deploy token: deploy the release to staging.");
+  assert.equal(found.row.action?.id, "open");
+  const shown = JSON.stringify(found);
+  assert.ok(!shown.includes(secret) && !shown.includes(item.id), "the bell names what's asked for, never a value");
+  // (Needs You counts it, and a device that shows Needs You nowhere leaves it out, as it does the agents' asks.)
+  const counted = await bell(record);
+  assert.equal(counted.bellCount, counted.bell.length);
+  assert.ok(counted.bellCount >= 1);
+  const hidden = await bell(record, "needsYou");
+  assert.equal(rowFor(hidden, card.id)?.row, undefined);
+
+  const route = `kuvo/sessions/${session.id}/asks`;
+  const answered = await ask("POST", `${route}/${card.id}`, { answer: "once", item: item.id }, header);
+  assert.equal(answered.status, 200, answered.text);
+  assert.equal((await waiting).json.isError, false);
+  await until(async () => !rowFor(await bell(record), card.id), "The answered request stayed in the bell.", 20000);
+  // (Answered, it isn't offered again.)
+  const again = await ask("POST", `${route}/${card.id}`, { answer: "once", item: item.id }, header);
+  assert.equal(again.status, 404, again.text);
+  assert.ok(!fs.readFileSync(path.join(box.home, "run/notices/told.json")).includes(secret), "the told notice holds no value");
+  assert.ok(!proc.log().includes(secret), "the log holds no value");
+  await box.agents.finishTurn(session.id);
+});
+
+test("a request asked on one computer and answered from the app on another leaves both bells", {
+  skip: !hasWire(), timeout: 180000,
+}, async t => {
+  const fixture = await bench(t, { agents: true });
+  const studio = await fixture.computer("Studio");
+  const studioProc = studio.start();
+  const studioRecord = await studioProc.ready();
+  const primary = studio.connect(studioRecord);
+  const setup = (await primary("GET", "kuvo/setup")).json;
+  const invite = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => fixture.leases.leaseFor(setup.setup), "Studio never claimed its lease.", 30000);
+  const lab = await fixture.computer("Lab");
+  const joined = await lab.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const session = scout(lab);
+  const labProc = lab.start();
+  const labRecord = await labProc.ready();
+  const there = lab.connect(labRecord);
+  const labKey = (await there("GET", "kuvo/setup")).json.you.key;
+  await until(async () => (await primary("GET", "kuvo/computers")).json?.computers?.some(row => row.key === labKey && row.reach === "connected"),
+    "Studio never reached Lab.", 30000);
+  const secret = "fixture-" + randomBytes(18).toString("base64url");
+  const item = await addKey(there, "STAGING_TOKEN", secret);
+
+  const args = { need: "the staging deploy token", why: "Deploy the release to staging.", kind: "api-key" };
+  await asking(lab, session, args);
+  const waiting = there("POST", VAULT + "/tools", { session: session.id, name: "vault_ask", arguments: args });
+  waiting.catch(() => {});
+  const card = await until(async () => (await there("GET", VAULT + "/asks", undefined, header)).json?.asks?.[0], "Scout's request never arrived.");
+  // In Lab's bell, and in Studio's, named as Lab's.
+  for (const [record, name] of [[labRecord, "Lab"], [studioRecord, "Studio"]]) {
+    const found = await until(async () => rowFor(await bell(record), card.id), `Scout's request never reached ${name}'s bell.`, 30000);
+    assert.equal(found.row.computer, labKey);
+    assert.equal(found.row.session, session.id);
+    assert.ok(!JSON.stringify(found).includes(secret));
+  }
+
+  // The app on Studio, paired there, answers on Lab's card (as it reaches every computer).
+  const desktop = await relayDesktop(t, fixture.relay, lab, there, Buffer.alloc(32, 73), 457, "Studio desktop", { pairOn: primary });
+  const route = `kuvo/sessions/${session.id}/asks/${card.id}`;
+  const answered = await desktop.ask("POST", route, { answer: "once", item: item.id });
+  assert.equal(answered.status, 200, JSON.stringify(answered.json));
+  assert.equal((await waiting).json.isError, false);
+  for (const [record, name] of [[labRecord, "Lab"], [studioRecord, "Studio"]]) {
+    await until(async () => !rowFor(await bell(record), card.id), `The answered request stayed in ${name}'s bell.`, 30000);
+  }
+  // Answered once, it's offered nowhere again: a second answer is told it's no longer waiting.
+  const again = await desktop.ask("POST", route, { answer: "once", item: item.id });
+  assert.equal(again.status, 404, JSON.stringify(again.json));
+  assert.deepEqual((await there("GET", `kuvo/sessions/${session.id}/asks`, undefined, header)).json.asks, []);
+  for (const proc of [studioProc, labProc]) assert.ok(!proc.log().includes(secret), "no log holds the value");
+  await lab.agents.finishTurn(session.id);
+});

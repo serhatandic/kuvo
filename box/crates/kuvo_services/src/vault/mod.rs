@@ -42,7 +42,7 @@ pub use mask::{Hidden, mask};
 pub use routes::Resident;
 pub(crate) use routes::{VerifiedVaultClient, on_this_computer};
 pub use session_asks::{
-    VaultAsk, VaultAskCaller, VaultAskReply, VaultCard, VaultDecision, VaultWaiting,
+    VaultAsk, VaultAskCaller, VaultAskReply, VaultCard, VaultDecision, VaultNeed, VaultWaiting,
 };
 
 pub use crypto::{Secret, Values};

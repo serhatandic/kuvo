@@ -179,6 +179,41 @@ impl Work {
         })
     }
 
+    /// Each Vault ask told once as it opens, as the agents' asks are: the bell keeps it only
+    /// while it waits (the box's live requests), wherever it's answered.
+    pub fn follow_vault_asks(
+        &self,
+        mut waiting: tokio::sync::watch::Receiver<
+            std::sync::Arc<Vec<kuvo_services::vault::VaultWaiting>>,
+        >,
+    ) -> tokio::task::JoinHandle<()> {
+        let work = self.clone();
+        tokio::spawn(async move {
+            let mut told = std::collections::BTreeSet::new();
+            loop {
+                let open: Vec<_> = waiting.borrow_and_update().iter().cloned().collect();
+                told.retain(|id: &String| open.iter().any(|ask| &ask.id == id));
+                for ask in open {
+                    if !told.insert(ask.id.clone()) {
+                        continue;
+                    }
+                    let engine = work.list.engine().work_engine();
+                    let news = crate::notices::news::News {
+                        engine: &engine,
+                        home: &work.home,
+                        names: &work.names,
+                    };
+                    if let Some(notice) = news.vault_notice(&ask).await {
+                        work.notices.tell(notice);
+                    }
+                }
+                if waiting.changed().await.is_err() {
+                    return;
+                }
+            }
+        })
+    }
+
     /// An event's news told, where it's news (`notices::news`), as it's looked up.
     fn news(&self, kind: &str, data: Value, location: Value) {
         if !crate::notices::news::NEWS.contains(&kind) {

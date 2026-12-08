@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When a bot asks for a sign-in, key, file or note from the Vault, the request is in the bell and sends a notification, like the other things that need you, and opens its conversation to answer it. It goes from the bell on every computer once it's answered anywhere, or the bot no longer waits. It names the bot and the item, never a value.
+- Kuvo's help has a page on the Vault: adding each kind of item, who can use it, a bot's requests, importing from a password manager, backups, and what it protects.
 - When something needs a newer Kuvo on one of your computers, Kuvo says so and that the computer updates by itself, rather than asking you to update it there. Other messages no longer send you to another computer for what can't be done from it: a renamed computer, a moved conversation, a Work Queue item, Marketplace changes while your main computer is away, or a bot for another computer.
 - Kuvo's own help, which bots and agents answer from, names only places the app has: an MCP server is added in Marketplace › Integrations › Add Integration, and Settings is described as it is now, with each computer's tabs.
 - The Work Queue's sidebar has a No Label row under Labels, with how many open items have no label, so the labels' counts and No Label add up to All Items. Clicking it lists those items. Agents that add an item without a label are told so, with the labels there are.

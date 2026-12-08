@@ -4,7 +4,10 @@
 use std::{path::Path, sync::LazyLock};
 
 use kuvo_engine::BotEngine;
-use kuvo_services::git::ProjectNames;
+use kuvo_services::{
+    git::ProjectNames,
+    vault::{VaultNeed, VaultWaiting},
+};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
@@ -440,6 +443,44 @@ impl News<'_> {
         };
         let whole = rows.len() < MOST as usize || turn_in(&rows).1.is_some();
         (rows, whole)
+    }
+
+    /// A Vault ask's notice, as the other asks have theirs: an item to give is a `question`, one
+    /// to use a `permission`. It says who asks for what by name, never a value (and what the agent
+    /// wrote is masked as a notice's words are). It's answered on its card, where it opens.
+    pub async fn vault_notice(&self, ask: &VaultWaiting) -> Option<Notice> {
+        let shown = self.shown(&ask.session).await?;
+        if hidden_run(&shown) {
+            return None;
+        }
+        let line = masked(ask.title.trim());
+        let why = ask.why.as_deref().map(str::trim).filter(|why| !why.is_empty());
+        // ("Scout needs the deploy token: deploy the release.": its reason read on from its line,
+        // a name in its first word, like "GitHub", left as written.)
+        let body = match why {
+            Some(why) => {
+                let mut letters = why.chars();
+                let reason = match (letters.next(), letters.next()) {
+                    (Some(first), Some(second)) if first.is_uppercase() && second.is_lowercase() => {
+                        first.to_lowercase().chain(why.chars().skip(1)).collect()
+                    }
+                    _ => why.to_owned(),
+                };
+                format!("{line}: {}", masked(&reason))
+            }
+            None => format!("{line}."),
+        };
+        let mut extra = Map::new();
+        if shown["id"] != ask.session {
+            extra.insert("requestSession".to_owned(), json!(ask.session));
+        }
+        extra.insert("request".to_owned(), json!(ask.id));
+        extra.insert("always".to_owned(), json!("0"));
+        let category = match ask.need {
+            VaultNeed::Item => "question",
+            VaultNeed::Use => "permission",
+        };
+        Some(self.about(&shown, category, body, extra, false, "Kuvo Code"))
     }
 
     /// The notice for an event, or none for one that isn't news.
