@@ -608,6 +608,11 @@ impl Scanner<'_> {
         if self.source.ends_with("/panel/new_tab.rs") && self.function == "tiles" {
             keywords.push("open".into());
         }
+        // An account row's own actions (Sign In, Sign In Again…) are a coding agent's account,
+        // as people ask for them; their labels alone say only "Sign In".
+        if self.source == ACCOUNT_FACTS && kind == "control" {
+            keywords.push("coding agent".into());
+        }
         if self.source.ends_with("/kuvo_peers/src/manage.rs")
             && self.function == "actions"
             && matches!(label.as_str(), "Unlink…" | "Remove…")
