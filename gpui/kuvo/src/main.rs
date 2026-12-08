@@ -278,7 +278,7 @@ fn install_status() -> i32 {
 /// within a minute. 0 where it answered; 1 with why, where it didn't.
 fn selftest() -> i32 {
     use kuvo_box::install::{End, Progress};
-    println!("kuvo: {}", option_env!("KUVO_APP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")));
+    println!("kuvo: {} ({})", option_env!("KUVO_APP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")), env!("KUVO_BUILD_COMMIT"));
     let opens = opens();
     let installer = match opens.installer {
         Ok(installer) => installer,

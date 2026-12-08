@@ -32,6 +32,7 @@ if ($Target -like 'linux-*') {
     $env:Path = "$env:CARGO_HOME\bin;$env:Path"
     $env:CARGO_TARGET_DIR = "$base\cache-$Target"
     $env:KUVO_APP_VERSION = $Version
+    $env:GITHUB_SHA = $Commit
     $env:CARGO_PROFILE_RELEASE_STRIP = 'symbols'
     $env:CARGO_INCREMENTAL = '0'
     if ($Target -eq 'windows-arm64') {

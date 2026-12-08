@@ -1,0 +1,388 @@
+// The checks of a whole release (scripts/release.sh): what's staged before it's published, and what a
+// computer finds at the release's links afterwards. Each says every fault it finds, then ends with 1.
+//
+//   node scripts/release-check.mjs staged <release folder>
+//       <release folder>/meta.json says what it is (version, commit, address, the keys it's signed with);
+//       the files to publish are in its release.partial/ (or release/), the signed release the
+//       installers carry in signed/carried/boxes.json. Every file there, and only those; the manifest
+//       signed by the release's key, naming each pack and app by its address, size and SHA-256; every
+//       box program, and the app on every system, built from the commit; each setup and Linux archive
+//       carrying that very app and that release; install.sh and the Mac's feed naming their files.
+//   node scripts/release-check.mjs served <address> <version> [<release folder>]
+//       the same, from its links, as a computer sees it: the channel's boxes.json, install.sh and
+//       appcast.xml, each pack, app and download they name, and every file files.txt lists. Signed with
+//       Kuvo's own keys, or the keys a test release folder's meta.json names.
+//   node scripts/release-check.mjs publishable <release folder>
+//       only a real release: Kuvo's own release key and the Mac feed's, GitHub's addresses, no test.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { gunzipSync, zstdDecompressSync } from "node:zlib";
+
+const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+export const GITHUB = "https://github.com/serhatandic/kuvo/releases";
+export const TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl",
+  "x86_64-pc-windows-gnullvm", "aarch64-pc-windows-gnullvm"];
+const APP_TARGETS = TARGETS.filter(target => !target.includes("apple"));
+const SETUPS = { "KuvoSetup-x64.exe": "x86_64-pc-windows-gnullvm", "KuvoSetup-arm64.exe": "aarch64-pc-windows-gnullvm" };
+const ARCHIVES = { "Kuvo-linux-x86_64.tar.gz": "x86_64-unknown-linux-musl", "Kuvo-linux-aarch64.tar.gz": "aarch64-unknown-linux-musl" };
+/** Kuvo's own keys, as the box pins them: the online release key signs; the offline one is for recovery. */
+export function realKeys() {
+  const source = fs.readFileSync(path.join(root, "box/crates/kuvo_keeper/src/manifest.rs"), "utf8");
+  const release = /RELEASE_UPDATE_KEY: &str = "([A-Za-z0-9+/=]+)"/.exec(source)?.[1];
+  const sparkle = /^REAL_UPDATE_PUBLIC_KEY="([A-Za-z0-9+/=]+)"$/m.exec(fs.readFileSync(path.join(root, "scripts/build-desktop-app.sh"), "utf8"))?.[1];
+  if (!release || !sparkle) throw new Error("Kuvo's own keys couldn't be read from the checkout.");
+  return { release, sparkle };
+}
+/** The files a release publishes on its own tag, by name. */
+export function expected(version) {
+  return ["KuvoCode.dmg", "appcast.xml", ...Object.keys(SETUPS), ...Object.keys(ARCHIVES), "install.sh", "boxes.json", "files.txt",
+    `box-${version}.tar.gz`, ...TARGETS.map(target => `box-${version}-${target}.tar.gz`), ...APP_TARGETS.map(target => `app-${version}-${target}.tar.gz`)];
+}
+
+const faults = [];
+const fault = message => faults.push(message);
+const said = [];
+const sha256 = data => crypto.createHash("sha256").update(data).digest("hex");
+const raw = key => Buffer.from(key.replace(/-/g, "+").replace(/_/g, "/"), "base64");
+const publicKey = key => crypto.createPublicKey({ type: "spki", format: "der", key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw(key)]) });
+
+/** A signed manifest's body, where one of `keys` signed it; otherwise a fault, and undefined. */
+function signed(text, keys, what) {
+  let envelope;
+  try { envelope = JSON.parse(text); } catch { fault(`${what} isn't a signed manifest.`); return undefined; }
+  const bytes = Buffer.from(envelope.manifest ?? "", "base64");
+  const by = keys.find(key => raw(key).equals(raw(envelope.key ?? "")));
+  if (!by) { fault(`${what} is signed with ${envelope.key}, not ${keys.join(" or ")}.`); return undefined; }
+  if (!crypto.verify(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), publicKey(by), Buffer.from(envelope.signature ?? "", "base64"))) {
+    fault(`${what}'s signature doesn't hold.`);
+    return undefined;
+  }
+  return JSON.parse(bytes);
+}
+
+/** The plain files of a tar archive, by name. */
+export function untar(bytes) {
+  const files = new Map();
+  let longName;
+  for (let at = 0; at + 512 <= bytes.length && bytes[at];) {
+    const text = (from, to) => bytes.toString("latin1", at + from, at + to).replace(/\0.*$/s, "");
+    const size = parseInt(text(124, 136).trim() || "0", 8);
+    const type = text(156, 157);
+    const prefix = text(257, 263).startsWith("ustar") ? text(345, 500) : "";
+    const name = longName ?? (prefix ? `${prefix}/${text(0, 100)}` : text(0, 100));
+    longName = undefined;
+    const data = bytes.subarray(at + 512, at + 512 + size);
+    if (type === "L") longName = data.toString("utf8").replace(/\0.*$/s, "");
+    else if (type === "0" || type === "") files.set(name.replace(/^\.\//, ""), data);
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+  return files;
+}
+
+/** Where a zstd frame that starts at `at` ends. */
+function zstdEnd(data, at) {
+  if (data.readUInt32LE(at) !== 0xfd2fb528) throw new Error("not a zstd frame");
+  const descriptor = data[at + 4];
+  const single = descriptor & 0x20, checksum = descriptor & 0x04, dictionary = [0, 1, 2, 4][descriptor & 3];
+  const content = [single ? 1 : 0, 2, 4, 8][descriptor >> 6];
+  let offset = at + 5 + (single ? 0 : 1) + dictionary + content;
+  for (;;) {
+    const header = data[offset] | data[offset + 1] << 8 | data[offset + 2] << 16;
+    const last = header & 1, type = header >> 1 & 3, size = header >> 3;
+    offset += 3 + (type === 1 ? 1 : size);
+    if (last) return offset + (checksum ? 4 : 0);
+  }
+}
+
+/** The app folder a setup carries: its version, and its files by name. */
+export function carriedBySetup(setup) {
+  const marker = Buffer.from("kuvo-app/1 ");
+  for (let at = setup.indexOf(marker); at >= 0; at = setup.indexOf(marker, at + 1)) {
+    const end = setup.indexOf(0x0a, at);
+    const line = setup.toString("latin1", at, end).split(" ");
+    if (line.length !== 3 || !/^\d+$/.test(line[2]) || setup.readUInt32LE(end + 1) !== 0xfd2fb528) continue;
+    const packed = setup.subarray(end + 1, zstdEnd(setup, end + 1));
+    return { version: line[1], files: untar(zstdDecompressSync(packed)) };
+  }
+  throw new Error("carries no app");
+}
+
+const holds = (program, text) => program.includes(Buffer.from(text, "latin1")) || program.includes(Buffer.from(text, "utf16le"));
+const sameBytes = (a, b) => a && b && a.length === b.length && a.equals(b);
+
+/** The values install.sh was written with. */
+function installScript(text) {
+  const value = name => new RegExp(`${name}='([^']*)'`).exec(text)?.[1];
+  const line = processor => new RegExp(`${processor}\\) processor=${processor} sum='([0-9a-f]*)' bytes='(\\d+)'`).exec(text);
+  return { version: value("version"), from: value("from"),
+    x86_64: line("x86_64")?.slice(1), aarch64: line("aarch64")?.slice(1) };
+}
+
+/** The newest item of a Sparkle feed. */
+function feedItem(text) {
+  const item = /<item>([\s\S]*?)<\/item>/.exec(text)?.[1] ?? "";
+  const enclosure = /<enclosure ([^>]*)\/>/.exec(item)?.[1] ?? "";
+  const attribute = name => new RegExp(`${name}="([^"]*)"`).exec(enclosure)?.[1];
+  return { version: /<sparkle:shortVersionString>([^<]+)</.exec(item)?.[1], url: attribute("url"),
+    length: Number(attribute("length")), signature: attribute("sparkle:edSignature") };
+}
+
+function checkFeed(text, version, dmg, address, sparkleKey, where) {
+  const item = feedItem(text);
+  if (item.version !== version) fault(`${where}: the Mac's feed offers ${item.version}, not ${version}.`);
+  if (item.url !== `${address}/download/v${version}/KuvoCode.dmg`) fault(`${where}: the Mac's feed downloads ${item.url}.`);
+  if (dmg) {
+    if (item.length !== dmg.length) fault(`${where}: the Mac's feed says the disk image is ${item.length} bytes; it's ${dmg.length}.`);
+    if (!item.signature || !crypto.verify(null, dmg, publicKey(sparkleKey), Buffer.from(item.signature, "base64"))) {
+      fault(`${where}: the disk image isn't signed with the Mac feed's key ${sparkleKey}.`);
+    }
+  }
+}
+
+/** The manifest's checks that need no file: what it is and where it says each file is. */
+function checkManifest(manifest, version, address, keys, where) {
+  if (!manifest) return;
+  const at = name => `${address}/download/v${version}/${name}`;
+  if (manifest.kuvo !== "box/1" || manifest.version !== version || manifest.launch !== "rust") fault(`${where}: not the Rust release ${version}.`);
+  if (manifest.spreads !== true) fault(`${where}: not marked as a release computers take (spreads).`);
+  if (manifest.pack?.url !== at(`box-${version}.tar.gz`)) fault(`${where}: its pack is at ${manifest.pack?.url}.`);
+  for (const target of TARGETS) {
+    if (manifest.packs?.[target]?.url !== at(`box-${version}-${target}.tar.gz`)) fault(`${where}: ${target}'s pack is at ${manifest.packs?.[target]?.url}.`);
+  }
+  if (!manifest.bridge) fault(`${where}: names no TypeScript bridge.`);
+  else signed(manifest.bridge, keys, `${where}: its bridge`);
+}
+
+/** Each pack the manifest names is the file staged under its name. */
+function checkPacks(manifest, files, version, where) {
+  if (!manifest) return;
+  const one = (entry, name, apps) => {
+    const file = files.get(name);
+    if (!file) return fault(`${where}: no ${name}.`);
+    if (entry?.sha256 !== sha256(file) || entry?.size !== file.length) fault(`${where}: ${name} isn't the file the manifest signs.`);
+    if (apps && entry?.unpacked !== [...untar(gunzipSync(file)).values()].reduce((sum, part) => sum + part.length, 0)) fault(`${where}: ${name}'s unpacked size is wrong.`);
+  };
+  one(manifest.pack, `box-${version}.tar.gz`);
+  for (const target of TARGETS) one(manifest.packs?.[target], `box-${version}-${target}.tar.gz`);
+  for (const target of APP_TARGETS) one(manifest.apps?.[target], `app-${version}-${target}.tar.gz`, true);
+}
+
+function staged(folder) {
+  const meta = JSON.parse(fs.readFileSync(path.join(folder, "meta.json"), "utf8"));
+  const { version, commit, address } = meta;
+  const short = commit.slice(0, 12);
+  const dir = fs.existsSync(path.join(folder, "release.partial")) ? path.join(folder, "release.partial") : path.join(folder, "release");
+  const names = fs.readdirSync(dir).filter(name => !name.startsWith("."));
+  const want = expected(version).filter(name => name !== "files.txt");
+  for (const name of want) if (!names.includes(name)) fault(`No ${name}.`);
+  for (const name of names) if (!expected(version).includes(name)) fault(`${name} isn't one of the release's files.`);
+  const files = new Map(names.filter(name => want.includes(name)).map(name => [name, fs.readFileSync(path.join(dir, name))]));
+  const key = meta.test ? meta.testKeys.release : realKeys().release;
+  const sparkle = meta.test ? meta.testKeys.sparkle : realKeys().sparkle;
+
+  // The manifest people's computers read, and the one the installers carry (the same, but for the apps).
+  const manifest = files.has("boxes.json") ? signed(files.get("boxes.json"), [key], "boxes.json") : undefined;
+  checkManifest(manifest, version, address, [key], "boxes.json");
+  checkPacks(manifest, files, version, "boxes.json");
+  const carriedText = fs.readFileSync(path.join(folder, "signed/carried/boxes.json"));
+  const carried = signed(carriedText, [key], "the carried boxes.json");
+  checkManifest(carried, version, address, [key], "the carried boxes.json");
+  if (manifest && carried) {
+    for (const field of ["pack", "packs", "bridge", "version", "engine", "launch"]) {
+      if (JSON.stringify(manifest[field]) !== JSON.stringify(carried[field])) fault(`boxes.json and the carried one differ in ${field}.`);
+    }
+    if (carried.apps) fault("The carried boxes.json names apps: the installers carry the one from before.");
+    for (const target of APP_TARGETS) {
+      if (manifest.apps?.[target]?.url !== `${address}/download/v${version}/app-${version}-${target}.tar.gz`) fault(`boxes.json: ${target}'s app is at ${manifest.apps?.[target]?.url}.`);
+    }
+  }
+
+  // Every box program, built from the commit, for its version.
+  const packs = new Map();
+  for (const target of TARGETS) {
+    const pack = files.get(`box-${version}-${target}.tar.gz`);
+    if (!pack) continue;
+    const inside = untar(gunzipSync(pack));
+    packs.set(target, inside);
+    const exe = target.includes("windows") ? ".exe" : "";
+    for (const program of [`bin/kuvo-box${exe}`, `bin/kuvo-keeper${exe}`, ...(exe ? ["bin/kuvo-starter.exe", "bin/libunwind.dll"] : [])]) {
+      const file = inside.get(program);
+      if (!file) fault(`${target}'s pack has no ${program}.`);
+      else if (!program.includes("libunwind") && !program.includes("starter") && !holds(file, short)) fault(`${target}'s ${program} wasn't built from ${short}.`);
+    }
+    if (JSON.parse(inside.get("box.json") ?? "{}").version !== version) fault(`${target}'s pack isn't ${version}'s.`);
+    if (target.includes("apple") && !inside.has("bin/Kuvo Helper.app/Contents/MacOS/Kuvo Helper")) fault(`${target}'s pack has no Kuvo Helper.`);
+  }
+  if (files.has(`box-${version}.tar.gz`) && !sameBytes(files.get(`box-${version}.tar.gz`), files.get(`box-${version}-aarch64-apple-darwin.tar.gz`))) {
+    fault(`box-${version}.tar.gz isn't the Apple silicon pack.`);
+  }
+
+  // The app on Windows and Linux, built from the commit; each setup and archive carrying that very app and release.
+  const apps = new Map();
+  for (const target of APP_TARGETS) {
+    const pack = files.get(`app-${version}-${target}.tar.gz`);
+    if (!pack) continue;
+    const inside = untar(gunzipSync(pack));
+    apps.set(target, inside);
+    const program = inside.get(target.includes("windows") ? "kuvo.exe" : "kuvo");
+    if (!program || !holds(program, short) || !holds(program, version)) fault(`${target}'s app wasn't built from ${short} as ${version}.`);
+  }
+  const boxPack = target => files.get(`box-${version}-${target}.tar.gz`);
+  for (const [name, target] of Object.entries(SETUPS)) {
+    const setup = files.get(name);
+    if (!setup) continue;
+    try {
+      const { version: carries, files: inside } = carriedBySetup(setup);
+      const app = apps.get(target);
+      if (carries !== version) fault(`${name} carries ${carries}, not ${version}.`);
+      if (!sameBytes(inside.get("kuvo.exe"), app?.get("kuvo.exe")) || !sameBytes(inside.get("launcher.exe"), app?.get("launcher.exe"))) fault(`${name} doesn't carry the app in app-${version}-${target}.tar.gz.`);
+      if (!sameBytes(inside.get("box-release/boxes.json"), carriedText)) fault(`${name} doesn't carry the signed release.`);
+      if (!sameBytes(inside.get(`box-release/box-${version}-${target}.tar.gz`), boxPack(target))) fault(`${name} doesn't carry ${target}'s pack.`);
+      for (const program of ["kuvo-box.exe", "libunwind.dll"]) {
+        if (!sameBytes(inside.get(`box-release/${program}`), packs.get(target)?.get(`bin/${program}`))) fault(`${name}'s ${program} isn't its pack's.`);
+      }
+    } catch (error) {
+      fault(`${name}: ${error.message}.`);
+    }
+  }
+  for (const [name, target] of Object.entries(ARCHIVES)) {
+    const archive = files.get(name);
+    if (!archive) continue;
+    const inside = untar(gunzipSync(archive));
+    const app = apps.get(target);
+    for (const part of ["kuvo", "launcher", "kuvo.png"]) {
+      if (!sameBytes(inside.get(`kuvo/${part}`), app?.get(part))) fault(`${name}'s ${part} isn't the one in app-${version}-${target}.tar.gz.`);
+    }
+    if (!sameBytes(inside.get("kuvo/box-release/kuvo-install"), app?.get("kuvo-install"))) fault(`${name}'s kuvo-install isn't its app pack's.`);
+    if (inside.get("kuvo/built-from")?.toString().trim() !== commit) fault(`${name} wasn't built from ${commit}.`);
+    if (!sameBytes(inside.get("kuvo/box-release/boxes.json"), carriedText)) fault(`${name} doesn't carry the signed release.`);
+    if (!sameBytes(inside.get(`kuvo/box-release/box-${version}-${target}.tar.gz`), boxPack(target))) fault(`${name} doesn't carry ${target}'s pack.`);
+    if (!sameBytes(inside.get("kuvo/box-release/kuvo-install-bin"), packs.get(target)?.get("bin/kuvo-box"))) fault(`${name}'s kuvo-install-bin isn't its pack's program.`);
+  }
+
+  // What people download it with: install.sh, and the Mac's feed.
+  if (files.has("install.sh")) {
+    const script = installScript(files.get("install.sh").toString());
+    if (script.version !== version || script.from !== `${address}/download/v${version}`) fault(`install.sh installs ${script.version} from ${script.from}.`);
+    for (const [name] of Object.entries(ARCHIVES)) {
+      const processor = name.includes("x86_64") ? "x86_64" : "aarch64";
+      const archive = files.get(name);
+      if (archive && (script[processor]?.[0] !== sha256(archive) || Number(script[processor]?.[1]) !== archive.length)) fault(`install.sh doesn't name ${name} as it is.`);
+    }
+  }
+  if (files.has("appcast.xml")) checkFeed(files.get("appcast.xml").toString(), version, files.get("KuvoCode.dmg"), address, sparkle, "appcast.xml");
+
+  said.push(`${files.size} files of ${version}, built from ${short}, signed with ${meta.test ? `the test key ${key}` : "Kuvo's release key"}.`);
+  return { dir, files };
+}
+
+/** Writes files.txt: each file's SHA-256, size and name. boxes.json is signed again as it's published: it isn't listed. */
+function list(folder) {
+  const { dir, files } = staged(folder);
+  if (faults.length) return;
+  const lines = [...files].filter(([name]) => name !== "boxes.json").sort(([a], [b]) => a < b ? -1 : 1)
+    .map(([name, data]) => `${sha256(data)}  ${String(data.length).padStart(10)}  ${name}`);
+  fs.writeFileSync(path.join(dir, "files.txt"), lines.join("\n") + "\n");
+  said.push(`Listed in files.txt: ${lines.length} files and their SHA-256 (boxes.json is signed again when it's published).`);
+}
+
+async function fetched(url) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await fetch(url, { redirect: "follow", cache: "no-store" });
+      if (!response.ok) throw new Error(`${response.status}`);
+      return Buffer.from(await response.arrayBuffer());
+    } catch (error) {
+      if (attempt >= 3) { fault(`${url}: ${error.message}`); return undefined; }
+      await new Promise(done => setTimeout(done, 2000 * attempt));
+    }
+  }
+}
+
+async function served(address, version, folder) {
+  const meta = folder ? JSON.parse(fs.readFileSync(path.join(folder, "meta.json"), "utf8")) : undefined;
+  const keys = meta?.test ? [meta.testKeys.release] : [realKeys().release];
+  const sparkle = meta?.test ? meta.testKeys.sparkle : realKeys().sparkle;
+  address = address.replace(/\/+$/, "");
+  const channel = name => `${address}/download/beta/${name}`;
+  const own = name => `${address}/download/v${version}/${name}`;
+  const text = await fetched(own("files.txt"));
+  const listed = new Map();
+  for (const line of text?.toString().split("\n").filter(Boolean) ?? []) {
+    const [sum, size, name] = line.trim().split(/\s+/);
+    listed.set(name, { sum, size: Number(size) });
+  }
+  for (const name of expected(version).filter(name => !["files.txt", "boxes.json"].includes(name))) {
+    if (text && !listed.has(name)) fault(`files.txt doesn't list ${name}.`);
+  }
+  const files = new Map();
+  for (const [name, { sum, size }] of listed) {
+    const data = await fetched(own(name));
+    if (!data) continue;
+    if (sha256(data) !== sum || data.length !== size) fault(`${own(name)} isn't what files.txt says.`);
+    files.set(name, data);
+  }
+  // The channel: what computers, install.sh and the Mac read.
+  const feed = await fetched(channel("boxes.json"));
+  const manifest = feed && signed(feed, keys, channel("boxes.json"));
+  checkManifest(manifest, version, address, keys, channel("boxes.json"));
+  if (manifest) {
+    if (!(Date.parse(manifest.switchAt) > Date.parse(manifest.released))) fault(`${channel("boxes.json")} has no switch time after its release.`);
+    for (const [target, entry] of [["(primary)", manifest.pack], ...Object.entries(manifest.packs ?? {}), ...Object.entries(manifest.apps ?? {})]) {
+      const data = await fetched(entry.url);
+      if (data && (sha256(data) !== entry.sha256 || data.length !== entry.size)) fault(`${entry.url} (${target}) isn't what the manifest signs.`);
+    }
+    for (const target of APP_TARGETS) if (!manifest.apps?.[target]) fault(`${channel("boxes.json")} names no app for ${target}.`);
+  }
+  const own_manifest = await fetched(own("boxes.json"));
+  if (own_manifest) signed(own_manifest, keys, own("boxes.json"));
+  const script = await fetched(channel("install.sh"));
+  if (script) {
+    const values = installScript(script.toString());
+    if (values.version !== version || values.from !== `${address}/download/v${version}`) fault(`${channel("install.sh")} installs ${values.version} from ${values.from}.`);
+    for (const [name] of Object.entries(ARCHIVES)) {
+      const processor = name.includes("x86_64") ? "x86_64" : "aarch64";
+      const data = files.get(name) ?? await fetched(own(name));
+      if (data && (values[processor]?.[0] !== sha256(data) || Number(values[processor]?.[1]) !== data.length)) fault(`${channel("install.sh")} doesn't name ${name} as it's served.`);
+    }
+  }
+  const appcast = await fetched(channel("appcast.xml"));
+  if (appcast) checkFeed(appcast.toString(), version, files.get("KuvoCode.dmg") ?? await fetched(own("KuvoCode.dmg")), address, sparkle, channel("appcast.xml"));
+  for (const name of ["KuvoCode.dmg", ...Object.keys(SETUPS)]) {
+    const data = await fetched(channel(name));
+    if (data && listed.get(name) && sha256(data) !== listed.get(name).sum) fault(`${channel(name)} isn't ${version}'s.`);
+  }
+  said.push(`${address}: ${version} on its own tag (${files.size} files) and on the beta tag, each file as signed and listed.`);
+}
+
+function publishable(folder) {
+  const meta = JSON.parse(fs.readFileSync(path.join(folder, "meta.json"), "utf8"));
+  if (meta.test || meta.testKeys) fault("This is a test release: it's never published.");
+  if (meta.address !== GITHUB) fault(`Its files are at ${meta.address}, not ${GITHUB}.`);
+  if (!/^\d+\.\d+\.\d+-beta\.\d+$/.test(meta.version)) fault(`${meta.version} isn't a beta: only betas are published this way yet.`);
+  if (!fs.existsSync(path.join(folder, "release"))) fault("It isn't staged whole (no release/ folder).");
+  if (faults.length) return;
+  staged(folder);
+  // (And the list it was staged with is the files that are there.)
+  const dir = path.join(folder, "release");
+  for (const line of fs.readFileSync(path.join(dir, "files.txt"), "utf8").split("\n").filter(Boolean)) {
+    const [sum, size, name] = line.trim().split(/\s+/);
+    const data = fs.readFileSync(path.join(dir, name));
+    if (sha256(data) !== sum || data.length !== Number(size)) fault(`${name} changed since it was staged.`);
+  }
+}
+
+const [what, ...rest] = process.argv.slice(2);
+try {
+  if (what === "staged" && rest.length === 1) staged(path.resolve(rest[0]));
+  else if (what === "list" && rest.length === 1) list(path.resolve(rest[0]));
+  else if (what === "served" && (rest.length === 2 || rest.length === 3)) await served(rest[0], rest[1], rest[2] && path.resolve(rest[2]));
+  else if (what === "publishable" && rest.length === 1) publishable(path.resolve(rest[0]));
+  else { console.error("Usage: node scripts/release-check.mjs staged|list|publishable <release folder> | served <address> <version> [<release folder>]"); process.exit(2); }
+} catch (error) {
+  fault(error.stack ?? String(error));
+}
+for (const line of faults) console.error(`  ✗ ${line}`);
+if (faults.length) { console.error(`${faults.length} fault${faults.length === 1 ? "" : "s"}.`); process.exit(1); }
+for (const line of said) console.log(line);
