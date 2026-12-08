@@ -75,6 +75,9 @@ pub enum Request {
         operation: String,
         decision: super::store::ReviewDecision,
     },
+    /// One quiet line of the box's own (what you answered a bot's ask with), which its bots don't
+    /// read.
+    Note(String),
 }
 
 enum Command {
@@ -664,6 +667,12 @@ impl Runner {
             Request::Stop => {
                 self.active()?;
                 self.stop().map_err(unavailable)?;
+                Ok(json!({}))
+            }
+            Request::Note(text) => {
+                self.active()?;
+                let message = Self::new_message(text, Kind::Note, None, None).map_err(unavailable)?;
+                self.append(message).map_err(unavailable)?;
                 Ok(json!({}))
             }
             Request::KeepGoing => {
@@ -1811,11 +1820,12 @@ impl Runner {
         self.generation += 1;
         let ticket = self.generation;
         self.working.insert(id.to_owned(), (ticket, cancel.clone()));
-        let (voices, wrap_up, id, group) = (
+        let (voices, wrap_up, id, group, chat) = (
             self.voices.clone(),
             wrap_up.to_owned(),
             id.to_owned(),
             self.kept.record.group.name.clone(),
+            self.kept.record.group.id.clone(),
         );
         tokio::spawn(async move {
             let result = async {
@@ -1824,7 +1834,8 @@ impl Runner {
                         from: group,
                         text,
                         card: None,
-                        group: None,
+                        // (Its part is the group's work: what it asks you doing it shows in the group.)
+                        group: Some(chat),
                     };
                     voices.tell(&task.bot, &prompt, told).await?;
                 }

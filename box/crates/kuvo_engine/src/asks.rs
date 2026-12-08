@@ -774,6 +774,12 @@ async fn found_on(
             });
         }
     }
+    // (Asked in a turn a group chat began: that group's, shown and answered there too.)
+    if !found.is_empty() && let Some(group) = engine.turn_group(session).await {
+        for ask in &mut found {
+            ask.card["group"] = json!(group.id);
+        }
+    }
     found.sort_by_key(|ask| {
         (
             matches!(ask.answer, Answer::Dismiss)
@@ -1068,6 +1074,15 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 };
                 source.reply(ExternalReply { kind, session: &found.session, id: &ask, decision, item,
                     request: &call.request, cancel: &call.cancel }).await?;
+                let named = choices.iter().find(|choice| choice["answer"].as_str() == answer && choice["item"].as_str() == item)
+                    .and_then(|choice| choice["named"].as_str()).map(str::to_owned);
+                let always = matches!(decision, ExternalDecision::Always);
+                let answered = match (decision, named) {
+                    (ExternalDecision::Reject, _) => crate::group_turn::Answered::Refused,
+                    (_, Some(item)) if found.card["need"] == "item" => crate::group_turn::Answered::Given { item, always },
+                    _ => crate::group_turn::Answered::Allowed { always },
+                };
+                here.group_answered(&found.card, &session, answered);
                 return Ok(RouteReply::json::<200>(reply::Status200 {}));
             }
             let (method, path, body) = found.response(&given)?;
@@ -1100,6 +1115,15 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 api::Error::Status(_, message) => Refusal::new(StatusCode::BAD_GATEWAY, message),
                 _ => unavailable(),
             })?;
+            // (What was chosen, never what was typed: a question's answer stays in its conversation.)
+            let answered = match (&found.answer, given["answer"].as_str()) {
+                (Answer::Questions(..), _) => crate::group_turn::Answered::Answered,
+                (Answer::Permission, Some("once")) => crate::group_turn::Answered::Allowed { always: false },
+                (Answer::Permission, Some("always")) => crate::group_turn::Answered::Allowed { always: true },
+                (Answer::Permission, Some("instead")) => crate::group_turn::Answered::Instead,
+                _ => crate::group_turn::Answered::Refused,
+            };
+            here.group_answered(&found.card, &session, answered);
             Ok(RouteReply::json::<200>(reply::Status200 {}))
         }
     });

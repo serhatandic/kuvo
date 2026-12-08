@@ -236,6 +236,13 @@ pub enum Mail {
         id: String,
         posted: Posted,
     },
+    /// One quiet line for group `chat`, from the computer where one of its bots' asks was
+    /// answered (what was chosen, never what was typed). An older host doesn't know this mail and
+    /// leaves no line.
+    Note {
+        chat: String,
+        text: String,
+    },
     /// A seat an older owner made for its group's bot, from before bots spoke in their own
     /// conversations: retired. Goes with the releases that made seats.
     Drop {
@@ -439,6 +446,8 @@ struct Inner {
     memory: Mutex<()>,
     remembered: Mutex<HashMap<(ComputerKey, String, String), [u8; 32]>>,
     last_memory: std::sync::atomic::AtomicI64,
+    /// Where a line a member's computer sends for a group hosted here goes.
+    notes: std::sync::OnceLock<Arc<dyn Fn(String, String) + Send + Sync>>,
 }
 
 #[derive(Clone)]
@@ -464,6 +473,7 @@ impl Network {
             memory: Mutex::new(()),
             remembered: Mutex::new(HashMap::new()),
             last_memory: std::sync::atomic::AtomicI64::new(0),
+            notes: std::sync::OnceLock::new(),
         }));
         let weak = Arc::downgrade(&network.0);
         // No peer task is started until an authenticated group mail arrives.
@@ -508,6 +518,16 @@ impl Network {
     }
     pub fn bot(&self, id: &str) -> Option<PeerBot> {
         self.bots().into_iter().find(|bot| bot.id == id)
+    }
+
+    /// Where lines for groups hosted here, sent by their members' computers, go.
+    pub fn on_note(&self, take: Arc<dyn Fn(String, String) + Send + Sync>) {
+        let _ = self.0.notes.set(take);
+    }
+
+    /// A line for group `chat` on its host `key`.
+    pub async fn send_note(&self, key: ComputerKey, chat: String, text: String) -> bool {
+        self.send(key, Mail::Note { chat, text }).await
     }
 
     async fn send(&self, key: ComputerKey, mail: Mail) -> bool {
@@ -615,6 +635,14 @@ impl Network {
                 }
             }
             Mail::Posted { id, posted } => self.take_posted(key, &id, posted),
+            Mail::Note { chat, text } => {
+                // (Short, for a group hosted here; the runner refuses one it doesn't run.)
+                if group_id(&chat) && !text.trim().is_empty() && text.chars().count() <= 300
+                    && let Some(take) = self.0.notes.get()
+                {
+                    take(chat, text);
+                }
+            }
             Mail::Work { work } => self.take_work(key, work, letter, false),
             Mail::Held { ref task, .. } => {
                 // Held is live progress, sent without a letter; it carries no
@@ -1098,7 +1126,8 @@ impl Network {
                         from,
                         text: work.text,
                         card: None,
-                        group: None,
+                        // (Its part is the group's work: what it asks you doing it shows in the group.)
+                        group: Some(work.chat.clone()),
                     };
                     network.0.voices.tell(&work.bot, &prompt, told).await?;
                     kept.sent = Some(true);

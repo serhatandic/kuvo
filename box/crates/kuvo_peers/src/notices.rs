@@ -239,7 +239,8 @@ fn bell_row(entry: &Merged) -> BellRow {
         id: entry.id.clone(),
         at: entry.at.clone(),
         computer: entry.computer.id.clone(),
-        session: data(entry, "session").map(str::to_owned),
+        // (A group chat's ask opens the group, where it's answered, not its bot's conversation.)
+        session: data(entry, "session").filter(|_| !data(entry, "open").is_some_and(|open| open.starts_with("group:"))).map(str::to_owned),
         open: data(entry, "open").map(str::to_owned),
         title,
         detail,

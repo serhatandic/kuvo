@@ -900,6 +900,8 @@ pub async fn run(
             home, voices, bots.clone(), peers.reader(), work.notices.clone(), network,
         );
         peers.bind_group_moves(Arc::new(groups.clone()));
+        // (A group chat's ask answered here leaves its line in the group.)
+        engine.attach_group_answers(Arc::new(groups.clone()));
         kuvo_work::groups::routes::register(&mut routes, groups.clone());
         Some(groups)
     } else {
