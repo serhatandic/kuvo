@@ -120,7 +120,7 @@ impl Owner {
                 {
                     Ok(Response {
                         status: 409,
-                        value: json!({"message":"Your main computer runs an older Kuvo: update it to change the Work Queue preference from here."}),
+                        value: json!({"message":"Your main computer needs a newer Kuvo Code to change the Work Queue preference from here. It updates by itself: try again once it has."}),
                     })
                 } else {
                     if let Err(error) = self

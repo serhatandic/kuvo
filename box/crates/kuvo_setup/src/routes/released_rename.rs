@@ -82,7 +82,7 @@ impl SetupHandle {
         }
         if !mac.listed.iter().any(|member| member.key == mac.key) {
             return Err(conflict(format!(
-                "{here} can't reach {}, which keeps your machines' records: rename {shown} from there.",
+                "{here} can't reach {0}, which keeps your machines' records, so {shown} wasn't renamed. Try again once {0} is back.",
                 mac.name
             )));
         }

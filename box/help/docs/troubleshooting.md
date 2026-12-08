@@ -1,7 +1,7 @@
 ---
 title: Troubleshooting
 description: The problems people run into most, and how to fix each.
-updated: 2026-11-27
+updated: 2026-12-08
 ---
 
 ## Kuvo isn't running
@@ -18,7 +18,7 @@ In **Computers**, a computer says **Can't be reached**. Check that it's on and o
 
 ## An agent needs a sign-in or an update
 
-If an agent stops with a sign-in that's over, or says it **Needs an update**, open **Settings › Accounts** (⇧⌘K) on that computer. Sign in again, or click **Update**. If Kuvo can't update it, update it the way you installed it.
+If an agent stops with a sign-in that's over, or says it **Needs an update**, open **Settings**, pick the computer, then **Accounts**. Sign in again, or click **Update**. If Kuvo can't update it, update it the way you installed it.
 
 ## A computer's Kuvo is older than the app
 

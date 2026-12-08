@@ -6259,7 +6259,7 @@ fn main() -> anyhow::Result<()> {
                     }
                     stand_in.set_output_computers("ses_signup", json!([
                         { "id": "key_here", "name": "MacBook Pro", "here": true, "state": "here" },
-                        { "id": "key_mini", "name": "mini-local", "state": "older", "message": "mini-local needs a newer Kuvo Code to show its outputs here." },
+                        { "id": "key_mini", "name": "mini-local", "state": "older", "message": "mini-local needs a newer Kuvo Code to show its outputs here. It updates by itself, then shows them." },
                         { "id": "key_lokum", "name": "lokum-tailscale", "state": "failed", "message": "lokum-tailscale’s outputs couldn’t be read. Try again in a moment." },
                     ]));
                     let at = |hours: f64| NOW / 1000. + hours * 3600.;

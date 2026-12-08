@@ -256,7 +256,7 @@ impl MarketplaceService {
             return no(
                 409,
                 &format!(
-                    "Update Kuvo Code on {} to use advanced integration settings.",
+                    "{} needs a newer Kuvo Code for advanced integration settings. It updates by itself: try again once it has.",
                     peer.name
                 ),
             );
@@ -359,7 +359,7 @@ impl MarketplaceService {
             return no(
                 409,
                 &format!(
-                    "Update Kuvo Code on {} to add or remove local integrations.",
+                    "{} needs a newer Kuvo Code to add or remove integrations of its own. It updates by itself: try again once it has.",
                     comp.name
                 ),
             );

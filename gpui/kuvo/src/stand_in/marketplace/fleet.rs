@@ -187,7 +187,7 @@ impl Market {
             "signing-in" => ("Waiting for you in the browser", None, vec![]),
             "refused" => ("Sign-in refused", Some("The service refused the sign-in."), vec![json!({ "id": "try-again", "title": "Try Again" })]),
             "away" => ("Away", None, vec![]),
-            _ if pc.here => ("Can’t keep sign-ins yet", Some("Update Kuvo Code on this computer first."), vec![]),
+            _ if pc.here => ("Can’t keep sign-ins yet", Some("It can keep sign-ins once its Kuvo Code updates by itself."), vec![]),
             _ => ("Can’t keep sign-ins yet", Some("It can keep sign-ins once its Kuvo Code updates."), vec![]),
         };
         if token {

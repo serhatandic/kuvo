@@ -489,7 +489,7 @@ pub fn adding(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Opt
             json!({ "id": id, "kind": "add", "destination": destination, "name": destination, "state": "asking", "title": format!("Adding {destination}…"),
                 "steps": add_steps(0, Some(json!({ "id": "checking", "title": "Checking it", "state": "now", "detail": format!("Connecting to {destination}") }))),
                 "question": { "id": "hostKey", "at": areas.tried, "title": format!("Is this {destination}?"),
-                    "message": format!("{} hasn’t connected to {destination} before. Check that the fingerprint is its own (on that computer: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub), then trust it.", super::NAME),
+                    "message": format!("{} hasn’t connected to {destination} before. Trust it only if this fingerprint is {destination}’s own: its host’s console shows it, or ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub run on {destination}.", super::NAME),
                     "facts": [{ "label": "Address", "value": destination }, { "label": "Fingerprint (ED25519)", "value": "SHA256:Vq0bYJx3mD2Wc7PpN1tKfUo9sLhGe5RaZi8XwCnEyTM", "code": true }],
                     "answers": [{ "id": "cancel", "label": "Cancel", "kind": "plain" }, { "id": "trust", "label": "Trust", "kind": "primary" }] } })
         };

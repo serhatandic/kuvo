@@ -1032,5 +1032,19 @@
       "linux",
       "windows"
     ]
+  },
+  {
+    "question": "How do I add an MCP server that needs an API key?",
+    "path": [
+      "Sidebar",
+      "Marketplace",
+      "Integrations",
+      "Add Integration"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
   }
 ]

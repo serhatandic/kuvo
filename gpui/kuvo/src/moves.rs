@@ -315,7 +315,7 @@ impl MovesView {
                     items.push(MenuItem::Header("No other computers yet.".into()))
                 }
                 Ok(list) => {
-                    let why = |place: &Place| place.why.clone().unwrap_or_else(|| "Update Kuvo on this computer to move from the desktop app.".into());
+                    let why = |place: &Place| place.why.clone().unwrap_or_else(|| "This computer needs a newer Kuvo Code to move things from here. It updates by itself: try again once it has.".into());
                     let can = |place: &Place| place.ok && place.confirm.is_some();
                     // One reason for every computer (the thing moved is busy, say): said once, over
                     // them, rather than under each.
@@ -653,7 +653,7 @@ impl MovesView {
                     let message = place
                         .why
                         .clone()
-                        .unwrap_or_else(|| "Update Kuvo on this computer to try again.".into());
+                        .unwrap_or_else(|| "This computer needs a newer Kuvo Code for this move. It updates by itself: try again once it has.".into());
                     view.failed(Choice { place, ..choice }, message, cx);
                 }
                 None => view.failed(
@@ -688,13 +688,13 @@ fn receipt_problem(error: &Error) -> (&'static str, bool) {
             return ("Kuvo lost the connection to the source computer. It will check again.", true);
         }
         Error::NeedsUpdating { .. } => {
-            return ("Update Kuvo on the source computer, then check the move there.", false);
+            return ("The computer it’s moving from can’t say how the move went. Your list shows where the conversation is now.", false);
         }
         _ => {}
     }
     match error.status() {
         Some(401 | 403) => (
-            "This app no longer has access to the source computer. Check the move there.",
+            "This app no longer has access to the computer it’s moving from. Your list shows where the conversation is now.",
             false,
         ),
         Some(404) => (

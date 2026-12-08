@@ -1,24 +1,26 @@
 ---
 title: Integrations
 description: Connect apps, add MCP servers and skills, and let agents browse in each computer's own browser.
-updated: 2026-11-27
+updated: 2026-12-08
 ---
 
 ## Apps
 
-Open **Marketplace** (⌃8) and pick **Apps** to connect the services you use, like your code host, issue tracker, mail or calendar. Pick an app and click **Connect**. Once it's connected, your agents and bots can use it as tools.
+Open **Marketplace › Integrations** (⌃8) to connect the services you use, like your code host, issue tracker, mail or calendar. Pick one and click **Connect**. Once it's connected, your agents and bots can use it as tools.
 
 The Marketplace also has ready-made **Agents** and **Skills**, free, for all your computers.
 
-<!-- picture: Marketplace › Apps with one app's Connect sheet open -->
+<!-- picture: Marketplace › Integrations with one app's Connect sheet open -->
 
 ## MCP servers
 
-An MCP server is a program or a web service that gives agents more tools. To add one yourself, open **Settings**, pick the computer, then **MCP Servers**.
+An MCP server is a program or a web service that gives agents more tools. To add one yourself, open **Marketplace › Integrations › Add Integration**, paste its link or the command that starts it, and click **Add**. A link is added on all your computers; a command runs on the computer you pick.
+
+For a server that takes a key, open **Advanced** in the same sheet: a link gets **Headers**, a command **Environment Variables**. An Authorization header names an environment variable rather than holding the key, like `Bearer {env:NAME}`.
 
 ## Skills
 
-A skill is a set of instructions, and sometimes scripts, that an agent loads when a task calls for it. Add one from **Marketplace › Skills**, or see and change the ones a computer has in **Settings › Skills**.
+A skill is a set of instructions, and sometimes scripts, that an agent loads when a task calls for it. Add, change or remove them in **Marketplace › Skills**.
 
 ## The built-in browser
 

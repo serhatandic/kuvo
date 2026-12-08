@@ -1,7 +1,7 @@
 ---
 title: Sessions
 description: Talk to a coding agent in a project, steer it while it works, and review what it changed.
-updated: 2026-11-27
+updated: 2026-12-08
 ---
 
 A session is a conversation with a coding agent. It runs on one of your computers, in a project, and keeps going while the app is closed.
@@ -38,10 +38,10 @@ Open it with ⌥⌘0 or the button at the top right. Each session has its own ta
 
 ## Worktrees
 
-Pick **Worktree** before the first message, and the session works in its own copy of the project, on its own branch. Your project folder stays as it is. When it's done, open **Branches** from **Changes** and click **Merge into** your branch. Or click **Create Pull Request…** to push it for review. Where worktrees go is in **Settings › Worktrees**.
+Pick **Worktree** before the first message, and the session works in its own copy of the project, on its own branch. Your project folder stays as it is. When it's done, open **Branches** from **Changes** and click **Merge into** your branch. Or click **Create Pull Request…** to push it for review. To choose where worktrees go, open **Settings**, pick the computer, then **Projects › Worktrees**.
 
 ## Manage sessions
 
-Right-click a session in the sidebar to rename it (⌘R), pin it, archive it (⌘⌫), delete it (⇧⌘⌫), or **Move to…** another of your computers. Archived sessions are in **Settings › Archived Sessions**, and stay searchable.
+Right-click a session in the sidebar to rename it (⌘R), pin it, archive it (⌘⌫), delete it (⇧⌘⌫), or **Move to…** another of your computers. Archived sessions leave the list, and the sidebar's search still finds them.
 
 Sessions waiting for you show under **Needs you**, at the top of the sidebar.

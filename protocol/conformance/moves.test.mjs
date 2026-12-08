@@ -352,7 +352,7 @@ test("a moving or moved conversation fences session actions and live ask replies
   const resident = await here.start().ready();
   const heldNotice = "This record is held while its owner changes.";
   const menuHeld = "It’s moving to another computer. Try again once it’s there.";
-  const elsewhere = { message: `It’s on ${member.name} now. Change it there.`, computer: member.key };
+  const elsewhere = { message: `This conversation is on ${member.name} now. Open it from your list to change it.`, computer: member.key };
 
   const originalMoving = readJSON(path.join(agentFolder(here), moving, "session.json"));
   const menu = await request(resident, "GET", `kuvo/sessions/${moving}/actions`);
@@ -3133,7 +3133,7 @@ test("a computer that predates moves is listed as needing an update and refuses 
   await until(async () => (await request(source, "GET", "kuvo/agents/api/session/" + id)).status === 200,
     "The local conversation did not become ready");
   const places = await request(source, "GET", "kuvo/moves/places?kind=chat&id=" + id);
-  const message = `${member.name} needs a newer Kuvo Code before things can move to or from it.`;
+  const message = `${member.name} needs a newer Kuvo Code before things can move to or from it. It updates by itself: try again once it has.`;
   assert.deepEqual(places.json.places.find(place => place.key === member.key), {
     key: member.key, name: member.name, kind: "machine", ok: false, why: message, note: "Needs a newer Kuvo Code",
   });

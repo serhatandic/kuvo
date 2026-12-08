@@ -60,7 +60,7 @@ pub(crate) fn moved_elsewhere(computer: &str, name: &str) -> Refusal {
     Refusal::json(
         StatusCode::CONFLICT,
         json!({
-            "message": format!("It’s on {shown} now. Change it there."),
+            "message": format!("This conversation is on {shown} now. Open it from your list to change it."),
             "computer": computer,
         }),
     )

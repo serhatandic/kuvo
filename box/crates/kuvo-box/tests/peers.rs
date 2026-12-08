@@ -5264,7 +5264,7 @@ async fn remove_project_on_another_computer() {
             let body = (method == "DELETE").then(|| json!({"deleteFolder":later}));
             let (status, words) = request(&app, method, &path(route, &later), body, true).await;
             assert_eq!(status, 501, "{words}");
-            assert_eq!(words["message"], "Computer 2 needs a newer Kuvo to remove projects from here.");
+            assert_eq!(words["message"], "Computer 2 needs a newer Kuvo Code to remove projects from here. It updates by itself: try again once it has.");
         }
         assert_ne!(read(&a,"box/projects.json")["projects"][4]["removed"], true);
         assert_ne!(read(&b,"box/projects.json")["projects"][4]["removed"], true);

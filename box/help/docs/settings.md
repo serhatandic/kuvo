@@ -1,28 +1,34 @@
 ---
 title: Settings
 description: What's in Settings, and Kuvo's keyboard shortcuts.
-updated: 2026-11-27
+updated: 2026-12-08
 ---
 
-Open **Settings** with ⌘, or the button at the foot of the rail. It has two sides, each with its own sidebar. A row at the foot of the sidebar goes from one to the other, and the search finds settings on both.
+Open **Settings** with ⌘, or the button at the foot of the rail. Its sidebar lists this app's own settings first, then your computers by name. The search finds settings in both.
 
-<!-- picture: Settings, with a computer's sidebar and its Permissions page -->
+<!-- picture: Settings, with a computer's Permissions tab -->
 
 ## Your settings
 
-This app's own, on this Mac:
+This app's own, on this Mac, with what's the same on all your computers:
 
-- **General**, **Appearance** (light, dark or automatic, and text size) and **Notifications**.
-- **Keyboard Shortcuts**, **Side Panel**, **Privacy** and **Updates**.
+- **Kuvo Account**, **General** (with **Clock**, the time zone wake-ups go by), **Appearance** (light, dark or automatic, and text size) and **Notifications**.
+- **Keyboard**, **Privacy** and **Updates**.
+- **Agents**: instructions for every session, on all your computers.
 
 ## A computer's settings
 
-Each computer keeps its own. Pick the computer at the top of the sidebar.
+Each computer keeps its own. Pick the computer in the sidebar, then a tab:
 
-- **Models**: **Accounts**, **Models** and **Usage**.
-- **Agents & Tools**: **Permissions** (what agents may do without asking), **Conversations**, **Agents**, **Vault**, **MCP Servers** and **Skills**.
+- **Overview**: the computer and the version of Kuvo it runs.
+- **Accounts**: the coding agents' sign-ins, and **Usage**.
+- **Agents**: **Models** (what new sessions start with) and **Conversations**.
+- **Permissions**: what agents may do without asking.
 - **Projects**: **Git** (branch names, commit and pull request instructions) and **Worktrees**.
-- **System**: **This Computer**, **Browser**, **Storage**, **Archived Sessions** and **Clock** (the time zone wake-ups go by).
+- **Browser**, **Vault** and **Storage**.
+- **Advanced**: removing Kuvo from the computer, and anything else.
+
+MCP servers and skills are in **Marketplace › Integrations** and **Marketplace › Skills**.
 
 ## Permissions
 
@@ -53,4 +59,4 @@ A session's mode menu changes how much it asks. **Full Access** works without as
 | ⇧⌘K | Accounts |
 | ⇧⌘L | Switch light and dark |
 
-**Settings › Keyboard Shortcuts** lists them all.
+**Settings › Keyboard** lists them all.
