@@ -492,6 +492,12 @@ impl Removal {
         if !view.has_announcement(&key) {
             return Err(away());
         }
+        if !view.advertises(&key, FEATURE) && view.conversations_starting(&key) {
+            return Err(Refusal::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("{name} is still starting. Try again in a moment."),
+            ));
+        }
         if !view.advertises(&key, FEATURE) {
             return Err(Refusal::new(
                 StatusCode::NOT_IMPLEMENTED,

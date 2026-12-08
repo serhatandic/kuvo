@@ -139,5 +139,7 @@
   "work_queue.rs:edit_work_note PATCH item_route(item)": "kuvo/work-queue/items/:item",
   "work_queue.rs:delete_work_note PATCH item_route(item)": "kuvo/work-queue/items/:item",
   "insights.rs:read GET &format!(\"{ROUTE}/summary{query}{recount}\")": "kuvo/agents/api/kuvo/insights/summary",
-  "insights.rs:read GET &format!(\"{ROUTE}{query}\")": "kuvo/agents/api/kuvo/insights"
+  "insights.rs:read GET &format!(\"{ROUTE}{query}\")": "kuvo/agents/api/kuvo/insights",
+  "bot_import.rs:bot_import_run GET path": "kuvo/bot-import/run",
+  "bot_import.rs:bot_export_skill GET \"kuvo/marketplace/skills/kuvo-export\"": "kuvo/marketplace/skills/:id"
 }

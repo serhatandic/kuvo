@@ -812,6 +812,10 @@ mod engine_turns_tests {
         let home = tempfile::tempdir().unwrap();
         let data = home.path().join("data/opencode");
         std::fs::create_dir_all(&data).unwrap();
+        // Kuvo's own OpenCode store, not yet moved (its database is what the move counts; a
+        // credential in auth.json alone is nothing to move), so this computer's own OpenCode
+        // store, outside this home, is never read.
+        std::fs::write(data.join("opencode.db"), b"").unwrap();
         let credential = |key: &str| {
             std::fs::write(
                 data.join("auth.json"),

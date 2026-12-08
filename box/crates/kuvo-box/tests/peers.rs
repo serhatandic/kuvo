@@ -690,7 +690,9 @@ async fn verify_phone_sync(url: &str, key: &str) {
 
 #[tokio::test]
 async fn a_reconnecting_computer_gets_signed_device_removal_from_a_member_while_main_is_away() {
-    time::timeout(Duration::from_secs(35), async {
+    // (Its steps take about 12 s, then the removed desktop's try at the returning computer waits
+    // about 20 s before it's refused: 28 to 34 s in all, alone. The limit only ends a hang.)
+    time::timeout(Duration::from_secs(60), async {
         let temp = tempfile::tempdir().unwrap();
         let a = temp.path().join("main");
         let b = temp.path().join("member");
@@ -2607,7 +2609,8 @@ async fn kept_activity_and_notices_keep_their_origin_and_dock_deduplicates_a_bot
         let view = peers.reader().view();
         assert_eq!(serde_json::to_value(view.activity(Some(ROOT_SESSION), None, true, now)).unwrap(), json!({
             "working":0,"asking":0,"sessions":[],"lastSeenSessions":[
-                {"session":SESSION,"title":"Delegated","state":"working","computer":key,"subagent":true,"lastSeen":seen,"provider":"codex-cli"}
+                // (Kept as the other computer said it, codex-cli; shown as its mark.)
+                {"session":SESSION,"title":"Delegated","state":"working","computer":key,"subagent":true,"lastSeen":seen,"provider":"codex"}
             ],
         }));
     }).await.expect("kept views stream immediately");
@@ -3329,7 +3332,9 @@ mod work {
                     && sender == key(1)
                     && let Some(agents) = envelope.0.get("agents")
                     && agents["at"] == NOW + 601_000 {
-                    assert_eq!(agents["list"], json!([]));
+                    // (Its own conversation list isn't read yet, so it announces none: an
+                    // empty one would make the other computer drop its copy.)
+                    assert_eq!(agents.get("list"), None, "{agents}");
                     break;
                 }
             }
@@ -4440,7 +4445,9 @@ async fn hidden_work_queue_stops_encouraging_agents_to_use_it() {
     );
     let (status, shown) = request(&record, "GET", tools, None, false).await;
     assert_eq!(status, 200);
-    assert!(shown["instructions"].as_str().unwrap().contains("Keep work items"));
+    // What an agent is told of the Work Queue comes with each turn's instructions, so a
+    // running agent hears a change (kuvo_agents' inbox tests); the tools carry none.
+    assert_eq!(shown["instructions"], "");
     let (status, info) = request(&record, "GET", "kuvo/info", None, true).await;
     assert_eq!(status, 200);
     assert!(info["features"].as_array().unwrap().contains(&json!("work-queue.preferences")));
@@ -4452,16 +4459,8 @@ async fn hidden_work_queue_stops_encouraging_agents_to_use_it() {
     );
     let (status, offered) = request(&record, "GET", tools, None, false).await;
     assert_eq!(status, 200);
-    assert_eq!(offered["instructions"], " The user has hidden the Work Queue on this computer. Use it only when the user asks you to.");
-    let offered_tools = offered["tools"].as_array().unwrap();
-    assert_eq!(offered_tools.len(), shown["tools"].as_array().unwrap().len());
-    for tool in offered_tools {
-        if tool["name"] == "queue_use" {
-            assert!(tool["description"].as_str().unwrap().contains("Use only when the user asks to change this conversation's Work Queue preference"), "{tool}");
-        } else {
-            assert!(tool["description"].as_str().unwrap().contains("only when the user asks"), "{tool}");
-        }
-    }
+    assert_eq!(offered["instructions"], "");
+    assert_only_when_asked(&shown, &offered);
     // An agent may read the tool catalog, but cannot change the app's preference.
     assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":true})), false).await.0, 403);
     box_process.kill().await.unwrap();
@@ -4480,6 +4479,22 @@ async fn hidden_work_queue_stops_encouraging_agents_to_use_it() {
     assert_eq!(request(&record, "GET", tools, None, false).await, (200, shown));
 }
 
+/// The same tools, each but queue_use (which the user asks for) offered only when the user asks.
+fn assert_only_when_asked(shown: &Value, offered: &Value) {
+    let (shown, offered) = (shown["tools"].as_array().unwrap(), offered["tools"].as_array().unwrap());
+    assert_eq!(offered.len(), shown.len());
+    for (shown, offered) in shown.iter().zip(offered) {
+        let mut expected = shown.clone();
+        if shown["name"] != "queue_use" {
+            expected["description"] = format!(
+                "Use only when the user asks you to use the Work Queue. {}",
+                shown["description"].as_str().unwrap()
+            ).into();
+        }
+        assert_eq!(offered, &expected);
+    }
+}
+
 // Turning off the setup-wide preference does not hide the queue, and survives restart.
 #[tokio::test]
 async fn disabled_work_queue_stops_encouraging_agents_without_hiding_the_queue() {
@@ -4487,15 +4502,20 @@ async fn disabled_work_queue_stops_encouraging_agents_without_hiding_the_queue()
     let home = scratch.path().join("home");
     let (mut process, record) = start(&home).await;
     let preference = "kuvo/work-queue/preferences";
+    let tools = "kuvo/work-queue/tools";
+    let (status, shown) = request(&record, "GET", tools, None, false).await;
+    assert_eq!(status, 200);
     assert_eq!(request(&record, "PATCH", preference, Some(json!({"useWorkQueue":false})), true).await,
                (200, json!({"visible":true,"useWorkQueue":false})));
-    let (status, offered) = request(&record, "GET", "kuvo/work-queue/tools", None, false).await;
+    let (status, offered) = request(&record, "GET", tools, None, false).await;
     assert_eq!(status, 200);
-    assert_eq!(offered["instructions"], " The user has turned off the Work Queue. Use it only when the user asks you to.");
+    assert_eq!(offered["instructions"], "");
+    assert_only_when_asked(&shown, &offered);
     process.kill().await.unwrap();
     let (_process, record) = start(&home).await;
     assert_eq!(request(&record, "GET", preference, None, true).await,
                (200, json!({"visible":true,"useWorkQueue":false})));
+    assert_eq!(request(&record, "GET", tools, None, false).await, (200, offered));
     assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":false})), true).await,
                (200, json!({"visible":false,"useWorkQueue":false})));
     assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":true})), true).await,
@@ -4894,10 +4914,11 @@ async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart()
                 rows.iter().any(|row| row["key"] == main_key && row["reach"] == "connected")) { break; }
             tokio::task::yield_now().await;
         }
-        // While recovery cannot commit, don't publish a partial queue or say
-        // that the request itself is invalid.
-        let (code, refused) = request(&a, "GET", &item, None, true).await;
-        assert_eq!(code, 503, "{refused}");
+        // While recovery cannot commit, a read shows the queue as its pending copy
+        // makes it: the whole item, never a partial queue or a refusal.
+        let (code, shown) = request(&a, "GET", &item, None, true).await;
+        assert_eq!(code, 200, "{shown}");
+        assert_eq!((&shown["item"]["title"], &shown["item"]["status"]), (&json!("Before restart"), &json!("todo")), "{shown}");
         // The main answers a request it cannot yet take, not an away computer.
         // A relation edit cannot be staged as an offline draft.
         let (code, refused) = request(&b, "PATCH", &item,
@@ -5017,12 +5038,17 @@ async fn remove_project_on_another_computer() {
             let query = format!("directory={}&computer={}", percent_encoding::utf8_percent_encode(folder.to_str().unwrap(), percent_encoding::NON_ALPHANUMERIC), percent_encoding::utf8_percent_encode(&key, percent_encoding::NON_ALPHANUMERIC));
             format!("{route}?{query}")
         };
-        loop {
+        // Wait as the app sees it: Computer 2's row, connected and offering removal from here
+        // (its announcement reaches this computer's file a moment before its view, and a
+        // computer just started offers it only once it can read its conversations).
+        let offers_removal = || async {
             let (_, state) = request(&app, "GET", "kuvo/computers", None, true).await;
-            let announced = fs::read(a.join("run/peer-agents.json")).ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .is_some_and(|peers| peers[&key]["features"].as_array().is_some_and(|features| features.contains(&json!("projects.remove.remote"))));
-            if state["computers"][1]["reach"] == "connected" && announced { break; }
+            state["computers"].as_array().is_some_and(|rows| rows.iter().any(|row| row["key"] == key
+                && row["reach"] == "connected"
+                && row["features"].as_array().is_some_and(|features| features.contains(&json!("projects.remove.remote")))))
+        };
+        while !offers_removal().await {
+            tokio::task::yield_now().await;
         }
         let (status, words) = request(&app, "GET", &path("kuvo/projects/remove", &keep), None, true).await;
         assert_eq!(status, 200, "{words}");
@@ -5077,9 +5103,9 @@ async fn remove_project_on_another_computer() {
         let restarted_at = system_clock();
         let (mut returning, owner) = start_with_trash(&b, Some(&trash)).await;
         loop {
-            let (_, state) = request(&app, "GET", "kuvo/computers", None, true).await;
             let heard = read(&a, "run/peer-agents.json")[&key]["heard"].as_i64().unwrap_or_default();
-            if state["computers"][1]["reach"] == "connected" && heard >= restarted_at { break; }
+            if heard >= restarted_at && offers_removal().await { break; }
+            tokio::task::yield_now().await;
         }
         let (status, words) = request(&app, "GET", &path("kuvo/projects/remove", &later), None, true).await;
         assert_eq!(status, 200, "{words}");
@@ -5339,14 +5365,18 @@ async fn ten_changes_at_once_to_a_large_queue_each_take_their_turn() {
             async move { timed(a, "POST", route, body).await }
         }));
         let (member, app, turns) = tokio::join!(member, app, turns);
-        // No one holds the queue for a second, so no change waits long for any other: ten in a
-        // line are each answered in a few seconds even in a test build (on main, 12 s and more).
+        // No one holds the queue for long, so no change waits long for any other: ten in a line
+        // are each answered in a few seconds even in a test build on a busy Mac. The limits leave
+        // a debug build under load room (seen: answers up to 6.4 s, a hold of 1.24 s) and stay
+        // well under the old way, where each change read all 1,500 items three or four times and
+        // ten in a line took 12 s and more to answer. (Holds of a second or more are logged only
+        // since then: on the old code the answer time is what fails.)
         let held = held_by(&logs[0], from);
-        assert!(held.iter().all(|(seconds, ..)| *seconds < 1.0), "a long hold: {held:?}");
+        assert!(held.iter().all(|(seconds, ..)| *seconds < 2.5), "a long hold: {held:?}");
         for (code, reply, took) in member.iter().chain(&app) {
             assert_eq!(*code, 200, "{reply}");
             assert!(reply["item"]["waitingFor"].is_null(), "told to wait for the main: {reply}");
-            assert!(*took < Duration::from_secs(5), "answered in {took:?}: {reply}");
+            assert!(*took < Duration::from_secs(8), "answered in {took:?}: {reply}");
         }
         // (A turn's answer is its start; its change to the item is made as it starts.)
         for (code, reply, _) in &turns {
