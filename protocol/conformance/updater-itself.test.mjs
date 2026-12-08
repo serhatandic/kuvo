@@ -187,8 +187,8 @@ test("from a keeper people run now, a first updater that can't read the feed mak
 test("run by a real scheduled task, the new updater and the box outlive the task's own run", { skip: skip || process.platform !== "win32" && "Windows' Task Scheduler" || !process.env.KUVO_TEST_DISPOSABLE_ACCOUNT && "It registers a task: say so in KUVO_TEST_DISPOSABLE_ACCOUNT.", timeout: 300000 }, async t => {
   const name = `Kuvo test ${process.pid}`;
   const powershell = (script, env = {}) => execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference = 'Stop'; ${script}`], { encoding: "utf8", env: { ...process.env, ...env } }).trim();
-  const ready = () => powershell(`(Get-ScheduledTask -TaskName '${name}').State`) !== "Running";
-  t.after(() => powershell(`Unregister-ScheduledTask -TaskName '${name}' -Confirm:$false -ErrorAction SilentlyContinue`));
+  const ready = () => powershell(`(Get-ScheduledTask -TaskName '${name}' -ErrorAction SilentlyContinue).State`) !== "Running";
+  const unregister = () => powershell(`Unregister-ScheduledTask -TaskName '${name}' -Confirm:$false -ErrorAction SilentlyContinue`);
   const runs = (file, args, env, cwd) => {
     const script = path.join(cwd, "run-starter.ps1");
     const quoted = text => `'${String(text).replaceAll("'", "''")}'`;
@@ -199,7 +199,9 @@ test("run by a real scheduled task, the new updater and the box outlive the task
     exited.catch(() => {});
     return { child: {}, exited, log: () => "", stop: () => until(ready, "the task's run ends", 60000, 1000) };
   };
-  const pc = await computer(t, { starts: true, runs });
+  // (The computer's own end waits for the task's run: the task goes after it.)
+  const pc = await computer(t, { starts: true, runs }).catch(error => { unregister(); throw error; });
+  t.after(unregister);
   const box = readJSON(path.join(pc.run, "serve.json")).pid, old = pc.updater();
   pc.offer("0.8.1", { updater: "works", switchAt: new Date(Date.now() + 3_600_000).toISOString() });
   pc.look();
