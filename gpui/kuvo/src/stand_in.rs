@@ -1343,6 +1343,12 @@ impl StandIn {
         self.state().marketplace.fleet(layout);
     }
 
+    /// Whether the Marketplace's list is confirmed with the main computer, as the box says it
+    /// (`confirmed`, `checking`, `unanswered`); none as an older box, which doesn't say.
+    pub fn marketplace_list_state(&self, state: Option<&'static str>) {
+        self.state().marketplace.list_state = state;
+    }
+
     /// Cloudflare is among the integrations: your own link, named as the server names itself.
     pub fn marketplace_cloudflare(&self) {
         self.state().marketplace.add_cloudflare();

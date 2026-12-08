@@ -1370,6 +1370,9 @@ async fn marketplace_member_deletes_on_the_main_and_requires_a_committed_removal
     let old_snapshot = a.installations.snapshot(None).await.unwrap();
 
     assert_eq!(ask(&a, http::Method::POST, "custom", Some(body.clone())).await.0, 200);
+    // (The page reads the member's own copy: the signed list reaches it, as replication brings it.)
+    b.installations.accept_snapshot(a.installations.snapshot(None).await.unwrap()).await.unwrap();
+    b.reconcile(None, &[]).await;
     assert_eq!(ask(&b, http::Method::GET, "example", None).await.0, 200);
     let index = member_home.join("box/marketplace/mcp-tools-v1.json");
     let catalog = || serde_json::from_slice::<Value>(&std::fs::read(&index).unwrap()).unwrap();
@@ -1425,7 +1428,9 @@ async fn marketplace_missing_setup_does_not_fall_back_to_old_local_installations
     assert!(svc.installations.read().is_err());
     let (status, list) = svc.catalog_view(&HashMap::new()).await;
     assert_eq!(status, 200);
-    assert!(!list["areas"][0]["items"].as_array().unwrap().iter().any(|row| row["id"] == "example"));
+    // No list until the setup is read (shown loading), never an empty one that looks true.
+    assert_eq!(list["areas"], json!([]), "{list}");
+    assert!(list["readAgainIn"].is_number(), "{list}");
     assert_eq!(ask(&svc, http::Method::GET, "example", None).await.0, 503);
     assert_eq!(ask(&svc, http::Method::DELETE, "example", None).await.0, 503);
     assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(file).unwrap()).unwrap(), old);

@@ -61,6 +61,8 @@ impl InstallationsStore {
 
     pub fn has_setup_handle(&self) -> bool { self.setup.is_some() }
 
+    pub(crate) fn setup_handle(&self) -> Option<SetupHandle> { self.setup.clone() }
+
     pub async fn confirm_removal(&self, id: &str, before: u64, receipt: Value) -> Result<(), kuvo_setup::Error> {
         self.setup.clone().ok_or(kuvo_setup::Error::Conflict)?
             .confirm_marketplace_removal(id, before, receipt).await

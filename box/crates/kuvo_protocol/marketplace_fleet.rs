@@ -97,6 +97,27 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         "body":{"object":{"scope":{"oneOf":[{"literal":"here"},{"literal":"all"}]}}},
         "answers":{"200":{"map":"any"}}
     }))?);
+    // The page is read from the computer's own list at once. `listState`: whether that list is
+    // confirmed with the main computer (`confirmed`, `checking`, `unanswered`; an older box doesn't
+    // say, and its list is as confirmed). `readAgainIn` (ms) while the page is still being
+    // completed (its list checked, or another computer's part of it still to come).
+    let page = answers
+        .routes
+        .iter_mut()
+        .find(|r| r.route == "GET kuvo/marketplace")
+        .ok_or("Missing Marketplace page shape")?;
+    let Some(Shape::Compound(Compound::Object(fields))) = page.answers.get_mut(&200) else {
+        return Err("Changed Marketplace page shape".into());
+    };
+    fields.0.to_mut().extend([
+        Field { name: "readAgainIn".into(), optional: true, shape: serde_json::from_value(json!("number"))? },
+        Field { name: "listState".into(), optional: true, shape: serde_json::from_value(json!("string"))? },
+    ]);
+    // An area's buttons (and its filters, drawn the same) may be off: adding waits for the main.
+    let enabled = super::remove_kuvo::field("enabled", json!("bool"))?;
+    if super::remove_kuvo::add_beside(page.answers.get_mut(&200).ok_or("Missing Marketplace page shape")?, "form", &enabled) == 0 {
+        return Err("Changed Marketplace page actions".into());
+    }
     let custom = answers
         .routes
         .iter_mut()

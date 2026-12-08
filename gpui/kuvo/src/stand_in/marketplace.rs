@@ -60,6 +60,9 @@ pub struct Market {
     pub filtered_words: Option<String>,
     /// Add Integration advertised in words of its own: the button, the sheet, its field, its button.
     pub add_words: Option<[String; 4]>,
+    /// Whether its list is confirmed with the main computer (`listState`: `confirmed`, `checking`,
+    /// `unanswered`), as the box says it; none as an older box, which doesn't say.
+    pub list_state: Option<&'static str>,
     /// Each computer's sign-in (a box with `marketplace.remote-sign-in`), once made.
     fleet: Option<fleet::Fleet>,
     /// Skills held in their editor (a box with `marketplace.skills.editor`).
@@ -88,6 +91,7 @@ impl Default for Market {
             first_integrations: false,
             filtered_words: None,
             add_words: None,
+            list_state: None,
             fleet: None,
             editor: editor::Editor::default(),
             next: 1,
@@ -560,14 +564,76 @@ impl Market {
         } }]) };
         let mut skills_area = area("skills", "Skills", "Instructions that teach an agent a task.", skills, json!([{ "id": "preview", "title": "Add from Link or Folder", "form": preview_form() }, { "id": "create", "title": "New Skill", "form": create_form() }]));
         skills_area["here"] = self.here_skills(name);
-        json!({
+        let mut page = json!({
             "title": "Marketplace", "computers": self.computers(name), "searchPlaceholder": "Search, or paste a GitHub link",
             "areas": [
                 area("apps", if integrations { "Integrations" } else { "Apps" }, if self.fleet_on() && !self.fleet_before_rows_on() { "Tools your agents can use across your computers." } else { "Connect services once for all your computers." }, apps, custom),
                 area("agents", "Agents", "Ready-made bots, with their instructions, skills and the apps they need.", agents, json!([])),
                 skills_area,
             ],
-        })
+        });
+        if let Some(state) = self.list_state {
+            page["listState"] = json!(state);
+            self.unconfirmed(&mut page);
+        }
+        page
+    }
+
+    /// The main computer's name, as the box says it in a list's state.
+    fn main_name(&self) -> String {
+        self.other.as_ref().map_or_else(|| "Studio Mini".to_owned(), |(_, name)| name.clone())
+    }
+
+    /// A list not confirmed with the main computer, as the box draws it: what's added shows,
+    /// nothing else is offered to add nor counted, the lines say so, and the page is read again.
+    fn unconfirmed(&self, page: &mut Value) {
+        let (main, state) = (self.main_name(), self.list_state.unwrap_or("confirmed"));
+        if state == "confirmed" {
+            return;
+        }
+        page["readAgainIn"] = json!(if state == "checking" { 1000 } else { 5000 });
+        for area in page["areas"].as_array_mut().into_iter().flatten() {
+            let what = match area["id"].as_str() { Some("apps") => "integrations", Some("skills") => "skills", _ => continue };
+            let line = if state == "checking" {
+                format!("Checking with {main} for {what} added on your other computers…")
+            } else {
+                format!("{main} isn’t answering, so {what} added on your other computers may be missing here. You can add one once it answers.")
+            };
+            area["line"] = json!(line);
+            area["empty"] = json!(line);
+            for item in area["items"].as_array_mut().into_iter().flatten() {
+                if item["installed"] != json!(true) {
+                    item["actions"] = json!([]);
+                }
+            }
+            for filter in area["filters"].as_array_mut().into_iter().flatten() {
+                if filter["id"] == "added" {
+                    filter.as_object_mut().map(|filter| filter.remove("count"));
+                }
+            }
+            if let Some(area) = area.as_object_mut() {
+                area.remove("filteredLine");
+                area.remove("filteredCount");
+            }
+            for action in area["actions"].as_array_mut().into_iter().flatten() {
+                action["enabled"] = json!(false);
+            }
+        }
+    }
+
+    /// An integration not in an unconfirmed list, on its own sheet, as the box says it.
+    fn not_known(&self, card: &mut Value) {
+        let (main, state) = (self.main_name(), self.list_state.unwrap_or("confirmed"));
+        let words = match state {
+            "checking" => format!("Checking with {main} whether it’s added…"),
+            "unanswered" => format!("{main} isn’t answering, so this can’t be added yet. It may already be added on your other computers."),
+            _ => return,
+        };
+        card["status"] = json!({ "words": words, "tone": "quiet" });
+        for action in card["actions"].as_array_mut().into_iter().flatten() {
+            action["enabled"] = json!(false);
+        }
+        card["readAgainIn"] = json!(if state == "checking" { 1000 } else { 5000 });
     }
 
     fn skill_details(&self, id: &str, name: &str) -> Option<Value> {
@@ -699,7 +765,11 @@ impl Market {
                     json_answer(200, card)
                 }
                 None => match self.catalog_app(id) {
-                    Some(app) => json_answer(200, self.app_card(&app, false, false, true)),
+                    Some(app) => {
+                        let mut card = self.app_card(&app, false, false, true);
+                        self.not_known(&mut card);
+                        json_answer(200, card)
+                    }
                     None => missing(),
                 },
             },

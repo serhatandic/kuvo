@@ -1455,3 +1455,89 @@ fn while_a_page_is_open_another_sign_in_waits(cx: &mut TestAppContext) {
     assert_eq!(stand_in.seen_at("POST", "kuvo/marketplace/apps/notion/cancel").len(), 1);
     assert!(!shown(cx, "market-signin-page"));
 }
+
+// Whether the box's list is confirmed with the main computer (#5737): what's added shows as added
+// at once; nothing is offered to add from a list that isn't, and the page follows by itself.
+
+/// Integrations' usual line, in the stand-in's sample.
+const USUAL_LINE: &str = "Connect services once for all your computers.";
+
+fn line(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+    workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).area_line())
+}
+
+fn sheet_status(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+    workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).sheet_status())
+}
+
+fn later(cx: &mut VisualTestContext, ms: u64) {
+    cx.executor().advance_clock(std::time::Duration::from_millis(ms));
+    cx.run_until_parked();
+}
+
+fn open_listed<'a>(cx: &'a mut TestAppContext, state: Option<&'static str>) -> (StandIn, Entity<Workspace>, &'a mut VisualTestContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    stand_in.marketplace_list_state(state);
+    click(cx, "rail-marketplace");
+    (stand_in, workspace, cx)
+}
+
+#[gpui::test]
+fn a_confirmed_list_offers_to_add_what_isnt_added(cx: &mut TestAppContext) {
+    let (_, workspace, cx) = open_listed(cx, Some("confirmed"));
+    assert!(shown(cx, "market-status-notion") && shown(cx, "market-button-atlassian"));
+    assert!(!shown(cx, "market-try-again"));
+    assert_eq!(line(&workspace, cx).as_deref(), Some(USUAL_LINE));
+}
+
+#[gpui::test]
+fn a_list_being_checked_shows_whats_added_offers_nothing_to_add_and_follows_by_itself(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_listed(cx, Some("checking"));
+    assert!(shown(cx, "market-status-notion"), "what's added shows as added");
+    assert!(shown(cx, "market-item-atlassian") && !shown(cx, "market-button-atlassian"), "nothing offered to add");
+    assert!(!shown(cx, "market-try-again"));
+    assert_eq!(line(&workspace, cx).as_deref(), Some("Checking with Studio Mini for integrations added on your other computers…"));
+    // Confirmed meanwhile: the page reads itself again, as the box said.
+    stand_in.marketplace_list_state(Some("confirmed"));
+    later(cx, 1100);
+    assert!(shown(cx, "market-button-atlassian"));
+    assert_eq!(line(&workspace, cx).as_deref(), Some(USUAL_LINE));
+}
+
+#[gpui::test]
+fn a_main_that_doesnt_answer_is_said_with_try_again_and_adding_waits(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_listed(cx, Some("unanswered"));
+    assert!(shown(cx, "market-status-notion") && !shown(cx, "market-button-atlassian"));
+    assert!(shown(cx, "market-try-again"));
+    assert_eq!(line(&workspace, cx).as_deref(), Some("Studio Mini isn’t answering, so integrations added on your other computers may be missing here. You can add one once it answers."));
+    // Add Integration is off: pressing it opens nothing.
+    click(cx, "market-add-integration");
+    assert!(!shown(cx, "market-add-sheet"));
+    // Try Again: the box answers now, and the line goes.
+    stand_in.marketplace_list_state(Some("confirmed"));
+    click(cx, "market-try-again");
+    assert!(!shown(cx, "market-try-again") && shown(cx, "market-button-atlassian"));
+}
+
+#[gpui::test]
+fn an_integrations_sheet_while_checking_says_so_and_adds_nothing_until_its_known(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_listed(cx, Some("checking"));
+    click(cx, "market-item-atlassian");
+    assert_eq!(sheet_status(&workspace, cx).as_deref(), Some("Checking with Studio Mini whether it’s added…"));
+    click(cx, "market-app-add");
+    assert!(bodies(&stand_in, "POST", "kuvo/marketplace/apps/atlassian/add").is_empty(), "nothing added while checking");
+    // Known meanwhile: the sheet reads itself again in place, and Connect works.
+    stand_in.marketplace_list_state(Some("confirmed"));
+    later(cx, 1100);
+    assert_eq!(sheet_status(&workspace, cx), None);
+    click(cx, "market-app-add");
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/marketplace/apps/atlassian/add").len(), 1);
+}
+
+#[gpui::test]
+fn an_older_box_that_doesnt_say_how_its_list_stands_is_drawn_as_before(cx: &mut TestAppContext) {
+    let (_, workspace, cx) = open_listed(cx, None);
+    assert!(shown(cx, "market-status-notion") && shown(cx, "market-button-atlassian"));
+    assert!(!shown(cx, "market-try-again"));
+    assert_eq!(line(&workspace, cx).as_deref(), Some(USUAL_LINE));
+}

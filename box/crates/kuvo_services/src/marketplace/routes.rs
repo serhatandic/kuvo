@@ -54,6 +54,8 @@ mod fleet_tests;
 
 #[path = "skill_editor.rs"]
 pub mod skill_editor;
+#[path = "list_state.rs"]
+pub(super) mod list_state;
 
 const ROOT: &str = "kuvo/marketplace";
 const YOUR_SKILLS: &str = "Your skills";
@@ -129,7 +131,12 @@ pub struct MarketplaceService {
     /// This computer's bots, for Add Agent: given once its box has them.
     agent_bots: std::sync::OnceLock<Arc<dyn AgentBots>>,
     pub(super) tool_relay: std::sync::OnceLock<kuvo_agents::tool_relay::ToolRelay>,
+    /// Whether this computer's copy of the list is known to be the main computer's.
+    pub(super) list: list_state::ListCheck,
 }
+
+/// How long the page waits for another computer's part of it (its sign-ins, its own servers).
+pub(super) const PAGE_WAIT: Duration = Duration::from_secs(2);
 
 impl MarketplaceService {
     #[allow(clippy::too_many_arguments)]
@@ -143,6 +150,7 @@ impl MarketplaceService {
             home: home.to_owned(), account_home: account_home.to_owned(), is_mac, computer_name,
             bots_dir: bots_dir_for(home), catalog, installations, connections, skills, skill_library,
             config, peers, previews: Mutex::new(HashMap::new()), editor: Arc::new(skill_editor::Editor::new(home)), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
+            list: Default::default(),
         }
     }
 
@@ -157,7 +165,7 @@ impl MarketplaceService {
     }
 
     async fn agent_options(&self, agent: &CatalogAgent) -> Value {
-        let missing = missing_apps(agent, &self.catalog, &self.installations, &self.connections).await;
+        let missing = missing_apps(agent, &self.catalog, &self.installations, &self.connections, self.list_state().confirmed()).await;
         bot_options(agent, self.agent_bots.get().map(AsRef::as_ref), missing).await
     }
 
@@ -183,25 +191,20 @@ impl MarketplaceService {
     }
 
     /// The main holds the installation list. A member may not have received its latest
-    /// signed replication yet (especially after a forwarded removal).
+    /// signed replication yet (especially after a forwarded removal). A change waits for it.
     async fn refresh_installations(&self) -> Result<(), (u16, Value)> {
         self.require_setup_view()?;
-        let Some(setup) = self.installations.setup_state().filter(|s| !s.main_here) else { return Ok(()) };
-        let Some(main) = self.peers.computers(&self.computer_name).into_iter()
-            .find(|c| c.key == setup.primary && c.available && c.supports_app_snapshot)
-        else { return Ok(()) };
-        let (status, value) = tokio::time::timeout(Duration::from_secs(3), self.peers.forward(&main.key, PeerAct {
-            method: "GET".into(), item: "installation-snapshot".into(),
-            body: json!({"sequence": setup.sequence}),
-        })).await.map_err(|_| no(503, "The main computer didn’t answer. Try Marketplace again in a moment."))?;
-        if status != 200 { return Err((status, value)); }
-        if !value.is_null() {
-            self.installations.accept_snapshot(value).await
-                .map_err(|_| no(503, "The integration list changed. Try again in a moment."))?;
-            self.connections.project_apps(None).await;
-            self.connections.clean_removed_connections().await;
-        }
-        Ok(())
+        self.ask_main(Duration::from_secs(3)).await
+    }
+
+    /// Right after a start the setup may not be read yet: wait for it briefly.
+    async fn wait_for_setup(&self) {
+        let Some(mut setup) = self.installations.setup_handle() else { return };
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            while setup.marketplace_setup().is_none() {
+                if !setup.changed().await { return; }
+            }
+        }).await;
     }
 
     fn require_setup_view(&self) -> Result<(), (u16, Value)> {
@@ -357,33 +360,45 @@ impl MarketplaceService {
         Ok(SkillsHere { can_switch: perms.is_none() || perms.is_some_and(Value::is_array), denied, deleted, places })
     }
 
+    /// The page, from this computer's own copy of the list, at once, and whether that list is
+    /// confirmed with the main computer (`listState`). What's added shows as added; nothing is
+    /// offered to add, nor counted as final, until the list is confirmed. Before the setup is
+    /// read after a start, no list: the app shows it loading. `readAgainIn` (ms): the page is
+    /// still being completed, to be read again then.
     pub async fn catalog_view(&self, query: &HashMap<String, String>) -> (u16, Value) {
-        let fresh = self.refresh_installations().await.is_ok();
+        self.wait_for_setup().await;
         let state = match self.read_state() {
             Ok(s) => s,
-            // The setup isn't ready. The public catalog and local rows can still
-            // be drawn, but never substitute a leftover standalone installation.
-            Err(_) if self.installations.has_setup_handle() && self.installations.setup_state().is_none() => Installations::default(),
+            // Never a leftover standalone installation, nor an empty list in its place.
+            Err(_) if self.installations.has_setup_handle() && self.installations.setup_state().is_none() => {
+                return (200, json!({
+                    "title": "Marketplace", "computers": self.computers_json(), "searchPlaceholder": "Search, or paste a GitHub link",
+                    "areas": [], "listState": "checking", "readAgainIn": 1000,
+                }));
+            }
             Err(e) => return e,
         };
-        // A failed freshness request must not leave a previously cached Connected row
-        // on screen. The local integrations, catalog and skills are still available.
-        let confirmed_apps = if fresh { state.apps.as_slice() } else { &[] };
-        let mut app_list = confirmed_apps.to_vec();
+        let list = self.settled_list_state().await;
+        let known = list.confirmed();
+        let mut app_list = state.apps.clone();
         for a in self.catalog.offered_apps() {
             if !app_list.iter().any(|x| x.id == a.id) {
                 app_list.push(InstalledApp { id: a.id, title: a.title, category: a.category, summary: a.summary, url: a.url, auth: a.auth, origin: "catalog".into(), logo: None, headers: Default::default(), codemode: None, installation: None });
             }
         }
         let mut apps: Vec<Value> = futures_util::stream::iter(app_list.into_iter().map(|app| {
-            let installed = confirmed_apps.iter().any(|x| x.id == app.id);
+            let installed = state.apps.iter().any(|x| x.id == app.id);
             async move {
                 let mut card = self.app_card(&app, installed, false).await;
                 if installed { self.checklist_card(&app, &mut card, None).await; }
+                // (Not in this computer's list, which isn't confirmed: it may be added elsewhere.)
+                else if !known { card["actions"] = json!([]); }
                 card
             }
         })).buffered(4).collect().await;
         apps.extend(self.integration_cards().await);
+        // (Another computer that hasn't said yet how its sign-in stands: read again for it.)
+        let late = apps.iter().any(|card| card["signIns"].as_array().is_some_and(|rows| rows.iter().any(|row| row["state"] == "checking")));
 
         let cat = self.catalog.catalog();
         let cat_ids: HashSet<&str> = cat.skills.iter().map(|s| s.id.as_str()).collect();
@@ -392,7 +407,7 @@ impl MarketplaceService {
             let mut v = json!({ "id": s.id, "title": s.title, "category": s.category, "summary": s.summary, "version": s.version, "origin": "catalog", "installed": inst_map.contains_key(s.id.as_str()) });
             if let Some(inst) = inst_map.get(s.id.as_str()) {
                 if let Some(ver) = &inst.version { v["installedVersion"] = json!(ver); }
-            } else { v["actions"] = json!([{ "id": "add", "title": "Install" }]); }
+            } else if known { v["actions"] = json!([{ "id": "add", "title": "Install" }]); }
             v
         }).collect();
 
@@ -434,7 +449,7 @@ impl MarketplaceService {
             skill_cards.push(json!({
                 "id": b.id, "title": b.title, "summary": b.summary, "location": "Built in",
                 "category": if is_rem { "Built In" } else { YOUR_SKILLS }, "origin": if is_rem { "catalog" } else { "found" },
-                "installed": !is_rem, "actions": if is_rem { json!([{ "id": "add", "title": "Install" }]) } else { json!([remove_action(&b.title, true)]) },
+                "installed": !is_rem, "actions": if !is_rem { json!([remove_action(&b.title, true)]) } else if known { json!([{ "id": "add", "title": "Install" }]) } else { json!([]) },
             }));
         }
 
@@ -487,7 +502,7 @@ impl MarketplaceService {
         ]));
         skills_area["here"] = here_json;
 
-        let answer = json!({
+        let mut answer = json!({
             "title": "Marketplace", "computers": self.computers_json(), "searchPlaceholder": "Search, or paste a GitHub link",
             "areas": [
                 build_area("apps", "Integrations", apps, query, json!([{
@@ -500,6 +515,9 @@ impl MarketplaceService {
                 skills_area,
             ],
         });
+        answer["listState"] = json!(list.id());
+        if !known { unconfirmed_areas(&mut answer, &list); }
+        if let Some(ms) = list.read_again_in().into_iter().chain(late.then_some(3000)).min() { answer["readAgainIn"] = json!(ms); }
         (200, answer)
     }
 
@@ -701,6 +719,8 @@ impl MarketplaceService {
                     Some(snapshot) => self.installations.accept_snapshot(snapshot).await.is_ok(),
                     None => false,
                 };
+                // (The main's signed list, as it is after the change: this computer's is its.)
+                if accepted { self.list.confirmed_by(&p.key); }
                 if let Some(id) = removal {
                     // A successful peer exchange alone is not a successful deletion.
                     if self.installations.confirm_removal(&id, setup.sequence, result.1["receipt"].clone()).await.is_err() {
@@ -1145,6 +1165,26 @@ fn remove_action(title: &str, builtin: bool) -> Value {
 }
 fn plural(n: usize, w: &str) -> String { format!("{n} {w}{}", if n == 1 { "" } else { "s" }) }
 
+/// The page's areas from a list not confirmed with the main computer: their lines say so, the
+/// Added count isn't given (it may not be final), an empty list isn't said to be empty, and adding
+/// waits for the main (the buttons stay, off).
+fn unconfirmed_areas(answer: &mut Value, list: &list_state::ListState) {
+    for area in answer["areas"].as_array_mut().into_iter().flatten() {
+        let what = match area["id"].as_str() { Some("apps") => "integrations", Some("skills") => "skills", _ => continue };
+        if let Some(line) = list.line(what) {
+            area["line"] = json!(line);
+            area["empty"] = json!(line);
+        }
+        for filter in area["filters"].as_array_mut().into_iter().flatten() {
+            if filter["id"] == "added" { filter.as_object_mut().map(|f| f.remove("count")); }
+        }
+        if let Some(area) = area.as_object_mut() { area.remove("filteredLine"); area.remove("filteredCount"); }
+        for action in area["actions"].as_array_mut().into_iter().flatten() {
+            action["enabled"] = json!(false);
+        }
+    }
+}
+
 fn build_area(id: &str, title: &str, items: Vec<Value>, query: &HashMap<String, String>, actions: Value) -> Value {
     let mut titles = Vec::new();
     for item in &items {
@@ -1283,14 +1323,26 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                         .map_or_else(|| no(404, MISSING), |card| (200, card)));
                 }
                 if !is_item_id(&id) { return reply((404, json!({}))); }
-                s.refresh_installations().await.map_err(pair_refusal)?;
+                // (As the page reads it: this computer's own copy, and whether it's confirmed.)
+                s.wait_for_setup().await;
                 let st = s.read_state().map_err(pair_refusal)?;
+                let list = s.settled_list_state().await;
                 let inst = st.apps.iter().find(|a| a.id == id);
                 let Some(a) = inst.cloned().or_else(|| s.catalog_app(&id)) else {
-                    return reply(no(404, "This integration is no longer installed. Refresh Marketplace."));
+                    return reply(match list.not_known() {
+                        Some(known) => (503, json!({"message": known["words"]})),
+                        None => no(404, "This integration is no longer installed. Refresh Marketplace."),
+                    });
                 };
                 let mut card = s.app_card(&a, inst.is_some(), true).await;
                 if inst.is_some() { s.checklist_card(&a, &mut card, query.get("computer").map(String::as_str)).await; }
+                // (Not in a list that isn't confirmed: it may be added elsewhere, so it's said and
+                // adding waits for the main.)
+                else if let Some(status) = list.not_known() {
+                    card["status"] = status;
+                    for action in card["actions"].as_array_mut().into_iter().flatten() { action["enabled"] = json!(false); }
+                    card["readAgainIn"] = json!(list.read_again_in());
+                }
                 reply((200, card))
             }
         });
@@ -1299,7 +1351,12 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
         s.refresh_installations().await.map_err(pair_refusal)?;
         match s.read_state() {
         Err(e) => e,
-        Ok(st) => match st.apps.into_iter().find(|a| a.id == id).or_else(|| s.catalog_app(&id)) {
+        Ok(st) => match st.apps.iter().find(|a| a.id == id).cloned().or_else(|| s.catalog_app(&id)) {
+            // Added already (the main's list, or this computer's where the main is away): opened
+            // as it is, never added or signed in again.
+            // (A decision about its duplicates is still carried out.)
+            Some(a) if st.apps.iter().any(|x| x.id == a.id) && !s.installations.removed_here(&a) && b.get("duplicateAction").is_none() =>
+                (200, json!({"id": a.id, "installed": true, "alreadyAdded": true})),
             Some(a) => {
                 let result = s.add_catalog_app(&a, &b).await;
                 if result.0 == 200 && a.auth == "open" {

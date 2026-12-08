@@ -298,3 +298,156 @@ test("a token that can't be checked is kept nowhere, and never in plain text", {
     }
   }
 });
+
+// Marketplace says "not added" only from a list the main computer has confirmed (#5737: a main
+// that answered late showed "Added 0" and offered Connect for both added integrations). The
+// main is held still by its own PID, as a computer that's there but doesn't answer.
+const page = "kuvo/marketplace", fromApp = { "x-kuvo-from": "app" };
+const apps = answer => answer.json?.areas?.find(area => area.id === "apps");
+const lists = (answer, id = "example") => apps(answer)?.items?.find(row => row.id === id);
+const listedAdded = (answer, id) => lists(answer, id)?.added === true;
+const offersAdd = (answer, id) => (lists(answer, id)?.actions ?? []).some(action => action.id === "add" && action.enabled !== false);
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function twoComputers(t) {
+  const { computer, leases } = await bench(t, { presenceEvents: true });
+  const studio = await computer("Studio"), desk = await computer("Desk");
+  for (const box of [studio, desk]) write(path.join(box.home, "box/opencode.json"), "{}");
+  const mainProc = studio.start();
+  const main = studio.connect(await mainProc.ready());
+  const setup = (await main("GET", "kuvo/setup")).json;
+  const invite = await main("POST", "kuvo/computers/add/code", {}, fromApp);
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.setup), "Main never got a lease.");
+  const joined = await desk.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const pair = { studio, desk, main, deskProc: desk.start() };
+  pair.member = desk.connect(await pair.deskProc.ready());
+  const added = await main("POST", "kuvo/marketplace/apps/custom", { title: "Example", url: "https://example.test/mcp", auth: "open" }, fromApp);
+  assert.equal(added.status, 200, added.text);
+  await until(async () => listedAdded(await pair.member("GET", page, undefined, fromApp)), "Desk never listed the integration as added.", 30000);
+  const tools = path.join(desk.home, "box/marketplace/mcp-tools-v1.json");
+  pair.deskTools = () => Object.keys(readJSON(tools));
+  assert.deepEqual(pair.deskTools(), ["marketplace-example"]);
+  let held = false;
+  pair.hold = () => { process.kill(mainProc.child.pid, "SIGSTOP"); held = true; };
+  pair.release = () => { if (held) process.kill(mainProc.child.pid, "SIGCONT"); held = false; };
+  // Desk away: stopped, then Cloudflare Docs added on the main meanwhile, then Desk back.
+  pair.addWhileDeskAway = async ({ holdMain }) => {
+    await pair.deskProc.stop();
+    const docs = await main("POST", "kuvo/marketplace/apps/cloudflare-docs/add", {}, fromApp);
+    assert.equal(docs.status, 200, docs.text);
+    if (holdMain) pair.hold();
+    pair.deskProc = desk.start();
+    pair.member = desk.connect(await pair.deskProc.ready());
+  };
+  return pair;
+}
+
+async function timed(call) {
+  const started = Date.now();
+  const answer = await call();
+  return { answer, took: Date.now() - started };
+}
+
+// Each read of Desk's page until `done`: what's added shows, nothing that may be added elsewhere
+// is offered to add, and no Added count is given, until the main has confirmed the list.
+async function watchDesk(pair, done, why, timeout) {
+  const seen = [];
+  const last = await until(async () => {
+    const answer = await pair.member("GET", page, undefined, fromApp);
+    assert.equal(answer.status, 200, answer.text);
+    seen.push(answer.json.listState);
+    if (!answer.json.areas.length) return false;
+    assert.ok(listedAdded(answer, "example"), `Desk's page lost what it knows is added: ${answer.text.slice(0, 400)}`);
+    if (answer.json.listState !== "confirmed") {
+      assert.ok(!offersAdd(answer, "cloudflare-docs"), `Desk offered to add Cloudflare Docs from an unconfirmed list (${answer.json.listState})`);
+      assert.equal(apps(answer).filters.find(f => f.id === "added")?.count, undefined, "an Added count from an unconfirmed list");
+      assert.equal(typeof answer.json.readAgainIn, "number", "the page follows by itself");
+    }
+    return done(answer) && answer;
+  }, why, timeout);
+  return { last, seen };
+}
+
+const holdable = { skip: boxBinary().typescript || process.platform === "win32", timeout: 150000 };
+
+test("an integration added while a computer was away is never offered to add there while the main answers late", holdable, async t => {
+  const pair = await twoComputers(t);
+  await pair.addWhileDeskAway({ holdMain: true });
+  try {
+    const later = setTimeout(pair.release, 4000);
+    const { last, seen } = await watchDesk(pair, answer => answer.json.listState === "confirmed" && listedAdded(answer, "cloudflare-docs"),
+      "Desk never showed Cloudflare Docs as added once the main answered.", 40000);
+    clearTimeout(later);
+    assert.ok(seen.includes("checking") || seen.includes("unanswered"), `Desk's list was never shown as unconfirmed: ${seen}`);
+    assert.equal(last.json.readAgainIn, undefined);
+  } finally { pair.release(); }
+});
+
+test("while the main computer doesn't answer, the page says so and offers nothing to add, then clears by itself", holdable, async t => {
+  const pair = await twoComputers(t);
+  await pair.addWhileDeskAway({ holdMain: true });
+  try {
+    const { last } = await watchDesk(pair, answer => answer.json.listState === "unanswered", "Desk never said the main isn't answering.", 40000);
+    assert.match(apps(last).line, /^Studio isn’t answering/, apps(last).line);
+    assert.ok(apps(last).actions.every(action => action.enabled === false), "Add Integration stays off while the main doesn't answer");
+    const sheet = await pair.member("GET", "kuvo/marketplace/apps/cloudflare-docs", undefined, fromApp);
+    assert.equal(sheet.status, 200, sheet.text);
+    assert.equal(sheet.json.installed, false);
+    assert.ok(sheet.json.actions.every(action => action.enabled === false), sheet.text);
+    assert.match(sheet.json.status.words, /Studio isn’t answering/, sheet.text);
+    assert.deepEqual(pair.deskTools(), ["marketplace-example"], "nothing was cleaned away");
+    pair.release();
+    await watchDesk(pair, answer => answer.json.listState === "confirmed" && listedAdded(answer, "cloudflare-docs"),
+      "Desk's page didn't clear once the main answered.", 40000);
+  } finally { pair.release(); }
+});
+
+test("connected and up to date, the page is confirmed at the first read", holdable, async t => {
+  const pair = await twoComputers(t);
+  const docs = await pair.main("POST", "kuvo/marketplace/apps/cloudflare-docs/add", {}, fromApp);
+  assert.equal(docs.status, 200, docs.text);
+  const revision = () => readJSON(path.join(pair.studio.home, "run/link.json")).shared.marketplaceInstallations.sequence;
+  await until(() => readJSON(path.join(pair.desk.home, "run/link.json")).shared.marketplaceInstallations?.sequence === revision(),
+    "Desk never received the main's list.", 30000);
+  const { answer, took } = await timed(() => pair.member("GET", page, undefined, fromApp));
+  t.diagnostic(`Desk's page took ${took} ms`);
+  assert.equal(answer.json.listState, "confirmed", answer.text.slice(0, 400));
+  assert.ok(listedAdded(answer, "cloudflare-docs"));
+  assert.ok(took < 1500, `Desk's page took ${took} ms`);
+});
+
+test("right after a start the page is loading or lists what's added, never an empty list", holdable, async t => {
+  const pair = await twoComputers(t);
+  pair.hold();
+  try {
+    await pair.deskProc.stop();
+    pair.deskProc = pair.desk.start();
+    pair.member = pair.desk.connect(await pair.deskProc.ready());
+    const { last } = await watchDesk(pair, answer => answer.json.areas.length > 0, "Desk's page never listed anything after its start.", 20000);
+    assert.notEqual(last.json.listState, "confirmed");
+    assert.deepEqual(pair.deskTools(), ["marketplace-example"]);
+  } finally { pair.release(); }
+});
+
+test("Connect on an added integration opens it, and one removed goes on the other computer", {
+  skip: boxBinary().typescript, timeout: 150000,
+}, async t => {
+  const pair = await twoComputers(t);
+  const again = await pair.member("POST", "kuvo/marketplace/apps/example/add", {}, fromApp);
+  assert.equal(again.status, 200, again.text);
+  assert.equal(again.json.alreadyAdded, true, again.text);
+  // Removed on Desk: gone there at once, and on the main.
+  const removed = await pair.member("DELETE", "kuvo/marketplace/apps/example", undefined, fromApp);
+  assert.equal(removed.status, 200, removed.text);
+  assert.ok(!lists(await pair.member("GET", page, undefined, fromApp)), "still listed on Desk");
+  assert.ok(!lists(await pair.main("GET", page, undefined, fromApp)), "still listed on the main");
+  // Added again and removed on the main: it goes on Desk when the list arrives, its tools too.
+  const readded = await pair.main("POST", "kuvo/marketplace/apps/custom", { title: "Example", url: "https://example.test/mcp", auth: "open" }, fromApp);
+  assert.equal(readded.status, 200, readded.text);
+  await until(async () => listedAdded(await pair.member("GET", page, undefined, fromApp)), "Desk never listed it again.", 30000);
+  assert.equal((await pair.main("DELETE", "kuvo/marketplace/apps/example", undefined, fromApp)).status, 200);
+  await until(async () => !lists(await pair.member("GET", page, undefined, fromApp)), "Desk still lists the removed integration.", 30000);
+  await until(() => pair.deskTools().length === 0, "Desk kept the removed integration's tools.", 30000);
+});

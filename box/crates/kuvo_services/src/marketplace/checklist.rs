@@ -20,6 +20,8 @@ pub(super) enum Dot {
     Problem,
     /// Removed from that computer only: nothing to sign in there.
     Removed,
+    /// That computer hasn't said yet.
+    Checking,
 }
 
 impl Dot {
@@ -33,6 +35,7 @@ impl Dot {
             ConnectionState::SigningIn => Dot::SigningIn,
             ConnectionState::Refused => Dot::Refused,
             ConnectionState::Away => Dot::Away,
+            ConnectionState::Checking => Dot::Checking,
             ConnectionState::Locked | ConnectionState::Unavailable | ConnectionState::WaitingForIntegration => Dot::Problem,
         }
     }
@@ -42,7 +45,7 @@ impl Dot {
             Dot::SignedIn => "signed-in",
             Dot::NotYet | Dot::SigningIn => "not-yet",
             Dot::Refused => "refused",
-            Dot::Away | Dot::Removed => "away",
+            Dot::Away | Dot::Removed | Dot::Checking => "away",
             Dot::Problem => "problem",
         }
     }
@@ -100,6 +103,7 @@ pub(super) fn summary(all: &[Seat], token: bool) -> (Value, Value, Option<Value>
                     Dot::Refused => "Refused",
                     Dot::Away => "Away",
                     Dot::Removed => "Removed there",
+                    Dot::Checking => "Checking…",
                     Dot::Problem => seat.words,
                 };
                 json!({"computer":seat.key,"name":seat.name,"state":seat.dot.id(),"label":format!("{} · {state}", seat.name)})
@@ -168,7 +172,7 @@ impl MarketplaceService {
     /// row says so (`focus`), and nothing is picked or walked, so each row offers its own actions.
     pub(super) async fn checklist_card(&self, app: &InstalledApp, card: &mut Value, focus: Option<&str>) {
         if app.auth == "open" { return; }
-        let rows = self.all_connections(app).await;
+        let rows = self.connections_within(app, Some(super::PAGE_WAIT)).await;
         let roster = self.peers.computers(&self.computer_name);
         let token = app.auth == "token";
         let mut sign_ins: Vec<Value> = rows.iter().map(|row| sign_in_row(row, roster.iter().find(|c| c.key == row.key), token)).collect();
@@ -301,6 +305,7 @@ fn sign_in_row(row: &ComputerConnection, computer: Option<&MarketplaceComputer>,
         ConnectionState::SigningIn => ("signing-in", "Waiting for you in the browser", None, vec![]),
         ConnectionState::Refused => ("refused", "Sign-in refused", Some("The service refused the sign-in."), vec![json!({"id":"try-again","title":"Try Again"})]),
         ConnectionState::Away => ("away", "Away", None, vec![]),
+        ConnectionState::Checking => ("checking", "Checking…", None, vec![]),
         // (Another computer's row names nothing to do there: a server or sandbox has no app.)
         ConnectionState::Locked => ("vault-locked", "Vault locked", Some(if here { "Unlock the vault on this computer first." } else { "Its vault is locked, so it can’t keep sign-ins yet." }), vec![]),
         ConnectionState::Unavailable => ("cant-keep", "Can’t keep sign-ins yet", Some("It can keep sign-ins once its Kuvo Code updates by itself."), vec![]),
