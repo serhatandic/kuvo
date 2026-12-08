@@ -1,6 +1,6 @@
 //! The resident's app registration and its public version announcement. A Mac's app registers where it
-//! is and updates itself; on Windows and Linux the updater does (`kuvo_keeper::app`), and what it says of it
-//! is only passed on here.
+//! is. Its computer's updater updates it (`kuvo_keeper::app`), as on Windows and Linux, and what it says of
+//! it is only passed on here; an app that still updates with Sparkle does that itself.
 
 use std::{
     io,
@@ -41,13 +41,15 @@ impl App {
         } else {
             selected.clone()
         };
-        let app_check = if self.is_mac {
+        // (The app that's open is older than the one that opens: it restarts by this. A Mac's app that
+        // updates with Sparkle still looks for its update as Kuvo here is newer.)
+        let waiting = app::view(&self.home).and_then(|view| Some(view.waiting?.version));
+        let app_check = if self.is_mac && waiting.is_none() {
             selected
                 .as_deref()
                 .and_then(|version| mac_app::app_check(&self.home.run(), version))
         } else {
-            // (The app that's open is older than the one that opens: it restarts by this.)
-            app::view(&self.home).and_then(|view| Some(view.waiting?.version))
+            waiting
         };
         let peers = self.peers.upgrade().ok_or_else(|| {
             io::Error::new(
@@ -132,7 +134,7 @@ pub async fn register(
         opening: Mutex::new(()),
     });
     app.publish().await?;
-    if !is_mac {
+    {
         // (What's announced follows what the updater says, for as long as the box runs.)
         let follows = Arc::downgrade(&app);
         let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
@@ -162,7 +164,8 @@ pub async fn register(
     routes.register::<post::Spec, _, _>(Access::Any, move |call| {
         let app = registration.clone();
         async move {
-            if app.installed().await.is_some() {
+            // (A Mac's app registers where it is all the same: it says that it's open to the updater itself.)
+            if !app.is_mac && app.installed().await.is_some() {
                 app.opened(&call.request).await?;
                 return Ok(RouteReply::json::<200>(app.status().await));
             }

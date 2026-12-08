@@ -45,7 +45,7 @@ Update below the running box. Each computer's own keeper (`kuvo_keeper`) fetches
 
 ## The installed app
 
-On Windows and Linux the app is updated by the same updater (`kuvo_keeper::app`), after the box. On a Mac it's Sparkle's, and a computer without the app does none of this and downloads none of it.
+The app is updated by the same updater (`kuvo_keeper::app`), after the box, on the Mac too (below). A computer without the app does none of this and downloads none of it.
 
 **Nothing of the box's waits for the app.** The app's part runs beside the updater's others, so a slow disk, held lock or broken app holds up only the app. The box only passes on what the updater says of it (`run/app-update.json`). The app is switched only once the box's release is confirmed, so an update never opens an app newer than its box.
 
@@ -68,7 +68,20 @@ An unreadable entry is as if there were none. A pack (`scripts/app-pack.mjs`) ho
 
 **A power cut** at any step leaves one whole version that opens, as `current` is replaced in one rename. The next start of the updater reads `update.json` and finishes the step or undoes it.
 
-Tests: `protocol/conformance/app-updates.test.mjs` (real keeper, box and app folder, a stand-in for the app's program), `updater-itself.test.mjs` and `gpui/kuvo/tests/restarts.rs`.
+Tests: `protocol/conformance/app-updates.test.mjs` (real keeper, box and app folder, a stand-in for the app's program), `app-updates-mac.test.mjs` (the same on a Mac, with real bundles opened by macOS), `updater-itself.test.mjs` and `gpui/kuvo/tests/restarts.rs`.
+
+### The Mac
+
+The steps, the notes and the decisions are the ones above; the app's folder is Kuvo's own, `~/.kuvo-code/app` (`kuvo_installed_app::mac`). What differs is only how a version is put where the app is: the app is one bundle, where the person put it, and macOS opens it directly, with no launcher between.
+
+- **Where it is.** The app says where its bundle is as it opens (`where`), so an app that was moved is updated where it is now. Only a build that updates itself says so (its Info.plist names a feed). Where it can't be updated (opened from a disk image or where macOS keeps it apart, on another disk than the home folder) nothing is downloaded, and the app says why.
+- **The pack** is the signed bundle as `ditto -c -k --keepParent` packs it (`app-<version>-aarch64-apple-darwin.zip`, named under `apps` like the others). It's downloaded and checked against the signed manifest, unpacked as `versions/v_<new>/bundle` (not named `.app`, so macOS never opens it for Kuvo), checked to be Kuvo with the same ID, whole as its signature says, signed by the same team as the app that's there (and notarized where that one is), for this macOS, and asked its version. Only then is it chosen.
+- **Put in place in one swap** (`renamex_np`, `RENAME_SWAP`) of the two bundles, only while the app isn't open: the one that was there goes to the versions, so going back is the same swap again. `placed` says which versions the updater put there (both, during a swap), so a power cut at any moment leaves a whole bundle that opens, and a version someone else put there (Sparkle, a person, a disk image) is taken as what opens and never swapped over.
+- **When.** The updater does it as soon as the app is closed, so the new version is there the next time it's opened. Restart to Update starts the app's own program, which outlives it (`--bring-back`): it does the swap itself where the updater hasn't, opens the app, opens it once more where it went before it said it's open, and opens the version before where the updater goes back. ⌘Q with a version waiting does the same without opening it (`--put-in-place-after`). The app's own program is signed as the app, so macOS lets it change the app even where it doesn't let the updater.
+- **An administrator.** Where the account can't write where the app is, the updater still makes the version ready, and Restart asks for an administrator's password, as macOS asks it. What's run as one is the app's own program, from the bundle the account can't change: it copies the new bundle beside the app into a folder only the administrator writes (`.kuvo-update`), checks it there against the one in place, and swaps; while the updater decides, it swaps back where it goes back, then removes the folder.
+- **Sparkle, while Macs cross over.** Macs on 0.7 and the betas before this reach the first version with this updater through Sparkle, so that version and the ones after it still carry Sparkle, and the feed (`appcast.xml`) stays. Such an app opens with the updater where the updater runs, says it updates it there (`updater.json`) and can put a version where the app is; otherwise with Sparkle, and it notes that (`sparkle`): nothing is put in place then until the app opens with the updater, so the two never meet.
+
+Left as it is, a rare case: a power cut while an administrator's swap waits for the new version to open, with a version that doesn't open, leaves that version in place until an administrator puts another there.
 
 ## Release gates
 

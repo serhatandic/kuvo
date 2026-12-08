@@ -181,6 +181,8 @@ They need `KUVO_CONFORMANCE_APP_BIN` (the stand-in), `KUVO_CONFORMANCE_KEEPER_BI
 
 For Windows and WSL, build the stand-in beside the box and run `scripts/windows-box-check.sh … --conformance … app-updates`.
 
+`app-updates-mac.test.mjs` is the Mac's: real bundles of the stand-in, signed ad hoc and opened by macOS, swapped in an Applications folder of the test's own (with `--test-concurrency=1`). It needs `KUVO_BOX_BIN` and `KUVO_CONFORMANCE_APP_BIN`. The same with the Developer ID, in /Applications and with a real administrator's password, is `~/.kuvo-code-build/mac-update-proof/prove-updater.sh`, in the user's own Terminal.
+
 `app-updates-real.test.mjs` does the same with built apps, which open their window, restart when Restart to Update is pressed, open as the new version the next time, and go back. It needs a screen (a signed-in desktop on Windows, Xvfb with a window manager on Linux) and the apps of three versions, as the file says at its top. Run it before a release that changes how the app updates.
 
 ### The thin client

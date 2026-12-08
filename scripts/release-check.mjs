@@ -24,6 +24,22 @@ export const GITHUB = "https://github.com/serhatandic/kuvo/releases";
 export const TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl",
   "x86_64-pc-windows-gnullvm", "aarch64-pc-windows-gnullvm"];
 const APP_TARGETS = TARGETS.filter(target => !target.includes("apple"));
+/** The Mac's app, as its computer's Kuvo updates it: its signed bundle, zipped by ditto, for Apple silicon. */
+const MAC_APP = "aarch64-apple-darwin";
+const macApp = version => `app-${version}-${MAC_APP}.zip`;
+/** What a zip's files take, as its central directory says. */
+function zipped(bytes) {
+  let end = bytes.length - 22;
+  while (end >= 0 && bytes.readUInt32LE(end) !== 0x06054b50) end--;
+  if (end < 0) return -1;
+  let at = bytes.readUInt32LE(end + 16), total = 0;
+  for (let one = 0; one < bytes.readUInt16LE(end + 10); one++) {
+    if (bytes.readUInt32LE(at) !== 0x02014b50) return -1;
+    total += bytes.readUInt32LE(at + 24);
+    at += 46 + bytes.readUInt16LE(at + 28) + bytes.readUInt16LE(at + 30) + bytes.readUInt16LE(at + 32);
+  }
+  return total;
+}
 const SETUPS = { "KuvoSetup-x64.exe": "x86_64-pc-windows-gnullvm", "KuvoSetup-arm64.exe": "aarch64-pc-windows-gnullvm" };
 const ARCHIVES = { "Kuvo-linux-x86_64.tar.gz": "x86_64-unknown-linux-musl", "Kuvo-linux-aarch64.tar.gz": "aarch64-unknown-linux-musl" };
 /** Kuvo's own keys, as the box pins them: the online release key signs; the offline one is for recovery. */
@@ -37,7 +53,7 @@ export function realKeys() {
 /** The files a release publishes on its own tag, by name (with the TypeScript bridge's pack, of `bridge`'s version). */
 export function expected(version, bridge) {
   return ["KuvoCode.dmg", "appcast.xml", ...Object.keys(SETUPS), ...Object.keys(ARCHIVES), "install.sh", "boxes.json", "files.txt",
-    `box-${version}.tar.gz`, ...TARGETS.map(target => `box-${version}-${target}.tar.gz`), ...APP_TARGETS.map(target => `app-${version}-${target}.tar.gz`),
+    `box-${version}.tar.gz`, ...TARGETS.map(target => `box-${version}-${target}.tar.gz`), ...APP_TARGETS.map(target => `app-${version}-${target}.tar.gz`), macApp(version),
     ...(bridge ? [`box-${bridge}.tar.gz`] : [])];
 }
 
@@ -212,12 +228,14 @@ function checkPacks(manifest, files, version, where, bridge) {
     const file = files.get(name);
     if (!file) return fault(`${where}: no ${name}.`);
     if (entry?.sha256 !== sha256(file) || entry?.size !== file.length) fault(`${where}: ${name} isn't the file the manifest signs.`);
-    if (apps && entry?.unpacked !== [...untar(gunzipSync(file)).values()].reduce((sum, part) => sum + part.length, 0)) fault(`${where}: ${name}'s unpacked size is wrong.`);
+    const unpacked = apps === "mac" ? zipped(file) : apps && [...untar(gunzipSync(file)).values()].reduce((sum, part) => sum + part.length, 0);
+    if (apps && entry?.unpacked !== unpacked) fault(`${where}: ${name}'s unpacked size is wrong.`);
   };
   one(manifest.pack, `box-${version}.tar.gz`);
   for (const target of TARGETS) one(manifest.packs?.[target], `box-${version}-${target}.tar.gz`);
   if (bridge) one(bridge.pack, `box-${bridge.version}.tar.gz`);
   for (const target of APP_TARGETS) one(manifest.apps?.[target], `app-${version}-${target}.tar.gz`, true);
+  one(manifest.apps?.[MAC_APP], macApp(version), "mac");
 }
 
 function staged(folder) {
@@ -252,6 +270,7 @@ function staged(folder) {
     for (const target of APP_TARGETS) {
       if (manifest.apps?.[target]?.url !== `${address}/download/v${version}/app-${version}-${target}.tar.gz`) fault(`boxes.json: ${target}'s app is at ${manifest.apps?.[target]?.url}.`);
     }
+    if (manifest.apps?.[MAC_APP]?.url !== `${address}/download/v${version}/${macApp(version)}`) fault(`boxes.json: the Mac's app is at ${manifest.apps?.[MAC_APP]?.url}.`);
   }
 
   // Every box program, built from the commit, for its version.
@@ -391,7 +410,7 @@ async function served(address, version, folder) {
       const data = await fetched(entry.url);
       if (data && (sha256(data) !== entry.sha256 || data.length !== entry.size)) fault(`${entry.url} (${target}) isn't what the manifest signs.`);
     }
-    for (const target of APP_TARGETS) if (!manifest.apps?.[target]) fault(`${channel("boxes.json")} names no app for ${target}.`);
+    for (const target of [...APP_TARGETS, MAC_APP]) if (!manifest.apps?.[target]) fault(`${channel("boxes.json")} names no app for ${target}.`);
   }
   const script = await fetched(channel("install.sh"));
   if (script) publicOnly(script, meta?.test ? address : GITHUB, channel("install.sh"));

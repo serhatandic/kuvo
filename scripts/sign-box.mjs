@@ -63,9 +63,10 @@ if (process.argv[2] === "--schedule") {
   print();
   process.exit(0);
 }
-// The installed apps of Windows and Linux are built after the box release they carry is signed, so
-// they're named in it afterwards: `--apps <signed boxes.json> <the folder the packs are at, as an
-// address> <app-<version>-<target>.tar.gz>…` (scripts/app-pack.mjs makes them). All four, from one commit;
+// The installed apps are built after the box release they carry is signed, so they're named in it
+// afterwards: `--apps <signed boxes.json> <the folder the packs are at, as an address>
+// <app-<version>-<target>.tar.gz>…` (scripts/app-pack.mjs makes them), and the Mac's
+// `app-<version>-aarch64-apple-darwin.zip` (its signed bundle). The four of Windows and Linux, from one commit;
 // with `--some` after it, fewer. A computer whose app isn't named keeps the one it has.
 if (process.argv[2] === "--apps") {
   const some = process.argv.includes("--some");
@@ -77,10 +78,11 @@ if (process.argv[2] === "--apps") {
   const apps = {}, commits = new Set();
   for (const pack of packs) {
     const name = path.basename(pack);
-    const target = targetNames.find(target => name === `app-${body.version}-${target}.tar.gz`);
-    if (!target || target.includes("apple") || !body.packs?.[target] || apps[target]) throw new Error(`${name} isn't an app of ${body.version} for a system it's for.`);
+    // (The Mac's is its bundle as `ditto -c -k --keepParent` packs it, for Apple silicon, which it's built for.)
+    const target = targetNames.find(target => name === `app-${body.version}-${target}.${target.includes("apple") ? "zip" : "tar.gz"}`);
+    if (!target || target === "x86_64-apple-darwin" || !body.packs?.[target] || apps[target]) throw new Error(`${name} isn't an app of ${body.version} for a system it's for.`);
     const data = fs.readFileSync(pack);
-    const unpacked = appIn(name, target, gunzipSync(data));
+    const unpacked = target.includes("apple") ? bundleIn(name, data) : appIn(name, target, gunzipSync(data));
     // (As a box reads it, box/crates/kuvo_keeper/src/manifest.rs: anything else is passed over there.)
     if (data.length > 300_000_000 || unpacked > 1_000_000_000) throw new Error(`${name} is larger than a computer takes.`);
     commits.add(fs.readFileSync(`${pack}.built-from`, "utf8").trim());
@@ -93,6 +95,30 @@ if (process.argv[2] === "--apps") {
   print();
   process.exit(0);
 }
+/** Checks that a zip holds one Mac app's bundle (`Kuvo.app/…`) and nothing beside it. What its files take
+ *  together, as its central directory says. */
+function bundleIn(name, bytes) {
+  let end = bytes.length - 22;
+  while (end >= 0 && bytes.readUInt32LE(end) !== 0x06054b50) end--;
+  if (end < 0) throw new Error(`${name} isn't a zip.`);
+  const count = bytes.readUInt16LE(end + 10);
+  let at = bytes.readUInt32LE(end + 16), total = 0;
+  const names = [];
+  for (let one = 0; one < count; one++) {
+    if (bytes.readUInt32LE(at) !== 0x02014b50) throw new Error(`${name} isn't a whole zip.`);
+    const length = bytes.readUInt16LE(at + 28), extra = bytes.readUInt16LE(at + 30), comment = bytes.readUInt16LE(at + 32);
+    total += bytes.readUInt32LE(at + 24);
+    names.push(bytes.toString("utf8", at + 46, at + 46 + length));
+    at += 46 + length + extra + comment;
+  }
+  const top = new Set(names.map(entry => entry.split("/")[0]));
+  if (top.size !== 1 || ![...top][0].endsWith(".app") || names.some(entry => entry.split("/").includes("..") || entry.startsWith("/"))
+    || !names.some(entry => /^[^/]+\.app\/Contents\/MacOS\/[^/]+$/.test(entry)) || !names.some(entry => /^[^/]+\.app\/Contents\/Info\.plist$/.test(entry))) {
+    throw new Error(`${name} doesn't hold a Mac app's bundle and nothing else.`);
+  }
+  return total;
+}
+
 /** Checks that an archive is `target`'s app and nothing else. What its files take together. */
 function appIn(name, target, bytes) {
   const files = new Map();

@@ -1,7 +1,8 @@
 #!/bin/sh
 # A private update feed on this Mac for the user's own copy of the desktop app, before the first
 # release with a feed (0.8): their Kuvo (run.kuvo.code, signed with their Apple Development
-# identity) reads it over the tailnet and updates itself from it like anyone's, through Sparkle.
+# identity) reads it over the tailnet and updates itself from it like anyone's: through its Mac's own
+# Kuvo, which reads boxes.json (naming the app's zip), or through Sparkle where that doesn't yet.
 # Nothing is published: the feed and its disk images stay in a folder on this Mac, served on
 # 127.0.0.1 and, through `tailscale serve`, over https to the user's tailnet only.
 #
@@ -220,7 +221,7 @@ const fs = require("node:fs"), path = require("node:path");
 const [feed, builds] = process.argv.slice(1);
 const read = file => { try { return JSON.parse(Buffer.from(JSON.parse(fs.readFileSync(file, "utf8")).manifest, "base64")); } catch { return undefined; } };
 const name = url => new URL(url).pathname.split("/").pop();
-const names = manifest => [manifest.pack, ...Object.values(manifest.packs ?? {}),
+const names = manifest => [manifest.pack, ...Object.values(manifest.packs ?? {}), ...Object.values(manifest.apps ?? {}),
   ...(manifest.bridge ? [JSON.parse(Buffer.from(JSON.parse(manifest.bridge).manifest, "base64")).pack] : [])].map(pack => name(pack.url));
 const served = read(path.join(feed, "boxes.json"));
 const kept = served ? new Set(names(served)) : new Set();
@@ -247,7 +248,7 @@ prune() {
         3) say "A build kept in the feed was put there before its manifest was recorded: kept every pack."; return 0 ;;
         *) say "The kept builds' manifests couldn't be read: kept every pack."; return 0 ;;
     esac
-    for pack in "$FEED_DIR"/box-*.tar.gz; do
+    for pack in "$FEED_DIR"/box-*.tar.gz "$FEED_DIR"/app-*.zip; do
         [ -e "$pack" ] || continue
         printf '%s\n' "$names" | grep -qxF "$(basename "$pack")" || rm -f "$pack"
     done
@@ -363,8 +364,14 @@ process.stdout.write(version);
         name=$(basename "$pack")
         cp "$pack" "$FEED_DIR/$name.partial" && mv "$FEED_DIR/$name.partial" "$FEED_DIR/$name"
     done
+    # (The app as each Mac's own Kuvo updates it: the bundle, signed, as ditto packs it, named in boxes.json.)
+    mac_pack="app-$VERSION-aarch64-apple-darwin.zip"
+    ditto -c -k --keepParent "$APP" "$work/$mac_pack"
+    printf '%s\n' "$app_commit" >"$work/$mac_pack.built-from"
+    cp "$work/$mac_pack" "$FEED_DIR/$mac_pack.partial" && mv "$FEED_DIR/$mac_pack.partial" "$FEED_DIR/$mac_pack"
     BOX_KEY="$(box_key)" || die "the box release signing key couldn't be read."
-    KUVO_BOX_SIGNING_KEY="$BOX_KEY" "$NODE" scripts/sign-box.mjs --schedule "$release/boxes.json" >"$FEED_DIR/boxes.json.new"
+    KUVO_BOX_SIGNING_KEY="$BOX_KEY" "$NODE" scripts/sign-box.mjs --schedule "$release/boxes.json" >"$work/boxes.scheduled.json"
+    KUVO_BOX_SIGNING_KEY="$BOX_KEY" "$NODE" scripts/sign-box.mjs --apps "$work/boxes.scheduled.json" "$base" "$work/$mac_pack" --some >"$FEED_DIR/boxes.json.new"
     BOX_KEY=""
     mv "$FEED_DIR/boxes.json.new" "$FEED_DIR/boxes.json"
     # (Its manifest, kept beside the feed while the build is in it: every pack it names stays.)
