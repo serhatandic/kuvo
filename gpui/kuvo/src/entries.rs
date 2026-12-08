@@ -57,6 +57,9 @@ pub enum Entry {
     /// the box's words, and whether it's said as a failure (`danger`). A finished turn shows
     /// nothing there (the user, 11-17: no "Worked for" line).
     TurnEnd { id: String, line: String, danger: bool },
+    /// A turn that ended at its agent's usage limit, as its box marks it (#5631): when it resets,
+    /// the account, and the agent's own words of it, which the row opens to.
+    Limit { id: String, resets_at: Option<u64>, account: Option<String>, words: Option<String> },
     /// One of the box's notes that woke the agent and has no card (a late answer of yours, or an older
     /// box's word that a session was still working), or what it had left running, which ended and began
     /// a turn: its `line`, in the box's words, a line of what happened. The agent's turn after it is a
@@ -107,7 +110,7 @@ impl Entry {
             Entry::Earlier => "earlier",
             Entry::Working { .. } => "working",
             Entry::Message(message) => message.id(),
-            Entry::TurnEnd { id, .. } | Entry::Outgoing { id, .. } | Entry::Note { id, .. } => id,
+            Entry::TurnEnd { id, .. } | Entry::Outgoing { id, .. } | Entry::Note { id, .. } | Entry::Limit { id, .. } => id,
             Entry::Words { key, .. } | Entry::Steps { key, .. } | Entry::Sent { key, .. } | Entry::Plan { key, .. } => key,
         }
     }
@@ -175,10 +178,20 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
         }
         None => Vec::new(),
     };
+    let draft = LIMIT_DRAFT.load(std::sync::atomic::Ordering::Relaxed);
+    // (The agent's words that only said it reached its limit: the limit's row says them.)
+    let mut limit_words: Option<String> = None;
     for message in std::mem::take(&mut conversation.messages) {
         let revision = conversation.revision(message.id());
         let begins = std::mem::replace(&mut over, matches!(message, Message::Idle { .. }));
-        if let Message::Assistant(step) = message {
+        if let Message::Assistant(mut step) = message {
+            if draft != 0 {
+                for n in step.limit_words() {
+                    if let Some(Content::Text(text)) = step.content.get_mut(n) {
+                        limit_words = Some(std::mem::take(text));
+                    }
+                }
+            }
             let here: Vec<_> = plans.iter().filter(|plan| plan.at == step.id).cloned().collect();
             plans.retain(|plan| plan.at != step.id);
             if shows(&step) {
@@ -204,6 +217,13 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
             Message::Other { kind, raw, .. } if kind == "compaction" => {
                 summarizing = (raw["status"].as_str() == Some("running")).then(|| raw["workingTitle"].as_str().unwrap_or_default().to_owned());
                 Some(Entry::Message(Box::new(message)))
+            }
+            Message::Idle { id, end: Some(end), .. } if draft != 0 && end.limit.is_some() => {
+                summarizing = None;
+                let limit = end.limit.clone().expect("a limit, above");
+                let words = limit_words.take();
+                // (A try that ended at the limit again says nothing more.)
+                (!limit.again).then(|| Entry::Limit { id: id.clone(), resets_at: limit.resets_at, account: limit.account.clone(), words })
             }
             Message::Idle { id, outcome, end, .. } => {
                 summarizing = None;
@@ -506,6 +526,7 @@ pub fn render(
             from_agents(key, &sent_letters(step, *part), step.time.created, open, toggle, around, &sel, looks, cx)
         }
         Entry::TurnEnd { line, danger, .. } => turn_end(line, *danger, cx),
+        Entry::Limit { id, resets_at, account, words } => limit_row(id, *resets_at, account.as_deref(), words.as_deref(), open, toggle, cx),
         Entry::Note { id, line } => note_line(id, line, cx),
         Entry::Working { title } => working(title, cx),
         Entry::Plan { key, plan } => {
@@ -1755,8 +1776,18 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
     } else {
         // What needs you, and what it showed you, in its place.
         let mut needs_you = Vec::new();
+        // (Failed steps of one kind, one after another, as its box puts them together: one row.)
+        let run_of = |step: &Step, n: usize| step.group_of(n).and_then(|group| group.failed.into_iter().find(|run| run.parts.contains(&n)));
+        let mut runs_drawn = HashSet::new();
         for (at, (step, n)) in items.iter().enumerate() {
             if rendered_files[at].is_some() {
+                continue;
+            }
+            if let Some(run) = run_of(step, *n) {
+                if runs_drawn.insert(run.key.clone()) {
+                    let members: Vec<usize> = items.iter().enumerate().filter(|(_, (each, m))| run_of(each, *m).is_some_and(|other| other.key == run.key)).map(|(at, _)| at).collect();
+                    needs_you.push(failed_run(&run, &members, items, open, toggle.clone(), now, sel, looks, cx));
+                }
                 continue;
             }
             if shown_in_group(folded, key, items, at, open, waiting) {
@@ -1767,9 +1798,37 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
         }
         (!needs_you.is_empty()).then(|| div().w_full().min_w_0().flex().flex_col().gap(GAP).children(needs_you).into_any_element())
     };
+    // (Every step in it failed, as one run or more: the runs say it, without a line over them.)
+    let only_runs = !opened && items.iter().enumerate().all(|(at, (step, n))| {
+        rendered_files[at].is_some() || !matches!(step.content[*n], Content::Tool { .. }) || step.group_of(*n).is_some_and(|group| group.failed.iter().any(|run| run.parts.contains(n)))
+    }) && items.iter().any(|(step, n)| step.group_of(*n).is_some_and(|group| !group.failed.is_empty()));
     let shown_batch: Vec<crate::shown_files::ViewModel> = rendered_files.into_iter().flatten().cloned().collect();
     let flow = (!shown_batch.is_empty()).then(|| crate::shown_files::render_group(&shown_batch, &looks.file_actions, cx));
-    div().w_full().min_w_0().flex().flex_col().gap(GAP).child(line).children(body).children(flow).into_any_element()
+    div().w_full().min_w_0().flex().flex_col().gap(GAP).when(!only_runs, |d| d.child(line)).children(body).children(flow).into_any_element()
+}
+
+/// Failed steps of one kind, one after another, as one row (#5631): its box's line, failed, that
+/// opens to each step and why it failed.
+#[allow(clippy::too_many_arguments)]
+fn failed_run(run: &kuvo_box::messages::FailedRun, members: &[usize], items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, now: f64, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> AnyElement {
+    let c = &cx.theme().colors;
+    let fold = Fold::Group(format!("failed-{}", run.key));
+    let opened = open.contains(&fold);
+    let toggle_run = toggle.clone();
+    let line = step_row(SharedString::from(format!("failed-{}", run.key)), IconName::Warning, SharedString::from(format!("{} · failed", run.line)), None, false, false, true, cx)
+        .trailing(Icon::new(if opened { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Nav).color(c.text_faint))
+        .into_div(cx)
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.8))
+        .on_click(move |_, _, cx| toggle_run(fold.clone(), cx));
+    let each = opened.then(|| {
+        let steps: Vec<AnyElement> = members.iter().flat_map(|at| {
+            let (step, n) = &items[*at];
+            content_blocks(step, *n, *at as u32, open, toggle.clone(), false, now, sel, looks, cx)
+        }).collect();
+        div().min_w_0().ml(px(7.)).pl(space::S3).border_l_1().border_color(c.border).flex().flex_col().gap(GAP).children(steps)
+    });
+    div().w_full().min_w_0().flex().flex_col().gap(GAP).child(line).children(each).into_any_element()
 }
 
 /// A tool step, as a group's line sums it up.
@@ -2528,6 +2587,47 @@ fn old_turn_end(outcome: &str) -> Option<(&'static str, bool)> {
         "interrupted" => Some(("Stopped", false)),
         _ => None,
     }
+}
+
+/// Which draft of #5631 a limit is drawn in (0: as before; 1: a quiet line where the turn ended;
+/// 2: a step's row that opens to the agent's words). Set only by the shots.
+pub static LIMIT_DRAFT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// A turn that ended at its agent's usage limit, as the draft picked draws it.
+fn limit_row(id: &str, resets_at: Option<u64>, account: Option<&str>, words: Option<&str>, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, cx: &App) -> AnyElement {
+    let c = &cx.theme().colors;
+    let at = resets_at.map(|at| crate::time::clock(at as f64));
+    if LIMIT_DRAFT.load(std::sync::atomic::Ordering::Relaxed) == 1 {
+        let line = match &at {
+            Some(at) => format!("Paused at the usage limit · goes on at {at}"),
+            None => "Paused at the usage limit".to_owned(),
+        };
+        return div().flex().justify_center().items_center().gap(space::S1_5).text_ui(TypeSize::Caption).text_color(c.text_faint)
+            .child(Icon::new(IconName::Clock).size(IconSize::XSmall).color(c.text_faint))
+            .child(line)
+            .into_any_element();
+    }
+    let fold = Fold::Group(format!("limit-{id}"));
+    let opened = open.contains(&fold);
+    let detail = [account.map(str::to_owned), at.map(|at| format!("resets at {at}"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    let mut row = TextRow::truncated(SharedString::from(format!("limit-{id}")), SharedString::from("Usage limit reached"))
+        .hug()
+        .gap(space::S1_5)
+        .text_size(TypeSize::Small)
+        .text_color(c.text_muted)
+        .leading_slot(px(16.), Icon::new(IconName::Clock).size(IconSize::Nav).color(c.text_faint).into_any_element());
+    if !detail.is_empty() {
+        row = row.extra(format!("· {detail}"), Some(c.text_faint));
+    }
+    let toggle_fold = fold.clone();
+    let line = row
+        .trailing(Icon::new(if opened { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Nav).color(c.text_faint))
+        .into_div(cx)
+        .cursor_pointer()
+        .on_click(move |_, _, cx| toggle(toggle_fold.clone(), cx));
+    div().w_full().min_w_0().flex().flex_col().gap(GAP).child(line)
+        .children(opened.then(|| words.map(|words| div().ml(px(7.)).pl(space::S3).border_l_1().border_color(c.border).text_ui(TypeSize::Small).text_color(c.text_muted).child(words.to_owned()))).flatten())
+        .into_any_element()
 }
 
 fn turn_end(line: &str, danger: bool, cx: &App) -> AnyElement {

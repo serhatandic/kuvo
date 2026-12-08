@@ -229,6 +229,25 @@ pub struct News {
 pub struct TurnEnd {
     pub line: Option<String>,
     pub tone: Option<String>,
+    /// Ended at its agent's usage limit, as its box marks it (`kuvo.limit`, #5631); none otherwise
+    /// or from a box before.
+    pub limit: Option<LimitEnd>,
+}
+
+/// A turn that ended at its agent's usage limit: whose limit (`plan`, or one `model`'s), its reset
+/// where the agent said it, and whether it's a try that ended there again (`again`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitEnd {
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub resets_at: Option<u64>,
+    #[serde(default)]
+    pub again: bool,
+    /// The account or plan, where its box names it.
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 /// How a step that stopped with an error says so, in its box's words (`kuvo.stopped`).
@@ -253,6 +272,19 @@ pub struct StepGroup {
     pub done: Option<String>,
     #[serde(default)]
     pub partial: bool,
+    /// Its runs of failed steps of one kind, one after another, each one row (#5631): its key, its
+    /// counted line, and its parts on this row; none from a box before.
+    #[serde(default)]
+    pub failed: Vec<FailedRun>,
+}
+
+/// Failed steps of one kind, one after another in a group, as its box puts them together.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct FailedRun {
+    pub key: String,
+    pub line: String,
+    #[serde(default)]
+    pub parts: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -291,6 +323,12 @@ impl Step {
 
     /// The groups its box put its tool steps in (`kuvo.stepGroups`), where it read them on a page.
     /// None from a box before #5615, and for a step heard only as it went, not read yet.
+    /// Its parts whose words only say its agent reached its usage limit (`kuvo.limitWords`, #5631):
+    /// the limit's state says them instead.
+    pub fn limit_words(&self) -> Vec<usize> {
+        self.metadata.as_ref().and_then(|metadata| metadata.pointer("/kuvo/limitWords")).and_then(|parts| serde_json::from_value(parts.clone()).ok()).unwrap_or_default()
+    }
+
     pub fn step_groups(&self) -> Option<Vec<StepGroup>> {
         let groups = self.metadata.as_ref()?.get("kuvo")?.get("stepGroups")?.clone();
         serde_json::from_value(groups).ok()
@@ -519,6 +557,7 @@ impl<'de> Deserialize<'de> for Message {
                     end: raw.get("line").map(|line| TurnEnd {
                         line: line.as_str().filter(|line| !line.trim().is_empty()).map(str::to_owned),
                         tone: raw.get("tone").and_then(Value::as_str).map(str::to_owned),
+                        limit: raw.pointer("/metadata/kuvo/limit").and_then(|limit| serde_json::from_value(limit.clone()).ok()),
                     }),
                 },
                 _ => Message::Other {

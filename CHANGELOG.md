@@ -10,6 +10,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Messages that waited at a limit aren't sent by themselves into a conversation whose folder is gone, or after more than a week: they wait for you.
 - When the limit doesn't say when it resets, Kuvo tries again after a quarter of an hour, then less and less often. It never tries by itself on an account that could cost money.
 - Antigravity reaching its limit partway through a turn now stops it at the limit, as it does at a turn's start. Before, its notice showed as an answer.
+- A message from another agent that's waiting for the agent's next step shows who it's from, as other agents' messages do. Before, it looked like one you wrote.
+- Failed steps of one kind in a row show as one line, such as "Read 6 files · failed", that opens to each step and why it failed.
 
 - A notification whose first sentence ends in "…" arrives. It used to get lost.
 - A session or bot at work while Kuvo updates keeps its Kuvo tools. Before, until its turn ended it lost the Work Queue, the Vault and your integrations, and was given a bot's tools instead.

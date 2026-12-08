@@ -575,6 +575,12 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "composer5269-bot-notice", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_notice) },
     Screen { slug: "composer5381-bot-no-context", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_no_context) },
     // #949: a failed step, closed (one short line) and opened (all it said).
+    Screen { slug: "limit5631-today", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-draft1", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-draft2", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "from5631-waiting", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "failed5631-run", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "failed5631-run-open", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(failed_run_open) },
     Screen { slug: "conversation-failed-step", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "conversation-failed-step-open", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_fail_a", 1), ("msg_fail_b", 0)], search: None, walks: 0, attach: &[], panel: None },
     // #950: a subagent under its session, opened: its model and approval said, no choice; one that takes no messages.
@@ -4604,6 +4610,13 @@ fn stage_message_lines(stand_in: &StandIn) {
 }
 
 /// The messages from other agents in view, the longer one opened.
+/// The run of failed reads opened to each read and why it failed (#5631).
+fn failed_run_open(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(view) = workspace.conversation() {
+        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Group("failed-msg_run_a#1".to_owned()), cx));
+    }
+}
+
 fn agent_letters(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(view) = workspace.conversation() {
         view.update(cx, |view, cx| {
@@ -5336,6 +5349,60 @@ fn main() -> anyhow::Result<()> {
                 stand_in.add_message("ses_dark", serde_json::json!({ "type": "assistant", "id": "msg_limit_a", "time": { "created": NOW - 59_000., "completed": NOW - 58_000. }, "agent": "build", "finish": "error",
                     "content": [{ "type": "text", "text": "Added the sliding-window limiter keyed by API token. Next up is the integration test for burst traffic." }],
                     "error": { "name": "APIError", "data": { "message": "Claude usage limit reached. Your limit will reset at 5pm." } } }));
+            }
+            // #5631: a conversation at its agent's usage limit, three messages waiting (one from
+            // another agent), as today (`-today`) and in each draft; another agent's message for the
+            // next step; and failed reads one after another.
+            kuvo::entries::LIMIT_DRAFT.store(match screen.slug {
+                s if s.starts_with("limit5631-draft1") => 1,
+                s if s.starts_with("limit5631-draft2") => 2,
+                _ => 0,
+            }, std::sync::atomic::Ordering::Relaxed);
+            if screen.slug.starts_with("limit5631-") {
+                let resets = NOW + 2. * 3_600_000. + 18. * 60_000.;
+                let account = "Claude Code · Max";
+                let notice = "Usage Limit Reached\n\nYou have reached your current quota for this period. Your limit will reset in 2 hours, 18 minutes.";
+                let read = |id: &str, file: &str| serde_json::json!({ "type": "tool", "id": id, "name": "read", "state": { "status": "completed", "input": { "filePath": file }, "content": [{ "type": "text", "text": "…" }] } });
+                stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_lim_u", "time": { "created": NOW - 600_000. }, "text": "Move the settings page onto the dark mode tokens." }));
+                stand_in.add_message("ses_dark", serde_json::json!({ "type": "assistant", "id": "msg_lim_a", "time": { "created": NOW - 590_000., "completed": NOW - 560_000. }, "agent": "build", "finish": "stop",
+                    "metadata": { "kuvo": { "limitWords": [3], "stepGroups": [{ "key": "msg_lim_a#1", "parts": [1, 2], "line": "Read 2 files", "done": "Read 2 files" }] } },
+                    "content": [
+                        { "type": "text", "text": "Reading the theme files first." },
+                        read("t_lim1", "/Users/sam/Projects/website/src/theme/tokens.ts"),
+                        read("t_lim2", "/Users/sam/Projects/website/src/settings/Theme.tsx"),
+                        { "type": "text", "text": notice },
+                    ] }));
+                stand_in.add_message("ses_dark", serde_json::json!({ "type": "idle", "id": "msg_lim_i", "time": { "created": NOW - 559_000. }, "outcome": "failed", "line": "The turn didn’t finish", "tone": "danger",
+                    "metadata": { "kuvo": { "limit": { "scope": "plan", "resetsAt": resets as u64, "account": account } } } }));
+                stand_in.pause_queue("ses_dark", true);
+                stand_in.queue_line("ses_dark", Some("You've hit your limit. It resets at 14:41."));
+                stand_in.queue_limit("ses_dark", Some(serde_json::json!({ "since": NOW - 559_000., "resetsAt": resets, "goesOn": "reset", "scope": "plan", "account": account })));
+                stand_in.set_queue("ses_dark", vec![
+                    serde_json::json!({ "id": "msg_lim_w1", "words": "Keep the old colors behind a setting for a week", "files": [], "from": null, "on": "box", "delivery": "queue", "held": false, "shownIn": "composer" }),
+                    serde_json::json!({ "id": "msg_lim_w2", "words": "The design review moved to Thursday: the contrast check can wait until then.", "files": [], "from": "Mira", "fromSession": "ses_signup", "on": "box", "delivery": "queue", "held": false, "shownIn": "composer" }),
+                    serde_json::json!({ "id": "msg_lim_w3", "words": "And check the toggle on the iPad width too", "files": [], "from": null, "on": "box", "delivery": "queue", "held": false, "shownIn": "composer" }),
+                ]);
+            }
+            if screen.slug.starts_with("from5631-") {
+                stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_from_u", "time": { "created": NOW - 60_000. }, "text": "Wait for the build, then check the toggle." }));
+                stand_in.add_message("ses_dark", serde_json::json!({ "type": "assistant", "id": "msg_from_a", "time": { "created": NOW - 59_000., "completed": NOW - 58_000. }, "agent": "build", "finish": "stop",
+                    "content": [{ "type": "text", "text": "The build passed; checking the toggle now." }] }));
+                stand_in.set_queue("ses_dark", vec![
+                    serde_json::json!({ "id": "msg_from_w", "words": "Heads up: I'm changing the same Theme.tsx in my session. Leave the toggle's markup to me and do only the tokens.", "files": [], "from": "Kuvo Foreman", "fromSession": "ses_signup", "on": "engine", "delivery": "steer", "held": false, "shownIn": "conversation" }),
+                ]);
+            }
+            if screen.slug.starts_with("failed5631-") {
+                let failed = |id: &str, file: &str| serde_json::json!({ "type": "tool", "id": id, "name": "read", "state": { "status": "error", "input": { "filePath": file }, "error": { "type": "tool", "message": "Tool execution failed" } },
+                    "failure": { "line": "Read 1 file · failed", "reason": "failed", "error": "Tool execution failed: the file is outside the folders this session may read." } });
+                let files = ["src/theme/tokens.ts", "src/theme/dark.ts", "src/settings/Theme.tsx", "src/settings/Page.tsx", "src/ui/Toggle.tsx", "src/ui/colors.ts"];
+                let mut content = vec![serde_json::json!({ "type": "text", "text": "Reading the theme and settings files." })];
+                content.extend(files.iter().enumerate().map(|(n, file)| failed(&format!("t_run{n}"), &format!("/Users/sam/Projects/website/{file}"))));
+                content.push(serde_json::json!({ "type": "text", "text": "None of these could be read; I'll ask for access to the folder." }));
+                stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_run_u", "time": { "created": NOW - 60_000. }, "text": "Move the settings page onto the dark mode tokens." }));
+                stand_in.add_message("ses_dark", serde_json::json!({ "type": "assistant", "id": "msg_run_a", "time": { "created": NOW - 59_000., "completed": NOW - 50_000. }, "agent": "build", "finish": "stop",
+                    "metadata": { "kuvo": { "stepGroups": [{ "key": "msg_run_a#1", "parts": [1, 2, 3, 4, 5, 6], "line": "Read 6 files", "done": "Read 6 files",
+                        "failed": [{ "key": "msg_run_a#1", "line": "Read 6 files", "parts": [1, 2, 3, 4, 5, 6] }] }] } },
+                    "content": content }));
             }
             if screen.slug.starts_with("conversation-failed-step") {
                 let refused = "Blocked: sleep 240 followed by: cd /Users/sam/Projects/website scripts/build.sh status tail -3 /private/tmp/claude-501/-Users-sam-Projects-website/28e29ba5/tasks/bcj6wfy9b.output. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.";

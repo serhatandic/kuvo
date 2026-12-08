@@ -1091,7 +1091,7 @@ impl ConversationView {
                 files: outgoing.files.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned())).collect(),
                 from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0, attached: Vec::new(), attachments: None, delivery_line: None,
                 // (Listed by no box yet: offered by `old_offered`, left to move, #5637.)
-                actions: None, shown_in: None,
+                actions: None, shown_in: None, from_session: None,
             })
             .collect()
     }
@@ -1123,9 +1123,21 @@ impl ConversationView {
                 None => Some(Entry::outgoing(outgoing, running && outgoing.taken && outgoing.at_box == AtBox::Unseen && !outgoing.is_for_queue(), None)),
             })
             .collect();
+        let elsewhere = |item: &&Item| self.for_next_step(item) && !present.contains(item.id.as_str()) && !mine.iter().any(|outgoing| outgoing.id == item.id);
+        // Another agent's, for its next step: drawn as every message from another agent is, from
+        // it (#5631), never as if you wrote it.
+        drawn.extend(self.queued().iter().filter(elsewhere).filter_map(|item| {
+            let from = item.from.as_deref().filter(|_| !item.is_yours() && item.from.as_deref() != Some("Wake-up"))?;
+            let session = item.from_session.clone().unwrap_or_default();
+            let row = serde_json::json!({ "type": "user", "id": item.id, "time": { "created": self.now() }, "text": item.words,
+                "metadata": { "kuvo": { "parts": { "words": item.words, "mail": { "name": from, "session": session } } } } });
+            let message: kuvo_box::messages::Message = serde_json::from_value(row).ok()?;
+            Some((Entry::Message(Box::new(message)), if running { u64::MAX - 2 } else { u64::MAX }))
+        }));
         // For its next step from elsewhere (another device, a Steer from the queue): here too.
         drawn.extend(self.queued().iter()
-            .filter(|item| self.for_next_step(item) && !present.contains(item.id.as_str()) && !mine.iter().any(|outgoing| outgoing.id == item.id))
+            .filter(elsewhere)
+            .filter(|item| item.is_yours() || item.from.as_deref() == Some("Wake-up"))
             .map(|item| {
                 // (Its pictures as pictures, where its box says where they are; the rest by name.)
                 let pictures = kuvo_box::pictures::of_queued(&item.id, &item.attached);
@@ -2446,6 +2458,40 @@ impl ConversationView {
             },
             None => kuvo_box::queue::Offered::default(),
         };
+        // Held at a usage limit (#5631), as the draft picked says it over what waits.
+        let draft = crate::entries::LIMIT_DRAFT.load(std::sync::atomic::Ordering::Relaxed);
+        let limit = self.queue.limit.clone().filter(|_| draft != 0);
+        let send_all = kuvo_box::queue::Action { id: "resume".into(), title: "Send All Now".into(), tooltip: Some("Send the waiting messages now, one after another".into()) };
+        let bar = match &limit {
+            Some(limit) if draft == 1 => {
+                let when = |at: Option<f64>| at.map(crate::time::clock);
+                let whose = limit.account.as_ref().map_or_else(String::new, |account| format!(" ({account})"));
+                let line = match limit.goes_on.as_str() {
+                    "reset" => format!("Waits for the usage limit{whose} · goes on at {}", when(limit.resets_at).unwrap_or_default()),
+                    "check" => format!("Waits for the usage limit{whose} · tries again at {}", when(limit.check_at).unwrap_or_default()),
+                    _ => format!("Waits for the usage limit{whose} · goes on when you send"),
+                };
+                kuvo_box::queue::Offered { line: Some(line), go: Some(send_all.clone()), menu: Vec::new() }
+            }
+            _ => bar,
+        };
+        let header = limit.as_ref().filter(|_| draft == 2).map(|limit| {
+            let at = limit.resets_at.or(limit.check_at);
+            let right = match (limit.goes_on.as_str(), at) {
+                ("reset", Some(at)) => format!("Resets at {} · in {}", crate::time::clock(at), crate::time::until(at, self.now())),
+                ("check", Some(at)) => format!("Tries again at {}", crate::time::clock(at)),
+                _ => "Goes on when you send".to_owned(),
+            };
+            div().debug_selector(|| "queue-limit".into()).flex().items_center().gap(space::S1_5).px(space::S2).py(space::S1)
+                .text_ui(TypeSize::Caption)
+                .child(Icon::new(IconName::Clock).size(IconSize::Nav).color(c.text_muted))
+                .child(div().medium().text_color(c.text_muted).child("Usage limit"))
+                .children(limit.account.clone().map(|account| div().min_w_0().truncate().text_color(c.text_faint).child(format!("· {account}"))))
+                .child(div().flex_1())
+                .child(div().flex_none().text_color(c.text_faint).child(right))
+                .child(Button::new("queue-send-all", send_all.title.clone()).ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.resume_queue(cx))))
+        });
+        let hide_line = limit.is_some();
         let can_drag = self.queue_move_pending.is_none() && items.iter().filter(|item| item.can_reorder()).take(2).count() == 2;
         let mut previous_slots = HashMap::new();
         let change = self.queue_drag.as_ref().or(self.queue_move_pending.as_ref());
@@ -2632,7 +2678,8 @@ impl ConversationView {
                 .bg(c.surface.blend(c.sunken.opacity(0.45)))
                 .border_1()
                 .border_color(c.border)
-                .children((bar.line.is_some() || bar.go.is_some()).then(|| {
+                .children(header)
+                .children((header_free(draft, &limit) && (bar.line.is_some() || bar.go.is_some())).then(|| {
                     div().flex().items_center().justify_between().px(space::S2)
                         .text_ui(TypeSize::Caption).text_color(c.text_muted)
                         .children(bar.line.clone())
@@ -2640,7 +2687,7 @@ impl ConversationView {
                             Button::new("queue-resume", go.title).ghost().size(ButtonSize::Small).when_some(go.tooltip, |button, tooltip| button.tooltip(tooltip)).on_click(cx.listener(|this, _, _, cx| this.resume_queue(cx))),
                         )))
                 }))
-                .children(self.queue.line.clone().map(|line| div().debug_selector(|| "queue-line".into()).px(space::S2).pb(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted).child(line)))
+                .children(self.queue.line.clone().filter(|_| !hide_line).map(|line| div().debug_selector(|| "queue-line".into()).px(space::S2).pb(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted).child(line)))
                 .child(div().id("queue-rows").max_h(px(QUEUE_ROW_HEIGHT * 4.)).overflow_y_scroll().track_scroll(&self.queue_scroll)
                     .on_drag_move(cx.listener(Self::drag_over_queue))
                     .on_drop(cx.listener(|this, drag: &QueueDrag, window, cx| {
@@ -2657,6 +2704,11 @@ impl ConversationView {
                 .into_any_element(),
         )
     }
+}
+
+/// Whether the queue's own bar shows: not under the second draft's header (#5631).
+fn header_free(draft: u8, limit: &Option<kuvo_box::queue::Limit>) -> bool {
+    !(draft == 2 && limit.is_some())
 }
 
 /// What's offered on a waiting message where its box doesn't say: COMPAT: a box before #5616;

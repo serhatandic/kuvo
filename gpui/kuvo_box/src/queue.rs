@@ -27,6 +27,39 @@ pub struct Queue {
     /// paused queue's line and Resume); none from a box before.
     #[serde(default)]
     pub bar: Option<ByState>,
+    /// Held at its agent's usage limit, as its box says it (#5631); none where it isn't, or from a
+    /// box before, which says it only in `line`.
+    #[serde(default)]
+    pub limit: Option<Limit>,
+    /// What waited at a limit and wasn't sent by itself when it reset, and why (#5631); none
+    /// otherwise.
+    #[serde(default, rename = "waitsForYou")]
+    pub waits_for_you: Option<WaitsForYou>,
+}
+
+/// A usage limit a conversation's queue is held at: since when, its reset (or, where none is
+/// known, when its box looks again), how it goes on (`reset`, `check`: by itself; `you`: once
+/// you send), whose limit (`plan`, or one `model`'s) and the account its box names.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Limit {
+    #[serde(default)]
+    pub since: Option<f64>,
+    #[serde(default)]
+    pub resets_at: Option<f64>,
+    #[serde(default)]
+    pub check_at: Option<f64>,
+    pub goes_on: String,
+    pub scope: String,
+    #[serde(default)]
+    pub account: Option<String>,
+}
+
+/// Why what waited isn't sent by itself: its conversation's `folder` is gone, or it's `old`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct WaitsForYou {
+    pub reason: String,
+    pub since: f64,
 }
 
 /// One action, as its box words it (#5616): which it is (`steer`, `now`, `edit`, `remove`,
@@ -103,6 +136,10 @@ pub struct Item {
     /// conversation, for the agent's next step); none from a box before.
     #[serde(default, rename = "shownIn")]
     pub shown_in: Option<String>,
+    /// The conversation another agent's message came from, by its address (#5631); none for
+    /// yours, a wake-up's, or from a box before.
+    #[serde(default, rename = "fromSession")]
+    pub from_session: Option<String>,
 }
 
 impl Item {

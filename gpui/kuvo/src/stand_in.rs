@@ -222,6 +222,8 @@ struct State {
     paused: HashSet<String>,
     /// Why each session's queue waits, as its box says it (an engine being updated).
     queue_lines: HashMap<String, String>,
+    /// The usage limit each queue is held at, as a box from #5631 says it.
+    queue_limits: HashMap<String, Value>,
     /// What each session's queue says over it in each state (`bar`), as a box from #5616 says it.
     queue_bars: HashMap<String, Value>,
     /// Steer and Send Now as each was asked (`steer <id>`, `now <id>`), in order.
@@ -2317,6 +2319,16 @@ impl StandIn {
         state.told(session, Followed::Queue);
     }
 
+    /// The usage limit `session`'s queue is held at (`limit`, #5631), or none.
+    pub fn queue_limit(&self, session: &str, limit: Option<Value>) {
+        let mut state = self.state();
+        match limit {
+            Some(limit) => state.queue_limits.insert(session.to_owned(), limit),
+            None => state.queue_limits.remove(session),
+        };
+        state.told(session, Followed::Queue);
+    }
+
     /// Why `session`'s queue waits, as its box says it (its engine being updated), or none.
     pub fn queue_line(&self, session: &str, line: Option<&str>) {
         let mut state = self.state();
@@ -2908,6 +2920,9 @@ impl State {
         }
         if let Some(bar) = self.queue_bars.get(session) {
             said["bar"] = bar.clone();
+        }
+        if let Some(limit) = self.queue_limits.get(session) {
+            said["limit"] = limit.clone();
         }
         if let Some(line) = self.delivery_line(session) {
             said["deliveryLine"] = json!(line);
