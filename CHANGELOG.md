@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A notification whose first sentence ends in "…" arrives. It used to get lost.
 - Asking a computer that has only just started for something (a conversation's outputs, a search) is answered, instead of waiting 20 seconds and then showing only this computer's.
 - Moving a conversation to a computer that has only just started waits for its coding agents to be ready, instead of being refused with "The engine on … isn’t running".
 - A computer whose Work Queue stopped changing (changes made there were confirmed but never showed, and new items couldn't be opened) catches up again on its own once the main computer has this version, even while it still runs the one before. The main computer no longer starts its count of changes over while it keeps the queue, which is what left the others behind.
