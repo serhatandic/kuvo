@@ -55,11 +55,18 @@ pub(crate) fn item(row: &mut Value) {
 /// nothing else (`line`), and offers Resume, while nothing runs.
 pub(crate) fn bar(shown: &mut Value) {
     let mut idle = json!({});
+    // (Held at a usage limit, or waiting for you after one: what waits goes before the limit
+    // resets, #5631.)
+    let limited = shown["limit"].is_object() || shown["waitsForYou"].is_object();
     if shown["paused"] == true {
         if shown["line"].is_null() {
             idle["line"] = json!("Queue paused");
         }
-        idle["go"] = action("resume", "Resume", Some("Send the waiting messages, one after another"));
+        idle["go"] = if limited {
+            action("resume", "Send All Now", Some("Send the waiting messages now, one after another"))
+        } else {
+            action("resume", "Resume", Some("Send the waiting messages, one after another"))
+        };
     }
     shown["bar"] = json!({ "running": {}, "idle": idle });
 }
@@ -116,6 +123,10 @@ mod tests {
         let mut limited = json!({ "paused": true, "held": [], "line": "Waiting for the limit." });
         super::bar(&mut limited);
         assert!(limited["bar"]["idle"]["line"].is_null());
+        // (At a usage limit, all of them go now.)
+        let mut held = json!({ "paused": true, "held": [], "line": "Waiting for the limit.", "limit": { "goesOn": "reset" } });
+        super::bar(&mut held);
+        assert_eq!((&held["bar"]["idle"]["go"]["id"], &held["bar"]["idle"]["go"]["title"]), (&json!("resume"), &json!("Send All Now")));
         let mut going = json!({ "paused": false, "held": [] });
         super::bar(&mut going);
         assert_eq!(going["bar"], json!({ "running": {}, "idle": {} }));

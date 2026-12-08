@@ -57,9 +57,11 @@ pub enum Entry {
     /// the box's words, and whether it's said as a failure (`danger`). A finished turn shows
     /// nothing there (the user, 11-17: no "Worked for" line).
     TurnEnd { id: String, line: String, danger: bool },
-    /// A turn that ended at its agent's usage limit, as its box marks it (#5631): when it resets,
-    /// the account, and the agent's own words of it, which the row opens to.
-    Limit { id: String, resets_at: Option<u64>, account: Option<String>, words: Option<String> },
+    /// A turn that ended at its agent's usage limit, as its box words it (#5631): its title, the
+    /// account, how it goes on (`detail`: while its conversation is held, as its queue says it, if
+    /// it's the newest, `live`; else once it went on, `past`), and the agent's own words of it,
+    /// which the row opens to.
+    Limit { id: String, title: String, account: Option<String>, detail: Option<String>, past: Option<String>, live: bool, words: Option<String> },
     /// One of the box's notes that woke the agent and has no card (a late answer of yours, or an older
     /// box's word that a session was still working), or what it had left running, which ended and began
     /// a turn: its `line`, in the box's words, a line of what happened. The agent's turn after it is a
@@ -178,18 +180,15 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
         }
         None => Vec::new(),
     };
-    let draft = LIMIT_DRAFT.load(std::sync::atomic::Ordering::Relaxed);
-    // (The agent's words that only said it reached its limit: the limit's row says them.)
+    // (The agent's words that only said it reached its limit: the limit's row opens to them.)
     let mut limit_words: Option<String> = None;
     for message in std::mem::take(&mut conversation.messages) {
         let revision = conversation.revision(message.id());
         let begins = std::mem::replace(&mut over, matches!(message, Message::Idle { .. }));
         if let Message::Assistant(mut step) = message {
-            if draft != 0 {
-                for n in step.limit_words() {
-                    if let Some(Content::Text(text)) = step.content.get_mut(n) {
-                        limit_words = Some(std::mem::take(text));
-                    }
+            for n in step.limit_words() {
+                if let Some(Content::Text(text)) = step.content.get_mut(n) {
+                    limit_words = Some(std::mem::take(text));
                 }
             }
             let here: Vec<_> = plans.iter().filter(|plan| plan.at == step.id).cloned().collect();
@@ -218,12 +217,14 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
                 summarizing = (raw["status"].as_str() == Some("running")).then(|| raw["workingTitle"].as_str().unwrap_or_default().to_owned());
                 Some(Entry::Message(Box::new(message)))
             }
-            Message::Idle { id, end: Some(end), .. } if draft != 0 && end.limit.is_some() => {
+            // Its usage limit, in its box's words (a try that ended there again says nothing more).
+            // COMPAT: a box before #5631 says none: the turn's end shows as before.
+            Message::Idle { id, end: Some(end), .. } if end.limit.as_ref().is_some_and(|limit| limit.again || limit.said.is_some()) => {
                 summarizing = None;
-                let limit = end.limit.clone().expect("a limit, above");
                 let words = limit_words.take();
-                // (A try that ended at the limit again says nothing more.)
-                (!limit.again).then(|| Entry::Limit { id: id.clone(), resets_at: limit.resets_at, account: limit.account.clone(), words })
+                end.limit.as_ref().and_then(|limit| limit.said.as_ref()).filter(|_| !end.limit.as_ref().is_some_and(|limit| limit.again)).map(|said| Entry::Limit {
+                    id: id.clone(), title: said.title.clone(), account: said.account.clone(), detail: said.past.clone(), past: said.past.clone(), live: said.live, words,
+                })
             }
             Message::Idle { id, outcome, end, .. } => {
                 summarizing = None;
@@ -526,7 +527,7 @@ pub fn render(
             from_agents(key, &sent_letters(step, *part), step.time.created, open, toggle, around, &sel, looks, cx)
         }
         Entry::TurnEnd { line, danger, .. } => turn_end(line, *danger, cx),
-        Entry::Limit { id, resets_at, account, words } => limit_row(id, *resets_at, account.as_deref(), words.as_deref(), open, toggle, cx),
+        Entry::Limit { id, title, account, detail, words, .. } => limit_row(id, title, account.as_deref(), detail.as_deref(), words.as_deref(), open, toggle, cx),
         Entry::Note { id, line } => note_line(id, line, cx),
         Entry::Working { title } => working(title, cx),
         Entry::Plan { key, plan } => {
@@ -2589,42 +2590,40 @@ fn old_turn_end(outcome: &str) -> Option<(&'static str, bool)> {
     }
 }
 
-/// Which draft of #5631 a limit is drawn in (0: as before; 1: a quiet line where the turn ended;
-/// 2: a step's row that opens to the agent's words). Set only by the shots.
-pub static LIMIT_DRAFT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-/// A turn that ended at its agent's usage limit, as the draft picked draws it.
-fn limit_row(id: &str, resets_at: Option<u64>, account: Option<&str>, words: Option<&str>, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, cx: &App) -> AnyElement {
+/// A turn that ended at its agent's usage limit (#5631), as a step's row: its title, the account
+/// (which shortens first in a narrow window), and how it goes on, never cut; it opens to the
+/// agent's own words, where it said any.
+#[allow(clippy::too_many_arguments)]
+fn limit_row(id: &str, title: &str, account: Option<&str>, detail: Option<&str>, words: Option<&str>, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    let at = resets_at.map(|at| crate::time::clock(at as f64));
-    if LIMIT_DRAFT.load(std::sync::atomic::Ordering::Relaxed) == 1 {
-        let line = match &at {
-            Some(at) => format!("Paused at the usage limit · goes on at {at}"),
-            None => "Paused at the usage limit".to_owned(),
-        };
-        return div().flex().justify_center().items_center().gap(space::S1_5).text_ui(TypeSize::Caption).text_color(c.text_faint)
-            .child(Icon::new(IconName::Clock).size(IconSize::XSmall).color(c.text_faint))
-            .child(line)
-            .into_any_element();
-    }
     let fold = Fold::Group(format!("limit-{id}"));
     let opened = open.contains(&fold);
-    let detail = [account.map(str::to_owned), at.map(|at| format!("resets at {at}"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-    let mut row = TextRow::truncated(SharedString::from(format!("limit-{id}")), SharedString::from("Usage limit reached"))
-        .hug()
+    let selector = format!("limit-{id}");
+    let line = div()
+        .id(SharedString::from(format!("limit-{id}")))
+        .debug_selector(move || selector)
+        .flex()
+        .items_center()
         .gap(space::S1_5)
-        .text_size(TypeSize::Small)
-        .text_color(c.text_muted)
-        .leading_slot(px(16.), Icon::new(IconName::Clock).size(IconSize::Nav).color(c.text_faint).into_any_element());
-    if !detail.is_empty() {
-        row = row.extra(format!("· {detail}"), Some(c.text_faint));
-    }
-    let toggle_fold = fold.clone();
-    let line = row
-        .trailing(Icon::new(if opened { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Nav).color(c.text_faint))
-        .into_div(cx)
-        .cursor_pointer()
-        .on_click(move |_, _, cx| toggle(toggle_fold.clone(), cx));
+        .min_w_0()
+        .text_ui(TypeSize::Small)
+        .child(div().flex_none().w(px(16.)).flex().justify_center().child(Icon::new(IconName::Clock).size(IconSize::Nav).color(c.text_faint)))
+        .child(
+            // (A narrow window shortens the plan's name first, never what happens next.)
+            div()
+                .flex()
+                .items_center()
+                .gap(space::S1)
+                .min_w_0()
+                .child(div().flex_none().text_color(c.text_muted).child(title.to_owned()))
+                .children(account.map(|account| div().min_w_0().truncate().text_color(c.text_faint).child(format!("· {account}"))))
+                .children(detail.map(|detail| div().flex_none().text_color(c.text_faint).child(format!("· {detail}")))),
+        )
+        .children(words.map(|_| div().flex_none().child(Icon::new(if opened { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Nav).color(c.text_faint))))
+        .when(words.is_some(), |line| {
+            let toggle_fold = fold.clone();
+            line.cursor_pointer().hover(|s| s.opacity(0.8)).on_click(move |_, _, cx| toggle(toggle_fold.clone(), cx))
+        });
     div().w_full().min_w_0().flex().flex_col().gap(GAP).child(line)
         .children(opened.then(|| words.map(|words| div().ml(px(7.)).pl(space::S3).border_l_1().border_color(c.border).text_ui(TypeSize::Small).text_color(c.text_muted).child(words.to_owned()))).flatten())
         .into_any_element()

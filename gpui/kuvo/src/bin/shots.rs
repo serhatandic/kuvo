@@ -575,9 +575,16 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "composer5269-bot-notice", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_notice) },
     Screen { slug: "composer5381-bot-no-context", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_no_context) },
     // #949: a failed step, closed (one short line) and opened (all it said).
-    Screen { slug: "limit5631-today", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "limit5631-draft1", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "limit5631-draft2", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // #5631: a conversation at its agent's usage limit: three waiting (one from another agent), none
+    // waiting, waiting for you (an account that can cost money; a gone folder), after it went on, a
+    // narrow window, and the row opened to the agent's own words.
+    Screen { slug: "limit5631-waiting", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-alone", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-you", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-folder", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-went", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-narrow", width: 600., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "limit5631-opened", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(limit_opened) },
     Screen { slug: "from5631-waiting", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "failed5631-run", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "failed5631-run-open", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(failed_run_open) },
@@ -4610,6 +4617,13 @@ fn stage_message_lines(stand_in: &StandIn) {
 }
 
 /// The messages from other agents in view, the longer one opened.
+/// The usage limit's row opened to the agent's own words (#5631).
+fn limit_opened(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(view) = workspace.conversation() {
+        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Group("limit-msg_lim_i".to_owned()), cx));
+    }
+}
+
 /// The run of failed reads opened to each read and why it failed (#5631).
 fn failed_run_open(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(view) = workspace.conversation() {
@@ -5353,35 +5367,8 @@ fn main() -> anyhow::Result<()> {
             // #5631: a conversation at its agent's usage limit, three messages waiting (one from
             // another agent), as today (`-today`) and in each draft; another agent's message for the
             // next step; and failed reads one after another.
-            kuvo::entries::LIMIT_DRAFT.store(match screen.slug {
-                s if s.starts_with("limit5631-draft1") => 1,
-                s if s.starts_with("limit5631-draft2") => 2,
-                _ => 0,
-            }, std::sync::atomic::Ordering::Relaxed);
-            if screen.slug.starts_with("limit5631-") {
-                let resets = NOW + 2. * 3_600_000. + 18. * 60_000.;
-                let account = "Claude Code · Max";
-                let notice = "Usage Limit Reached\n\nYou have reached your current quota for this period. Your limit will reset in 2 hours, 18 minutes.";
-                let read = |id: &str, file: &str| serde_json::json!({ "type": "tool", "id": id, "name": "read", "state": { "status": "completed", "input": { "filePath": file }, "content": [{ "type": "text", "text": "…" }] } });
-                stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_lim_u", "time": { "created": NOW - 600_000. }, "text": "Move the settings page onto the dark mode tokens." }));
-                stand_in.add_message("ses_dark", serde_json::json!({ "type": "assistant", "id": "msg_lim_a", "time": { "created": NOW - 590_000., "completed": NOW - 560_000. }, "agent": "build", "finish": "stop",
-                    "metadata": { "kuvo": { "limitWords": [3], "stepGroups": [{ "key": "msg_lim_a#1", "parts": [1, 2], "line": "Read 2 files", "done": "Read 2 files" }] } },
-                    "content": [
-                        { "type": "text", "text": "Reading the theme files first." },
-                        read("t_lim1", "/Users/sam/Projects/website/src/theme/tokens.ts"),
-                        read("t_lim2", "/Users/sam/Projects/website/src/settings/Theme.tsx"),
-                        { "type": "text", "text": notice },
-                    ] }));
-                stand_in.add_message("ses_dark", serde_json::json!({ "type": "idle", "id": "msg_lim_i", "time": { "created": NOW - 559_000. }, "outcome": "failed", "line": "The turn didn’t finish", "tone": "danger",
-                    "metadata": { "kuvo": { "limit": { "scope": "plan", "resetsAt": resets as u64, "account": account } } } }));
-                stand_in.pause_queue("ses_dark", true);
-                stand_in.queue_line("ses_dark", Some("You've hit your limit. It resets at 14:41."));
-                stand_in.queue_limit("ses_dark", Some(serde_json::json!({ "since": NOW - 559_000., "resetsAt": resets, "goesOn": "reset", "scope": "plan", "account": account })));
-                stand_in.set_queue("ses_dark", vec![
-                    serde_json::json!({ "id": "msg_lim_w1", "words": "Keep the old colors behind a setting for a week", "files": [], "from": null, "on": "box", "delivery": "queue", "held": false, "shownIn": "composer" }),
-                    serde_json::json!({ "id": "msg_lim_w2", "words": "The design review moved to Thursday: the contrast check can wait until then.", "files": [], "from": "Mira", "fromSession": "ses_signup", "on": "box", "delivery": "queue", "held": false, "shownIn": "composer" }),
-                    serde_json::json!({ "id": "msg_lim_w3", "words": "And check the toggle on the iPad width too", "files": [], "from": null, "on": "box", "delivery": "queue", "held": false, "shownIn": "composer" }),
-                ]);
+            if let Some(state) = screen.slug.strip_prefix("limit5631-") {
+                stand_in.usage_limit("ses_dark", state, NOW);
             }
             if screen.slug.starts_with("from5631-") {
                 stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_from_u", "time": { "created": NOW - 60_000. }, "text": "Wait for the build, then check the toggle." }));

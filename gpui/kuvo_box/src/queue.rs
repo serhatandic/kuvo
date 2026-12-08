@@ -53,6 +53,33 @@ pub struct Limit {
     pub scope: String,
     #[serde(default)]
     pub account: Option<String>,
+    /// Its words, as its box says them; none from a box before them.
+    #[serde(default)]
+    pub said: Option<LimitSaid>,
+}
+
+/// A held conversation's words, as its box says them (#5631), for a client to put in place: over
+/// what waits, its `title`, the `account`, its `status` and `countdown` (by the minute), and a
+/// `note` where it waits for you; in the conversation, what its newest limit end says meanwhile
+/// (`row`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct LimitSaid {
+    pub title: String,
+    #[serde(default)]
+    pub account: Option<String>,
+    pub row: String,
+    pub status: String,
+    #[serde(default)]
+    pub countdown: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+impl Queue {
+    /// The words of the limit it's held at, or of what waits for you since; none otherwise.
+    pub fn limit_said(&self) -> Option<&LimitSaid> {
+        self.limit.as_ref().and_then(|limit| limit.said.as_ref()).or_else(|| self.waits_for_you.as_ref().and_then(|wait| wait.said.as_ref()))
+    }
 }
 
 /// Why what waited isn't sent by itself: its conversation's `folder` is gone, or it's `old`.
@@ -60,6 +87,8 @@ pub struct Limit {
 pub struct WaitsForYou {
     pub reason: String,
     pub since: f64,
+    #[serde(default)]
+    pub said: Option<LimitSaid>,
 }
 
 /// One action, as its box words it (#5616): which it is (`steer`, `now`, `edit`, `remove`,

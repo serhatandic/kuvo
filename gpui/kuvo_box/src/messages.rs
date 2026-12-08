@@ -245,9 +245,22 @@ pub struct LimitEnd {
     pub resets_at: Option<u64>,
     #[serde(default)]
     pub again: bool,
-    /// The account or plan, where its box names it.
+    /// Its words, as its box says them (none from a box before them, and on a try again): its
+    /// title, the account, what it says once it went on (`past`), and whether it's the newest,
+    /// which says what its conversation's queue says while it's held (`live`).
+    #[serde(default)]
+    pub said: Option<LimitEndSaid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct LimitEndSaid {
+    pub title: String,
     #[serde(default)]
     pub account: Option<String>,
+    #[serde(default)]
+    pub past: Option<String>,
+    #[serde(default)]
+    pub live: bool,
 }
 
 /// How a step that stopped with an error says so, in its box's words (`kuvo.stopped`).

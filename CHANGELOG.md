@@ -11,6 +11,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When the limit doesn't say when it resets, Kuvo tries again after a quarter of an hour, then less and less often. It never tries by itself on an account that could cost money.
 - Antigravity reaching its limit partway through a turn now stops it at the limit, as it does at a turn's start. Before, its notice showed as an answer.
 - A message from another agent that's waiting for the agent's next step shows who it's from, as other agents' messages do. Before, it looked like one you wrote.
+- A conversation stopped at its usage limit says so in one line, such as "Usage limit reached · Claude Code · Max · goes on at 15:11", that opens to the agent's own words. Over what waits, the same line counts down ("Goes on at 15:11 · in 2 h 18 min") beside Send All Now. When Kuvo won't go on by itself, it says it waits for you and why, and once it went on, the line says "went on".
+- A conversation stopped at its usage limit with nothing waiting now goes on by itself when the limit resets.
 - Failed steps of one kind in a row show as one line, such as "Read 6 files · failed", that opens to each step and why it failed.
 
 - A notification whose first sentence ends in "…" arrives. It used to get lost.
