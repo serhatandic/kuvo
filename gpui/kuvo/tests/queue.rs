@@ -363,6 +363,8 @@ fn open_items_without_a_label_have_a_row_of_their_own(cx: &mut TestAppContext) {
     let asked = |stand_in: &StandIn| stand_in.seen_at("GET", "kuvo/work-queue").last().map(|seen| seen.path.clone()).unwrap_or_default();
     click(cx, "label-none");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::List(Scope::NoLabel));
+    let title = _workspace.read_with(cx, |workspace, cx| workspace.title(cx).0.map(|title| title.to_string()));
+    assert_eq!(title.as_deref(), Some("No Label"), "the title names it");
     assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&labels=none");
     let listed = said(&stand_in, "kuvo/work-queue?owner=all&counts=1&rows=100&labels=none");
     let ids: Vec<String> = listed["items"].as_array().unwrap().iter().map(|item| item["id"].as_str().unwrap().to_owned()).collect();
