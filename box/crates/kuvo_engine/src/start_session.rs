@@ -499,6 +499,14 @@ async fn create_as(
         }
     };
     let agents = agents.expect("the coding agents, checked");
+    // The skills its starter picked for the task, as its agent knows them: each one on this
+    // computer, or nothing is started.
+    let provider = model
+        .as_ref()
+        .and_then(|model| model["providerID"].as_str())
+        .and_then(|provider| provider.split('@').next())
+        .unwrap_or_default();
+    let skills = named_skills(&engine.home, given.get("skills"), provider, name).map_err(bad)?;
 
     let created_tree = if flag("worktree") && side.is_none() {
         let under = under
@@ -657,7 +665,12 @@ async fn create_as(
     if let Some(note) = model_note {
         answer["model"] = json!(note);
     }
-    if let Some(task) = task {
+    let task = task.map(|task| match skills.as_slice() {
+        [] => task.to_owned(),
+        [one] => format!("{task}\n\nUse this skill for this task: {one}."),
+        many => format!("{task}\n\nUse these skills for this task: {}.", many.join(", ")),
+    });
+    if let Some(task) = task.as_deref() {
         let given_wake = given.get("wake").unwrap_or(&Value::Null);
         let requested = match (remote, parent.as_ref()) {
             // (A lead elsewhere that waits hears both, unless it says.)
@@ -891,6 +904,52 @@ pub const SIDE: &str = "kuvo.side";
 /// What a side chat is told in its own instructions: the conversation it's beside (`title`, at
 /// `address`), that it reads it as it is now with read_conversation, and that its answers stay on
 /// the side.
+/// The skills a start names (`skills`: names from Marketplace, or as Claude Code lists them),
+/// each by the name the new session's agent (`provider`'s) knows it by: Claude Code's are in
+/// Kuvo's plugin (`kuvo-code:<name>`), every other agent's by their own name. One that isn't on
+/// this computer (`computer`) is refused, with the list of what is.
+fn named_skills(
+    home: &Path,
+    given: Option<&Value>,
+    provider: &str,
+    computer: &str,
+) -> Result<Vec<String>, String> {
+    let names: Vec<&str> = match given {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::String(one)) => vec![one.as_str()],
+        Some(Value::Array(list)) if list.len() <= 20 => list
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<_>>()
+            .ok_or("Name skills as a list of their names.")?,
+        Some(_) => return Err("Name up to 20 skills, as a list of their names.".into()),
+    };
+    let here = kuvo_store::skills::usable(home);
+    let mut known = Vec::new();
+    for name in names {
+        let name = name.trim();
+        let bare = name.strip_prefix("kuvo-code:").unwrap_or(name);
+        let Some(skill) = here.iter().find(|skill| skill.name == bare || skill.delivery == bare)
+        else {
+            return Err(if here.is_empty() {
+                format!("{computer} has no skills added in Marketplace.")
+            } else {
+                let list: Vec<&str> = here.iter().map(|skill| skill.name.as_str()).collect();
+                format!("There's no skill called {name} on {computer}. Skills there: {}.", list.join(", "))
+            });
+        };
+        let named = if provider == "claude-code" {
+            format!("kuvo-code:{}", skill.delivery)
+        } else {
+            skill.name.clone()
+        };
+        if !known.contains(&named) {
+            known.push(named);
+        }
+    }
+    Ok(known)
+}
+
 pub fn side_instructions(title: &str, address: &str) -> String {
     let named = if title.trim().is_empty() {
         format!("the conversation at address {address}")

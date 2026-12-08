@@ -173,9 +173,13 @@ pub(crate) fn kuvo_tool(call: &Call, known: &KnownTools) -> (String, Value) {
             );
         }
         "read" => {
+            let path = path(call);
+            if let Some(name) = path.as_ref().and_then(Value::as_str).and_then(crate::skills::read_skill) {
+                return ("skill".into(), json!({ "name": name, "path": path }));
+            }
             return (
                 "read".into(),
-                with(raw, [("path", path(call)), ("description", described)]),
+                with(raw, [("path", path), ("description", described)]),
             );
         }
         "edit" | "delete" | "move" => {

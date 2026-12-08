@@ -364,34 +364,7 @@ fn same_action(pattern: &str, action: &str) -> bool {
 }
 
 pub(crate) fn matches_glob(pattern: &str, name: &str) -> bool {
-    if pattern == "*" || pattern == name || pattern.strip_suffix(" *") == Some(name) {
-        return true;
-    }
-    let pattern = pattern.chars().collect::<Vec<_>>();
-    let name = name.chars().collect::<Vec<_>>();
-    let (mut pat, mut at) = (0, 0);
-    let mut backtrack = None;
-    while at < name.len() {
-        match pattern.get(pat) {
-            Some('*') => {
-                backtrack = Some((pat + 1, at));
-                pat += 1;
-            }
-            Some(ch) if *ch == '?' || *ch == name[at] => {
-                pat += 1;
-                at += 1;
-            }
-            _ => match &mut backtrack {
-                Some((after, used)) => {
-                    *used += 1;
-                    at = *used;
-                    pat = *after;
-                }
-                None => return false,
-            },
-        }
-    }
-    pattern[pat..].iter().all(|ch| *ch == '*')
+    kuvo_store::skills::matches_glob(pattern, name)
 }
 
 fn previously_allowed<'a>(

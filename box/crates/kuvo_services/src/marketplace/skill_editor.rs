@@ -460,6 +460,59 @@ impl Editor {
     }
 }
 
+/// How an older skill's sharing went.
+pub(super) enum Adoption {
+    /// In the shared library (or nothing left to share).
+    Shared,
+    /// These computers have a different skill by its name: this one keeps its own.
+    Different(Vec<String>),
+    /// Waiting for a computer or the main computer: tried again.
+    Later(Answer),
+    /// It can't be shared as it is.
+    Refused(Answer),
+}
+
+#[derive(Default)]
+struct NameAnswers {
+    taken: Vec<String>,
+    unchecked: Vec<String>,
+    away: Vec<String>,
+}
+
+impl NameAnswers {
+    fn words(&self, name: &str) -> String {
+        let unchecked: Vec<&str> =
+            self.unchecked.iter().chain(&self.away).map(String::as_str).collect();
+        if !self.taken.is_empty() {
+            format!("There’s a skill called {name} on {}.", self.taken.join(", "))
+        } else if !unchecked.is_empty() {
+            format!(
+                "Couldn’t check {}. Try again when those computers are available.",
+                unchecked.join(", ")
+            )
+        } else {
+            "This name is available.".into()
+        }
+    }
+}
+
+/// Names in a line: "Mini", "Mini and Studio", "Mini, Studio and Air".
+pub(super) fn listed(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// On an older skill's page, where other computers have a different one by its name.
+pub(super) fn different_words(name: &str, on: &[String]) -> String {
+    if on.is_empty() {
+        return format!("Another computer has a different {name}. Each computer keeps its own.");
+    }
+    format!("{} {} a different {name}. Each computer keeps its own.", listed(on), if on.len() == 1 { "has" } else { "have" })
+}
+
 fn words(answer: Answer) -> String {
     answer.1["message"]
         .as_str()
@@ -810,35 +863,62 @@ impl MarketplaceService {
         }
     }
 
-    /// First detail read imports an old Kuvo-created folder into the signed
-    /// installation library. The projector only marks a byte-identical folder;
-    /// it never moves or replaces an unmatched local copy.
+    /// An older skill in this computer's own skill folder, taken into the signed installation
+    /// library (`adopt_legacy`); refused with why it stays on this computer alone.
     pub(super) async fn adopt_legacy_skill(&self, name: &str) -> Checked<()> {
+        match self.adopt_legacy(name).await {
+            Adoption::Shared => Ok(()),
+            Adoption::Different(on) => Err(no(409, &different_words(name, &on))),
+            Adoption::Later(answer) | Adoption::Refused(answer) => Err(answer),
+        }
+    }
+
+    /// Every older skill in this computer's own skill folder (from before the shared library,
+    /// one from GitHub too), taken into the setup's library once, so it reaches every computer.
+    /// A shared one by the same name, or a removed one, is left as it is. True while one waits
+    /// for a computer (one away too: a different copy there would later share the name, and a
+    /// removal by name would take it too) or the main computer, to be tried again.
+    pub async fn share_legacy_skills(&self) -> bool {
+        let _ = self.refresh_installations().await;
+        let Ok(state) = self.read_state() else { return true };
+        let mut waiting = false;
+        for name in self.skills.skill_folders() {
+            if !valid_name(&name)
+                || !self.files_on_this_box(&name)
+                || state.skills.iter().any(|s| s.name == name)
+                || removal_for(&state, &name).is_some()
+            {
+                continue;
+            }
+            match self.adopt_legacy(&name).await {
+                Adoption::Later(_) => waiting = true,
+                Adoption::Shared | Adoption::Different(_) | Adoption::Refused(_) => {}
+            }
+        }
+        waiting
+    }
+
+    /// Imports an old Kuvo-created folder into the signed installation library, its GitHub
+    /// source kept. The projector only marks a byte-identical folder; it never moves or replaces
+    /// an unmatched local copy. Every computer must answer first: one away waits.
+    pub(super) async fn adopt_legacy(&self, name: &str) -> Adoption {
         if !valid_name(name) {
-            return Err(no(422, "This old skill has an unsupported folder name."));
+            return Adoption::Refused(no(422, "This old skill has an unsupported folder name."));
         }
         if !owned_skill_path(
             &self.home,
             &self.skills.skills_dir,
             &self.skills.skills_dir.join(name),
         ) {
-            return Err(no(404, "This skill is not in Kuvo’s own skill folder."));
+            return Adoption::Refused(no(404, "This skill is not in Kuvo’s own skill folder."));
         }
-        if self.skills.skill_sources().contains_key(name) {
-            return Err(no(
-                409,
-                "This old skill came from GitHub. Add a copy before editing it.",
-            ));
-        }
-        let Some(pkg) = self
-            .skills
-            .legacy_package(name)
-            .map_err(|e| no(e.status, &e.message))?
-        else {
-            return Ok(());
+        let pkg = match self.skills.legacy_package(name) {
+            Ok(Some(pkg)) => pkg,
+            Ok(None) => return Adoption::Shared,
+            Err(e) => return Adoption::Refused(no(e.status, &e.message)),
         };
         if pkg.files.iter().any(|f| !portable_path(&f.path)) {
-            return Err(no(
+            return Adoption::Refused(no(
                 422,
                 "This old skill has a file name that cannot be shared on every computer.",
             ));
@@ -849,55 +929,70 @@ impl MarketplaceService {
                 .iter()
                 .any(|p| p.match_indices('/').any(|(i, _)| paths.contains(&p[..i])))
         {
-            return Err(no(
+            return Adoption::Refused(no(
                 422,
                 "This old skill has conflicting file names. Kuvo cannot share it safely.",
             ));
         }
-        let (_, check) = self
-            .check_name(name, None, Some(&package_digest(&pkg.files)))
+        let answers = self
+            .name_answers(name, None, Some(&package_digest(&pkg.files)))
             .await;
-        if check["available"] != true {
-            return Err(no(
-                409,
-                check["words"]
-                    .as_str()
-                    .unwrap_or("Different skills use that name. Neither copy was changed."),
-            ));
+        if !answers.taken.is_empty() {
+            return Adoption::Different(answers.taken);
+        }
+        if !answers.unchecked.is_empty() || !answers.away.is_empty() {
+            return Adoption::Later(no(409, &answers.words(name)));
         }
         // The network check can take seconds. Inspect the same package again
         // with the normal mutation lock before publishing its reviewed bytes.
         {
-            let _guard = self.skills.mutation_lock().map_err(disk)?;
+            let guard = match self.skills.mutation_lock() {
+                Ok(guard) => guard,
+                Err(e) => return Adoption::Later(disk(e)),
+            };
             if !self.skills.matching_legacy(&pkg) {
-                return Err(no(
+                return Adoption::Later(no(
                     409,
                     "The old skill changed while checking its name. Read it again.",
                 ));
             }
+            drop(guard);
         }
+        let (origin, source) = match pkg.source {
+            Some(source) => ("github", Some(source)),
+            None => ("created", None),
+        };
         let skill = InstalledSkill {
             name: name.into(),
             files: pkg.files,
-            origin: "created".into(),
-            source: None,
+            origin: origin.into(),
+            source,
             version: None,
         };
         let saved = self.save("adopt-skill", json!({"skill":skill}), &[]).await;
         if saved.0 != 200 {
-            return Err(saved);
+            // A different one by this name got there first: this computer keeps its own. Else
+            // tried again (a main computer on an older version takes only skills made in Kuvo).
+            return match self.read_state() {
+                Ok(state) if state.skills.iter().any(|s| s.name == name) => {
+                    Adoption::Different(Vec::new())
+                }
+                _ => Adoption::Later(saved),
+            };
         }
-        self.refresh_installations().await?;
+        if let Err(answer) = self.refresh_installations().await {
+            return Adoption::Later(answer);
+        }
         // Receiving a signed snapshot is sufficient even if projection's
         // background watcher has not yet woken.
         self.reconcile(None, &[]).await;
         if self.files_on_this_box(name) {
-            return Err(no(
+            return Adoption::Later(no(
                 409,
                 "A shared copy was saved, but the old skill changed meanwhile. The local files have not been replaced.",
             ));
         }
-        Ok(())
+        Adoption::Shared
     }
 
     pub(super) async fn local_skill_name(&self, b: &Value) -> Answer {
@@ -945,7 +1040,13 @@ impl MarketplaceService {
                 .skill_folders()
                 .iter()
                 .any(|n| n.eq_ignore_ascii_case(name) && n != name)
-            || self.files_on_this_box(name) && !same_legacy;
+            || self.files_on_this_box(name) && !same_legacy
+            // (One deleted here from this computer's own skills, in its Recently Deleted: not
+            // brought back by another computer's copy.)
+            || adoption.is_some() && self.skills.skill_trash_entries().iter().any(|entry| {
+                entry["folder"].as_str() == Some(name)
+                    && entry["id"].as_str().is_some_and(|id| !self.skills.trash_record_path(id).exists())
+            });
         (200, json!({"taken":taken}))
     }
 
@@ -960,8 +1061,24 @@ impl MarketplaceService {
                 json!({"valid":false,"available":false,"words":"Use lowercase letters a to z, digits and hyphens (up to 64 characters), starting and ending with a letter or digit. The name must work on every computer.","takenOn":[],"unchecked":[]}),
             );
         }
-        let mut taken = Vec::new();
-        let mut unchecked = Vec::new();
+        let answers = self.name_answers(name, skill, adoption).await;
+        let words = answers.words(name);
+        let unchecked: Vec<String> = answers.unchecked.into_iter().chain(answers.away).collect();
+        let available = answers.taken.is_empty() && unchecked.is_empty();
+        (
+            200,
+            json!({"valid":true,"available":available,"words":words,"takenOn":answers.taken,"unchecked":unchecked}),
+        )
+    }
+
+    /// What each computer says of `name`: taken there, not answered, or away.
+    async fn name_answers(
+        &self,
+        name: &str,
+        skill: Option<&str>,
+        adoption: Option<&str>,
+    ) -> NameAnswers {
+        let mut answers = NameAnswers::default();
         let mut b = json!({"name":name});
         if let Some(skill) = skill {
             b["skill"] = json!(skill);
@@ -998,26 +1115,13 @@ impl MarketplaceService {
         .await;
         for (c, reply) in results {
             match reply {
-                Some((200, v)) if v["taken"] == true => taken.push(c.name.clone()),
+                Some((200, v)) if v["taken"] == true => answers.taken.push(c.name.clone()),
                 Some((200, v)) if v["taken"] == false => {}
-                _ => unchecked.push(c.name.clone()),
+                None if !c.available => answers.away.push(c.name.clone()),
+                _ => answers.unchecked.push(c.name.clone()),
             }
         }
-        let available = taken.is_empty() && unchecked.is_empty();
-        let words = if !taken.is_empty() {
-            format!("There’s a skill called {name} on {}.", taken.join(", "))
-        } else if !unchecked.is_empty() {
-            format!(
-                "Couldn’t check {}. Try again when those computers are available.",
-                unchecked.join(", ")
-            )
-        } else {
-            "This name is available.".into()
-        };
-        (
-            200,
-            json!({"valid":true,"available":available,"words":words,"takenOn":taken,"unchecked":unchecked}),
-        )
+        answers
     }
 
     pub(super) async fn editor_action(&self, b: &Value) -> Answer {

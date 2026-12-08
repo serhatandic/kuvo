@@ -90,7 +90,10 @@ fn read_local_dir(root: &Path, prefix: &str, files: &mut Vec<SkillFile>, size: &
         let entry = entry.map_err(|e| SkillFailure::new(422, e.to_string()))?;
         let name = entry.file_name().into_string().map_err(|_| SkillFailure::new(422, "A skill file has an unsupported name."))?;
         if name.starts_with('.') {
-            if strict { return Err(SkillFailure::new(422, "This old skill has hidden files. Kuvo cannot share it without losing files.")); }
+            // An older skill's own: where it came from (read apart), and Finder's folder notes.
+            let file = entry.file_type().is_ok_and(|kind| kind.is_file());
+            let known = file && ((prefix.is_empty() && name == SKILL_SOURCE_FILE) || name == ".DS_Store");
+            if strict && !known { return Err(SkillFailure::new(422, "This old skill has hidden files. Kuvo cannot share it without losing files.")); }
             continue;
         }
         let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
@@ -317,7 +320,7 @@ impl SkillStore {
         if skill_about(&text).name.as_deref() != Some(name) {
             return Err(SkillFailure::new(422, "This old skill’s name and folder name disagree. Kuvo cannot share it safely."));
         }
-        Ok(Some(SkillPackage {name:name.into(), files:list, source:None}))
+        Ok(Some(SkillPackage {name:name.into(), files:list, source:legacy_source(&folder)}))
     }
 
     pub(crate) fn matching_legacy(&self, skill: &SkillPackage) -> bool {
@@ -468,6 +471,16 @@ impl SkillStore {
         })
     }
 
+}
+
+/// Where an older skill came from on GitHub (`.kuvo-source.json`), where that's complete enough to
+/// share: its repository, folder and exact commit. Older installs that kept no commit have none.
+fn legacy_source(folder: &Path) -> Option<SkillSource> {
+    let path = folder.join(SKILL_SOURCE_FILE);
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !kuvo_store::skills::real_file(&meta) || meta.len() > 16 * 1024 { return None; }
+    let source: SkillSource = serde_json::from_slice(&files::read(&path).ok()??).ok()?;
+    kuvo_setup::marketplace_data::valid_skill_source(&source).then_some(source)
 }
 
 fn require_absent(path: &Path) -> io::Result<()> {

@@ -131,6 +131,18 @@ fn edit_form(title: &str, description: &str, body: &str) -> Value {
     json!({ "title": format!("Edit {title}"), "submit": "Save", "fields": [when, what] })
 }
 
+/// A skill row's line about where it is, as the box says it: one not shared, on this computer
+/// alone; a shared one this computer keeps its own version of.
+fn place_line(skill: &Value, here: &str) -> Option<String> {
+    if skill["onlyHere"] == true {
+        Some(format!("Only on {here}"))
+    } else if skill["ownHere"] == true {
+        Some(format!("{here} uses its own version"))
+    } else {
+        None
+    }
+}
+
 fn skill_md(name: &str, description: &str, body: &str) -> String {
     format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n")
 }
@@ -161,6 +173,17 @@ impl Market {
         self.skills.push(json!({
             "id": "release", "title": "release", "summary": "Write release notes from the commits since the last tag.", "category": "Your skills", "origin": "local",
             "files": [file("SKILL.md", &skill_md("release", "Write release notes from the commits since the last tag.", "List the commits since the last tag, group them by what users notice, and write one plain line for each."))],
+        }));
+        // An older one of this computer's that the other has differently (`onlyHere`), and a
+        // shared one this computer keeps its own version of (`ownHere`): the box's lines for them.
+        self.skills.push(json!({
+            "id": "frontend-design", "title": "frontend-design", "summary": "Distinctive, production-grade front ends that don't look templated.", "category": "Your skills", "origin": "local", "onlyHere": true,
+            "location": "~/.kuvo-code/config/opencode/skills/frontend-design",
+            "files": [file("SKILL.md", &skill_md("frontend-design", "Distinctive, production-grade front ends that don't look templated.", "Pick a clear aesthetic direction before writing any code, and carry it through type, colour and motion."))],
+        }));
+        self.skills.push(json!({
+            "id": "write-changelog", "title": "write-changelog", "summary": "One plain line for each change people will notice.", "category": "Your skills", "origin": "local", "ownHere": true,
+            "files": [file("SKILL.md", &skill_md("write-changelog", "One plain line for each change people will notice.", "Say what people see, in their words, under Unreleased."))],
         }));
         self.found.push(json!({ "id": "pdf", "title": "pdf", "summary": "Read, fill and merge PDF files.", "category": "Your skills", "origin": "found", "location": "~/.claude/skills/pdf" }));
         self.disabled.insert("pdf".into());
@@ -448,6 +471,10 @@ impl Market {
         for skill in self.skills.iter().filter(|skill| skill["origin"] != json!("catalog")).chain(&self.found) {
             let mut shown = skill.clone();
             shown.as_object_mut().map(|skill| skill.remove("files"));
+            if let Some(detail) = place_line(skill, name) {
+                shown["detail"] = json!(detail);
+            }
+            shown.as_object_mut().map(|skill| (skill.remove("onlyHere"), skill.remove("ownHere")));
             shown["installed"] = json!(true);
             shown["enabled"] = json!(!self.disabled.contains(skill["id"].as_str().unwrap_or_default()));
             skills.push(shown);
@@ -543,11 +570,21 @@ impl Market {
         })
     }
 
-    fn skill_details(&self, id: &str) -> Option<Value> {
+    fn skill_details(&self, id: &str, name: &str) -> Option<Value> {
         let mine = self.skills.iter().find(|skill| skill["id"] == json!(id)).cloned();
         let listed = self.catalog_skill(id);
         let info = mine.clone().or_else(|| listed.clone())?;
         let mut shown = info.clone();
+        if let Some(detail) = place_line(&info, name) {
+            shown["detail"] = json!(detail);
+        }
+        let other = self.other.as_ref().map_or("Studio Mini", |(_, other)| other.as_str());
+        if info["onlyHere"] == true {
+            shown["status"] = json!({ "words": format!("{other} has a different {id}. Each computer keeps its own."), "tone": "quiet" });
+        } else if info["ownHere"] == true {
+            shown["status"] = json!({ "words": format!("{name} keeps its own {id}. Agents there use that one."), "tone": "quiet" });
+        }
+        shown.as_object_mut().map(|skill| (skill.remove("onlyHere"), skill.remove("ownHere")));
         shown["installed"] = json!(mine.is_some());
         shown["revision"] = json!(format!("rev-{id}"));
         if let Some(listed) = &listed {
@@ -878,7 +915,7 @@ impl Market {
                 }
                 json_answer(200, json!({ "installed": true, "problems": [] }))
             }
-            ("GET", ["skills", id]) => match self.skill_details(id) {
+            ("GET", ["skills", id]) => match self.skill_details(id, name) {
                 Some(details) => json_answer(200, details),
                 None => missing(),
             },
