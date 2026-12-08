@@ -206,7 +206,9 @@ impl Writer {
                 if unlabelled && let Some(text) = answer["text"].as_str().map(str::to_owned) {
                     let (store, kept) = (self.store.clone(), self.setup.queue_setup());
                     let shown = crate::queue::routes::blocking(move || crate::queue::labels::shown(&store, kept.as_ref())).await?;
-                    answer["text"] = format!("{text} {}", labels::unlabelled(&shown)).into();
+                    if let Some(said) = labels::unlabelled(&shown) {
+                        answer["text"] = format!("{text} {said}").into();
+                    }
                 }
                 Ok(answer)
             }
