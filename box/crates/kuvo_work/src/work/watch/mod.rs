@@ -50,6 +50,10 @@ const NOTE_MEMORY: u64 = 30 * 86_400_000;
 const UNREAD_MOST: u64 = 30 * 60_000;
 /// The most requests told on their own at one look, before the latest (`Watch::finish_earlier`).
 const EARLIER_MOST: usize = 8;
+
+/// What a failure at a usage limit is kept as in `told.json` (`failure`): one limit after another
+/// is told once, whatever its words say of its reset.
+const LIMIT_FAILURE: &str = "[usage limit]";
 pub(super) const EVENTS: &[&str] = &[
     "session.inbox.delivered",
     "session.execution.started",
@@ -974,6 +978,8 @@ impl Watcher {
             id,
             Note {
                 at: Some(now()),
+                // (A finish told: a failure after it is news again.)
+                failure: Some(String::new()),
                 ..Note::answering(Some(*earlier))
             },
         );
@@ -1085,6 +1091,7 @@ impl Watcher {
             Note {
                 reply,
                 at: Some(now()),
+                failure: Some(String::new()),
                 ..Note::answering(request)
             },
         );
@@ -1135,20 +1142,25 @@ impl Watcher {
         {
             return self.note_told(id, noted(reply, turn));
         }
-        // The same failure again, in a turn no one asked for (a timer's, at a limit): told once.
+        // The same failure again, in a turn no one asked for (a timer's), or at the same limit
+        // whoever asked (tried again at it, #5748): told once. What it was asked is answered by it.
         let error = error_of(error, None);
-        let failure = error
-            .as_ref()
-            .map(|error| error.message.clone())
-            .unwrap_or_default();
+        // (A limit's words change with its reset: any limit is the same failure as another.)
+        let limit = error.as_ref().is_some_and(|error| error.limit.is_some() || error.kind == "limit");
+        let failure = match &error {
+            Some(_) if limit => LIMIT_FAILURE.to_owned(),
+            Some(error) => error.message.clone(),
+            None => String::new(),
+        };
         let unasked = last
             .as_ref()
             .is_some_and(|last| last.began.kind != BeganBy::Asked);
         if !failure.is_empty()
-            && unasked
+            && (unasked || limit)
             && self.kept().session_told(id).failure.as_deref() == Some(failure.as_str())
         {
-            return self.note_told(id, noted(reply, turn));
+            let request = self.request_now(engine, id, starter, last.as_ref()).await;
+            return self.note_told(id, Note { reply, turn, ..Note::answering(request) });
         }
         // (A request of the starter's before the one that failed, done before it began: its own
         // report first.)

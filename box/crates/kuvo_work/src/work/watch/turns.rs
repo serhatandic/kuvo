@@ -677,11 +677,17 @@ pub async fn request_of(
         }
     };
     let newest = work.iter().position(|row| from_starter(row, starter))?;
+    // (What was written before the request answered last began was answered before it, or with
+    // it: never a request again, whatever answered the last, a failure too, #5748.)
     let answered = |row: &Value| {
         let id = row["id"].as_str();
+        let written = time_of(Some(row));
         match &told.request {
-            Some(request) => id == Some(request.as_str()),
-            None => told.at.is_some_and(|at| time_of(Some(row)).is_some_and(|written| at >= written)),
+            Some(request) => {
+                id == Some(request.as_str())
+                    || told.request_at.zip(written).is_some_and(|(first, written)| written < first)
+            }
+            None => told.at.is_some_and(|at| written.is_some_and(|written| at >= written)),
         }
     };
     let mut first = newest;
