@@ -2287,6 +2287,10 @@ test("a destination reports its first local reply after the carried transcript",
   assert.equal(premature, false, "A carried reply must not start the retention clock");
   const rows = [message("msg_localQuestion", "user", at + 50), message("msg_localFirst", "assistant", at + 100),
     message("msg_localSecond", "assistant", at + 500)];
+  // (The carried conversation is seeded as one array, as an earlier release kept it: its first read
+  // takes it into the transcript database, where the replies made here go.)
+  const read = await request(resident, "GET", `kuvo/agents/api/session/${session}/message?order=asc`, undefined, agentHeaders);
+  assert.equal(read.status, 200, read.text);
   const db = new DatabaseSync(path.join(agentFolder(here), session, "messages-v1.sqlite"));
   try {
     db.exec("PRAGMA busy_timeout=5000");
