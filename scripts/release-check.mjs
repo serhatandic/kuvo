@@ -335,8 +335,6 @@ async function served(address, version, folder) {
     }
     for (const target of APP_TARGETS) if (!manifest.apps?.[target]) fault(`${channel("boxes.json")} names no app for ${target}.`);
   }
-  const own_manifest = await fetched(own("boxes.json"));
-  if (own_manifest) signed(own_manifest, keys, own("boxes.json"));
   const script = await fetched(channel("install.sh"));
   if (script) {
     const values = installScript(script.toString());
@@ -373,6 +371,9 @@ function publishable(folder) {
   }
 }
 
+// (Run as a command; imported, it only lends its parts.)
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) await main();
+async function main() {
 const [what, ...rest] = process.argv.slice(2);
 try {
   if (what === "staged" && rest.length === 1) staged(path.resolve(rest[0]));
@@ -386,3 +387,4 @@ try {
 for (const line of faults) console.error(`  ✗ ${line}`);
 if (faults.length) { console.error(`${faults.length} fault${faults.length === 1 ? "" : "s"}.`); process.exit(1); }
 for (const line of said) console.log(line);
+}

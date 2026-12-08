@@ -612,6 +612,16 @@ publish() {
     [[ "$own_state" == published ]] || plan+=("publish $tag as a prerelease (never the latest release), and check each file at its public address")
     read_release beta
     local beta_state=$RELEASE_STATE
+    # (Never a version older than the one the beta channel has: its computers wouldn't take it, and
+    # install.sh would put the older one on new computers.)
+    if [[ "$beta_state" == published ]] && curl -fsSL -o "$R/tmp/beta-now.json" "$GITHUB/download/beta/boxes.json" 2>/dev/null; then
+        node --input-type=module - "$R/tmp/beta-now.json" "$VERSION" <<'EOF' || die "the beta channel has a newer release than $VERSION. Nothing was done."
+import fs from "node:fs";
+import { newerVersion } from "./scripts/release-version.mjs";
+const { version } = JSON.parse(Buffer.from(JSON.parse(fs.readFileSync(process.argv[2], "utf8")).manifest, "base64"));
+process.exit(version === process.argv[3] || newerVersion(process.argv[3], version) ? 0 : 1);
+EOF
+    fi
     [[ "$beta_state" != missing ]] || plan+=("make the release beta (a prerelease, of $COMMIT): the beta channel's fixed tag")
     [[ "$beta_state" != draft ]] || die "the beta tag's release is a draft: it has to be published. Nothing was done."
     for name in KuvoCode.dmg KuvoSetup-x64.exe KuvoSetup-arm64.exe appcast.xml boxes.json install.sh; do
