@@ -570,6 +570,7 @@ impl Service {
             TurnKind::AgentStarted,
         )
         .ok()?;
+        self.bot_memory(session, &fields, &mut turn).await;
         turn.instructions = with_yours(&self.settings.home, self.store.instructions(session).await.unwrap_or_default());
         let shown = crate::session::Prompt {
             id: id.clone(),
@@ -2384,10 +2385,11 @@ impl Service {
             self.queue_choice(session, &input.text).await;
         }
         let note = input.row_details();
+        let fields = header.into_fields();
         let setup = turn_setup(
             &self.settings.home,
             folder,
-            &header.into_fields(),
+            &fields,
             &input.id,
             TurnKind::Prompt(input.prompt()),
         );
@@ -2402,6 +2404,7 @@ impl Service {
                 return;
             }
         };
+        self.bot_memory(session, &fields, &mut turn).await;
         turn.instructions = with_yours(&self.settings.home, self.store.instructions(session).await.unwrap_or_default());
         // (Said delivered as it leaves the line, once its agent took it and its row is written.)
         let shown = input.prompt_as_sent();
@@ -2452,6 +2455,7 @@ impl Service {
                 return;
             }
         };
+        self.bot_memory(session, &header, &mut turn).await;
         turn.instructions = with_yours(&self.settings.home, self.store.instructions(session).await.unwrap_or_default());
         if let Some(why) = why {
             let error = io::Error::new(ErrorKind::InvalidInput, why);
@@ -2604,6 +2608,39 @@ impl Service {
             {
                 eprintln!("Kuvo could not release the kept messages in {session}: {error}");
             }
+        }
+    }
+}
+
+impl Service {
+    /// A bot's conversation (`header`) as its turn starts: its own agent's memory off, what it's
+    /// given of the bot's memory brought up to date, and what changed outside it said ahead of its
+    /// message (`crate::bot_memory`).
+    async fn bot_memory(
+        &self,
+        session: &str,
+        header: &serde_json::Map<String, Value>,
+        turn: &mut crate::session::TurnInput,
+    ) {
+        let Some(folder) = crate::bot_memory::bot_folder(&self.settings.home, session, header) else {
+            return;
+        };
+        turn.bot = true;
+        // (What a Claude Code taken up from before the update saved meanwhile, once.)
+        let home = self.settings.home.clone();
+        let _ = tokio::task::spawn_blocking(move || crate::bot_memory::bring_over_again(&home, &folder)).await;
+        // (The agent it runs on, whichever account or OpenCode provider.)
+        let agent = crate::accounts::Provider::of_model(&turn.model.provider)
+            .map_or_else(|| turn.model.provider.clone(), |provider| provider.kind.name().to_owned());
+        let prompt = matches!(turn.kind, TurnKind::Prompt(_));
+        match self.store.memory_at_start(session, &self.settings.home, &agent, prompt).await {
+            Ok(Some(Some(note))) => {
+                if let TurnKind::Prompt(prompt) = &mut turn.kind {
+                    prompt.text = format!("{note}\n\n{}", prompt.text);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => eprintln!("Kuvo could not give the bot in {session} its memory: {error}"),
         }
     }
 }

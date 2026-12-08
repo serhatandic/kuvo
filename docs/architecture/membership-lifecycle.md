@@ -44,12 +44,6 @@ uncertain reads, nonregular files, and changed databases recorded by preceding
 Boxes can still require a merge. Non-database files use the physical stamp,
 and external project trees are outside this admission inventory.
 
-The disposable failure bench exercises real Box setup commands with signed
-legacy-shaped documents, as well as a full installer-code exchange and committed
-unlink over the stand-in relay. The historical beta binary and a physical
-restart are separate checks. The restart fixture runs the production startup
-initialization in a new process and keeps the same on-disk account.
-
 A Mac with a rotation-capable helper journals each new plain-code
 rotation before asking the authenticated host. The host publishes an entire new
 identity in one Keychain update scoped to that helper. The original public key
@@ -104,30 +98,7 @@ back to a helper that predates the atomic identity format holds link access
 until a compatible helper runs. A historical move back to the 0.7 app expanded the
 identity into its three historical Keychain items.
 
-## Historical native evidence for audit package 9
+## Released beta.1 Macs
 
-The current helper’s repository fixture passed three checks using a disposable
-macOS Keychain, an ad hoc helper with the test bundle ID, and a stand-in
-keeper. It exercised atomic identity rotation, same-attempt retries across
-helper restart, refusal of missing or unreadable state, restoration of the
-three historical identity items on move-back, and access to migrated Keychain
-items.
-
-A separate scratch probe built the pre-rotation helper at
-`068f355a80ec84f3c37db6fdd93fe503753bdab5` and the current helper from
-`4a1ca192fb76b66f03cfecf721e1c45e398f393c` with test bundle IDs. On the same
-disposable Keychain the preceding helper read the original three keys and
-returned 404 for rotation. After the current helper rotated them, the
-preceding helper returned 503 for identity. Restarting the current helper
-returned the same committed keys for the same attempt.
-
-The separate rehearsal login had an existing setup and running engine
-processes. The locally archived beta.2 real-ID helper passed static signature
-verification and was Apple Development-signed. Installed current and
-supported preceding release-helper runs, real launchd during a clean
-rehearsal, reboot between legacy release and re-add over SSH and plain code,
-and deliberate loss of a native HTTP rotation reply remain unverified. The
-Box’s relay stand-in exercises reply loss and setup recovery separately.
-Native end-to-end credential opt-in and unlink cleanup with fresh provider
-sign-in, real OS fingerprint ambiguity, and the native variants of the
-retained-work and grant cases still need a clean Mac login or VM.
+- A released beta.1 Mac sends an unsigned peer list: trust it only from the Mac that enrolled this computer over SSH, and never forward it on as a signed document.
+- It is never aged out. It shows as away once the relay lost it (or after 30 minutes unheard) and offers Remove, which goes through `computers/<key>/unlink`.

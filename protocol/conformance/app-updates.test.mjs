@@ -346,11 +346,15 @@ test("an app a person closes before it's ready, or that nobody opens, isn't take
 // MARK: The power goes
 
 for (const step of ["unpacked", "in its place", "before the switch", "after the switch"]) {
-  test(`the power goes ${step === "unpacked" ? "once the new app is unpacked" : step === "in its place" ? "as the new app is put in its place" : step}: one whole version opens, and the next start finishes it`, { timeout: 240000 }, async t => {
+  test(`the power goes ${step === "unpacked" ? "once the new app is unpacked" : step === "in its place" ? "as the new app is put in its place" : step}: one whole version opens, and the next start finishes it`, { timeout: 300000 }, async t => {
     const pc = await computer(t, { env: { KUVO_TEST_APP_RETRIES: "1" } });
     write(path.join(pc.run, "test-app-cut"), step);
     pc.offer("0.8.1");
     pc.look();
+    // Kuvo updates itself first, and the app only then: each step waited for on its own. (On a
+    // busy computer Kuvo's own switch alone can take most of a minute and a half.)
+    const updated = () => { try { const last = readJSON(path.join(pc.run, "update.json")).last; return last?.result === "updated" && last.to === "0.8.1"; } catch { return false; } };
+    await until(updated, () => `Kuvo should update itself to 0.8.1 first\n${pc.log()}`, 120000);
     await until(() => !fs.existsSync(path.join(pc.run, "test-app-cut")), () => `it should come to: ${step}\n${pc.log()}`, 120000);
     await pc.powerGoes();
     const opens = pc.app.current();

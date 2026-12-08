@@ -131,6 +131,10 @@ impl Bots {
         let _ = (|| {
             write("directory", directory.as_bytes())?;
             self.zone_files().write(&here.folder)?;
+            // (Its memory's details, for one made before every bot had the folder.)
+            if here.folder.join("memory").symlink_metadata().is_err() {
+                std::fs::create_dir(here.folder.join("memory"))?;
+            }
             if let Some(kit) = kit
                 && !here.folder.join("MEMORY.md").exists()
             {

@@ -26,7 +26,7 @@ pub fn recordable(rel: &str) -> bool {
     if parts.len() < 2 || !parts[0].starts_with("bot_") { return false; }
     let inside = &parts[1..];
     if inside.len() == 1 { return matches!(inside[0], "MEMORY.md" | "job.json"); }
-    if inside[0] == "groups" { return inside.len() == 2 && inside[1].ends_with(".md"); }
+    if matches!(inside[0], "groups" | "memory") { return inside.len() == 2 && inside[1].ends_with(".md"); }
     if inside[0] != "workspace" { return false; }
     let rest = &inside[1..];
     let name = rest.last().copied().unwrap_or("");
@@ -66,7 +66,7 @@ use kuvo_store::now_ms;
 /// change at once and whatever their names.
 fn own_file(rel: &str) -> bool {
     let parts: Vec<&str> = rel.split(std::path::MAIN_SEPARATOR).collect();
-    parts.len() == 2 || parts.get(1) == Some(&"groups") || (parts.get(1) == Some(&"workspace") && parts.get(2) == Some(&".opencode"))
+    parts.len() == 2 || matches!(parts.get(1), Some(&"groups" | &"memory")) || (parts.get(1) == Some(&"workspace") && parts.get(2) == Some(&".opencode"))
 }
 
 /// Whether a changed path relative to `bots/` is recorded: a bot's own file, or a useful one
@@ -331,8 +331,10 @@ impl BotFolders {
     async fn own_changed(&self, bot: &str, since_ms: i64) -> Vec<PathBuf> {
         let folder = self.bots.join(bot);
         let mut paths = vec![folder.join("MEMORY.md"), folder.join("job.json")];
-        if let Ok(mut entries) = tokio::fs::read_dir(folder.join("groups")).await {
-            while let Ok(Some(entry)) = entries.next_entry().await { paths.push(entry.path()); }
+        for own in ["groups", "memory"] {
+            if let Ok(mut entries) = tokio::fs::read_dir(folder.join(own)).await {
+                while let Ok(Some(entry)) = entries.next_entry().await { paths.push(entry.path()); }
+            }
         }
         paths.extend(skill_files(&folder).await);
         let cutoff = since_ms.saturating_sub(CLOCK_SLACK_MS);
@@ -368,6 +370,12 @@ impl BotFolders {
     async fn baseline(&self, bot: &str) {
         let folder = self.bots.join(bot);
         for name in ["MEMORY.md", "job.json"] { self.baseline_file(&folder.join(name), bot).await; }
+        // (Its memory's details too, so a bad edit can be taken back.)
+        if let Ok(mut entries) = tokio::fs::read_dir(folder.join("memory")).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                if entry.file_name().to_string_lossy().ends_with(".md") { self.baseline_file(&entry.path(), bot).await; }
+            }
+        }
         for path in skill_files(&folder).await { self.baseline_file(&path, bot).await; }
     }
 }

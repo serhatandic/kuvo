@@ -1353,6 +1353,7 @@ fn input(id: &str, kind: TurnKind) -> TurnInput {
         permissions: PermissionMode::AskFirst,
         plan: false,
         start_cancel: Default::default(),
+        bot: false,
     }
 }
 

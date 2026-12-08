@@ -451,8 +451,16 @@ async fn a_running_conversations_next_turn_hears_the_changed_work_queue_preferen
     kuvo_store::queue_preferences::write(&case.root, true).unwrap();
     case.send(&id, "third", Delivery::Steer).await;
     case.settled(&id, 3).await;
+    // The setup-wide switch, turned off on the main and kept here.
+    kuvo_store::queue_preferences::write_use_work_queue(&case.root, false).unwrap();
+    case.send(&id, "fourth", Delivery::Steer).await;
+    case.settled(&id, 4).await;
     let instructions = case.with(|script| script.instructions.clone());
-    assert_eq!(instructions.len(), 3);
+    assert_eq!(instructions.len(), 4);
+    assert!(instructions[3].contains(
+        "The user has turned off the Work Queue. Use it only when the user asks you to."
+    ));
+    assert!(!instructions[3].contains("The Work Queue is shown on this computer."));
     assert!(instructions[0].contains("The Work Queue is shown on this computer."));
     assert!(instructions[1].contains(
         "The user has hidden the Work Queue on this computer. Use it only when the user asks you to."
@@ -1830,6 +1838,31 @@ async fn a_message_is_said_delivered_once_it_left_the_line_and_not_before() {
     assert_eq!(said, message);
     assert!(case.inbox(&id).await.is_empty(), "said delivered, it was still in the line");
     assert!(case.store.has_message(&id, &message).await.unwrap(), "said delivered, it wasn't in its conversation");
+}
+
+// A read of the line while another change to its conversation is under way on this computer waits
+// its turn behind it, however long that takes: the queue over the composer, Send Now and moving a
+// conversation read it first, and a refusal reached a person as "operation would block".
+#[tokio::test]
+async fn a_read_of_the_line_waits_its_turn_behind_a_long_change() {
+    let case = Case::new().await;
+    let id = case.create("ses_longChange");
+    let (taken, held) = std::sync::mpsc::channel();
+    let (store, session) = (case.store.clone(), id.clone());
+    let change = tokio::spawn(async move {
+        store
+            .edit_line(&session, move |_| {
+                taken.send(()).unwrap();
+                // (Longer than a change waits for another program's hold.)
+                std::thread::sleep(Duration::from_millis(1500));
+                ((), false)
+            })
+            .await
+    });
+    tokio::task::spawn_blocking(move || held.recv().unwrap()).await.unwrap();
+    let line = case.runs.inbox(&id).await.expect("the line wasn't read while another change held it");
+    assert_eq!(line.map(|line| line.len()), Some(0));
+    change.await.unwrap().unwrap();
 }
 
 // #5271: a turn its agent began on its own, whose start fails once its row is written, is said

@@ -109,17 +109,10 @@ push) is discovered by the periodic read.
 - At resident restart, re-read the current branches using the current CLI
   account; don't present the saved local list's previous PR facts as fresh.
 
-For N due distinct branches on one owner, this costs ceil(N/50) GraphQL CLI
-requests, not N processes. Forty active branches use about one request per
-minute, 60/hour, while forty quiet branches use about 12/hour. The same query reads the first 50
+N due distinct branches cost ceil(N/50) GraphQL CLI requests, not N processes. The same query reads the first 50
 check contexts and first 100 latest opinionated
 reviews for each candidate PR; there are no additional CLI requests or pagination.
 Names are examples from that bounded page, while counts still cover all checks.
 If the review page is incomplete, reviewer and approval count are omitted.
-GraphQL points and response sizes can increase; request counts do not. Local Git
+Local Git
 reads and filesystem watches do not send anything to GitHub.
-
-The older `sessions.glance` additional account, waiting and local
-diff facts are not being reintroduced as a separate route: those facts are
-already served independently. The original PR size, state and check counts
-are retained, with the fields above added.

@@ -685,6 +685,10 @@ describe("a bot whose session's ask is answered late", () => {
     const session = await start("Make the project", [{ until: "asked-late" }, say("Asked the user to make Lagoon; waiting on their answer."), result(["$UUID"])]);
     const finished = () => wakes(session).filter(text => text.startsWith("[Session finished]"));
     const told = () => `told:\n${wakes(session).join("\n---\n")}`;
+    // (The session asks once its request has reached it, as a session can: an ask from before its
+    // request was written isn't within it, and its late answer re-opens nothing.)
+    await until(async () => (await h.claude.rows(session)).some(row => row.type === "user" && row.text?.includes("Make the project")),
+      "The session never had its request.", 20000, 100);
     const asked = await tool("make_project", { name: "Lagoon" }, session);
     assert.match(asked.text, /The user hasn't answered yet/);
     h.claude.go("asked-late");

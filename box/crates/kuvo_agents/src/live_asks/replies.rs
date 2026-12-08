@@ -4,13 +4,12 @@
 //! the conversation, separate from the disposable handover and ask times.
 
 use super::{Ask, AskKey, Reply};
-use kuvo_store::{files, locks::OwnedLock};
+use kuvo_store::files;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     io,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 const VERSION: u32 = 1;
@@ -118,7 +117,7 @@ pub(super) async fn keep(sessions: Option<&Path>, key: &AskKey, reply: &Reply) -
     let reply = reply.clone();
     tokio::task::spawn_blocking(move || {
         let lock = folder.with_file_name(format!(".{session}.lock"));
-        let _guard = OwnedLock::acquire(&lock, Duration::from_secs(1))?;
+        let _guard = crate::session_store::lock_conversation(&lock, &folder)?;
         if !folder.join("session.json").is_file() {
             return Err(io::Error::from(io::ErrorKind::NotFound));
         }

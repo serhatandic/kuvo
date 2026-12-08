@@ -29,6 +29,9 @@ use crate::{
 pub const FEATURE: &str = "work-queue.forward.memory";
 pub const PROJECT_REMOVAL_FEATURE: &str = "projects.remove.remote";
 pub const SEARCH_FEATURE: &str = "search.setup";
+/// Peer-only and temporary: this computer serves the reads above, and holds them back only while
+/// it starts. Without it, a computer that leaves them out is older.
+pub const STARTING: &str = "conversations.starting";
 const FENCE: &[u8] = b"kuvo-fence:";
 const MAX_ACTIVE: usize = 16;
 const MAX_RECENT: usize = 2_000;

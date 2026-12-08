@@ -1671,12 +1671,7 @@ impl Service {
                             "Give the replacement a new message ID.",
                         ));
                     }
-                    if !self.store.edit_available(&session, &message, true).await? {
-                        return Err(io::Error::new(
-                            ErrorKind::InvalidInput,
-                            "The files from before that message are no longer available.",
-                        ));
-                    }
+                    self.store.check_editable(&session, &message, true).await?;
                     self.store
                         .check_edit_content(&session, &message, &input)
                         .await?;
@@ -2073,6 +2068,14 @@ impl Service {
         session: &str,
         result: io::Result<Option<Outcome>>,
     ) {
+        // (What a bot wrote in its memory in this turn is its own: not said back to it.)
+        let failed = matches!(
+            result,
+            Err(_) | Ok(Some(Outcome::Failed(_) | Outcome::AgentExited(_)))
+        );
+        if let Err(error) = self.store.memory_at_end(session, &self.settings.home, failed).await {
+            eprintln!("Kuvo could not note the bot's memory in {session}: {error}");
+        }
         let conversation = state.conversation(session);
         let live = conversation.doing.live().cloned();
         let stopped = matches!(conversation.doing, Doing::Stopping(_));

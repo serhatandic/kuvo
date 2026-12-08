@@ -221,6 +221,13 @@ impl Restores {
         let primary = kuvo_wire::keys::decode_exact(&setup.primary).ok_or_else(no_main)?;
         let view = self.peers.view();
         let computer = view.roster.member(&primary).ok_or_else(no_main)?;
+        // (Its reads held back while it starts: not an older box to update.)
+        if view.conversations_starting(&primary) {
+            return Err(Refusal::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("{} is still starting. Try again in a moment.", computer.name),
+            ));
+        }
         if !dry_run {
             match self.reads.standing(primary, APPLY) {
                 Standing::Ready => {}

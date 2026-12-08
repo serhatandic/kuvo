@@ -438,7 +438,7 @@ impl CannotUpdate {
 /// The last TypeScript beta deployed before the Rust box. A computer
 /// still on it reaches Rust only through the signed TypeScript bridge release, so while it says no
 /// `releaseTarget` it is already in that hand-off, as a computer on the bridge itself is
-/// (docs/architecture/rust-updates-coverage.md, U18, U19 and U68). Goes once no computer can
+/// (docs/architecture/updates-unstoppable.md). Goes once no computer can
 /// still be on it.
 const DEPLOYED_TYPESCRIPT_BETA: &str = "0.8.0-beta.48";
 

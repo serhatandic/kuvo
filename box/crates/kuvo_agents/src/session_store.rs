@@ -1,7 +1,7 @@
 //! The session header and vendor state stored with each coding conversation.
 
 use crate::session::{SessionContext, VendorState};
-use kuvo_store::{files, format::ObjectFormat, locks::OwnedLock, sqlite};
+use kuvo_store::{files, format::ObjectFormat, locks::{LineLock, OwnedLock}, sqlite};
 use serde_json::{Map, Value};
 use std::{
     fs,
@@ -831,14 +831,79 @@ impl SessionStore {
         };
         let id = id.to_owned();
         tokio::task::spawn_blocking(move || {
-            Ok(instruction_entries(&folder, &id)?
+            let entries = instruction_entries(&folder, &id)?;
+            let agent = read_agent(&folder)?;
+            // (Then its bot's memory, as the conversation was given it.)
+            Ok(entries
                 .values()
                 .filter_map(Value::as_str)
+                .chain(crate::bot_memory::told(&agent))
                 .filter(|text| !text.is_empty())
                 .collect::<Vec<_>>()
                 .join("\n\n"))
         })
         .await?
+    }
+
+    /// As a turn of a bot's conversation starts: what it's given of its memory brought up to date
+    /// (`crate::bot_memory::at_start`). `None` for a conversation that isn't a bot's; else what's
+    /// to be said ahead of its message.
+    pub(crate) async fn memory_at_start(
+        &self,
+        id: &str,
+        home: &Path,
+        agent_kind: &str,
+        prompt: bool,
+    ) -> io::Result<Option<Option<String>>> {
+        let (home, session, kind) = (home.to_owned(), id.to_owned(), agent_kind.to_owned());
+        let done = self
+            .mutate_existing_with(id, move |folder| {
+                let Some(header) = read_header(folder, &session)? else {
+                    return Ok(None);
+                };
+                let Some(bot) = crate::bot_memory::bot_folder(&home, &session, &header.fields)
+                else {
+                    return Ok(None);
+                };
+                let Some(words) = crate::bot_memory::Words::read(&home) else {
+                    return Ok(None);
+                };
+                let place = crate::bot_memory::place(&home);
+                let mut agent = read_agent(folder)?;
+                let start = crate::bot_memory::Start {
+                    folder: &bot,
+                    agent: &kind,
+                    place: &place,
+                    prompt,
+                };
+                let (changed, note) = crate::bot_memory::at_start(&mut agent, &words, &start);
+                if changed {
+                    files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
+                }
+                Ok(Some(note))
+            })
+            .await?;
+        Ok(done.flatten())
+    }
+
+    /// As a turn of a bot's conversation ends (`crate::bot_memory::at_end`), `failed` or not.
+    pub(crate) async fn memory_at_end(&self, id: &str, home: &Path, failed: bool) -> io::Result<()> {
+        let (home, session) = (home.to_owned(), id.to_owned());
+        self.mutate_existing(id, move |folder| {
+            let Some(header) = read_header(folder, &session)? else {
+                return Ok(());
+            };
+            let Some(bot) = crate::bot_memory::bot_folder(&home, &session, &header.fields) else {
+                return Ok(());
+            };
+            let mut agent = read_agent(folder)?;
+            if crate::bot_memory::at_end(&mut agent, &bot, failed)? {
+                files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
+            }
+            Ok(())
+        })
+        .await
+        .map(|_| ())
     }
 
     /// Kuvo Code's instructions for the conversation (`kuvoInstructions`); none for one not here.
@@ -906,6 +971,19 @@ impl SessionStore {
             if let Some(attachments) = &attachments {
                 for row in &mut rows {
                     pictures::retain(attachments, &session, row);
+                }
+            }
+            // A summary written: a bot's conversation is given its memory again next turn.
+            let summary = rows
+                .iter()
+                .rev()
+                .find(|row| row["type"] == "compaction" && row["status"] == "completed")
+                .and_then(|row| row["id"].as_str())
+                .map(str::to_owned);
+            if let Some(summary) = summary {
+                let mut agent = read_agent(folder)?;
+                if crate::bot_memory::summarised(&mut agent, &summary) {
+                    files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
                 }
             }
             write_messages_retaining(
@@ -2026,12 +2104,14 @@ impl Drop for Moving {
     }
 }
 
-/// The conversation's `lock`, for a change to it in `folder`: waited for a second, as long as
-/// another change takes, or for as long as its array transcript is being moved into its database.
-fn lock_conversation(lock: &Path, folder: &Path) -> io::Result<OwnedLock> {
+/// The conversation's `lock`, for a change to it (or a read of its line) in `folder`: taken in
+/// turn behind this program's own changes to it, however long each takes, then waited for a second
+/// for another program's, or for as long as its array transcript is being moved into its database.
+/// (A refusal is another program holding it: never this box's own change under way.)
+pub(crate) fn lock_conversation(lock: &Path, folder: &Path) -> io::Result<LineLock> {
     loop {
         let then = MOVING_IN.now(folder);
-        match OwnedLock::acquire(lock, Duration::from_secs(1)) {
+        match LineLock::acquire(lock, Duration::from_secs(1)) {
             Err(error) if error.kind() == ErrorKind::WouldBlock && MOVING_IN.waited_out(folder, then) => {}
             taken => return taken,
         }

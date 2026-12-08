@@ -3,8 +3,7 @@
 A computer reads its own local folders or a ZIP the person picked. Import is an explicit choice,
 not a sync; the original files are never modified. The app only draws what the box says: known
 sources, a folder/file picker, the preview, the background run and each bot's live follow-ups. The
-feature name is `bots.import`. Use it only on a computer advertising that name. These are Rust-only
-routes; no reference TypeScript change.
+feature name is `bots.import`. Use it only on a computer advertising that name.
 
 ## Routes
 
@@ -23,8 +22,6 @@ bots, not another computer in the setup.
 | GET `kuvo/bot-import/reminders` | none | `{reminders: [{bot, name?, look?, title, items: [need]}]}` |
 | POST `kuvo/bot-import/reminders/dismiss` | `{bot}` | `{ok}` |
 
-A preview group is `{source, name, title, chooseTitle?, history?, chooseHistory?, problem?, bots}`.
-A preview bot is `{key, name, look?, existingBot?, badge?, state, status?, selected, chips, note?, items: [{id, kind, name, state, reason, detail?, have?}]}`.
 `upToDate` is `{count, label, bots: [{key, name, look?, sourceName}]}` for bots already current in
 Kuvo; `nothingNew` is a single quiet line when every bot found is up to date.
 A reminder need is `{kind, name, title, action, label?, state, bots?}`. The reminder routes are the
@@ -65,12 +62,10 @@ left out for now and listed only under Details as skipped (`"Channels don’t co
 The box words what a client shows, and a client counts nothing. A bot's `state` is `new`, `update`
 (brought over before, with something it hasn't yet) or `upToDate`; `selected` is `true` for both
 `new` and `update` bots (updates are on by default) and `false` for `upToDate`. `chips` say what
-comes over, non-zero only ("Persona", "12 memories", "4 skills", "2 schedules", "8 chats"), and for
-an update only what's missing ("+2 memories", "+1 skill", "New persona"); none when up to date.
-`badge` is the pill of one brought over before ("Already in Kuvo"), `status` what shows when it's
-up to date ("Up to date"); an item it has already says so as its reason. `note`, for a new bot and
-only when needed, is the quiet line of what's left to do or stays out ("1 Vault key · 1 left out").
-A wake-up's `detail` is its schedule and what it asks.
+comes over, non-zero only ("12 memories", "4 skills"), and for an update only what's missing
+("+2 memories", "New persona"); none when up to date. `badge` ("Already in Kuvo") and `status`
+("Up to date") mark one brought over before; an item it has already says so as its reason. `note`,
+for a new bot and only when needed, is the quiet line of what's left to do ("1 Vault key · 1 left out").
 
 ## Background runs and follow-ups
 
@@ -93,11 +88,9 @@ Bringing bots over is a run kept by the box, not one long request the client wai
   emits one bell notice (`category: "bot-import"`, `data.open: "bot-import"`) titled with the run's
   title ("All 5 bots are in Kuvo" or "4 of 5 bots are in Kuvo") so clicking the bell opens Bring Your
   Bots Over.
-- Each run snapshot carries `id`, `state` (`running` or `done`), `oneBot`, `title`, `subtitle`,
-  `firstRunSubtitle`, `firstRunNote?`, `groups`, and `bots`. Each bot reports `state` (`waiting`,
-  `working`, `imported`, `updated`, `failed`), `status?`, `botId?`, `session?`, `reason?`, and live
-  `needs: [{kind, name, label, bots?}]` computed from Vault right now (API keys only; channels are
-  left out for now). Adding a shared Vault key immediately clears it on every bot that needed it.
+- A bot's run `state` is `waiting`, `working`, `imported`, `updated` or `failed`. Its live `needs`
+  are computed from Vault right now (API keys only; channels are left out for now). Adding a
+  shared Vault key immediately clears it on every bot that needed it.
 - A need's `bots` are every bot on that computer still waiting for the key: this run's and those
   brought over before, as the reminders name them. A key is added with `POST kuvo/vault/items`. On
   a computer with `vault.run` the app sends `who: [{bot}, …]`, the ids of exactly those bots, so
@@ -128,11 +121,6 @@ Bringing bots over is a run kept by the box, not one long request the client wai
 | OpenBot folder | Platform application data folder with openbot.db. Read the agent, memory and routine projections (SQLite read-only, immutable; refuse a nonempty WAL). Read skills in the selected folder or the normal OpenBot workspace root on the computer; Transfer is the recommended way to carry custom external workspaces. |
 | Grok Bot | The version-one Kuvo export described in [kuvo-export](../../catalog/skills/kuvo-export/SKILL.md). The manifest and skill folders use the same relative layout as above; `sourceId` and agent keys must be stable across exports. |
 
-The upstream layouts were checked against [Hermes profile distributions](https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/profile-distributions.md),
-[OpenClaw agent runtime](https://docs.openclaw.ai/agent),
-[OpenMausBot store](https://github.com/milind-soni/OpenMausBot/blob/main/server/store.ts),
-[OpenMausBot routines](https://github.com/milind-soni/OpenMausBot/blob/main/server/routines.ts) and
-[OpenBot's transfer contract at ba97c38](https://github.com/nightly-labs/openbot/blob/ba97c38/src/main/instance-transfer-manifest.ts).
 The fixtures are invented, not copied from anyone's real account.
 
 Persona becomes the bot's job and instructions. Imported memory lives in `memory/kuvo-import.md`,
@@ -146,8 +134,7 @@ Re-enter the address and arguments and add the named keys before turning them on
 sign-ins, old model choices, permissions, avatars or team membership come over. Chat history
 stays behind, except an OpenBot transfer's chats: each comes over as a conversation of the bot,
 continuable as any other (at most 500 chats of 5,000 messages; a chat whose text may hold a secret
-stays behind). Their layout (`agents/<key>.history`, an index of `threads` with inline `messages`
-or a contained file) is read leniently: it is not yet checked against an upstream export.
+stays behind). Their layout (`agents/<key>.history`) is read leniently: it is not checked against an upstream export.
 Bots use Kuvo's normal starting model and default approvals. Preview never connects an MCP server
 or runs a skill or routine.
 

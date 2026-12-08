@@ -157,6 +157,8 @@ pub struct TurnInput {
     pub plan: bool,
     /// Withdraw a new process start that's waiting for memory before this turn.
     pub start_cancel: tokio_util::sync::CancellationToken,
+    /// A bot's conversation: Kuvo gives it the bot's memory, so its agent's own memory is off.
+    pub bot: bool,
 }
 
 /// A conversation on an account. Implementations may share a process between

@@ -432,7 +432,9 @@ fn the_shell_keeper_confirms_a_rust_switch_and_rolls_back_without_ending_a_holde
         .unwrap();
     assert!(
         switched.status.success(),
-        "{}",
+        "stop --switch: {} (stdout: {:?}, stderr: {:?})",
+        switched.status,
+        String::from_utf8_lossy(&switched.stdout),
         String::from_utf8_lossy(&switched.stderr)
     );
     let second = computer.ready(Some(&first));
@@ -468,7 +470,9 @@ fn the_shell_keeper_confirms_a_rust_switch_and_rolls_back_without_ending_a_holde
         .unwrap();
     assert!(
         switched.status.success(),
-        "{}",
+        "stop --switch: {} (stdout: {:?}, stderr: {:?})",
+        switched.status,
+        String::from_utf8_lossy(&switched.stdout),
         String::from_utf8_lossy(&switched.stderr)
     );
     let notes = computer.home.join("data/notes");

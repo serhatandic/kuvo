@@ -533,6 +533,10 @@ mod tests {
                         kept.lock().unwrap().push(query.to_owned());
                         "HTTP/1.1 302 Found\r\nLocation: /done\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
                     }
+                    ("/done", _) => {
+                        kept.lock().unwrap().push("done".to_owned());
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_owned()
+                    }
                     _ => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_owned(),
                 };
                 let _ = stream.write_all(answer.as_bytes()).await;
@@ -581,9 +585,10 @@ mod tests {
         let said = status(&side, "codex", "att_9", Duration::ZERO, &asker, &returns, &Default::default()).await.ok().expect("pending");
         assert_eq!((said["status"].as_str(), said["url"].as_str()), (Some("pending"), Some(web.as_str())), "{said}");
         // The address the browser ended on, pasted here: loaded on that computer, on to its done page.
+        // (The answer is the return's own: it took the code and sent the browser on.)
         let pasted = json!({"url":format!("http://127.0.0.1:{port}/callback?code=c9&state=s9"),"integration":"codex","attempt":"att_9","agents":true});
-        assert_eq!(returns.take(&pasted, Some("client:ab"), &side, &side).await.ok(), Some(json!({"status":200})));
-        assert_eq!(*taken.lock().unwrap(), ["code=c9&state=s9"], "the code reached the program there, once");
+        assert_eq!(returns.take(&pasted, Some("client:ab"), &side, &side).await.ok(), Some(json!({"status":302})));
+        assert_eq!(*taken.lock().unwrap(), ["code=c9&state=s9", "done"], "the code reached the program there, once, and its done page loaded");
         // Another client's paste isn't taken.
         assert!(returns.take(&pasted, Some("client:cd"), &side, &side).await.is_err());
         server.abort();
