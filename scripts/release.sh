@@ -150,6 +150,13 @@ goes_on_from() {
     say "Going on with the release scripts of $head; what's built is $built's."
 }
 
+# A build from this checkout's files (the Mac app, the packs) is the commit's only while the checkout is: checked
+# before and after each.
+same_checkout() {
+    [[ -z "$(git status --porcelain --untracked-files=no)" ]] && goes_on_from "$COMMIT" >/dev/null 2>&1 ||
+        die "this checkout changed while $1 was built: it's no longer $COMMIT's. Put it back, and build again."
+}
+
 start() {
     [[ -z "$(git status --porcelain --untracked-files=no)" ]] || die "this checkout has changes not committed: a release is built from one commit."
     COMMIT=$(git rev-parse HEAD)
@@ -184,6 +191,7 @@ programs() { echo "$R/rust/$VERSION/programs/rust-program-$1"; }
 # The Mac app, signed ad hoc for now, and Kuvo Helper out of it: signed with the Developer ID when the
 # release is. (The release it carries here is replaced by the signed one then.)
 build_mac() {
+    same_checkout 'the Mac app'
     rm -rf "$R/mac"
     mkdir -p "$R/mac"
     local feed=()
@@ -195,6 +203,7 @@ build_mac() {
     env -u KUVO_BOX_SIGNING_KEY -u PRIVATE_FEED -u SIGN_IDENTITY "${feed[@]}" APP_ID="$APP_ID" VERSION="$VERSION" GITHUB_SHA="$COMMIT" \
         RUST_PROGRAMS="$R/rust/$VERSION/programs" OUT="$R/mac/build" BOX_URL="$ADDRESS/download/v$VERSION/box-$VERSION.tar.gz" \
         KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-3h}" ./scripts/heavy.sh mac-build ./scripts/build-desktop-app.sh
+    same_checkout 'the Mac app'
     mkdir "$R/mac/helper"
     tar -xzf "$R/mac/build/Kuvo.app/Contents/Resources/box-release/box-$VERSION-aarch64-apple-darwin.tar.gz" -C "$R/mac/helper" "./bin/Kuvo Helper.app"
     grep -aqF "$(printf '%s' "$COMMIT" | cut -c1-12)" "$R/mac/build/Kuvo.app/Contents/MacOS/kuvo" || die "the Mac app wasn't built from $COMMIT."
@@ -203,11 +212,13 @@ build_mac() {
 # The packs of the four systems that need no Mac signature: Linux's and Windows's.
 build_packs() {
     local target program
+    same_checkout 'the packs'
     for target in $TARGETS; do
         case "$target" in *-apple-darwin) continue ;; *-windows-*) program=kuvo-box.exe ;; *) program=kuvo-box ;; esac
         rm -rf "$R/packs/$target"
         ./scripts/box-release.sh --rust-pack "$target" "$(programs "$target")/$program" "$VERSION" "$R/packs/$target" >/dev/null
     done
+    same_checkout 'the packs'
 }
 
 # What the build waits for: the signing step, run in your Terminal (or, for a test, here).
@@ -628,13 +639,25 @@ publish() {
     local beta_state=$RELEASE_STATE
     # (Never a version older than the one the beta channel has: its computers wouldn't take it, and
     # install.sh would put the older one on new computers.)
-    if [[ "$beta_state" == published ]] && curl -fsSL -o "$R/tmp/beta-now.json" "$GITHUB/download/beta/boxes.json" 2>/dev/null; then
-        node --input-type=module - "$R/tmp/beta-now.json" "$VERSION" <<'EOF' || die "the beta channel has a newer release than $VERSION. Nothing was done."
+    # Both files that say it are read (a publish that stopped between them leaves them apart); one that's there
+    # but can't be read stops it.
+    if [[ "$beta_state" == published ]]; then
+        local said
+        for said in boxes.json appcast.xml; do
+            [[ -n "$(RELEASE_ASSETS=$RELEASE_ASSETS asset "$said")" ]] || continue
+            curl -fsSL -o "$R/tmp/beta-now-$said" "$GITHUB/download/beta/$said" ||
+                die "the beta channel's $said can't be read, so it isn't known which version it has: run publish again. Nothing was done."
+            node --input-type=module - "$R/tmp/beta-now-$said" "$VERSION" <<'EOF' || die "the beta channel has a newer release than $VERSION ($said). Nothing was done."
 import fs from "node:fs";
 import { newerVersion } from "./scripts/release-version.mjs";
-const { version } = JSON.parse(Buffer.from(JSON.parse(fs.readFileSync(process.argv[2], "utf8")).manifest, "base64"));
-process.exit(version === process.argv[3] || newerVersion(process.argv[3], version) ? 0 : 1);
+const [file, mine] = process.argv.slice(2);
+const text = fs.readFileSync(file, "utf8");
+const versions = file.endsWith(".xml")
+  ? [...text.matchAll(/<sparkle:shortVersionString>([^<]+)</g)].map(match => match[1].trim())
+  : [JSON.parse(Buffer.from(JSON.parse(text).manifest, "base64")).version];
+process.exit(versions.every(version => version === mine || newerVersion(mine, version)) ? 0 : 1);
 EOF
+        done
     fi
     [[ "$beta_state" != missing ]] || plan+=("make the release beta (a prerelease, of $COMMIT): the beta channel's fixed tag")
     [[ "$beta_state" != draft ]] || die "the beta tag's release is a draft: it has to be published. Nothing was done."
@@ -652,6 +675,10 @@ EOF
     printf '\nType the version (%s) to publish it: ' "$VERSION"
     read -r typed < /dev/tty
     [[ "$typed" == "$VERSION" ]] || die "that isn't $VERSION: nothing was done."
+    # (One publish at a time, of any version: two would mix their files on beta.)
+    /usr/bin/shlock -f "$BUILD_HOME/releases/publish.lock" -p $$ || die "a publish is running already: nothing was done."
+    trap 'rm -f "$BUILD_HOME/releases/publish.lock"' EXIT
+    trap 'exit 130' INT TERM HUP
 
     # 1. The release's own tag, as a draft no one sees, until every file is there and checked.
     if [[ "$own_state" == missing ]]; then
@@ -721,6 +748,7 @@ replace_on_beta() {
     downloaded_is beta "$next" "$file" || die "$name, downloaded again from beta, isn't the file: run publish again."
     read_release beta
     id=$(asset "$next" | awk '{print $4}')
+    [[ "$id" =~ ^[0-9]+$ ]] || die "$next isn't listed on beta yet: run publish again (the one there is as it was)."
     [[ -z "$line" ]] || "$GH" release delete-asset beta "$name" --repo "$REPO" --yes >/dev/null
     "$GH" api -X PATCH "repos/$REPO/releases/assets/$id" -f name="$name" >/dev/null || die "$next couldn't be renamed $name: run publish again."
     public_is "$GITHUB/download/beta/$name" "$file" || die "$GITHUB/download/beta/$name isn't the file: run publish again."
