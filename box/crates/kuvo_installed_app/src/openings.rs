@@ -1,7 +1,11 @@
-//! What the app notes as it opens while a new version proves itself (`previous` is there), so the box
-//! can tell a version that doesn't open from one that nobody opened. A few lines in the app's folder,
-//! written before anything that could fail and without a box: a program that can't draw can still
-//! write a line. The box alone reads them, decides, and takes them away.
+//! What the app says of itself to the updater, in two small files in its own folder. Nothing is between
+//! them: a box that's restarting never makes a good app go back.
+//!
+//! - `open`: the app that's open, once its window is drawn. That's what proves a new version.
+//! - `openings`: while a new version proves itself (`previous` is there), that a version began, ended or
+//!   restarts. It tells one that doesn't open from one that nobody opened. Written before anything that
+//!   could fail: a program that can't draw can still write a line. The updater reads them, decides, and
+//!   takes them away; the launcher only reads them.
 
 use std::{
     fs, io,
@@ -10,9 +14,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::{App, VERSIONS, version};
+use crate::{App, VERSIONS, version, versions};
 
 const OPENINGS: &str = "openings";
+const OPEN: &str = "open";
 /// The most that's read of them: they're a few lines.
 const MOST: u64 = 64 * 1024;
 
@@ -57,6 +62,25 @@ impl App {
         self.folder.join(OPENINGS)
     }
 
+    /// Where the app that's open says so.
+    pub fn open_file(&self) -> PathBuf {
+        self.folder.join(OPEN)
+    }
+
+    /// Process `id`, of `version`, is open: its window is drawn.
+    pub fn note_open(&self, version: &str, id: u32) -> io::Result<()> {
+        let new = self.folder.join(format!("{OPEN}.{id}"));
+        fs::write(&new, format!("{version} {id}\n"))?;
+        versions::patiently(|| fs::rename(&new, self.open_file())).inspect_err(|_| drop(fs::remove_file(&new)))
+    }
+
+    /// The app that said last that it's open: its version and process, which may be gone by now.
+    pub fn open(&self) -> Option<(String, u32)> {
+        let text = fs::read_to_string(self.open_file()).ok()?;
+        let (version, id) = text.trim().split_once(' ')?;
+        Some((version::valid(version).then(|| version.to_owned())?, id.parse().ok()?))
+    }
+
     /// The version `program` is, where it's one of this app's.
     pub fn version_of(&self, program: &Path) -> Option<String> {
         let name = program.parent()?.file_name()?.to_str()?;
@@ -97,6 +121,29 @@ impl App {
         text.lines().filter_map(Note::read).collect()
     }
 
+    /// Whether the version that proves itself ended twice without having opened. The launcher opens the one
+    /// before it then, also where no updater runs that would go back.
+    pub(crate) fn crashes(&self) -> bool {
+        let (Some(current), Some(_)) = (self.current(), self.previous()) else { return false };
+        if self.open().is_some_and(|(version, _)| version == current) {
+            return false;
+        }
+        let notes = self.openings();
+        let gone = |note: &Note| matches!(note, Note::Began { version, id, .. } if *version == current && !notes.contains(&Note::Ended { id: *id }) && !self.runs(*id));
+        notes.iter().filter(|note| gone(note)).count() >= 2
+    }
+
+    #[cfg(windows)]
+    fn runs(&self, id: u32) -> bool {
+        self.running().is_ok_and(|running| running.contains(&id))
+    }
+
+    #[cfg(unix)]
+    fn runs(&self, id: u32) -> bool {
+        // SAFETY: signal 0 only asks whether the process is there.
+        libc::pid_t::try_from(id).is_ok_and(|id| id > 0 && unsafe { libc::kill(id, 0) } == 0)
+    }
+
     /// Takes them away, once it's decided.
     pub fn forget_openings(&self) -> io::Result<()> {
         match fs::remove_file(self.openings_file()) {
@@ -133,6 +180,12 @@ mod tests {
         app.forget_openings().unwrap();
         app.forget_openings().unwrap();
         assert_eq!(app.openings(), []);
+        assert_eq!(app.open(), None);
+        app.note_open("0.8.1", 7).unwrap();
+        app.note_open("0.8.1", 8).unwrap();
+        assert_eq!(app.open(), Some(("0.8.1".into(), 8)));
+        fs::write(app.open_file(), "../evil 7\n").unwrap();
+        assert_eq!(app.open(), None);
         assert_eq!(app.version_of(&app.program("0.8.1").unwrap()).as_deref(), Some("0.8.1"));
         assert_eq!(app.version_of(Path::new("/build/v_0.8.1/kuvo")), None);
     }

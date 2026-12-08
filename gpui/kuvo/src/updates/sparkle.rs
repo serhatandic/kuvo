@@ -222,6 +222,7 @@ impl Updater for Sparkle {
             automatic: false,
             ready: None,
             notice: None,
+            back: None,
         }
     }
 

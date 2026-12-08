@@ -28,6 +28,9 @@ use chat::{ChatEvent, GroupChatView, face, faces, joined};
 /// The widest the editor's cards grow.
 const FORM_WIDTH: f32 = 600.;
 
+/// How tall a chat's own strip is, over its conversation.
+pub(crate) const STRIP: gpui::Pixels = px(44.);
+
 /// What the view shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Shown {
@@ -491,7 +494,7 @@ impl GroupsView {
             .flex_none()
             .items_center()
             .gap(space::S2)
-            .h(px(44.))
+            .h(STRIP)
             .px(space::S4)
             .border_b_1()
             .border_color(c.border)

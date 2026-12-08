@@ -1,13 +1,15 @@
-//! The installed app's own updates on Windows and Linux, which the box does. Not part of the frozen
+//! The installed app's own updates on Windows and Linux, which its computer's updater does. Not part of the frozen
 //! TS export.
 
 use super::{Answers, remove_kuvo::field};
 use std::error::Error;
 
-/// GET and POST kuvo/box/app, `update`: how the app installed here stands, where the box updates it
+/// GET and POST kuvo/box/app, `update`: how the app installed here stands, where its updater updates it
 /// (Windows and Linux; a Mac's app updates itself). `installed` is the version that opens; `waiting`,
 /// that version and since when, where the app that's open is an older one: it opens once a person
-/// restarts the app, or closes it and opens it again. `said` is one sentence, where the app isn't as new as it could be. `checked` is when
+/// restarts the app, or closes it and opens it again. `said` is one sentence, where the app isn't as new as it
+/// could be. `back` is the version that was gone back from as it didn't open, and one sentence of that for the
+/// person, shown until they close it; it's there until a newer one opened. `checked` is when
 /// this computer last looked for a release; `busy`, that it looks or makes one ready now.
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let update = field(
@@ -16,6 +18,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             "installed": "string",
             "waiting?": {"object": {"version": "string", "since": "number"}},
             "said?": "string",
+            "back?": {"object": {"version": "string", "words": "string"}},
             "checked?": "number",
             "busy": "bool",
         }}),

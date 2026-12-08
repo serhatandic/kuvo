@@ -1,7 +1,7 @@
 //! The app as it's installed on Windows and Linux: its computer's own Kuvo makes its new versions ready
 //! and switches to them (`kuvo/box/app`, `update`), so there's nothing to choose here, and Check Now is
-//! that Kuvo's own check. This says what it says, tells it that the app is open, and hears when a newer
-//! version waits for the app to restart ([`crate::reopen`]).
+//! that Kuvo's own check. This says what it says, and hears when a newer version waits for the app to restart
+//! ([`crate::reopen`]). That the app is open, its updater reads in the app's own folder ([`crate::reopen::is_open`]).
 
 use std::{
     sync::{Arc, Mutex},
@@ -16,13 +16,11 @@ use super::{Can, Facts, Updater};
 const ASKED_EVERY: Duration = Duration::from_secs(1);
 /// How long that's followed at most: a slow download goes on without the page saying so.
 const FOLLOWED: Duration = Duration::from_secs(15 * 60);
-/// How soon a Kuvo that didn't take that the app is open is told again: it starts, or it's an older one.
-/// Often while a new version proves itself, which it has two minutes for.
-fn told_again(times: u32) -> Duration {
+/// How soon a Kuvo that doesn't answer as the app opens is asked again.
+fn asked_again(times: u32) -> Duration {
     Duration::from_secs(match times {
         0 => 1,
-        1..=2 => 5,
-        3..=20 => 10,
+        1..=20 => 10,
         _ => 300,
     })
 }
@@ -106,6 +104,7 @@ impl Updater for Installed {
                 automatic: true,
                 ready: update.and_then(|update| Some(update.waiting.as_ref()?.version.clone())),
                 notice: said.trouble.clone().or_else(|| update?.said.clone()),
+                back: update.and_then(|update| update.back.clone()).map(|back| (back.version, back.words)),
             }
         })
     }
@@ -123,20 +122,19 @@ impl Updater for Installed {
     fn set_downloads(&self, _: bool) {}
     fn set_betas(&self, _: bool) {}
 
-    /// Tells this computer's Kuvo that the app is open, until it takes it.
+    /// Asks this computer's Kuvo how the app stands, until it answers.
     fn opened(&self, kuvo: BoxClient) {
         self.with(|said| said.kuvo = Some(kuvo.clone()));
         let this = self.clone();
         std::thread::spawn(move || {
             for times in 0.. {
-                let told = kuvo.app_opened(super::version(), std::process::id());
-                let taken = told.is_ok();
-                this.heard(told);
-                if taken {
-                    // (It stays: what it came back with isn't needed by another one any more.)
-                    return crate::reopen::came_back();
+                let said = kuvo.app_update();
+                let answered = said.is_ok();
+                this.heard(said);
+                if answered {
+                    return;
                 }
-                std::thread::sleep(told_again(times));
+                std::thread::sleep(asked_again(times));
             }
         });
     }

@@ -1,13 +1,16 @@
-//! An installed app (Windows, Linux) whose newer version waits for it to restart: that it does only when
-//! asked, what would be lost then, and how it comes back. Against the stand-in box; the going itself is noted instead of done (`reopen::Restarts::go`), and
-//! time is the test's. Keys and clicks go through the window.
+//! An installed app (Windows, Linux) whose newer version waits for it to restart: the title bar's button,
+//! what's asked first, and the card where a version didn't open. And what's typed, there again after the app
+//! went, on every system. Against the stand-in box, with the app's own folder a temporary one; the going itself
+//! is noted instead of done (`reopen::Restarts::go`), and time is the test's. Keys and clicks go through the
+//! window.
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
 
-use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
+use gpui::{AppContext as _, Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext, px, size};
 use kuvo::{
     Home,
-    reopen::{Reopened, Restarts, Written},
+    composer::Composer,
+    reopen::{Reopened, Restarts},
     stand_in::{Replies, StandIn},
     updates::{Updates, stand_in::StandIn as Updater},
 };
@@ -15,6 +18,8 @@ use kuvo_ui::{Appearance, Theme};
 
 struct Opened<'a> {
     home: Entity<Home>,
+    /// This computer's Kuvo.
+    kuvo: StandIn,
     updater: Rc<Updater>,
     tell: async_channel::Sender<()>,
     /// What it noted each time it went.
@@ -22,7 +27,13 @@ struct Opened<'a> {
     cx: &'a mut VisualTestContext,
 }
 
-fn open(cx: &mut TestAppContext, reopened: Option<Reopened>) -> Opened<'_> {
+/// The app opened, with `folder` its own.
+fn open<'a>(cx: &'a mut TestAppContext, folder: &Path) -> Opened<'a> {
+    open_after(cx, folder, None)
+}
+
+/// The same, after an app from before `kuvo::unsent` noted `restarted`.
+fn open_after<'a>(cx: &'a mut TestAppContext, folder: &Path, restarted: Option<Reopened>) -> Opened<'a> {
     let updater = Rc::new(Updater::installed("0.8.0", None));
     let (tell, changes) = async_channel::unbounded();
     let went = Rc::new(RefCell::new(Vec::new()));
@@ -31,9 +42,12 @@ fn open(cx: &mut TestAppContext, reopened: Option<Reopened>) -> Opened<'_> {
         kuvo::bind_keys(cx);
         Updates::install(updater.clone(), Some(changes), cx);
         let went = went.clone();
-        cx.set_global(Restarts { go: Rc::new(move |noted, _| { went.borrow_mut().push(noted.clone()); Ok(()) }), reopened });
+        cx.set_global(Restarts { go: Rc::new(move |noted, _| { went.borrow_mut().push(noted.clone()); Ok(()) }) });
+        kuvo::yours::init(Some(folder.join("settings.json")), cx);
+        kuvo::unsent::init(folder.to_owned(), restarted.as_ref().map(|noted| (noted.at(), noted.written.clone())), cx);
     });
-    let boxes = kuvo::home::stand_in_boxes(StandIn::new(Replies::Never));
+    let kuvo = StandIn::new(Replies::Never);
+    let boxes = kuvo::home::stand_in_boxes(kuvo.clone());
     let first = boxes.nearest().expect("the nearest box");
     let window = cx.add_window(move |window, cx| Home::new(boxes, first, false, window, cx));
     let home = window.root(cx).unwrap();
@@ -44,7 +58,7 @@ fn open(cx: &mut TestAppContext, reopened: Option<Reopened>) -> Opened<'_> {
         window.activate_window();
     });
     cx.run_until_parked();
-    Opened { home, updater, tell, went, cx }
+    Opened { home, kuvo, updater, tell, went, cx }
 }
 
 impl Opened<'_> {
@@ -62,18 +76,41 @@ impl Opened<'_> {
         }
     }
 
-    fn restarts(&mut self) {
-        self.cx.update(|_, cx| cx.defer(kuvo::home::restart_now));
+    fn click(&mut self, selector: &'static str) {
+        let at = self.cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} isn't on screen"));
+        self.cx.simulate_click(at.center(), Modifiers::default());
         self.cx.run_until_parked();
     }
 
-    /// Whether something written would be gone with a restart now.
-    fn loses(&mut self) -> bool {
-        let loses = Rc::new(std::cell::Cell::new(false));
-        let said = loses.clone();
-        self.cx.update(|_, cx| cx.defer(move |cx| said.set(kuvo::home::restart_loses(cx))));
+    fn shows(&mut self, selector: &'static str) -> bool {
         self.cx.run_until_parked();
-        loses.get()
+        self.cx.debug_bounds(selector).is_some()
+    }
+
+    fn conversation(&mut self, session: &str) -> Entity<Composer> {
+        self.home.update_in(self.cx, |home, window, cx| home.workspace().clone().update(cx, |workspace, cx| workspace.open_session(session, window, cx)));
+        self.cx.run_until_parked();
+        self.home.read_with(self.cx, |home, cx| home.workspace().read(cx).conversation().expect("the conversation").read(cx).composer().clone())
+    }
+
+    fn write_in(&mut self, composer: &Entity<Composer>, words: &str) {
+        self.cx.update(|window, cx| {
+            let field = composer.focus_handle(cx);
+            window.focus(&field, cx);
+        });
+        self.cx.simulate_input(words);
+        self.cx.run_until_parked();
+    }
+
+    fn text(&mut self, composer: &Entity<Composer>) -> String {
+        composer.read_with(self.cx, |composer, cx| composer.field().read(cx).text().to_owned())
+    }
+
+    /// The app is closed (or it crashes: what's written by then is all there is).
+    fn goes(mut self) {
+        self.pass(1);
+        self.cx.update(|window, _| window.remove_window());
+        self.cx.run_until_parked();
     }
 
     fn went(&self) -> usize {
@@ -96,7 +133,8 @@ impl Opened<'_> {
 
 #[gpui::test]
 fn it_never_restarts_by_itself(cx: &mut TestAppContext) {
-    let mut app = open(cx, None);
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = open(cx, folder.path());
     app.waits(Some("0.8.1"));
     app.pass(600);
     app.cx.deactivate_window();
@@ -104,72 +142,236 @@ fn it_never_restarts_by_itself(cx: &mut TestAppContext) {
     assert_eq!(app.went(), 0);
 }
 
+/// One button, in place of the update's mark, and only while a version waits.
 #[gpui::test]
-fn restart_now_goes_with_what_was_written_and_the_app_comes_back_with_it(cx: &mut TestAppContext) {
-    let mut app = open(cx, None);
+fn restart_to_update_goes_at_once_and_the_line_is_there_again(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = open(cx, folder.path());
     app.write("half a thought");
-    app.restarts();
-    assert_eq!(app.went(), 0, "no version waits");
+    assert!(!app.shows("restart-to-update"), "no version waits");
     app.waits(Some("0.8.1"));
-    assert!(!app.loses(), "it comes back with that");
-    app.restarts();
+    assert!(!app.shows("fleet-chip") && !app.shows("update-chip"));
+    app.click("restart-to-update");
+    assert!(!app.shows("restart-question"), "nothing would be lost");
     let went = app.went.borrow().clone();
     assert_eq!(went.len(), 1);
     assert!(went[0].front);
     assert!(went[0].placed.is_some_and(|placed| placed.width == 1200. && placed.height == 800.));
-    assert_eq!(went[0].written.get(""), Some(&Written { words: "half a thought".into(), files: vec![] }));
+    // (Written before it went: nothing waits for the clock.)
+    assert!(std::fs::read_to_string(folder.path().join("unsent.json")).unwrap().contains("half a thought"));
+    app.waits(None);
+    assert!(!app.shows("restart-to-update"));
+    app.goes();
+    let mut app = open(cx, folder.path());
+    assert_eq!(app.written(), "half a thought");
 }
 
-/// What isn't carried over is said before it's gone.
+/// What isn't kept is said before it's gone, by where it's typed.
 #[gpui::test]
-fn words_that_cant_come_back_are_known(cx: &mut TestAppContext) {
-    let mut app = open(cx, None);
-    // (A commit's message, a bot's instructions: any field a person wrote in, also where it's not in focus.)
-    let field = app.cx.update(|window, cx| {
-        let field = cx.new(|cx| kuvo_ui::TextField::new(cx).placeholder("Message"));
+fn what_would_be_lost_is_asked_about_first(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = open(cx, folder.path());
+    app.waits(Some("0.8.1"));
+    // (Any field a person wrote in, also where it's not in focus. A search isn't written.)
+    let (field, _search) = app.cx.update(|window, cx| {
+        let field = cx.new(|cx| kuvo_ui::TextField::new(cx).within("New Item").placeholder("Item title"));
         let search = cx.new(|cx| kuvo_ui::TextField::new(cx).placeholder("Search"));
-        for (field, words) in [(&search, "looked for"), (&field, "")] {
+        for (field, words) in [(&search, "looked for"), (&field, "Fix the form")] {
             field.update(cx, |field, cx| gpui::EntityInputHandler::replace_text_in_range(field, None, words, window, cx));
         }
         (field, search)
     });
-    assert!(!app.cx.update(|_, cx| kuvo_ui::text_field::anything_written(cx)), "a search isn't written");
-    app.cx.update(|window, cx| field.0.update(cx, |field, cx| gpui::EntityInputHandler::replace_text_in_range(field, None, "Fix the form", window, cx)));
-    assert!(app.loses());
-    field.0.update(app.cx, |field, cx| field.set_text("", cx));
-    assert!(!app.loses());
+    assert_eq!(app.cx.update(|_, cx| kuvo_ui::text_field::written_in(cx)), [Some("New Item".into())]);
+    app.click("restart-to-update");
+    assert!(app.shows("restart-question"));
+    app.click("restart-cancel");
+    assert!(!app.shows("restart-question"));
+    app.click("restart-to-update");
+    app.cx.simulate_keystrokes("escape");
+    assert!(!app.shows("restart-question"));
+    assert_eq!(app.went(), 0);
+    app.click("restart-to-update");
+    assert!(app.shows("restart-question"));
+    app.click("restart-go");
+    assert!(!app.shows("restart-question"));
+    assert_eq!(app.went(), 1);
+    field.update(app.cx, |field, cx| field.set_text("", cx));
+    app.click("restart-to-update");
+    assert_eq!(app.went(), 2, "nothing would be lost");
 }
 
+/// The real form, with the keyboard.
 #[gpui::test]
-fn an_app_that_came_back_holds_its_words(cx: &mut TestAppContext) {
-    let mut noted = Reopened::new(true, None);
-    noted.written.insert(String::new(), Written { words: "half a thought".into(), files: vec!["/nowhere/gone.png".into()] });
-    let mut app = open(cx, Some(noted));
-    assert_eq!(app.written(), "half a thought");
-    let landing = app.home.read_with(app.cx, |home, cx| home.workspace().read(cx).landing().clone());
-    assert!(landing.read_with(app.cx, |landing, _| landing.attached().is_empty()), "a file that's gone isn't added");
-}
-
-/// With the keyboard alone, as somebody writes in a conversation and goes to Settings to restart.
-#[gpui::test]
-fn a_line_in_a_conversation_is_there_again_in_the_same_one(cx: &mut TestAppContext) {
-    const SESSION: &str = "ses_dark";
-    fn shows(app: &mut Opened<'_>) {
-        app.home.update_in(app.cx, |home, window, cx| home.workspace().clone().update(cx, |workspace, cx| workspace.open_session(SESSION, window, cx)));
-        app.cx.run_until_parked();
-    }
-    let mut app = open(cx, None);
-    shows(&mut app);
-    app.cx.simulate_keystrokes("ctrl-5 ctrl-2");
-    app.cx.simulate_input("half a thought");
-    app.cx.simulate_keystrokes("ctrl-5");
+fn a_new_item_thats_typed_is_asked_about_until_its_closed(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = open(cx, folder.path());
     app.waits(Some("0.8.1"));
-    assert!(!app.loses());
-    app.restarts();
-    let noted = app.went.borrow()[0].clone();
-    assert_eq!(noted.written.keys().collect::<Vec<_>>(), [SESSION]);
-    let mut app = open(cx, Some(noted.clone()));
-    shows(&mut app);
-    let again = app.home.read_with(app.cx, |home, cx| home.workspace().read(cx).written(cx));
-    assert_eq!(again, noted.written);
+    app.click("rail-queue");
+    app.click("queue-new");
+    app.cx.simulate_input("Fix the form");
+    let lost = |app: &mut Opened<'_>| app.cx.update(|_, cx| kuvo_ui::text_field::written_in(cx));
+    assert_eq!(lost(&mut app), [Some("New Item".into())]);
+    app.cx.simulate_keystrokes("escape");
+    app.cx.run_until_parked();
+    assert_eq!(lost(&mut app), []);
+}
+
+/// Conversations, a side chat and a group chat, each its own; also where the app just ended.
+#[gpui::test]
+fn whats_typed_is_there_again_wherever_it_was_typed(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = open(cx, folder.path());
+    app.write("for a new one");
+    let dark = app.conversation("ses_dark");
+    app.write_in(&dark, "in this one");
+    // Two pictures' names and a long paste stay what they are.
+    let picture = folder.path().join("shot.png");
+    std::fs::write(&picture, "").unwrap();
+    dark.update(app.cx, |composer, cx| composer.attach([picture.clone()], cx));
+    let held = dark.read_with(app.cx, |composer, cx| composer.written(cx));
+    let targets = [kuvo::composer::Target::Group { id: "grp_1".into() }, kuvo::composer::Target::New(kuvo_box::models::StartIn::Side("ses_dark".into()))];
+    let client = app.home.read_with(app.cx, |home, _| home.boxes().nearest().unwrap());
+    let made = |app: &mut Opened<'_>| targets.clone().map(|target| app.cx.update(|_, cx| cx.new(|cx| Composer::new(client.clone(), target, false, cx))));
+    for (composer, words) in made(&mut app).iter().zip(["to the group", "on the side"]) {
+        composer.update(app.cx, |composer, cx| composer.field().clone().update(cx, |field, cx| field.set_text(words, cx)));
+    }
+    app.goes();
+
+    let mut app = open(cx, folder.path());
+    assert_eq!(app.written(), "for a new one");
+    let dark = app.conversation("ses_dark");
+    assert_eq!(dark.read_with(app.cx, |composer, cx| composer.written(cx)), held);
+    let again = made(&mut app);
+    assert_eq!(again.each_ref().map(|composer| app.text(composer)), ["to the group", "on the side"]);
+    // What's sent or taken away doesn't come back; a file that's gone isn't added.
+    std::fs::remove_file(&picture).unwrap();
+    again[0].update(app.cx, |composer, cx| composer.field().clone().update(cx, |field, cx| field.set_text("", cx)));
+    drop(again);
+    app.goes();
+    let mut app = open(cx, folder.path());
+    let [group, side] = made(&mut app);
+    assert_eq!((app.text(&group), app.text(&side)), (String::new(), "on the side".into()));
+    let dark = app.conversation("ses_dark");
+    assert!(dark.read_with(app.cx, |composer, _| composer.attached().is_empty()));
+    assert_eq!(app.text(&dark), "in this one");
+}
+
+/// Sent while its computer's Kuvo doesn't answer, as it may around an update: those words are nowhere else.
+#[gpui::test]
+fn a_message_its_computer_doesnt_have_yet_is_there_again(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = open(cx, folder.path());
+    let dark = app.conversation("ses_dark");
+    app.kuvo.set_down(true);
+    app.write_in(&dark, "sent meanwhile");
+    app.cx.simulate_keystrokes("enter");
+    app.write_in(&dark, "and half a thought");
+    assert_eq!(app.text(&dark), "and half a thought");
+    let words = |app: &mut Opened<'_>, composer: &Entity<Composer>| composer.read_with(app.cx, |composer, cx| composer.written(cx).words);
+    assert_eq!(words(&mut app, &dark), "sent meanwhile\n\nand half a thought");
+    app.waits(Some("0.8.1"));
+    app.click("restart-to-update");
+    assert_eq!(app.went(), 1);
+    app.goes();
+
+    let mut app = open(cx, folder.path());
+    let dark = app.conversation("ses_dark");
+    assert_eq!(app.text(&dark), "sent meanwhile\n\nand half a thought");
+    // One its computer takes is gone from here.
+    app.cx.simulate_keystrokes("enter");
+    app.cx.run_until_parked();
+    assert_eq!(words(&mut app, &dark), "");
+    app.goes();
+    let mut app = open(cx, folder.path());
+    let dark = app.conversation("ses_dark");
+    assert_eq!(app.text(&dark), "");
+}
+
+/// The app before this one noted what was typed where it restarts: this one takes it, the once.
+#[gpui::test]
+fn an_older_apps_words_come_along(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut noted = serde_json::to_value(Reopened::new(true, None)).unwrap();
+    noted["written"] = serde_json::json!({ "": { "words": "half a thought", "files": ["/nowhere/gone.png"] }, "ses_dark": { "words": "in this one" } });
+    let noted: Reopened = serde_json::from_value(noted).unwrap();
+    let mut app = open_after(cx, folder.path(), Some(noted.clone()));
+    assert_eq!(app.written(), "half a thought");
+    let dark = app.conversation("ses_dark");
+    assert_eq!(app.text(&dark), "in this one");
+    app.write_in(&dark, ", and more");
+    app.goes();
+    // It's opened again before what that app noted is gone.
+    let mut app = open_after(cx, folder.path(), Some(noted));
+    let dark = app.conversation("ses_dark");
+    assert_eq!(app.text(&dark), "in this one, and more");
+}
+
+/// Once, until it's closed, also after the app is opened again; the next version that doesn't open says so too.
+#[gpui::test]
+fn going_back_is_said_once(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = open(cx, folder.path());
+    let back = |app: &mut Opened<'_>, version: &str| {
+        app.updater.facts.borrow_mut().back = Some((version.into(), format!("Kuvo {version} didn’t open, so you’re back on 0.8.0.")));
+        app.tell.try_send(()).unwrap();
+        app.shows("went-back")
+    };
+    assert!(!app.shows("went-back"));
+    assert!(back(&mut app, "0.8.1"));
+    app.goes();
+    let mut app = open(cx, folder.path());
+    assert!(back(&mut app, "0.8.1"), "it wasn't closed");
+    app.click("went-back-close");
+    assert!(!app.shows("went-back"));
+    app.goes();
+    let mut app = open(cx, folder.path());
+    assert!(!back(&mut app, "0.8.1"));
+    assert!(back(&mut app, "0.8.2"));
+}
+
+/// It's away from what a person works with: the composer, the title bar's buttons, and the side panel, beside the
+/// conversation in a wide window and over it in a narrow one.
+#[gpui::test]
+fn the_card_of_going_back_covers_nothing_thats_worked_with(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = open(cx, folder.path());
+    app.conversation("ses_dark");
+    app.updater.facts.borrow_mut().back = Some(("0.8.1".into(), "Kuvo 0.8.1 didn’t open, so you’re back on 0.8.0.".into()));
+    app.tell.try_send(()).unwrap();
+    for (wide, panel) in [(1280., false), (1280., true), (1600., true), (860., false)] {
+        app.cx.simulate_resize(gpui::size(gpui::px(wide), gpui::px(820.)));
+        app.home.update(app.cx, |home, cx| home.workspace().clone().update(cx, |workspace, cx| if workspace.is_panel_open() != panel { workspace.toggle_panel(cx) }));
+        app.cx.run_until_parked();
+        let at = |app: &mut Opened<'_>, selector| app.cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} isn't on screen at {wide}"));
+        let card = at(&mut app, "went-back");
+        assert!(card.top() >= gpui::px(kuvo::title_bar::HEIGHT), "under the title bar at {wide}: {card:?}");
+        assert!(card.bottom() <= at(&mut app, "composer-card").top(), "above the composer at {wide}: {card:?}");
+        let view = at(&mut app, "workspace-content");
+        assert!(card.left() >= view.left() && card.right() <= view.right(), "in the main view at {wide}: {card:?} in {view:?}");
+        if panel {
+            assert!(card.right() <= at(&mut app, "panel-strip").left(), "beside the panel at {wide}: {card:?}");
+        }
+        assert!(app.cx.debug_bounds("went-back-close").is_some());
+    }
+    // Over the conversation, the panel is over the card too: what's pressed there is the panel's.
+    app.home.update(app.cx, |home, cx| home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_panel(cx)));
+    app.cx.run_until_parked();
+    assert!(app.shows("panel-sheet"));
+    app.click("went-back-close");
+    assert!(app.shows("went-back"), "the panel covers it");
+    app.home.update(app.cx, |home, cx| home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_panel(cx)));
+    app.cx.run_until_parked();
+    // A group chat has a strip of its own; a page without a composer has its buttons at its top.
+    app.cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(820.)));
+    app.home.update_in(app.cx, |home, window, cx| home.workspace().clone().update(cx, |workspace, cx| workspace.open_group("grp_launch", window, cx)));
+    app.cx.run_until_parked();
+    let at = |app: &mut Opened<'_>, selector| app.cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} isn't on screen"));
+    let card = at(&mut app, "went-back");
+    assert!(card.top() >= at(&mut app, "group-strip").bottom() && card.bottom() <= at(&mut app, "composer-card").top(), "{card:?}");
+    app.home.update_in(app.cx, |home, window, cx| home.workspace().clone().update(cx, |workspace, cx| workspace.show_area(kuvo::area::Area::Queue, window, cx)));
+    app.cx.run_until_parked();
+    let (card, view) = (at(&mut app, "went-back"), at(&mut app, "workspace-content"));
+    assert!(card.top() > view.center().y && card.bottom() < view.bottom(), "{card:?} in {view:?}");
+    app.click("went-back-close");
+    assert!(!app.shows("went-back"));
 }

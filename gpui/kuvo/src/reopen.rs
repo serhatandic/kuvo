@@ -84,22 +84,21 @@ pub struct Reopened {
     /// It was in front: it comes to the front again, and else it doesn't.
     pub front: bool,
     pub placed: Option<Placed>,
-    /// What was written and not sent, by conversation ("" for a new one's).
-    #[serde(default)]
-    pub written: BTreeMap<String, Written>,
-}
-
-/// What's in a composer and not sent: its words, and the files added to it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Written {
-    pub words: String,
-    #[serde(default)]
-    pub files: Vec<PathBuf>,
+    /// What was typed and not sent, by conversation ("" for a new one's), as an app from before
+    /// [`crate::unsent`] noted it.
+    // COMPAT: goes once no app from before it is updated from.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub written: BTreeMap<String, crate::unsent::Written>,
 }
 
 impl Reopened {
     pub fn new(front: bool, placed: Option<Placed>) -> Self {
         Self { at: now(), front, placed, written: Default::default() }
+    }
+
+    /// When it was noted (ms since 1970).
+    pub fn at(&self) -> u64 {
+        self.at
     }
 
     pub fn note(&self, folder: &Path) -> io::Result<()> {
@@ -134,6 +133,29 @@ impl Reopened {
 /// What this app came back with: where that's noted, and when it was.
 static CAME_FROM: std::sync::OnceLock<(PathBuf, u64)> = std::sync::OnceLock::new();
 
+/// This app is open: its window is drawn, or waits for something a person is told of. Its updater reads that in
+/// the app's own folder, which proves a new version; nothing else of Kuvo's is needed. What it came back with
+/// goes.
+pub fn is_open() {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        std::thread::spawn(|| {
+            let Some((app, version)) = std::env::current_exe().ok().and_then(|own| {
+                let app = InstalledApp::around(&own)?;
+                let version = app.version_of(&own)?;
+                Some((app, version))
+            }) else {
+                return;
+            };
+            while let Err(error) = app.note_open(&version, std::process::id()) {
+                eprintln!("Kuvo couldn’t say that it’s open: {error}");
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            came_back();
+        });
+    });
+}
+
 /// This app is open, or closed by a person: what it came back with goes. (Not what it noted itself since, to
 /// restart again.)
 pub fn came_back() {
@@ -158,13 +180,11 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
 }
 
-/// This app as it's installed: how it restarts, and what it came back with.
+/// This app as it's installed: how it restarts.
 #[derive(Clone)]
 pub struct Restarts {
     /// Goes, to come back as noted. Why it couldn't begin to.
     pub go: Rc<dyn Fn(&Reopened, &mut App) -> Result<(), String>>,
-    /// What it came back with, where it did.
-    pub reopened: Option<Reopened>,
 }
 
 impl Global for Restarts {}
@@ -172,14 +192,14 @@ impl Global for Restarts {}
 impl Restarts {
     /// Those of the installed app `program` belongs to, whose own folder is `folder`; none for a copy
     /// that isn't installed.
-    pub fn of(program: PathBuf, folder: PathBuf, reopened: Option<Reopened>) -> Option<Self> {
+    pub fn of(program: PathBuf, folder: PathBuf) -> Option<Self> {
         InstalledApp::around(&program)?;
         let go = move |noted: &Reopened, cx: &mut App| {
             noted.note(&folder).and_then(|()| begin(&program)).map_err(|error| format!("Kuvo couldn’t restart: {error}. Close it and open it again."))?;
             cx.quit();
             Ok(())
         };
-        Some(Self { go: Rc::new(go), reopened })
+        Some(Self { go: Rc::new(go) })
     }
 }
 
@@ -293,7 +313,7 @@ mod tests {
         let file = folder.path().join(FILE);
         let place = Placed { x: 40., y: 60., width: 1200., height: 800., maximized: true, full_screen: false };
         let mut noted = Reopened::new(false, Some(place));
-        noted.written.insert("ses_1".into(), Written { words: "half a thought".into(), files: vec!["/a/picture.png".into()] });
+        noted.written.insert("ses_1".into(), crate::unsent::Written { words: "half a thought".into(), files: vec!["/a/picture.png".into()], ..Default::default() });
         noted.note(folder.path()).unwrap();
         // The new version doesn't open: the one before it comes back with the same.
         assert_eq!(Reopened::read(folder.path()), Some(noted.clone()));

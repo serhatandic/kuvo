@@ -50,6 +50,8 @@ pub struct Facts {
     pub ready: Option<String>,
     /// Why it isn't as new as it could be, in a sentence.
     pub notice: Option<String>,
+    /// The version that didn't open, so the app went back from it, and a sentence of that.
+    pub back: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,7 +63,7 @@ pub enum Can {
 impl Facts {
     /// A build that doesn't update itself, and why.
     pub fn without(version: impl Into<String>, why: impl Into<String>) -> Facts {
-        Facts { version: version.into(), can: Can::Not(why.into()), can_check: false, busy: false, checks: false, downloads: None, betas: false, checked: None, automatic: false, ready: None, notice: None }
+        Facts { version: version.into(), can: Can::Not(why.into()), can_check: false, busy: false, checks: false, downloads: None, betas: false, checked: None, automatic: false, ready: None, notice: None, back: None }
     }
 
     pub fn updates(&self) -> bool {
@@ -274,7 +276,7 @@ pub mod stand_in {
     impl StandIn {
         /// One that updates itself, at `version`, last checked at `checked`.
         pub fn new(version: &str, checked: Option<f64>) -> StandIn {
-            let facts = Facts { version: version.into(), can: Can::Update, can_check: true, busy: false, checks: true, downloads: Some(false), betas: super::is_beta(version), checked, automatic: false, ready: None, notice: None };
+            let facts = Facts { version: version.into(), can: Can::Update, can_check: true, busy: false, checks: true, downloads: Some(false), betas: super::is_beta(version), checked, automatic: false, ready: None, notice: None, back: None };
             StandIn { facts: RefCell::new(facts), asked: RefCell::new(Vec::new()) }
         }
 

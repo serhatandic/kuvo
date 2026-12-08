@@ -1431,7 +1431,6 @@ dependencies = [
  "http-body-util",
  "jiff",
  "kuvo_agents",
- "kuvo_app_update",
  "kuvo_engine",
  "kuvo_installed_app",
  "kuvo_keeper",
@@ -1495,24 +1494,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kuvo_app_update"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "kuvo_installed_app",
- "kuvo_keeper",
- "kuvo_os",
- "kuvo_store",
- "reqwest",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tar",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "kuvo_engine"
 version = "0.1.0"
 dependencies = [
@@ -1565,6 +1546,7 @@ dependencies = [
  "flate2",
  "hex",
  "jiff",
+ "kuvo_installed_app",
  "kuvo_os",
  "kuvo_server",
  "kuvo_store",

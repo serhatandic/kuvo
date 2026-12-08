@@ -11,6 +11,7 @@ use kuvo_box::quoting::Quote;
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize, theme::space};
 
 use super::{Composer, ComposerEvent, Note, ahead_of};
+use crate::unsent::Written;
 
 /// How many of its box's heartbeats a save answered busy is tried again at (each at most 5 s apart).
 const BUSY_HEARD: u32 = 6;
@@ -35,6 +36,15 @@ struct Kept {
     quotes: Vec<Quote>,
     /// The names its files were written as, kept with them.
     names: Vec<(PathBuf, String)>,
+}
+
+impl Editing {
+    /// What was being written before, and whether the message being changed, now `words`, is as it was.
+    pub(super) fn before(&self, words: &str) -> (Written, bool) {
+        let Kept { text, attached, quotes, names } = &self.kept;
+        let before = Written { words: text.clone(), pasted: Vec::new(), files: attached.clone(), names: names.clone(), quotes: quotes.iter().map(|quote| (quote.text.clone(), quote.response.clone())).collect() };
+        (before, self.opened == words)
+    }
 }
 
 /// Edit on another message while one is open: saved or let go first, as you say.
