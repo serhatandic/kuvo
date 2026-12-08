@@ -138,6 +138,9 @@ pub(crate) enum WaitReason {
 struct WaitsForYou {
     reason: WaitReason,
     since: u64,
+    /// The account it stopped at, as Usage named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -610,6 +613,17 @@ impl Queue {
                 || self.limit_stop.as_ref().is_some_and(|stop| !stop.releasing && !stop.due(now)))
     }
 
+    /// The account a usage limit held it at, as Usage named it.
+    pub(crate) fn limit_account(&self) -> Option<&str> {
+        self.limit_stop.as_ref().and_then(|stop| stop.account.as_deref())
+            .or_else(|| self.waits_for_you.as_ref().and_then(|wait| wait.account.as_deref()))
+    }
+
+    /// Paused by the person (Stop), not by a limit.
+    pub(crate) fn stopped_by_you(&self) -> bool {
+        self.paused && self.user_paused == Some(true)
+    }
+
     pub(crate) fn is_paused(&self) -> bool {
         self.paused
     }
@@ -729,11 +743,12 @@ impl Queue {
                 value["line"] = json!(line);
             }
             if let Some(stop) = self.limit_stop.as_ref().filter(|stop| !stop.releasing && !stop.due(disk::now())) {
-                value["limit"] = limit::shown(stop);
+                value["limit"] = limit::shown(home, stop);
             }
             if let Some(wait) = &self.waits_for_you {
                 value["line"] = json!(limit::waits_line(wait.reason));
-                value["waitsForYou"] = json!({ "reason": wait.reason, "since": wait.since });
+                value["waitsForYou"] = json!({ "reason": wait.reason, "since": wait.since,
+                    "said": limit::said(home, wait.account.as_deref(), limit::Status::You(Some(wait.reason)), disk::now()) });
             }
         } else if !self.waiting.is_empty() {
             if !self.inbox_moved.is_empty() {

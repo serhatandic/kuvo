@@ -264,9 +264,14 @@ fn queue_states(answer: &mut Shape) -> Vec<&'static [&'static str]> {
 /// where none is known, how it goes on (`reset`, `check`: by itself; `you`: once the person
 /// sends), whose limit it is (`plan` or one `model`'s) and the account Usage names; and what
 /// waited past the reset for the person instead (`waitsForYou`: its folder gone, or a week old).
+/// A held queue's words, as a client puts them in place: over what waits, its `title`, the
+/// `account`, its `status`, `countdown` and a `note` where it waits for you; and the words its
+/// newest limit end says in the conversation meanwhile (`row`).
+const SAID: &str = r#"{"object":{"title":"string","account?":"string","row":"string","status":"string","countdown?":"string","note?":"string"}}"#;
+
 fn queue_limit(answer: &mut Shape, place: &[&str]) -> Result<(), Box<dyn Error>> {
     add(answer, place, "limit", r#"{"object":{"since?":"number","resetsAt?":"number","checkAt?":"number",
         "goesOn":{"oneOf":[{"literal":"reset"},{"literal":"check"},{"literal":"you"}]},
-        "scope":{"oneOf":[{"literal":"plan"},{"literal":"model"}]},"account?":"string"}}"#)?;
-    add(answer, place, "waitsForYou", r#"{"object":{"reason":{"oneOf":[{"literal":"folder"},{"literal":"old"}]},"since":"number"}}"#)
+        "scope":{"oneOf":[{"literal":"plan"},{"literal":"model"}]},"account?":"string","said?":SAID}}"#.replace("SAID", SAID).as_str())?;
+    add(answer, place, "waitsForYou", r#"{"object":{"reason":{"oneOf":[{"literal":"folder"},{"literal":"old"}]},"since":"number","said?":SAID}}"#.replace("SAID", SAID).as_str())
 }

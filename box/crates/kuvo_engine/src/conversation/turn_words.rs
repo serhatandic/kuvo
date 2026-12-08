@@ -82,6 +82,8 @@ fn limits(rows: &mut [Value]) {
     let mut limited = false;
     // (The last row of the agent's words in the turn so far, and its last part with words.)
     let mut last_words: Option<(usize, usize)> = None;
+    // (The newest that shows: while the conversation is held, it says how it goes on.)
+    let mut newest = None;
     for at in order {
         match rows[at]["type"].as_str() {
             Some("assistant") => {
@@ -107,6 +109,9 @@ fn limits(rows: &mut [Value]) {
                     Some(mut said) => {
                         if limited {
                             said["again"] = json!(true);
+                        } else {
+                            said["said"] = json!({ "title": "Usage limit reached", "past": "went on" });
+                            newest = Some(at);
                         }
                         kuvo_marks(&mut rows[at]).insert("limit".into(), said);
                         if let Some((row, n)) = last_words {
@@ -129,6 +134,28 @@ fn limits(rows: &mut [Value]) {
                 last_words = None;
             }
             _ => {}
+        }
+    }
+    if let Some(at) = newest {
+        rows[at]["metadata"]["kuvo"]["limit"]["said"]["live"] = json!(true);
+    }
+}
+
+/// A conversation's limit ends, as the box serves its page (#5631): each names the account the
+/// conversation runs on, as Usage names it; and where it was stopped by the person since, the
+/// newest says nothing of going on.
+pub(crate) fn limit_marks(page: &mut Value, account: Option<&str>, stopped: bool) {
+    let Some(rows) = page.get_mut("data").and_then(Value::as_array_mut) else { return };
+    for row in rows {
+        let said = &mut row["metadata"]["kuvo"]["limit"]["said"];
+        if !said.is_object() {
+            continue;
+        }
+        if let Some(account) = account {
+            said["account"] = json!(account);
+        }
+        if stopped && said["live"] == true {
+            said.as_object_mut().expect("an object").remove("past");
         }
     }
 }
@@ -666,14 +693,27 @@ mod tests {
         super::fill(&mut page);
         let rows = page["data"].as_array().unwrap();
         let marks = |at: usize| rows[at]["metadata"]["kuvo"].clone();
-        assert_eq!(marks(2)["limit"], json!({ "scope": "model", "resetsAt": 9_000 }));
+        let said = |live: bool| {
+            let mut said = json!({ "title": "Usage limit reached", "past": "went on" });
+            if live {
+                said["live"] = json!(true);
+            }
+            said
+        };
+        assert_eq!(marks(2)["limit"], json!({ "scope": "model", "resetsAt": 9_000, "said": said(false) }));
         assert_eq!(marks(1)["limitWords"], json!([1]));
+        // (A try that ended there again has no words: it shows nothing.)
         assert_eq!(marks(5)["limit"], json!({ "scope": "model", "again": true }));
         assert_eq!(marks(4)["limitWords"], json!([0]));
-        // (After a turn that went through, a new stop isn't a try again; and words that answered
-        // aren't the limit's.)
-        assert_eq!(marks(9)["limit"], json!({ "scope": "model" }));
+        // (After a turn that went through, a new stop isn't a try again, and the newest says how it
+        // goes on while it's held; words that answered aren't the limit's.)
+        assert_eq!(marks(9)["limit"], json!({ "scope": "model", "said": said(true) }));
         assert!(marks(7)["limitWords"].is_null());
+        // As it's served: the account named, and nothing of going on once you stopped it.
+        super::limit_marks(&mut page, Some("Claude Code · Max"), true);
+        let rows = page["data"].as_array().unwrap();
+        assert_eq!(rows[2]["metadata"]["kuvo"]["limit"]["said"], json!({ "title": "Usage limit reached", "past": "went on", "account": "Claude Code · Max" }));
+        assert_eq!(rows[9]["metadata"]["kuvo"]["limit"]["said"], json!({ "title": "Usage limit reached", "live": true, "account": "Claude Code · Max" }));
     }
 
     #[test]

@@ -46,7 +46,7 @@ pub(crate) fn item(row: &mut Value) {
     if steered {
         running["line"] = json!("At its next step");
     }
-    let idle = json!({ "go": action("now", "Send", Some("Send it now")), "menu": menu(false) });
+    let idle = json!({ "go": action("now", "Send Now", Some("Send it now")), "menu": menu(false) });
     row["actions"] = json!({ "running": running, "idle": idle });
     row["shownIn"] = json!(if !queued && !held { "conversation" } else { "composer" });
 }
@@ -86,7 +86,7 @@ mod tests {
         assert_eq!((&actions["running"]["go"]["id"], &actions["running"]["go"]["title"]), (&json!("steer"), &json!("Steer")));
         assert_eq!(ids(&actions["running"]), ["steer", "now", "edit", "remove"]);
         assert!(actions["running"]["line"].is_null());
-        assert_eq!((&actions["idle"]["go"]["id"], &actions["idle"]["go"]["title"]), (&json!("now"), &json!("Send")));
+        assert_eq!((&actions["idle"]["go"]["id"], &actions["idle"]["go"]["title"]), (&json!("now"), &json!("Send Now")));
         assert_eq!(ids(&actions["idle"]), ["now", "edit", "remove"]);
         assert_eq!(row["shownIn"], "composer");
     }

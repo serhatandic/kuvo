@@ -68,7 +68,7 @@ for (const [name, agent] of Object.entries(agents)) {
     const starter = "ses_limitLead";
     before(async () => {
       box = await agent.make();
-      for (const id of [starter, "ses_limitHolds", "ses_limitTaken", "ses_limitGone", "ses_limitOld"]) {
+      for (const id of [starter, "ses_limitHolds", "ses_limitAlone", "ses_limitTaken", "ses_limitGone", "ses_limitOld"]) {
         folders[id] = path.join(box.home, "projects", id);
         write(path.join(folders[id], "notes.txt"), "line one\n");
         agent.seed(box, id, folders[id]);
@@ -112,6 +112,11 @@ for (const [name, agent] of Object.entries(agents)) {
       assert.equal(stopped.limit.goesOn, "reset", JSON.stringify(stopped.limit));
       assert.ok(stopped.limit.resetsAt > Date.now(), JSON.stringify(stopped.limit));
       assert.match(stopped.line, /resets at/, "Older apps still read its line");
+      // Its words, as the app puts them in place: it goes on at its reset, in so long.
+      assert.equal(stopped.limit.said.title, "Usage limit");
+      assert.match(stopped.limit.said.status, /^Goes on (at|tomorrow at) \d\d:\d\d$/);
+      assert.match(stopped.limit.said.row, /^goes on (at|tomorrow at) \d\d:\d\d$/);
+      assert.match(stopped.limit.said.countdown, /^in \d+ min$/);
       // The person writes as they always do (Enter steers), another agent writes, the person again.
       assert.deepEqual(await send(id, "msg_limitFirst", "First, the tests."), { waits: true });
       await letter(id, "Second, from another agent.");
@@ -121,6 +126,7 @@ for (const [name, agent] of Object.entries(agents)) {
       // (Another agent's says who it's from; the person's says nothing.)
       assert.deepEqual(held.items.map(item => [typeof item.from, item.fromSession ?? null]), [["object", null], ["string", starter], ["object", null]]);
       assert.deepEqual(held.items.map(item => item.shownIn), ["composer", "composer", "composer"]);
+      assert.deepEqual(held.items.map(item => item.actions.idle.go.title), ["Send Now", "Send Now", "Send Now"]);
       for (const words of ["First, the tests.", "Second, from another agent.", "Third, the docs."]) assert.equal(await told(id, words), 0, `${words} went before the reset`);
       await box.stop();
       await box.start();
@@ -137,6 +143,17 @@ for (const [name, agent] of Object.entries(agents)) {
       assert.equal(rows.filter(row => row.type === "idle" && row.outcome === "failed").length, 1);
       const left = await listing(id, 0);
       assert.deepEqual([left.paused, left.limit], [false, undefined]);
+    });
+
+    test("with nothing waiting, it goes on by itself when the limit resets", { timeout: 90000 }, async () => {
+      const id = "ses_limitAlone";
+      await limit(id, 15);
+      assert.equal((await queue(id)).items.length, 0);
+      // (A turn of its own after the reset: the box told it to go on, and nothing you'd see.)
+      await box.idles(id, 2, "It never went on after the reset.");
+      const rows = await box.rows(id);
+      assert.equal(rows.filter(row => row.type === "idle" && row.outcome === "failed").length, 1);
+      assert.equal((await queue(id)).paused, false);
     });
 
     test("one taken back never goes, and another goes at once after the model changed", { timeout: 90000 }, async () => {
@@ -184,6 +201,8 @@ for (const [name, agent] of Object.entries(agents)) {
         assert.equal(waits.limit, undefined);
         assert.equal(waits.items.length, 1);
         assert.equal(typeof waits.line, "string");
+        assert.deepEqual([waits.waitsForYou.said.status, waits.waitsForYou.said.row], ["Waits for you", "waits for you"]);
+        assert.match(waits.waitsForYou.said.note, /Send or remove them\.$/);
       }
       assert.equal(await told(gone, "Into the gone folder."), 0);
       assert.equal(await told(old, "From last week."), 0);

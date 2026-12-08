@@ -116,10 +116,31 @@ impl crate::Engine {
         self.tool_words.fill_page(self, Some(session), &mut page).await;
         let lists: std::collections::HashSet<&str> = plan.into_iter().flat_map(crate::plan::Plan::rows_after).collect();
         turn_words::fill_around(&mut page, &lists);
+        self.limit_words(session, &mut page).await;
         match page["data"].take() {
             Value::Array(rows) => rows,
             _ => Vec::new(),
         }
+    }
+}
+
+impl crate::Engine {
+    /// The limit ends on a page (`turn_words::limit_marks`): the account its conversation runs on,
+    /// and none of going on where you stopped it since. Read only where the page has one.
+    pub(crate) async fn limit_words(&self, session: &str, page: &mut Value) {
+        let has = page["data"].as_array().is_some_and(|rows| rows.iter().any(|row| row["metadata"]["kuvo"]["limit"]["said"].is_object()));
+        if !has {
+            return;
+        }
+        let queue = self.queues.get(session).await.unwrap_or_default();
+        let mut account = queue.limit_account().map(str::to_owned);
+        if account.is_none()
+            && let (Some(source), Some(models)) = (self.agent_source(), self.agent_models.as_ref())
+            && let Ok(Ok(Some(context))) = tokio::time::timeout(std::time::Duration::from_secs(1), source.plan_limit_context(session)).await
+        {
+            account = models.plan_account(&context.provider).map(|account| account.title);
+        }
+        turn_words::limit_marks(page, account.as_deref(), queue.stopped_by_you());
     }
 }
 
