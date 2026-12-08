@@ -1,7 +1,7 @@
 //! The session header and vendor state stored with each coding conversation.
 
 use crate::session::{SessionContext, VendorState};
-use kuvo_store::{files, format::ObjectFormat, locks::OwnedLock, sqlite};
+use kuvo_store::{files, format::ObjectFormat, locks::{LineLock, OwnedLock}, sqlite};
 use serde_json::{Map, Value};
 use std::{
     fs,
@@ -2104,12 +2104,14 @@ impl Drop for Moving {
     }
 }
 
-/// The conversation's `lock`, for a change to it in `folder`: waited for a second, as long as
-/// another change takes, or for as long as its array transcript is being moved into its database.
-fn lock_conversation(lock: &Path, folder: &Path) -> io::Result<OwnedLock> {
+/// The conversation's `lock`, for a change to it (or a read of its line) in `folder`: taken in
+/// turn behind this program's own changes to it, however long each takes, then waited for a second
+/// for another program's, or for as long as its array transcript is being moved into its database.
+/// (A refusal is another program holding it: never this box's own change under way.)
+pub(crate) fn lock_conversation(lock: &Path, folder: &Path) -> io::Result<LineLock> {
     loop {
         let then = MOVING_IN.now(folder);
-        match OwnedLock::acquire(lock, Duration::from_secs(1)) {
+        match LineLock::acquire(lock, Duration::from_secs(1)) {
             Err(error) if error.kind() == ErrorKind::WouldBlock && MOVING_IN.waited_out(folder, then) => {}
             taken => return taken,
         }

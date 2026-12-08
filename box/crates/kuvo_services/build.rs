@@ -1,7 +1,10 @@
 //! Build the offline help corpus into the box, with the release it belongs to.
 use std::{env, fs, path::PathBuf};
 
-#[path = "../../help/map.rs"]
+// (Inside this package: Cargo then tracks it against the checkout being built. Taken from
+// outside, as box/help/map.rs, it was tracked by the absolute path of the checkout that built it
+// first, so another checkout building in the same target folder ran that one's generator.)
+#[path = "help_map.rs"]
 mod map;
 
 fn main() {

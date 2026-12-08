@@ -1840,6 +1840,31 @@ async fn a_message_is_said_delivered_once_it_left_the_line_and_not_before() {
     assert!(case.store.has_message(&id, &message).await.unwrap(), "said delivered, it wasn't in its conversation");
 }
 
+// A read of the line while another change to its conversation is under way on this computer waits
+// its turn behind it, however long that takes: the queue over the composer, Send Now and moving a
+// conversation read it first, and a refusal reached a person as "operation would block".
+#[tokio::test]
+async fn a_read_of_the_line_waits_its_turn_behind_a_long_change() {
+    let case = Case::new().await;
+    let id = case.create("ses_longChange");
+    let (taken, held) = std::sync::mpsc::channel();
+    let (store, session) = (case.store.clone(), id.clone());
+    let change = tokio::spawn(async move {
+        store
+            .edit_line(&session, move |_| {
+                taken.send(()).unwrap();
+                // (Longer than a change waits for another program's hold.)
+                std::thread::sleep(Duration::from_millis(1500));
+                ((), false)
+            })
+            .await
+    });
+    tokio::task::spawn_blocking(move || held.recv().unwrap()).await.unwrap();
+    let line = case.runs.inbox(&id).await.expect("the line wasn't read while another change held it");
+    assert_eq!(line.map(|line| line.len()), Some(0));
+    change.await.unwrap().unwrap();
+}
+
 // #5271: a turn its agent began on its own, whose start fails once its row is written, is said
 // delivered all the same (it's in no line to leave): whoever follows the conversation reads it.
 #[tokio::test]

@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Send Now, reordering the queue over the message box, moving a conversation and answering an agent's question no longer fail with "operation would block" while something else is being saved to that conversation: they wait their turn.
 - Asked where to sign in to a coding agent's account, an agent using Kuvo's help gives the steps that do it again: Settings › your computer › Accounts › the account › Sign In.
 - Removing a project on another computer that has only just started now says it's still starting and to try again in a moment. Before, it said that computer needed a newer Kuvo. Restoring Work Queue labels from a main computer that's still starting says the same, instead of asking you to update it.
 - Edit (the pencil on a message you sent) now works in a bot's conversation and in a chat, as in a project. The conversation goes back to that message and your new words go out; the agent no longer knows what came after. Files stay as they are, as Kuvo keeps earlier copies of files only in a Git repository. A message from another agent, a wake-up or a note from Kuvo has no pencil, and neither does a message from before the agent summarised the conversation, in a project too. A letter from another agent or a wake-up that was waiting its turn when you edit now still waits, after your new words; before, it was dropped with your own waiting messages.
