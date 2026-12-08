@@ -5365,14 +5365,18 @@ async fn ten_changes_at_once_to_a_large_queue_each_take_their_turn() {
             async move { timed(a, "POST", route, body).await }
         }));
         let (member, app, turns) = tokio::join!(member, app, turns);
-        // No one holds the queue for a second, so no change waits long for any other: ten in a
-        // line are each answered in a few seconds even in a test build (on main, 12 s and more).
+        // No one holds the queue for long, so no change waits long for any other: ten in a line
+        // are each answered in a few seconds even in a test build on a busy Mac. The limits leave
+        // a debug build under load room (seen: answers up to 6.4 s, a hold of 1.24 s) and stay
+        // well under the old way, where each change read all 1,500 items three or four times and
+        // ten in a line took 12 s and more to answer. (Holds of a second or more are logged only
+        // since then: on the old code the answer time is what fails.)
         let held = held_by(&logs[0], from);
-        assert!(held.iter().all(|(seconds, ..)| *seconds < 1.0), "a long hold: {held:?}");
+        assert!(held.iter().all(|(seconds, ..)| *seconds < 2.5), "a long hold: {held:?}");
         for (code, reply, took) in member.iter().chain(&app) {
             assert_eq!(*code, 200, "{reply}");
             assert!(reply["item"]["waitingFor"].is_null(), "told to wait for the main: {reply}");
-            assert!(*took < Duration::from_secs(5), "answered in {took:?}: {reply}");
+            assert!(*took < Duration::from_secs(8), "answered in {took:?}: {reply}");
         }
         // (A turn's answer is its start; its change to the item is made as it starts.)
         for (code, reply, _) in &turns {
