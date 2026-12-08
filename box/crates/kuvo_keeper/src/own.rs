@@ -31,14 +31,16 @@ use crate::{Release, prepare_command, rescue};
 
 const FOLDER: &str = "updater";
 const STATE: &str = "state.json";
-/// The process that runs as an updater that can replace itself.
+/// The process that runs as an updater that can replace itself, and which one it is ([`Runs`]).
 const RUNS: &str = "runs.json";
 const EXE: &str = std::env::consts::EXE_SUFFIX;
 /// The starter, in `bin` and in `rescue`.
 pub const STARTER: &str = if cfg!(windows) { "Kuvo.exe" } else { "kuvo-starter" };
 /// How long a new updater has before the one before it is asked, and then before it's gone back.
 const PROVES: Duration = Duration::from_secs(10 * 60);
-const LAST_CHANCE: Duration = Duration::from_secs(3 * 60);
+pub(crate) const LAST_CHANCE: Duration = Duration::from_secs(3 * 60);
+/// How long a new updater has to run until it stays, the feed read: a second of working isn't enough.
+const STAYS: Duration = Duration::from_secs(2 * 60);
 /// How long the new updater has to take over; and how long it waits itself where the box isn't up just then.
 const TAKES_OVER: Duration = Duration::from_secs(60);
 pub(crate) const HANDS_OVER: Duration = Duration::from_secs(45);
@@ -62,6 +64,18 @@ pub struct State {
     pub trial: Option<Trial>,
     /// Those that were gone back from.
     pub refused: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Runs {
+    process: ProcessIdentity,
+    program: PathBuf,
+}
+
+impl Runs {
+    fn read(home: &Path) -> Option<Self> {
+        files::read_state(&folder(home).join(RUNS)).ok().flatten()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,6 +149,14 @@ pub fn proves(home: &Home) -> Duration {
     given(home, "KUVO_TEST_UPDATER_PROVES", PROVES)
 }
 
+pub(crate) fn last_chance(home: &Home) -> Duration {
+    given(home, "KUVO_TEST_UPDATER_LAST_CHANCE", LAST_CHANCE)
+}
+
+pub(crate) fn stays(home: &Home) -> Duration {
+    given(home, "KUVO_TEST_UPDATER_STAYS", STAYS)
+}
+
 fn given(home: &Home, name: &str, otherwise: Duration) -> Duration {
     let given = std::env::var(name).ok().filter(|_| prepare_command::is_scratch(home).unwrap_or(false));
     given.and_then(|given| given.parse().ok()).map_or(otherwise, Duration::from_millis)
@@ -157,8 +179,16 @@ pub fn begins(home: &Home) -> io::Result<()> {
     }
     restore_starter(&home.bin())?;
     restore_starter(&root.join("rescue"))?;
-    let this = ProcessIdentity::read(std::process::id())?;
-    files::write_secret(&folder(root).join(RUNS), &serde_json::to_vec(&this)?)
+    let process = ProcessIdentity::read(std::process::id())?.ok_or_else(|| io::Error::other("Couldn't identify the updater"))?;
+    let program = std::env::current_exe()?.canonicalize()?;
+    files::write_secret(&folder(root).join(RUNS), &serde_json::to_vec(&Runs { process, program })?)
+}
+
+/// Whether another updater runs than the one that's named, and nothing is on trial: it went back from that one,
+/// which didn't make way yet.
+pub fn makes_way(home: &Path) -> bool {
+    let state = State::read(home);
+    state.trial.is_none() && Runs::read(home).is_some_and(|runs| runs.process.state() == ProcessState::Live && state.program(home).canonicalize().is_ok_and(|named| named != runs.program))
 }
 
 /// The release this computer was set up with, whose updater is in `bin`.
@@ -214,7 +244,7 @@ pub(crate) async fn end(home: &Home, updater: ProcessIdentity) -> io::Result<()>
 /// Whether the keeper that runs is one from before updaters replaced themselves. It can't be replaced by
 /// itself, so the box does it ([`replace_the_old`]).
 pub fn is_old(home: &Home) -> bool {
-    let runs: Option<ProcessIdentity> = files::read_state(&folder(home.root()).join(RUNS)).ok().flatten();
+    let runs = Runs::read(home.root()).map(|runs| runs.process);
     here(home) && owner(home, "keeper-owner").is_some_and(|owner| Some(owner) != runs)
 }
 
@@ -239,24 +269,39 @@ fn parts(home: &Home, release: &Release, keys: &[String]) -> io::Result<Option<P
     Ok(Some(Parts { id: format!("{id:x}")[..12].to_owned(), files, starter }))
 }
 
-/// Puts `release`'s updater beside this one and names it as the one that runs from now on, on trial. Whether
-/// it did; the starter is to start it then ([`hand_on`]).
-pub fn put(home: &Home, release: &Release, keys: &[String]) -> io::Result<bool> {
+/// What came of [`put`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Put {
+    /// There's nothing to do for this release.
+    Nothing,
+    /// The starter is to start the one that's named ([`hand_on`]).
+    Named,
+    /// This updater is itself on trial: asked again later.
+    Later,
+}
+
+/// Puts `release`'s updater beside this one and names it as the one that runs from now on, on trial.
+pub fn put(home: &Home, release: &Release, keys: &[String]) -> io::Result<Put> {
     let root = home.root();
     let mut state = State::read(root);
     let newer = state.version.as_deref().is_none_or(|version| prepare_command::version_order(release.version()) > prepare_command::version_order(version));
-    if state.trial.is_some() || !newer {
-        return Ok(false);
+    if state.trial.is_some() {
+        // (One that's named and doesn't run: its start was cut short, and the one before runs again.)
+        let this = std::env::current_exe()?.canonicalize()?;
+        return Ok(if state.program(root).canonicalize().ok() == Some(this) { Put::Later } else { Put::Named });
     }
-    let Some(parts) = parts(home, release, keys)? else { return Ok(false) };
+    if !newer {
+        return Ok(Put::Nothing);
+    }
+    let Some(parts) = parts(home, release, keys)? else { return Ok(Put::Nothing) };
     if state.refused.contains(&parts.id) {
-        return Ok(false);
+        return Ok(Put::Nothing);
     }
     if state.current.as_ref() == Some(&parts.id) {
         // (The same one in a newer release.)
         state.version = Some(release.version().into());
         state.write(root)?;
-        return Ok(false);
+        return Ok(Put::Nothing);
     }
     let (from, to) = (release.folder(root), folder(root).join(&parts.id));
     let next = folder(root).join(format!("{}.next", parts.id));
@@ -267,12 +312,13 @@ pub fn put(home: &Home, release: &Release, keys: &[String]) -> io::Result<bool> 
         copy_checked(&from.join(name), &next.join(called), sum)?;
     }
     cut(home, "copied");
-    if let Err(reason) = rescue::probe(home, &next.join(format!("kuvo-keeper{EXE}"))) {
+    // (One that can't be started just now, or takes long, may be held by a virus scan: it's tried again later.)
+    if let Err(reason) = rescue::answers(home, &next.join(format!("kuvo-keeper{EXE}")))? {
         remove_all(&next)?;
         eprintln!("Kuvo keeps its updater: {reason}");
         state.refused.push(parts.id);
         state.write(root)?;
-        return Ok(false);
+        return Ok(Put::Nothing);
     }
     remove_all(&to)?;
     kuvo_installed_app::versions::patiently(|| fs::rename(&next, &to))?;
@@ -284,7 +330,7 @@ pub fn put(home: &Home, release: &Release, keys: &[String]) -> io::Result<bool> 
     state.trial = Some(Trial { at: now_ms(), crashes: 0, from: state.version.replace(release.version().into()) });
     state.write(root)?;
     cut(home, "named");
-    Ok(true)
+    Ok(Put::Named)
 }
 
 fn copy_checked(from: &Path, to: &Path, sum: &str) -> io::Result<()> {
@@ -346,7 +392,7 @@ fn replaced(folder: &Path) -> Vec<PathBuf> {
 /// it did: the old one ends as it does. Else it crashed and isn't tried again, or it's tried another time.
 pub async fn hand_on(home: &Home) -> io::Result<bool> {
     let trial = State::read(home.root()).trial;
-    let runs = || files::read_state::<ProcessIdentity>(&folder(home.root()).join(RUNS)).ok().flatten();
+    let runs = || Runs::read(home.root()).map(|runs| runs.process);
     let before = runs();
     let mut command = std::process::Command::new(home.bin().join(STARTER));
     command.arg("--next").env("KUVO_HOME", home.root()).current_dir(home.root());
@@ -380,18 +426,20 @@ pub async fn hand_on(home: &Home) -> io::Result<bool> {
     started.and_then(|()| Err(io::Error::other("The new updater didn't take over. It's tried again later.")))
 }
 
-/// This updater read and verified the feed by itself: it stays. What only the one before needed goes.
+/// This updater read and verified the feed by itself, and runs for a while: it stays. What only the one before
+/// needed goes, also where that was cut short the last time.
 pub fn proved(home: &Home) -> io::Result<()> {
     let root = home.root();
     let mut state = State::read(root);
     // (An old one that still runs proves nothing of the new one.)
     let own = std::env::current_exe()?.canonicalize()?;
-    if state.trial.is_none() || state.program(root).canonicalize().ok() != Some(own) {
+    if state.program(root).canonicalize().ok() != Some(own) {
         return Ok(());
     }
-    state.trial = None;
-    state.write(root)?;
-    cut(home, "proved");
+    if state.trial.take().is_some() {
+        state.write(root)?;
+        cut(home, "proved");
+    }
     tidy(home, &state)
 }
 
@@ -421,7 +469,7 @@ pub async fn judge(home: &Home, reads: impl Future<Output = bool>) -> io::Result
         return Ok(());
     }
     crate::updater::request_check(home)?;
-    let until = tokio::time::Instant::now() + given(home, "KUVO_TEST_UPDATER_LAST_CHANCE", LAST_CHANCE);
+    let until = tokio::time::Instant::now() + last_chance(home);
     while tokio::time::Instant::now() < until {
         if State::read(home.root()).trial.is_none() {
             return Ok(());
@@ -445,10 +493,10 @@ pub async fn replace_the_old(home: Home) {
             let there = home.clone();
             let put = tokio::task::spawn_blocking(move || match crate::fleet::selected(&there)? {
                 Some(release) => put(&there, &release, &crate::fleet::trusted_keys(&there)),
-                None => Ok(false),
+                None => Ok(Put::Nothing),
             });
             let done = match put.await.map_err(io::Error::other).flatten() {
-                Ok(true) => hand_on(&home).await.map(drop),
+                Ok(Put::Named) => hand_on(&home).await.map(drop),
                 done => done.map(drop),
             };
             if let Err(error) = done {

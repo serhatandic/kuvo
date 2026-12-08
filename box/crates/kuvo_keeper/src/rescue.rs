@@ -185,7 +185,8 @@ pub const PROBE_ANSWER: &str = "kuvo-keeper probe ok";
 /// What the rescue program is, beside it: the release it came from, and the keeper digests that
 /// didn't start here (never tried again; a newer one still is).
 const KEPT: &str = "keeper.json";
-const PROBE_TIME: std::time::Duration = std::time::Duration::from_secs(10);
+/// (Long enough for a virus scan of a program that was never started before.)
+const PROBE_TIME: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 10 } else { 60 });
 
 #[derive(Default, serde::Deserialize, serde::Serialize)]
 struct Kept {
@@ -356,6 +357,11 @@ pub(crate) fn restore_last_good(home: &Home) -> io::Result<()> {
 
 /// Run `keep probe` with a deadline: the keeper must start, read this home and say so.
 pub(crate) fn probe(home: &Home, program: &Path) -> Result<(), String> {
+    answers(home, program).map_err(|error| error.to_string()).flatten()
+}
+
+/// Whether `program` starts here and says so, and else what it did. An error: it couldn't be tried just now.
+pub(crate) fn answers(home: &Home, program: &Path) -> io::Result<Result<(), String>> {
     use std::{io::Read as _, process::Stdio, time::Instant};
     let mut command = std::process::Command::new(program);
     command
@@ -373,7 +379,7 @@ pub(crate) fn probe(home: &Home, program: &Path) -> Result<(), String> {
     }
     let mut child = command
         .spawn()
-        .map_err(|error| format!("The new keeper couldn't start: {error}"))?;
+        .map_err(|error| io::Error::new(error.kind(), format!("The new keeper couldn't start: {error}")))?;
     let until = Instant::now() + PROBE_TIME;
     let status = loop {
         match child.try_wait() {
@@ -384,9 +390,9 @@ pub(crate) fn probe(home: &Home, program: &Path) -> Result<(), String> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!(
-                    "The new keeper didn't answer within {} seconds.",
-                    PROBE_TIME.as_secs()
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("The new keeper didn't answer within {} seconds.", PROBE_TIME.as_secs()),
                 ));
             }
         }
@@ -395,11 +401,11 @@ pub(crate) fn probe(home: &Home, program: &Path) -> Result<(), String> {
     if let Some(mut out) = child.stdout.take() {
         let _ = out.read_to_string(&mut answer);
     }
-    if status.success() && answer.trim_end() == PROBE_ANSWER {
+    Ok(if status.success() && answer.trim_end() == PROBE_ANSWER {
         Ok(())
     } else {
         Err(format!("The new keeper didn't start here ({status})."))
-    }
+    })
 }
 
 /// The release a program runs from, when it's a release's (`versions/<release>/bin/…`).

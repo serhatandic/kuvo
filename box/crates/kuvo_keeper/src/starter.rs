@@ -6,12 +6,16 @@ use std::{
     fs,
     io::{self, Write as _},
     path::Path,
+    time::Duration,
 };
 
 use kuvo_os::process::{ProcessIdentity, ProcessState, Spawn, Stdio};
 use kuvo_store::{files, home::Home, locks};
 
 use crate::own::{self, State};
+
+/// How long after a new updater's first crash it's started again.
+const AGAIN: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
@@ -26,7 +30,7 @@ pub enum Why {
 /// The updater at `home` is looked after for as long as it runs. Its exit code.
 pub fn run(home: &Path, why: Why) -> io::Result<i32> {
     let run = home.join("run");
-    if why == Why::Rescue && (!run.is_dir() || run.join("stopped").exists() || run.join("uninstall-stop").exists() || home.join("backup/restoring").exists()) {
+    if why == Why::Rescue && (!run.is_dir() || run.join("stopped").exists() || run.join("uninstall-stop").exists()) || home.join("backup/restoring").exists() {
         return Ok(0);
     }
     #[cfg(windows)]
@@ -55,13 +59,21 @@ fn look_after(home: &Path, why: Why, log: &fs::File) -> io::Result<i32> {
         Why::Next => &["keep", "handover"],
     };
     if held.is_none() && why != Why::Next {
-        let state = State::read(home);
+        let mut state = State::read(home);
         if state.overdue(own::proves(&own_home)) {
-            start(home, &state.program_before(home), &["keep", "judge"], log)?.wait()?;
-            if State::read(home).trial.is_some() || State::read(home).current == state.current {
-                return Ok(0);
+            let judged = start(home, &state.program_before(home), &["keep", "judge"], log).and_then(|mut judge| judge.wait());
+            let judged = judged.is_ok_and(|status| status.success());
+            state = State::read(home);
+            // (An updater from before this can't say. It goes back to that one for a while then: the next
+            // release reaches this computer, and brings a newer one.)
+            if !judged && state.overdue(6 * own::proves(&own_home)) {
+                let _ = writeln!(&*log, "Kuvo’s new updater didn’t read the release feed: the one before it goes on.");
+                state.go_back(false);
+                state.write(home)?;
             }
-            // (It went back: the one before takes over from the one that runs.)
+        }
+        if own::makes_way(home) {
+            // (The one before takes over from the one that runs. Where it can't just now, the next minute does.)
             args = &["keep", "handover"];
         } else if why == Why::SignIn {
             return Ok(0);
@@ -75,7 +87,7 @@ fn look_after(home: &Path, why: Why, log: &fs::File) -> io::Result<i32> {
             while held.is_none() && !updater.has_exited()? {
                 held = locks::try_file_lock(&lock).ok();
                 if held.is_none() {
-                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    std::thread::sleep(Duration::from_secs(1));
                 }
             }
             updater.wait()
@@ -91,11 +103,16 @@ fn look_after(home: &Path, why: Why, log: &fs::File) -> io::Result<i32> {
         let same = now.current == state.current;
         let Some(trial) = now.trial.as_mut().filter(|_| code != 0 && code != i32::from(own::NOT_NOW) && same) else { return ended.map(|_| code) };
         trial.crashes += 1;
-        if trial.crashes >= 2 {
+        let goes_back = trial.crashes >= 2;
+        if goes_back {
             let _ = writeln!(&*log, "Kuvo’s new updater doesn’t run here: the one before it does again.");
             now.go_back(true);
         }
         now.write(home)?;
+        if !goes_back {
+            // (What was in its way for a moment isn't twice: a file that's held.)
+            std::thread::sleep(AGAIN);
+        }
         // (Where the one before still runs, it's asked to hand over again.)
         let owner: Option<ProcessIdentity> = files::read_state(&home.join("run/keeper-owner")).ok().flatten();
         args = if owner.is_some_and(|owner| owner.state() == ProcessState::Live) { &["keep", "handover"] } else { &["keep"] };

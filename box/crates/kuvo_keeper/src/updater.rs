@@ -378,8 +378,11 @@ pub struct Updater {
     checks: tokio::sync::Notify,
     /// Whether this process read and verified the feed.
     verified: std::sync::atomic::AtomicBool,
+    /// There's something for the update loop: this process works, or the feed names a release.
     works: tokio::sync::Notify,
     began: std::time::Instant,
+    /// It stays ([`Self::settles`]).
+    settled: std::sync::atomic::AtomicBool,
     /// The releases whose updater this one offered its place (Windows); where something was in the way, when
     /// it's tried again.
     offered: std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Option<std::time::Instant>>>,
@@ -414,6 +417,7 @@ impl Updater {
             verified: std::sync::atomic::AtomicBool::new(false),
             works: tokio::sync::Notify::new(),
             began: std::time::Instant::now(),
+            settled: std::sync::atomic::AtomicBool::new(false),
             offered: std::sync::Mutex::default(),
         })
     }
@@ -436,14 +440,36 @@ impl Updater {
         }
         let noted = (|| {
             let this = kuvo_os::process::ProcessIdentity::read(std::process::id())?;
-            files::write_secret(&self.home.run().join(VERIFIED), &serde_json::to_vec(&this)?)?;
-            if crate::own::here(&self.home) { crate::own::proved(&self.home) } else { Ok(()) }
+            files::write_secret(&self.home.run().join(VERIFIED), &serde_json::to_vec(&this)?)
         })();
         if let Err(error) = noted {
             self.verified.store(false, std::sync::atomic::Ordering::Relaxed);
             eprintln!("Noting that this updater works: {error}");
         }
         self.works.notify_one();
+    }
+
+    /// This updater read the feed by itself and has run for a while: it stays (Windows). When it's to be asked
+    /// again, where that's still to come.
+    fn settles(&self) -> Option<tokio::time::Instant> {
+        let home = &self.home;
+        if !crate::own::here(home) || !self.verified.load(std::sync::atomic::Ordering::Relaxed) || self.settled.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let stays = self.began + crate::own::stays(home);
+        if std::time::Instant::now() < stays {
+            return Some(tokio::time::Instant::from_std(stays));
+        }
+        match crate::own::proved(home) {
+            Ok(()) => {
+                self.settled.store(true, std::sync::atomic::Ordering::Relaxed);
+                None
+            }
+            Err(error) => {
+                eprintln!("Noting that this updater stays: {error}");
+                Some(tokio::time::Instant::now() + Duration::from_secs(60))
+            }
+        }
     }
 
     /// A round can be driven with an injected time in a disposable installation.
@@ -639,8 +665,13 @@ impl Updater {
         let (there, keys) = (home.clone(), self.keys.clone());
         let put = tokio::task::spawn_blocking(move || crate::own::put(&there, &release, &keys));
         let done = match put.await.map_err(io::Error::other).flatten() {
-            Ok(true) => crate::own::hand_on(home).await,
-            done => done,
+            Ok(crate::own::Put::Named) => crate::own::hand_on(home).await,
+            Ok(crate::own::Put::Nothing) => Ok(false),
+            Ok(crate::own::Put::Later) => {
+                offered().insert(whose, Some(std::time::Instant::now() + Duration::from_secs(60)));
+                return;
+            }
+            Err(error) => Err(error),
         };
         match done {
             // (This process ends now; the new one does the rest.)
@@ -743,6 +774,8 @@ impl Updater {
                         if files::read(&path)?.as_deref() != Some(bytes.as_slice()) {
                             files::write_secret(&path, &bytes)?;
                         }
+                        // (Told here too: a watch that was set up just now may not have seen it.)
+                        self.works.notify_one();
                     }
                     // A second sighting of a refused digest is not a new
                     // trial. Retain the keeper's rollback verdict.
@@ -928,6 +961,7 @@ impl Updater {
     async fn works_too(&self, child: &mut kuvo_os::process::ChildGroup) -> bool {
         let home = &self.home;
         let mut until = tokio::time::Instant::now() + crate::own::proves(home);
+        let mut last_chance = false;
         loop {
             let by = files::read_state::<kuvo_os::process::ProcessIdentity>(&home.run().join(VERIFIED));
             if by.ok().flatten().as_ref() == Some(child.identity()) {
@@ -938,10 +972,19 @@ impl Updater {
                 return owns_updates(home) || self.finished();
             }
             if tokio::time::Instant::now() >= until {
-                if self.reads_feed().await {
+                if !self.reads_feed().await {
+                    last_chance = false;
+                    until = tokio::time::Instant::now() + crate::own::proves(home);
+                } else if last_chance {
                     return false;
+                } else {
+                    // (It may have looked while the network was away, and wait for its next time: asked now.)
+                    last_chance = true;
+                    if let Err(error) = request_check(home) {
+                        eprintln!("Asking the new keeper to look: {error}");
+                    }
+                    until = tokio::time::Instant::now() + crate::own::last_chance(home);
                 }
-                until = tokio::time::Instant::now() + crate::own::proves(home);
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
@@ -1052,6 +1095,7 @@ impl Updater {
             if self.finished() {
                 return false;
             }
+            let settles = self.settles();
             match self.round(clock_now(home)).await {
                 Ok(true) => return true,
                 Ok(false) => {}
@@ -1086,7 +1130,7 @@ impl Updater {
                 .filter(|again| **again > std::time::Instant::now())
                 .min()
                 .map(|again| tokio::time::Instant::from_std(*again));
-            wake = [wake, again].into_iter().flatten().min();
+            wake = [wake, again, settles].into_iter().flatten().min();
             tokio::select! {
                 _ = files.changed() => {},
                 () = self.works.notified() => {},

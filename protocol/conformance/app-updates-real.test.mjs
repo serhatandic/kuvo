@@ -145,7 +145,10 @@ const RESTART = [1088, 196];
 /** Closes the window of process `pid`, as a person does. */
 function closes(pid) {
   if (windows) powershell("if (!(Get-Process -Id $env:ITS_PID).CloseMainWindow()) { throw 'Its window does not close.' }", { ITS_PID: String(pid) });
-  else execFileSync("xdotool", ["search", "--onlyvisible", "--pid", String(pid), "windowquit"]);
+  else {
+    const id = execFileSync("xdotool", ["search", "--onlyvisible", "--pid", String(pid)], { encoding: "utf8" }).trim().split("\n").at(-1);
+    execFileSync("xdotool", ["windowactivate", "--sync", id, "key", "alt+F4"]);
+  }
 }
 
 /** A computer with built apps, whose app shows Settings › Updates as it opens. */
@@ -350,4 +353,36 @@ test("it never restarts by itself: closed and opened again, it's the new version
   assert.equal(pc.app.current(), `v_${second}`);
   await until(() => pc.app.versions().length === 1, () => `one version: ${pc.app.versions()}`, 120000);
   t.diagnostic(`closed and opened again, it's ${second}`);
+});
+
+test("an older app opens with what a newer one saved, and takes nothing of it away", { skip, timeout: 10 * 60_000 }, async t => {
+  const pc = await withApps(t, { version: second });
+  const line = "typed in the newer one";
+  const opened = async version => {
+    pc.launch();
+    const one = await pc.opens(version);
+    await until(() => pc.app.journal().open?.version === version, () => pc.log(), 60000);
+    await pause(5000);
+    return one;
+  };
+  const closed = async one => {
+    closes(one.pid);
+    await until(() => !running(pc.app.folder).length, "it's closed");
+  };
+  let one = await opened(second);
+  act(one.pid, { keys: ["^2", line] });
+  await pause(1500);
+  await closed(one);
+  // The same build under the version before, and the one from before there was a file for what's typed.
+  for (const version of [first, released]) {
+    pc.app.put(version);
+    one = await opened(version);
+    if (version === first) assert.equal(act(one.pid, { keys: ["^2", "^a", "^c"], copies: true }), line, "it has what the newer one kept");
+    assert.equal(pc.conversation(), conversation);
+    await closed(one);
+  }
+  pc.app.put(second);
+  one = await opened(second);
+  assert.equal(act(one.pid, { keys: ["^2", "^a", "^c"], copies: true }), line, "the older one left it alone");
+  t.diagnostic(`${first} and ${released} open with what ${second} saved`);
 });

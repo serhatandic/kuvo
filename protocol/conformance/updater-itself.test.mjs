@@ -8,6 +8,7 @@
 //
 //   KUVO_BOX_BIN=… KUVO_CONFORMANCE_KEEPER_BIN=… KUVO_CONFORMANCE_APP_BIN=… node --test protocol/conformance/updater-itself.test.mjs
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -24,7 +25,7 @@ const says = (pc, why) => () => `${why}\n${JSON.stringify(state(pc))}\n${pc.log(
 const updates = (pc, version) => until(() => {
   const { current, trial } = state(pc);
   return current && !trial && sum(pc.home, "updater", current, `kuvo-keeper${exe}`) === digest(updaterFiles(version, "works")[`bin/kuvo-keeper${exe}`]) && current;
-}, says(pc, `the updater should be ${version}'s`), 90000, 50);
+}, says(pc, `the updater should be ${version}'s`), 150000, 50); // (Its first start alone may take a minute.)
 
 /** The sign-in task (or the rescue task, with `--rescue`) from here on: its starter, run again whenever it ended. */
 function tasks(pc, folder, ...args) {
@@ -120,7 +121,7 @@ for (const step of ["copied", "in its place", "its old starter aside", "its star
 }
 
 test("on a Mac and Linux the updater is replaced once the box is confirmed, and one that crashes or can't read the feed makes way again", { skip: skip || process.platform === "win32" && "Windows has the starter", timeout: 300000 }, async t => {
-  const pc = await computer(t, { rescues: true, env: { KUVO_TEST_UPDATER_PROVES: "3000" } });
+  const pc = await computer(t, { rescues: true, env: { KUVO_TEST_UPDATER_PROVES: "3000", KUVO_TEST_UPDATER_LAST_CHANCE: "3000" } });
   const inCharge = version => until(() => sum(pc.home, "rescue/kuvo-box") === digest(updaterFiles(version, "works")["bin/kuvo-keeper"]), () => `the updater should be ${version}'s\n${pc.log()}`, 90000, 50);
   pc.offer("0.8.1", { updater: "works" });
   pc.look();
@@ -142,6 +143,73 @@ test("on a Mac and Linux the updater is replaced once the box is confirmed, and 
   pc.look();
   await pc.on("0.8.4");
   await inCharge("0.8.4");
+});
+
+for (const how of ["starts", "rescues"]) {
+  test(`a box that crashes goes back alone, and the next release arrives (${how === "starts" ? "as on Windows" : "as on a Mac and Linux"})`, { skip: skip || how === "rescues" && process.platform === "win32" && "Windows has the starter", timeout: 300000 }, async t => {
+    const pc = await computer(t, { [how]: true });
+    const before = readJSON(path.join(pc.run, "serve.json")).pid;
+    pc.offer("0.8.1", { updater: "works", broken: true });
+    pc.look();
+    const tried = () => { try { return readJSON(path.join(pc.run, "update.json")).last; } catch { return undefined; } };
+    await until(() => tried()?.result === "failed", () => `it's tried: ${JSON.stringify(tried())}\n${pc.log()}`, 200000);
+    const box = await pc.on("0.8.0");
+    assert.notEqual(box.pid, before);
+    assert.equal(pc.app.current(), "v_0.8.0");
+    if (how === "starts") await updates(pc, "0.8.1");
+    pc.offer("0.8.2", { updater: "works" });
+    pc.look();
+    await pc.on("0.8.2");
+    await pc.becomes("0.8.2");
+  });
+}
+
+test("from a keeper people run now, a first updater that can't read the feed makes way again, and the next release arrives", { timeout: 300000 }, async t => {
+  const released = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+  if (!released || skip) return t.skip("Supply the released executable people run now in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.");
+  // (That one can't be asked whether it can read the feed: it's gone back to after a longer while.)
+  const pc = await computer(t, { binary: boxBinary(released), starts: true, env: { KUVO_TEST_UPDATER_PROVES: "3000", KUVO_TEST_UPDATER_LAST_CHANCE: "3000" } });
+  pc.offer("0.8.1", { updater: "blind" });
+  pc.look();
+  await pc.on("0.8.1");
+  const blind = await until(() => state(pc).trial && pc.updater(), says(pc, "the new one is tried"), 60000);
+  await until(() => { try { return readJSON(path.join(pc.home, "updater/runs.json")).process.pid === pc.updater(); } catch { return false; } }, says(pc, "it took over"), 60000);
+  tasks(pc);
+  await until(() => !state(pc).trial && pc.updater() && pc.updater() !== blind && !fs.existsSync(path.join(pc.run, "keeper-handover")), says(pc, "the one before goes on"), 120000);
+  assert.deepEqual([state(pc).current, state(pc).refused], [null, []]);
+  pc.offer("0.8.2", { updater: "works" });
+  pc.look();
+  await pc.on("0.8.2");
+  await updates(pc, "0.8.2");
+});
+
+// Task Scheduler's own processes: what the one it started began goes on once that one ended.
+test("run by a real scheduled task, the new updater and the box outlive the task's own run", { skip: skip || process.platform !== "win32" && "Windows' Task Scheduler" || !process.env.KUVO_TEST_DISPOSABLE_ACCOUNT && "It registers a task: say so in KUVO_TEST_DISPOSABLE_ACCOUNT.", timeout: 300000 }, async t => {
+  const name = `Kuvo test ${process.pid}`;
+  const powershell = (script, env = {}) => execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference = 'Stop'; ${script}`], { encoding: "utf8", env: { ...process.env, ...env } }).trim();
+  const ready = () => powershell(`(Get-ScheduledTask -TaskName '${name}').State`) !== "Running";
+  t.after(() => powershell(`Unregister-ScheduledTask -TaskName '${name}' -Confirm:$false -ErrorAction SilentlyContinue`));
+  const runs = (file, args, env, cwd) => {
+    const script = path.join(cwd, "run-starter.ps1");
+    const quoted = text => `'${String(text).replaceAll("'", "''")}'`;
+    fs.writeFileSync(script, "\ufeff" + [...Object.entries(env).filter(([name]) => name.startsWith("KUVO_") || ["HOME", "USERPROFILE"].includes(name)).map(([name, value]) => `[Environment]::SetEnvironmentVariable(${quoted(name)}, ${quoted(value)}, 'Process')`),
+      `$i = New-Object Diagnostics.ProcessStartInfo ${quoted(file)}, ${quoted(args.join(" "))}`, "$i.UseShellExecute = $false", `$i.WorkingDirectory = ${quoted(cwd)}`, "[Diagnostics.Process]::Start($i).WaitForExit()"].join("\r\n"));
+    powershell(`$a = New-ScheduledTaskAction -Execute powershell.exe -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $env:ITS_SCRIPT + '"'); Register-ScheduledTask -TaskName '${name}' -Action $a -Principal (New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive) -Force | Out-Null; Start-ScheduledTask -TaskName '${name}'`, { ITS_SCRIPT: script });
+    const exited = until(ready, "the task's run ends", 280000, 1000);
+    exited.catch(() => {});
+    return { child: {}, exited, log: () => "", stop: () => until(ready, "the task's run ends", 60000, 1000) };
+  };
+  const pc = await computer(t, { starts: true, runs });
+  const box = readJSON(path.join(pc.run, "serve.json")).pid, old = pc.updater();
+  pc.offer("0.8.1", { updater: "works", switchAt: new Date(Date.now() + 3_600_000).toISOString() });
+  pc.look();
+  await updates(pc, "0.8.1");
+  await until(ready, "the old starter's run ends", 60000, 1000);
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  const now = pc.updater();
+  assert.notEqual(now, old);
+  for (const pid of [now, box]) process.kill(pid, 0);
+  assert.equal(readJSON(path.join(pc.run, "serve.json")).pid, box);
 });
 
 test("a keeper people run now, which can't replace itself, is replaced by the new box", { timeout: 300000 }, async t => {
