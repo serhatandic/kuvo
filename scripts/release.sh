@@ -17,6 +17,8 @@
 #       checked by downloading them again; then on the `beta` tag the installers, appcast.xml, boxes.json
 #       (signed as published now) and install.sh, last. --dry-run says what it would do, and does nothing.
 #       It asks for the version, typed. Run again after a failure, it goes on where it was.
+#       (--test <folder> --trial <folder>: a test release, published to a stand-in for GitHub on this computer,
+#       whose folder holds the gh it's run with.)
 #   scripts/release.sh check <version> [--from <address>]
 #       the published release, from its links, as a computer sees it.
 #   scripts/release.sh status <version>
@@ -613,16 +615,33 @@ public_is() {
 
 publish() {
     release_of "$@"
-    local dry=0
-    case "${REST[*]:-}" in "") ;; --dry-run) dry=1 ;; *) usage ;; esac
-    [[ -z "$TEST" ]] || die "a test release is never published."
+    local dry=0 trial="" i=0
+    while ((i < ${#REST[@]})); do
+        case "${REST[$i]}" in
+            --dry-run) dry=1; i=$((i + 1)) ;;
+            --trial) ((i + 1 < ${#REST[@]})) || usage; trial=${REST[$((i + 1))]}; i=$((i + 2)) ;;
+            *) usage ;;
+        esac
+    done
+    if [[ -n "$trial" ]]; then
+        # A trial of publishing, against a stand-in for GitHub (a gh of the trial's own, and a web server on this
+        # computer at the test's address): only a test release, so nothing it does can reach GitHub.
+        [[ -n "$TEST" ]] || die "a trial publishes only a test release."
+        [[ "$ADDRESS" =~ ^http://127\.0\.0\.1:[0-9]+$ ]] || die "a trial's releases are served on this computer (http://127.0.0.1:<port>), not at $ADDRESS."
+        trial=$(cd "$trial" && pwd -P)
+        [[ -x "$trial/gh" ]] || die "$trial has no stand-in gh."
+        GH="$trial/gh"
+        GITHUB=$ADDRESS
+    else
+        [[ -z "$TEST" ]] || die "a test release is never published."
+    fi
     [[ -d "$R/release" ]] || die "$VERSION isn't staged: scripts/release.sh build $VERSION."
     COMMIT=$(json "$R/meta.json" commit)
     APP_ID=$(json "$R/meta.json" appId)
     mkdir -p "$R/tmp"
     export TMPDIR="$R/tmp"
     say "Checking $VERSION as it's staged…"
-    node scripts/release-check.mjs publishable "$R" || die "it isn't publishable (above): nothing was done."
+    node scripts/release-check.mjs "$([[ -n "$trial" ]] && echo listed || echo publishable)" "$R" || die "it isn't publishable (above): nothing was done."
     check_dmg "$R/release/KuvoCode.dmg" || die "the Mac's disk image isn't publishable (above): nothing was done."
     check_release_key
     "$GH" auth status >/dev/null 2>&1 || die "gh isn't signed in: gh auth login."
@@ -688,9 +707,10 @@ EOF
     if ((dry)); then say "(A dry run: nothing was done.)"; return 0; fi
     local typed
     printf '\nType the version (%s) to publish it: ' "$VERSION"
-    read -r typed < /dev/tty
+    if [[ -n "$trial" ]]; then read -r typed; else read -r typed < /dev/tty; fi
     [[ "$typed" == "$VERSION" ]] || die "that isn't $VERSION: nothing was done."
     # (One publish at a time, of any version: two would mix their files on beta.)
+    mkdir -p "$BUILD_HOME/releases"
     /usr/bin/shlock -f "$BUILD_HOME/releases/publish.lock" -p $$ || die "a publish is running already: nothing was done."
     trap 'rm -f "$BUILD_HOME/releases/publish.lock"' EXIT
     trap 'exit 130' INT TERM HUP
@@ -744,7 +764,7 @@ EOF
         replace_on_beta "$name" "$file"
     done
     say ""
-    "$here/release.sh" check "$VERSION" || die "the published release didn't check (above)."
+    "$here/release.sh" check "$VERSION" ${TEST:+--test "$TEST"} || die "the published release didn't check (above)."
     say "Kuvo $VERSION is published: $GITHUB/tag/$tag"
 }
 

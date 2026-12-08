@@ -419,8 +419,13 @@ function publishable(folder) {
   if (meta.test || meta.testKeys) fault("This is a test release: it's never published.");
   if (meta.address !== GITHUB) fault(`Its files are at ${meta.address}, not ${GITHUB}.`);
   if (!/^\d+\.\d+\.\d+-beta\.\d+$/.test(meta.version)) fault(`${meta.version} isn't a beta: only betas are published this way yet.`);
-  if (!fs.existsSync(path.join(folder, "release"))) fault("It isn't staged whole (no release/ folder).");
   if (faults.length) return;
+  listed(folder);
+}
+
+/** Staged whole, as files.txt lists it (a trial's publish takes a test release this far). */
+function listed(folder) {
+  if (!fs.existsSync(path.join(folder, "release"))) return fault("It isn't staged whole (no release/ folder).");
   staged(folder);
   // (And the list it was staged with is the files that are there.)
   const dir = path.join(folder, "release");
@@ -440,6 +445,7 @@ try {
   else if (what === "list" && rest.length === 1) list(path.resolve(rest[0]));
   else if (what === "served" && (rest.length === 2 || rest.length === 3)) await served(rest[0], rest[1], rest[2] && path.resolve(rest[2]));
   else if (what === "publishable" && rest.length === 1) publishable(path.resolve(rest[0]));
+  else if (what === "listed" && rest.length === 1) listed(path.resolve(rest[0]));
   else { console.error("Usage: node scripts/release-check.mjs staged|list|publishable <release folder> | served <address> <version> [<release folder>]"); process.exit(2); }
 } catch (error) {
   fault(error.stack ?? String(error));
