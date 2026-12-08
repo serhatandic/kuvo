@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- An integration you've added that isn't signed in on this computer says Sign In on its button. Before, it said Connect, like one you haven't added.
 - Marketplace › Integrations shows the integrations you added right away, and offers to add one only once your main computer has confirmed the list. Before, after a computer woke or when the main computer was slow, everything could look gone ("Added 0"), with Connect offered again, though agents could still use them. While the list is checked the page says so, and if the main computer doesn't answer it says that, with Try Again, and adding waits for it. Connect on an integration that's already added opens it instead of signing in again.
 - The Work Queue's sidebar has a No Label row under Labels, with how many open items have no label, so the labels' counts and No Label add up to All Items. Clicking it lists those items. Agents that add an item without a label are told so, with the labels there are.
 - In a side chat, Sign In, Install and Add Key on the model work as in any conversation, and a side chat beside a conversation on another of your computers sends through this computer, as that conversation does, so a message waits safely while that computer is away.
