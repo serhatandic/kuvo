@@ -299,12 +299,15 @@ test("a token that can't be checked is kept nowhere, and never in plain text", {
   }
 });
 
-// The page reads this computer's own copy of the list, at once (#5737: a main that answered late
-// showed "Added 0" and offered Connect for both added integrations). The main is held still by
-// its own PID, as a computer that's there but doesn't answer.
+// Marketplace says "not added" only from a list the main computer has confirmed (#5737: a main
+// that answered late showed "Added 0" and offered Connect for both added integrations). The
+// main is held still by its own PID, as a computer that's there but doesn't answer.
 const page = "kuvo/marketplace", fromApp = { "x-kuvo-from": "app" };
-const lists = (answer, id = "example") => answer.json?.areas?.[0]?.items?.find(row => row.id === id);
-const listedAdded = answer => lists(answer)?.added === true;
+const apps = answer => answer.json?.areas?.find(area => area.id === "apps");
+const lists = (answer, id = "example") => apps(answer)?.items?.find(row => row.id === id);
+const listedAdded = (answer, id) => lists(answer, id)?.added === true;
+const offersAdd = (answer, id) => (lists(answer, id)?.actions ?? []).some(action => action.id === "add" && action.enabled !== false);
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function twoComputers(t) {
   const { computer, leases } = await bench(t, { presenceEvents: true });
@@ -329,6 +332,15 @@ async function twoComputers(t) {
   let held = false;
   pair.hold = () => { process.kill(mainProc.child.pid, "SIGSTOP"); held = true; };
   pair.release = () => { if (held) process.kill(mainProc.child.pid, "SIGCONT"); held = false; };
+  // Desk away: stopped, then Cloudflare Docs added on the main meanwhile, then Desk back.
+  pair.addWhileDeskAway = async ({ holdMain }) => {
+    await pair.deskProc.stop();
+    const docs = await main("POST", "kuvo/marketplace/apps/cloudflare-docs/add", {}, fromApp);
+    assert.equal(docs.status, 200, docs.text);
+    if (holdMain) pair.hold();
+    pair.deskProc = desk.start();
+    pair.member = desk.connect(await pair.deskProc.ready());
+  };
   return pair;
 }
 
@@ -338,46 +350,72 @@ async function timed(call) {
   return { answer, took: Date.now() - started };
 }
 
+// Each read of Desk's page until `done`: what's added shows, nothing that may be added elsewhere
+// is offered to add, and no Added count is given, until the main has confirmed the list.
+async function watchDesk(pair, done, why, timeout) {
+  const seen = [];
+  const last = await until(async () => {
+    const answer = await pair.member("GET", page, undefined, fromApp);
+    assert.equal(answer.status, 200, answer.text);
+    seen.push(answer.json.listState);
+    if (!answer.json.areas.length) return false;
+    assert.ok(listedAdded(answer, "example"), `Desk's page lost what it knows is added: ${answer.text.slice(0, 400)}`);
+    if (answer.json.listState !== "confirmed") {
+      assert.ok(!offersAdd(answer, "cloudflare-docs"), `Desk offered to add Cloudflare Docs from an unconfirmed list (${answer.json.listState})`);
+      assert.equal(apps(answer).filters.find(f => f.id === "added")?.count, undefined, "an Added count from an unconfirmed list");
+      assert.equal(typeof answer.json.readAgainIn, "number", "the page follows by itself");
+    }
+    return done(answer) && answer;
+  }, why, timeout);
+  return { last, seen };
+}
+
 const holdable = { skip: boxBinary().typescript || process.platform === "win32", timeout: 150000 };
 
-test("added integrations stay listed while the main computer answers late", holdable, async t => {
+test("an integration added while a computer was away is never offered to add there while the main answers late", holdable, async t => {
   const pair = await twoComputers(t);
-  // (Desk asks the main at most every 15 seconds: the reads above asked it already.)
-  await new Promise(resolve => setTimeout(resolve, 16000));
-  pair.hold();
+  await pair.addWhileDeskAway({ holdMain: true });
   try {
-    const later = setTimeout(pair.release, 4500);
-    const { answer, took } = await timed(() => pair.member("GET", page, undefined, fromApp));
-    assert.equal(answer.status, 200, answer.text);
-    assert.ok(listedAdded(answer), `Desk's page didn't list the added integration: ${answer.text}`);
-    assert.ok(took < 4000, `Desk's page waited ${took} ms for the main computer`);
-    assert.equal(typeof answer.json.readAgainIn, "number", "the page is read again while the main is asked");
-    await new Promise(resolve => setTimeout(resolve, Math.max(0, 4600 - took)));
+    const later = setTimeout(pair.release, 4000);
+    const { last, seen } = await watchDesk(pair, answer => answer.json.listState === "confirmed" && listedAdded(answer, "cloudflare-docs"),
+      "Desk never showed Cloudflare Docs as added once the main answered.", 40000);
     clearTimeout(later);
-    // The main answered at last: the check ends, and the page no longer asks to be read again.
-    const settled = await until(async () => {
-      const again = await pair.member("GET", page, undefined, fromApp);
-      return again.json && again.json.readAgainIn === undefined && again;
-    }, "Desk's page kept asking to be read again after the main answered.", 30000);
-    assert.ok(listedAdded(settled), settled.text);
+    assert.ok(seen.includes("checking") || seen.includes("unanswered"), `Desk's list was never shown as unconfirmed: ${seen}`);
+    assert.equal(last.json.readAgainIn, undefined);
   } finally { pair.release(); }
 });
 
-test("added integrations stay listed, and their tools kept, when the main computer doesn't answer", holdable, async t => {
+test("while the main computer doesn't answer, the page says so and offers nothing to add, then clears by itself", holdable, async t => {
   const pair = await twoComputers(t);
-  pair.hold();
+  await pair.addWhileDeskAway({ holdMain: true });
   try {
-    for (const round of [1, 2]) {
-      const { answer, took } = await timed(() => pair.member("GET", page, undefined, fromApp));
-      assert.ok(listedAdded(answer), `round ${round}: ${answer.text}`);
-      assert.ok(took < 4000, `round ${round}: Desk's page waited ${took} ms for the main computer`);
-      const sheet = await pair.member("GET", "kuvo/marketplace/apps/example", undefined, fromApp);
-      assert.equal(sheet.status, 200, sheet.text);
-      assert.equal(sheet.json.installed, true, sheet.text);
-      await new Promise(resolve => setTimeout(resolve, 3000));
-    }
+    const { last } = await watchDesk(pair, answer => answer.json.listState === "unanswered", "Desk never said the main isn't answering.", 40000);
+    assert.match(apps(last).line, /^Studio isn’t answering/, apps(last).line);
+    assert.ok(apps(last).actions.every(action => action.enabled === false), "Add Integration stays off while the main doesn't answer");
+    const sheet = await pair.member("GET", "kuvo/marketplace/apps/cloudflare-docs", undefined, fromApp);
+    assert.equal(sheet.status, 200, sheet.text);
+    assert.equal(sheet.json.installed, false);
+    assert.ok(sheet.json.actions.every(action => action.enabled === false), sheet.text);
+    assert.match(sheet.json.status.words, /Studio isn’t answering/, sheet.text);
     assert.deepEqual(pair.deskTools(), ["marketplace-example"], "nothing was cleaned away");
+    pair.release();
+    await watchDesk(pair, answer => answer.json.listState === "confirmed" && listedAdded(answer, "cloudflare-docs"),
+      "Desk's page didn't clear once the main answered.", 40000);
   } finally { pair.release(); }
+});
+
+test("connected and up to date, the page is confirmed at the first read", holdable, async t => {
+  const pair = await twoComputers(t);
+  const docs = await pair.main("POST", "kuvo/marketplace/apps/cloudflare-docs/add", {}, fromApp);
+  assert.equal(docs.status, 200, docs.text);
+  const revision = () => readJSON(path.join(pair.studio.home, "run/link.json")).shared.marketplaceInstallations.sequence;
+  await until(() => readJSON(path.join(pair.desk.home, "run/link.json")).shared.marketplaceInstallations?.sequence === revision(),
+    "Desk never received the main's list.", 30000);
+  const { answer, took } = await timed(() => pair.member("GET", page, undefined, fromApp));
+  t.diagnostic(`Desk's page took ${took} ms`);
+  assert.equal(answer.json.listState, "confirmed", answer.text.slice(0, 400));
+  assert.ok(listedAdded(answer, "cloudflare-docs"));
+  assert.ok(took < 1500, `Desk's page took ${took} ms`);
 });
 
 test("right after a start the page is loading or lists what's added, never an empty list", holdable, async t => {
@@ -385,19 +423,10 @@ test("right after a start the page is loading or lists what's added, never an em
   pair.hold();
   try {
     await pair.deskProc.stop();
-    const proc = pair.desk.start();
-    const member = pair.desk.connect(await proc.ready());
-    const seen = await until(async () => {
-      const answer = await member("GET", page, undefined, fromApp);
-      assert.equal(answer.status, 200, answer.text);
-      if (!answer.json.areas.length) {
-        assert.equal(typeof answer.json.readAgainIn, "number", answer.text);
-        return false;
-      }
-      assert.ok(listedAdded(answer), `Desk's page right after its start: ${answer.text}`);
-      return answer;
-    }, "Desk's page never listed the integration after its start.", 20000);
-    assert.ok(seen);
+    pair.deskProc = pair.desk.start();
+    pair.member = pair.desk.connect(await pair.deskProc.ready());
+    const { last } = await watchDesk(pair, answer => answer.json.areas.length > 0, "Desk's page never listed anything after its start.", 20000);
+    assert.notEqual(last.json.listState, "confirmed");
     assert.deepEqual(pair.deskTools(), ["marketplace-example"]);
   } finally { pair.release(); }
 });

@@ -48,9 +48,19 @@ pub struct Market {
     /// again after this many milliseconds. Older boxes don't say.
     #[serde(default, rename = "readAgainIn")]
     pub read_again_in: Option<u64>,
+    /// Whether the list is confirmed with the main computer: `confirmed`, `checking`, or
+    /// `unanswered` (the main didn't answer: the page offers Try Again). Older boxes don't say,
+    /// and their list is as confirmed.
+    #[serde(default, rename = "listState")]
+    pub list_state: Option<String>,
 }
 
 impl Market {
+    /// The main computer didn't answer: the list may be missing what was added elsewhere.
+    pub fn unanswered(&self) -> bool {
+        self.list_state.as_deref() == Some("unanswered")
+    }
+
     pub fn area(&self, id: &str) -> Option<&MarketArea> {
         self.areas.iter().find(|area| area.id == id)
     }
@@ -549,6 +559,10 @@ pub struct AppDetails {
     pub auth: Option<String>,
     #[serde(default)]
     pub form: Option<MarketForm>,
+    /// Not in a list the main computer has confirmed yet: read it again after this many
+    /// milliseconds. Older boxes don't say.
+    #[serde(default, rename = "readAgainIn")]
+    pub read_again_in: Option<u64>,
 }
 
 /// What Connect answered: connected (or still to sign in), or a sign-in to open in the browser.

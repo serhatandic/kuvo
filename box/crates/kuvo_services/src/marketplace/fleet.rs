@@ -14,6 +14,8 @@ pub(in crate::marketplace) enum ConnectionState {
     Locked,
     Unavailable,
     WaitingForIntegration,
+    /// That computer hasn't said yet (the page doesn't wait for it): not known to be away.
+    Checking,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -282,7 +284,7 @@ impl MarketplaceService {
     }
 
     /// Each computer's sign-in as the page shows it: another computer that doesn't answer within
-    /// `wait` is shown away for now, so the page never waits on it (the main computer included).
+    /// `wait` is still being checked (the page reads it again), so the page never waits on it.
     pub(super) async fn connections_within(&self, app: &InstalledApp, wait: Option<std::time::Duration>) -> Vec<ComputerConnection> {
         // (This computer first, then the others in the setup's order: every row lists them so.)
         let mut computers = self.peers.computers(&self.computer_name);
@@ -291,7 +293,7 @@ impl MarketplaceService {
             let asked = self.computer_connection(app, c);
             let connection = match wait.filter(|_| !c.here) {
                 Some(wait) => tokio::time::timeout(wait, asked).await.unwrap_or(Connection {
-                    state: ConnectionState::Away, signed_in_at: None, problem: None, removed: false,
+                    state: ConnectionState::Checking, signed_in_at: None, problem: None, removed: false,
                 }),
                 None => asked.await,
             };

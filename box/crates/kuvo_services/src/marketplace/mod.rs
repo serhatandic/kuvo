@@ -28,6 +28,8 @@ pub struct ResidentMarketplace {
     relay: Option<connections::RelayServer>,
     projection: tokio::task::JoinHandle<()>,
     sharing: tokio::task::JoinHandle<()>,
+    /// Keeps this computer's copy of the list confirmed with the main computer.
+    confirming: tokio::task::JoinHandle<()>,
 }
 
 impl ResidentMarketplace {
@@ -120,11 +122,13 @@ impl ResidentMarketplace {
             }
         });
         let sharing = tokio::spawn(share_older_skills(service.clone()));
+        let confirming = tokio::spawn(service.clone().keep_list_confirmed());
         Self {
             service,
             relay,
             projection,
             sharing,
+            confirming,
         }
     }
 
@@ -132,6 +136,7 @@ impl ResidentMarketplace {
         self.service.editor.stop_all();
         self.projection.abort();
         self.sharing.abort();
+        self.confirming.abort();
         if let Some(relay) = self.relay {
             relay.stop().await;
         }

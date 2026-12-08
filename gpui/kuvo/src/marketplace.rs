@@ -267,6 +267,8 @@ pub struct MarketplaceView {
     typing: Option<Task<()>>,
     /// Reads the page again when the box said it's still completing it.
     again: Option<Task<()>>,
+    /// Reads an open integration's sheet again while the box is still checking it.
+    sheet_again: Option<Task<()>>,
     logos: HashMap<String, Logo>,
     sheet: Option<Sheet>,
     sheet_focus: FocusHandle,
@@ -337,6 +339,7 @@ impl MarketplaceView {
             reading: None,
             typing: None,
             again: None,
+            sheet_again: None,
             logos: HashMap::new(),
             sheet: None,
             sheet_focus: cx.focus_handle(),
@@ -497,6 +500,11 @@ impl MarketplaceView {
         }
     }
 
+    /// The main computer didn't answer: the page's line says so, with Try Again.
+    fn unanswered(&self) -> bool {
+        matches!(&self.market, Reading::Ready(market) if market.unanswered())
+    }
+
     /// An area's name: Apps are Integrations where the box lists them as one.
     fn section_label(&self, section: Section) -> &'static str {
         if section == Section::Apps && self.integrations() { "Integrations" } else { section.label() }
@@ -530,6 +538,19 @@ impl MarketplaceView {
     /// A listed item's status in the box's words ("Signed in on 1 of 4 computers").
     pub fn item_status(&self, id: &str) -> Option<String> {
         self.area()?.items.iter().find(|item| item.id == id)?.status.as_ref().map(|status| status.words.clone())
+    }
+
+    /// The open area's line under its title, in the box's words (how its list stands, where it
+    /// isn't confirmed).
+    pub fn area_line(&self) -> Option<String> {
+        self.area().map(|area| area.line.clone())
+    }
+
+    /// The open integration's sheet: its status in the box's words.
+    pub fn sheet_status(&self) -> Option<String> {
+        let Some(Sheet::App(sheet)) = &self.sheet else { return None };
+        let Reading::Ready(details) = &sheet.details else { return None };
+        details.item.status.as_ref().map(|status| status.words.clone())
     }
 
     /// A listed item's lines under its name, as its row shows them.
@@ -1089,6 +1110,8 @@ impl MarketplaceView {
                     Err(_) => Vec::new(),
                 };
                 let first = fields.first().map(|(_, field)| field.clone());
+                // (Not in a list the box has confirmed yet: read again, as it says, till it's known.)
+                let again = read.as_ref().ok().and_then(|details| details.read_again_in);
                 if let Some(Sheet::App(sheet)) = &mut this.sheet {
                     sheet.details = match read {
                         Ok(details) => Reading::Ready(details),
@@ -1096,6 +1119,7 @@ impl MarketplaceView {
                     };
                     sheet.fields = fields;
                 }
+                this.read_app_again(again, cx);
                 this.focus_sheet(first, window, cx);
                 this.details_read(window, cx);
             },
@@ -1103,6 +1127,39 @@ impl MarketplaceView {
             cx,
         );
         window.focus(&self.sheet_focus, cx);
+    }
+
+    /// Reads the open integration's sheet again after `ms`, in place (no Loading… between), while
+    /// the box is still checking whether it's added; then as it says next.
+    fn read_app_again(&mut self, ms: Option<u64>, cx: &mut Context<Self>) {
+        let (Some(ms), Some(Sheet::App(sheet))) = (ms, &self.sheet) else {
+            self.sheet_again = None;
+            return;
+        };
+        let (id, focus, client) = (sheet.id.clone(), sheet.focus.clone(), self.client.clone());
+        self.sheet_again = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(ms.clamp(500, 30_000))).await;
+            let wanted = id.clone();
+            let read = cx.background_executor().spawn(async move { client.marketplace_app_on(&wanted, focus.as_deref()) }).await;
+            this.update(cx, |this, cx| {
+                if !matches!(&this.sheet, Some(Sheet::App(sheet)) if sheet.id == id) {
+                    return;
+                }
+                // (What it said stays while it can't say more; it's asked again.)
+                let Ok(details) = read else { return this.read_app_again(Some(ms), cx) };
+                let again = details.read_again_in;
+                let fresh = details.form.as_ref().map(|form| this.fields_of(form, cx)).unwrap_or_default();
+                if let Some(Sheet::App(sheet)) = &mut this.sheet {
+                    if sheet.fields.is_empty() {
+                        sheet.fields = fresh;
+                    }
+                    sheet.details = Reading::Ready(details);
+                }
+                this.read_app_again(again, cx);
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// What the app sheet's button does: add it where it isn't yet, then connect (with the token
@@ -1700,7 +1757,7 @@ impl MarketplaceView {
             .flex_col()
             .gap(space::S4)
             .child(top)
-            .when(failed, |d| d.child(div().child(Button::new("market-try-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.read_now(cx))))))
+            .when(failed || self.unanswered(), |d| d.child(div().flex().child(Button::new("market-try-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.read_now(cx))))))
             .when(ready, |d| d.child(div().flex().items_center().gap(space::S2).child(search).children(buttons)))
             .into_any_element()
     }
@@ -1711,9 +1768,12 @@ impl MarketplaceView {
     fn action_buttons(&self, actions: Vec<MarketAction>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if self.section == Section::Apps && self.integrations() {
             let title = self.add_button_title();
+            // (Off where the box says adding waits: its line says why.)
+            let enabled = self.area().and_then(MarketArea::add_integration).is_none_or(|action| action.enabled);
             return vec![
                 Button::new("market-add-integration", title)
                     .primary()
+                    .disabled(!enabled)
                     .icon(IconName::Plus)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_add(window, cx)))
                     .into_any_element(),
@@ -1793,7 +1853,7 @@ impl MarketplaceView {
             .flex_col()
             .gap(space::S3)
             .child(top)
-            .when(failed, |d| d.child(div().child(Button::new("market-try-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.read_now(cx))))))
+            .when(failed || self.unanswered(), |d| d.child(div().flex().child(Button::new("market-try-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.read_now(cx))))))
             .when_some(area, |d, area| d.child(search).child(self.chips(&area, cx)))
             .into_any_element()
     }
@@ -3141,6 +3201,7 @@ impl MarketplaceView {
             slug if slug.starts_with("market-fleet-") => self.sample_fleet(slug, window, cx),
             slug if slug.starts_with("market-5571-") => self.sample_5571(slug, window, cx),
             "market-connect" => self.open_app("github", None, window, cx),
+            "market-5737-sheet-checking" => self.open_app("atlassian", None, window, cx),
             "market-connect-oauth" => self.open_app("linear", None, window, cx),
             "market-add-agent" => self.open_agent("bug-triager", window, cx),
             "market-preview" => self.preview_from("https://github.com/acme/agent-skills/tree/main/pr-checklist".into(), window, cx),

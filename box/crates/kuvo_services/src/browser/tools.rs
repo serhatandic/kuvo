@@ -102,6 +102,11 @@ impl ToolServer {
     pub(super) async fn help_apps(&self) -> Option<Vec<Value>> {
         self.marketplace.get()?.upgrade()?.help_apps().await
     }
+    /// The added integrations' list isn't confirmed with the main computer: one missing from it
+    /// may still be added (unknown where Marketplace isn't there).
+    pub(super) fn help_apps_may_be_missing(&self) -> Option<bool> {
+        Some(!self.marketplace.get()?.upgrade()?.list_state().confirmed())
+    }
     pub fn attach(&self, dispatcher: &Dispatcher) {
         let _ = self.dispatcher.set(dispatcher.downgrade());
     }

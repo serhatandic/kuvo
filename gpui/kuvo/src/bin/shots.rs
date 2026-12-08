@@ -1315,6 +1315,12 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "library-deleted", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "library-deleted-list", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "library-deleted-menu", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // #5737: Integrations as its list stands with the main computer: confirmed, being checked, the
+    // main not answering; and an integration's sheet while it's checked.
+    Screen { slug: "market-5737-confirmed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5737-checking", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5737-unanswered", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-5737-sheet-checking", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-fleet-1-add", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-fleet-2-computers", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-fleet-3-signing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -5527,6 +5533,13 @@ fn main() -> anyhow::Result<()> {
                 }
                 if let Some(step) = screen.slug.strip_prefix("market-5571-") {
                     market_5571(&stand_in, step);
+                }
+                if let Some(state) = screen.slug.strip_prefix("market-5737-") {
+                    stand_in.marketplace_list_state(Some(match state {
+                        "confirmed" => "confirmed",
+                        "unanswered" => "unanswered",
+                        _ => "checking",
+                    }));
                 }
                 {
                     use kuvo::stand_in::marketplace::SkillDraft;

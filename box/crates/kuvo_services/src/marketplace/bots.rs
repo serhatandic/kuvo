@@ -147,15 +147,17 @@ pub struct AgentSetup {
     pub prepare: Prepare,
 }
 
-/// The apps an agent needs that aren't connected here, by their catalog titles.
-pub(crate) async fn missing_apps(agent: &CatalogAgent, catalog: &CatalogStore, installations: &InstallationsStore, connections: &Connections) -> Vec<Value> {
-    let apps = installations.read().map(|s| s.apps).unwrap_or_default();
+/// The apps an agent needs that aren't connected here, by their catalog titles. `known`: the
+/// list is confirmed with the main computer; where it isn't, one not in it may be added
+/// elsewhere, so it isn't said to be missing (nor is any, before the list is read).
+pub(crate) async fn missing_apps(agent: &CatalogAgent, catalog: &CatalogStore, installations: &InstallationsStore, connections: &Connections, known: bool) -> Vec<Value> {
+    let Ok(apps) = installations.read().map(|s| s.apps) else { return Vec::new() };
     let cat_apps = catalog.catalog().apps;
     let mut missing = Vec::new();
     for id in &agent.apps {
         let ready = match apps.iter().find(|a| a.id == *id) {
             Some(app) => connections.connection_state(app).await == "ready",
-            None => false,
+            None => !known,
         };
         if ready { continue; }
         let title = cat_apps.iter().find(|a| a.id == *id).map_or(id.as_str(), |a| a.title.as_str());

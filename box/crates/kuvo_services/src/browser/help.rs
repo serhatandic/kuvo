@@ -297,11 +297,12 @@ pub(super) async fn answer(server: &ToolServer, args: &Value, cancel: Cancellati
             "accountReadIncomplete": signed_in.is_null() || !signed_in["engineDown"].is_null() || !signed_in["agentsDown"].is_null()
                 || signed_in["agents"].as_array().is_some_and(|agents| agents.iter().any(|agent| agent["state"] == "unchecked")),
             "addedAppsOnAgentComputer": if about_apps { server.help_apps().await } else { None },
+            "addedAppsMayBeMissing": if about_apps { server.help_apps_may_be_missing() } else { None },
             "localIntegrations": integrations(&local_integrations),
             "integrationReadIncomplete": local_integrations.is_null() || local_integrations["engineDown"] == true || !local_integrations["problem"].is_null()
         },
         "docsRevision": include_str!("../../../../help/docs-revision").trim(),
-        "note": "Paths are navigation candidates, not actions performed. Their kind distinguishes labels and fields from clickable controls. Choose those relevant to the question and use the guide for details, but never use guide-only labels as navigation steps. Dynamic labels may be missing from the map. Null setup means unknown, not absent. The installed app list is the last setup copy this computer has. If the app version differs or is unknown, do not claim these steps match that exact version. Native agent sign-ins use only current previously observed state; unchecked means unknown. Sign-in facts are local readings, not a fresh check of subscriptions or the separate GitHub for Work Queue sign-in. The agent computer may not be the desktop."
+        "note": "Paths are navigation candidates, not actions performed. Their kind distinguishes labels and fields from clickable controls. Choose those relevant to the question and use the guide for details, but never use guide-only labels as navigation steps. Dynamic labels may be missing from the map. Null setup means unknown, not absent. The installed app list is the last setup copy this computer has; where addedAppsMayBeMissing is true the main computer hasn't confirmed it yet, so an integration missing from it may still be added: never say one isn't added then. If the app version differs or is unknown, do not claim these steps match that exact version. Native agent sign-ins use only current previously observed state; unchecked means unknown. Sign-in facts are local readings, not a fresh check of subscriptions or the separate GitHub for Work Queue sign-in. The agent computer may not be the desktop."
     });
     super::tools::text(result.to_string(), false)
 }
