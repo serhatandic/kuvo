@@ -180,7 +180,7 @@ build_mac() {
     fi
     env -u KUVO_BOX_SIGNING_KEY -u PRIVATE_FEED -u SIGN_IDENTITY "${feed[@]}" APP_ID="$APP_ID" VERSION="$VERSION" GITHUB_SHA="$COMMIT" \
         RUST_PROGRAMS="$R/rust/$VERSION/programs" OUT="$R/mac/build" BOX_URL="$ADDRESS/download/v$VERSION/box-$VERSION.tar.gz" \
-        ./scripts/heavy.sh mac-build ./scripts/build-desktop-app.sh
+        KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-3h}" ./scripts/heavy.sh mac-build ./scripts/build-desktop-app.sh
     mkdir "$R/mac/helper"
     tar -xzf "$R/mac/build/Kuvo.app/Contents/Resources/box-release/box-$VERSION-aarch64-apple-darwin.tar.gz" -C "$R/mac/helper" "./bin/Kuvo Helper.app"
     grep -aqF "$(printf '%s' "$COMMIT" | cut -c1-12)" "$R/mac/build/Kuvo.app/Contents/MacOS/kuvo" || die "the Mac app wasn't built from $COMMIT."
@@ -204,6 +204,7 @@ wait_for_signature() {
         "$here/release.sh" sign "$VERSION" --test "$TEST"
     else
         local request="$BUILD_HOME/releases/sign-request"
+        rm -f "$R/sign-failed"
         printf "cd '%s' && scripts/release.sh sign %s\n" "$root" "$VERSION" > "$request.new"
         mv "$request.new" "$request"
         say "Waiting for the release to be signed ($stage). In your own Terminal:"
@@ -237,7 +238,8 @@ build_pc() {
     local target=$1
     [[ -n "${KUVO_WIN_HOST:-}" ]] || die "KUVO_WIN_HOST: the PC the Windows and Linux apps are built on."
     mkdir -p "$R/pc"
-    ./scripts/build-desktop-pc.sh --commit "$COMMIT" --out "$R/pc" --box-release "$R/carried/$(pack_target "$target")" "$target"
+    # (A build that starts cold on the PC takes longer than its lane's usual hour.)
+    KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-3h}" ./scripts/build-desktop-pc.sh --commit "$COMMIT" --out "$R/pc" --box-release "$R/carried/$(pack_target "$target")" "$target"
     local pack
     pack="$R/pc/app-$VERSION-$(pack_target "$target").tar.gz"
     [[ -s "$pack" && "$(cat "$pack.built-from")" == "$COMMIT" ]] || die "$target: no app pack from $COMMIT."
