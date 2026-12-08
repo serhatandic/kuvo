@@ -6,6 +6,10 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A message that fails at a usage limit is no longer sent again at once, for any agent, even when the limit says it reset or Usage says it's over: Kuvo waits at least a quarter of an hour, and longer after each try that fails again. Messages that waited weeks in a conversation from an older Kuvo aren't sent by themselves: they wait for you. Before, such a message could be sent again every few seconds without end, and its bot's row in Bots flickered.
+- A session a bot started that fails, or fails again at the same limit, no longer marks its bot as having finished something new or plays its finished animation; the session's own row says it stopped. You're told of the same failure once, not on every try, and so is the bot.
+- A bot or session is shown at work only while an agent is doing something: its turn, a subagent's, or a session it started. A command it left running in the background no longer keeps its row, face, dot, count or spinner busy, on any of your computers; the command stays under Processes, and it's at work again when the command ends and wakes it.
+- A bot whose session was stopped by a usage limit after its report is told that the follow-up failed, once, and never gets the earlier report again as if it were new.
 - Sessions a bot starts are no longer told to review their own work with extra reviewer agents, which cost tokens on every task. A bot that wants a review asks for it in the task.
 - When a bot asks for a sign-in, key, file or note from the Vault, the request is in the bell and sends a notification, like the other things that need you, and opens its conversation to answer it. It goes from the bell on every computer once it's answered anywhere, or the bot no longer waits. It names the bot and the item, never a value.
 - Kuvo's help has a page on the Vault: adding each kind of item, who can use it, a bot's requests, importing from a password manager, backups, and what it protects.

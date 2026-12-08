@@ -28,13 +28,18 @@ pub(crate) fn moments(
         let mut plans: std::collections::BTreeMap<String, (String, String)> = std::collections::BTreeMap::new();
         let mut queue_changes = queues.limit_changes();
         let mut active_limits = queues.active_limits().await.unwrap_or_default();
+        // Those whose turn failed at a limit that the queue doesn't hold yet: stopped by it until
+        // the queue keeps the stop (or the conversation runs again), so the row never says a
+        // failed turn ended well meanwhile (#5749: its bot isn't Done for it, not even for a
+        // moment, as a release the queue makes just after the failure would have it).
+        let mut limited_since: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         loop {
             let at = crate::disk::now();
             active_limits.retain(|_, reset| reset.is_none_or(|reset| reset > at));
             let deadline = active_limits.values().flatten().copied().min();
             let mut now = follow.moments();
             now.plans.clone_from(&plans);
-            now.stopped.retain(|_, blocked| *blocked != Blocked::Limit);
+            now.stopped.retain(|id, blocked| *blocked != Blocked::Limit || limited_since.contains(id));
             now.stopped.extend(active_limits.keys().map(|id| (id.clone(), Blocked::Limit)));
             merged.send_if_modified(|current| {
                 let changed = **current != now;
@@ -48,6 +53,7 @@ pub(crate) fn moments(
                 changed = queue_changes.changed() => {
                     if changed.is_err() { break; }
                     if let Ok(limits) = queues.active_limits().await { active_limits = limits; }
+                    limited_since.retain(|id| !active_limits.contains_key(id));
                 },
                 () = async {
                     match deadline {
@@ -63,6 +69,15 @@ pub(crate) fn moments(
                 } => match event {
                     Ok(event) => {
                         follow.hear(&event.session, event.kind, &event.data);
+                        match event.kind {
+                            "session.execution.failed" if crate::queue::limit::is_limit(&event.data["error"]) => {
+                                limited_since.insert(event.session.clone());
+                            }
+                            "session.execution.started" | "session.deleted" => {
+                                limited_since.remove(&event.session);
+                            }
+                            _ => {}
+                        }
                         if PLAN_CHANGES.contains(&event.kind)
                             && let Some(engine) = &engine
                         {

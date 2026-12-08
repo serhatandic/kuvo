@@ -580,6 +580,23 @@ fn decorate(
         let at = at_work_of(id, base, kept, &mut at_work);
         decor.entry(id.clone()).or_default().at_work = Some(at);
     }
+    // The conversation a subagent at work is under is at work too (#5751): by the same rule, never
+    // for a command one of them left running (#5633).
+    for (id, at) in &at_work {
+        if !*at {
+            continue;
+        }
+        let mut current = *id;
+        for _ in 0..100 {
+            let Some(up) = parent(current) else { break };
+            let Some(row) = base.get(up) else { break };
+            if row.facts.kind != Kind::Subagent {
+                decor.entry(up.to_owned()).or_default().at_work = Some(true);
+                break;
+            }
+            current = up;
+        }
+    }
     let mut by_parent: BTreeMap<&str, Vec<(&str, bool, u64)>> = BTreeMap::new();
     for (id, row) in subagents {
         let Some(up) = row.facts.extra.get("parent").and_then(Value::as_str) else {

@@ -81,8 +81,9 @@ pub(crate) struct Queue {
     limit_stop: Option<LimitStop>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     inbox_moved: Vec<String>,
-    /// Tries made without a known reset (each a limit's `checkAt`) that ended at the limit again,
-    /// for the next stop's wait; none after a turn that went through.
+    /// Tries Kuvo made by itself (at a reset, or a limit's `checkAt`) since the person last sent,
+    /// for the next stop's wait should this one end at the limit again; none after a turn that
+    /// went through.
     #[serde(default, skip_serializing_if = "is_zero")]
     probes: u32,
     /// What waited at a limit wasn't sent when it reset, and waits for the person instead.
@@ -119,7 +120,7 @@ struct LimitStop {
     /// without a known reset, nothing is tried by itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pays: bool,
-    /// Tries made before this stop without a known reset.
+    /// Tries Kuvo made by itself before this stop, each ended at the limit again.
     #[serde(default, skip_serializing_if = "is_zero")]
     tries: u32,
 }
@@ -871,8 +872,12 @@ impl Queue {
     }
 
     fn release(&mut self) {
+        self.release_from(disk::now());
+    }
+
+    /// Released as of `now`: a send that ends at once (at a limit) is after it, and holds it again.
+    fn release_from(&mut self, now: u64) {
         self.paused = false;
-        let now = disk::now();
         self.resumed = Some(now);
         if self.limit_stop.as_ref().is_some_and(|stop| !stop.releasing) {
             self.resumed_limit_at = Some(now);
@@ -1383,6 +1388,9 @@ pub(crate) async fn advance(
         .await
         .map_err(save_failed)?;
     if how == Advance::AfterTurn && current.paused { return Ok(false); }
+    // (Resumed as of before it's sent: its turn may end at once, at a limit, before the send
+    // answers, and that end holds it again, #5749.)
+    let sending = disk::now();
     if current.contains(id) {
         if !handoff::send(engine, target, session, id, true).await? {
             return Ok(false);
@@ -1390,7 +1398,7 @@ pub(crate) async fn advance(
         if how != Advance::AfterTurn {
             engine
                 .queues
-                .put(session, Queue::release)
+                .put(session, |queue| queue.release_from(sending))
                 .await
                 .map_err(save_failed)?;
         }
@@ -1424,7 +1432,7 @@ pub(crate) async fn advance(
             queue.order.retain(|ordered| ordered != id);
             queue.came_held.retain(|held| held != id);
             if now && how != Advance::AfterTurn {
-                queue.release();
+                queue.release_from(sending);
             }
         })
         .await
@@ -2990,6 +2998,7 @@ async fn react(engine: &Engine, session: &str, operation: QueueEvent, at: u64) -
             // A failed inbox read must still leave the reason and reset time saved.
             let mut limit = limit.clone();
             limit::describe(engine, session, &mut limit, saved.probes).await;
+            limit.settle();
             engine
                 .queues
                 .put(session, |state| {
@@ -3062,6 +3071,21 @@ async fn drain(
     entries: &[Inbox],
 ) -> io::Result<bool> {
     if queue.paused || !queue.inbox_moved.is_empty() {
+        return Ok(true);
+    }
+    // What waited over a week, as a queue an older Kuvo kept at a limit may have, isn't sent by
+    // itself: it waits for the person, as it would at the limit's reset (#5749).
+    if limit::waited_too_long(queue, disk::now()) {
+        let now = disk::now();
+        engine
+            .queues
+            .put(session, |state| {
+                if !state.paused && limit::waited_too_long(state, now) {
+                    state.paused = true;
+                    state.waits_for_you = Some(WaitsForYou { reason: WaitReason::Old, since: now, account: None });
+                }
+            })
+            .await?;
         return Ok(true);
     }
     let order = queue.order(entries);

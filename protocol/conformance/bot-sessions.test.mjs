@@ -430,6 +430,41 @@ describe("a bot and the sessions it starts", () => {
     assert.equal(failed().length, 2, `told again after a restart:\n${failed().join("\n---\n")}`);
   });
 
+  // A report, a follow-up its plan's limit stops partway, a try at the same limit, then a turn it
+  // begins by itself (what it left running ends): the follow-up is told failed, once, and the
+  // report before it is never told again as its finish (#5748).
+  test("a follow-up stopped at a usage limit is told failed once, and never finished with the report before it", { timeout: 150000 }, async () => {
+    const report = `Report: ${"the importer reads every file in the folder and checks each row against the schema; ".repeat(3)}nothing left.`;
+    const notified = "Claude Code reported these background task notifications:";
+    const limited = seconds => ({ type: "result", subtype: "error_during_execution", is_error: true, session_id: "$SESSION", user_message_uuids: ["$UUID"],
+      result: "Claude AI usage limit reached|" + Math.floor(Date.now() / 1000 + seconds), errors: ["Claude AI usage limit reached"] });
+    const session = await start("Look at the importer", [say("Looked: it's in src/import."), result(["$UUID"])]);
+    const finished = () => wakes(session).filter(text => text.startsWith("[Session finished]"));
+    const failed = () => wakes(session).filter(text => text.startsWith("[Session failed]"));
+    const told = () => `told:\n${wakes(session).join("\n---\n")}`;
+    await until(() => finished().length === 1, () => `Its task's finish never came.\n${told()}`, 30000, 100);
+    claude.script("Check the imports", [say(report), result(["$UUID"])]);
+    assert.equal((await tool("send_message", { to: session, text: "Check the imports" })).isError, false);
+    await until(() => finished().length === 2, () => `Its report never came.\n${told()}`, 30000, 100);
+    assert.ok(finished()[1].endsWith(`:\n${report}`), finished()[1]);
+    // The follow-up: it works on it, leaves a watcher running, and its limit stops it partway.
+    claude.script("Now the exports", [say("Writing the exports."), bash("tool_x1", "npm run watch"), started("t_x1", "tool_x1"), live(["t_x1"]),
+      limited(25), { background: [ended("t_x1", "tool_x1"), live([])], afterFile: "x1-ends" }]);
+    assert.equal((await tool("send_message", { to: session, text: "Now the exports" })).isError, false);
+    await until(() => failed().length === 1, () => `Its failure never came.\n${told()}`, 30000, 100);
+    // The bot writes again: it waits for the limit's reset, goes, and ends at the same limit.
+    claude.script("Go on with the exports", [limited(25)]);
+    assert.equal((await tool("send_message", { to: session, text: "Go on with the exports" })).isError, false);
+    await claude.idles(session, 4, "The try at the limit never ended.");
+    // What it left running ends: a turn it begins by itself, which goes through.
+    claude.script(notified, [say("The watcher stopped."), result(["$UUID"])]);
+    claude.go("x1-ends");
+    await claude.idles(session, 5, "Its own turn never ended.");
+    await heardSoFar();
+    assert.equal(failed().length, 1, told());
+    assert.equal(finished().length, 2, told());
+  });
+
   test("a running session's conversation reads while it works, and a message to it goes", async () => {
     const session = await start("Work a long while", [say("Halfway through the long work."), { until: "long-work-goes" }, say("All done."), result(["$UUID"])]);
     await until(async () => (await claude.rows(session)).some(row => row.type === "assistant"), "It never started.", 20000, 100);

@@ -100,7 +100,7 @@ fn state(facts: &Facts) -> Option<ActivityState> {
     if facts.flag("ownAsk") || (facts.extra.contains_key("asked") && !facts.flag("childAsk")) {
         return Some(ActivityState::Asking);
     }
-    (facts.flag("running") && !facts.flag("childOnly") && !facts.flag("childAsk"))
+    (facts.at_work() && !facts.flag("childOnly") && !facts.flag("childAsk"))
         .then_some(ActivityState::Working)
 }
 

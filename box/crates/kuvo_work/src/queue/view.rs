@@ -689,7 +689,7 @@ pub(super) fn summary(
             let id = link["session"].as_str()?;
             let mut row = json!({"session": id, "title": assignees.title(sessions, id),
                 "working": item.removed.is_none() && !status::closed(&item.status) && on_it(item, link)
-                    && sessions.running(id)});
+                    && sessions.at_work(id)});
             // (Which computer the conversation is on: the main keeps links from every computer.)
             if let Some(computer) = link["computer"].as_str() {
                 row["computer"] = computer.into();

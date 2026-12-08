@@ -34,7 +34,8 @@ impl Sessions {
         false
     }
 
-    pub fn running(&self, id: &str) -> bool {
-        self.0.running(id)
+    /// At work by the box's one rule: never only a command left running (#5751).
+    pub fn at_work(&self, id: &str) -> bool {
+        self.0.at_work(id)
     }
 }
