@@ -58,6 +58,11 @@ impl Classifier {
             message = reason;
         }
         Some(LimitStop {
+            provider: None,
+            model: None,
+            account: None,
+            pays: false,
+            tries: 0,
             message: if message.is_empty() {
                 "The model reached a usage limit.".to_owned()
             } else {
@@ -83,9 +88,91 @@ pub(crate) fn is_limit(error: &Value) -> bool {
     CLASSIFIER.classify(error, 0).is_some()
 }
 
+/// How long a message may wait at a limit and still go by itself when it resets.
+pub(crate) const OLD: u64 = 7 * 24 * 3_600_000;
+
+/// Without a known reset, when to look again after each try that ended at the limit again: never
+/// sooner than a quarter of an hour, then less often, up to every four hours.
+const CHECKS: [u64; 5] = [15, 30, 60, 120, 240];
+
 impl LimitStop {
     pub(super) fn due(&self, now: u64) -> bool {
         self.resets_at.is_some_and(|reset| reset <= now)
+    }
+
+    /// When a try goes by itself where its reset isn't known; none for an account that may cost
+    /// money to try, which waits for the person.
+    pub(super) fn check_at(&self) -> Option<u64> {
+        if self.resets_at.is_some() || self.pays || self.releasing {
+            return None;
+        }
+        let minutes = CHECKS[(self.tries as usize).min(CHECKS.len() - 1)];
+        Some(self.stopped_at?.saturating_add(minutes * 60_000))
+    }
+}
+
+/// The limit as a client draws it (`limit` on a held queue): when it stopped, its reset or the
+/// next look, and how it goes on: by itself at the reset (`reset`) or at the look (`check`), or
+/// once the person sends (`you`).
+pub(super) fn shown(stop: &LimitStop) -> Value {
+    let mut shown = serde_json::json!({
+        "scope": if stop.model_scoped { "model" } else { "plan" },
+        "goesOn": if stop.resets_at.is_some() { "reset" } else if stop.check_at().is_some() { "check" } else { "you" },
+    });
+    if let Some(at) = stop.stopped_at {
+        shown["since"] = at.into();
+    }
+    if let Some(at) = stop.resets_at {
+        shown["resetsAt"] = at.into();
+    }
+    if let Some(at) = stop.check_at() {
+        shown["checkAt"] = at.into();
+    }
+    if let Some(account) = &stop.account {
+        shown["account"] = account.clone().into();
+    }
+    shown
+}
+
+/// Why what waited isn't sent by itself, in words (for clients before `waitsForYou`).
+pub(super) fn waits_line(reason: super::WaitReason) -> &'static str {
+    match reason {
+        super::WaitReason::Folder => "The limit reset, but this conversation’s folder is gone, so nothing was sent.",
+        super::WaitReason::Old => "The limit reset, but these messages waited over a week, so nothing was sent.",
+    }
+}
+
+/// The stop as it's kept: the conversation's account and model, what Usage calls the account
+/// and whether trying may cost money, and the tries made before it (`probes`).
+pub(super) async fn describe(engine: &Engine, session: &str, stop: &mut LimitStop, probes: u32) {
+    stop.tries = probes;
+    stop.pays = true;
+    let Some(source) = engine.agent_source() else { return };
+    let Ok(Ok(Some(context))) = tokio::time::timeout(Duration::from_secs(1), source.plan_limit_context(session)).await else {
+        return;
+    };
+    if let Some(account) = engine.agent_models.as_ref().and_then(|models| models.plan_account(&context.provider)) {
+        stop.account = Some(account.title);
+        stop.pays = account.pays;
+    }
+    stop.provider = Some(context.provider);
+    stop.model = Some(context.model);
+}
+
+/// Why what waits shouldn't go by itself now: its conversation's folder is gone, or the oldest
+/// waited too long.
+async fn held_back(engine: &Engine, session: &str, saved: &super::Queue) -> Option<super::WaitReason> {
+    let now = disk::now();
+    if saved.waiting.iter().map(|row| row.at).filter(|at| *at > 0).min().is_some_and(|at| now.saturating_sub(at) > OLD) {
+        return Some(super::WaitReason::Old);
+    }
+    let folder = match engine.agent_models.as_ref() {
+        Some(models) => tokio::time::timeout(Duration::from_secs(2), models.session_folder(session)).await.ok()?.ok()??,
+        None => return None,
+    };
+    match tokio::fs::metadata(&folder).await {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(super::WaitReason::Folder),
+        _ => None,
     }
 }
 
@@ -162,10 +249,10 @@ pub(super) fn watch(engine: Engine, stop: CancellationToken) -> tokio::task::Joi
                 if let Ok(index) = engine.queues.index().await {
                     for (session, queue) in index {
                         let Some(stop) = queue.limit_stop else { continue; };
-                        if let Some(reset) = stop.resets_at {
+                        if let Some(reset) = stop.resets_at.or(stop.check_at()) {
                             if reset > now { next = Some(next.map_or(reset, |at: u64| at.min(reset))); }
                         }
-                        if stop.due(now) {
+                        if stop.due(now) || stop.check_at().is_some_and(|at| at <= now) {
                             due.push(session);
                         } else if let Some(reset) = plan_reset(&engine, &session, &stop).await
                             && (reset <= disk::now() || stop.resets_at.is_none()) {
@@ -212,27 +299,61 @@ pub(crate) async fn release_ready(
     let Some(stop) = &saved.limit_stop else {
         return Ok(false);
     };
+    let mut probe = None;
     if !stop.due(disk::now()) {
         let evidence = plan_reset(engine, session, stop).await;
         // The advertised reset may have passed while the optional reading was being checked.
         if !stop.due(disk::now()) {
-            let Some(reset) = evidence else {
-                return Ok(false);
-            };
-            if reset > disk::now() {
-                if stop.resets_at.is_none() {
-                    engine
-                        .queues
-                        .put(session, |state| {
-                            if let Some(stop) = state.limit_stop.as_mut() {
-                                stop.resets_at = Some(reset);
-                            }
-                        })
-                        .await?;
+            match evidence {
+                Some(reset) if reset > disk::now() => {
+                    if stop.resets_at.is_none() {
+                        engine
+                            .queues
+                            .put(session, |state| {
+                                if let Some(stop) = state.limit_stop.as_mut() {
+                                    stop.resets_at = Some(reset);
+                                }
+                            })
+                            .await?;
+                    }
+                    return Ok(false);
                 }
-                return Ok(false);
+                Some(_) => {}
+                // (No reset known: a try at its time, counted for the next wait if it stops again.)
+                None if stop.check_at().is_some_and(|at| at <= disk::now()) => probe = Some(stop.tries.saturating_add(1)),
+                None => return Ok(false),
             }
         }
+    }
+    release_now(engine, target, session, saved, probe).await
+}
+
+/// Called with the conversation's turn lock and move admission held: the limit is over (its reset,
+/// a try, another account or model), so what waited goes, in order, unless its folder is gone or
+/// it waited too long, when it waits for the person instead. `probe`: a try without a known reset,
+/// the count of tries so far.
+pub(crate) async fn release_now(
+    engine: &Engine,
+    target: super::Target<'_>,
+    session: &str,
+    saved: &super::Queue,
+    probe: Option<u32>,
+) -> io::Result<bool> {
+    if saved.limit_stop.as_ref().is_some_and(|stop| !stop.releasing)
+        && let Some(reason) = held_back(engine, session, saved).await
+    {
+        let now = disk::now();
+        engine
+            .queues
+            .put(session, |state| {
+                if state.limit_stop.as_ref().is_some_and(|stop| !stop.releasing) {
+                    state.limit_stop = None;
+                    state.paused = true;
+                    state.waits_for_you = Some(super::WaitsForYou { reason, since: now });
+                }
+            })
+            .await?;
+        return Ok(true);
     }
     engine.queues.verify_waiting(saved).await?;
     let now = disk::now();
@@ -246,6 +367,7 @@ pub(crate) async fn release_ready(
                 if !stop.releasing {
                     state.resumed = Some(now);
                     state.resumed_limit_at = Some(now);
+                    state.probes = probe.unwrap_or(0);
                 }
                 stop.resets_at = Some(now.min(stop.resets_at.unwrap_or(now)));
                 stop.releasing = true;
@@ -269,6 +391,28 @@ pub(crate) async fn release_ready(
             .await?;
     }
     Ok(true)
+}
+
+/// Called with the conversation's turn lock and move admission held: it was put on `provider`'s
+/// `model`. A stop on another account, or on another model's own limit, is over, and what waited
+/// goes now.
+pub(super) async fn model_changed(
+    engine: &Engine,
+    target: super::Target<'_>,
+    session: &str,
+    provider: &str,
+    model: &str,
+) -> io::Result<()> {
+    let saved = engine.queues.get(session).await?;
+    let Some(stop) = saved.limit_stop.as_ref().filter(|stop| !stop.releasing) else {
+        return Ok(());
+    };
+    let other_account = stop.provider.as_deref().is_some_and(|was| was != provider);
+    let other_model = stop.model.as_deref().is_some_and(|was| was != model);
+    if other_account || stop.model_scoped && other_model {
+        release_now(engine, target, session, &saved, None).await?;
+    }
+    Ok(())
 }
 
 async fn plan_reset(engine: &Engine, session: &str, stop: &LimitStop) -> Option<u64> {
@@ -315,4 +459,40 @@ async fn release(engine: &Engine, session: &str) -> io::Result<()> {
     };
     release_ready(engine, place.target(), session, &saved).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::super::LimitStop;
+
+    fn stop(resets_at: Option<u64>, pays: bool, tries: u32) -> LimitStop {
+        LimitStop {
+            message: "Usage limit reached.".into(),
+            resets_at,
+            stopped_at: Some(1_000),
+            model_scoped: false,
+            releasing: false,
+            provider: Some("claude-code".into()),
+            model: Some("opus".into()),
+            account: Some("Claude Code · Max".into()),
+            pays,
+            tries,
+        }
+    }
+
+    // Without a known reset, a try goes by itself after a quarter of an hour, then less often with
+    // each that ends at the limit again, up to every four hours; never on an account that may cost
+    // money, which waits for the person (#5631).
+    #[test]
+    fn a_limit_without_a_reset_is_tried_again_less_and_less_often_and_never_on_a_paid_account() {
+        let minutes = |tries| stop(None, false, tries).check_at().map(|at| (at - 1_000) / 60_000);
+        assert_eq!([0, 1, 2, 3, 4, 9].map(minutes), [Some(15), Some(30), Some(60), Some(120), Some(240), Some(240)]);
+        assert_eq!(stop(None, true, 0).check_at(), None);
+        assert_eq!(stop(Some(5_000), false, 0).check_at(), None);
+        assert_eq!(super::shown(&stop(None, false, 1)), json!({ "scope": "plan", "goesOn": "check", "since": 1_000, "checkAt": 1_000 + 30 * 60_000, "account": "Claude Code · Max" }));
+        assert_eq!(super::shown(&stop(None, true, 0))["goesOn"], "you");
+        assert_eq!(super::shown(&stop(Some(5_000), true, 0)), json!({ "scope": "plan", "goesOn": "reset", "since": 1_000, "resetsAt": 5_000, "account": "Claude Code · Max" }));
+    }
 }

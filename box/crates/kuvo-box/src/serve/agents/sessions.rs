@@ -173,6 +173,10 @@ impl Inventory {
                 .ok()
                 .flatten()
                 .and_then(|header| header.directory().map(str::to_owned));
+            // (Its queue hears it too: one held at the old model's or account's limit goes on.)
+            if let Some(hub) = self.events.get() {
+                hub.send(kuvo_engine::AgentEvent { session: id.to_owned(), kind: "session.model.selected", data: data.clone(), sequence: None });
+            }
             agents
                 .feed()
                 .emit_from("session.model.selected", data, directory);

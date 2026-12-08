@@ -6,6 +6,11 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When an agent reaches its usage limit, what you send it meanwhile waits with the messages from other agents and wake-ups, in the order they came, and goes by itself once the limit resets, also if Kuvo restarts in between. Before, a message you sent started a new try that ended at the limit again. Send Now still sends one at once, and changing to another account, or to another model when the limit was that model's, sends them right away.
+- Messages that waited at a limit aren't sent by themselves into a conversation whose folder is gone, or after more than a week: they wait for you.
+- When the limit doesn't say when it resets, Kuvo tries again after a quarter of an hour, then less and less often. It never tries by itself on an account that could cost money.
+- Antigravity reaching its limit partway through a turn now stops it at the limit, as it does at a turn's start. Before, its notice showed as an answer.
+
 - A notification whose first sentence ends in "…" arrives. It used to get lost.
 - A session or bot at work while Kuvo updates keeps its Kuvo tools. Before, until its turn ended it lost the Work Queue, the Vault and your integrations, and was given a bot's tools instead.
 - Skills you added in Marketplace before skills were shared between computers, ones from GitHub too, now reach all your computers by themselves. Where two computers have different skills of the same name, both are kept: the list says "Only on" the computer, and the skill's page says which computer has which.

@@ -20,6 +20,7 @@ pub(crate) fn fill_around(page: &mut Value, lists: &HashSet<&str>) {
     match page.get_mut("data") {
         Some(Value::Array(rows)) => {
             rows.iter_mut().for_each(row_words);
+            limits(rows);
             groups(rows, lists);
         }
         Some(row) if row.is_object() => row_words(row),
@@ -54,6 +55,84 @@ fn row_words(row: &mut Value) {
     }
 }
 
+/// The page in its own order, oldest first: its rows' indexes. (Which it is, by its first and last
+/// messages that say when they were made, and by their ids, which go up, where they were made in
+/// the same moment.)
+fn oldest_first(rows: &[Value]) -> Vec<usize> {
+    let at = |row: &Value| row["time"]["created"].as_f64();
+    let first = rows.iter().find(|row| at(row).is_some());
+    let last = rows.iter().rev().find(|row| at(row).is_some());
+    let newest_first = match (first, last) {
+        (Some(first), Some(last)) => match at(first).partial_cmp(&at(last)) {
+            Some(std::cmp::Ordering::Equal) | None => first["id"].as_str() > last["id"].as_str(),
+            Some(order) => order == std::cmp::Ordering::Greater,
+        },
+        _ => rows.first().and_then(|row| row["id"].as_str()) > rows.last().and_then(|row| row["id"].as_str()),
+    };
+    if newest_first { (0..rows.len()).rev().collect() } else { (0..rows.len()).collect() }
+}
+
+/// A turn that ended at a usage limit says so as a state, not words (#5631): its end's
+/// `metadata.kuvo.limit` (`scope`, `resetsAt` where the agent said it, and `again` where an earlier
+/// turn ended at the limit with none going through since, a try the client may fold), and the
+/// agent's own words that only say it reached its limit, last in that turn, as
+/// `metadata.kuvo.limitWords` (their parts) on their row.
+fn limits(rows: &mut [Value]) {
+    let order = oldest_first(rows);
+    let mut limited = false;
+    // (The last row of the agent's words in the turn so far, and its last part with words.)
+    let mut last_words: Option<(usize, usize)> = None;
+    for at in order {
+        match rows[at]["type"].as_str() {
+            Some("assistant") => {
+                let content = rows[at]["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+                for (n, part) in content.iter().enumerate() {
+                    match part["type"].as_str() {
+                        Some("text") if !blank(&part["text"]) => last_words = Some((at, n)),
+                        Some("tool") => last_words = None,
+                        _ => {}
+                    }
+                }
+            }
+            Some("idle") => {
+                let error = rows[at].get("error").filter(|error| !error.is_null()).or_else(|| rows[at].get("reason").filter(|reason| reason.is_object()));
+                let limit = error.filter(|error| error["type"] == "limit").map(|error| {
+                    let mut said = json!({ "scope": if error["limit"]["scope"] == "model" { "model" } else { "plan" } });
+                    if let Some(reset) = error["limit"]["resetsAt"].as_u64() {
+                        said["resetsAt"] = json!(reset);
+                    }
+                    said
+                });
+                match limit {
+                    Some(mut said) => {
+                        if limited {
+                            said["again"] = json!(true);
+                        }
+                        kuvo_marks(&mut rows[at]).insert("limit".into(), said);
+                        if let Some((row, n)) = last_words {
+                            let text = rows[row]["content"][n]["text"].as_str().unwrap_or_default();
+                            if text.len() <= 600 && crate::queue::limit::limit_reached(text) {
+                                let marks = kuvo_marks(&mut rows[row]);
+                                match marks.get_mut("limitWords").and_then(Value::as_array_mut) {
+                                    Some(parts) => parts.push(json!(n)),
+                                    None => {
+                                        marks.insert("limitWords".into(), json!([n]));
+                                    }
+                                }
+                            }
+                        }
+                        limited = true;
+                    }
+                    None if rows[at]["outcome"] == "succeeded" => limited = false,
+                    None => {}
+                }
+                last_words = None;
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The row's `metadata.kuvo`, made where it has none.
 fn kuvo_marks(row: &mut Value) -> &mut Map<String, Value> {
     if !row["metadata"].is_object() {
@@ -83,20 +162,8 @@ struct Group {
 /// before may reach past the page's oldest message: it says `partial`, its key and count the page's.
 /// A to-do list's row, after a message in `lists`, ends a group too.
 fn groups(rows: &mut [Value], lists: &HashSet<&str>) {
-    // In the page's own order, oldest first: a page newest first the other way round. (Which it
-    // is, by its first and last messages that say when they were made, and by their ids, which
-    // go up, where they were made in the same moment.)
-    let at = |row: &Value| row["time"]["created"].as_f64();
-    let first = rows.iter().find(|row| at(row).is_some());
-    let last = rows.iter().rev().find(|row| at(row).is_some());
-    let newest_first = match (first, last) {
-        (Some(first), Some(last)) => match at(first).partial_cmp(&at(last)) {
-            Some(std::cmp::Ordering::Equal) | None => first["id"].as_str() > last["id"].as_str(),
-            Some(order) => order == std::cmp::Ordering::Greater,
-        },
-        _ => rows.first().and_then(|row| row["id"].as_str()) > rows.last().and_then(|row| row["id"].as_str()),
-    };
-    let order: Vec<usize> = if newest_first { (0..rows.len()).rev().collect() } else { (0..rows.len()).collect() };
+    // In the page's own order, oldest first: a page newest first the other way round.
+    let order = oldest_first(rows);
     let mut made: Vec<Group> = Vec::new();
     let mut open: Option<usize> = None;
     // (Whether anything on the page has ended a group yet: before it, one may go on from earlier.)
@@ -153,12 +220,17 @@ fn groups(rows: &mut [Value], lists: &HashSet<&str>) {
         }
     }
     for group in made {
-        let calls: Vec<&Value> = group
+        let counted: Vec<(usize, usize)> = group
             .members
             .iter()
-            .map(|(row, n)| &rows[*row]["content"][*n])
-            .filter(|part| part["type"] == "tool" && !shown_in_flow(part) && !refused(part))
+            .copied()
+            .filter(|(row, n)| {
+                let part = &rows[*row]["content"][*n];
+                part["type"] == "tool" && !shown_in_flow(part) && !refused(part)
+            })
             .collect();
+        let calls: Vec<&Value> = counted.iter().map(|(row, n)| &rows[*row]["content"][*n]).collect();
+        let runs = failed_runs(rows, &counted);
         let mut said = json!({ "key": group.key });
         if group.partial {
             said["partial"] = json!(true);
@@ -175,6 +247,19 @@ fn groups(rows: &mut [Value], lists: &HashSet<&str>) {
         for row in reached {
             let mut own = said.clone();
             own["parts"] = group.members.iter().filter(|(each, _)| *each == row).map(|(_, n)| json!(n)).collect();
+            // (Each run of failed steps that reaches this row: its parts here.)
+            let failed: Vec<Value> = runs
+                .iter()
+                .filter(|run| run.members.iter().any(|(each, _)| *each == row))
+                .map(|run| json!({
+                    "key": run.key,
+                    "line": run.line,
+                    "parts": run.members.iter().filter(|(each, _)| *each == row).map(|(_, n)| *n).collect::<Vec<_>>(),
+                }))
+                .collect();
+            if !failed.is_empty() {
+                own["failed"] = json!(failed);
+            }
             let marks = kuvo_marks(&mut rows[row]);
             match marks.get_mut("stepGroups").and_then(Value::as_array_mut) {
                 Some(list) => list.push(own),
@@ -183,6 +268,59 @@ fn groups(rows: &mut [Value], lists: &HashSet<&str>) {
                 }
             }
         }
+    }
+}
+
+/// Failed steps of one kind, one after another in a group: one row a client draws for them all,
+/// with its counted line, that opens to each step and its reason (#5631).
+struct FailedRun {
+    key: String,
+    line: String,
+    members: Vec<(usize, usize)>,
+}
+
+/// The runs of two or more failed steps of one kind among a group's counted steps, in order.
+fn failed_runs(rows: &[Value], counted: &[(usize, usize)]) -> Vec<FailedRun> {
+    let failed = |part: &Value| matches!(part["state"]["status"].as_str(), Some("error" | "failed"));
+    let mut runs: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut open: Option<String> = None;
+    for &(row, n) in counted {
+        let part = &rows[row]["content"][n];
+        let kind = failed(part).then(|| kind_of(part));
+        match (&kind, &open) {
+            (Some(kind), Some(was)) if kind == was => runs.last_mut().expect("an open run").push((row, n)),
+            (Some(_), _) => runs.push(vec![(row, n)]),
+            (None, _) => {}
+        }
+        open = kind;
+    }
+    runs.into_iter()
+        .filter(|members| members.len() > 1)
+        .map(|members| {
+            let (row, n) = members[0];
+            let id = rows[row]["id"].as_str().unwrap_or_default();
+            let calls: Vec<&Value> = members.iter().map(|(row, n)| &rows[*row]["content"][*n]).collect();
+            FailedRun { key: if n == 0 { id.to_owned() } else { format!("{id}#{n}") }, line: summary(&calls), members }
+        })
+        .collect()
+}
+
+/// A step's kind, as its group's line counts it: its tool, or the title it has.
+fn kind_of(call: &Value) -> String {
+    let name = match call["name"].as_str().unwrap_or_default() {
+        "bash" => "shell",
+        name => name,
+    };
+    match name {
+        "read" | "shell" | "webfetch" => name.to_owned(),
+        "edit" | "multiedit" | "patch" | "apply_patch" | "write" => "edit".to_owned(),
+        "grep" | "glob" | "list" | "ls" | "websearch" => "search".to_owned(),
+        "task" | "subagent" => "task".to_owned(),
+        "todowrite" | "todoread" => "plan".to_owned(),
+        _ => match call["title"].as_str().filter(|title| !title.trim().is_empty()) {
+            Some(title) => format!("titled:{title}"),
+            None => format!("tool:{name}"),
+        },
     }
 }
 
@@ -476,6 +614,66 @@ mod tests {
         assert_eq!(keys(&page["data"][1]), [json!("a1"), json!("a1#2")]);
         // (Its words end the group before: the mark isn't a whole one.)
         assert_eq!(keys(&page["data"][0]), [json!("a2#1")]);
+    }
+
+    // Six reads that failed one after another are one run in their group, across the rows they
+    // reach, with its counted line; a step that went through, or one of another kind, ends a run,
+    // and one failed step alone is no run (#5631).
+    #[test]
+    fn failed_steps_of_one_kind_in_a_row_are_one_run() {
+        let failed = |id: &str, name: &str, file: &str| json!({ "type": "tool", "id": id, "name": name,
+            "state": { "status": "error", "input": { "filePath": file }, "error": "Tool execution failed" } });
+        let mut page = json!({ "data": [
+            { "type": "user", "id": "u1", "time": { "created": 0 }, "text": "Look" },
+            step("a1", 1, vec![failed("t1", "read", "/w/a.rs"), failed("t2", "read", "/w/b.rs"), failed("t3", "read", "/w/c.rs")]),
+            step("a2", 2, vec![failed("t4", "read", "/w/d.rs"), failed("t5", "read", "/w/e.rs"), failed("t6", "read", "/w/f.rs")]),
+            step("a3", 3, vec![tool("t7", "read", "completed", json!({ "filePath": "/w/g.rs" })), failed("t8", "read", "/w/h.rs"),
+                failed("t9", "edit", "/w/h.rs"), failed("t10", "edit", "/w/i.rs")]),
+        ]});
+        super::fill(&mut page);
+        let rows = page["data"].as_array().unwrap();
+        let runs = |row: &Value| groups(row)[0]["failed"].clone();
+        assert_eq!(runs(&rows[1]), json!([{ "key": "a1", "line": "Read 6 files", "parts": [0, 1, 2] }]));
+        assert_eq!(runs(&rows[2]), json!([{ "key": "a1", "line": "Read 6 files", "parts": [0, 1, 2] }]));
+        // (The read that went through ends it; the read after it is alone; the edits are another.)
+        assert_eq!(runs(&rows[3]), json!([{ "key": "a3#2", "line": "Edited 2 files", "parts": [2, 3] }]));
+    }
+
+    // A turn that ended at its usage limit says it as a state: its end, the words that only said
+    // it, and a try that ended there again with nothing going through since (#5631).
+    #[test]
+    fn a_turn_that_ends_at_its_limit_is_marked_and_a_try_after_it_is_again() {
+        let limit = |id: &str, at: u64, reset: Option<u64>| {
+            let mut error = json!({ "type": "limit", "message": "You've reached your Antigravity usage limit for this model.", "limit": { "scope": "model" } });
+            if let Some(reset) = reset {
+                error["limit"]["resetsAt"] = json!(reset);
+            }
+            json!({ "type": "idle", "id": id, "time": { "created": at }, "outcome": "failed", "error": error })
+        };
+        let notice = "Usage Limit Reached\n\nYou have reached your current quota for this period. Your limit will reset in 2 hours, 18 minutes.";
+        let mut page = json!({ "data": [
+            { "type": "user", "id": "u1", "time": { "created": 0 }, "text": "Go" },
+            step("a1", 1, vec![tool("t1", "read", "completed", json!({ "filePath": "/w/a.rs" })), text(notice)]),
+            limit("i1", 2, Some(9_000)),
+            { "type": "user", "id": "u2", "time": { "created": 3 }, "text": "And now?" },
+            step("a2", 4, vec![text(notice)]),
+            limit("i2", 5, None),
+            { "type": "user", "id": "u3", "time": { "created": 6 }, "text": "Later" },
+            step("a3", 7, vec![text("Done.")]),
+            { "type": "idle", "id": "i3", "time": { "created": 8 }, "outcome": "succeeded" },
+            limit("i4", 9, None),
+        ]});
+        super::fill(&mut page);
+        let rows = page["data"].as_array().unwrap();
+        let marks = |at: usize| rows[at]["metadata"]["kuvo"].clone();
+        assert_eq!(marks(2)["limit"], json!({ "scope": "model", "resetsAt": 9_000 }));
+        assert_eq!(marks(1)["limitWords"], json!([1]));
+        assert_eq!(marks(5)["limit"], json!({ "scope": "model", "again": true }));
+        assert_eq!(marks(4)["limitWords"], json!([0]));
+        // (After a turn that went through, a new stop isn't a try again; and words that answered
+        // aren't the limit's.)
+        assert_eq!(marks(9)["limit"], json!({ "scope": "model" }));
+        assert!(marks(7)["limitWords"].is_null());
     }
 
     #[test]
