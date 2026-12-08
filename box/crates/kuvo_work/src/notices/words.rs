@@ -119,7 +119,7 @@ fn first_of(words: &str) -> &str {
             .map(char::len_utf8)
             .sum::<usize>();
         let spaced = words[end..].chars().next().is_none_or(char::is_whitespace);
-        if spaced && !ABBREVIATION.is_match(&words[..=at]) {
+        if spaced && !ABBREVIATION.is_match(&words[..at + c.len_utf8()]) {
             return &words[..end];
         }
         // (The run's own marks start no other sentence.)
@@ -471,6 +471,9 @@ mod tests {
             "Wrote plan.md and github.com"
         );
         assert_eq!(cut_at_word("one two three four five six", 12), "one two…");
+        // (A mark of several bytes ends one as a full stop does.)
+        assert_eq!(one_sentence("Still looking… More soon.", 100), "Still looking…");
+        assert_eq!(one_sentence("Choose Check for Updates… in the menu", 100), "Choose Check for Updates…");
     }
 
     #[test]
