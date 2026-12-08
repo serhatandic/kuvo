@@ -1098,7 +1098,9 @@ handshake; older receivers ignore it.
   `telling: false` means that box sends no new system notifications until it runs.
 - The owner filters session question/permission notices against its live requests (by
   `data.requestSession` or `data.session`, and `data.request`). An answer or cancellation
-  removes the matching notice from its next publication, regardless of who answered.
+  removes the matching notice from its next publication, regardless of who answered. A Vault ask
+  is told the same way (`question` for an item to give, `permission` for one to use, `data.request`
+  its id, names only): it leaves once it's answered on any computer, taken back or ended.
   `bellCount` counts the merged rows with `data.bell != "0"` (less what `hide` leaves out);
   `unseenCount` counts those without `data.seen: "1"`. Use the former for the header and the
   latter for the dot.
