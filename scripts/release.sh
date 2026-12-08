@@ -635,6 +635,11 @@ publish() {
     else
         [[ -z "$TEST" ]] || die "a test release is never published."
     fi
+    # (One publish at a time, of any version, its dry run too: two would mix their files on beta.)
+    mkdir -p "$BUILD_HOME/releases"
+    /usr/bin/shlock -f "$BUILD_HOME/releases/publish.lock" -p $$ || die "a publish is running already: nothing was done."
+    trap 'rm -f "$BUILD_HOME/releases/publish.lock"' EXIT
+    trap 'exit 130' INT TERM HUP
     [[ -d "$R/release" ]] || die "$VERSION isn't staged: scripts/release.sh build $VERSION."
     COMMIT=$(json "$R/meta.json" commit)
     APP_ID=$(json "$R/meta.json" appId)
@@ -709,11 +714,6 @@ EOF
     printf '\nType the version (%s) to publish it: ' "$VERSION"
     if [[ -n "$trial" ]]; then read -r typed; else read -r typed < /dev/tty; fi
     [[ "$typed" == "$VERSION" ]] || die "that isn't $VERSION: nothing was done."
-    # (One publish at a time, of any version: two would mix their files on beta.)
-    mkdir -p "$BUILD_HOME/releases"
-    /usr/bin/shlock -f "$BUILD_HOME/releases/publish.lock" -p $$ || die "a publish is running already: nothing was done."
-    trap 'rm -f "$BUILD_HOME/releases/publish.lock"' EXIT
-    trap 'exit 130' INT TERM HUP
 
     # 1. The release's own tag, as a draft no one sees, until every file is there and checked.
     if [[ "$own_state" == missing ]]; then
