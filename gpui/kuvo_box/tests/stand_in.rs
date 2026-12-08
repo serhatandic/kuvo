@@ -458,8 +458,11 @@ fn a_conversation_opened_again_shows_what_it_showed_at_once_as_its_box_is_read_a
     assert_eq!(last_words(&first.next_blocking().unwrap()).as_deref(), Some("Hello there."));
     drop(first);
 
-    // Its box slow to answer now: what it showed comes first, at once.
+    // Its box slow to answer now: what it showed comes first, at once. (Its events are followed
+    // again, as a box answers every follow of them: one left unanswered would be refused, and that
+    // refusal, coming after the read, would be the last thing said.)
     *open.0.lock().unwrap() = false;
+    let _events_again = stand_in.stream_for("api/event");
     let again = client.follow_conversation("ses_1", at_once());
     // (A guard, not a clock the test leans on: a follow that shows nothing until its box answers
     // would leave it waiting for good, so the run ends, saying so.)
@@ -479,12 +482,22 @@ fn a_conversation_opened_again_shows_what_it_showed_at_once_as_its_box_is_read_a
     *stored.lock().unwrap() = json!([assistant("msg_3", "And more.", 3.0), assistant("msg_2", "Hello there, again.", 2.0), user("msg_1", "Hi", 1.0)]);
     *open.0.lock().unwrap() = true;
     open.1.notify_all();
+    // (The same guard: a follow that never says what its box answered ends the run, saying so.)
+    let (answered, guard) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if guard.recv_timeout(Duration::from_secs(60)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("what its box answered was never shown: the test stops here");
+            std::process::exit(101);
+        }
+    });
     let now = (0..20)
         .find_map(|_| match again.next_blocking().unwrap() {
             ConversationUpdate::Conversation(now) if now.messages.len() == 3 => Some(now),
-            _ => None,
+            ConversationUpdate::Conversation(_) => None,
+            other => panic!("only the conversation is said, not {other:?}"),
         })
         .expect("what its box says now");
+    drop(answered);
     assert_eq!(now.messages.iter().map(Message::id).collect::<Vec<_>>(), ["msg_1", "msg_2", "msg_3"]);
     assert!(now.revision("msg_2") > before, "a row changed since is drawn again");
 }
