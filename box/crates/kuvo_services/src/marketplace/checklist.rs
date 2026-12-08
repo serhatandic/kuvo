@@ -168,7 +168,7 @@ impl MarketplaceService {
     /// row says so (`focus`), and nothing is picked or walked, so each row offers its own actions.
     pub(super) async fn checklist_card(&self, app: &InstalledApp, card: &mut Value, focus: Option<&str>) {
         if app.auth == "open" { return; }
-        let rows = self.all_connections(app).await;
+        let rows = self.connections_within(app, Some(super::PAGE_WAIT)).await;
         let roster = self.peers.computers(&self.computer_name);
         let token = app.auth == "token";
         let mut sign_ins: Vec<Value> = rows.iter().map(|row| sign_in_row(row, roster.iter().find(|c| c.key == row.key), token)).collect();

@@ -265,6 +265,8 @@ pub struct MarketplaceView {
     reachability: Reachability,
     reading: Option<Task<()>>,
     typing: Option<Task<()>>,
+    /// Reads the page again when the box said it's still completing it.
+    again: Option<Task<()>>,
     logos: HashMap<String, Logo>,
     sheet: Option<Sheet>,
     sheet_focus: FocusHandle,
@@ -334,6 +336,7 @@ impl MarketplaceView {
             reachability: Reachability::Unanswered,
             reading: None,
             typing: None,
+            again: None,
             logos: HashMap::new(),
             sheet: None,
             sheet_focus: cx.focus_handle(),
@@ -572,6 +575,11 @@ impl MarketplaceView {
         match result {
             Ok(market) => {
                 self.reachability = Reachability::Reached;
+                // (The box is still completing it: read again then, as it says.)
+                self.again = market.read_again_in.map(|ms| cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(ms.clamp(500, 30_000))).await;
+                    this.update(cx, |this, cx| this.read_now(cx)).ok();
+                }));
                 if !market.search_placeholder.is_empty() && self.search.read(cx).placeholder_text() != market.search_placeholder {
                     let words = market.search_placeholder.clone();
                     self.search.update(cx, |field, _| field.set_placeholder(words));
@@ -1109,8 +1117,10 @@ impl MarketplaceView {
         match action {
             "add" | "connect" => self.run(
                 move |client| {
-                    if !installed {
-                        client.add_marketplace_app(&id)?;
+                    // (Added already, where this sheet was read before it arrived: opened again as it
+                    // is, never signed in a second time.)
+                    if !installed && client.add_marketplace_app(&id)?["alreadyAdded"] == true {
+                        return Ok(Connected::Done { connection: None });
                     }
                     if auth == "open" {
                         return Ok(Connected::Done { connection: Some("ready".into()) });

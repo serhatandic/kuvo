@@ -278,14 +278,27 @@ impl MarketplaceService {
     }
 
     pub(super) async fn all_connections(&self, app: &InstalledApp) -> Vec<ComputerConnection> {
+        self.connections_within(app, None).await
+    }
+
+    /// Each computer's sign-in as the page shows it: another computer that doesn't answer within
+    /// `wait` is shown away for now, so the page never waits on it (the main computer included).
+    pub(super) async fn connections_within(&self, app: &InstalledApp, wait: Option<std::time::Duration>) -> Vec<ComputerConnection> {
         // (This computer first, then the others in the setup's order: every row lists them so.)
         let mut computers = self.peers.computers(&self.computer_name);
         computers.sort_by_key(|c| !c.here);
         futures_util::future::join_all(computers.iter().map(|c| async move {
+            let asked = self.computer_connection(app, c);
+            let connection = match wait.filter(|_| !c.here) {
+                Some(wait) => tokio::time::timeout(wait, asked).await.unwrap_or(Connection {
+                    state: ConnectionState::Away, signed_in_at: None, problem: None, removed: false,
+                }),
+                None => asked.await,
+            };
             ComputerConnection {
                 key: c.key.clone(),
                 name: c.name.clone(),
-                connection: self.computer_connection(app, c).await,
+                connection,
                 skipped: false,
                 left_out: false,
             }

@@ -298,3 +298,127 @@ test("a token that can't be checked is kept nowhere, and never in plain text", {
     }
   }
 });
+
+// The page reads this computer's own copy of the list, at once (#5737: a main that answered late
+// showed "Added 0" and offered Connect for both added integrations). The main is held still by
+// its own PID, as a computer that's there but doesn't answer.
+const page = "kuvo/marketplace", fromApp = { "x-kuvo-from": "app" };
+const lists = (answer, id = "example") => answer.json?.areas?.[0]?.items?.find(row => row.id === id);
+const listedAdded = answer => lists(answer)?.added === true;
+
+async function twoComputers(t) {
+  const { computer, leases } = await bench(t, { presenceEvents: true });
+  const studio = await computer("Studio"), desk = await computer("Desk");
+  for (const box of [studio, desk]) write(path.join(box.home, "box/opencode.json"), "{}");
+  const mainProc = studio.start();
+  const main = studio.connect(await mainProc.ready());
+  const setup = (await main("GET", "kuvo/setup")).json;
+  const invite = await main("POST", "kuvo/computers/add/code", {}, fromApp);
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.setup), "Main never got a lease.");
+  const joined = await desk.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const pair = { studio, desk, main, deskProc: desk.start() };
+  pair.member = desk.connect(await pair.deskProc.ready());
+  const added = await main("POST", "kuvo/marketplace/apps/custom", { title: "Example", url: "https://example.test/mcp", auth: "open" }, fromApp);
+  assert.equal(added.status, 200, added.text);
+  await until(async () => listedAdded(await pair.member("GET", page, undefined, fromApp)), "Desk never listed the integration as added.", 30000);
+  const tools = path.join(desk.home, "box/marketplace/mcp-tools-v1.json");
+  pair.deskTools = () => Object.keys(readJSON(tools));
+  assert.deepEqual(pair.deskTools(), ["marketplace-example"]);
+  let held = false;
+  pair.hold = () => { process.kill(mainProc.child.pid, "SIGSTOP"); held = true; };
+  pair.release = () => { if (held) process.kill(mainProc.child.pid, "SIGCONT"); held = false; };
+  return pair;
+}
+
+async function timed(call) {
+  const started = Date.now();
+  const answer = await call();
+  return { answer, took: Date.now() - started };
+}
+
+const holdable = { skip: boxBinary().typescript || process.platform === "win32", timeout: 150000 };
+
+test("added integrations stay listed while the main computer answers late", holdable, async t => {
+  const pair = await twoComputers(t);
+  // (Desk asks the main at most every 15 seconds: the reads above asked it already.)
+  await new Promise(resolve => setTimeout(resolve, 16000));
+  pair.hold();
+  try {
+    const later = setTimeout(pair.release, 4500);
+    const { answer, took } = await timed(() => pair.member("GET", page, undefined, fromApp));
+    assert.equal(answer.status, 200, answer.text);
+    assert.ok(listedAdded(answer), `Desk's page didn't list the added integration: ${answer.text}`);
+    assert.ok(took < 4000, `Desk's page waited ${took} ms for the main computer`);
+    assert.equal(typeof answer.json.readAgainIn, "number", "the page is read again while the main is asked");
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, 4600 - took)));
+    clearTimeout(later);
+    // The main answered at last: the check ends, and the page no longer asks to be read again.
+    const settled = await until(async () => {
+      const again = await pair.member("GET", page, undefined, fromApp);
+      return again.json && again.json.readAgainIn === undefined && again;
+    }, "Desk's page kept asking to be read again after the main answered.", 30000);
+    assert.ok(listedAdded(settled), settled.text);
+  } finally { pair.release(); }
+});
+
+test("added integrations stay listed, and their tools kept, when the main computer doesn't answer", holdable, async t => {
+  const pair = await twoComputers(t);
+  pair.hold();
+  try {
+    for (const round of [1, 2]) {
+      const { answer, took } = await timed(() => pair.member("GET", page, undefined, fromApp));
+      assert.ok(listedAdded(answer), `round ${round}: ${answer.text}`);
+      assert.ok(took < 4000, `round ${round}: Desk's page waited ${took} ms for the main computer`);
+      const sheet = await pair.member("GET", "kuvo/marketplace/apps/example", undefined, fromApp);
+      assert.equal(sheet.status, 200, sheet.text);
+      assert.equal(sheet.json.installed, true, sheet.text);
+      await new Promise(resolve => setTimeout(resolve, 3000));
+    }
+    assert.deepEqual(pair.deskTools(), ["marketplace-example"], "nothing was cleaned away");
+  } finally { pair.release(); }
+});
+
+test("right after a start the page is loading or lists what's added, never an empty list", holdable, async t => {
+  const pair = await twoComputers(t);
+  pair.hold();
+  try {
+    await pair.deskProc.stop();
+    const proc = pair.desk.start();
+    const member = pair.desk.connect(await proc.ready());
+    const seen = await until(async () => {
+      const answer = await member("GET", page, undefined, fromApp);
+      assert.equal(answer.status, 200, answer.text);
+      if (!answer.json.areas.length) {
+        assert.equal(typeof answer.json.readAgainIn, "number", answer.text);
+        return false;
+      }
+      assert.ok(listedAdded(answer), `Desk's page right after its start: ${answer.text}`);
+      return answer;
+    }, "Desk's page never listed the integration after its start.", 20000);
+    assert.ok(seen);
+    assert.deepEqual(pair.deskTools(), ["marketplace-example"]);
+  } finally { pair.release(); }
+});
+
+test("Connect on an added integration opens it, and one removed goes on the other computer", {
+  skip: boxBinary().typescript, timeout: 150000,
+}, async t => {
+  const pair = await twoComputers(t);
+  const again = await pair.member("POST", "kuvo/marketplace/apps/example/add", {}, fromApp);
+  assert.equal(again.status, 200, again.text);
+  assert.equal(again.json.alreadyAdded, true, again.text);
+  // Removed on Desk: gone there at once, and on the main.
+  const removed = await pair.member("DELETE", "kuvo/marketplace/apps/example", undefined, fromApp);
+  assert.equal(removed.status, 200, removed.text);
+  assert.ok(!lists(await pair.member("GET", page, undefined, fromApp)), "still listed on Desk");
+  assert.ok(!lists(await pair.main("GET", page, undefined, fromApp)), "still listed on the main");
+  // Added again and removed on the main: it goes on Desk when the list arrives, its tools too.
+  const readded = await pair.main("POST", "kuvo/marketplace/apps/custom", { title: "Example", url: "https://example.test/mcp", auth: "open" }, fromApp);
+  assert.equal(readded.status, 200, readded.text);
+  await until(async () => listedAdded(await pair.member("GET", page, undefined, fromApp)), "Desk never listed it again.", 30000);
+  assert.equal((await pair.main("DELETE", "kuvo/marketplace/apps/example", undefined, fromApp)).status, 200);
+  await until(async () => !lists(await pair.member("GET", page, undefined, fromApp)), "Desk still lists the removed integration.", 30000);
+  await until(() => pair.deskTools().length === 0, "Desk kept the removed integration's tools.", 30000);
+});

@@ -44,6 +44,10 @@ pub struct Market {
     /// Whether the box said [`INTEGRATIONS`]: one list with filters, not categories and Your Servers.
     #[serde(skip)]
     pub integrations: bool,
+    /// The box is still completing the page (starting, or asking the main computer): read it
+    /// again after this many milliseconds. Older boxes don't say.
+    #[serde(default, rename = "readAgainIn")]
+    pub read_again_in: Option<u64>,
 }
 
 impl Market {

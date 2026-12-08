@@ -129,6 +129,59 @@ pub struct MarketplaceService {
     /// This computer's bots, for Add Agent: given once its box has them.
     agent_bots: std::sync::OnceLock<Arc<dyn AgentBots>>,
     pub(super) tool_relay: std::sync::OnceLock<kuvo_agents::tool_relay::ToolRelay>,
+    /// The page's one background check with the main computer for a newer list.
+    main_check: Arc<Mutex<MainCheck>>,
+}
+
+/// Whether the page's check with the main computer runs, and when the last one ended.
+#[derive(Default)]
+struct MainCheck { running: bool, ended: Option<Instant> }
+
+/// How long the page's background check waits for the main computer.
+const MAIN_CHECK_WAIT: Duration = Duration::from_secs(20);
+/// The page checks with the main computer at most this often.
+const MAIN_CHECK_EVERY: Duration = Duration::from_secs(15);
+/// How long the page waits for another computer's part of it (its sign-ins, its own servers).
+pub(super) const PAGE_WAIT: Duration = Duration::from_secs(2);
+/// How soon the app reads the page again while it's still being completed.
+const READ_AGAIN_MS: u64 = 2000;
+
+/// The main computer to ask for a newer list, and the revision this computer has: none where
+/// this computer is the main, it has no setup, or the main is away or too old to answer.
+fn main_to_ask(installations: &InstallationsStore, peers: &dyn MarketplacePeers, here: &str) -> Option<(MarketplaceComputer, u64)> {
+    let setup = installations.setup_state().filter(|s| !s.main_here)?;
+    let main = peers.computers(here).into_iter().find(|c| c.key == setup.primary && c.available && c.supports_app_snapshot)?;
+    Some((main, setup.sequence))
+}
+
+/// Asks the main computer for a newer signed list and takes it. Only a signed list from the main
+/// changes this computer's copy; an answer that's late, refused or unsigned changes nothing.
+async fn ask_main(installations: &InstallationsStore, peers: &dyn MarketplacePeers, connections: &Connections, here: &str, wait: Duration) -> Result<(), (u16, Value)> {
+    let Some((main, sequence)) = main_to_ask(installations, peers, here) else { return Ok(()) };
+    let (status, value) = tokio::time::timeout(wait, peers.forward(&main.key, PeerAct {
+        method: "GET".into(), item: "installation-snapshot".into(),
+        body: json!({"sequence": sequence}),
+    })).await.map_err(|_| no(503, "The main computer didn’t answer. Try Marketplace again in a moment."))?;
+    if status != 200 { return Err((status, value)); }
+    if !value.is_null() {
+        installations.accept_snapshot(value).await
+            .map_err(|_| no(503, "The integration list changed. Try again in a moment."))?;
+        connections.project_apps(None).await;
+        connections.clean_removed_connections().await;
+    }
+    Ok(())
+}
+
+/// Marks the check ended, even where it stopped early.
+struct CheckEnds(Arc<Mutex<MainCheck>>);
+
+impl Drop for CheckEnds {
+    fn drop(&mut self) {
+        if let Ok(mut check) = self.0.lock() {
+            check.running = false;
+            check.ended = Some(Instant::now());
+        }
+    }
 }
 
 impl MarketplaceService {
@@ -143,6 +196,7 @@ impl MarketplaceService {
             home: home.to_owned(), account_home: account_home.to_owned(), is_mac, computer_name,
             bots_dir: bots_dir_for(home), catalog, installations, connections, skills, skill_library,
             config, peers, previews: Mutex::new(HashMap::new()), editor: Arc::new(skill_editor::Editor::new(home)), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
+            main_check: Default::default(),
         }
     }
 
@@ -183,25 +237,40 @@ impl MarketplaceService {
     }
 
     /// The main holds the installation list. A member may not have received its latest
-    /// signed replication yet (especially after a forwarded removal).
+    /// signed replication yet (especially after a forwarded removal). A change waits for it.
     async fn refresh_installations(&self) -> Result<(), (u16, Value)> {
         self.require_setup_view()?;
-        let Some(setup) = self.installations.setup_state().filter(|s| !s.main_here) else { return Ok(()) };
-        let Some(main) = self.peers.computers(&self.computer_name).into_iter()
-            .find(|c| c.key == setup.primary && c.available && c.supports_app_snapshot)
-        else { return Ok(()) };
-        let (status, value) = tokio::time::timeout(Duration::from_secs(3), self.peers.forward(&main.key, PeerAct {
-            method: "GET".into(), item: "installation-snapshot".into(),
-            body: json!({"sequence": setup.sequence}),
-        })).await.map_err(|_| no(503, "The main computer didn’t answer. Try Marketplace again in a moment."))?;
-        if status != 200 { return Err((status, value)); }
-        if !value.is_null() {
-            self.installations.accept_snapshot(value).await
-                .map_err(|_| no(503, "The integration list changed. Try again in a moment."))?;
-            self.connections.project_apps(None).await;
-            self.connections.clean_removed_connections().await;
+        ask_main(&self.installations, self.peers.as_ref(), &self.connections, &self.computer_name, Duration::from_secs(3)).await
+    }
+
+    /// What the page reads: this computer's own copy of the list, never held up by the main.
+    /// A newer list from the main is asked for in the background (one check at a time, at most
+    /// every 15 seconds); true while it runs, so the page is read again when it's done.
+    fn check_with_main(&self) -> bool {
+        if main_to_ask(&self.installations, self.peers.as_ref(), &self.computer_name).is_none() { return false; }
+        {
+            let Ok(mut check) = self.main_check.lock() else { return false };
+            if check.running { return true; }
+            if check.ended.is_some_and(|at| at.elapsed() < MAIN_CHECK_EVERY) { return false; }
+            check.running = true;
         }
-        Ok(())
+        let ends = CheckEnds(self.main_check.clone());
+        let (installations, peers, connections, here) = (self.installations.clone(), self.peers.clone(), self.connections.clone(), self.computer_name.clone());
+        tokio::spawn(async move {
+            let _ends = ends;
+            let _ = ask_main(&installations, peers.as_ref(), &connections, &here, MAIN_CHECK_WAIT).await;
+        });
+        true
+    }
+
+    /// Right after a start the setup may not be read yet: wait for it briefly.
+    async fn wait_for_setup(&self) {
+        let Some(mut setup) = self.installations.setup_handle() else { return };
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            while setup.marketplace_setup().is_none() {
+                if !setup.changed().await { return; }
+            }
+        }).await;
     }
 
     fn require_setup_view(&self) -> Result<(), (u16, Value)> {
@@ -357,26 +426,31 @@ impl MarketplaceService {
         Ok(SkillsHere { can_switch: perms.is_none() || perms.is_some_and(Value::is_array), denied, deleted, places })
     }
 
+    /// The page, from this computer's own copy of the list, at once. Before the setup is read
+    /// after a start, no list: the app shows it loading (never an empty list that looks true).
+    /// `readAgainIn` (ms): the page is still being completed, to be read again then.
     pub async fn catalog_view(&self, query: &HashMap<String, String>) -> (u16, Value) {
-        let fresh = self.refresh_installations().await.is_ok();
+        self.wait_for_setup().await;
         let state = match self.read_state() {
             Ok(s) => s,
-            // The setup isn't ready. The public catalog and local rows can still
-            // be drawn, but never substitute a leftover standalone installation.
-            Err(_) if self.installations.has_setup_handle() && self.installations.setup_state().is_none() => Installations::default(),
+            // Never a leftover standalone installation, nor an empty list in its place.
+            Err(_) if self.installations.has_setup_handle() && self.installations.setup_state().is_none() => {
+                return (200, json!({
+                    "title": "Marketplace", "computers": self.computers_json(), "searchPlaceholder": "Search, or paste a GitHub link",
+                    "areas": [], "readAgainIn": READ_AGAIN_MS,
+                }));
+            }
             Err(e) => return e,
         };
-        // A failed freshness request must not leave a previously cached Connected row
-        // on screen. The local integrations, catalog and skills are still available.
-        let confirmed_apps = if fresh { state.apps.as_slice() } else { &[] };
-        let mut app_list = confirmed_apps.to_vec();
+        let checking = self.check_with_main();
+        let mut app_list = state.apps.clone();
         for a in self.catalog.offered_apps() {
             if !app_list.iter().any(|x| x.id == a.id) {
                 app_list.push(InstalledApp { id: a.id, title: a.title, category: a.category, summary: a.summary, url: a.url, auth: a.auth, origin: "catalog".into(), logo: None, headers: Default::default(), codemode: None, installation: None });
             }
         }
         let mut apps: Vec<Value> = futures_util::stream::iter(app_list.into_iter().map(|app| {
-            let installed = confirmed_apps.iter().any(|x| x.id == app.id);
+            let installed = state.apps.iter().any(|x| x.id == app.id);
             async move {
                 let mut card = self.app_card(&app, installed, false).await;
                 if installed { self.checklist_card(&app, &mut card, None).await; }
@@ -487,7 +561,7 @@ impl MarketplaceService {
         ]));
         skills_area["here"] = here_json;
 
-        let answer = json!({
+        let mut answer = json!({
             "title": "Marketplace", "computers": self.computers_json(), "searchPlaceholder": "Search, or paste a GitHub link",
             "areas": [
                 build_area("apps", "Integrations", apps, query, json!([{
@@ -500,6 +574,7 @@ impl MarketplaceService {
                 skills_area,
             ],
         });
+        if checking { answer["readAgainIn"] = json!(READ_AGAIN_MS); }
         (200, answer)
     }
 
@@ -1282,7 +1357,9 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                         .map_or_else(|| no(404, MISSING), |card| (200, card)));
                 }
                 if !is_item_id(&id) { return reply((404, json!({}))); }
-                s.refresh_installations().await.map_err(pair_refusal)?;
+                // (As the page reads it: this computer's own copy, the main asked meanwhile.)
+                s.wait_for_setup().await;
+                s.check_with_main();
                 let st = s.read_state().map_err(pair_refusal)?;
                 let inst = st.apps.iter().find(|a| a.id == id);
                 let Some(a) = inst.cloned().or_else(|| s.catalog_app(&id)) else {
@@ -1298,7 +1375,12 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
         s.refresh_installations().await.map_err(pair_refusal)?;
         match s.read_state() {
         Err(e) => e,
-        Ok(st) => match st.apps.into_iter().find(|a| a.id == id).or_else(|| s.catalog_app(&id)) {
+        Ok(st) => match st.apps.iter().find(|a| a.id == id).cloned().or_else(|| s.catalog_app(&id)) {
+            // Added already (the main's list, or this computer's where the main is away): opened
+            // as it is, never added or signed in again.
+            // (A decision about its duplicates is still carried out.)
+            Some(a) if st.apps.iter().any(|x| x.id == a.id) && !s.installations.removed_here(&a) && b.get("duplicateAction").is_none() =>
+                (200, json!({"id": a.id, "installed": true, "alreadyAdded": true})),
             Some(a) => {
                 let result = s.add_catalog_app(&a, &b).await;
                 if result.0 == 200 && a.auth == "open" {

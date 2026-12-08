@@ -97,6 +97,17 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         "body":{"object":{"scope":{"oneOf":[{"literal":"here"},{"literal":"all"}]}}},
         "answers":{"200":{"map":"any"}}
     }))?);
+    // The page is read from the computer's own list at once; `readAgainIn` (ms) while it's still
+    // being completed (the setup not read yet after a start, or the main computer being asked).
+    let page = answers
+        .routes
+        .iter_mut()
+        .find(|r| r.route == "GET kuvo/marketplace")
+        .ok_or("Missing Marketplace page shape")?;
+    let Some(Shape::Compound(Compound::Object(fields))) = page.answers.get_mut(&200) else {
+        return Err("Changed Marketplace page shape".into());
+    };
+    fields.0.to_mut().push(Field { name: "readAgainIn".into(), optional: true, shape: serde_json::from_value(json!("number"))? });
     let custom = answers
         .routes
         .iter_mut()
