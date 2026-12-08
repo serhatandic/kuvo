@@ -10,18 +10,11 @@ use serde_json::{Map, Value, json};
 /// Adds the page's words: its rows (`data`) as a page has them, newest first or oldest first. A
 /// single row read alone (not a page) gets its own words, but no groups: a group can reach past it.
 pub(crate) fn fill(page: &mut Value) {
-    fill_around(page, &HashSet::new());
-}
-
-/// As `fill`, for a conversation whose to-do lists fold into rows after the messages `lists`
-/// (`crate::plan::Plan::rows_after`): each row ends the group of steps it stands in, as a client
-/// draws it there.
-pub(crate) fn fill_around(page: &mut Value, lists: &HashSet<&str>) {
     match page.get_mut("data") {
         Some(Value::Array(rows)) => {
             rows.iter_mut().for_each(row_words);
             limits(rows);
-            groups(rows, lists);
+            groups(rows);
         }
         Some(row) if row.is_object() => row_words(row),
         _ => {}
@@ -187,8 +180,7 @@ struct Group {
 /// reaches, which of the row's parts are in it and, where it holds more than one tool step, its
 /// counted line (`line`: all of them; `done`: those finished). A group nothing on the page comes
 /// before may reach past the page's oldest message: it says `partial`, its key and count the page's.
-/// A to-do list's row, after a message in `lists`, ends a group too.
-fn groups(rows: &mut [Value], lists: &HashSet<&str>) {
+fn groups(rows: &mut [Value]) {
     // In the page's own order, oldest first: a page newest first the other way round.
     let order = oldest_first(rows);
     let mut made: Vec<Group> = Vec::new();
@@ -204,20 +196,14 @@ fn groups(rows: &mut [Value], lists: &HashSet<&str>) {
             }
             continue;
         }
-        let id = row["id"].as_str().unwrap_or_default();
-        // (A list's row follows it, whether or not it shows anything itself.)
-        let list = lists.contains(id);
         let content = row["content"].as_array().map(Vec::as_slice).unwrap_or_default();
         if !shows(row, content) {
-            if list {
-                open = None;
-                ended = true;
-            }
             continue;
         }
         // (Posted to a group chat, as a client reads the mark: its group and its name then.)
         let posted = &row["metadata"]["kuvo"]["posted"];
         let posted = posted["group"].is_string() && posted["title"].is_string();
+        let id = row["id"].as_str().unwrap_or_default();
         for (n, part) in content.iter().enumerate() {
             match part["type"].as_str() {
                 Some("text") if !blank(&part["text"]) => {
@@ -241,7 +227,7 @@ fn groups(rows: &mut [Value], lists: &HashSet<&str>) {
                 _ => {}
             }
         }
-        if !row["error"].is_null() || list {
+        if !row["error"].is_null() {
             open = None;
             ended = true;
         }
