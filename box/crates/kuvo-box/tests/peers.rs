@@ -5072,6 +5072,64 @@ async fn a_main_taking_the_queue_over_again_in_its_term_counts_on_and_its_member
     }).await.expect("the member followed a main that took the queue over again in its term");
 }
 
+// A main whose count an earlier release kept (one that counted from 0 again in its term) may have
+// members at its very position with other rows: they took a change on top of a copy that missed the
+// ones before. Its first count on this release sends every member the whole queue, once.
+#[tokio::test]
+async fn a_main_counting_on_from_an_earlier_release_sends_its_members_the_whole_queue_once() {
+    time::timeout(Duration::from_secs(120), async {
+        let scratch = tempfile::tempdir().unwrap();
+        let main = scratch.path().join("main");
+        let member = scratch.path().join("member");
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        let _relay = run_leased(listener, Destinations::default());
+        fixture(&main, &url, 1, Some(2));
+        fixture(&member, &url, 2, Some(1));
+        let id = "wqi_00000000000000000001";
+        let stamp = json!({"at":1,"by":{"user":true}});
+        write(&main, "run/work-queue/model.json", json!({"model":2,"at":1}));
+        write(&main, "run/work-queue/queues/usr_you.json", json!({"owner":"usr_you","formatVersion":1,"items":[{
+            "id":id,"title":"First","number":1,"status":"todo",
+            "order":0,"created":stamp,"updated":stamp,"events":[],"notes":[]}]}));
+        let (mut a_process, a) = start(&main).await;
+        let (mut b_process, b) = start(&member).await;
+        let item = format!("kuvo/work-queue/items/{id}");
+        let shown_on = |at: Value, title: &'static str| {
+            let item = item.clone();
+            async move {
+                loop {
+                    let (code, shown) = request(&at, "GET", &item, None, true).await;
+                    if code == 200 && shown["item"]["title"] == title { break; }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        };
+        let (code, edited) = request(&a, "PATCH", &item, Some(json!({"title":"On the main"})), true).await;
+        assert_eq!(code, 200, "{edited}");
+        shown_on(b.clone(), "On the main").await;
+        a_process.kill().await.unwrap();
+        b_process.kill().await.unwrap();
+        let before = read(&main, "run/work-queue/main.json")["seq"].as_u64().unwrap();
+        assert_eq!(read(&member, "run/work-queue/copy/state.json")["seq"].as_u64(), Some(before));
+        // The member holds the main's position with a row the main doesn't have, and the main's
+        // count is as the earlier release kept it.
+        let copied = format!("run/work-queue/copy/queues/usr_you~{}.json", hex_of(id.as_bytes()));
+        let mut row = read(&member, &copied);
+        row["items"][0]["title"] = "Missed changes".into();
+        write(&member, &copied, row);
+        let mut counted = read(&main, "run/work-queue/main-counted.json");
+        counted.as_object_mut().unwrap().remove("counts_on");
+        write(&main, "run/work-queue/main-counted.json", counted);
+        let (_b_process, b) = start(&member).await;
+        shown_on(b.clone(), "Missed changes").await;
+        let (_a_process, _a) = start(&main).await;
+        shown_on(b.clone(), "On the main").await;
+        assert_eq!(read(&main, "run/work-queue/main.json")["seq"], before + 1);
+        assert_eq!(read(&main, "run/work-queue/main-counted.json")["counts_on"], true);
+    }).await.expect("the member took the whole queue from a main counting on from an earlier release");
+}
+
 // A's routes must act on B's own projects, not on matching paths in A's list.
 // The relay is a loopback stand-in; both residents are real.
 #[tokio::test]

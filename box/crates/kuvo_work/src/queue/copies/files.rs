@@ -116,6 +116,11 @@ pub fn write_main(store: &Store, mark: &MainMark) -> Result<(), Error> {
 struct Counted {
     position: MainMark,
     rows: HashMap<String, String>,
+    /// Counted by a release that never counts from 0 again in its term. One that did (before this
+    /// field) may have left members holding its position with other rows than its: the first count
+    /// on renews the whole copy once, as an unmatched cache does.
+    #[serde(default)]
+    counts_on: bool,
 }
 
 fn counted_path(store: &Store) -> PathBuf {
@@ -124,11 +129,11 @@ fn counted_path(store: &Store) -> PathBuf {
 
 pub fn counted_digests(store: &Store, mark: &MainMark) -> Option<HashMap<String, String>> {
     let counted: Counted = read_state(&counted_path(store)).ok().flatten()?;
-    (counted.position == *mark).then_some(counted.rows)
+    (counted.counts_on && counted.position == *mark).then_some(counted.rows)
 }
 
 pub fn write_counted(store: &Store, mark: &MainMark, rows: HashMap<String, String>) -> Result<(), Error> {
-    write_state(&counted_path(store), &Counted { position: mark.clone(), rows })?;
+    write_state(&counted_path(store), &Counted { position: mark.clone(), rows, counts_on: true })?;
     write_main(store, mark)
 }
 
