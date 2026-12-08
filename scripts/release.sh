@@ -758,7 +758,16 @@ const body = file => { const m = JSON.parse(Buffer.from(JSON.parse(fs.readFileSy
 process.exit(body(process.argv[2]) === body(process.argv[3]) ? 0 : 1);
 EOF
             then say "✓ boxes.json on beta is $VERSION's already"; continue; fi
-            KUVO_BOX_SIGNING_KEY="$(release_key)" node scripts/sign-box.mjs --schedule "$file" > "$scheduled"
+            # (One signed by a run cut short at its rename, waiting beside the name: this release's, kept as signed.)
+            rm -rf "$R/tmp/waiting"; mkdir -p "$R/tmp/waiting"
+            if "$GH" release download beta --repo "$REPO" --pattern boxes.json.next --dir "$R/tmp/waiting" >/dev/null 2>&1 &&
+                node - "$R/tmp/waiting/boxes.json.next" "$file" <<'EOF'
+const fs = require("node:fs");
+const body = file => { const m = JSON.parse(Buffer.from(JSON.parse(fs.readFileSync(file, "utf8")).manifest, "base64")); delete m.released; delete m.switchAt; return JSON.stringify(m); };
+process.exit(body(process.argv[2]) === body(process.argv[3]) ? 0 : 1);
+EOF
+            then cp "$R/tmp/waiting/boxes.json.next" "$scheduled"
+            else KUVO_BOX_SIGNING_KEY="$(release_key)" node scripts/sign-box.mjs --schedule "$file" > "$scheduled"; fi
             file=$scheduled
         fi
         replace_on_beta "$name" "$file"
@@ -779,6 +788,11 @@ replace_on_beta() {
     read_release beta
     line=$(asset "$name")
     if [[ -n "$line" && "$(awk '{print $3}' <<< "$line")" == "$(sha_of "$file")" ]]; then say "✓ $name on beta is the one"; return; fi
+    # (Cut short between the delete and the rename before: the one waiting beside it, checked, goes in place now.)
+    if [[ -z "$line" && -n "$(asset "$next")" ]] && downloaded_is beta "$next" "$file"; then
+        rename_on_beta "$(asset "$next" | awk '{print $4}')" "$name" "$file"
+        return
+    fi
     [[ -z "$(asset "$next")" ]] || "$GH" release delete-asset beta "$next" --repo "$REPO" --yes >/dev/null
     mkdir -p "$R/tmp/next"
     copy "$file" "$R/tmp/next/$next"
@@ -787,16 +801,23 @@ replace_on_beta() {
     read_release beta
     id=$(asset "$next" | awk '{print $4}')
     [[ "$id" =~ ^[0-9]+$ ]] || die "$next isn't listed on beta yet: run publish again (the one there is as it was)."
-    local try renamed=0
     trap '' INT TERM HUP
-    if [[ -z "$line" ]] || "$GH" release delete-asset beta "$name" --repo "$REPO" --yes >/dev/null; then
-        for try in 1 2 3 4 5 6; do
-            if "$GH" api -X PATCH "repos/$REPO/releases/assets/$id" -f name="$name" >/dev/null; then renamed=1; break; fi
-            sleep $((try * 2))
-        done
+    if [[ -n "$line" ]] && ! "$GH" release delete-asset beta "$name" --repo "$REPO" --yes >/dev/null; then
+        trap 'exit 130' INT TERM HUP
+        die "the $name there couldn't be deleted to make way: run publish again (it's as it was)."
     fi
+    rename_on_beta "$id" "$name" "$file"
+}
+# The file waiting as asset <id> renamed <name>, tried again before it gives up; then checked at its address.
+rename_on_beta() {
+    local id=$1 name=$2 file=$3 try renamed=0
+    trap '' INT TERM HUP
+    for try in 1 2 3 4 5 6; do
+        if "$GH" api -X PATCH "repos/$REPO/releases/assets/$id" -f name="$name" >/dev/null; then renamed=1; break; fi
+        sleep $((try * 2))
+    done
     trap 'exit 130' INT TERM HUP
-    ((renamed)) || die "$next couldn't be put in place of $name: run publish again."
+    ((renamed)) || die "$name.next couldn't be put in place of $name: run publish again."
     public_is "$GITHUB/download/beta/$name" "$file" || die "$GITHUB/download/beta/$name isn't the file: run publish again."
     say "✓ $name on beta"
 }
