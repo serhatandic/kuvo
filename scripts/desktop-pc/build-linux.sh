@@ -9,7 +9,7 @@ source="$base/source-$target"
 export CARGO_HOME="$base/cargo" RUSTUP_HOME="$base/rustup"
 export PATH="$CARGO_HOME/bin:$PATH"
 export CARGO_TARGET_DIR="$base/cache-$target" CARGO_PROFILE_RELEASE_STRIP=symbols CARGO_INCREMENTAL=0
-export KUVO_APP_VERSION="$version"
+export KUVO_APP_VERSION="$version" GITHUB_SHA="$commit"
 [[ "$clean" == 0 ]] || rm -rf -- "$CARGO_TARGET_DIR"
 if [[ ! -f "$source/.commit" || $(cat "$source/.commit") != "$commit" ]]; then
     rm -rf -- "$source"

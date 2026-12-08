@@ -46,6 +46,8 @@
 #   FEED_URL, UPDATE_PUBLIC_KEY   a feed of its own and the EdDSA key its updates are signed with,
 #               both, for a copy of its own (APP_ID not run.kuvo.code): a test's
 #               (scripts/try-desktop-update.sh), never the real app's.
+#   RELEASE    1: Kuvo Code itself for a release (scripts/release.sh): it reads its channel's feed on
+#               GitHub with Kuvo Code's own key, and is signed ad hoc until the release's signing step.
 #   PRIVATE_FEED 1: the user's own Kuvo Code (run.kuvo.code) before the first release with a feed,
 #               reading a private feed of its own (scripts/private-feed.sh, the only one to ask):
 #               FEED_URL (https) and UPDATE_PUBLIC_KEY, never the real ones, and SIGN_IDENTITY, a
@@ -114,6 +116,15 @@ if [ "${PRIVATE_FEED:-}" = 1 ]; then
         echo "A private feed is never Kuvo Code's own feed or key." >&2
         exit 2
     fi
+elif [ "${RELEASE:-}" = 1 ]; then
+    # (Kuvo Code itself for a release, scripts/release.sh's: its channel's feed and Kuvo Code's own
+    # key. Signed ad hoc here: the release's signing step signs it again with the Developer ID.)
+    if [ "$APP_ID" != run.kuvo.code ] || [ -n "${FEED_URL:-}" ] || [ -n "${UPDATE_PUBLIC_KEY:-}" ]; then
+        echo "A release's build is Kuvo Code itself (run.kuvo.code), reading its own feed: no FEED_URL or UPDATE_PUBLIC_KEY." >&2
+        exit 2
+    fi
+    case "$VERSION" in *-beta.*) FEED_URL=$REAL_BETA_FEED_URL ;; *) FEED_URL=$REAL_FEED_URL ;; esac
+    UPDATE_PUBLIC_KEY=$REAL_UPDATE_PUBLIC_KEY
 elif [ "$APP_ID" = run.kuvo.code ]; then
     if [ -n "${FEED_URL:-}" ] || [ -n "${UPDATE_PUBLIC_KEY:-}" ]; then
         echo "For Kuvo Code itself, use the private feed; FEED_URL and UPDATE_PUBLIC_KEY otherwise belong to a copy (APP_ID)." >&2

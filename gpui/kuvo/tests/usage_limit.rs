@@ -1,0 +1,144 @@
+//! A conversation held at its agent's usage limit, as someone reads it, in each way its box says
+//! it: with messages waiting (one from another agent), with nothing waiting, waiting for the
+//! person, after it went on, and in a narrow window. The words are the box's; the app puts them
+//! in place: one row in the conversation, and a header over the waiting messages. Against the
+//! stand-in box.
+
+use gpui::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
+use kuvo::entries::Entry;
+use kuvo::stand_in::{Replies, StandIn};
+use kuvo::workspace::Workspace;
+use kuvo_box::BoxClient;
+use kuvo_ui::{Appearance, Theme};
+use serde_json::json;
+
+const NOW: f64 = 1_794_650_000_000.0;
+
+fn open<'a>(cx: &'a mut TestAppContext, state: &str, width: f32) -> (Entity<Workspace>, StandIn, &'a mut VisualTestContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.usage_limit("ses_dark", state, NOW);
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let client = BoxClient::new(stand_in.clone());
+    let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(width), px(1400.)));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.set_now(NOW, cx);
+        workspace.read_at_once(cx);
+        workspace.open_read_at_once("ses_dark", window, cx);
+    });
+    cx.run_until_parked();
+    (workspace, stand_in, cx)
+}
+
+fn bounds(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> {
+    cx.debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
+}
+
+/// The limit's row in the conversation: its title, account and what it says after them.
+fn row(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<(String, Option<String>, Option<String>)> {
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    view.read_with(cx, |view, _| view.entries().iter().filter_map(|entry| match entry {
+        Entry::Limit { title, account, detail, .. } => Some((title.clone(), account.clone(), detail.clone())),
+        _ => None,
+    }).collect())
+}
+
+fn header(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<(String, Option<String>)> {
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    view.read_with(cx, |view, cx| view.limit_header_words(cx))
+}
+
+fn limit_row(detail: &str) -> Vec<(String, Option<String>, Option<String>)> {
+    vec![("Usage limit reached".to_owned(), Some("Claude Code · Max".to_owned()), Some(detail.to_owned()))]
+}
+
+#[gpui::test]
+fn with_messages_waiting_it_says_when_it_goes_on_and_counts_down_by_itself(cx: &mut TestAppContext) {
+    let (workspace, stand_in, cx) = open(cx, "waiting", 1080.);
+    assert_eq!(row(&workspace, cx), limit_row("goes on at 15:11"));
+    assert_eq!(header(&workspace, cx), Some(("Usage limit · Claude Code · Max — Goes on at 15:11 · in 2 h 18 min".to_owned(), None)));
+    assert!(bounds(cx, "queue-limit").is_some(), "the header is over the waiting messages");
+    assert!(bounds(cx, "queue-send-all").is_some(), "Send All Now is beside it");
+    assert!(bounds(cx, "queue-limit-note").is_none());
+
+    // A minute on, the box says the countdown again: the header follows, the conversation stays.
+    stand_in.queue_limit("ses_dark", Some(json!({ "since": NOW - 559_000., "resetsAt": NOW + 8_220_000., "goesOn": "reset", "scope": "plan", "account": "Claude Code · Max",
+        "said": { "title": "Usage limit", "account": "Claude Code · Max", "row": "goes on at 15:11", "status": "Goes on at 15:11", "countdown": "in 2 h 17 min" } })));
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    let entries = view.read_with(cx, |view, _| view.entries().len());
+    let queue = workspace.read_with(cx, |workspace, _| workspace.client().clone()).queue("ses_dark").expect("the queue");
+    view.update(cx, |view, cx| view.take_queue(queue, cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |view, _| view.entries().len()), entries);
+    assert_eq!(header(&workspace, cx), Some(("Usage limit · Claude Code · Max — Goes on at 15:11 · in 2 h 17 min".to_owned(), None)));
+    assert_eq!(row(&workspace, cx), limit_row("goes on at 15:11"));
+}
+
+#[gpui::test]
+fn with_nothing_waiting_there_is_only_the_row(cx: &mut TestAppContext) {
+    let (workspace, _stand_in, cx) = open(cx, "alone", 1080.);
+    assert_eq!(row(&workspace, cx), limit_row("goes on at 15:11"));
+    assert!(bounds(cx, "queue-limit").is_none(), "no header with nothing waiting");
+}
+
+#[gpui::test]
+fn where_it_wont_go_on_by_itself_it_says_it_waits_for_you_and_why(cx: &mut TestAppContext) {
+    let (workspace, _stand_in, cx) = open(cx, "you", 1080.);
+    assert_eq!(row(&workspace, cx), limit_row("waits for you"));
+    assert_eq!(header(&workspace, cx), Some(("Usage limit · Claude Code · Max — Waits for you".to_owned(),
+        Some("Kuvo doesn't know when this limit resets, and trying again could cost money. Send them when you're ready.".to_owned()))));
+    assert!(bounds(cx, "queue-limit-note").is_some());
+}
+
+#[gpui::test]
+fn after_it_went_on_the_row_says_so_quietly_with_no_time(cx: &mut TestAppContext) {
+    let (workspace, _stand_in, cx) = open(cx, "went", 1080.);
+    assert_eq!(row(&workspace, cx), limit_row("went on"));
+    assert!(bounds(cx, "queue-limit").is_none());
+}
+
+#[gpui::test]
+fn a_narrow_window_shortens_the_plan_never_when_it_goes_on(cx: &mut TestAppContext) {
+    let (_workspace, _stand_in, cx) = open(cx, "waiting", 1080.);
+    let wide = bounds(cx, "queue-limit-status").expect("the status is drawn").size.width;
+    cx.simulate_resize(size(px(600.), px(1400.)));
+    cx.run_until_parked();
+    let narrow = bounds(cx, "queue-limit-status").expect("the status is drawn").size.width;
+    assert_eq!(narrow, wide, "the time keeps its whole width");
+}
+
+#[gpui::test]
+fn a_box_from_before_these_words_shows_the_turns_end_as_it_did(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.add_message("ses_dark", json!({ "type": "user", "id": "u1", "time": { "created": NOW - 60_000. }, "text": "Go on." }));
+    stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "i1", "time": { "created": NOW - 50_000. }, "outcome": "failed", "line": "The turn didn’t finish", "tone": "danger",
+        "metadata": { "kuvo": { "limit": { "scope": "plan" } } } }));
+    stand_in.queue_limit("ses_dark", Some(json!({ "since": NOW - 50_000., "resetsAt": NOW + 600_000., "goesOn": "reset", "scope": "plan" })));
+    stand_in.set_queue("ses_dark", vec![json!({ "id": "w1", "words": "And the tests.", "files": [], "from": null, "on": "box", "delivery": "queue", "held": false, "shownIn": "composer" })]);
+    let (workspace, _stand_in, cx) = {
+        cx.update(|cx| {
+            Theme::init(Appearance::Light, cx);
+            kuvo::bind_keys(cx);
+        });
+        let client = BoxClient::new(stand_in.clone());
+        let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
+        let workspace = window.root(cx).unwrap();
+        let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.set_now(NOW, cx);
+            workspace.read_at_once(cx);
+            workspace.open_read_at_once("ses_dark", window, cx);
+        });
+        cx.run_until_parked();
+        (workspace, stand_in, cx)
+    };
+    assert!(row(&workspace, cx).is_empty(), "no limit row without its box's words");
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    assert!(view.read_with(cx, |view, _| view.entries().iter().any(|entry| matches!(entry, Entry::TurnEnd { id, .. } if id == "i1"))));
+    assert!(bounds(cx, "queue-limit").is_none());
+}

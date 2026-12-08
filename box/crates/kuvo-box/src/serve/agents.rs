@@ -245,6 +245,11 @@ impl AgentModelSource for Models {
         Some(self.limits.as_ref()?.subscribe())
     }
 
+    fn plan_account(&self, provider: &str) -> Option<kuvo_engine::PlanAccount> {
+        let (title, pays) = self.limits.as_ref()?.plan_account(provider)?;
+        Some(kuvo_engine::PlanAccount { title, pays })
+    }
+
     fn catalog(&self, refresh: bool) -> CatalogRead<'_, AgentCatalog> {
         Box::pin(async move {
             let roster = self.agents.roster();

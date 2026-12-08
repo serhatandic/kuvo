@@ -1,30 +1,31 @@
 # Releases and betas
 
-CLAUDE.md points here. See `CONTRIBUTING.md` for build and changelog instructions.
+CLAUDE.md points here. See `CONTRIBUTING.md` for build and changelog instructions. Tags and public publication only on the user's word.
 
-- **One release path, made locally (there is no CI):** build the staged Rust programs with `scripts/rust-release.sh`, then package, sign and serve updates with `scripts/heavy.sh mac-build scripts/private-feed.sh build <version>`. This is the local private feed, not a public publication. Tags and public publication require the user's word; there is no automated public release path.
-- The private feed signs the app and its helper with the local Apple Development identity, signs the box manifest with the box release key in the login Keychain, and signs the disk image's Sparkle feed item with the private feed's own key. Use `scripts/set-box-key.sh [key.pem]` to provision the existing pinned box key locally if needed. See the private feed script's usage for setup and serving.
-- **The private feed's Rust programs** (`scripts/private-feed.sh build`, for local updates) come only from `scripts/rust-release.sh <version> <bridge>`: all six built on the Mac from one clean commit, each checked to carry that commit and be its system's, then staged in `~/.kuvo-code-build/rust-release/<version>/`; it stages nothing on a mismatch and never replaces a staged version. Never stage programs by hand: beta.51–53 shipped the same Linux, Intel Mac and Windows programs. `scripts/rust-release.sh dry-run <bridge>` proves it in a temporary folder.
-- Keep release compilers, cross-build wrappers, staged releases and developer reference copies in
-  `~/.kuvo-code-build/` (delete this separate developer folder when no longer needed).
-  Kuvo's running home is not a developer workspace: its launchers clear old temporary files.
-  `scripts/rust-release.sh fetch-tools` installs missing pinned Zig and llvm-mingw in
-  `~/.kuvo-code-build/tools/` after checking their SHA-256; the release build does this automatically.
-  Keep locally maintained cross-build wrappers in `~/.kuvo-code-build/tools/zig-musl/`; the
-  release script keeps its own wrappers in `~/.kuvo-code-build/tools/rust-release-wrappers/`
-  so retries reuse cached Linux dependencies. Both release scripts use the absolute
-  path `BUILD_HOME` to select another developer folder.
-- Rust release self-tests run `kuvo-box selftest` on each runnable target. Do not download or
-  advance an OpenCode version with a Kuvo release. Keep the historical engine metadata unchanged
-  in the compatibility pack and signed manifest until older Rust readers and the
-  stored bridge pack are retired; those versions still need it to update here. Fresh and current
-  Rust boxes install OpenCode separately in Accounts. The historical Mac import migrates its
-  known database schema without starting OpenCode.
-- **Windows:** `scripts/build-desktop-pc.sh` builds `KuvoSetup-x64.exe` and `KuvoSetup-arm64.exe` on the Windows build host from the app and the signed box release it carries. Before a release, `scripts/desktop-pc/test-windows-setup.sh` (given it and a newer setup, which it needs to test updating) installs, updates and uninstalls that very file in a Windows account made for the run ([the app on Windows](architecture/windows-app.md)).
-- **Linux:** `scripts/build-desktop-pc.sh` with one `--out` for `linux-x64` and `linux-arm64` makes `Kuvo-linux-x86_64.tar.gz`, `Kuvo-linux-aarch64.tar.gz` and their `install.sh`, with the version and each file's SHA-256 written in it. All three go on the release's own tag; then, last, `install.sh` alone goes on the channel's tag (`beta`), where https://kuvo.run/install.sh leads. Publishing never touches the website. Before a release, `scripts/desktop-pc/test-install.sh` runs the script for real on Linux ([the app on Linux](architecture/linux-app.md)).
-- **The installed apps' updates (Windows, Linux):** the same four builds also leave `app-<version>-<target>.tar.gz` and its `.built-from` in `--out`. Upload the packs to the release's own tag. Then sign them into the box's manifest, `sign-box.mjs --apps boxes.json <the tag's download address> <the four packs>`. It refuses packs of another version, processor or commit, or fewer than four. Then `--schedule` signs it as published now, and that `boxes.json` goes on the channel's tag, last. The setups and archives carry the manifest from before, which names no app and needs none. A release without `--apps` updates the computers' Kuvo and leaves their apps as they are.
-- Kuvo Code 1.0 is the desktop app in `gpui/`. The planned first public release lets installed 0.7 copies update into it after publication is enabled.
-- **The user tries every update first**, the way people will get it, before any release or beta tag: `OLD_APP=<stored-test-app> KEY_DIR=<test-key-folder> NEW_APP=<new-test-app> PROMPT=1 scripts/try-desktop-update.sh` rehearses the Sparkle update with dedicated test bundles and a local feed. To build the new test app instead, give `NEW_RUST_PROGRAMS` (staged native programs) and the corresponding `NEW` version in place of `NEW_APP`.
-- Keep the changelog's Unreleased heading until a public release is prepared. Sparkle's build version is `X.Y.ZbN` for betas; the private feed retains its recent builds without a separate beta channel.
+## Making a release, in order
 
-Native releases use the six staged Rust programs and the stored signed bridge pack. The primary archive is an exact copy of the Apple silicon target archive; the other targets are named in the signed manifest. The desktop bundle takes `RUST_PROGRAMS` with `TYPESCRIPT_BRIDGE`; the private feed finds both in the staged version directory.
+One script, `scripts/release.sh`, from one clean commit. Its folder is `~/.kuvo-code-build/releases/<version>/`.
+
+1. **Build** (a session or the lead, in a checkout of the commit, no keys): `KUVO_WIN_HOST=kuvo@<the PC> scripts/release.sh build 0.8.0-beta.N`. It builds the six box programs and the Mac app here, and KuvoSetup (x64, ARM64) and the Linux apps (x64, ARM64) on the PC, one heavy build at a time; checks each program carries the commit; and stages `release/` with `files.txt` (each file's SHA-256 and size). Hours. Stopped, it's run again and goes on where it was. On any mismatch nothing is staged, and it says which.
+2. **Sign** (the user's Terminal, by the lead's helper, twice): the build waits where it needs a signature and writes the command into `~/.kuvo-code-build/releases/sign-request`: `scripts/release.sh sign 0.8.0-beta.N`. The first time: the Mac's box programs and Kuvo Helper (Developer ID, notarized), the release every installer carries. The second: the Mac app and `KuvoCode.dmg` (Developer ID, notarized, stapled), the Mac's feed (`appcast.xml`, the Sparkle key), and `boxes.json` naming the Windows and Linux apps (the release key). It prints what it did, also into `signed/sign-*.log`. Windows stays unsigned for now (`scripts/desktop-pc/sign.ps1` is the one place).
+3. **Test** the commit as people get it, from a test release (below): `scripts/desktop-pc/test-install.sh`, `test-server-install.sh`, and, on a PC that can be thrown away, `test-windows-setup.sh`.
+4. **Publish** (the user's Terminal, once the commit is pushed): `scripts/release.sh publish 0.8.0-beta.N --dry-run`, then without `--dry-run`, typing the version. It makes the prerelease `v<version>` as a draft, uploads every file and downloads each again to check it, publishes it, then puts on the `beta` tag `KuvoCode.dmg`, the two setups, `appcast.xml`, `boxes.json` (signed as published now: computers switch 15 minutes later) and `install.sh`, last, each replaced in one rename. Run again after a failure, it goes on.
+5. **Check** (anyone): `scripts/release.sh check 0.8.0-beta.N`: the release from its links, as a computer sees it.
+
+`scripts/release.sh status <version>` says where a release stands. Only betas are made this way yet; a stable release will go the same way with `latest`.
+
+**A test release** is the same with `--test <folder>` after the version: keys made by `scripts/release.sh test-keys <folder> http://127.0.0.1:<port>`, staged in `~/.kuvo-code-build/test-releases/`, signed ad hoc and with the test keys where the build waits, at that address. `scripts/release.sh site <version> --test <folder> <site>` lays it out as GitHub would serve it; `check <version> --test <folder> --from <address>` checks it there. Nothing publishes it: `publish` takes only Kuvo's own keys at GitHub's addresses.
+
+## What it builds on
+
+- **The box's programs** come only from `scripts/rust-release.sh <version> <bridge>`: all six built on the Mac from one clean commit, each checked to carry that commit and be its system's; it stages nothing on a mismatch and never replaces a staged version. Never stage programs by hand: beta.51–53 shipped the same Linux, Intel Mac and Windows programs. `scripts/rust-release.sh dry-run <bridge>` proves it in a temporary folder. The release script calls it with the stored signed TypeScript bridge (`BRIDGE`, by default the newest in `~/.kuvo-code-build/rust-release/*/bridge`).
+- Keep release compilers, cross-build wrappers, staged releases and developer reference copies in `~/.kuvo-code-build/` (`BUILD_HOME` selects another). Kuvo's running home is not a developer workspace: its launchers clear old temporary files. `scripts/rust-release.sh fetch-tools` installs missing pinned Zig and llvm-mingw after checking their SHA-256; the release build does this automatically.
+- Rust release self-tests run `kuvo-box selftest` on each runnable target. Do not download or advance an OpenCode version with a Kuvo release. Keep the historical engine metadata unchanged in the compatibility pack and signed manifest until older Rust readers and the stored bridge pack are retired.
+- **Windows:** `scripts/build-desktop-pc.sh` builds `KuvoSetup-x64.exe` and `KuvoSetup-arm64.exe` on the PC from the app and the signed box release it carries ([the app on Windows](architecture/windows-app.md)).
+- **Linux:** the same script makes `Kuvo-linux-x86_64.tar.gz` and `Kuvo-linux-aarch64.tar.gz`, and `scripts/linux-installer.py` their `install.sh`, with the version and each file's SHA-256 in it. https://kuvo.run/install.sh leads to the one on the `beta` tag ([the app on Linux](architecture/linux-app.md)).
+- **The installed apps' updates (Windows, Linux):** each build also leaves `app-<version>-<target>.tar.gz`. `sign-box.mjs --apps` names the four in `boxes.json`; the setups and archives carry the manifest from before, which names no app.
+- **The Mac:** Sparkle reads `appcast.xml` on the `beta` tag (the newest release's for stable). The user tries a Mac update first with `scripts/try-desktop-update.sh` (its usage says how).
+
+## The private feed
+
+The user's own Macs also update from a private feed on this Mac, as their betas are made today: `scripts/rust-release.sh <version> <bridge>`, then `scripts/heavy.sh mac-build scripts/private-feed.sh build <version>`, which signs the app with the local Apple Development identity and the box manifest with the box release key in the login Keychain. `scripts/set-box-key.sh [key.pem]` provisions that key. Sparkle's build version is `X.Y.ZbN` for betas; keep the changelog's Unreleased heading until a public release is prepared.

@@ -27,6 +27,68 @@ pub struct Queue {
     /// paused queue's line and Resume); none from a box before.
     #[serde(default)]
     pub bar: Option<ByState>,
+    /// Held at its agent's usage limit, as its box says it (#5631); none where it isn't, or from a
+    /// box before, which says it only in `line`.
+    #[serde(default)]
+    pub limit: Option<Limit>,
+    /// What waited at a limit and wasn't sent by itself when it reset, and why (#5631); none
+    /// otherwise.
+    #[serde(default, rename = "waitsForYou")]
+    pub waits_for_you: Option<WaitsForYou>,
+}
+
+/// A usage limit a conversation's queue is held at: since when, its reset (or, where none is
+/// known, when its box looks again), how it goes on (`reset`, `check`: by itself; `you`: once
+/// you send), whose limit (`plan`, or one `model`'s) and the account its box names.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Limit {
+    #[serde(default)]
+    pub since: Option<f64>,
+    #[serde(default)]
+    pub resets_at: Option<f64>,
+    #[serde(default)]
+    pub check_at: Option<f64>,
+    pub goes_on: String,
+    pub scope: String,
+    #[serde(default)]
+    pub account: Option<String>,
+    /// Its words, as its box says them; none from a box before them.
+    #[serde(default)]
+    pub said: Option<LimitSaid>,
+}
+
+/// A held conversation's words, as its box says them (#5631), for a client to put in place: over
+/// what waits, its `title`, the `account`, its `status` and `countdown` (by the minute), and a
+/// `note` where it waits for you; in the conversation, what its newest limit end says meanwhile
+/// (`row`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct LimitSaid {
+    pub title: String,
+    #[serde(default)]
+    pub account: Option<String>,
+    pub row: String,
+    pub status: String,
+    #[serde(default)]
+    pub countdown: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+impl Queue {
+    /// The words of the limit it's held at, or of what waits for you since; none otherwise.
+    pub fn limit_said(&self) -> Option<&LimitSaid> {
+        self.limit.as_ref().and_then(|limit| limit.said.as_ref()).or_else(|| self.waits_for_you.as_ref().and_then(|wait| wait.said.as_ref()))
+    }
+}
+
+/// Why what waited isn't sent by itself: its conversation's `folder` is gone, or it's `old`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct WaitsForYou {
+    pub reason: String,
+    pub since: f64,
+    #[serde(default)]
+    pub said: Option<LimitSaid>,
 }
 
 /// One action, as its box words it (#5616): which it is (`steer`, `now`, `edit`, `remove`,
@@ -103,6 +165,10 @@ pub struct Item {
     /// conversation, for the agent's next step); none from a box before.
     #[serde(default, rename = "shownIn")]
     pub shown_in: Option<String>,
+    /// The conversation another agent's message came from, by its address (#5631); none for
+    /// yours, a wake-up's, or from a box before.
+    #[serde(default, rename = "fromSession")]
+    pub from_session: Option<String>,
 }
 
 impl Item {
