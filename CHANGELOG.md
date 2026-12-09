@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo no longer reads Antigravity's sign-in or sends it to Google to read its usage, for accounts signed in with its earlier agent too: every Antigravity account is read from Antigravity itself, on your computer, while it runs (or on ↻).
 - ↻ on Antigravity's card reads its usage even while Antigravity isn't running: Kuvo opens it for a moment without sending anything, reads what's left of each limit, and closes it again, leaving no conversation behind. While it reads, the ↻ turns; if it can't read, the card keeps its last numbers and when they're from.
 - Antigravity (Gemini) sessions can use Kuvo's tools again: the Work Queue, the Vault, messages to other sessions and the rest. Before, they were refused with "Only a conversation's own tool call can use Work Queue tools, and this one isn't running in it", and Kuvo's tools showed as commands or under odd names in the conversation.
 - A command an Antigravity session leaves running in the background keeps running: the session shows as working until it ends, and Antigravity hears its result and goes on. Before, Kuvo stopped Antigravity a few seconds after it said it was waiting, the command with it, and the session said it had finished.

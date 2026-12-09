@@ -20,8 +20,10 @@ reading comes from see [agent accounts](agent-accounts.md).
 - **Grok:** the CLI owns the sign-in; read its billing answer (or the same endpoint for OpenCode
   credentials). Read settings hourly when billing omits the plan. An explicit team-only quota
   removes an older personal ring.
-- **Antigravity:** its own sign-in, never a Gemini credential, read from `agy`'s own local server, which runs only while `agy` does, so between
-  its runs there's nothing to ask ("read only while it runs"). A reading it took stays current for
+- **Antigravity:** never its sign-in: Kuvo doesn't read it, send it anywhere or renew it, and asks
+  no Google host (#5778). An account signed in on Google's earlier agent is known by its token
+  file being there, never by what's in it. Either is read from its own local server, which runs
+  only while it does, so between its runs there's nothing to ask ("read only while it runs"). A reading it took stays current for
   its ten minutes like any other; a reader with nothing to ask never greys it. Its windows are its
   groups' ("Gemini Models"): which model IDs a group counts comes from agy itself (the group's
   "Models within this group" and each model's label and ID in its status), never a list of ours.
@@ -48,8 +50,7 @@ reading comes from see [agent accounts](agent-accounts.md).
 - **Errors and scheduling:** distinguish expired sign-in, network, invalid response, rate limit
   and refused request, and primary from optional requests. One refresh schedule, bounded calls,
   Retry-After honoured (including forced refresh), provider minimum intervals kept where the maker
-  asks. Legacy Antigravity keeps its conservative per-endpoint pause when another computer can
-  supply a reading.
+  asks.
 - **Passive reads never launch a CLI.** A passive limits read (rail, menu, deadline wake,
   restart) may read running providers and HTTP makers, never a coding-agent CLI; only an explicit
   refresh asks the native Codex, Claude or Grok CLI, or opens Antigravity's `agy` to read it. One Claude refresh reads each signed-in

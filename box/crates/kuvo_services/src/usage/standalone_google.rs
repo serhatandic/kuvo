@@ -1,183 +1,9 @@
-//! Antigravity plan and quota from the account's own profile or sign-in.
+//! Antigravity's plan and quota, from agy's own local server while it runs (or Google's earlier
+//! agent's). Kuvo never reads its sign-in, never sends it anywhere and never renews it (#5778):
+//! no Google host is ever asked.
 use super::*;
 
 impl Readers {
-    pub(super) async fn google_call(
-        &self,
-        base: &str,
-        path: &str,
-        access: &str,
-        body: Value,
-        at: u64,
-    ) -> Result<(u16, Value, Option<u64>), Problem> {
-        let official = format!("{base}/{path}");
-        let fixture = format!(
-            "antigravity/{}/{}",
-            if base.contains("daily-") {
-                "daily"
-            } else {
-                "main"
-            },
-            path
-        );
-        self.send(
-            self.client
-                .post(self.endpoint(&fixture, &official))
-                .bearer_auth(access)
-                .header("Accept", "application/json")
-                .header(
-                    "User-Agent",
-                    format!(
-                        "antigravity/hub/2.24.0 (aidev_client; os_type={}; arch={})",
-                        if cfg!(target_os = "macos") {
-                            "darwin"
-                        } else {
-                            std::env::consts::OS
-                        },
-                        if cfg!(target_arch = "aarch64") {
-                            "arm64"
-                        } else {
-                            "amd64"
-                        }
-                    ),
-                )
-                .json(&body),
-            "Antigravity",
-            at,
-        )
-        .await
-    }
-    pub(super) async fn google_held_call(
-        &self,
-        state: &mut GoogleSignIn,
-        base: &str,
-        path: &str,
-        access: &str,
-        body: Value,
-        at: u64,
-    ) -> Result<(u16, Value, Option<u64>), Problem> {
-        let url = format!("{base}/{path}");
-        if let Some(until) = state.waiting(&url, at) {
-            return Ok((429, Value::Null, Some(until)));
-        }
-        let result = self.google_call(base, path, access, body, at).await?;
-        if result.0 == 429 {
-            state.hold(&url, result.2.unwrap_or(at + 60 * MINUTE));
-        }
-        Ok(result)
-    }
-    pub(super) async fn google_access(
-        &self,
-        state: &mut GoogleSignIn,
-        credential: &Google,
-        account: &str,
-        at: u64,
-        fresh: bool,
-    ) -> Result<String, Problem> {
-        if !fresh
-            && state.until > at + MINUTE
-            && let Some(token) = &state.access
-            && !state.refusals.denied(RefusalKind::Access, token)
-        {
-            return Ok(token.clone());
-        }
-        if !fresh
-            && credential.expires.is_none_or(|a| a > at + MINUTE)
-            && let Some(access) = &credential.access
-            && !state.refusals.denied(RefusalKind::Access, access)
-        {
-            return Ok(access.clone());
-        }
-        let Some(refresh) = &credential.refresh else {
-            return Err(problem(
-                ProblemKind::Expired,
-                "Antigravity's sign-in has lapsed. Sign in again.",
-            ));
-        };
-        if state.refusals.denied(RefusalKind::Refresh, refresh) {
-            return Err(problem(
-                ProblemKind::Expired,
-                "Antigravity already refused this refresh token. Sign in again.",
-            ));
-        }
-        // Consumer client defaults published by the maker, matching the reference reader.
-        let id = credential
-            .client_id
-            .as_deref()
-            .unwrap_or("1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com");
-        let secret = credential
-            .client_secret
-            .as_deref()
-            .unwrap_or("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");
-        if let Some(until) = state.waiting("oauth", at) {
-            return Err(Problem {
-                kind: ProblemKind::RateLimited,
-                reason: None,
-                message: "Antigravity asked this computer to wait.".into(),
-                until: Some(until),
-                unknown: false,
-            });
-        }
-        let (status, value, retry) = self
-            .send(
-                self.client
-                    .post(self.endpoint("antigravity/token", "https://oauth2.googleapis.com/token"))
-                    .form(&[
-                        ("grant_type", "refresh_token"),
-                        ("refresh_token", refresh.as_str()),
-                        ("client_id", id),
-                        ("client_secret", secret),
-                    ]),
-                "Antigravity",
-                at,
-            )
-            .await?;
-        if status == 429 {
-            let until = retry.unwrap_or(at + 60 * MINUTE);
-            state.hold("oauth", until);
-            return Err(Problem {
-                kind: ProblemKind::RateLimited,
-                reason: None,
-                message: "Antigravity asked this computer to wait.".into(),
-                until: Some(until),
-                unknown: false,
-            });
-        }
-        if !(200..300).contains(&status) {
-            let denied = matches!(status, 400 | 401 | 403);
-            if denied {
-                state
-                    .refusals
-                    .refuse(&self.root, account, RefusalKind::Refresh, refresh)?;
-            }
-            return Err(problem(
-                if denied {
-                    ProblemKind::Expired
-                } else {
-                    ProblemKind::Failed
-                },
-                "Antigravity couldn't renew its sign-in.",
-            ));
-        }
-        let access = str_at(&value["access_token"])
-            .ok_or_else(|| {
-                problem(
-                    ProblemKind::Failed,
-                    "Antigravity token refresh returned no access token.",
-                )
-            })?
-            .to_owned();
-        if state.refusals.denied(RefusalKind::Access, &access) {
-            return Err(problem(
-                ProblemKind::Expired,
-                "Antigravity returned its refused access token; no credential was sent again.",
-            ));
-        }
-        state.until =
-            at.saturating_add((positive(&value["expires_in"]).unwrap_or(3600.0) * 1000.0) as u64);
-        state.access = Some(access.clone());
-        Ok(access)
-    }
     pub(super) async fn google_local_call(
         &self,
         state: &mut GoogleSignIn,
@@ -207,7 +33,6 @@ impl Readers {
         state: &mut GoogleSignIn,
         profile: &Path,
         account: &str,
-        who: Option<String>,
         at: u64,
     ) -> Result<Option<Plan>, Problem> {
         let fixture = if self.isolated {
@@ -311,7 +136,7 @@ impl Readers {
                         pool_models,
                         ..Default::default()
                     },
-                    who,
+                    None,
                 )));
             }
             let status = self
@@ -361,7 +186,7 @@ impl Readers {
                         partial: true,
                         ..Default::default()
                     },
-                    who,
+                    None,
                 )));
             }
         }
@@ -370,7 +195,6 @@ impl Readers {
     pub(super) async fn google_read(
         &self,
         account: &Account,
-        credential: Option<&Google>,
         profile: &Path,
         at: u64,
     ) -> Result<Plan, Problem> {
@@ -385,239 +209,16 @@ impl Readers {
         let state = &mut *guard;
         if state.mark != account.sign_in {
             state.mark = account.sign_in.clone();
-            state.access = None;
-            state.until = 0;
-            state.plan_body = None;
-            state.plan_at = 0;
             state.held.clear();
         }
         let id = account.account.as_deref().unwrap_or("default");
         state.refusals.prepare(&self.root, id)?;
-        if state
-            .refusals
-            .denied_hash(RefusalKind::Generation, &account.sign_in)
-        {
-            return Err(problem(
-                ProblemKind::Expired,
-                "Antigravity already refused this sign-in. Sign in again.",
-            ));
-        }
-        if let Some(plan) = self
-            .google_local(
-                state,
-                profile,
-                id,
-                credential.and_then(|c| c.identity.clone()),
-                at,
-            )
-            .await?
-        {
+        if let Some(plan) = self.google_local(state, profile, id, at).await? {
             return Ok(plan);
         }
-        let Some(credential) = credential else {
-            return Err(Problem::failed(
-                ProblemReason::NoSource,
-                "Antigravity's usage is read only while it runs.",
-            ));
-        };
-        let mut access = self.google_access(state, credential, id, at, false).await?;
-        let main = "https://cloudcode-pa.googleapis.com";
-        let daily = "https://daily-cloudcode-pa.googleapis.com";
-        let path = "v1internal:retrieveUserQuotaSummary";
-        let mut bodies = vec![];
-        let mut held: Option<u64> = None;
-        for attempt in 0..2 {
-            // Plan/project can be read less often than the quota.
-            if state.plan_body.is_none() || at.saturating_sub(state.plan_at) >= 60 * MINUTE {
-                for base in [main, daily] {
-                    if let Ok((status, value, _)) = self.google_held_call(
-                        state, base, "v1internal:loadCodeAssist", &access,
-                        json!({"metadata":{"ideType":"ANTIGRAVITY","platform":"PLATFORM_UNSPECIFIED","pluginType":"GEMINI"}}), at,
-                    ).await && (200..300).contains(&status) {
-                        state.plan_body = Some(value);
-                        state.plan_at = at;
-                        break;
-                    }
-                }
-            }
-            let project = state
-                .plan_body
-                .as_ref()
-                .and_then(|body| str_at(&body["cloudaicompanionProject"]));
-            let payload = project.map_or_else(|| json!({}), |project| json!({"project":project}));
-            let mut refused = false;
-            let mut forbidden = false;
-            let mut no_subscription = false;
-            let mut last_problem = None;
-            for base in [daily, main] {
-                match self
-                    .google_held_call(state, base, path, &access, payload.clone(), at)
-                    .await
-                {
-                    Ok((status, body, _)) if (200..300).contains(&status) => bodies.push(body),
-                    Ok((401, _, _)) => refused = true,
-                    Ok((403, body, _)) => {
-                        no_subscription |= body["error"]["details"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .any(|detail| detail["reason"] == "SUBSCRIPTION_REQUIRED");
-                        forbidden = true;
-                    }
-                    Ok((429, _, retry)) => {
-                        let until = retry.unwrap_or(at + 60 * MINUTE);
-                        held = Some(held.map_or(until, |old| old.min(until)));
-                    }
-                    Ok((404 | 501, _, _)) => {}
-                    Ok((status, _, _)) => {
-                        last_problem = Some(Problem::refused("Antigravity's quota reader", status))
-                    }
-                    Err(problem) => last_problem = Some(problem),
-                }
-                if antigravity_summary(&bodies, at)
-                    .is_some_and(|w| w.iter().filter(|w| w.id != "argon-weekly").count() == 4)
-                {
-                    break;
-                }
-            }
-            if !bodies.is_empty() {
-                break;
-            }
-            if refused {
-                state
-                    .refusals
-                    .refuse(&self.root, id, RefusalKind::Access, &access)?;
-                if attempt == 0 {
-                    access = self.google_access(state, credential, id, at, true).await?;
-                    state.plan_at = 0;
-                    continue;
-                }
-                state.refusals.refuse_hash(
-                    &self.root,
-                    id,
-                    RefusalKind::Generation,
-                    &account.sign_in,
-                )?;
-                return Err(problem(
-                    ProblemKind::Expired,
-                    "Antigravity turned its sign-in away. Sign in again.",
-                ));
-            }
-            if no_subscription {
-                return Err(Problem::failed(
-                    ProblemReason::RequestRefused,
-                    "Antigravity reports no quota subscription for this account's project.",
-                ));
-            }
-            if forbidden {
-                state
-                    .refusals
-                    .refuse(&self.root, id, RefusalKind::Access, &access)?;
-                state.refusals.refuse_hash(
-                    &self.root,
-                    id,
-                    RefusalKind::Generation,
-                    &account.sign_in,
-                )?;
-                return Err(problem(
-                    ProblemKind::Expired,
-                    "Antigravity turned its sign-in away. Sign in again.",
-                ));
-            }
-            if let Some(until) = held {
-                return Err(Problem {
-                    kind: ProblemKind::RateLimited,
-                    reason: None,
-                    message: "Antigravity asked this computer to wait.".into(),
-                    until: Some(until),
-                    unknown: false,
-                });
-            }
-            // Earlier Antigravity agents used a different quota endpoint.
-            if let Some(problem) = last_problem {
-                return Err(problem);
-            }
-            break;
-        }
-        let mut windows = antigravity_summary(&bodies, at);
-        if windows.is_none() {
-            let mut configurations = vec![];
-            for base in [main, daily] {
-                if let Ok((status, value, _)) = self
-                    .google_held_call(
-                        state,
-                        base,
-                        "v1internal:fetchAvailableModels",
-                        &access,
-                        json!({}),
-                        at,
-                    )
-                    .await
-                    && (200..300).contains(&status)
-                {
-                    if let Some(models) = value["models"].as_object() {
-                        for (id, v) in models {
-                            let mut v = v.clone();
-                            if v.is_object() {
-                                v["modelID"] = json!(v["model"].as_str().unwrap_or(id));
-                                configurations.push(v);
-                            }
-                        }
-                    }
-                    break;
-                }
-            }
-            windows = Some(antigravity_legacy(&configurations, at));
-            if windows.as_ref().is_none_or(Vec::is_empty)
-                && let Ok((status, value, _)) = self
-                    .google_held_call(
-                        state,
-                        main,
-                        "v1internal:retrieveUserQuota",
-                        &access,
-                        json!({}),
-                        at,
-                    )
-                    .await
-                && (200..300).contains(&status)
-            {
-                let configs = value["buckets"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|v| {
-                        str_at(&v["modelId"])
-                            .map(|id| json!({"label":id,"modelID":id,"quotaInfo":v}))
-                    })
-                    .collect::<Vec<_>>();
-                windows = Some(antigravity_legacy(&configs, at));
-            }
-        }
-        let windows = windows
-            .filter(|w| !w.is_empty())
-            .ok_or_else(|| Problem::changed("Antigravity's quota reader"))?;
-        let plan =
-            state
-                .plan_body
-                .as_ref()
-                .and_then(|value| match value["paidTier"]["id"].as_str() {
-                    Some("g1-pro-tier") => Some("Pro".into()),
-                    Some("g1-ultra-tier") => Some("Ultra".into()),
-                    Some("g1-ultra-lite-tier") => Some("Ultra Lite".into()),
-                    _ => str_at(&value["paidTier"]["name"])
-                        .or_else(|| str_at(&value["currentTier"]["name"]))
-                        .map(google_plan),
-                });
-        let partial =
-            held.is_some() || windows.iter().filter(|w| w.id != "argon-weekly").count() < 4;
-        Ok((
-            windows,
-            Facts {
-                plan,
-                partial,
-                ..Default::default()
-            },
-            credential.identity.clone(),
+        Err(Problem::failed(
+            ProblemReason::NoSource,
+            "Antigravity's usage is read only while it runs.",
         ))
     }
 }

@@ -343,10 +343,10 @@ async fn a_refresh_reads_idle_agy_and_leaves_its_conversations_as_they_were() {
     };
     let at = now();
     // (Idle: nothing to read without opening it.)
-    let idle = readers.google_read(&account, None, &profile, at).await;
+    let idle = readers.google_read(&account, &profile, at).await;
     assert!(matches!(&idle, Err(p) if p.reason == Some(ProblemReason::NoSource)), "{:?}", idle.map(|(w, ..)| w.len()));
     let (windows, facts, _) = readers
-        .google_read_opening(|| agent.open_for_usage(), &account, None, &profile, at)
+        .google_read_opening(|| agent.open_for_usage(), &account, &profile, at)
         .await
         .expect("a reading through agy");
     for w in &windows {

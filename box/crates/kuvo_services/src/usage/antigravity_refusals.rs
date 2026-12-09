@@ -20,27 +20,20 @@ pub(super) struct Refusals {
     loaded: Option<Saved>,
     dirty: bool,
 }
+/// What was refused: a local server's CSRF token. (A record from before #5778 also kept refused
+/// cloud tokens; they're kept as read, never used.)
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
-    Generation,
-    Access,
-    Refresh,
     Csrf,
 }
 impl Saved {
     fn set(&self, kind: Kind) -> &BTreeSet<String> {
         match kind {
-            Kind::Generation => &self.generations,
-            Kind::Access => &self.access,
-            Kind::Refresh => &self.refresh,
             Kind::Csrf => &self.csrf,
         }
     }
     fn set_mut(&mut self, kind: Kind) -> &mut BTreeSet<String> {
         match kind {
-            Kind::Generation => &mut self.generations,
-            Kind::Access => &mut self.access,
-            Kind::Refresh => &mut self.refresh,
             Kind::Csrf => &mut self.csrf,
         }
     }
@@ -89,7 +82,7 @@ fn path(root: &Path, account: &str, replace_leaf: bool) -> io::Result<PathBuf> {
 fn unreadable() -> Problem {
     problem(
         ProblemKind::Failed,
-        "Antigravity's credential refusal record cannot be read; no credential was sent.",
+        "Antigravity's refusal record cannot be read; nothing was sent.",
     )
 }
 fn unwritable() -> Problem {
@@ -118,7 +111,7 @@ impl Refusals {
     pub fn denied(&self, kind: Kind, secret: &str) -> bool {
         self.denied_hash(kind, &fingerprint(secret))
     }
-    pub(crate) fn denied_hash(&self, kind: Kind, hash: &str) -> bool {
+    fn denied_hash(&self, kind: Kind, hash: &str) -> bool {
         self.loaded
             .as_ref()
             .is_some_and(|s| s.set(kind).contains(hash))
@@ -132,7 +125,7 @@ impl Refusals {
     ) -> Result<(), Problem> {
         self.refuse_hash(root, account, kind, &fingerprint(secret))
     }
-    pub(crate) fn refuse_hash(
+    fn refuse_hash(
         &mut self,
         root: &Path,
         account: &str,
