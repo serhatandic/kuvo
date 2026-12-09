@@ -1446,6 +1446,51 @@ test('Antigravity generation metadata supplies native calls without reading conv
   }finally{db.close();}
 });
 
+test('Each Antigravity call lands on the Kuvo step that made it, so no step is counted on top of agy’s own calls',async t=>{
+  const fs=await import('node:fs');
+  const {DatabaseSync}=await import('node:sqlite');
+  const {computer}=await bench(t);
+  const box=await computer('AntigravitySteps',undefined,antigravityOn);
+  const id='ses_antigravity_steps', native='native-ag-steps';
+  const at=Math.floor((Date.now()-300000)/1000)*1000;
+  const model={providerID:'antigravity',id:'claude-sonnet-5-5'};
+  const varint=n=>{const out=[];while(n>=128){out.push((n%128)|128);n=Math.floor(n/128);}out.push(n);return Buffer.from(out);};
+  const integer=(field,value)=>Buffer.concat([varint(field*8),varint(value)]);
+  const bytes=(field,value)=>Buffer.concat([varint(field*8+2),varint(value.length),value]);
+  // As agy writes them: a generation has no time of its own, only the steps it produced (field 2),
+  // and generations and steps are numbered apart.
+  const generation=(steps,input,output)=>Buffer.concat([
+    bytes(2,Buffer.concat(steps.map(varint))),
+    bytes(1,Buffer.concat([bytes(19,Buffer.from(model.id)),bytes(4,Buffer.concat([integer(2,input),integer(3,output)]))]))
+  ]);
+  const step=ms=>bytes(1,integer(1,ms/1000));
+  const folder=path.join(box.home,'agents','antigravity','profile','antigravity-acp','conversations');
+  fs.mkdirSync(folder,{recursive:true});
+  const db=new DatabaseSync(path.join(folder,native+'.db'));
+  db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB)');
+  db.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(0,generation([1],1000,200));
+  db.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(1,generation([8],2000,300));
+  for(const [idx,time] of [[0,at-80000],[1,at-80000],[8,at-20000]])db.prepare('INSERT INTO steps VALUES (?,?)').run(idx,step(time));
+  db.close();
+  const session=path.join(box.home,'agents','sessions',id);
+  write(path.join(session,'session.json'),JSON.stringify({id,title:'Antigravity steps',model,agent:'build',projectID:'fixture',time:{created:at-120000,updated:at},location:{directory:box.home}}));
+  write(path.join(session,'agent.json'),JSON.stringify({threads:{antigravity:{state:{acpSession:native}}}}));
+  // Kuvo's own figures for its two steps; agy's calls replace them.
+  write(path.join(session,'messages.json'),JSON.stringify([
+    {id:'step_first',type:'assistant',time:{created:at-100000,completed:at-60000},model,agent:'build',tokens:{input:5000,output:1,cache:{read:0,write:0}},content:[]},
+    {id:'step_second',type:'assistant',time:{created:at-40000,completed:at},model,agent:'build',tokens:{input:7000,output:1,cache:{read:0,write:0}},content:[]}
+  ]));
+  const resident=box.start();
+  const call=box.connect(await resident.ready());
+  let last;
+  await until(async()=>{
+    const response=await call('GET','kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC');
+    assert.equal(response.status,200,response.text);
+    last=response.json.data.totals.tokens;
+    return last===3500;
+  },()=>'Insights counted '+last+' tokens for agy’s 3,500');
+});
+
 test('Antigravity history reads only usable generation stores, follows WAL changes and forgets removed databases',async t=>{
   const fs=await import('node:fs');
   const {DatabaseSync}=await import('node:sqlite');
