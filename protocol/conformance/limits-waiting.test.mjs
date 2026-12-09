@@ -314,3 +314,95 @@ for (const [name, agent] of Object.entries(agents)) {
     });
   });
 }
+
+// #5779: agy ends a turn at a Gemini limit without saying when it resets (`rate_limit`, as on the
+// Mac mini). Its own local server says it: the quota of each group of models, and which models a
+// group counts ("Models within this group: …"). Kuvo reads it while agy still runs, holds what's
+// sent until that reset, says so, and sends it by itself then. Nothing goes to Google's cloud.
+describe("Antigravity at a Gemini limit it doesn't put a time to", () => {
+  const http = { server: undefined, methods: [], cloud: [] };
+  let box, reset;
+  const id = "ses_limitGemini";
+  before(async () => {
+    const { createServer } = await import("node:http");
+    const iso = at => new Date(at).toISOString();
+    reset = Date.now() + 40_000;
+    // (agy's language server, on loopback with its CSRF token: what it answers, as on the Mac mini.)
+    http.server = createServer((req, res) => {
+      const method = req.url.split("/").at(-1);
+      http.methods.push(method);
+      assert.equal(req.headers["x-codeium-csrf-token"], "fixture-csrf");
+      assert.equal(req.headers.authorization, undefined);
+      const groups = [
+        { displayName: "Gemini Models", description: "Models within this group: ACP Test, Orchestrator (Neon)",
+          buckets: [{ bucketId: "gemini-weekly", window: "weekly", remainingFraction: 0, resetTime: iso(reset) },
+                    { bucketId: "gemini-5h", window: "5h", remainingFraction: 1, resetTime: iso(Date.now() + 5 * 3_600_000) }] },
+        { displayName: "Claude and GPT models", description: "Models within this group: Claude Fixture",
+          buckets: [{ bucketId: "3p-weekly", window: "weekly", remainingFraction: .9, resetTime: iso(Date.now() + 6 * day) },
+                    { bucketId: "3p-5h", window: "5h", remainingFraction: 1, resetTime: iso(Date.now() + 5 * 3_600_000) }] },
+      ];
+      const configs = [["ACP Test (High)", "acp-test-high", 0], ["ACP Test", "acp-test", 0], ["Orchestrator (Neon)", "orchestrator-neon", 0], ["Claude Fixture (High)", "acp-claude-high", .9]]
+        .map(([label, modelId, remainingFraction]) => ({ label, modelId, quotaInfo: { remainingFraction, resetTime: iso(reset) } }));
+      const answer = method === "RetrieveUserQuotaSummary" ? { response: { groups } }
+        : method === "GetUserStatus" ? { userStatus: { userTier: { name: "Google AI Pro" }, cascadeModelConfigData: { clientModelConfigs: configs } } } : {};
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(answer));
+    });
+    await new Promise(resolve => http.server.listen(0, "127.0.0.1", resolve));
+    const cloud = (await import("node:http")).createServer((req, res) => { http.cloud.push(req.url); res.writeHead(500); res.end("{}"); });
+    await new Promise(resolve => cloud.listen(0, "127.0.0.1", resolve));
+    http.cloudServer = cloud;
+    box = await scriptedAcp({ names: ["agy"], grok: false, env: root => ({
+      KUVO_TEST_ANTIGRAVITY_LIMITS: "1",
+      KUVO_TEST_AG_PROC_ROOT: path.join(root, "fixture-proc"),
+      KUVO_TEST_USAGE_BASE: `http://127.0.0.1:${cloud.address().port}/`,
+    }) });
+    // (agy's running language server for Kuvo's Antigravity home, as `/proc` shows it.)
+    const profile = path.join(box.home, "agents", "antigravity", "profile");
+    const proc = path.join(box.root, "fixture-proc", "4242");
+    write(path.join(proc, "cmdline"), "/bin/language_server\0--csrf_token\0fixture-csrf\0");
+    write(path.join(proc, "environ"), `GEMINI_HOME=${profile}\0`);
+    fs.mkdirSync(path.join(proc, "fd"), { recursive: true });
+    fs.symlinkSync("socket:[4242]", path.join(proc, "fd", "5"));
+    const line = (port, inode) => `0: 0100007F:${port.toString(16).padStart(4, "0")} 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 ${inode}\n`;
+    write(path.join(proc, "net", "tcp"), "sl local_address rem_address st tx_queue tr tm->when retrnsmt uid timeout inode\n" + line(http.server.address().port, 4242));
+    const folder = path.join(box.home, "projects", id);
+    write(path.join(folder, "notes.txt"), "line one\n");
+    box.seed(id, acpProviders.agy, { directory: folder });
+    await box.start();
+  });
+  after(async () => {
+    await box?.close();
+    http.server?.close();
+    http.server?.closeAllConnections();
+    http.cloudServer?.close();
+  });
+
+  test("holds what's sent until the reset agy's own server names for its model, says when, and sends it then", { timeout: 120000 }, async () => {
+    const queue = async () => {
+      const answer = await request(box.listener, "GET", `kuvo/sessions/${id}/queue?items=1`, undefined, headers, 20000);
+      assert.equal(answer.status, 200, answer.text);
+      return answer.json;
+    };
+    box.script(`Work on ${id}`, [{ end: "rate_limit" }]);
+    assert.equal((await request(box.listener, "POST", `kuvo/sessions/${id}/send`, { id: "msg_geminiWork", words: `Work on ${id}`, delivery: "steer" }, headers, 45000)).status, 200);
+    await box.idles(id, 1, "Its turn never ended at the limit.");
+    // Its stop goes on at the reset agy's server named for the Gemini group, which counts its model.
+    let last;
+    const stopped = await until(async () => { last = await queue(); return last.limit?.goesOn === "reset" && last; },
+      () => `It never knew the reset: ${JSON.stringify(last?.limit)}\n${box.log()}`, 30000, 100);
+    assert.equal(stopped.limit.scope, "model");
+    assert.equal(Math.floor(stopped.limit.resetsAt / 1000), Math.floor(reset / 1000), JSON.stringify(stopped.limit));
+    assert.match(stopped.limit.said.status, /^Goes on (at|tomorrow at) \d\d:\d\d$/);
+    assert.match(stopped.limit.said.countdown, /^in \d+ min$/);
+    assert.ok(http.methods.includes("RetrieveUserQuotaSummary") && http.methods.includes("GetUserStatus"), http.methods.join());
+    // What's sent meanwhile waits, and goes by itself at the reset, not before.
+    const answer = await request(box.listener, "POST", `kuvo/sessions/${id}/send`, { id: "msg_geminiNext", words: "Then the docs.", delivery: "steer" }, headers, 45000);
+    assert.equal(answer.status, 200, answer.text);
+    assert.deepEqual(answer.json, { waits: true });
+    const told = async () => (await box.rows(id)).filter(row => row.type === "user" && (row.text ?? "").includes("Then the docs.")).length;
+    await until(async () => await told() === 1, () => `What waited never went.\n${box.log()}`, 90000, 200);
+    assert.ok(Date.now() >= reset, "It went before the reset");
+    assert.deepEqual(http.cloud, [], "Nothing went to Google's cloud");
+  });
+});

@@ -22,7 +22,11 @@ reading comes from see [agent accounts](agent-accounts.md).
   removes an older personal ring.
 - **Antigravity:** its own sign-in, never a Gemini credential, read from `agy`'s own local server, which runs only while `agy` does, so between
   its runs there's nothing to ask ("read only while it runs"). A reading it took stays current for
-  its ten minutes like any other; a reader with nothing to ask never greys it. Until `agy` supplies
+  its ten minutes like any other; a reader with nothing to ask never greys it. Its windows are its
+  groups' ("Gemini Models"): which model IDs a group counts comes from agy itself (the group's
+  "Models within this group" and each model's label and ID in its status), never a list of ours.
+  A conversation that stops at its limit without a time is read at once, while agy still runs,
+  and waits until its model's group resets. Until `agy` supplies
   its maker account identity, an opaque `agy` sign-in is never merged across computers. Gemini has
   no standalone meter.
 - **OpenCode Go and others:** an idle rolling window has no reset (only zero usage at the

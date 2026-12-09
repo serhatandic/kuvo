@@ -1315,5 +1315,6 @@ pub(super) fn merged_facts(members: &[Member]) -> crate::usage::plan_facts::Fact
         problem,
         partial: false,
         hold_until: None,
+        pool_models: Default::default(),
     }
 }

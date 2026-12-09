@@ -261,6 +261,8 @@ fn account(value: &Value, offset: i128, now: u64, notices: bool) -> Option<Accou
         balance,
         extras,
         problem,
+        // (Which models a group counts is read where it ran: its own computer's reset lookup.)
+        pool_models: Default::default(),
         hold_until: time(&value["holdUntil"])
             .map(|t| (i128::from(t) + offset).clamp(0, i128::from(u64::MAX)) as u64),
         checked: time(&value["checked"]).map(|t| clock(t, offset, now)),
