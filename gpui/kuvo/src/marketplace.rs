@@ -1487,8 +1487,35 @@ impl MarketplaceView {
     fn preview_from(&mut self, from: String, window: &mut Window, cx: &mut Context<Self>) {
         self.sheet = Some(Sheet::Preview(PreviewSheet { preview: Reading::NotYet, file: 0, was: None }));
         self.sheet_problem = None;
-        self.run(move |client| client.preview_skill(&from), |this, read, _, _| this.previewed(read, None), window, cx);
+        let link = from.clone();
+        self.run(
+            move |client| client.preview_skill(&from),
+            move |this, read, window, cx| match read {
+                Err(error) => this.link_refused(link, kuvo_box::accounts::said(&error), window, cx),
+                read => this.previewed(read, None),
+            },
+            window,
+            cx,
+        );
         window.focus(&self.sheet_focus, cx);
+    }
+
+    /// A link the box couldn't add a skill from goes back to the link's field, the link kept and
+    /// the reason under it, to be changed; where there's no such field, the reason on its own.
+    fn link_refused(&mut self, link: String, why: String, window: &mut Window, cx: &mut Context<Self>) {
+        let form = self.area().and_then(|area| area.actions.iter().find(|action| action.id != "create" && action.id != "custom" && action.form.is_some())).and_then(|action| action.form.clone());
+        let Some(form) = form else {
+            self.sheet = Some(Sheet::Preview(PreviewSheet { preview: Reading::Failed(why), file: 0, was: None }));
+            return;
+        };
+        self.open_form(form, FormFor::Preview, window, cx);
+        if let Some(Sheet::Form(sheet)) = &self.sheet
+            && let Some((_, field)) = sheet.fields.first()
+        {
+            field.update(cx, |field, cx| field.set_text(link, cx));
+        }
+        self.sheet_problem = Some(why);
+        cx.notify();
     }
 
     fn previewed(&mut self, read: kuvo_box::Result<SkillPreview>, was: Option<String>) {

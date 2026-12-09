@@ -173,7 +173,8 @@ impl SkillLibrary {
                 if !matches!(kind.as_str(), "tree" | "blob") { return Err(bad()); }
                 r#ref = Some(ver.clone());
                 let mut rest = parts[4..].to_vec();
-                if kind == "blob" && rest.pop().as_deref() != Some("SKILL.md") { return Err(bad()); }
+                // A file's link stands for its folder: SKILL.md's, or one inside a skill (found below).
+                if kind == "blob" && rest.pop().is_none() { return Err(bad()); }
                 folder = Some(rest.join("/"));
             }
         }
@@ -189,7 +190,12 @@ impl SkillLibrary {
         let pinned = SkillRepository { branch: commit.clone(), ..known };
         let (skills, partial) = self.skills_in(&pinned).await?;
         if partial && !legacy { return Err(SkillFailure::new(422, "GitHub returned an incomplete file list. Give a smaller repository or install from a folder.")); }
-        let Some(entry) = skills.into_iter().find(|s| s.path == folder_str) else { return Err(SkillFailure::new(404, "There is no SKILL.md in that folder.")); };
+        // The skill the folder is, or the nearest one it's inside.
+        let inside = |s: &RepositorySkill| s.path == folder_str || (!folder_str.is_empty() && (s.path.is_empty() || folder_str.starts_with(&format!("{}/", s.path))));
+        let Some(entry) = skills.into_iter().filter(inside).max_by_key(|s| s.path.len()) else {
+            return Err(SkillFailure::new(404, if folder_str.is_empty() { "There is no SKILL.md in that folder." } else { "That link isn't part of a skill: there's no SKILL.md in its folder or above it." }));
+        };
+        let folder_str = entry.path.clone();
         let (mut files, mut left) = (Vec::new(), if legacy { 20 * 1024 * 1024 } else { SKILL_FILE_LIMIT });
         for file in &entry.files {
             let rel = if folder_str.is_empty() { file.as_str() } else { &file[folder_str.len() + 1..] };
