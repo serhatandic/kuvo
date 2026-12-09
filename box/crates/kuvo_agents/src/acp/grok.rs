@@ -536,6 +536,11 @@ impl Flavour for Grok {
         )
     }
 
+    /// It summarizes when sent `/compact`.
+    fn compacts(&self) -> bool {
+        true
+    }
+
     /// It can't go on after a stop.
     fn restarts_after_stop(&self) -> bool {
         true

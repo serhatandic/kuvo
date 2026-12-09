@@ -574,7 +574,13 @@ describe("A command Antigravity leaves running", () => {
       record(native, stepsLater);
       await new Promise((done) => setTimeout(done, 2500));
       await going("After Send Now");
-      const users = (await acp.rows(id)).filter((row) => row.type === "user").map((row) => row.text);
+      // Each answer in a row of its own, after its message.
+      const all = await acp.rows(id);
+      const index = (match) => all.findIndex(match);
+      const answer = (text) => index((row) => row.type === "assistant" && texts([row]).join("") === text);
+      assert.ok(index((row) => row.type === "user" && row.text?.includes("What's 2+2")) < answer("4") && answer("4") >= 0, JSON.stringify(all.map((row) => [row.type, row.text ?? texts([row]).join("")])));
+      assert.ok(index((row) => row.type === "user" && row.text?.includes("And 3+3")) < answer("6") && answer("6") >= 0, JSON.stringify(all.map((row) => [row.type, row.text ?? texts([row]).join("")])));
+      const users = all.filter((row) => row.type === "user").map((row) => row.text);
       assert.deepEqual(users.map((text) => ["Build it and wait", "What's 2+2", "And 3+3"].find((words) => text?.includes(words))), ["Build it and wait", "What's 2+2", "And 3+3"], JSON.stringify(users));
 
       // The command ends: within the newest prompt, whose answer ends the turn.

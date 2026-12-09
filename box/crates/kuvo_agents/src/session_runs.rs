@@ -1176,6 +1176,9 @@ struct State {
     /// wait it is (`AfterEnd`'s). What follows their end waits for the conversation
     /// (`Service::after_end`).
     after_ends: BTreeMap<String, (bool, u64)>,
+    /// Conversations whose agent is asked to summarize, if they're past the limit, as their end
+    /// is followed (Antigravity's: it takes no limit of its own).
+    summarize_after: BTreeSet<String>,
     /// The last wait given out.
     after_end_waits: u64,
     /// Commands for conversations another writer holds (or held as they came), each
@@ -1217,6 +1220,7 @@ impl Service {
             turns: JoinSet::new(),
             closing: false,
             after_ends: BTreeMap::new(),
+            summarize_after: BTreeSet::new(),
             after_end_waits: 0,
             parked: BTreeMap::new(),
             parked_waits: 0,
@@ -2122,8 +2126,13 @@ impl Service {
             return;
         }
         self.settle_relays(state, session, live.as_ref()).await;
-        if succeeded && live.as_ref().is_some_and(|live| !live.compacting) {
-            self.summarize_when_full(state, session).await;
+        let asked = live.as_ref().is_some_and(|live| {
+            !live.compacting
+                && crate::accounts::Provider::of_model(&live.turn.control().model.provider)
+                    .is_some_and(|provider| crate::session_view::asked_at_limit(provider.kind))
+        });
+        if succeeded && asked {
+            state.summarize_after.insert(session.to_owned());
         }
         for command in std::mem::take(&mut state.conversation(session).waiting_files) {
             self.handle(state, command).await;
@@ -2153,7 +2162,12 @@ impl Service {
             return;
         }
         let Some((succeeded, _)) = state.after_ends.remove(session) else { return };
+        let summarize = state.summarize_after.remove(session);
         if !state.conversation(session).retired {
+            // (First in line, ahead of the next message.)
+            if summarize && succeeded {
+                self.summarize_when_full(state, session).await;
+            }
             self.advance(state, session, Some(succeeded)).await;
             self.emit_idle(state, session);
         }

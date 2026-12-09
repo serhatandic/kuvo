@@ -341,3 +341,21 @@ for (const [name, provider] of [["grok", providers.grok], ["agy", providers.agy]
     }
   });
 }
+
+test("Grok summarizes when you ask: it's sent /compact, and the summary shows once", { timeout: 90000 }, async () => {
+  const acp = await scriptedAcp({ names: ["grok"], agy: false });
+  const id = "ses_grokSummarized";
+  try {
+    acp.seed(id, provider, { directory: acp.home });
+    await acp.start();
+    acp.script("First words", [words("Noted.")]);
+    acp.script("/compact", [{ update: { sessionUpdate: "compaction_update" } }]);
+    await acp.prompt(id, "First words");
+    await acp.idles(id);
+    const asked = await request(acp.listener, "POST", `${acp.route(id)}/compact`, {}, headers, 20000);
+    assert.equal(asked.status, 200, asked.text);
+    const rows = await acp.idles(id, 2);
+    assert.equal(acp.sent("session/prompt").filter((message) => message.params.prompt[0].text === "/compact").length, 1);
+    assert.deepEqual(rows.filter((row) => row.type === "compaction").map((row) => row.status), ["completed"], JSON.stringify(rows.slice(-4)));
+  } finally { await acp.close(); }
+});

@@ -1136,8 +1136,9 @@ impl Flavour for Antigravity {
         Some(self.acp_folder().join("brain"))
     }
 
+    /// `agy` does (seen on 1.5.20 and 1.5.27); Google's earlier agent wasn't seen to.
     fn prompts_while_left_running(&self) -> bool {
-        true
+        self.runtime() == Runtime::Agy
     }
 
     /// `agy` says in each prompt's answer what it used; Google's earlier agent didn't.

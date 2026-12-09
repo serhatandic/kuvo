@@ -1375,6 +1375,13 @@ impl Service {
                 }
             } else if next || continue_after_exit {
                 self.advance(state, &session, None).await;
+            } else if matches!(&state.conversation(&session).doing, Doing::Running(live)
+                if live.id == turn && !live.turn.control().thread.takes_steers())
+            {
+                // An agent that takes a message only at some moments said not now (Antigravity,
+                // already answering another while it waits on what it left running): it goes at
+                // the next, or after the turn, as a steer still.
+                state.conversation(&session).step_waiting = true;
             } else {
                 let _ = self
                     .set_delivery(state, &session, &id, Delivery::Queue, false, false, false)

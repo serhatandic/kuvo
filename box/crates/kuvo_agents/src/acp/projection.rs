@@ -78,6 +78,9 @@ pub(super) struct Projection {
     reported_model: Option<String>,
     /// Whether `turn_completed` already reported per-model token usage for this turn.
     reported_turn_usage: bool,
+    /// A message was steered in as another prompt: what it says next is a step of its own, after
+    /// that message.
+    pub steered: bool,
     /// What its prompts' answers said they used, added up (`agy`'s: input, cached and output
     /// apart, for all its model calls), for the turn's last step.
     prompt_usage: Option<Usage>,
@@ -127,6 +130,20 @@ impl Projection {
     pub fn update(&mut self, update: &Update, cx: &Context) -> Vec<TurnEvent> {
         self.heard = true;
         let mut events = Vec::new();
+        if self.steered && matches!(update, Update::Chunk { .. } | Update::Tool(_)) {
+            self.steered = false;
+            self.tools_since_text = false;
+            self.said.clear();
+            self.said_length = 0;
+            events.push(TurnEvent::StepEnded {
+                usage: (!cx.flavour.reports_prompt_usage())
+                    .then(|| self.step_usage())
+                    .flatten(),
+                finish: None,
+                error: None,
+            });
+            events.push(TurnEvent::StepStarted { model: None });
+        }
         match update {
             Update::Chunk { thought, content } => {
                 let text = tools::content_text(content);
@@ -643,6 +660,8 @@ impl Projection {
                 usage.model = self.reported_model.clone();
                 Some(usage)
             }
+            // (One whose answers say what it used, with none: not known, so not counted.)
+            None if cx.flavour.reports_prompt_usage() => None,
             None => (!self.reported_turn_usage)
                 .then(|| self.step_usage())
                 .flatten(),

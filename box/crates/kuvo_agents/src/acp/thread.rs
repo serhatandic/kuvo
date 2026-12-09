@@ -565,6 +565,7 @@ impl Actor {
                     result = records.detach().await;
                 }
                 // The next resident goes on with the turn: this one answers nothing more of it.
+                self.steerable.store(false, Ordering::Relaxed);
                 if let Some(mut active) = self.active.take() {
                     for (_, child) in active.children.drain() {
                         if let Err(error) = child.handle.detach().await {
@@ -1307,6 +1308,7 @@ impl Actor {
                 } else if let (Some(active), Ok(answer)) = (self.active.as_mut(), &answer)
                     && active.process.id == process
                     && active.earlier.contains(&id)
+                    && self.shared.flavour.reports_prompt_usage()
                 {
                     active.projection.answered(answer);
                 }
@@ -1333,6 +1335,10 @@ impl Actor {
                 crate::acp::wire::Update::Mode(mode) => self.setup.set("kuvoMode", mode.clone()),
                 _ => {}
             }
+        }
+        if ours && matches!(update.update, crate::acp::wire::Update::Chunk { .. } | crate::acp::wire::Update::Tool(_)) {
+            // (At work again: what's sent now waits for the next look at its record.)
+            self.steerable.store(false, Ordering::Relaxed);
         }
         let Some(active) = self.active.as_mut() else {
             if ours && self.native.is_some() {
@@ -1948,9 +1954,12 @@ impl Actor {
         let name = self.shared.name();
         let outcome = match answer {
             Ok(result) => {
+                let counts = self.shared.flavour.reports_prompt_usage();
                 if let Some(active) = &mut self.active {
                     active.answered = true;
-                    active.projection.answered(&result);
+                    if counts {
+                        active.projection.answered(&result);
+                    }
                 }
                 match result["stopReason"].as_str() {
                     Some("rate_limit") => self.limited(Some(format!(
@@ -2127,6 +2136,19 @@ impl Actor {
         if !taken {
             return Ok(Steer::Declined);
         }
+        // (Looked at again now: the command may have ended since, agy at work on its result.)
+        self.read_children().await?;
+        let still = match (&self.active, &self.records) {
+            (Some(active), Some(records)) => active
+                .record
+                .as_ref()
+                .is_some_and(|record| records.waiting_on_tasks(record.from, record.mark)),
+            _ => false,
+        };
+        if !still {
+            self.steerable.store(false, Ordering::Relaxed);
+            return Ok(Steer::Declined);
+        }
         // (Its next look at the record says whether it waits again: not before agy has it.)
         self.steerable.store(false, Ordering::Relaxed);
         let Some(active) = self.active.as_ref() else {
@@ -2141,6 +2163,9 @@ impl Actor {
             .unwrap_or_default()
             .to_owned();
         let (content, _) = self.prompt_content(&prompt, &told, images).await;
+        if let Some(active) = self.active.as_mut() {
+            active.projection.steered = true;
+        }
         self.prompt(content).await?;
         let sent = self
             .active

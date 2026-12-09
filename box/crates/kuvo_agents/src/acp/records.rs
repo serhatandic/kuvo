@@ -328,7 +328,7 @@ fn envelope(event: TurnEvent) -> EventEnvelope {
 fn completed(steps: &[Step]) -> bool {
     steps.last().is_some_and(|step| {
         step.kind == Kind::PlannerResponse && step.status == Status::Done && step.calls.is_empty()
-    }) && !tasks_running(steps)
+    }) && !tasks_running(steps, true)
 }
 
 /// Whether a command it left running in the background (a step that says "running as a
@@ -336,7 +336,8 @@ fn completed(steps: &[Step]) -> bool {
 /// following subagent: {"conversationId": …}") hasn't said it ended yet: a message from that task
 /// or subagent after it. Meanwhile its prompt isn't over, though its last words ("Waiting for the
 /// reviewer…") may read as an answer (#5666).
-fn tasks_running(steps: &[Step]) -> bool {
+/// `subagents`: those count too (only commands where it's known what agy does meanwhile).
+fn tasks_running(steps: &[Step], subagents: bool) -> bool {
     let mut arrived = BTreeMap::<&str, i64>::new();
     for step in steps.iter().filter(|step| step.kind == Kind::SystemMessage) {
         if let Some(sender) = step
@@ -360,7 +361,8 @@ fn tasks_running(steps: &[Step]) -> bool {
                 .and_then(|(_, rest)| rest.split_whitespace().next());
             (step.index, task)
         });
-    let subagents = steps.iter().filter_map(|step| {
+    // (Its own tool's step says so: not words of the user's or its own that quote one.)
+    let subagents = steps.iter().filter(|_| subagents).filter(|step| step.kind == Kind::Other).filter_map(|step| {
         let (_, rest) = step.content.split_once("Created the following subagent")?;
         let (_, rest) = rest.split_once("\"conversationId\"")?;
         let id = rest.split('"').nth(1)?;
@@ -622,7 +624,7 @@ impl Records {
         let latest = steps.iter().max_by_key(|step| step.index)?;
         // (A prompt sent while a command was left running ends only with that command, #5776.)
         let since: Vec<Step> = steps.iter().filter(|step| step.index > from.min(input.index)).cloned().collect();
-        if tasks_running(&since) {
+        if tasks_running(&since, true) {
             return None;
         }
         if latest.index <= input.index
@@ -664,7 +666,7 @@ impl Records {
                 && latest.kind == Kind::PlannerResponse
                 && latest.status == Status::Done
                 && latest.calls.is_empty()
-        }) && tasks_running(&since)
+        }) && tasks_running(&since, false)
     }
     // Unlike ACP frames, record-only task discoveries do not go through the
     // holder journal. Anchor their parent tool to the last processed native
