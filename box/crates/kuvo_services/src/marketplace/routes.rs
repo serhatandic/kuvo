@@ -815,7 +815,7 @@ impl MarketplaceService {
             if map.len() >= 12 && let Some(k) = map.keys().next().cloned() { map.remove(&k); }
             map.insert(id.clone(), PreviewEntry { skill: skill.clone(), expires: now + Duration::from_secs(15 * 60) });
         }
-        (200, json!({ "preview": id, "skill": card_skill(&skill, false), "installed": false, "files": skill.files, "action": { "id": "install", "title": "Install Skill" } }))
+        (200, json!({ "preview": id, "skill": card_skill(&skill, false), "installed": false, "files": skill_md_first(&skill.files), "action": { "id": "install", "title": "Install Skill" } }))
     }
 
     fn find_preview(&self, raw: Option<&str>) -> Option<InstalledSkill> {
@@ -950,7 +950,7 @@ impl MarketplaceService {
             card["title"] = json!(title);
             if let Some(sum) = summary { card["summary"] = json!(sum); }
             card["category"] = json!(listed.as_ref().map_or(YOUR_SKILLS, |l| l.category.as_str()));
-            card["files"] = json!(info.files);
+            card["files"] = json!(skill_md_first(&info.files));
             card["actions"] = Value::Array(actions);
             if let Some(words) = &different { card["status"] = json!({"words": words, "tone": "quiet"}); }
             if let Some(l) = &listed { card["available"] = json!({ "version": l.version, "revision": skill_revision(&Self::offer_skill(l)), "files": l.files }); }
@@ -1092,6 +1092,12 @@ fn opt<'a>(v: &'a Value, k: &str) -> Option<&'a str> { v.get(k).and_then(Value::
 fn str_at<'a>(v: &'a Value, k: &str) -> &'a str { opt(v, k).unwrap_or("") }
 fn folder_rev(folder: &Path, text: &str) -> String { sha256_hex(serde_json::to_string(&json!([folder.to_string_lossy(), text])).unwrap_or_default().as_bytes()) }
 fn builtin_rev(id: &str) -> String { sha256_hex(serde_json::to_string(&json!([id, "built-in"])).unwrap_or_default().as_bytes()) }
+/// A skill's files as shown, its instructions (SKILL.md) first and the rest by path.
+fn skill_md_first(files: &[SkillFile]) -> Vec<&SkillFile> {
+    let mut shown: Vec<&SkillFile> = files.iter().collect();
+    shown.sort_by(|a, b| (!a.path.eq_ignore_ascii_case("SKILL.md"), &a.path).cmp(&(!b.path.eq_ignore_ascii_case("SKILL.md"), &b.path)));
+    shown
+}
 fn skill_md_file(text: &str) -> Value { json!({ "path": "SKILL.md", "data": STANDARD.encode(text.as_bytes()), "sha256": sha256_hex(text.as_bytes()) }) }
 fn pair_refusal((st, v): (u16, Value)) -> Refusal { Refusal::json(StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_GATEWAY), v) }
 
