@@ -240,10 +240,6 @@ pub enum UsageSample {
     /// One Antigravity account just read by a ↻ while it wasn't running (#5305), with the numbers
     /// the Mac mini's ↻ read on Dec 9: Gemini's week nearly used, Claude and GPT's barely.
     CardsRead,
-    /// One Antigravity account on two computers, as one row once agy says who it is (#5781): read on
-    /// the Mac mini, its windows under their groups (#5785); and one still on Google's earlier
-    /// agent here, which can't say its usage: why, and Install agy (#5778).
-    CardsEarlier,
     /// The Cards sample where the box says other than this app would guess: Max's closed row shows
     /// its week, the foot names only $20's 5-hour, and $20's sign-in has expired (Sign In).
     CardsSaid,
@@ -324,7 +320,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
         "kuvo/agents/api/kuvo/limits" | "kuvo/agents/api/kuvo/limits/refresh" => {
             let (rows, rail) = match areas.usage {
                 _ if areas.empty => (Vec::new(), None),
-                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsEarlier | UsageSample::CardsSaid | UsageSample::Landing | UsageSample::LandingOut => {
+                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::Landing | UsageSample::LandingOut => {
                     let (mut rows, mut rail) = carded(now, areas.usage, areas.resets_used);
                     updated(&mut rows, &mut rail);
                     (rows, Some(rail))
@@ -956,7 +952,7 @@ fn accounts(now: f64, sample: UsageSample) -> Vec<Value> {
     ];
     match sample {
         // (Served with their cards, `carded`.)
-        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsEarlier | UsageSample::CardsSaid | UsageSample::Landing | UsageSample::LandingOut => {}
+        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::Landing | UsageSample::LandingOut => {}
         UsageSample::Many => {
             rows.insert(4, row("antigravity", "Antigravity", Some("antigravity"), "", "Pro", vec![
                 window("gemini-5h", "Gemini · 5-hour", 0.35, 4.0 * HOUR, Some(300), None, Some("Gemini · 5-hour")),
@@ -1323,7 +1319,7 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             let rail = json!([single(&only), single(&codex)]);
             (vec![only, codex], rail)
         }
-        UsageSample::CardsRead | UsageSample::CardsEarlier => {
+        UsageSample::CardsRead => {
             let mut lines = vec![
                 window("3p-5h", "Claude and GPT · 5-hour", 0.17, 3.3 * HOUR, 300, None, false),
                 window("3p-weekly", "Claude and GPT · Weekly", 0.08, 6.8 * DAY, 10080, None, false),
@@ -1347,16 +1343,6 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             }
             lines.swap(0, 2);
             lines.swap(1, 3);
-            if sample == UsageSample::CardsEarlier {
-                let mut mini = row("antigravity#mini", "antigravity", "Antigravity", "Mini", "Pro", lines, json!({ "title": "Antigravity", "name": "Pro" }));
-                mini["boxes"] = json!([{ "key": "mini-key", "name": "Mac mini", "here": false }]);
-                let words = "This account still uses Google\u{2019}s earlier agent, which doesn\u{2019}t report usage. Install agy and sign in again to see it.";
-                let mut here = row("antigravity#here", "antigravity", "Antigravity", "Air", "Pro", Vec::new(), json!({ "title": "Antigravity", "name": "Pro", "note": words, "action": { "id": "install", "label": "Install agy" } }));
-                here["boxes"] = json!([{ "key": "here-key", "name": "MacBook Air", "here": true }]);
-                here["card"]["tip"] = json!([{ "text": "MacBook Air" }, sep.clone(), { "text": words }]);
-                let rail = json!([group(vec![mini.clone(), here.clone()])]);
-                return (vec![mini, here], rail);
-            }
             let only = row("antigravity#own", "antigravity", "Antigravity", "", "Pro", lines, json!({ "title": "Antigravity", "name": "Pro" }));
             let rail = json!([single(&only)]);
             (vec![only], rail)

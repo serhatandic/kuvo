@@ -1119,11 +1119,10 @@ fn account_rest(account: &Account, card: &Card, now: f64, state: &CardState, ind
     note.into_iter().chain(action).chain(resets).collect()
 }
 
-/// What the box offers to do about an account, as its button: Sign In, or installing the agent
-/// that can say its usage ("Install agy"), each on Accounts. None for an offer this app doesn't
-/// know.
+/// What the box offers to do about an account, as its button: Sign In opens Accounts. None for an
+/// offer this app doesn't know.
 fn action_button(key: &str, action: &CardAction) -> Option<AnyElement> {
-    matches!(action.id.as_str(), "sign-in" | "install").then(|| {
+    (action.id == "sign-in").then(|| {
         let id = format!("card-{key}-action");
         let selector = id.clone();
         div()
@@ -1398,13 +1397,13 @@ fn group_heading(account: &Account, lead: &str, first: &CardLine, indent: bool, 
 fn window_name(line: &CardLine, indent: bool, cx: &App) -> gpui::Div {
     let c = cx.theme().colors.clone();
     let color = if line.stale { c.text_muted } else { c.text };
-    let name = div().flex_1().min_w_0().when(indent, |d| d.pl(INDENT)).text_color(color);
+    let name = div().flex_1().min_w_0().overflow_hidden().when(indent, |d| d.pl(INDENT)).text_color(color);
     match (line.lead.as_deref(), line.span.as_deref()) {
         (Some(_), Some(span)) if line.grouped => name.child(div().pl(GROUP_INDENT).truncate().child(span.to_owned())),
         (Some(lead), Some(span)) => name
             .flex()
             .child(div().min_w_0().truncate().child(lead.to_owned()))
-            .child(div().flex_none().child(format!(" · {span}"))),
+            .child(div().flex_none().max_w(gpui::relative(0.6)).truncate().child(format!(" · {span}"))),
         _ => name.truncate().child(line.title.clone()),
     }
 }
