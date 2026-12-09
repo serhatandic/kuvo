@@ -218,7 +218,7 @@ impl Settings {
             devices["confirm"] = json!({ "title": "Stop letting your devices connect?", "body": format!("Kuvo Code on your other computers can’t reach {place} until you turn this on again."), "button": "Turn Off" });
         }
         rows.push(row(devices));
-        let mut groups = vec![json!({ "id": "computer", "title": "Kuvo", "rows": rows })];
+        let mut groups = vec![json!({ "id": "computer", "title": "Kuvo Code", "rows": rows })];
         // (As a Mac's box keeps its Mac awake while agents work.)
         if here {
             let line = if at.working { "Awake now: agents are at work. The display can still sleep." } else { "Only while agents work. The display can still sleep." };
@@ -290,11 +290,9 @@ impl Settings {
     fn advanced_page(name: &str, here: bool, rented: bool) -> Value {
         let opens = |id: &str, title: &str, address: &str| if here { json!({ "id": id, "title": title, "opens": address }) } else { json!({ "id": id, "title": title, "can": { "why": format!("Open it on {name} itself.") } }) };
         json!({ "id": "advanced", "title": "Advanced", "groups": [
-            { "id": "files", "title": "Files", "rows": [
-                row(json!({ "id": "logs-folder", "title": "Logs", "line": "~/.kuvo-code/run", "kind": "actions", "actions": [opens("show", "Show Logs", "file:///Users/sam/.kuvo-code/run/")] })),
-            ] },
             { "id": "diagnostics", "title": "When Something’s Wrong", "rows": [row(json!({ "id": "diagnostics", "title": "Diagnostics", "line": "Versions and what runs here, to send with a problem you report. Never your names, files or sessions.", "kind": "actions",
-                "actions": [{ "id": "copy", "title": "Copy", "copies": DIAGNOSTICS }] }))] },
+                "actions": [{ "id": "copy", "title": "Copy", "copies": DIAGNOSTICS }] })),
+                row(json!({ "id": "logs-folder", "title": "Logs", "line": "~/.kuvo-code/run", "kind": "actions", "actions": [opens("show", "Show Logs", "file:///Users/sam/.kuvo-code/run/")] }))] },
             { "id": "reset", "title": "Reset", "rows": [row(json!({ "id": "reset", "title": "Reset to defaults", "line": "What these pages keep for this Mac alone goes back to how it starts.", "kind": "actions",
                 "actions": [{ "id": "reset", "title": "Reset to Defaults…", "style": "destructive", "confirm": { "title": "Reset this Mac’s settings to their defaults?", "body": "New sessions’ agent, thinking and mode, when conversations are summarized, Clean Up’s age and whether coding agents update themselves go back to how they start. Your sessions, sign-ins, keys, projects, worktrees and what’s the same on all your computers stay.", "button": "Reset" } }] }))] },
             if rented { json!({ "id": "cancel-sandbox", "title": "Sandbox", "rows": [row(json!({ "id": "cancel-sandbox", "title": "Cancel Sandbox…", "line": "It keeps working until the end of what you paid for, then it and everything on it are deleted. You can export its data first.", "kind": "actions",

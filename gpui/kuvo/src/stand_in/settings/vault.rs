@@ -342,7 +342,7 @@ impl Vault {
             ("POST", ["backup"]) => {
                 // (The page says when the last one was, as the box reads it again.)
                 if let Some(row) = self.page["groups"].as_array_mut().into_iter().flatten().flat_map(|group| group["rows"].as_array_mut().into_iter().flatten()).find(|row| row["id"] == json!("backup")) {
-                    row["line"] = json!("Last backup: today");
+                    row["title"] = json!("Last backup: today");
                     changed(row);
                 }
                 (200, json!({ "path": path, "items": 17, "size": 24_576, "createdAt": 1_796_601_600_000u64, "excluded": [] }))

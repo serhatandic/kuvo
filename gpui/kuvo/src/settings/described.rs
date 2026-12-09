@@ -144,7 +144,7 @@ pub fn blocks(page: &Page, drawing: &Drawing) -> Vec<Block> {
             blocks.push(Block::Group(label, words, vec![drawn]));
             continue;
         }
-        for described in &group.rows {
+        for (at, described) in group.rows.iter().enumerate() {
             if described.kind != Kind::List {
                 rows.push(row(described, drawing));
                 continue;
@@ -197,13 +197,15 @@ pub fn blocks(page: &Page, drawing: &Drawing) -> Vec<Block> {
                 }
                 continue;
             }
-            // A list alone in a group with no heading (or whose heading matches the group) names the group; else it heads its items.
+            // A list alone in a group with no heading (or whose heading matches the group) names the
+            // group, and so does one first in its group under its own name (the Vault's Items, its
+            // integration tokens' folded line after it); else it heads its items.
             let mut adds = described.add.as_ref().map(|add| push(described, add, drawing));
             // (An add that makes sure it's you first says why it can't be pressed here, under it.)
             let add_why = described.add.as_ref().filter(|add| add.verified && !drawing.confirms).map(|add| verified_elsewhere(&add.title));
             // Its add, where the list names its group: a button of its own at the card's end.
             let mut add_last = None;
-            if group.rows.len() == 1 && (label.is_empty() || label == described.title) {
+            if (group.rows.len() == 1 && label.is_empty()) || (at == 0 || group.rows.len() == 1) && label == described.title {
                 if label.is_empty() {
                     label = described.title.clone();
                 }

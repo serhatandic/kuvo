@@ -1070,6 +1070,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings1129-this-mac-permissions", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_permissions) },
     Screen { slug: "settings1129-this-mac-projects", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_projects) },
     Screen { slug: "settings1129-this-mac-browser", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_browser) },
+    // (#5799) The Vault as the box describes it now: the integration tokens the Items card's last
+    // row, Pause Agents' Use under Agents' Access, Backup under its own heading.
+    Screen { slug: "settings5799-vault", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings5799_vault) },
     Screen { slug: "settings1129-this-mac-vault", width: 1280., height: 2700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_vault) },
     Screen { slug: "settings1129-this-mac-storage", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
     Screen { slug: "settings1129-this-mac-advanced", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_advanced) },
@@ -2688,6 +2691,7 @@ settings_shot!(settings1129_this_mac_permissions, "box//permissions", "");
 settings_shot!(settings1129_this_mac_projects, "box//projects", "");
 settings_shot!(settings1129_this_mac_browser, "box//browser", "");
 settings_shot!(settings1129_this_mac_vault, "box//vault", "");
+settings_shot!(settings5799_vault, "box//vault", "");
 settings_shot!(settings1129_this_mac_storage, "box//storage", "");
 settings_shot!(settings1129_this_mac_advanced, "box//advanced", "");
 /// Advanced just after Copy Diagnostics: its button says Copied, with a check (#5111).
@@ -5273,6 +5277,9 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "sidebar-long-computer" {
                 stand_in.set_elsewhere(true);
                 stand_in.set_computer_name("WWWWW Engineering Workstation East Coast");
+            }
+            if screen.slug == "settings5799-vault" {
+                stand_in.with_vault(|vault| vault.drawn("three"));
             }
             if screen.slug == "thinking-replies" {
                 thinking_replies(&stand_in);
