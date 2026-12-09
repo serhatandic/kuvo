@@ -309,7 +309,7 @@ impl Act {
     pub fn leads(&self) -> kuvo_ui::Leads {
         match self {
             Act::Section(_) | Act::Go(_) => kuvo_ui::Leads::Opens,
-            Act::Open(_) | Act::OpenSignIn(_) | Act::Marketplace | Act::Integration { .. } => kuvo_ui::Leads::Away,
+            Act::Open(_) | Act::OpenSignIn(_) | Act::Integration { .. } => kuvo_ui::Leads::Away,
             _ => kuvo_ui::Leads::Here,
         }
     }
