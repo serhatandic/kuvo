@@ -2151,15 +2151,14 @@ impl StandIn {
         self.state().side_chats(main).into_iter().map(|side| side["session"].as_str().unwrap_or_default().to_owned()).collect()
     }
 
-    /// Whether Full Access was confirmed here, and why Auto asks first for now (none: it runs).
-    pub fn set_approvals(&self, full_access: bool, auto_held: Option<&str>) {
-        let mut state = self.state();
-        state.settings.approval["fullAccess"] = json!(full_access);
-        let engine = &mut state.settings.approval["auto"]["engine"];
-        match auto_held {
-            Some(why) => engine["held"] = json!({ "reason": "sandbox", "why": why }),
-            None => _ = engine.as_object_mut().and_then(|engine| engine.remove("held")),
-        }
+    /// Whether Full Access was confirmed here.
+    pub fn set_full_access(&self, full_access: bool) {
+        self.state().settings.approval.full_access = full_access;
+    }
+
+    /// The mode a new conversation here starts in, as if it were the one picked last.
+    pub fn set_first_mode(&self, approval: &str) {
+        self.state().settings.approval.default = approval.to_owned();
     }
 
     /// `session`'s mode on the box, as last set.
@@ -2169,7 +2168,7 @@ impl StandIn {
 
     /// Whether Full Access is confirmed here now.
     pub fn full_access(&self) -> bool {
-        self.state().settings.approval["fullAccess"] == json!(true)
+        self.state().settings.approval.full_access
     }
 
     /// The commands stopped, in order.
@@ -4324,7 +4323,7 @@ impl StandIn {
                     folder = format!("{HOME}/.kuvo-code/worktrees/{}", id.trim_start_matches("ses_"));
                 }
                 if let Some(approval) = body["approval"].as_str() {
-                    if approval == "fullAccess" && state.settings.approval["fullAccess"] != json!(true) {
+                    if approval == "fullAccess" && !state.settings.approval.full_access {
                         return answer(409, json!({ "message": "Full Access isn’t on for this computer.", "reason": "fullAccessOff" }));
                     }
                     state.work_bars.approvals.insert(id.clone(), approval.to_owned());

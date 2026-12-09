@@ -83,7 +83,7 @@ fn written(composer: &Entity<Composer>, cx: &mut VisualTestContext) -> String {
 #[gpui::test]
 fn the_box_holds_only_what_you_write_and_the_row_under_it_the_rest(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_approvals(true, None);
+    stand_in.set_full_access(true);
     stand_in.set_context("ses_signup", json!({ "used": 76_000, "window": 200_000, "summarizeAt": 160_000 }));
     stand_in.set_running("ses_signup", false);
     let (workspace, cx) = window(cx, stand_in.clone());
@@ -126,7 +126,7 @@ fn the_box_holds_only_what_you_write_and_the_row_under_it_the_rest(cx: &mut Test
 #[gpui::test]
 fn the_plus_is_as_tall_as_the_rows_other_controls(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_approvals(true, None);
+    stand_in.set_full_access(true);
     let (workspace, cx) = window(cx, stand_in.clone());
     open(&workspace, "ses_signup", cx);
     let (attach, mode) = (at(cx, "attach"), at(cx, "mode-chip"));
@@ -157,7 +157,7 @@ fn an_attachments_tile_is_inset_alike_on_every_side(cx: &mut TestAppContext) {
 #[gpui::test]
 fn with_no_context_reading_the_rows_controls_end_the_row(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_approvals(true, None);
+    stand_in.set_full_access(true);
     stand_in.set_context("ses_signup", json!({ "used": 76_000, "window": 200_000 }));
     let (workspace, cx) = window(cx, stand_in.clone());
     let composer = open(&workspace, "ses_signup", cx);

@@ -57,8 +57,8 @@ pub struct Settings {
     /// The computer being signed in turns every page return down.
     pub refuse_returns: bool,
     config: Value,
-    /// This computer's modes (`kuvo/approval`): Full Access confirmed, the default, Auto held.
-    pub approval: Value,
+    /// This computer's modes (`kuvo/approval`): Full Access confirmed, the default.
+    pub approval: super::work_bars::Here,
     browser: Value,
     usage: Value,
     usage_version: u32,
@@ -130,8 +130,8 @@ impl Default for Computer {
 }
 
 /// Git, Worktrees, Storage and Archived Sessions as a Mac's box describes them to the app beside it
-/// (`box/src/link/areas/settings-pages.ts`), with made-up values; Storage as it's first measured
-/// where `measuring`.
+/// (copied from `kuvo_services::settings::pages`, not held to it), with made-up values; Storage
+/// as it's first measured where `measuring`.
 pub fn described_pages(measuring: bool) -> Vec<(Value, Value)> {
     let section = |id: &str, title: &str, group: &str, icon: &str| json!({ "id": id, "title": title, "group": group, "icon": icon, "line": "", "keywords": [] });
     let git = json!({ "id": "git", "title": "Git", "groups": [
@@ -316,7 +316,7 @@ impl Default for Settings {
             refuse_returns: false,
             defer_pasted_codes: false,
             config: json!({ "$schema": "https://opencode.ai/config.json", "model": "anthropic/claude-sonnet-5-5", "agents": { "title": { "model": "google/gemini-3-pro" } } }),
-            approval: json!({ "fullAccess": false, "default": "auto", "auto": { "engine": {}, "agents": {} }, "otherComputers": false }),
+            approval: super::work_bars::Here::default(),
             browser: json!({ "searchEngine": "duckDuckGo", "searchEngines": [{ "id": "google", "title": "Google" }, { "id": "duckDuckGo", "title": "DuckDuckGo" }, { "id": "bing", "title": "Bing" }, { "id": "brave", "title": "Brave Search" }, { "id": "kagi", "title": "Kagi" }, { "id": "ecosia", "title": "Ecosia" }], "tidiesAgentTabs": true, "offersToSave": true, "never": ["bank.example", "intranet.example"] }),
             usage: json!({ "underTenPercent": true, "healthyToClose": false, "closeToRunningOut": true }),
             usage_version: 3,
@@ -827,7 +827,7 @@ impl Settings {
                 }
                 (200, self.config.clone())
             }
-            ("GET", ["kuvo", "approval"]) => (200, super::work_bars::with_options(&self.approval)),
+            ("GET", ["kuvo", "approval"]) => (200, self.approval.answer()),
             // (Full Access confirmed on this computer, from a composer's mode menu; your other
             // computers' starts, from Settings.)
             ("PATCH", ["kuvo", "approval"]) => {
@@ -836,12 +836,12 @@ impl Settings {
                     return Some((400, json!({ "message": "Say otherComputers as true or false." })));
                 }
                 if let Some(full) = full {
-                    self.approval["fullAccess"] = json!(full);
+                    self.approval.full_access = full;
                 }
                 if let Some(allowed) = others {
-                    self.approval["otherComputers"] = json!(allowed);
+                    self.approval.other_computers = allowed;
                 }
-                (200, super::work_bars::with_options(&self.approval))
+                (200, self.approval.answer())
             }
             ("GET", ["kuvo", "browser", "settings"]) => (200, self.browser.clone()),
             ("PATCH", ["kuvo", "browser", "settings"]) => {
@@ -1131,7 +1131,7 @@ pub fn is_plan(offered: &Value) -> bool {
 }
 
 /// How an account stands, its line, its sign-ins and what can be done with it, as the box says
-/// them (box/src/link/areas/sign-in-state.ts; PROTOCOL.md, `sign-in.accounts.state`): the stand-in
+/// them (`kuvo_work::queue::github::account_facts`; PROTOCOL.md, `sign-in.accounts.state`): the stand-in
 /// answers what a box would for its made-up accounts, held to the same cases
 /// (`Vectors/sign-in.json`, `states`). `offered`: its ways in; `ended`: its saved sign-in the box
 /// saw end.

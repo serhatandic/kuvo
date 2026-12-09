@@ -5,6 +5,7 @@
 
 use std::hash::{Hash, Hasher};
 
+use kuvo_protocol::approval::{ACTIONS as WHEN, EFFECTS, engine_default};
 use serde_json::{Value, json};
 
 use super::Settings;
@@ -13,24 +14,8 @@ const OWN_CLOCK: &str = "own-clock";
 /// What Advanced's Copy Diagnostics copies here.
 pub const DIAGNOSTICS: &str = "Kuvo Code 1.4.0\nMac · macos aarch64\nBox: Rust, 212 features\nEngine: running\nSetup: the main computer of 3";
 const ZONES: &[&str] = &["America/Los_Angeles", "America/New_York", "America/Sao_Paulo", "Europe/London", "Europe/Berlin", "Europe/Istanbul", "Asia/Dubai", "Asia/Kolkata", "Asia/Tokyo", "Australia/Sydney", "UTC"];
-const WHEN: &[(&str, &str, Option<&str>)] = &[
-    ("edit", "Edit files", Some("Changing, creating or deleting files. Plan mode doesn’t, by default.")),
-    ("shell", "Run commands", Some("In the terminal.")),
-    ("read", "Read files", Some("Files ending in .env ask first unless you allow this.")),
-    ("external_directory", "Work outside the project", Some("In folders that aren’t the project’s.")),
-    ("webfetch", "Open web pages", None),
-    ("websearch", "Search the web", None),
-    ("subagent", "Hand work to subagents", None),
-    ("skill", "Use skills", None),
-];
-const EFFECTS: &[(&str, &str)] = &[("allow", "Allow"), ("ask", "Ask First"), ("deny", "Don’t Allow")];
-
 fn zone_title(zone: &str) -> String {
     zone.replace('_', " ").replace('/', " › ")
-}
-
-fn engine_default(action: &str) -> &'static str {
-    if action == "external_directory" { "ask" } else { "allow" }
 }
 
 /// A row with its revision: a hash of what it is and whether it can be changed, never its words.
@@ -347,27 +332,10 @@ impl Settings {
         let approval = &self.approval;
         // The mode new sessions start in, picked here or in a conversation's mode menu (Full
         // Access offered once it's confirmed in one).
-        let full = approval["fullAccess"] == json!(true);
-        let mode = match approval["default"].as_str() {
-            Some("acceptEdits") => "acceptEdits",
-            Some("fullAccess") if full => "fullAccess",
-            _ => "askFirst",
-        };
-        let mut modes = vec![json!({ "id": "askFirst", "title": "Ask First" }), json!({ "id": "acceptEdits", "title": "Accept Edits" })];
-        if full {
-            modes.push(json!({ "id": "fullAccess", "title": "Full Access" }));
-        }
-        let line = if full { "Picking another in a conversation’s mode menu changes it too." } else { "Picking another in a conversation’s mode menu changes it too. Full Access is offered once you’ve confirmed it in one." };
-        let mut rows = vec![row(json!({ "id": "default-mode", "title": "New sessions start in", "line": line, "kind": "choice", "value": mode, "choices": modes, "can": true }))];
-        for (side, words) in [("engine", "the engine"), ("agents", "the coding agents")] {
-            let held = &approval["auto"][side]["held"];
-            if held.is_object() {
-                rows.push(row(json!({ "id": format!("auto-held-{side}"), "title": format!("Auto, for {words}"), "line": held["why"].as_str().or(held["reason"].as_str()).unwrap_or_default(), "tone": "warning", "kind": "status", "value": "Held" })));
-            }
-        }
-        if let Some(other) = approval["otherComputers"].as_bool() {
-            rows.push(row(json!({ "id": "other-computers", "title": "Let your other computers start work here", "line": format!("Their bots and agents can start sessions on {name}."), "kind": "switch", "value": other, "can": true })));
-        }
+        let rows = vec![
+            row(kuvo_protocol::approval::default_mode_row(approval.full_access, Some(&approval.default))),
+            row(json!({ "id": "other-computers", "title": "Let your other computers start work here", "line": format!("Their bots and agents can start sessions on {name}."), "kind": "switch", "value": approval.other_computers, "can": true })),
+        ];
         let when: Vec<Value> = WHEN
             .iter()
             .map(|(id, title, line)| {
@@ -387,9 +355,9 @@ impl Settings {
         json!({ "id": "permissions", "title": "Permissions",
             "groups": [
                 { "id": "approval", "title": "Approval", "rows": rows },
-                { "id": "when", "title": "When the Agent Wants To", "note": "For every session and mode. Don’t Allow holds even in Full Access. Codex, Cursor, Grok and Antigravity may read files without asking.", "rows": when },
+                { "id": "when", "title": "When the Agent Wants To", "note": kuvo_protocol::approval::ACTIONS_NOTE, "rows": when },
             ],
-            "notes": [{ "words": "Rules for particular commands or files, approvals saved with Always, and blocks aren’t on this page yet.", "tone": "quiet" }] })
+            "notes": [{ "words": kuvo_protocol::approval::NOT_ON_THE_PAGE, "tone": "quiet" }] })
     }
 
     fn browser_page(&self) -> Value {
@@ -432,7 +400,7 @@ impl Settings {
                 if !fits_choice() {
                     return Some(refused(400, "Pick one of its choices."));
                 }
-                self.approval["default"] = value.clone();
+                self.approval.default = value.as_str().unwrap_or(kuvo_protocol::approval::FIRST).to_owned();
             }
             ("instructions", "instructions") => match value.as_str() {
                 Some(text) if text.trim().chars().count() <= 20_000 => self.instructions = text.trim().to_owned(),
@@ -440,7 +408,7 @@ impl Settings {
                 None => return Some(refused(400, "Give them as text.")),
             },
             ("permissions", "other-computers") => match value.as_bool() {
-                Some(allowed) => self.approval["otherComputers"] = json!(allowed),
+                Some(allowed) => self.approval.other_computers = allowed,
                 None => return Some(refused(400, "A switch is on or off.")),
             },
             ("permissions", when) if when.starts_with("when-") => {

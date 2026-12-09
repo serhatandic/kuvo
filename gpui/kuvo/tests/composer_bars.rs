@@ -91,11 +91,12 @@ fn running(stand_in: &StandIn) {
 #[gpui::test]
 fn picking_a_mode_sets_it_on_the_box_and_the_chip_says_the_boxs_answer(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_approvals(true, None);
+    stand_in.set_full_access(true);
     let (workspace, cx) = conversation(cx, &stand_in, "ses_signup");
-    assert_eq!(mode_label(&workspace, cx).as_deref(), Some("Auto"), "this computer's default, as its box says");
+    assert_eq!(mode_label(&workspace, cx).as_deref(), Some("Ask First"), "this computer's default, as its box says");
     permissions(cx);
     assert!(shown(cx, "model-permission-askFirst") && shown(cx, "model-permission-acceptEdits") && shown(cx, "model-permission-fullAccess"));
+    assert!(!shown(cx, "model-permission-auto"), "only the modes the box offers");
     click(cx, "model-permission-acceptEdits");
     assert_eq!(stand_in.approval_of("ses_signup").as_deref(), Some("acceptEdits"));
     assert_eq!(mode_label(&workspace, cx).as_deref(), Some("Accept Edits"));
@@ -111,7 +112,7 @@ fn full_access_asks_once_on_this_computer_and_cancel_leaves_everything_as_it_was
     assert_eq!((stand_in.full_access(), stand_in.approval_of("ses_signup")), (false, None), "nothing changed on the box yet");
     click(cx, "full-access-cancel");
     assert!(!shown(cx, "full-access-question"));
-    assert_eq!((stand_in.full_access(), mode_label(&workspace, cx).as_deref()), (false, Some("Auto")));
+    assert_eq!((stand_in.full_access(), mode_label(&workspace, cx).as_deref()), (false, Some("Ask First")));
 
     permissions(cx);
     click(cx, "model-permission-fullAccess");
@@ -131,7 +132,7 @@ fn full_access_asks_once_on_this_computer_and_cancel_leaves_everything_as_it_was
 #[gpui::test]
 fn a_new_session_starts_in_a_worktree_and_in_the_mode_picked(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_approvals(true, None);
+    stand_in.set_full_access(true);
     let (workspace, cx) = open(cx, stand_in.clone());
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.new_session(None, window, cx);
