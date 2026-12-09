@@ -92,6 +92,9 @@ pub struct Readers {
     isolated: bool,
     cursor: Arc<Mutex<BTreeMap<String, Arc<Mutex<CursorSignIn>>>>>,
     antigravity: Arc<Mutex<BTreeMap<String, Arc<Mutex<GoogleSignIn>>>>>,
+    /// The coding agents here, once they're up: an agent that says its usage only while it runs
+    /// (Antigravity) is opened for a ↻ (`Agent::open_for_usage`).
+    agents: Arc<std::sync::OnceLock<kuvo_agents::resident::ResidentAgents>>,
 }
 #[derive(Clone, Default)]
 struct CursorSignIn {
@@ -310,7 +313,70 @@ impl Readers {
             isolated,
             cursor: Default::default(),
             antigravity: Default::default(),
+            agents: Default::default(),
         })
+    }
+    /// The coding agents a ↻ may open to read what they say only while they run.
+    pub fn use_agents(&self, agents: kuvo_agents::resident::ResidentAgents) {
+        let _ = self.agents.set(agents);
+    }
+    /// Antigravity's usage on a ↻ where `agy` isn't running: `agy` opened with a conversation and
+    /// nothing sent, its own server read as it comes up, then closed, its conversation removed.
+    async fn google_read_opened(
+        &self,
+        record: &AgentAccount,
+        account: &Account,
+        credential: Option<&Google>,
+        profile: &Path,
+        at: u64,
+    ) -> Result<Plan, Problem> {
+        let agent = self.agents.get().and_then(|agents| {
+            agents.roster().find(&record.provider()).map(|entry| entry.agent.clone())
+        });
+        let open = || async move {
+            match agent {
+                Some(agent) => agent.open_for_usage().await,
+                None => Ok(None),
+            }
+        };
+        self.google_read_opening(open, account, credential, profile, at).await
+    }
+    /// `google_read_opened`, `open` opening agy where nothing runs to read.
+    async fn google_read_opening<F, Fut>(
+        &self,
+        open: F,
+        account: &Account,
+        credential: Option<&Google>,
+        profile: &Path,
+        at: u64,
+    ) -> Result<Plan, Problem>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = std::io::Result<Option<kuvo_agents::roster::UsageOpen>>>,
+    {
+        let first = self.google_read(account, credential, profile, at).await;
+        if !matches!(&first, Err(problem) if problem.reason == Some(ProblemReason::NoSource)) {
+            return first;
+        }
+        let opened = match open().await {
+            Ok(Some(opened)) => opened,
+            Ok(None) => return first,
+            Err(error) => {
+                eprintln!("Couldn't open Antigravity to read its usage: {error}");
+                return first;
+            }
+        };
+        // (Its server comes up as the conversation opens: looked for a little while.)
+        let mut read = first;
+        for _ in 0..40 {
+            read = self.google_read(account, credential, profile, now()).await;
+            if !matches!(&read, Err(problem) if problem.reason == Some(ProblemReason::NoSource)) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        opened.close().await;
+        read
     }
     /// Antigravity's account is read in production; an isolated test only
     /// reads its own loopback stand-in.
@@ -645,6 +711,13 @@ impl Readers {
                     } else {
                         self.cursor_read(&source.account, key, at).await
                     }
+                }
+                Credential::Antigravity {
+                    credential,
+                    profile,
+                } if explicit => {
+                    self.google_read_opened(&source.record, &source.account, credential.as_ref(), profile, at)
+                        .await
                 }
                 Credential::Antigravity {
                     credential,

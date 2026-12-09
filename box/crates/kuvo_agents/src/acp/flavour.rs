@@ -129,6 +129,10 @@ pub(crate) trait Flavour: Send + Sync + 'static {
     // Its account: never starts a session's process.
 
     fn probe(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>>;
+    /// Opened, without a prompt, only so its usage can be read (`Agent::open_for_usage`).
+    fn open_for_usage(&self) -> AdapterCall<'_, Option<crate::roster::UsageOpen>> {
+        Box::pin(async { Ok(None) })
+    }
     /// Its models, as last listed: never by starting it.
     fn models(&self, refresh: bool) -> AdapterCall<'_, Models>;
     fn sign_in(&self, request: Request) -> AdapterCall<'_, std::sync::Arc<dyn Attempt>>;

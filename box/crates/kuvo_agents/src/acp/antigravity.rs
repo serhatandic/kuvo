@@ -482,20 +482,76 @@ impl Antigravity {
 
     /// A session made only to check the sign-in leaves nothing behind.
     fn remove_session_files(&self, session: &str) {
-        let plain = !session.is_empty()
-            && session.len() <= 128
-            && session
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-        if !plain {
-            return;
+        remove_session_files(&self.acp_folder(), session);
+    }
+
+    /// `agy` with a conversation open and nothing sent, so its own quota server runs while Kuvo
+    /// reads it (#5305); closing it ends `agy` and removes that conversation. Only for a sign-in
+    /// of `agy`'s here, never Google's earlier agent.
+    async fn open_for_usage(&self) -> io::Result<Option<crate::roster::UsageOpen>> {
+        if self.runtime() != Runtime::Agy || self.agy_sign_in().is_none() {
+            return Ok(None);
         }
+        let launch = self.launch_for(Runtime::Agy)?;
+        let temporary = launch.temporary.clone();
+        let cwd = launch.start.cwd.clone().unwrap_or_default();
+        let forget = |temporary: &Option<PathBuf>| {
+            if let Some(temporary) = temporary {
+                let _ = std::fs::remove_dir_all(temporary);
+            }
+        };
+        let controller = match Directory::for_home(&self.home).start(&self.holder, launch.start).await {
+            Ok(controller) => controller,
+            Err(error) => {
+                forget(&temporary);
+                return Err(error);
+            }
+        };
+        let (rpc, incoming) = Rpc::over(
+            controller,
+            Options {
+                framing: Framing::JsonRpc2,
+                first_id: 1,
+                // (Signed out: it asks for a sign-in nobody answers, and the wait below ends.)
+                filter: Some(Box::new(|line: &str| !asks_sign_in(line))),
+            },
+        );
+        let wait = Some(Duration::from_secs(45));
+        let opened = async {
+            rpc.request("initialize", Some(initialize(true, None)), wait).await?;
+            rpc.request("session/new", Some(json!({"cwd": cwd, "mcpServers": []})), wait).await
+        }
+        .await;
+        let session = opened
+            .as_ref()
+            .ok()
+            .and_then(|setup| setup["sessionId"].as_str())
+            .map(str::to_owned);
         let acp = self.acp_folder();
-        for suffix in [".db", ".db-wal", ".db-shm", ".db-journal", ".meta"] {
-            let _ =
-                std::fs::remove_file(acp.join("conversations").join(format!("{session}{suffix}")));
+        let close = async move {
+            if let Some(session) = &session {
+                let _ = rpc
+                    .request("session/close", Some(json!({"sessionId": session})), Some(Duration::from_secs(10)))
+                    .await;
+            }
+            rpc.stop().await;
+            // (Its files go once it's gone, so it can't write them again as it ends.)
+            if !rpc.ended(Duration::from_secs(10)).await {
+                eprintln!("Antigravity, opened to read its usage, didn't end in time.");
+            }
+            drop(incoming);
+            if let Some(session) = &session {
+                remove_session_files(&acp, session);
+            }
+            forget(&temporary);
+        };
+        match opened {
+            Ok(_) => Ok(Some(crate::roster::UsageOpen::new(Box::pin(close)))),
+            Err(failure) => {
+                close.await;
+                Err(io::Error::from(failure))
+            }
         }
-        let _ = std::fs::remove_dir_all(acp.join("brain").join(session));
     }
 
     fn sign_in_options(&self, holder_check: Arc<Self>) -> io::Result<sign_in::Options> {
@@ -686,6 +742,23 @@ fn model_name(name: &str) -> String {
     }
 }
 
+/// What a conversation `session` keeps in `acp` (its `antigravity-acp` folder): its files and its
+/// own folder, removed where it was opened only to check something.
+fn remove_session_files(acp: &Path, session: &str) {
+    let plain = !session.is_empty()
+        && session.len() <= 128
+        && session
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if !plain {
+        return;
+    }
+    for suffix in [".db", ".db-wal", ".db-shm", ".db-journal", ".meta"] {
+        let _ = std::fs::remove_file(acp.join("conversations").join(format!("{session}{suffix}")));
+    }
+    let _ = std::fs::remove_dir_all(acp.join("brain").join(session));
+}
+
 /// Its whole answer is "Usage Limit Reached. You have reached your current quota for this period.
 /// Your limit will reset in 6 days, 19 hours.": the plan's limit.
 fn limit_reply(text: &str) -> bool {
@@ -717,6 +790,10 @@ fn limit_reply(text: &str) -> bool {
 impl Flavour for Antigravity {
     fn kind(&self) -> AgentKind {
         AgentKind::Antigravity
+    }
+
+    fn open_for_usage(&self) -> AdapterCall<'_, Option<crate::roster::UsageOpen>> {
+        Box::pin(Antigravity::open_for_usage(self))
     }
 
     fn name(&self) -> &'static str {

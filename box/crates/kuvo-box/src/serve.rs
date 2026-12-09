@@ -426,6 +426,9 @@ pub async fn run(
         agents::rows::register(home.to_owned(), rows, Some(runs.clone()), sessions.clone(), peers.reader(), &mut routes);
         agent_reads = Some(inventory.clone());
         agent_turns = Some((runs, accounts.feed().clone()));
+        if let Some(readers) = &standalone_plans {
+            readers.use_agents(accounts.clone());
+        }
         engine
             .with_agent_model_source(Arc::new(agents::Models {
                 runtime,
