@@ -319,7 +319,7 @@ fn an_unread_duplicate_cannot_hide_a_failed_sign_in() {
         ),
         (
             ProblemReason::NoSource,
-            "Antigravity's usage isn't readable on this computer yet.",
+            "Antigravity's usage is read only while it runs.",
         ),
     ] {
         let m = member(

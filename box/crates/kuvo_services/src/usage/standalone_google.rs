@@ -414,7 +414,7 @@ impl Readers {
         let Some(credential) = credential else {
             return Err(Problem::failed(
                 ProblemReason::NoSource,
-                "Antigravity's usage isn't readable on this computer yet.",
+                "Antigravity's usage is read only while it runs.",
             ));
         };
         let mut access = self.google_access(state, credential, id, at, false).await?;

@@ -289,6 +289,11 @@ pub fn describe(name: &str, given: &Value, now: u64, zone: Option<&str>) -> Stri
             lines.push("  - none read yet".into());
         }
         if let Some(problem) = row.problem {
+            if problem.reason == Some(super::plan_facts::ProblemReason::NoSource) {
+                // (Nothing to ask just now: not a failure, and the windows say when they were read.)
+                lines.push(format!("  - {}", problem.message));
+                continue;
+            }
             let next = problem
                 .until
                 .filter(|at| *at > now)

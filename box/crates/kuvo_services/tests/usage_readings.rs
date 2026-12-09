@@ -577,3 +577,188 @@ async fn a_new_team_quota_answer_withdraws_an_old_personal_grok_ring_on_another_
         .unwrap();
     assert_eq!(service.answer(at)["data"]["rows"], serde_json::json!([]));
 }
+
+/// A usage service on a scratch home, as a computer named Mini runs it.
+async fn mini_service(
+    home: &std::path::Path,
+) -> (kuvo_services::usage::limits::Service, kuvo_setup::SetupRuntime) {
+    use kuvo_services::usage::{limits::Service, settings};
+    let setup = kuvo_setup::SetupRuntime::prepare(home, "Fixture".into(), false, None)
+        .await
+        .unwrap()
+        .start(None)
+        .unwrap();
+    let service = Service::new(
+        home.to_owned(),
+        settings::Service::new(home.to_owned(), setup.handle()),
+        Default::default(),
+        "Mini".into(),
+        "mini".into(),
+    );
+    (service, setup)
+}
+
+fn antigravity_window(id: &str, name: &str, minutes: u32, used: f64, at: u64) -> Window {
+    Window {
+        id: id.into(),
+        name: Some(name.into()),
+        minutes: Some(minutes),
+        resets_at: Some(at + 3 * 24 * 60 * MIN),
+        ..reading(at, used, RESET)
+    }
+}
+
+/// #5770: Antigravity is read from agy's own local server, which runs only while agy works. A
+/// reading it took stays current for its ten minutes, in its level's colour, even once the reader
+/// finds nothing to read; then it greys, saying why, and never "isn't readable" beside a current one.
+#[tokio::test]
+async fn a_reading_taken_while_antigravity_ran_stays_current_for_its_ten_minutes() {
+    use kuvo_services::usage::{
+        limits::{Account, Provider},
+        plan_facts::{Facts, Problem, ProblemReason},
+    };
+    let home = tempfile::tempdir().unwrap();
+    let (service, _setup) = mini_service(home.path()).await;
+    let account = Account {
+        provider: "antigravity".into(),
+        service: Provider::Antigravity,
+        account: Some("default".into()),
+        label: None,
+        identity: None,
+        sign_in: "fixture".into(),
+        login: None,
+        notice_card: None,
+    };
+    let read = START + 2 * MIN;
+    service.confirm_standalone_accounts(std::slice::from_ref(&account), &Default::default(), read);
+    service
+        .observe_confirmed_facts(
+            account.clone(),
+            vec![
+                antigravity_window("gemini-weekly", "Gemini · Weekly", 10080, 0.9, read),
+                antigravity_window("3p-weekly", "Claude and GPT · Weekly", 10080, 0.1, read),
+            ],
+            Facts { checked: Some(read), ..Default::default() },
+            read,
+            read,
+        )
+        .unwrap();
+    // Five minutes on, agy has stopped: the reader has nothing to ask.
+    let after = read + 5 * MIN;
+    service
+        .observe_confirmed_facts(
+            account,
+            vec![],
+            Facts {
+                checked: Some(after),
+                problem: Some(Problem::failed(
+                    ProblemReason::NoSource,
+                    "Antigravity's usage is read only while it runs.",
+                )),
+                ..Default::default()
+            },
+            after,
+            after,
+        )
+        .unwrap();
+    let row = |at: u64| {
+        let answer = service.answer(at);
+        answer["data"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["provider"] == "antigravity")
+            .cloned()
+            .unwrap_or_else(|| panic!("no Antigravity row: {answer}"))
+    };
+    let current = row(read + 7 * MIN);
+    let card = &current["card"];
+    assert!(card.get("stale").is_none(), "{card}");
+    assert!(card.get("asOf").is_none(), "{card}");
+    assert!(card.get("note").is_none(), "{card}");
+    assert_eq!(card["updated"][0]["at"], read, "{card}");
+    assert!(card["lines"].as_array().unwrap().iter().all(|l| l.get("stale").is_none()), "{card}");
+    assert!(
+        current["usage"]["meters"].as_array().unwrap().iter().all(|m| m["state"] == "fresh"),
+        "{}",
+        current["usage"]
+    );
+    let gemini = current["usage"]["meters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["window"] == "gemini-weekly")
+        .unwrap();
+    assert_eq!(gemini["level"], "over");
+    assert_eq!(gemini["freshUntil"], read + 10 * MIN);
+    for ring in current["rings"].as_object().unwrap().values() {
+        assert_eq!(ring["state"], "fresh", "{ring}");
+    }
+    assert!(!current.to_string().contains("isn't readable"));
+    // (What an agent's plan_limits tool says: when it was read, and why it isn't read again now.)
+    let words = service.describe_at(Some("UTC"), read + 7 * MIN);
+    assert!(words.contains("Gemini · Weekly: 90% used"), "{words}");
+    assert!(words.contains("as of 7m ago"), "{words}");
+    assert!(words.contains("  - Antigravity's usage is read only while it runs."), "{words}");
+    assert!(!words.contains("Not read just now"), "{words}");
+
+    let old = row(read + 10 * MIN);
+    let card = &old["card"];
+    assert_eq!(card["stale"], true, "{card}");
+    assert_eq!(card["asOf"][0]["at"], read, "{card}");
+    assert_eq!(card["note"], "Antigravity's usage is read only while it runs.", "{card}");
+    assert!(old["usage"]["meters"].as_array().unwrap().iter().all(|m| m["state"] == "stale"));
+}
+
+/// A turn's own reading isn't the reader's: a reader that failed after it doesn't age it.
+#[tokio::test]
+async fn a_turns_reading_stays_current_when_the_reader_fails_after_it() {
+    use kuvo_services::usage::{
+        limits::{Account, Provider},
+        plan_facts::{Facts, Problem, ProblemReason},
+    };
+    let home = tempfile::tempdir().unwrap();
+    let (service, _setup) = mini_service(home.path()).await;
+    let account = Account {
+        provider: "grok-cli".into(),
+        service: Provider::Grok,
+        account: Some("default".into()),
+        label: None,
+        identity: Some("abcdefabcdefabcd".into()),
+        sign_in: "fixture".into(),
+        login: None,
+        notice_card: None,
+    };
+    let read = START + 2 * MIN;
+    service.confirm_standalone_accounts(std::slice::from_ref(&account), &Default::default(), read);
+    service
+        .observe(
+            account.clone(),
+            vec![Window { source: Source::Turn, ..reading(read, 0.75, RESET) }],
+            read,
+        )
+        .unwrap();
+    let after = read + MIN;
+    service
+        .observe_confirmed_facts(
+            account,
+            vec![],
+            Facts {
+                checked: Some(after),
+                problem: Some(Problem::failed(
+                    ProblemReason::Connection,
+                    "Couldn't reach Grok's usage reader.",
+                )),
+                ..Default::default()
+            },
+            after,
+            after,
+        )
+        .unwrap();
+    let answer = service.answer(read + 7 * MIN);
+    let row = &answer["data"]["rows"][0];
+    assert_eq!(row["usage"]["meters"][0]["state"], "fresh", "{row}");
+    assert!(row["card"].get("stale").is_none(), "{row}");
+    let answer = service.answer(read + 10 * MIN);
+    assert_eq!(answer["data"]["rows"][0]["usage"]["meters"][0]["state"], "stale");
+}

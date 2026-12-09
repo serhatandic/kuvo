@@ -722,7 +722,10 @@ impl Service {
             .map(|(entry, id)| (entry.account.clone(), id.clone()))
     }
     pub fn describe(&self, zone: Option<&str>) -> String {
-        let now = now();
+        self.describe_at(zone, now())
+    }
+    /// What `describe` says at `now`.
+    pub fn describe_at(&self, zone: Option<&str>, now: u64) -> String {
         let answer = self.answer(now);
         super::plan_tool_words::describe(&self.name, &answer["data"]["rows"], now, zone)
     }
