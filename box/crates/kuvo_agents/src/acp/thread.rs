@@ -2404,6 +2404,11 @@ impl Actor {
                 .await?;
         }
         let mut events = active.projection.end(&cx);
+        if active.compact && matches!(outcome, Outcome::Succeeded) && !active.stopping {
+            // (What it said it held was the conversation before: how full it is now is said with
+            // the next message.)
+            events.push(TurnEvent::ContextCleared);
+        }
         if let Some(title) = self.own_title(&active.process).await {
             events.push(TurnEvent::Titled(title));
         }

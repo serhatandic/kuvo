@@ -649,6 +649,9 @@ describe("Summarizing an Antigravity conversation", () => {
       let rows = await acp.idles(id, 2);
       assertMatch(rows.filter((row) => row.type === "compaction").at(-1), { status: "completed" });
       assert.equal(idles(rows).at(-1).outcome, "succeeded");
+      // (How full it is after isn't known until the next message: not the size before.)
+      const after = await request(acp.listener, "GET", `kuvo/agents/api/session/${id}`, undefined, headers);
+      assert.equal(after.json?.data?.context?.used, undefined, after.text);
 
       // A turn that ends past 400k: summarized before the next message, which goes on after it.
       acp.script("A long one", [usage(450000), words("Long done.")]);
