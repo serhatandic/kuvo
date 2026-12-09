@@ -7,6 +7,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Settings' buttons are larger and easier to read, and say where they lead: › opens a page under this one, ↗ goes somewhere else. One that removes something is red, and one that can't be used fades only its words and outline. The labels are shorter where the row already names the thing ("Delete…", "Remove…", "Remove Kuvo…", "Copy"). Every card in Settings now sits under a heading, and an empty list says so in its own row.
+- In Settings › Vault, the integration tokens line is the last row of Items, and Pause Agents' Use is under its own heading, Agents' Access.
+- Settings › Appearance › Show in Sidebar shows each area's icon from the left sidebar beside its name.
 - Antigravity runs only on Google's agy now. An Antigravity account still on Google's earlier agent is signed out at this update, and Kuvo removes its copy of that agent; sign in again in Settings › Accounts (Kuvo installs agy there if it's missing). Its conversations go on with agy at your next message. Your own Antigravity app and `~/.gemini` aren't touched.
 - One Antigravity account signed in on several computers shows as one row in Usage, with each limit from its newest reading, instead of a row per computer.
 - On a usage card, limits of one group are listed under its name ("Claude and GPT", then "5-hour" and "Weekly"), so their names are never cut to look alike.
