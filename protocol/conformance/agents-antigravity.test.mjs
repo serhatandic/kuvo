@@ -560,6 +560,49 @@ describe("A command Antigravity leaves running", () => {
   });
 });
 
+describe("A bot on Antigravity", () => {
+  // (Bots and the sessions they start were only ever run on Claude Code, Codex and OpenCode.)
+  test("starts a session through Kuvo's tools, lists and reads it, and is woken with its report", { timeout: 120000 }, async () => {
+    await withAgy({}, async (acp) => {
+      const kuvo = (call, name, args) => [
+        { update: { sessionUpdate: "tool_call", toolCallId: call, status: "in_progress", name: `mcp_kuvo_${name}`, kind: "other", title: `Run mcp_kuvo_${name}`, rawInput: { ...args, toolSummary: name } } },
+        { mcp: { name, arguments: args } },
+        { update: { sessionUpdate: "tool_call_update", toolCallId: call, status: "completed", content: [{ type: "content", content: { type: "text", text: "(said)" } }] } },
+      ];
+      const made = await request(acp.listener, "POST", "kuvo/bots", { name: "Lead", model: { providerID: provider, id: "acp-test" }, request: "agy-lead-request" }, headers, 45000);
+      assert.equal(made.status, 201, made.text);
+      const bot = made.json.bot;
+      await acp.idles(bot.session, 1, "The bot never greeted you.");
+      acp.script("Write the parser", [words("Report: parser done.")]);
+      acp.script("go lead", [
+        ...kuvo("start", "start_session", { task: "Write the parser", title: "Parser", chat: true, wake: "both", model: { providerID: provider, id: "acp-test" } }),
+        ...kuvo("list", "list_sessions", {}),
+        ...kuvo("read", "read_conversation", { of: "Parser" }),
+        words("Started it."),
+      ]);
+      await acp.prompt(bot.session, "go lead");
+      await acp.idles(bot.session, 2);
+      const said = (name) => acp.heard().find((line) => line.mcp?.name === name)?.mcp;
+      const started = said("start_session");
+      assert.equal(started?.isError, false, JSON.stringify(started));
+      const child = /\(address (ses_\w+)\)/.exec(started.text)?.[1];
+      assert.ok(child, started.text);
+      assert.equal(said("list_sessions")?.isError, false, JSON.stringify(said("list_sessions")));
+      assert.match(said("list_sessions").text, /Parser/);
+      assert.equal(said("read_conversation")?.isError, false, JSON.stringify(said("read_conversation")));
+      // Its report reaches the bot, which agy is prompted with.
+      const native = acp.sent("session/prompt").find((message) => message.params.prompt[0].text.includes("go lead")).params.sessionId;
+      await until(() => acp.sent("session/prompt").some((message) => message.params.sessionId === native
+        && message.params.prompt[0].text.includes("[Session finished]") && message.params.prompt[0].text.includes(`(address ${child})`)
+        && message.params.prompt[0].text.includes("Report: parser done.")),
+      () => `The bot never heard the report: ${JSON.stringify(acp.sent("session/prompt").map((message) => [message.params.sessionId, message.params.prompt[0].text.slice(-300)]))}`, 30000);
+    }, (acp) => {
+      write(path.join(acp.home, "bin", "bot-words.json"), fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url)));
+      write(path.join(acp.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
+    });
+  });
+});
+
 describe("What an Antigravity turn used", () => {
   // (Each step was saved as having read the whole conversation anew, at full price: agy's own
   // account, in each prompt's answer, splits what was cached from what was read, and adds output.)
