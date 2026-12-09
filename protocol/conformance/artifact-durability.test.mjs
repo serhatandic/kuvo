@@ -136,9 +136,10 @@ test("a large Outputs journal replays before the resident trial deadline", { tim
   const record = await child.ready();
   const ready = await request(record, "GET", "kuvo/info", undefined, headers, 60000);
   assert.equal(ready.status, 200, ready.text);
-  assert.ok(performance.now() - began < 60000, "Replay must leave time to confirm the trial.");
-  const output = await request(record, "GET", "kuvo/artifacts/" + id, undefined, headers);
+  // (The box answers while it still replays: what needs the history waits for it, whole.)
+  const output = await request(record, "GET", "kuvo/artifacts/" + id, undefined, headers, 60000);
   assert.equal(output.status, 200, output.text);
+  assert.ok(performance.now() - began < 60000, "Replay must leave time to confirm the trial.");
   assert.equal(output.json.versions.length, 5905);
   assert.equal(output.json.versions[0].n, 1);
   assert.equal(output.json.versions[0].edits, 2); // a later interleaved entry replaces it
