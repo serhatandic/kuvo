@@ -56,7 +56,7 @@ binary 20 MB stripped.
 | Agent | How the box drives it |
 |---|---|
 | Codex | `codex app-server`, JSON-RPC on stdio. |
-| Grok, Antigravity | ACP on stdio through one shared ACP client (several sessions per process under one holder). Grok adds `_x.ai/*` ext methods. Antigravity runs `agy acp`, with the legacy `agy_acp_server.par` launch kept for existing sign-ins and held sessions until a valid legacy profile works with `agy acp`. |
+| Grok, Antigravity | ACP on stdio through one shared ACP client (several sessions per process under one holder). Grok adds `_x.ai/*` ext methods. Antigravity runs `agy acp` only. |
 | Claude Code | The user's Claude CLI over stream-json and its control protocol, directly (no SDK sidecar). |
 | Cursor | The pinned `@cursor/sdk` in a small pinned Bun sidecar under a holder, installed on first use (the headless CLI's stream lacks what Kuvo consumes). The only SDK sidecar. |
 | OpenCode | Its own server (`opencode serve`), one process per computer, started only when needed ([design](opencode-agent.md)). Opening the app starts none. |
