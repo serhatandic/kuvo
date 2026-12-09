@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::Settings;
 
 const OWN_CLOCK: &str = "own-clock";
-/// What Advanced's Copy Diagnostics copies here.
+/// What Advanced's Diagnostics row copies here.
 pub const DIAGNOSTICS: &str = "Kuvo Code 1.4.0\nMac · macos aarch64\nBox: Rust, 212 features\nEngine: running\nSetup: the main computer of 3";
 const ZONES: &[&str] = &["America/Los_Angeles", "America/New_York", "America/Sao_Paulo", "Europe/London", "Europe/Berlin", "Europe/Istanbul", "Asia/Dubai", "Asia/Kolkata", "Asia/Tokyo", "Australia/Sydney", "UTC"];
 fn zone_title(zone: &str) -> String {
@@ -218,7 +218,7 @@ impl Settings {
             devices["confirm"] = json!({ "title": "Stop letting your devices connect?", "body": format!("Kuvo Code on your other computers can’t reach {place} until you turn this on again."), "button": "Turn Off" });
         }
         rows.push(row(devices));
-        let mut groups = vec![json!({ "id": "computer", "rows": rows })];
+        let mut groups = vec![json!({ "id": "computer", "title": "Kuvo", "rows": rows })];
         // (As a Mac's box keeps its Mac awake while agents work.)
         if here {
             let line = if at.working { "Awake now: agents are at work. The display can still sleep." } else { "Only while agents work. The display can still sleep." };
@@ -290,16 +290,16 @@ impl Settings {
     fn advanced_page(name: &str, here: bool, rented: bool) -> Value {
         let opens = |id: &str, title: &str, address: &str| if here { json!({ "id": id, "title": title, "opens": address }) } else { json!({ "id": id, "title": title, "can": { "why": format!("Open it on {name} itself.") } }) };
         json!({ "id": "advanced", "title": "Advanced", "groups": [
-            { "id": "files", "rows": [
+            { "id": "files", "title": "Files", "rows": [
                 row(json!({ "id": "logs-folder", "title": "Logs", "line": "~/.kuvo-code/run", "kind": "actions", "actions": [opens("show", "Show Logs", "file:///Users/sam/.kuvo-code/run/")] })),
             ] },
             { "id": "diagnostics", "title": "When Something’s Wrong", "rows": [row(json!({ "id": "diagnostics", "title": "Diagnostics", "line": "Versions and what runs here, to send with a problem you report. Never your names, files or sessions.", "kind": "actions",
-                "actions": [{ "id": "copy", "title": "Copy Diagnostics", "copies": DIAGNOSTICS }] }))] },
+                "actions": [{ "id": "copy", "title": "Copy", "copies": DIAGNOSTICS }] }))] },
             { "id": "reset", "title": "Reset", "rows": [row(json!({ "id": "reset", "title": "Reset to defaults", "line": "What these pages keep for this Mac alone goes back to how it starts.", "kind": "actions",
                 "actions": [{ "id": "reset", "title": "Reset to Defaults…", "style": "destructive", "confirm": { "title": "Reset this Mac’s settings to their defaults?", "body": "New sessions’ agent, thinking and mode, when conversations are summarized, Clean Up’s age and whether coding agents update themselves go back to how they start. Your sessions, sign-ins, keys, projects, worktrees and what’s the same on all your computers stay.", "button": "Reset" } }] }))] },
             if rented { json!({ "id": "cancel-sandbox", "title": "Sandbox", "rows": [row(json!({ "id": "cancel-sandbox", "title": "Cancel Sandbox…", "line": "It keeps working until the end of what you paid for, then it and everything on it are deleted. You can export its data first.", "kind": "actions",
                 "actions": [{ "id": "cancel-sandbox", "title": "Cancel Sandbox…", "style": "destructive", "sheet": "cancel-sandbox" }] }))] }) } else { json!({ "id": "remove-kuvo", "title": "Remove Kuvo", "rows": [row(json!({ "id": "remove-kuvo", "title": format!("Take Kuvo off {}", if here { super::super::NAME } else { name }), "line": "Keep its data for a reinstall, or erase it all. Your project folders and your own coding agents are never touched.", "kind": "actions",
-                "actions": [{ "id": "remove-kuvo", "title": format!("Remove Kuvo from {}…", if here { super::super::NAME } else { name }), "style": "destructive", "sheet": "remove-kuvo" }] }))] }) },
+                "actions": [{ "id": "remove-kuvo", "title": "Remove Kuvo…", "style": "destructive", "sheet": "remove-kuvo" }] }))] }) },
         ] })
     }
 
@@ -367,7 +367,7 @@ impl Settings {
             .map(|never| never.iter().filter_map(Value::as_str).map(|host| row(json!({ "id": format!("never-{host}"), "title": host, "kind": "actions", "actions": [{ "id": "offer-again", "title": "Offer Again" }] }))).collect())
             .unwrap_or_default();
         json!({ "id": "browser", "title": "Browser", "groups": [
-            { "id": "browser", "rows": [
+            { "id": "browser", "title": "Browsing", "rows": [
                 row(json!({ "id": "search-engine", "title": "Search engine", "line": "For anything typed in the address field that isn’t an address.", "kind": "choice", "value": settings["searchEngine"], "choices": settings["searchEngines"], "can": true })),
                 row(json!({ "id": "tidies", "title": "Close agents’ tabs you haven’t looked at", "line": "An hour after an agent last used one, so tabs don’t pile up.", "kind": "switch", "value": settings["tidiesAgentTabs"] == json!(true), "can": true })),
                 row(json!({ "id": "offers", "title": "Offer to save sign-ins", "line": "When you sign in to a site in the browser.", "kind": "switch", "value": settings["offersToSave"] == json!(true), "can": true })),

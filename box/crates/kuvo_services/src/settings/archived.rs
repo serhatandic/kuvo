@@ -97,7 +97,9 @@ pub(super) async fn read_here(ctx: &Context) -> Result<Value, Refusal> {
         action["confirm"] =
             json!({"title":all["title"],"body":all["message"],"button":all["label"]});
     }
-    groups.insert(0,group("archive-controls",vec![json!({"id":"delete-all","title":"Archived Sessions","kind":"actions","value":states,"actions":[action]})]));
+    let mut controls = group("archive-controls",vec![json!({"id":"delete-all","title":"Archived Sessions","kind":"actions","value":states,"actions":[action]})]);
+    controls["title"] = json!("All Sessions");
+    groups.insert(0,controls);
     let mut page = page("archived", "Archived Sessions", groups);
     if states.is_empty() {
         page["notes"] = json!([{"words":EMPTY,"tone":"quiet"}]);

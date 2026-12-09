@@ -60,13 +60,14 @@ pub async fn read(ctx: &Context) -> Value {
         _ => json!({"id": id, "title": words, "can": {"why": format!("Open it on {title} itself.")}}),
     };
     let logs = ctx.settings.home.join("run");
-    let files = group("files", vec![
+    let mut files = group("files", vec![
         json!({"id": "logs-folder", "title": "Logs", "line": crate::config::shown_root(&logs), "kind": "actions",
             "actions": [opens("show", "Show Logs", &logs)]}),
     ]);
+    files["title"] = json!("Files");
     let mut diagnosis = group("diagnostics", vec![json!({"id": "diagnostics", "title": "Diagnostics",
         "line": "Versions and what runs here, to send with a problem you report. Never your names, files or sessions.", "kind": "actions",
-        "actions": [{"id": "copy", "title": "Copy Diagnostics", "copies": diagnostics(ctx).await}]})]);
+        "actions": [{"id": "copy", "title": "Copy", "copies": diagnostics(ctx).await}]})]);
     diagnosis["title"] = json!("When Something’s Wrong");
     let mut reset = group("reset", vec![json!({"id": "reset", "title": "Reset to defaults",
         "line": format!("What these pages keep for {where_} alone goes back to how it starts."), "kind": "actions",
@@ -98,7 +99,7 @@ fn leaving_group(name: &str, rented: bool) -> Value {
     let mut remove = group("remove-kuvo", vec![json!({"id": "remove-kuvo", "title": format!("Take Kuvo off {name}"),
         "line": "Keep its data for a reinstall, or erase it all. Your project folders and your own coding agents are never touched.",
         "kind": "actions",
-        "actions": [{"id": "remove-kuvo", "title": format!("Remove Kuvo from {name}…"), "style": "destructive", "sheet": "remove-kuvo"}]})]);
+        "actions": [{"id": "remove-kuvo", "title": "Remove Kuvo…", "style": "destructive", "sheet": "remove-kuvo"}]})]);
     remove["title"] = json!("Remove Kuvo");
     remove
 }

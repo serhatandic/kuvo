@@ -9,6 +9,7 @@ pub mod bot;
 pub mod button;
 pub mod chat_list;
 pub mod code_block;
+pub mod group;
 pub mod icon;
 pub mod links;
 pub mod markdown;
@@ -24,10 +25,11 @@ pub mod small;
 pub mod text_field;
 pub mod theme;
 
-pub use button::{Button, ButtonSize, ButtonStyle, ShownState};
+pub use button::{Button, ButtonSize, ButtonStyle, Leads, ShownState};
+pub use group::{Empty, Heading};
 pub use icon::{Assets, Icon, IconName, IconSize};
 pub use notice::{Notice, NoticeSlot, Said, Tone};
-pub use row::{TextRow, TextRowMode};
+pub use row::{ListRow, TextRow, TextRowMode};
 pub use text_field::{Pasted, TextField, TextFieldEvent};
 pub use theme::{ActiveTheme, Appearance, StyledType, TextRole, TextSize, Theme, ThemePicks, TypeSize};
 

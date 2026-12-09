@@ -1290,8 +1290,23 @@ impl SettingsView {
                     for block in blocks {
                         match block {
                             Block::Group(label, words, rows) => {
-                                // (A group whose heading is its own row draws none over it.)
-                                if !(label.is_empty() && words.is_empty() && rows.first().is_some_and(|row| row.layout == rows::Layout::Heading)) {
+                                // Every group's rows are drawn under a heading: its own, or its own
+                                // row's (a list's, with its Add…). One without either (an older
+                                // box's) belongs under the heading before it, in that group's card;
+                                // first on its page, under the page's name.
+                                let own_heading = rows.first().is_some_and(|row| row.layout == rows::Layout::Heading);
+                                let in_card = rows.iter().any(|row| row.layout == rows::Layout::Beside);
+                                let (label, joins) = match label {
+                                    label if !label.is_empty() || !words.is_empty() || own_heading || !in_card => (label, false),
+                                    _ => match items.last_mut() {
+                                        Some(Item::Row { row, last, .. }) if *last && row.layout == rows::Layout::Beside => {
+                                            *last = false;
+                                            (String::new(), true)
+                                        }
+                                        _ => (entry.title.clone(), false),
+                                    },
+                                };
+                                if !own_heading && !joins && (!label.is_empty() || !words.is_empty()) {
                                     items.push(Item::Group { label, words });
                                 }
                                 // (Offline: its changes are off, quietly; the line says why.)
@@ -1299,7 +1314,7 @@ impl SettingsView {
                                 // (A card's edges are its card rows': a heading, what's over the card
                                 // and a card of its own aren't in it.)
                                 let carded = |row: &Row| matches!(row.layout, rows::Layout::Beside | rows::Layout::Bare);
-                                let first = rows.iter().position(carded);
+                                let first = rows.iter().position(carded).filter(|_| !joins);
                                 let last = rows.iter().rposition(carded);
                                 items.extend(rows.into_iter().enumerate().map(|(ix, row)| Item::Row { row: Box::new(row), first: Some(ix) == first, last: Some(ix) == last }));
                             }

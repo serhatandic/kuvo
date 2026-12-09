@@ -397,9 +397,19 @@ async fn git(ctx: &Context) -> Value {
         let mut row = json!({"id":def.id,"title":def.title,"placeholder":def.placeholder,"kind":"text","value":git_value(def,value),"can":can});
         if def.heading.is_some() { row["lines"] = json!({"min":5,"max":12}); } else { row["line"] = json!(def.line); }
         let mut card = group(def.group,vec![row]);
-        if let Some(title) = def.heading { card["title"] = json!(title); card["note"] = json!(def.line); }
+        match def.heading {
+            Some(title) => { card["title"] = json!(title); card["note"] = json!(def.line); }
+            // (Every group has its heading.)
+            None => card["title"] = json!("Branches"),
+        }
         card
     }).collect())
+}
+
+/// A group with its heading.
+fn titled(mut group: Value, title: &str) -> Value {
+    group["title"] = json!(title);
+    group
 }
 
 async fn browser(ctx: &Context) -> Value {
@@ -427,14 +437,14 @@ async fn browser(ctx: &Context) -> Value {
         "browser",
         "Browser",
         vec![
-            group(
+            titled(group(
                 "browser",
                 vec![
                     json!({"id":"search-engine","title":"Search engine","line":"For anything typed in the address field that isn't an address.","kind":"choice","value":settings["searchEngine"],"choices":engines,"can":true}),
                     json!({"id":"tidies","title":"Close agents' tabs you haven't looked at","line":"An hour after an agent last used one, so tabs don't pile up.","kind":"switch","value":settings["tidiesAgentTabs"] == true,"can":true}),
                     json!({"id":"offers","title":"Offer to save sign-ins","line":"When you sign in to a site in the browser.","kind":"switch","value":settings["offersToSave"] == true,"can":true}),
                 ],
-            ),
+            ), "Browsing"),
             group(
                 "never",
                 vec![

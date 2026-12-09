@@ -112,7 +112,7 @@ async fn read_inner(ctx: &Context) -> Result<Value, Refusal> {
     let them = if n == 1 { "1 unused worktree".to_owned() } else { format!("{n} unused worktrees") };
     let mut unused_row = json!({"id":"unused-worktrees","title":if n == 0 { "No unused worktrees".to_owned() } else { them.clone() },
         "line":"Unused: Git sees nothing in it that isn’t committed, and its sessions are archived.","kind":"actions","value":gone,
-        "actions":[{"id":"remove-unused","title":"Remove Unused Worktrees…","style":"destructive","can":true,
+        "actions":[{"id":"remove-unused","title":"Remove…","style":"destructive","can":true,
             "confirm":{"title":format!("Remove {them}?"),"body":"Their folders are deleted. Git sees nothing in them that isn’t committed. Their branches and archived sessions stay.","button":"Remove"}}]});
     if n == 0 {
         unused_row["actions"][0]["can"] = json!({"why":"None now."});
@@ -145,7 +145,9 @@ async fn read_inner(ctx: &Context) -> Result<Value, Refusal> {
     card["note"] = json!(
         "Removing one deletes its folder and anything in it that isn’t committed. Its branch stays if it isn’t merged yet."
     );
-    Ok(page("worktrees", TITLE, vec![group("folders", rows), card]))
+    let mut folders = group("folders", rows);
+    folders["title"] = json!("Folders");
+    Ok(page("worktrees", TITLE, vec![folders, card]))
 }
 fn expand(path: &str) -> String {
     if path == "~" || path.starts_with("~/") {

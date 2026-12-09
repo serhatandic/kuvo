@@ -356,72 +356,132 @@ impl RenderOnce for SectionHeader {
     }
 }
 
-/// A row in a card's list: a leading tile, a title over a line of detail, and something at the
-/// end (a button, a chip, a value with a chevron). Rows in a list are divided by hairlines.
+/// One row of a list, the one way a list's row is drawn: before it (a tile, a mark), its title
+/// (and what's beside it) over its line, what's under that (a notice, a reason), what shows only
+/// under the pointer, then after it (a value, a control, buttons at [`crate::ButtonSize::Row`]).
+/// One that opens what it names is pressed whole, its › at the end. In a card drawn a row at a
+/// time ([`ListRow::in_card`]), it draws its piece of the card's edge and a hairline under it,
+/// but under the last. Its title stays one line (an ellipsis); its line wraps, so the box's words
+/// are never cut.
 #[derive(IntoElement)]
 pub struct ListRow {
     id: ElementId,
+    selector: Option<String>,
     title: SharedString,
-    title_extra: Option<AnyElement>,
-    detail: Option<SharedString>,
-    leading: Option<AnyElement>,
-    trailing: Option<AnyElement>,
+    title_extra: Vec<AnyElement>,
+    line: Option<AnyElement>,
+    below: Vec<AnyElement>,
+    body: Option<AnyElement>,
+    before: Option<AnyElement>,
+    on_hover: Vec<AnyElement>,
+    after: Vec<AnyElement>,
+    opens: Option<ClickHandler>,
+    /// Whether its › shows (not on a folded line, whose chevron is before it).
+    mark: bool,
+    card: Option<(bool, bool)>,
+    compact: bool,
     shown: Option<RowState>,
-    on_click: Option<ClickHandler>,
 }
 
 impl ListRow {
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
+            selector: None,
             title: title.into(),
-            title_extra: None,
-            detail: None,
-            leading: None,
-            trailing: None,
+            title_extra: Vec::new(),
+            line: None,
+            below: Vec::new(),
+            body: None,
+            before: None,
+            on_hover: Vec::new(),
+            after: Vec::new(),
+            opens: None,
+            mark: false,
+            card: None,
+            compact: false,
             shown: None,
-            on_click: None,
         }
     }
 
-    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
-        self.detail = Some(detail.into());
+    /// Found by this in tests (`debug_bounds`); its id's words otherwise.
+    pub fn selector(mut self, selector: impl Into<String>) -> Self {
+        self.selector = Some(selector.into());
         self
     }
 
-    /// Something right after the title (a status chip).
+    /// Its quiet line under the title, wrapping.
+    pub fn line(self, line: impl Into<SharedString>) -> Self {
+        let line: SharedString = line.into();
+        if line.is_empty() {
+            return self;
+        }
+        self.line_element(LineWords(line))
+    }
+
+    /// Its line drawn some other way (cut in its middle, a notice in its place).
+    pub fn line_element(mut self, element: impl IntoElement) -> Self {
+        self.line = Some(element.into_any_element());
+        self
+    }
+
+    /// Something right after the title (a badge, a status chip).
     pub fn title_extra(mut self, element: impl IntoElement) -> Self {
-        self.title_extra = Some(element.into_any_element());
+        self.title_extra.push(element.into_any_element());
         self
     }
 
-    /// An icon in a 36 px tile, at the card size.
-    pub fn icon(mut self, icon: IconName, cx: &App) -> Self {
-        let c = &cx.theme().colors;
-        self.leading = Some(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(px(36.))
-                .rounded(radius::NAV)
-                .bg(c.sunken)
-                .border_1()
-                .border_color(c.border)
-                .child(Icon::new(icon).size(IconSize::Card).color(c.icon))
-                .into_any_element(),
-        );
+    /// Under its line: a reason, a notice, a flow it leads.
+    pub fn below(mut self, element: impl IntoElement) -> Self {
+        self.below.push(element.into_any_element());
         self
     }
 
-    pub fn leading(mut self, element: impl IntoElement) -> Self {
-        self.leading = Some(element.into_any_element());
+    /// In place of its title and line: one control across the row (a list's search).
+    pub fn body(mut self, element: impl IntoElement) -> Self {
+        self.body = Some(element.into_any_element());
         self
     }
 
-    pub fn trailing(mut self, element: impl IntoElement) -> Self {
-        self.trailing = Some(element.into_any_element());
+    pub fn before(mut self, element: impl IntoElement) -> Self {
+        self.before = Some(element.into_any_element());
+        self
+    }
+
+    /// Shown only while the pointer is over the row (or when [`RowState::Hovered`] is shown).
+    pub fn on_hover(mut self, element: impl IntoElement) -> Self {
+        self.on_hover.push(element.into_any_element());
+        self
+    }
+
+    pub fn after(mut self, element: impl IntoElement) -> Self {
+        self.after.push(element.into_any_element());
+        self
+    }
+
+    /// Pressed whole, it opens what it names: a › at its end, a wash under the pointer.
+    pub fn opens(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.opens = Some(Rc::new(handler));
+        self.mark = true;
+        self
+    }
+
+    /// Pressed whole, with no › (a folded line, its chevron before it).
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.opens = Some(Rc::new(handler));
+        self.mark = false;
+        self
+    }
+
+    /// One row of a card drawn a row at a time: whether it's the card's first and last.
+    pub fn in_card(mut self, first: bool, last: bool) -> Self {
+        self.card = Some((first, last));
+        self
+    }
+
+    /// Less space over and under it (a folded line).
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
         self
     }
 
@@ -429,11 +489,15 @@ impl ListRow {
         self.shown = Some(state);
         self
     }
+}
 
-    /// Makes the whole row a target (a row that opens a page or a setting).
-    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_click = Some(Rc::new(handler));
-        self
+/// A row's quiet line, wrapping.
+#[derive(IntoElement)]
+struct LineWords(SharedString);
+
+impl RenderOnce for LineWords {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        div().text_ui(TypeSize::Small).text_color(cx.theme().colors.text_muted).child(self.0)
     }
 }
 
@@ -441,75 +505,66 @@ impl RenderOnce for ListRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = &cx.theme().colors;
         let (hover, pressed) = (c.hover, c.pressed);
-        let row_bg = match self.shown {
-            Some(RowState::Hovered) => Some(c.card.blend(hover)),
-            Some(RowState::Pressed) => Some(c.card.blend(pressed)),
-            None => None,
-        };
-        let title_color = row_bg.map_or(c.text, |bg| ensure_minimum_contrast(c.text, bg, APCA_BODY));
-        let detail_color = row_bg.map_or(c.text_muted, |bg| ensure_minimum_contrast(c.text_muted, bg, APCA_MUTED));
-        let hover_bg = c.card.blend(hover);
-        let hover_title = ensure_minimum_contrast(c.text, hover_bg, APCA_BODY);
-        let hover_detail = ensure_minimum_contrast(c.text_muted, hover_bg, APCA_MUTED);
-        let interactive = self.on_click.is_some() && self.shown.is_none();
-        let group: SharedString = format!("list-row-{:?}", self.id).into();
-        let mut row = div()
-            .id(self.id)
-            .group(group.clone())
-            .w_full()
-            .min_w_0()
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .px(space::S4)
-            .py(space::S3)
-            .when(self.shown == Some(RowState::Hovered), |d| d.bg(hover))
-            .when(self.shown == Some(RowState::Pressed), |d| d.bg(pressed))
-            .children(self.leading.map(|l| div().flex().flex_none().items_center().child(l)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
+        let selector = self.selector.unwrap_or_else(|| format!("{}", self.id));
+        let group: SharedString = format!("list-row-{selector}").into();
+        let hovered = self.shown == Some(RowState::Hovered);
+        let last = self.card.is_some_and(|(_, last)| last);
+        let on_hover = (!self.on_hover.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(space::S2)
+                .when(!hovered, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
+                .children(self.on_hover)
+        });
+        let words = match self.body {
+            Some(body) => div().flex_1().min_w_0().child(body),
+            None => div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(space::S0_5)
+                .when(!self.title.is_empty() || !self.title_extra.is_empty(), |d| {
+                    d.child(
                         div()
-                            .w_full()
-                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap(space::S2)
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_ui(TypeSize::Small)
-                                    .medium()
-                                    .text_color(title_color)
-                                    .when(interactive && hover_title != title_color, |d| d.group_hover(group.clone(), move |s| s.text_color(hover_title)))
-                                    .child(self.title),
-                            )
-                            .children(self.title_extra.map(|e| div().flex().flex_none().items_center().child(e))),
-                    )
-                    .children(self.detail.map(|d| {
-                        div()
-                            .w_full()
                             .min_w_0()
-                            .text_ui(TypeSize::Caption)
-                            .text_color(detail_color)
-                            .when(interactive && hover_detail != detail_color, |el| el.group_hover(group.clone(), move |s| s.text_color(hover_detail)))
-                            .truncate()
-                            .child(d)
-                    })),
-            )
-            .children(self.trailing.map(|t| div().flex().flex_none().items_center().child(t)));
-        if let Some(handler) = self.on_click {
-            row = row
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .active(move |s| s.bg(pressed))
-                .on_click(move |e, w, cx| handler(e, w, cx));
+                            .child(div().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(self.title))
+                            .children(self.title_extra.into_iter().map(|e| div().flex().flex_none().items_center().child(e))),
+                    )
+                })
+                .children(self.line)
+                .children(self.below),
+        };
+        let opens = self.opens.is_some();
+        let inner = div()
+            .flex()
+            .items_center()
+            .gap(space::S3)
+            .py(if self.compact { space::S3 } else { space::S4 })
+            .when(self.card.is_some() && !last, |d| d.border_b_1().border_color(c.border))
+            .children(self.before.map(|before| div().flex().flex_none().items_center().child(before)))
+            .child(words)
+            .children(on_hover)
+            .when(!self.after.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap(space::S2).children(self.after)))
+            .when(opens && self.mark, |d| d.child(Icon::new(IconName::ChevronRight).size(IconSize::Nav).color(c.icon)));
+        let row = match self.card {
+            Some((first, last)) => card_piece(first, last, cx).card_corners(first, last).px(space::S5),
+            None => div().w_full(),
+        };
+        let mut row = row
+            .id(self.id)
+            .group(group)
+            .debug_selector(move || selector)
+            .when(hovered && opens, |d| d.bg(hover))
+            .when(self.shown == Some(RowState::Pressed), |d| d.bg(pressed))
+            .child(inner);
+        if let Some(handler) = self.opens {
+            row = row.cursor_pointer().hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)).on_click(move |e, w, cx| handler(e, w, cx));
         }
         row
     }
@@ -816,23 +871,3 @@ pub trait CardCorners: Styled + Sized {
 }
 
 impl<T: Styled> CardCorners for T {}
-
-/// A card holding rows, divided by hairlines (settings, accounts, integrations).
-pub fn row_card(rows: impl IntoIterator<Item = AnyElement>, cx: &App) -> impl IntoElement {
-    let c = &cx.theme().colors;
-    let mut card = div()
-        .flex()
-        .flex_col()
-        .rounded(radius::CARD)
-        .border_1()
-        .border_color(c.border)
-        .bg(c.surface)
-        .overflow_hidden();
-    for (ix, row) in rows.into_iter().enumerate() {
-        if ix > 0 {
-            card = card.child(div().h(px(1.)).mx(space::S4).bg(c.border));
-        }
-        card = card.child(row);
-    }
-    card
-}

@@ -291,11 +291,31 @@ pub struct Push {
     pub label: String,
     /// None: drawn, and not pressed (its row says why).
     pub act: Option<Act>,
+    /// It takes something away (the box's `destructive`): drawn red-tinted; what asks first is
+    /// its confirmation, whose button is the strong red.
+    pub removes: bool,
 }
 
 impl Push {
     pub fn new(label: impl Into<String>, act: Act) -> Push {
-        Push { label: label.into(), act: Some(act) }
+        Push { label: label.into(), act: Some(act), removes: false }
+    }
+
+    /// Where pressing it leads: a page under this one (›), or somewhere else (↗).
+    pub fn leads(&self) -> kuvo_ui::Leads {
+        self.act.as_ref().map_or(kuvo_ui::Leads::Here, Act::leads)
+    }
+}
+
+impl Act {
+    /// Where doing it leads: another place in Settings is a page under this one (›); a web page,
+    /// another app, Marketplace or a sign-in's page is somewhere else (↗).
+    pub fn leads(&self) -> kuvo_ui::Leads {
+        match self {
+            Act::Section(_) | Act::Go(_) => kuvo_ui::Leads::Opens,
+            Act::Open(_) | Act::OpenSignIn(_) | Act::Marketplace | Act::Integration { .. } => kuvo_ui::Leads::Away,
+            _ => kuvo_ui::Leads::Here,
+        }
     }
 }
 
@@ -388,6 +408,8 @@ pub enum Style {
     Normal,
     Primary,
     Quiet,
+    /// It takes something away: red-tinted.
+    Removal,
 }
 
 /// One of a step's menu: its words, its icon, what picking it does (none: it can't be picked
@@ -759,8 +781,8 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                 Row::new(format!("row-show-{}", area.slug()), area.name(), "", Control::Switch { on, act: Some(act) })
             }).collect();
             vec![
-                Block::Group(String::new(), String::new(), vec![theme, light, dark]),
-                Block::Group(String::new(), String::new(), vec![size]),
+                Block::Group("Theme".into(), String::new(), vec![theme, light, dark]),
+                Block::Group("Text".into(), String::new(), vec![size]),
                 Block::Group("Show in Sidebar".into(), "A hidden one still opens from its keyboard shortcut.".into(), areas),
             ]
         }
@@ -790,7 +812,7 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                 usage,
                 Row::new("row-privacy-policy", "Privacy", "What Kuvo keeps and shares.", Control::Buttons(vec![Push::new("Read", Act::Open("https://www.kuvo.run/code/docs/privacy/".into()))])),
             ];
-            vec![Block::Group(String::new(), String::new(), rows)]
+            vec![Block::Group("Sharing".into(), String::new(), rows)]
         }
         "notifications" => {
             use crate::yours::Show;
@@ -898,9 +920,9 @@ fn updates(yours: &YoursFacts) -> Vec<Block> {
     let control = if !facts.updates() {
         Control::None
     } else if facts.automatic && facts.ready.is_some() {
-        Control::Buttons(vec![Push { label: "Restart".into(), act: Some(Act::Update(UpdateAct::Restart)) }])
+        Control::Buttons(vec![Push::new("Restart", Act::Update(UpdateAct::Restart))])
     } else {
-        Control::Buttons(vec![Push { label: "Check Now".into(), act: (facts.can_check || facts.busy).then_some(Act::Update(UpdateAct::Check)) }])
+        Control::Buttons(vec![Push { label: "Check Now".into(), act: (facts.can_check || facts.busy).then_some(Act::Update(UpdateAct::Check)), removes: false }])
     };
     let mut version = Row::new("row-version", format!("Kuvo {}", facts.version), detail, control);
     if crate::updates::is_beta(&facts.version) {
@@ -985,7 +1007,9 @@ fn account_row(entry: &AccountEntry, facts: &Facts) -> Row {
         let mut buttons = Vec::new();
         let mut menu = Vec::new();
         for action in offered {
-            let mut item = Push { label: action.label.clone(), act: act_of(entry, action) };
+            let act = act_of(entry, action);
+            let removes = matches!(act, Some(Act::Disconnect { .. } | Act::SignOut { .. } | Act::RemoveAgent { .. }));
+            let mut item = Push { label: action.label.clone(), act, removes };
             // (Removing the agent itself is always in its ⋯ menu, never a button beside Sign In.)
             if (more && action.id != "update") || (action.id == "remove" && !entry.added) {
                 if item.act.is_some() && (action.confirm.is_some() || action.signs_in() || action.id == "rename") {
@@ -1038,7 +1062,7 @@ fn accounts(facts: &Facts) -> Vec<Block> {
     // Those that are no coding agent's, as the box lists them apart.
     let apart: Vec<Row> = accounts.engine.iter().map(|entry| account_row(entry, facts)).collect();
     if !apart.is_empty() {
-        blocks.push(Block::Group(String::new(), String::new(), apart));
+        blocks.push(Block::Group("Plans and Providers".into(), String::new(), apart));
     }
     // (The box's sentence says whose engine, and why: alone.)
     if let Some(why) = &accounts.engine_down {
