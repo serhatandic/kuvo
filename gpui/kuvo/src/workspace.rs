@@ -619,11 +619,6 @@ impl Workspace {
                         this.area_picked(&view, window, cx);
                     }
                 }
-                Go::Servers(computer) => {
-                    let on = computer.as_deref().and_then(|key| this.area_view(Area::Settings)?.read(cx).settings()?.read(cx).computer_client(key));
-                    this.marketplace.update(cx, |view, cx| view.show_servers_on(on, cx));
-                    this.show_area(Area::Marketplace, window, cx);
-                }
                 Go::Integration(id, computer) => {
                     this.marketplace.update(cx, |view, cx| view.open_integration(id, computer.as_deref(), window, cx));
                     this.show_area(Area::Marketplace, window, cx);

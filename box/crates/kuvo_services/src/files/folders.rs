@@ -224,24 +224,39 @@ pub(crate) fn list(places: &Places, query: &Query) -> Result<FolderList, Refusal
     })
 }
 
-/// `POST kuvo/folders {"path"}`: a new folder, in one that's there, as a folder panel's New Folder
-/// makes one (`~/` starts at the home folder).
+/// `POST kuvo/folders`: a new folder, in one that's there. `{"in", "name"}` (`folders.new`): one
+/// called `name` in the folder `in`, as a folder chooser's New Folder makes it in the folder it
+/// shows; a name with a separator in it, `.` or `..`, is refused. `{"path"}`: its full path, as a
+/// folder panel's New Folder makes one. `~/` starts at the home folder.
 pub(crate) fn make(places: &Places, body: &[u8]) -> Result<PathBuf, Refusal> {
     let body: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
-    let given = body
-        .get("path")
-        .and_then(|path| path.as_str())
-        .unwrap_or("")
-        .trim();
-    let folder = given
-        .strip_prefix("~/")
-        .map_or_else(|| PathBuf::from(given), |inside| places.home.join(inside));
-    if !folder.is_absolute() {
-        return Err(Refusal::new(
-            StatusCode::BAD_REQUEST,
-            "Send the new folder's full path, or one that starts with ~/.",
-        ));
-    }
+    let text = |key: &str| body.get(key).and_then(|value| value.as_str());
+    let folder = match text("name") {
+        Some(name) => {
+            let name = name.trim();
+            if let Some(why) = refused_name(name) {
+                return Err(Refusal::new(StatusCode::BAD_REQUEST, why));
+            }
+            let inside = text("in")
+                .filter(|given| !given.trim().is_empty())
+                .and_then(|given| places.asked_folder(Some(given)))
+                .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, NOT_A_FOLDER_PATH))?;
+            inside.join(name)
+        }
+        None => {
+            let given = text("path").unwrap_or("").trim();
+            let folder = given
+                .strip_prefix("~/")
+                .map_or_else(|| PathBuf::from(given), |inside| places.home.join(inside));
+            if !folder.is_absolute() {
+                return Err(Refusal::new(
+                    StatusCode::BAD_REQUEST,
+                    "Send the new folder's full path, or one that starts with ~/.",
+                ));
+            }
+            folder
+        }
+    };
     let at = resolved(&folder);
     let parent = at.parent().unwrap_or(&at).display().to_string();
     // Platform: a Mac's disk usually ignores case, so "Trees" is taken by "trees" there.
@@ -257,6 +272,14 @@ pub(crate) fn make(places: &Places, body: &[u8]) -> Result<PathBuf, Refusal> {
     }
     match fs::create_dir(&at) {
         Ok(()) => Ok(at),
+        // (Something there that `exists` doesn't see, as a link to nothing.)
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(Refusal::new(
+            StatusCode::CONFLICT,
+            format!(
+                "There's already something called {} there.",
+                at.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+            ),
+        )),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Err(Refusal::new(
             StatusCode::NOT_FOUND,
             format!("There's no folder {parent} here."),
@@ -266,6 +289,21 @@ pub(crate) fn make(places: &Places, body: &[u8]) -> Result<PathBuf, Refusal> {
             format!("A folder can't be made in {parent} here."),
         )),
     }
+}
+
+/// Why a new folder can't be called `name` (trimmed), if it can't: it names one folder in the one
+/// asked, never another place.
+fn refused_name(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return Some("Name the new folder.".to_owned());
+    }
+    if let Some(separator) = name.chars().find(|ch| std::path::is_separator(*ch)) {
+        return Some(format!("A folder's name can't have {separator} in it."));
+    }
+    if name == "." || name == ".." {
+        return Some(format!("{name} can't be a folder's name."));
+    }
+    None
 }
 
 /// Every file under a folder, by its path there.
@@ -389,4 +427,63 @@ fn walk(top: &Path, asks: &[&str], limit: usize, cancel: &CancellationToken) -> 
     let mut files = Vec::new();
     inside(top, "", asks, limit, cancel, &mut files);
     files
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    /// What a refusal says: its status and its words.
+    async fn said(refusal: Refusal) -> (u16, Value) {
+        let status = refusal.status().as_u16();
+        let body = refusal.reply().checked_body("POST", "kuvo/folders").await;
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    fn names(places: &Places, path: &str) -> Vec<String> {
+        let listed = list(places, &Query::of(&format!("kuvo/folders?path={path}"))).ok().unwrap();
+        listed.folders.into_iter().map(|folder| folder.name).collect()
+    }
+
+    /// A folder chooser's New Folder (`{"in", "name"}`): the folder is made in the one shown, and
+    /// is listed there next; a name that's taken, or one that would reach past the folder shown,
+    /// is refused with why, and nothing is made.
+    #[tokio::test]
+    async fn a_named_folder_is_made_in_the_folder_shown_and_a_bad_or_taken_name_is_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let home_path = home.path().canonicalize().unwrap();
+        let places = Places {
+            box_home: home_path.join(".kuvo-code"),
+            home: home_path,
+            platform: Platform::Linux,
+        };
+        let shown = places.home.join("Projects");
+        fs::create_dir(&shown).unwrap();
+        let ask = |body: Value| make(&places, body.to_string().as_bytes());
+
+        let made = ask(json!({ "in": shown, "name": " Trees " })).ok().unwrap();
+        assert_eq!(made, shown.join("Trees"));
+        assert!(made.is_dir());
+        let notes = ask(json!({ "in": "~/Projects", "name": "Notes" })).ok().unwrap();
+        assert_eq!(notes, shown.join("Notes"));
+        assert_eq!(names(&places, "~/Projects"), ["Notes", "Trees"]);
+
+        for (name, words) in [
+            ("Trees", "There's already something called Trees there."),
+            ("a/b", "A folder's name can't have / in it."),
+            ("../Escaped", "A folder's name can't have / in it."),
+            ("..", ".. can't be a folder's name."),
+            (".", ". can't be a folder's name."),
+            ("   ", "Name the new folder."),
+        ] {
+            let refusal = ask(json!({ "in": shown, "name": name })).err().unwrap();
+            let status = if name == "Trees" { 409 } else { 400 };
+            assert_eq!(said(refusal).await, (status, json!({ "message": words })), "{name:?}");
+        }
+        let refusal = ask(json!({ "name": "Loose" })).err().unwrap();
+        assert_eq!(said(refusal).await.0, 400, "a name without the folder it goes in");
+        assert_eq!(names(&places, "~/Projects"), ["Notes", "Trees"], "nothing else made");
+        assert_eq!(names(&places, "~"), ["Projects"]);
+    }
 }

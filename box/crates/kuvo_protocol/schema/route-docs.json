@@ -917,7 +917,7 @@
     },
     "POST kuvo/folders": {
       "area": "misc",
-      "description": "Make a new folder where asked."
+      "description": "Make a new folder: `name` in the folder `in` (`folders.new`; a name with a separator, `.` or `..` is refused), or at its full `path`. One already there is refused (409)."
     },
     "GET kuvo/folders/suggested": {
       "area": "misc",

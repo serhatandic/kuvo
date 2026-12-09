@@ -1164,6 +1164,7 @@ impl Render for SettingsView {
             if let Some(parent) = up {
                 up_button = up_button.on_click(cx.listener(move |this, _, _, cx| this.browse_folder(parent.clone(), cx)));
             }
+            let unread = picker.problem.is_some();
             let body: AnyElement = if let Some(problem) = picker.problem {
                 kuvo_ui::Notice::said("folder-picker-problem", kuvo_ui::Tone::Error, problem).into_any_element()
             } else if let Some(folder) = &picker.folder {
@@ -1210,6 +1211,45 @@ impl Render for SettingsView {
                 kuvo_ui::small::LoadingLabel::new("settings-folder-reading", "Reading this folder…").compact().into_any_element()
             };
             let ready = picker.folder.is_some();
+            // New Folder…: where the computer makes one by its name, once the folder's read.
+            let offers_new = ready && !unread && self.client.as_ref().is_some_and(kuvo_box::BoxClient::makes_folders);
+            let new_folder = self.new_folder.as_mut().filter(|_| offers_new).map(|new| {
+                if std::mem::take(&mut new.focus) {
+                    window.focus(&new.field.focus_handle(cx), cx);
+                }
+                let blank = new.field.read(cx).text().trim().is_empty();
+                div()
+                    .debug_selector(|| "settings-new-folder".into())
+                    .flex()
+                    .flex_col()
+                    .gap(space::S1)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::S2)
+                            .child(Icon::new(IconName::Folder).size(IconSize::Nav).color(c.icon))
+                            .child(div().flex_1().min_w_0().debug_selector(|| "settings-new-folder-name".into()).child(new.field.clone()))
+                            .child(Button::new("settings-new-folder-cancel", "Cancel").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| {
+                                this.new_folder = None;
+                                cx.notify();
+                            })))
+                            .child(
+                                Button::new("settings-new-folder-make", if new.making { "Making…" } else { "Make Folder" })
+                                    .primary()
+                                    .size(ButtonSize::Small)
+                                    .disabled(blank || new.making)
+                                    .on_click(cx.listener(|this, _, _, cx| this.make_new_folder(cx))),
+                            ),
+                    )
+                    .when_some(new.problem.clone(), |d, problem| {
+                        d.child(div().debug_selector(|| "settings-new-folder-problem".into()).pl(px(22.)).text_ui(TypeSize::Small).text_color(c.danger).child(problem))
+                    })
+                    .into_any_element()
+            });
+            let new_button = (offers_new && new_folder.is_none()).then(|| {
+                Button::new("settings-folder-new", "New Folder…").ghost().on_click(cx.listener(|this, _, _, cx| this.open_new_folder(cx)))
+            });
             let at = picker.at;
             let for_form = picker.for_form.clone();
             let path = picker.path.clone();
@@ -1219,6 +1259,7 @@ impl Render for SettingsView {
                 .track_focus(&self.confirm_focus)
                 .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" {
+                        this.new_folder = None;
                         this.folder_picker = None;
                         cx.notify();
                     }
@@ -1244,13 +1285,16 @@ impl Render for SettingsView {
                         .child(Icon::new(IconName::Folder).size(IconSize::Nav).color(c.icon))
                         .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(picker.path)),
                 )
+                .children(new_folder)
                 .child(body)
                 .child(
                     div()
                         .flex()
-                        .justify_end()
+                        .items_center()
                         .gap(space::S2)
                         .pt(space::S2)
+                        .children(new_button)
+                        .child(div().flex_1())
                         .child(Button::new("settings-folder-cancel", "Cancel").on_click(cx.listener(|this, _, _, cx| {
                             this.folder_picker = None;
                             cx.notify();

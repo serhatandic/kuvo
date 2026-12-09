@@ -190,10 +190,6 @@ pub enum Act {
     Code { at: At, action: String },
     /// What the box offered beside the coding agents' state (Try Again), then the page read again.
     TakeAction(Offered),
-    /// Marketplace › Apps, where agents' servers and apps are.
-    Marketplace,
-    /// Import Bots, on the computer shown.
-    ImportBots,
     /// A search's result picked: its place, and the row it's at there (by key).
     Found { place: String, row: Option<String> },
 }

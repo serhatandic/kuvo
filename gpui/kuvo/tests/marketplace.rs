@@ -446,41 +446,15 @@ fn a_form_whose_thing_changed_meanwhile_stays_open_with_what_was_typed(cx: &mut 
     assert_eq!(typed, json!("npx -y files-server --readonly"));
 }
 
-/// Each computer's Agents tab in Settings points here for servers and apps; its servers aren't on it
-/// (#5210).
+/// Each computer's Agents tab in Settings has no servers of its own: they're in Marketplace (#5210).
 #[gpui::test]
-fn settings_agents_tab_points_to_your_servers(cx: &mut TestAppContext) {
-    let (stand_in, workspace, cx) = open_older(cx, Sample::InUse);
+fn settings_agents_tab_lists_no_servers(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx) = open_older(cx, Sample::InUse);
     stand_in.show_mcp();
     click(cx, "rail-settings");
     click(cx, "settings-computer-here");
     click(cx, "settings-tab-agents");
     assert!(!shown(cx, "row-servers") && !shown(cx, "row-server-files") && !shown(cx, "row-timeout-startup"));
-    click(cx, "row-marketplace-apps-open-marketplace");
-    assert!(workspace.read_with(cx, |workspace, cx| workspace.area() == Area::Marketplace && workspace.marketplace().read(cx).servers_open()));
-    assert!(shown(cx, "market-servers") && shown(cx, "row-server-files"));
-}
-
-/// Another computer's Agents tab points to that computer's servers, not the window's (#5210).
-#[gpui::test]
-fn another_computers_agents_tab_points_to_its_own_servers(cx: &mut TestAppContext) {
-    let (stand_in, workspace, cx) = open_older(cx, Sample::InUse);
-    stand_in.show_mcp();
-    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
-    devbox.show_mcp();
-    click(cx, "rail-settings");
-    click(cx, "settings-computer-key_devbox");
-    click(cx, "settings-tab-agents");
-    click(cx, "row-marketplace-apps-open-marketplace");
-    let market = workspace.read_with(cx, |workspace, _| workspace.marketplace().clone());
-    assert_eq!(market.read_with(cx, |market, _| market.servers_computer().map(str::to_owned)).as_deref(), Some("devbox"));
-    assert!(shown(cx, "row-server-files"));
-    assert!(!devbox.seen_at("GET", "kuvo/settings/mcp").is_empty(), "read from devbox itself");
-    // Left and opened from the window's own: the window's computer's again.
-    click(cx, "market-section-agents");
-    market.update(cx, |market, cx| market.show_servers(cx));
-    cx.run_until_parked();
-    assert_eq!(market.read_with(cx, |market, _| market.servers_computer().map(str::to_owned)), None);
 }
 
 // MARK: Integrations (#5311): one list of the catalog's, your links and every computer's commands,
@@ -690,20 +664,6 @@ fn agents_and_skills_have_chips_too(cx: &mut TestAppContext) {
     click(cx, "market-section-agents");
     assert!(shown(cx, "market-chip-all") && shown(cx, "market-chip-code"));
     assert_eq!(title(&workspace, cx), (Some("Agents".into()), Some("Marketplace".into())));
-}
-
-/// From a computer's Settings: Integrations, the added ones (every computer's own among them).
-#[gpui::test]
-fn settings_points_to_the_added_integrations(cx: &mut TestAppContext) {
-    let (_, workspace, cx) = open(cx, Sample::InUse);
-    click(cx, "rail-settings");
-    click(cx, "settings-computer-here");
-    click(cx, "settings-tab-agents");
-    click(cx, "row-marketplace-apps-open-marketplace");
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Marketplace);
-    assert_eq!(title(&workspace, cx), (Some("Integrations".into()), Some("Marketplace".into())));
-    assert_eq!(filters(&workspace, cx), (None, true));
-    assert!(shown(cx, "market-item-local:here-key:filesystem") && !shown(cx, "market-servers"));
 }
 
 /// An older box keeps today's Marketplace: categories in the sidebar, Your Servers and Add Custom.

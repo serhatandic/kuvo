@@ -427,26 +427,18 @@ fn month_later_folds_up_to_date_bots_and_shows_nothing_new_when_all_are_current(
     assert!(shown(cx, "import-folded-5 bots already in Kuvo"));
 }
 
+/// A computer's Agents tab in Settings has no Bring Your Bots Over (New Bot and the first run do),
+/// nor a pointer to Marketplace.
 #[gpui::test]
-fn settings_offers_import_bots_on_a_computer_that_brings_bots_over(cx: &mut TestAppContext) {
+fn settings_agents_tab_offers_no_import_nor_marketplace(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.bot_import();
     let (workspace, cx) = open(cx, stand_in);
     workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("box//agents", window, cx));
     cx.run_until_parked();
-    click(cx, "row-import-bots-bring-over");
-    assert_eq!(page(&workspace, cx).read_with(cx, |page, _| page.step()), Step::Choose);
-    assert!(shown(cx, "bot-import") && shown(cx, "import-group-OpenClaw · 3 bots"));
-}
-
-#[gpui::test]
-fn settings_offers_no_import_on_a_computer_that_cant_bring_bots_over(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in);
-    workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("box//agents", window, cx));
-    cx.run_until_parked();
-    assert!(shown(cx, "row-marketplace-apps"), "the Agents tab is open");
-    assert!(!shown(cx, "row-import-bots"));
+    let place = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Settings).and_then(|view| view.read(cx).settings().map(|settings| settings.read(cx).place())));
+    assert_eq!(place.as_deref(), Some("box//agents"), "the Agents tab is open");
+    assert!(!shown(cx, "row-import-bots") && !shown(cx, "row-marketplace-apps"));
 }
 
 #[gpui::test]
@@ -464,9 +456,8 @@ fn import_on_another_computer_asks_that_computer_and_only_it(cx: &mut TestAppCon
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     devbox.bot_import();
     let (workspace, cx) = open(cx, stand_in.clone());
-    workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("box/key_devbox/agents", window, cx));
+    workspace.update(cx, |workspace, cx| workspace.import_bots(Some("key_devbox".into()), None, cx));
     cx.run_until_parked();
-    click(cx, "row-import-bots-bring-over");
     assert_eq!(bodies(&devbox, "POST", "kuvo/bot-import/preview"), vec![json!({ "sources": found() })]);
     assert!(stand_in.seen_at("POST", "kuvo/bot-import/preview").is_empty(), "this Mac is never asked about devbox's bots");
     assert!(shown(cx, "import-group-OpenClaw · 3 bots") && !shown(cx, "import-zip"));

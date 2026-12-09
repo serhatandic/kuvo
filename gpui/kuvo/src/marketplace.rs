@@ -291,8 +291,6 @@ pub struct MarketplaceView {
     /// Your Servers (under Apps) open: the window's computer's own servers, as its box describes
     /// them (`kuvo/settings/mcp`), drawn as Settings draws a section; made as it's first opened.
     servers_open: bool,
-    /// Another computer's, where it was asked from its Settings (its box and name).
-    servers_on: Option<(BoxClient, String)>,
     servers: Option<Entity<crate::settings::SettingsView>>,
     /// New Skill or Edit, on its own page in place of the list (a box with
     /// `marketplace.skills.editor`); the sidebar stays.
@@ -352,7 +350,6 @@ impl MarketplaceView {
             confirm_focus: cx.focus_handle(),
             live,
             servers_open: false,
-            servers_on: None,
             servers: None,
             editor: None,
             editor_title: None,
@@ -386,11 +383,6 @@ impl MarketplaceView {
 
     /// Apps › Your Servers: the window's computer's own servers.
     pub fn show_servers(&mut self, cx: &mut Context<Self>) {
-        self.show_servers_on(None, cx);
-    }
-
-    /// Your Servers of the computer `on` (its box and name; none: the window's).
-    pub fn show_servers_on(&mut self, on: Option<(BoxClient, String)>, cx: &mut Context<Self>) {
         // (Every computer's own are in the one Integrations list, as added.)
         if self.integrations() {
             self.pick_section(Section::Apps, cx);
@@ -399,19 +391,9 @@ impl MarketplaceView {
             return;
         }
         self.pick_section(Section::Apps, cx);
-        // (Another computer's page in place of the one shown.)
-        if self.servers_on.as_ref().map(|(_, name)| name) != on.as_ref().map(|(_, name)| name) {
-            self.servers = None;
-        }
-        self.servers_on = on;
         self.servers_open = true;
         self.read_servers(cx);
         cx.notify();
-    }
-
-    /// The name of the computer whose servers are shown (none: the window's).
-    pub fn servers_computer(&self) -> Option<&str> {
-        self.servers_on.as_ref().map(|(_, name)| name.as_str())
     }
 
     pub fn servers_open(&self) -> bool {
@@ -425,7 +407,7 @@ impl MarketplaceView {
 
     /// Your Servers' page (made as it's first opened), read again as it's shown.
     fn read_servers(&mut self, cx: &mut Context<Self>) {
-        let client = self.servers_on.as_ref().map_or_else(|| self.client.clone(), |(client, _)| client.clone());
+        let client = self.client.clone();
         let live = self.live;
         let view = self.servers.get_or_insert_with(|| cx.new(|cx| crate::settings::SettingsView::one_section(client, live, "mcp", cx))).clone();
         view.update(cx, |view, cx| view.shown(cx));
@@ -638,9 +620,8 @@ impl MarketplaceView {
         self.leave_skill_editor(cx);
         let was_servers = std::mem::replace(&mut self.servers_open, false);
         if was_servers {
-            // (Left: no longer followed, nor another computer's.)
+            // (Left: no longer followed.)
             self.servers = None;
-            self.servers_on = None;
         }
         if self.section == section && self.category.is_none() && !self.added && !self.missing {
             if was_servers {
@@ -664,9 +645,8 @@ impl MarketplaceView {
         self.leave_skill_editor(cx);
         let was_servers = std::mem::replace(&mut self.servers_open, false);
         if was_servers {
-            // (Left: no longer followed, nor another computer's.)
+            // (Left: no longer followed.)
             self.servers = None;
-            self.servers_on = None;
         }
         if self.category == category {
             if was_servers {
@@ -3275,10 +3255,7 @@ impl Render for MarketplaceView {
                     div().flex_none().flex().justify_center().px(space::S8).pt(space::S6).child(
                         div().w_full().max_w(px(crate::settings::PAGE_WIDTH)).flex().flex_col().gap(space::S1)
                             .child(div().debug_selector(|| "market-title".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child("Your Servers"))
-                            .child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(match self.servers_computer() {
-                                Some(name) => format!("Programs and web services that give {name}’s agents more tools. Each computer has its own."),
-                                None => "Programs and web services that give this computer’s agents more tools. Each computer has its own.".to_owned(),
-                            })),
+                            .child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child("Programs and web services that give this computer’s agents more tools. Each computer has its own.")),
                     ),
                 )
                 .child(div().flex_1().min_h_0().child(servers));
