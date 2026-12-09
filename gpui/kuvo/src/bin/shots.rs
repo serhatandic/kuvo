@@ -26,6 +26,10 @@ use kuvo_box::accounts::Side;
 use kuvo_box::BoxClient;
 use kuvo_ui::{Appearance, Assets, Theme};
 
+/// Drafts of the pieces shared across the app (`pieces-*`).
+#[path = "shots/pieces.rs"]
+mod pieces;
+
 /// The moment the stand-in's sessions are seen at, so the times read the same in every shot.
 const NOW: f64 = 1_794_650_000_000.0;
 
@@ -7274,6 +7278,7 @@ fn main() -> anyhow::Result<()> {
     launch_shots(&mut cx, &only, &out)?;
     home_shots(&mut cx, &only, &out)?;
     dots_shots(&mut cx, &only, &out)?;
+    pieces::shots(&mut cx, &only, &out)?;
     group_faces_shots(&mut cx, &only, &out)
 }
 
