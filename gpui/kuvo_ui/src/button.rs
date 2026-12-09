@@ -32,8 +32,8 @@ pub enum ButtonStyle {
     /// A row's action: outlined and clear at rest, filled under the pointer. Off, only its words
     /// and edge fade.
     Outlined,
-    /// A row's action that takes something away: tinted with the danger colour (a faint fill and
-    /// edge, its words as any button's). The strong red is its confirmation's
+    /// A row's action that takes something away: red words and a red-tinted edge, clear at rest
+    /// and washed red under the pointer. The strong red is its confirmation's
     /// ([`ButtonStyle::Destructive`]).
     Removal,
     /// Quiet actions in toolbars and rows: no fill until the pointer is over it.
@@ -397,10 +397,10 @@ impl RenderOnce for Button {
             ButtonStyle::Removal => {
                 let dark = theme.appearance == crate::Appearance::Dark;
                 Look {
-                    fill: Some(c.danger.opacity(if dark { 0.16 } else { 0.08 })),
-                    hover: c.danger.opacity(if dark { 0.24 } else { 0.13 }),
-                    pressed: c.danger.opacity(if dark { 0.32 } else { 0.19 }),
-                    text: c.text,
+                    fill: None,
+                    hover: c.danger.opacity(if dark { 0.16 } else { 0.08 }),
+                    pressed: c.danger.opacity(if dark { 0.24 } else { 0.13 }),
+                    text: c.danger,
                     border: Some(c.danger.opacity(if dark { 0.5 } else { 0.38 })),
                 }
             }
