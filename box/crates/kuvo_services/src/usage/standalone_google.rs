@@ -1,6 +1,5 @@
-//! Antigravity's plan and quota, from agy's own local server while it runs (or Google's earlier
-//! agent's). Kuvo never reads its sign-in, never sends it anywhere and never renews it (#5778):
-//! no Google host is ever asked.
+//! Antigravity's plan and quota, from agy's own local server while it runs. Kuvo never reads its
+//! sign-in, never sends it anywhere and never renews it (#5778): no Google host is ever asked.
 use super::*;
 
 impl Readers {

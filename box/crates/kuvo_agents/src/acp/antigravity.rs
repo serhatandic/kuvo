@@ -1,7 +1,7 @@
 //! Antigravity: Google's `agy` CLI (`agy acp`), signed in with your Google account (`agy acp
 //! --login`, the code its page ends on pasted back), in a home of Kuvo's own (GEMINI_HOME, never
-//! your `~/.gemini`). An account signed in before `agy` keeps running on Google's earlier agent
-//! (1.3.0, downloaded then) until it's signed in again.
+//! your `~/.gemini`). Google's earlier agent, which accounts signed in before `agy` ran on, isn't
+//! run any more: `retire_earlier_agent` signs those accounts out and removes Kuvo's install of it.
 
 use std::{
     collections::HashMap,
@@ -13,7 +13,7 @@ use std::{
 
 use futures_util::future::BoxFuture;
 use kuvo_os::{
-    platform::{Environment, Platform},
+    platform::Environment,
     process::Spawn,
 };
 use kuvo_store::home::Home;
@@ -28,7 +28,7 @@ use crate::{
     rpc::{Failure, Framing, Options, Rpc, RpcError},
     runtime::AdapterCall,
     session::{LimitScope, ToolOutput},
-    sign_in::{Attempt, Mode as PageMode, Page, Request, Status, command as sign_in},
+    sign_in::{Attempt, Request, command as sign_in},
 };
 
 use super::{
@@ -40,10 +40,6 @@ use super::{
 };
 
 const INSTALL: &str = "curl -fsSL https://antigravity.google/cli/install.sh | bash";
-/// Google's earlier agent, kept for accounts signed in before `agy`.
-const EARLIER: &str = "1.3.0";
-const EARLIER_PROGRAM: &str = "agy_acp_server.par";
-const EARLIER_HARNESS: &str = "localharness_external";
 /// What it says on stdout when it wants you to sign in (not ACP).
 const SIGN_IN_LINE: &str = "Open the following link to authenticate the ACP server:";
 
@@ -82,13 +78,8 @@ const SCRUBBED: [&str; 22] = [
     "CHROME_CRASHPAD_PIPE_NAME",
 ];
 
-/// Which program runs an account.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Runtime {
-    Agy,
-    /// Google's earlier agent, for an account signed in before `agy`.
-    Earlier,
-}
+/// What a held `agy` says it runs, in its record. (Google's earlier agent's said its release.)
+const VERSION: &str = "agy";
 
 pub(super) struct Antigravity {
     home: Home,
@@ -127,10 +118,6 @@ impl Antigravity {
         self.home.root().join("agents").join("antigravity")
     }
 
-    fn earlier_folder(&self) -> PathBuf {
-        self.root().join(EARLIER)
-    }
-
     /// Its home (GEMINI_HOME): its sign-in, settings and conversations.
     fn profile(&self) -> PathBuf {
         self.managed
@@ -139,21 +126,16 @@ impl Antigravity {
     }
 
     fn acp_folder(&self) -> PathBuf {
-        self.profile().join("antigravity-acp")
-    }
-
-    /// The earlier agent's sign-in (Google's 1.3 kept it in a file).
-    fn token_file(&self) -> PathBuf {
-        self.acp_folder().join("acp_token.json")
+        acp_folder(&self.profile())
     }
 
     /// `agy`'s sign-in here, once `agy` itself said it's signed in: an ID of Kuvo's own for it.
     fn sign_in_file(&self) -> PathBuf {
-        self.acp_folder().join("kuvo-sign-in.json")
+        sign_in_file(&self.profile())
     }
 
     fn models_file(&self) -> PathBuf {
-        self.profile().join("kuvo-models.json")
+        models_file(&self.profile())
     }
 
     fn executable(&self, env: &Environment) -> Option<kuvo_os::platform::Executable> {
@@ -169,48 +151,8 @@ impl Antigravity {
             .map(str::to_owned)
     }
 
-    /// Signed in before `agy`, on Google's earlier agent, which still runs it until you sign in
-    /// again.
-    fn earlier(&self) -> bool {
-        self.agy_sign_in().is_none()
-            && self.token_file().exists()
-            && self.earlier_folder().join(".complete").exists()
-    }
-
-    fn runtime(&self) -> Runtime {
-        if self.earlier() {
-            Runtime::Earlier
-        } else {
-            Runtime::Agy
-        }
-    }
-
-    /// The earlier agent's token, by what it keeps: its refresh token, or its access token.
-    fn earlier_token(&self) -> Option<String> {
-        let raw: Value = serde_json::from_slice(&std::fs::read(self.token_file()).ok()?).ok()?;
-        let source = if raw["token"].is_object() {
-            &raw["token"]
-        } else {
-            &raw
-        };
-        let text = |keys: [&str; 2]| {
-            keys.iter().find_map(|key| {
-                source[*key]
-                    .as_str()
-                    .filter(|text| !text.is_empty())
-                    .map(str::to_owned)
-            })
-        };
-        text(["refresh_token", "refreshToken"]).or_else(|| text(["access_token", "accessToken"]))
-    }
-
     fn signed_in_mark(&self) -> Option<SystemTime> {
-        let file = if self.runtime() == Runtime::Earlier {
-            self.token_file()
-        } else {
-            self.sign_in_file()
-        };
-        std::fs::metadata(file)
+        std::fs::metadata(self.sign_in_file())
             .and_then(|meta| meta.modified())
             .ok()
     }
@@ -333,7 +275,7 @@ impl Antigravity {
     /// How it's started: its own home and temporary folder (it unpacks itself there), none of
     /// your other Google keys, its sign-in kept in a file (it thinks it runs over SSH), and no
     /// updating itself unless agents may.
-    fn launch_for(&self, runtime: Runtime) -> io::Result<Launch> {
+    fn launch_for(&self) -> io::Result<Launch> {
         let acp = self.acp_folder();
         kuvo_store::files::private_folder(&acp.join("tmp"))?;
         let settings = acp.join("settings.json");
@@ -358,43 +300,24 @@ impl Antigravity {
         ] {
             env.insert(name.into(), value.into_os_string());
         }
-        let command: Vec<PathBuf> = match runtime {
-            Runtime::Earlier => {
-                let folder = self.earlier_folder();
-                env.insert("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into());
-                env.insert("PYTHONUNBUFFERED".into(), "1".into());
-                env.insert(
-                    "ANTIGRAVITY_HARNESS_PATH".into(),
-                    folder.join(EARLIER_HARNESS).into(),
-                );
-                let mut command = vec![folder.join(EARLIER_PROGRAM), "--nosyslog_on_start".into()];
-                if Platform::current() == Platform::Linux {
-                    command.push("--uid=".into());
-                }
-                command
-            }
-            Runtime::Agy => {
-                let Some(agy) = self.executable(&env) else {
-                    let _ = std::fs::remove_dir_all(&temporary);
-                    return Err(not_installed());
-                };
-                let real =
-                    std::fs::canonicalize(agy.path()).unwrap_or_else(|_| agy.path().to_owned());
-                env.insert("SSH_CONNECTION".into(), "127.0.0.1 0 127.0.0.1 0".into());
-                env.insert("KUVO_AGY_PROGRAM".into(), real.into());
-                if !local::agents_update_themselves(&self.home) {
-                    env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into());
-                }
-                vec![
-                    agy.path().into(),
-                    "acp".into(),
-                    "--gemini-dir".into(),
-                    self.profile(),
-                    "--app-data-dir".into(),
-                    "antigravity-acp".into(),
-                ]
-            }
+        let Some(agy) = self.executable(&env) else {
+            let _ = std::fs::remove_dir_all(&temporary);
+            return Err(not_installed());
         };
+        let real = std::fs::canonicalize(agy.path()).unwrap_or_else(|_| agy.path().to_owned());
+        env.insert("SSH_CONNECTION".into(), "127.0.0.1 0 127.0.0.1 0".into());
+        env.insert("KUVO_AGY_PROGRAM".into(), real.into());
+        if !local::agents_update_themselves(&self.home) {
+            env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into());
+        }
+        let command: Vec<PathBuf> = vec![
+            agy.path().into(),
+            "acp".into(),
+            "--gemini-dir".into(),
+            self.profile(),
+            "--app-data-dir".into(),
+            "antigravity-acp".into(),
+        ];
         Ok(Launch {
             start: Start {
                 command,
@@ -412,7 +335,7 @@ impl Antigravity {
 
     /// Asks `agy` to use its sign-in and list this account's models: signed in here only then.
     async fn verify_sign_in(&self) -> io::Result<()> {
-        let launch = self.launch_for(Runtime::Agy)?;
+        let launch = self.launch_for()?;
         let temporary = launch.temporary.clone();
         let cwd = launch.start.cwd.clone().unwrap_or_default();
         let result = async {
@@ -468,8 +391,6 @@ impl Antigravity {
             let id = format!("agy_{}", hex::encode(random));
             let saved = json!({"id": id, "at": crate::background::now()});
             kuvo_store::files::write_atomic(&self.sign_in_file(), saved.to_string().as_bytes())?;
-            // (Google's earlier agent's sign-in is behind it now.)
-            let _ = std::fs::remove_file(self.token_file());
             self.save_models(&Setup::read(&setup), Some(&local::fingerprint(&id)), true);
             Ok(())
         }
@@ -487,12 +408,12 @@ impl Antigravity {
 
     /// `agy` with a conversation open and nothing sent, so its own quota server runs while Kuvo
     /// reads it (#5305); closing it ends `agy` and removes that conversation. Only for a sign-in
-    /// of `agy`'s here, never Google's earlier agent.
+    /// of `agy`'s here.
     async fn open_for_usage(&self) -> io::Result<Option<crate::roster::UsageOpen>> {
-        if self.runtime() != Runtime::Agy || self.agy_sign_in().is_none() {
+        if self.agy_sign_in().is_none() {
             return Ok(None);
         }
-        let launch = self.launch_for(Runtime::Agy)?;
+        let launch = self.launch_for()?;
         let temporary = launch.temporary.clone();
         let cwd = launch.start.cwd.clone().unwrap_or_default();
         let forget = |temporary: &Option<PathBuf>| {
@@ -555,7 +476,7 @@ impl Antigravity {
     }
 
     fn sign_in_options(&self, holder_check: Arc<Self>) -> io::Result<sign_in::Options> {
-        let launch = self.launch_for(Runtime::Agy)?;
+        let launch = self.launch_for()?;
         let temporary = launch.temporary.clone();
         let mut env = launch.start.env;
         for name in ["DISPLAY", "WAYLAND_DISPLAY"] {
@@ -615,7 +536,7 @@ impl Antigravity {
     async fn forget(&self) {
         if self.agy_sign_in().is_some()
             && self.executable(&local::environment()).is_some()
-            && let Ok(launch) = self.launch_for(Runtime::Agy)
+            && let Ok(launch) = self.launch_for()
         {
             let temporary = launch.temporary.clone();
             if let Ok(controller) = Directory::for_home(&self.home)
@@ -647,7 +568,7 @@ impl Antigravity {
                 let _ = std::fs::remove_dir_all(temporary);
             }
         }
-        for file in [self.sign_in_file(), self.token_file(), self.models_file()] {
+        for file in [self.sign_in_file(), self.models_file()] {
             let _ = std::fs::remove_file(file);
         }
         self.told("integration.updated");
@@ -819,33 +740,13 @@ impl Flavour for Antigravity {
                     return Ok(AccountStatus {
                         ended: true,
                         ..status(
-                            installed || self.earlier(),
+                            installed,
                             false,
                             Some("Google ended this sign-in. Sign in again."),
                         )
                     });
                 }
                 *lock(&self.ended) = None;
-            }
-            // Signed in before `agy`. With `agy` here, it's signed in only once `agy` takes that
-            // sign-in (signing in tries that first, then Google's page); without it, it runs on
-            // Google's earlier agent until agy is installed.
-            if self.earlier() {
-                return Ok(if installed {
-                    status(
-                        true,
-                        false,
-                        Some("Sign in to move Antigravity to Google's agy."),
-                    )
-                } else {
-                    status(
-                        false,
-                        true,
-                        Some(
-                            "Antigravity runs on Google's earlier agent here. Install agy, then sign in to move it there.",
-                        ),
-                    )
-                });
             }
             Ok(match (installed, self.agy_sign_in().is_some()) {
                 (false, _) => status(
@@ -884,10 +785,6 @@ impl Flavour for Antigravity {
             if self.executable(&local::environment()).is_none() {
                 return Err(not_installed());
             }
-            // Signed in before `agy`: `agy` is asked to take that sign-in first.
-            if self.earlier() {
-                return Ok(Takeover::start(checker));
-            }
             let options = self.sign_in_options(checker)?;
             sign_in::start(options).await
         })
@@ -922,17 +819,11 @@ impl Flavour for Antigravity {
     }
 
     fn credential(&self) -> Option<String> {
-        self.agy_sign_in()
-            .or_else(|| self.earlier_token())
-            .map(|secret| local::fingerprint(&secret))
+        self.agy_sign_in().map(|id| local::fingerprint(&id))
     }
 
     fn sign_in_files(&self) -> Vec<PathBuf> {
-        vec![
-            self.sign_in_file(),
-            self.token_file(),
-            self.earlier_folder().join(".complete"),
-        ]
+        vec![self.sign_in_file()]
     }
 
     fn custom_subagents(
@@ -957,8 +848,8 @@ impl Flavour for Antigravity {
     }
 
     fn launch_key(&self, mode: &Mode, _directory: &Path, _model: &str) -> io::Result<String> {
-        let mut key =
-            json!({"runtime": format!("{:?}", self.runtime()), "credential": self.credential()});
+        // ("runtime" as earlier releases keyed it, so an `agy` they started is used on.)
+        let mut key = json!({"runtime": "Agy", "credential": self.credential()});
         if !mode.custom.key.is_empty() {
             key["subagents"] = json!(mode.custom.key);
         }
@@ -969,23 +860,20 @@ impl Flavour for Antigravity {
     }
 
     fn launch(&self, _mode: &Mode, _directory: &Path, _model: &str) -> io::Result<Launch> {
-        if self.executable(&local::environment()).is_none() && !self.earlier() {
+        if self.executable(&local::environment()).is_none() {
             return Err(not_installed());
         }
-        if !self.earlier() && self.agy_sign_in().is_none() {
+        if self.agy_sign_in().is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "Sign in to Antigravity in Settings › Accounts first.",
             ));
         }
-        self.launch_for(self.runtime())
+        self.launch_for()
     }
 
     fn version(&self) -> Option<String> {
-        Some(match self.runtime() {
-            Runtime::Agy => "agy".into(),
-            Runtime::Earlier => EARLIER.into(),
-        })
+        Some(VERSION.into())
     }
 
     fn file_system(&self) -> bool {
@@ -1213,123 +1101,19 @@ impl Flavour for Antigravity {
         Some(self.acp_folder().join("brain"))
     }
 
-    /// `agy` does (seen on 1.5.20 and 1.5.27); Google's earlier agent wasn't seen to.
+    /// `agy` does (seen on 1.5.20 and 1.5.27).
     fn prompts_while_left_running(&self) -> bool {
-        self.runtime() == Runtime::Agy
+        true
     }
 
-    /// `agy` says in each prompt's answer what it used; Google's earlier agent didn't.
+    /// `agy` says in each prompt's answer what it used.
     fn reports_prompt_usage(&self) -> bool {
-        self.runtime() == Runtime::Agy
+        true
     }
 
-    /// `agy` lists `/compact` among its commands; Google's earlier agent had none.
+    /// `agy` lists `/compact` among its commands.
     fn compacts(&self) -> bool {
-        self.runtime() == Runtime::Agy
-    }
-}
-
-/// Signing in an account from before `agy`: `agy` is asked to use the sign-in it has; only if it
-/// can't does Google's page come, as for any sign-in.
-struct Takeover {
-    checking: Plain<Status>,
-    page: Plain<Option<Arc<dyn Attempt>>>,
-    cancelled: std::sync::atomic::AtomicBool,
-    changed: tokio::sync::Notify,
-}
-
-impl Takeover {
-    fn start(agent: Arc<Antigravity>) -> Arc<dyn Attempt> {
-        let page = Page {
-            url: String::new(),
-            instructions: "Checking your Google sign-in with agy.".into(),
-            mode: PageMode::Auto,
-            accepts_code: true,
-            user_code: None,
-        };
-        let takeover = Arc::new(Self {
-            checking: Plain::new(Status::Pending { page }),
-            page: Plain::default(),
-            cancelled: Default::default(),
-            changed: Default::default(),
-        });
-        let own = takeover.clone();
-        tokio::spawn(async move {
-            let Err(error) = agent.verify_sign_in().await else {
-                *lock(&own.checking) = Status::Complete;
-                own.changed.notify_waiters();
-                agent.told("model.updated");
-                agent.told("integration.updated");
-                return;
-            };
-            eprintln!("agy didn't take Antigravity's earlier sign-in: {error}");
-            if own.cancelled.load(std::sync::atomic::Ordering::Relaxed) {
-                return;
-            }
-            let started = match agent.sign_in_options(agent.clone()) {
-                Ok(options) => sign_in::start(options).await,
-                Err(error) => Err(error),
-            };
-            match started {
-                Ok(page) => *lock(&own.page) = Some(page),
-                Err(error) => {
-                    *lock(&own.checking) = Status::Failed {
-                        message: error.to_string(),
-                    }
-                }
-            }
-            own.changed.notify_waiters();
-        });
-        takeover
-    }
-}
-
-impl Attempt for Takeover {
-    fn status(&self) -> Status {
-        match lock(&self.page).as_ref() {
-            Some(page) => page.status(),
-            None => lock(&self.checking).clone(),
-        }
-    }
-
-    fn terminal(&self) -> AdapterCall<'_, Status> {
-        Box::pin(async move {
-            loop {
-                let wake = self.changed.notified();
-                tokio::pin!(wake);
-                wake.as_mut().enable();
-                let page = lock(&self.page).clone();
-                if let Some(page) = page {
-                    return page.terminal().await;
-                }
-                let status = lock(&self.checking).clone();
-                if !matches!(status, Status::Pending { .. }) {
-                    return Ok(status);
-                }
-                wake.await;
-            }
-        })
-    }
-
-    fn submit_code(&self, code: String) -> AdapterCall<'_, ()> {
-        let page = lock(&self.page).clone();
-        Box::pin(async move {
-            match page {
-                Some(page) => page.submit_code(code).await,
-                None => Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Google's page isn't ready yet: wait for it, then paste its code.",
-                )),
-            }
-        })
-    }
-
-    fn cancel(&self) {
-        self.cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        if let Some(page) = lock(&self.page).as_ref() {
-            page.cancel();
-        }
+        true
     }
 }
 
@@ -1376,34 +1160,71 @@ fn generated_image(folder: &Path, input: &Value, since_ms: u64) -> Option<ToolOu
     })
 }
 
-/// Releases of the earlier agent installed beside the one kept: each is removed once that one is
-/// whole and no running holder may still use it.
-pub async fn forget_old_releases(home: &Home) {
-    let held: Vec<Option<String>> = match Directory::for_home(home).records().await {
-        Ok(records) => records
-            .into_iter()
-            .filter(|record| record.meta.get("kind").and_then(Value::as_str) == Some("antigravity"))
-            .map(|record| {
-                let version = record.meta.get("version").and_then(Value::as_str);
-                version.map(str::to_owned)
-            })
-            .collect(),
-        Err(error) => return eprintln!("Antigravity's holders: {error}"),
-    };
+fn acp_folder(profile: &Path) -> PathBuf {
+    profile.join("antigravity-acp")
+}
+
+fn sign_in_file(profile: &Path) -> PathBuf {
+    acp_folder(profile).join("kuvo-sign-in.json")
+}
+
+fn models_file(profile: &Path) -> PathBuf {
+    profile.join("kuvo-models.json")
+}
+
+/// A held process of Google's earlier agent: an Antigravity holder that doesn't say it runs
+/// `agy` (the earlier agent's said its release, or nothing). Never taken up again.
+pub(super) fn earlier_holder(record: &crate::hold::Record) -> bool {
+    let meta = |key: &str| record.meta.get(key).and_then(Value::as_str);
+    meta("kind") == Some(AgentKind::Antigravity.name()) && meta("version") != Some(VERSION)
+}
+
+/// Google's earlier agent goes, as a resident starts (a second time finds nothing): what it still
+/// runs is stopped, Kuvo's install of it (a release's folder in Antigravity's, `1.3.0` the last)
+/// is removed, and each account signed in only on it is signed out: Kuvo's copy of its sign-in
+/// (`acp_token.json`) goes, with the model list kept under that sign-in's fingerprint. An account
+/// `agy` signed in is left as it is, and nothing outside Kuvo's folder is touched.
+pub async fn retire_earlier_agent(home: &Home) {
+    let holders = Directory::for_home(home);
+    match holders.records().await {
+        Ok(records) => {
+            for record in records.iter().filter(|record| earlier_holder(record)) {
+                if let Err(error) = holders.stop(record) {
+                    eprintln!("Google's earlier Antigravity agent couldn't be stopped: {error}");
+                }
+            }
+        }
+        Err(error) => eprintln!("Antigravity's holders: {error}"),
+    }
+    let accounts = crate::accounts::Accounts::for_home(home);
     let root = home.root().join("agents").join("antigravity");
-    if let Err(error) = tokio::task::spawn_blocking(move || forget_releases(&root, &held))
+    let profiles: Vec<PathBuf> = accounts
+        .available_at_start()
+        .await
+        .iter()
+        .filter(|account| account.kind == AgentKind::Antigravity)
+        .map(|account| accounts.home(account).unwrap_or_else(|| root.clone()).join("profile"))
+        .collect();
+    let retired = tokio::task::spawn_blocking(move || retire(&root, &profiles))
         .await
         .map_err(io::Error::other)
-        .and_then(|done| done)
-    {
-        eprintln!("Antigravity's earlier releases: {error}");
+        .and_then(|done| done);
+    if let Err(error) = retired {
+        eprintln!("Google's earlier Antigravity agent: {error}");
     }
 }
 
-/// `held`: the version each running holder says it runs (none: it doesn't say, so it may be any).
-fn forget_releases(root: &Path, held: &[Option<String>]) -> io::Result<()> {
-    if !root.join(EARLIER).join(".complete").exists() {
-        return Ok(());
+fn retire(root: &Path, profiles: &[PathBuf]) -> io::Result<()> {
+    for profile in profiles {
+        let token = acp_folder(profile).join("acp_token.json");
+        if sign_in_file(profile).exists() || !token.exists() {
+            continue;
+        }
+        std::fs::remove_file(&token)?;
+        match std::fs::remove_file(models_file(profile)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
     }
     let release = |name: &str| {
         let (numbers, label) = name.split_once('-').unwrap_or((name, ""));
@@ -1418,19 +1239,18 @@ fn forget_releases(root: &Path, held: &[Option<String>]) -> io::Result<()> {
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || b".-".contains(&byte)))
     };
-    for entry in std::fs::read_dir(root)? {
+    let entries = match std::fs::read_dir(root) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    for entry in entries {
         let entry = entry?;
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if name == EARLIER || !release(&name) {
-            continue;
-        }
-        if held
-            .iter()
-            .all(|using| using.as_deref().is_some_and(|using| using != name))
-        {
-            std::fs::remove_dir_all(entry.path())?;
+        let is_release = entry.file_name().to_str().is_some_and(release);
+        if is_release && entry.file_type()?.is_dir() {
+            // (One still running where files can't go while it does, on Windows, goes next time.)
+            if let Err(error) = std::fs::remove_dir_all(entry.path()) {
+                eprintln!("{} isn't removed yet: {error}", entry.path().display());
+            }
         }
     }
     Ok(())
@@ -1441,27 +1261,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_earlier_release_stays_installed_through_its_last_holder() {
+    fn an_account_only_on_the_earlier_agent_is_signed_out_and_its_install_goes() {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
-        let (old, current) = (root.join("1.2.0"), root.join(EARLIER));
-        std::fs::create_dir_all(&old).unwrap();
-        std::fs::create_dir_all(&current).unwrap();
-        std::fs::create_dir_all(root.join("profile")).unwrap();
-        let held = [Some("1.2.0".to_owned())];
-        std::fs::write(current.join(".complete"), "").unwrap();
-        forget_releases(root, &held).unwrap();
-        assert!(old.exists() && current.exists());
-        // Its holder gone, the one kept not yet whole: still there.
-        std::fs::remove_file(current.join(".complete")).unwrap();
-        forget_releases(root, &[]).unwrap();
-        assert!(old.exists());
-        // A holder that doesn't say which it runs keeps them all.
-        std::fs::write(current.join(".complete"), "").unwrap();
-        forget_releases(root, &[None]).unwrap();
-        assert!(old.exists());
-        forget_releases(root, &[Some("agy".into())]).unwrap();
-        assert!(!old.exists() && current.exists() && root.join("profile").exists());
+        let (earlier, agy) = (root.join("profile"), root.join("accounts/a1/profile"));
+        for profile in [&earlier, &agy] {
+            std::fs::create_dir_all(acp_folder(profile)).unwrap();
+            std::fs::write(acp_folder(profile).join("acp_token.json"), "{}").unwrap();
+            std::fs::write(models_file(profile), "{}").unwrap();
+        }
+        std::fs::write(sign_in_file(&agy), r#"{"id":"agy_1"}"#).unwrap();
+        std::fs::create_dir_all(root.join("1.3.0")).unwrap();
+        std::fs::write(root.join("1.3.0/program"), "").unwrap();
+        retire(root, &[earlier.clone(), agy.clone()]).unwrap();
+        assert!(!acp_folder(&earlier).join("acp_token.json").exists());
+        assert!(!models_file(&earlier).exists());
+        assert!(!root.join("1.3.0").exists());
+        // `agy`'s account, and what isn't a release, stay.
+        assert!(acp_folder(&agy).join("acp_token.json").exists() && models_file(&agy).exists());
+        assert!(root.join("accounts").exists() && earlier.exists());
+        retire(root, &[earlier]).unwrap();
     }
 
     #[test]

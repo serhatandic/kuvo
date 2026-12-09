@@ -42,7 +42,7 @@ use crate::{
 };
 
 pub use crate::opencode::OpenCodeProgram;
-pub use antigravity::forget_old_releases as forget_old_antigravity;
+pub use antigravity::retire_earlier_agent as retire_earlier_antigravity;
 use flavour::Flavour;
 pub use grok::{GrokSecret, grok_installed, grok_secret};
 use server::Shared;
@@ -325,6 +325,8 @@ impl Adoption for Acp {
             && meta("kind") == Some(self.flavour().kind().name())
             && meta("provider") == Some(&self.shared.provider)
             && record.exited.is_none()
+            // (Stopped as the resident starts: its conversations go on with `agy`.)
+            && !antigravity::earlier_holder(record)
     }
 
     fn attach<'a>(

@@ -870,7 +870,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     return {...env,PATH:[bin,process.platform==='win32'?path.join(process.env.SystemRoot,'System32'):'/usr/bin:/bin'].join(path.delimiter), KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+provider.address().port+'/'};
   });
   write(path.join(box.home,'agents','cursor','auth.json'),JSON.stringify({apiKey:'fixture-cursor'}));
-  write(path.join(box.home,'agents','antigravity','profile','antigravity-acp','acp_token.json'),JSON.stringify({access_token:jwt,expires_at:Math.floor(now/1000)+3600}));
+  write(path.join(box.home,'agents','antigravity','profile','antigravity-acp','kuvo-sign-in.json'),JSON.stringify({id:'agy_fixture'}));
   writeGrokHistory(box.env.GROK_HOME,now-60_000);
   let resident=box.start();
   let call=box.connect(await resident.ready());
@@ -891,7 +891,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   assert.deepEqual(accounts.cursor.balance,{left:17,unit:'usd'});
   assert.equal(accounts.cursor.windows.find(w=>w.id==='on_demand').amount.used,12.34);
   assert.equal(accounts.cursor.windows.find(w=>w.id==='grok_bot').used,0.08);
-  // (Antigravity, signed in on its earlier agent, isn't running: nothing to read, nothing asked of Google.)
+  // (Antigravity, signed in with agy, isn't running: nothing to read, nothing asked of Google.)
   assert.equal(accounts.antigravity.problem?.reason,'no-source');
   assert.ok(!requests.some(r=>r.url.startsWith('/antigravity/')),JSON.stringify(requests));
   assert.equal(data.refreshFailed,false);
@@ -916,7 +916,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   // Signing out externally must withdraw the live rows without waiting for a provider fetch.
   fs.unlinkSync(grokAuth);
   fs.unlinkSync(path.join(box.home,'agents','cursor','auth.json'));
-  fs.unlinkSync(path.join(box.home,'agents','antigravity','profile','antigravity-acp','acp_token.json'));
+  fs.unlinkSync(path.join(box.home,'agents','antigravity','profile','antigravity-acp','kuvo-sign-in.json'));
   await until(()=>{
     const cache=JSON.parse(fs.readFileSync(path.join(box.home,'agents','usage','accepted-limits.json'),'utf8'));
     return !['grok-cli','cursor','antigravity'].some(id=>cache.entries[id]);
@@ -2235,14 +2235,6 @@ test('Antigravity reads only its running profile’s owned loopback TLS server w
   const stopped=await refresh(r=>r.problem?.kind==='failed');
   assert.equal(stopped.problem.message,"Antigravity's usage is read only while it runs.");assert.equal(stopped.problem.reason,'no-source');
   assert.equal(cloudCalls.length,0);
-  add(102,profile,'fixture-csrf',102,server.address().port);
-  // An account signed in on Google's earlier agent (its token file, no agy marker) is read the
-  // same way, from its running local server: the file only says it's signed in (#5778).
-  fs.rmSync(path.join(profile,'antigravity-acp','kuvo-sign-in.json'));
-  write(path.join(profile,'antigravity-acp','acp_token.json'),JSON.stringify({access_token:'fixture-cloud-token',expires_at:Math.floor(at/1000)+3600}));
-  localRemaining=.3;
-  const earlier=await refresh(r=>r.rings.short?.used===.7);assert.equal(earlier.problem,undefined);
-  assert.equal(cloudCalls.length,0,'Nothing went to Google with the earlier sign-in');
 });
 
 test('the engine ChatGPT reset credit uses the saved OAuth identity without starting the engine',async t=>{

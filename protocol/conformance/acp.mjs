@@ -97,10 +97,7 @@ if (name === "agy" && args.includes("--login")) {
   return;
 }
 heard({ argv: args, script: process.argv[1], startedVersion: currentVersion(), env: { GROK_HOME: process.env.GROK_HOME ?? null, GEMINI_HOME: process.env.GEMINI_HOME ?? null, threshold: process.env.GROK_AUTO_COMPACT_THRESHOLD_PERCENT ?? null } });
-// agy is signed in by its own sign-in, or takes an earlier agent's that says it may (a stand-in
-// token; whether the real agy takes a real one is checked in the update rehearsal).
-const legacy = () => { try { return fs.readFileSync(path.join(process.env.GEMINI_HOME, "antigravity-acp", "acp_token.json"), "utf8").includes("accepted-legacy"); } catch { return false; } };
-const signedIn = () => name === "grok" ? fs.existsSync(path.join(grokHome, "auth.json")) || Boolean(process.env.XAI_API_KEY) : fs.existsSync(path.join(process.env.GEMINI_HOME, "agy-signed-in")) || legacy();
+const signedIn = () => name === "grok" ? fs.existsSync(path.join(grokHome, "auth.json")) || Boolean(process.env.XAI_API_KEY) : fs.existsSync(path.join(process.env.GEMINI_HOME, "agy-signed-in"));
 const read = (file, fallback) => { try { return JSON.parse(fs.readFileSync(own(file), "utf8")); } catch { return fallback; } };
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 const waiting = new Map();
@@ -277,6 +274,8 @@ process.stdin.on("data", (chunk) => {
       if (fs.existsSync(own("hold-session-new"))) wait("finish-session-new").then(opened);
       else opened();
     }
+    // (With own-sessions-only, as the real agy: a conversation another program kept isn't found.)
+    else if ((method === "session/load" || method === "session/resume") && fs.existsSync(own("own-sessions-only")) && !String(params.sessionId).startsWith("acp-")) refuse(-32603, "Conversation not found.");
     else if (method === "session/load" || method === "session/resume") {
       toolServers.set(params.sessionId, kuvoServer(params));
       for (const update of read("acp-replay.json", [])) send({ method: "session/update", params: { sessionId: params.sessionId, update, _meta: { isReplay: true } } });
