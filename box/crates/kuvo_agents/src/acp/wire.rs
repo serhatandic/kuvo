@@ -90,6 +90,23 @@ pub(crate) enum Update {
     },
 }
 
+/// What a prompt's answer says its model calls used (`agy`: `usage` with `inputTokens`, uncached,
+/// `cachedReadTokens`, `cachedWriteTokens`, `outputTokens` and `thoughtTokens`, for all of the
+/// prompt's calls); none where it says nothing.
+pub fn prompt_usage(answer: &Value) -> Option<crate::session::Usage> {
+    let usage = answer.get("usage").filter(|usage| usage.is_object())?;
+    let count = |key: &str| tokens(&usage[key]).unwrap_or(0);
+    let used = crate::session::Usage {
+        input: count("inputTokens"),
+        output: count("outputTokens"),
+        reasoning: count("thoughtTokens"),
+        cache_read: count("cachedReadTokens"),
+        cache_write: count("cachedWriteTokens"),
+        ..crate::session::Usage::default()
+    };
+    (used.input + used.output + used.cache_read + used.cache_write > 0).then_some(used)
+}
+
 /// The title an agent gave its session `id`, from `session/list`'s answer; none while it has only
 /// its placeholder ("New session - …").
 pub fn listed_title(answer: &Value, id: &str) -> Option<String> {

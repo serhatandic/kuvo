@@ -264,6 +264,20 @@ pub(crate) trait Flavour: Send + Sync + 'static {
     fn record_brain(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// Its prompts' answers say what their model calls used, in full: its steps' own readings
+    /// (what the conversation fills) aren't counted then.
+    fn reports_prompt_usage(&self) -> bool {
+        false
+    }
+    /// Summarizes the conversation when sent `/compact`.
+    fn compacts(&self) -> bool {
+        false
+    }
+    /// Takes another prompt while one only waits on a command it left running (its record says
+    /// so): it answers that one at once and goes on with the command.
+    fn prompts_while_left_running(&self) -> bool {
+        false
+    }
     /// How much the model holds, as it said.
     fn note_context(&self, _model: &str, _size: u64) {}
     /// What it said as a turn opened its session (its models).

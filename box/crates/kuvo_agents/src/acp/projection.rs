@@ -78,6 +78,12 @@ pub(super) struct Projection {
     reported_model: Option<String>,
     /// Whether `turn_completed` already reported per-model token usage for this turn.
     reported_turn_usage: bool,
+    /// A message was steered in as another prompt: what it says next is a step of its own, after
+    /// that message.
+    pub steered: bool,
+    /// What its prompts' answers said they used, added up (`agy`'s: input, cached and output
+    /// apart, for all its model calls), for the turn's last step.
+    prompt_usage: Option<Usage>,
 }
 
 impl Projection {
@@ -98,6 +104,19 @@ impl Projection {
         format!("acp-{name}-{}", self.synthetic)
     }
 
+    /// What a prompt's answer says it used (`usage`), added to the turn's.
+    pub fn answered(&mut self, answer: &Value) {
+        let Some(used) = super::wire::prompt_usage(answer) else {
+            return;
+        };
+        let total = self.prompt_usage.get_or_insert_with(Usage::default);
+        total.input += used.input;
+        total.output += used.output;
+        total.reasoning += used.reasoning;
+        total.cache_read += used.cache_read;
+        total.cache_write += used.cache_write;
+    }
+
     /// A step's usage, as the context gauge reads it: what the conversation fills.
     fn step_usage(&self) -> Option<Usage> {
         self.used.map(|input| Usage {
@@ -111,6 +130,20 @@ impl Projection {
     pub fn update(&mut self, update: &Update, cx: &Context) -> Vec<TurnEvent> {
         self.heard = true;
         let mut events = Vec::new();
+        if self.steered && matches!(update, Update::Chunk { .. } | Update::Tool(_)) {
+            self.steered = false;
+            self.tools_since_text = false;
+            self.said.clear();
+            self.said_length = 0;
+            events.push(TurnEvent::StepEnded {
+                usage: (!cx.flavour.reports_prompt_usage())
+                    .then(|| self.step_usage())
+                    .flatten(),
+                finish: None,
+                error: None,
+            });
+            events.push(TurnEvent::StepStarted { model: None });
+        }
         match update {
             Update::Chunk { thought, content } => {
                 let text = tools::content_text(content);
@@ -317,7 +350,10 @@ impl Projection {
         self.tools_since_text = false;
         self.settle_reads(events, false, cx);
         events.push(TurnEvent::StepEnded {
-            usage: self.step_usage(),
+            // (One whose prompt's answer says what it used has it said once, as the turn ends.)
+            usage: (!cx.flavour.reports_prompt_usage())
+                .then(|| self.step_usage())
+                .flatten(),
             finish: None,
             error: None,
         });
@@ -619,10 +655,19 @@ impl Projection {
             events.push(tool_event(&id, &name, failed(input, &why), Map::new()));
         }
         self.settle_reads(&mut events, true, cx);
-        events.push(TurnEvent::StepEnded {
-            usage: (!self.reported_turn_usage)
+        let usage = match self.prompt_usage.take() {
+            Some(mut usage) => {
+                usage.model = self.reported_model.clone();
+                Some(usage)
+            }
+            // (One whose answers say what it used, with none: not known, so not counted.)
+            None if cx.flavour.reports_prompt_usage() => None,
+            None => (!self.reported_turn_usage)
                 .then(|| self.step_usage())
                 .flatten(),
+        };
+        events.push(TurnEvent::StepEnded {
+            usage,
             finish: None,
             error: None,
         });

@@ -328,13 +328,16 @@ fn envelope(event: TurnEvent) -> EventEnvelope {
 fn completed(steps: &[Step]) -> bool {
     steps.last().is_some_and(|step| {
         step.kind == Kind::PlannerResponse && step.status == Status::Done && step.calls.is_empty()
-    }) && !tasks_running(steps)
+    }) && !tasks_running(steps, true)
 }
 
 /// Whether a command it left running in the background (a step that says "running as a
-/// background task with task id: …") hasn't said it ended yet: a message from that task after it.
-/// Meanwhile its prompt isn't over, though its last words may read as an answer (#5666).
-fn tasks_running(steps: &[Step]) -> bool {
+/// background task with task id: …") or a subagent it started (a step that says "Created the
+/// following subagent: {"conversationId": …}") hasn't said it ended yet: a message from that task
+/// or subagent after it. Meanwhile its prompt isn't over, though its last words ("Waiting for the
+/// reviewer…") may read as an answer (#5666).
+/// `subagents`: those count too (only commands where it's known what agy does meanwhile).
+fn tasks_running(steps: &[Step], subagents: bool) -> bool {
     let mut arrived = BTreeMap::<&str, i64>::new();
     for step in steps.iter().filter(|step| step.kind == Kind::SystemMessage) {
         if let Some(sender) = step
@@ -348,15 +351,26 @@ fn tasks_running(steps: &[Step]) -> bool {
                 .or_insert(step.index);
         }
     }
-    !steps
+    let tasks = steps
         .iter()
         .filter(|step| step.status == Status::Running)
-        .all(|step| {
-            step.content
+        .map(|step| {
+            let task = step
+                .content
                 .split_once("task id: ")
-                .and_then(|(_, rest)| rest.split_whitespace().next())
-                .is_some_and(|task| arrived.get(task).is_some_and(|last| *last > step.index))
-        })
+                .and_then(|(_, rest)| rest.split_whitespace().next());
+            (step.index, task)
+        });
+    // (Its own tool's step says so: not words of the user's or its own that quote one.)
+    let subagents = steps.iter().filter(|_| subagents).filter(|step| step.kind == Kind::Other).filter_map(|step| {
+        let (_, rest) = step.content.split_once("Created the following subagent")?;
+        let (_, rest) = rest.split_once("\"conversationId\"")?;
+        let id = rest.split('"').nth(1)?;
+        Some((step.index, Some(id)))
+    });
+    !tasks.chain(subagents).all(|(index, sender)| {
+        sender.is_some_and(|sender| arrived.get(sender).is_some_and(|last| *last > index))
+    })
 }
 impl Child {
     async fn read(&mut self, brain: &Path, sink: &dyn TurnSink) -> io::Result<()> {
@@ -587,7 +601,9 @@ impl Records {
         }
         Ok(linked)
     }
-    pub fn answer(&self, mark: i64, sent: u64, said: &str, length: usize) -> Option<i64> {
+    /// The prompt's answer in its record: the step with its last words, once nothing it left
+    /// running since `from` (where its turn's first prompt stood) is still going.
+    pub fn answer(&self, from: i64, mark: i64, sent: u64, said: &str, length: usize) -> Option<i64> {
         if length == 0 {
             return None;
         }
@@ -606,8 +622,9 @@ impl Records {
             return None;
         }
         let latest = steps.iter().max_by_key(|step| step.index)?;
-        let since: Vec<Step> = steps.iter().filter(|step| step.index > input.index).cloned().collect();
-        if tasks_running(&since) {
+        // (A prompt sent while a command was left running ends only with that command, #5776.)
+        let since: Vec<Step> = steps.iter().filter(|step| step.index > from.min(input.index)).cloned().collect();
+        if tasks_running(&since, true) {
             return None;
         }
         if latest.index <= input.index
@@ -626,6 +643,30 @@ impl Records {
             latest.content.len() == length && latest.content.ends_with(said)
         };
         matches.then_some(latest.index)
+    }
+    /// Whether the prompt sent at `mark` has had its say and only waits on a command left running
+    /// since `from`: as `agy` then takes another prompt, answering this one at once, and the
+    /// command's end comes within the newest (#5776).
+    pub fn waiting_on_tasks(&self, from: i64, mark: i64) -> bool {
+        let steps = &self.parent.steps;
+        let Some(input) = steps
+            .iter()
+            .rev()
+            .find(|step| step.kind == Kind::UserInput && step.index > mark)
+        else {
+            return false;
+        };
+        let since: Vec<Step> = steps
+            .iter()
+            .filter(|step| step.index > from.min(input.index))
+            .cloned()
+            .collect();
+        steps.iter().max_by_key(|step| step.index).is_some_and(|latest| {
+            latest.index > input.index
+                && latest.kind == Kind::PlannerResponse
+                && latest.status == Status::Done
+                && latest.calls.is_empty()
+        }) && tasks_running(&since, false)
     }
     // Unlike ACP frames, record-only task discoveries do not go through the
     // holder journal. Anchor their parent tool to the last processed native
