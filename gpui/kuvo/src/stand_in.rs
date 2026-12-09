@@ -32,6 +32,7 @@ pub mod git;
 pub mod groups;
 pub mod moves;
 pub mod insights;
+pub mod landing;
 mod library;
 pub mod marketplace;
 pub mod panel;

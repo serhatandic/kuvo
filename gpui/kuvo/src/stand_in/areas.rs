@@ -10,6 +10,8 @@ use super::{DAY, HOUR, MINUTE};
 /// How the stand-in answers for the areas.
 #[derive(Clone, Debug, Default)]
 pub struct Areas {
+    /// Its computers as the website's pictures show them (`StandIn::landing`), in place of the sample's.
+    pub landing: Option<Vec<Value>>,
     /// This computer's Kuvo, where it isn't `HERE_KUVO` (it updated under the app).
     pub here_kuvo: Option<String>,
     /// A first run: no bots, chats, other computers or accounts.
@@ -223,6 +225,11 @@ pub enum UsageSample {
     UnmeasuredClaude,
     Failed,
     Stale,
+    /// The website's pictures (kuvo.run): four plans, one ring each, Claude's two plans behind one,
+    /// Max nearly used up and Pro with room.
+    Landing,
+    /// The same, Max's 5-hour used up until it resets at 15:11.
+    LandingOut,
     /// The box's cards and rail (#952): Claude's two accounts behind one ring (Max on pace to run
     /// out, $20 used up), Codex with two resets, and 20 Antigravity accounts behind one ring.
     Cards,
@@ -310,7 +317,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
         "kuvo/agents/api/kuvo/limits" | "kuvo/agents/api/kuvo/limits/refresh" => {
             let (rows, rail) = match areas.usage {
                 _ if areas.empty => (Vec::new(), None),
-                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsSaid => {
+                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsSaid | UsageSample::Landing | UsageSample::LandingOut => {
                     let (mut rows, mut rail) = carded(now, areas.usage, areas.resets_used);
                     updated(&mut rows, &mut rail);
                     (rows, Some(rail))
@@ -587,7 +594,11 @@ fn listed(areas: &Areas) -> Vec<Value> {
                 setup,
                 { "id": "uninstall", "label": "Uninstall", "confirm": { "title": format!("Uninstall Kuvo Code from {name}?"), "message": format!("{} connects to {name} over SSH and stops Kuvo Code there: its engine and agents, and what starts them after a restart. The sign-ins and keys it keeps are deleted. Its sessions stay in ~/.kuvo-code on {name}.", super::NAME), "label": "Uninstall" } }] })
     });
-    computers((areas.empty && !areas.lists_yours) || areas.computers_alone, areas.more_computers)
+    let computers = match &areas.landing {
+        Some(landing) => landing.clone(),
+        None => computers((areas.empty && !areas.lists_yours) || areas.computers_alone, areas.more_computers),
+    };
+    computers
         .into_iter()
         .chain(added)
         .filter(|computer| !areas.removed.iter().any(|key| computer["key"] == json!(key)))
@@ -938,7 +949,7 @@ fn accounts(now: f64, sample: UsageSample) -> Vec<Value> {
     ];
     match sample {
         // (Served with their cards, `carded`.)
-        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsSaid => {}
+        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsSaid | UsageSample::Landing | UsageSample::LandingOut => {}
         UsageSample::Many => {
             rows.insert(4, row("antigravity", "Antigravity", Some("antigravity"), "", "Pro", vec![
                 window("gemini-5h", "Gemini · 5-hour", 0.35, 4.0 * HOUR, Some(300), None, Some("Gemini · 5-hour")),
@@ -1303,6 +1314,32 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             week["words"].as_array_mut().unwrap().extend([sep.clone(), json!({ "text": "as of ", "at": read, "as": "time", "tone": "muted" })]);
             let rail = json!([single(&only), single(&codex)]);
             (vec![only, codex], rail)
+        }
+        UsageSample::Landing | UsageSample::LandingOut => {
+            // Claude's two plans (Max, and Pro for the evenings), Codex, Antigravity and Grok.
+            let five = if sample == UsageSample::LandingOut {
+                window("five_hour", "Session", 1.0, 2.3 * HOUR, 300, None, true)
+            } else {
+                window("five_hour", "Session", 0.93, 2.3 * HOUR, 300, Some(0.45 * HOUR), true)
+            };
+            let max = row("claude#max", "claude", "Claude · Max", "Max", "Max 20x", vec![
+                five,
+                window("seven_day", "Weekly", 0.64, 4.0 * DAY, 10080, None, true),
+            ], json!({ "title": "Claude · Max", "name": "Max" }));
+            let pro = row("claude#pro", "claude", "Claude · Pro", "Pro", "Pro", vec![
+                window("five_hour", "Session", 0.12, 3.9 * HOUR, 300, None, true),
+                window("seven_day", "Weekly", 0.2, 5.0 * DAY, 10080, None, true),
+            ], json!({ "title": "Claude · Pro", "name": "Pro" }));
+            let codex = codex(false);
+            let gemini = row("antigravity#pro", "antigravity", "Antigravity", "", "Pro", vec![
+                window("gemini-5h", "Gemini · 5-hour", 0.12, 4.2 * HOUR, 300, None, true),
+                window("gemini-weekly", "Gemini · Weekly", 0.35, 3.0 * DAY, 10080, None, true),
+            ], json!({ "title": "Antigravity", "name": "Pro" }));
+            let grok = row("grok#super", "grok", "Grok", "", "SuperGrok", vec![
+                window("week", "Weekly", 0.09, 6.0 * DAY, 10080, None, true),
+            ], json!({ "title": "Grok", "name": "SuperGrok" }));
+            let rail = json!([group(vec![max.clone(), pro.clone()]), single(&codex), single(&gemini), single(&grok)]);
+            (vec![max, pro, codex, gemini, grok], rail)
         }
         _ => {
             let (max, twenty, codex) = (claude_max(), claude_twenty(), codex(true));
