@@ -34,7 +34,7 @@ function copyPrivate(from, to, mode = 0o400) {
 
 /** A box in a temporary home of its own on the real `agy`, signed in with read-only copies of
  * the sign-in files; `close` stops it and deletes the home. */
-async function startLive() {
+async function startLive(prepare = () => {}) {
   const root = fs.realpathSync(scratch());
   const home = path.join(root, "box");
   const work = path.join(root, "work");
@@ -93,10 +93,11 @@ async function startLive() {
       PATH: [bin, system].join(path.delimiter),
     };
 
+    prepare(home);
     box = startBox({ binary: boxBinary(), home, env, relay });
     const listener = await box.ready();
     const call = (method, route, body) => request(listener, method, route, body, headers, 60000);
-    return { box, listener, call, work, dstToken, tokenBefore, close };
+    return { box, listener, call, work, home, dstToken, tokenBefore, close };
   } catch (error) {
     await close();
     throw error;
@@ -303,6 +304,60 @@ test("a message to a real Antigravity session waiting on a command it left runni
     assert.equal(list.filter((row) => row.type === "idle").at(-1).outcome ?? "succeeded", "succeeded", JSON.stringify(list.slice(-2)));
     assert.match(said(list), /left-running-done/, said(list));
     console.log(`Live Antigravity steered while waiting ${leftMinutes} min on ${leftModel}: answered in ${answeredIn} s; ${JSON.stringify(said(list).trim().slice(-200))}`);
+  } finally {
+    allowing = false;
+    await close();
+  }
+});
+
+// (#5695, check of a bot on Gemini: its memory was seen written only by Claude Code bots, and no bot
+// had run its sessions on Antigravity.)
+test("a real bot on Antigravity writes its memory, starts a session, and hears its report", {
+  skip: !(program && sourceProfile && process.env.KUVO_CONFORMANCE_AGY_BOT) && "Set KUVO_CONFORMANCE_AGY, KUVO_CONFORMANCE_AGY_PROFILE and KUVO_CONFORMANCE_AGY_BOT.",
+  timeout: 900000,
+}, async () => {
+  const { call, listener, home, close } = await startLive((home) => {
+    write(path.join(home, "bin", "bot-words.json"), fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url)));
+    write(path.join(home, "run", "welcomed.json"), '{"formatVersion":1}\n');
+  });
+  let allowing = true;
+  const allow = async (id) => {
+    while (allowing) {
+      for (const ask of await sessionAsks(listener, id).catch(() => [])) {
+        if (ask.kind === "permission") await answerSessionAsk(listener, id, ask.id, { answer: "once" }).catch(() => {});
+      }
+      await new Promise((done) => setTimeout(done, 1000));
+    }
+  };
+  const rows = async (id) => (await call("GET", `kuvo/agents/api/session/${id}/message?limit=200&order=asc`)).json?.data ?? [];
+  const said = (list) => list.filter((row) => row.type === "assistant").flatMap((row) => row.content ?? []).filter((part) => part.type === "text").map((part) => part.text).join("");
+  const idle = async (id, count, why) => {
+    let list = [];
+    await until(async () => (list = await rows(id)).filter((row) => row.type === "idle").length >= count, () => `${why}: ${JSON.stringify(list).slice(-1500)}`, 300000, 2000);
+    return list;
+  };
+  try {
+    const made = await call("POST", "kuvo/bots", { name: "Gemini Lead", model: { providerID: provider, id: modelId }, request: "agy-live-bot" });
+    assert.equal(made.status, 201, made.text);
+    const bot = made.json.bot;
+    allow(bot.session);
+    await idle(bot.session, 1, "The bot never greeted you");
+    const send = (words) => call("POST", `kuvo/sessions/${bot.session}/send`, { id: `msg_${Date.now().toString(36)}agybot`, words, delivery: "steer" });
+    assert.equal((await send("Remember this for later, in your memory: the release codename is TEAL-HERON. Then reply with just OK.")).status, 200);
+    await idle(bot.session, 2, "It never answered the codename");
+    const memories = [];
+    const look = (folder) => { for (const entry of fs.readdirSync(folder, { withFileTypes: true })) { const at = path.join(folder, entry.name); if (entry.isDirectory()) look(at); else if (/\.md$/.test(entry.name)) memories.push([at, fs.readFileSync(at, "utf8")]); } };
+    look(path.join(home, "bots"));
+    const tools = (await rows(bot.session)).filter((row) => row.type === "assistant").flatMap((row) => row.content ?? []).filter((part) => part.type === "tool").map((part) => [part.name, part.state?.status, JSON.stringify(part.state?.input ?? {}).slice(0, 200)]);
+    console.log(`Live bot memory: ${JSON.stringify(memories.filter(([, text]) => text.includes("TEAL-HERON")).map(([at]) => at))}; tools ${JSON.stringify(tools)}`);
+    assert.ok(memories.some(([at, text]) => /MEMORY\.md$|\/memory\//.test(at) && text.includes("TEAL-HERON")), `It didn't write its memory: ${JSON.stringify(memories.map(([at]) => at))} ${JSON.stringify(tools)}`);
+
+    assert.equal((await send(`Start a session with Kuvo's start_session tool, on the model {"providerID":"${provider}","id":"${modelId}"}, titled "Parser", with this task: "Reply with exactly PARSER-OK and nothing else." Don't wait for it: end your turn, saying "Started."; you'll be told when it finishes. When you are, reply with exactly what it reported.`)).status, 200);
+    let list = [];
+    await until(async () => said(list = await rows(bot.session)).includes("PARSER-OK"), () => `The bot never heard the report: ${JSON.stringify(list).slice(-2500)}`, 600000, 3000);
+    const woken = list.filter((row) => row.type === "user").map((row) => row.text ?? "").find((text) => text.includes("[Session finished]"));
+    assert.ok(woken, `It wasn't woken with the report: ${JSON.stringify(list.filter((row) => row.type === "user").map((row) => (row.text ?? "").slice(0, 200)))}`);
+    console.log(`Live bot on ${modelId}: woken with ${JSON.stringify(woken.slice(0, 300))}; said ${JSON.stringify(said(list).slice(-200))}`);
   } finally {
     allowing = false;
     await close();
