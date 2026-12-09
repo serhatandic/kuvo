@@ -86,6 +86,58 @@ struct Line {
     /// When it resets, written short for a row's last column (`resets_word`).
     #[serde(skip_serializing_if = "Option::is_none")]
     resets: Option<Word>,
+    /// Its title in its two parts, where it has them: what leads it, its model or group of models
+    /// ("Claude and GPT"), and its span ("5-hour"). A row too narrow for the whole title keeps the
+    /// span and shortens the lead, so two of a group never read alike (#5785).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lead: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    span: Option<String>,
+    /// Drawn under a heading of its lead, shared with the lines beside it, as its span alone.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    grouped: bool,
+}
+/// Each line's title in its parts (`Line::lead`, `Line::span`); lines that share a lead together,
+/// where the first of them was, under a heading of it.
+fn name_parts(lines: &mut Vec<Line>) {
+    for line in lines.iter_mut() {
+        if let Some((lead, span)) = line
+            .title
+            .rsplit_once(" · ")
+            .map(|(lead, span)| (lead.trim(), span.trim()))
+            .filter(|(lead, span)| !lead.is_empty() && !span.is_empty())
+        {
+            line.lead = Some(lead.to_owned());
+            line.span = Some(span.to_owned());
+        }
+    }
+    let first = |lines: &[Line], at: usize| {
+        lines[at]
+            .lead
+            .as_ref()
+            .and_then(|lead| lines.iter().position(|line| line.lead.as_ref() == Some(lead)))
+            .unwrap_or(at)
+    };
+    let keys = (0..lines.len()).map(|at| first(lines, at)).collect::<Vec<_>>();
+    let mut keyed = keys.into_iter().zip(lines.drain(..)).collect::<Vec<_>>();
+    keyed.sort_by_key(|(key, _)| *key);
+    lines.extend(keyed.into_iter().map(|(_, line)| line));
+    let mut start = 0;
+    while start < lines.len() {
+        let lead = lines[start].lead.clone();
+        let end = start
+            + lines[start..]
+                .iter()
+                .take_while(|line| lead.is_some() && line.lead == lead)
+                .count()
+                .max(1);
+        if end - start >= 2 {
+            for line in &mut lines[start..end] {
+                line.grouped = true;
+            }
+        }
+        start = end;
+    }
 }
 /// A window that needs you, said at a card's foot: used up, or on pace to run out before it resets.
 #[derive(Serialize)]
@@ -705,6 +757,9 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
                         Some(WordTone::Muted),
                     )],
                     resets: None,
+                    lead: None,
+                    span: None,
+                    grouped: false,
                 });
                 continue;
             }
@@ -816,9 +871,13 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
                 stale,
                 words,
                 resets: w.resets_at.map(|at| resets_word(at, now)),
+                lead: None,
+                span: None,
+                grouped: false,
             });
         }
     }
+    name_parts(&mut lines);
     insights.sort_by_key(|insight| insight.urgency);
     insights.truncate(INSIGHTS_MOST);
     // (Else the closest to its limit, of the current readings where there are any.)

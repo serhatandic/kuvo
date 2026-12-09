@@ -345,10 +345,13 @@ async fn a_refresh_reads_idle_agy_and_leaves_its_conversations_as_they_were() {
     // (Idle: nothing to read without opening it.)
     let idle = readers.google_read(&account, &profile, at).await;
     assert!(matches!(&idle, Err(p) if p.reason == Some(ProblemReason::NoSource)), "{:?}", idle.map(|(w, ..)| w.len()));
-    let (windows, facts, _) = readers
+    let (windows, facts, who) = readers
         .google_read_opening(|| agent.open_for_usage(), &account, &profile, at)
         .await
         .expect("a reading through agy");
+    // (#5781: agy says who the account is, hashed here as every account's identity is.)
+    let who = who.expect("agy says who the account is");
+    assert!(who.len() == 16 && who.bytes().all(|b| b.is_ascii_hexdigit()), "{who}");
     for w in &windows {
         eprintln!("{}: {:.0}% used, resets {:?}, read {}", w.title(), w.used * 100., w.resets_at, w.read);
     }

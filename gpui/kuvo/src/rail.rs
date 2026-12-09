@@ -1255,6 +1255,8 @@ fn numbers_width() -> Pixels {
 }
 /// An opened account's windows start where its name does, past its chevron.
 const INDENT: Pixels = px(20.);
+/// Windows under a heading of what leads their names are set in from it.
+const GROUP_INDENT: Pixels = px(10.);
 
 /// A ring's card, framed as the rail's cards are, at the Ledger's width.
 fn ledger_frame(content: impl IntoElement, cx: &App) -> gpui::Div {
@@ -1363,14 +1365,56 @@ fn window_columns(account: &Account, line: &CardLine, prefix: &str, now: f64, cx
     vec![bar.into_any_element(), percent.into_any_element(), when.into_any_element()]
 }
 
+/// An account's windows, in the box's order: where it puts lines under a heading of what leads
+/// their names (`grouped`: "Claude and GPT", then "5-hour" and "Weekly"), the heading first.
+fn window_rows(account: &Account, lines: &[CardLine], indent: bool, now: f64, cx: &App) -> Vec<AnyElement> {
+    let mut rows = Vec::new();
+    let mut heading: Option<&str> = None;
+    for line in lines {
+        let lead = line.lead.as_deref().filter(|_| line.grouped);
+        if let Some(lead) = lead.filter(|lead| heading != Some(*lead)) {
+            rows.push(group_heading(account, lead, line, indent, cx));
+        }
+        heading = lead;
+        rows.push(window_row(account, line, indent, now, cx));
+    }
+    rows
+}
+
+/// What leads the names of the windows under it ("Claude and GPT"), quiet, in a row of its own.
+fn group_heading(account: &Account, lead: &str, first: &CardLine, indent: bool, cx: &App) -> AnyElement {
+    let c = cx.theme().colors.clone();
+    let selector = format!("card-{}-group-{}", account_key(account), first.window);
+    ledger_row()
+        .debug_selector(move || selector)
+        .child(div().flex_1().min_w_0().when(indent, |d| d.pl(INDENT)).truncate().text_color(c.text_muted).child(lead.to_owned()))
+        .into_any_element()
+}
+
+/// A window's name as its row says it: under a heading, its span alone, set in from it; else its
+/// lead and its span, the lead shortened first where the row is too narrow for both, so the span
+/// always shows ("Claude and… · 5-hour"); else its title.
+fn window_name(line: &CardLine, indent: bool, cx: &App) -> gpui::Div {
+    let c = cx.theme().colors.clone();
+    let color = if line.stale { c.text_muted } else { c.text };
+    let name = div().flex_1().min_w_0().overflow_hidden().when(indent, |d| d.pl(INDENT)).text_color(color);
+    match (line.lead.as_deref(), line.span.as_deref()) {
+        (Some(_), Some(span)) if line.grouped => name.child(div().pl(GROUP_INDENT).truncate().child(span.to_owned())),
+        (Some(lead), Some(span)) => name
+            .flex()
+            .child(div().min_w_0().truncate().child(lead.to_owned()))
+            .child(div().flex_none().max_w(gpui::relative(0.6)).truncate().child(format!(" · {span}"))),
+        _ => name.truncate().child(line.title.clone()),
+    }
+}
+
 /// One window: its name, then its columns; under an opened account, its name past the chevron.
 fn window_row(account: &Account, line: &CardLine, indent: bool, now: f64, cx: &App) -> AnyElement {
-    let c = cx.theme().colors.clone();
     let prefix = format!("card-{}-line-{}", account_key(account), line.window);
     let selector = prefix.clone();
     ledger_row()
         .debug_selector(move || selector)
-        .child(div().flex_1().min_w_0().when(indent, |d| d.pl(INDENT)).truncate().text_color(if line.stale { c.text_muted } else { c.text }).child(line.title.clone()))
+        .child(window_name(line, indent, cx))
         .children(window_columns(account, line, &prefix, now, cx))
         .into_any_element()
 }
@@ -1466,7 +1510,7 @@ fn updating_line(updating: Option<String>, cx: &App) -> Option<AnyElement> {
 /// One account's card: its name, then its windows, open; its note and resets under them, and the
 /// foot naming what needs you.
 fn one_card(account: &Account, card: &Card, now: f64, updating: Option<String>, state: &CardState, cx: &mut Context<Rings>) -> AnyElement {
-    let rows: Vec<AnyElement> = card.lines.iter().map(|line| window_row(account, line, false, now, cx)).collect();
+    let rows = window_rows(account, &card.lines, false, now, cx);
     let rest = account_rest(account, card, now, state, px(0.), cx);
     div()
         .flex()
@@ -1496,7 +1540,7 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
         let open = account.id.as_ref().is_some_and(|id| state.opened.contains(id));
         rows.push(account_row(account, card, *line, open, now, cx));
         if open {
-            rows.extend(card.lines.iter().map(|line| window_row(account, line, true, now, cx)));
+            rows.extend(window_rows(account, &card.lines, true, now, cx));
             rows.extend(account_rest(account, card, now, state, INDENT, cx));
         }
     }

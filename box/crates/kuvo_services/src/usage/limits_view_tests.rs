@@ -1133,3 +1133,58 @@ fn two_accounts_share_one_ring_with_their_shown_windows_and_whats_pressing_named
     ]);
     assert!(calm[0].get("insights").is_none());
 }
+
+/// #5785: Antigravity's "Claude and GPT · 5-hour" and "Claude and GPT · Weekly" were cut alike to
+/// "Claude and GP…". A card says each line's lead and span, and puts lines that share a lead under
+/// one heading of it, each then its span alone; a line alone with its lead keeps both.
+#[test]
+fn limit_names_that_share_a_lead_go_under_its_heading_and_keep_their_span() {
+    let named = |id: &str, minutes: u32, name: &str| {
+        let mut w = window(id, minutes, 0.2, NOW, Some(NOW + DAY));
+        w.name = Some(name.into());
+        w
+    };
+    let mut m = member(
+        "Studio",
+        vec![
+            named("gemini-5h", 300, "Gemini · 5-hour"),
+            named("gemini-weekly", 10080, "Gemini · Weekly"),
+            named("argon-weekly", 10080, "Gemini 4 Argon · Weekly"),
+            named("3p-5h", 300, "Claude and GPT · 5-hour"),
+            named("3p-weekly", 10080, "Claude and GPT · Weekly"),
+            window("plain", 43200, 0.1, NOW, Some(NOW + 2 * DAY)),
+        ],
+        Facts::default(),
+    );
+    m.entry.account.service = Provider::Antigravity;
+    m.entry.account.provider = "antigravity".into();
+    let card = card_of(&m, json!([]));
+    let line = |id: &str| {
+        card["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|line| line["window"] == id)
+            .cloned()
+            .unwrap()
+    };
+    for (id, lead, span, grouped) in [
+        ("gemini-5h", "Gemini", "5-hour", true),
+        ("gemini-weekly", "Gemini", "Weekly", true),
+        ("argon-weekly", "Gemini 4 Argon", "Weekly", false),
+        ("3p-5h", "Claude and GPT", "5-hour", true),
+        ("3p-weekly", "Claude and GPT", "Weekly", true),
+    ] {
+        let line = line(id);
+        assert_eq!(line["lead"], lead, "{id}");
+        assert_eq!(line["span"], span, "{id}");
+        assert_eq!(line["grouped"].as_bool().unwrap_or(false), grouped, "{id}");
+        assert_eq!(line["title"], format!("{lead} · {span}"), "{id}: whole, for a client before");
+    }
+    // (Together, where the first of each was: the card sorts them by span before.)
+    let order = card["lines"].as_array().unwrap().iter().map(|line| line["window"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(order, ["plain", "gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly", "argon-weekly"]);
+    let plain = line("plain");
+    assert_eq!(plain["title"], "Monthly");
+    assert!(plain.get("lead").is_none() && plain.get("span").is_none() && plain.get("grouped").is_none());
+}

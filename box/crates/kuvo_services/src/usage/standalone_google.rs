@@ -114,7 +114,7 @@ impl Readers {
                         "Antigravity's quota summary has no readable buckets.",
                     ));
                 }
-                let (plan, waiting, pool_models) = match self
+                let (plan, waiting, pool_models, who) = match self
                     .google_local_call(state, &client, &endpoint, "GetUserStatus", at)
                     .await
                 {
@@ -122,9 +122,10 @@ impl Readers {
                         local_google_plan(&body),
                         false,
                         antigravity_pools(std::slice::from_ref(&summary), &body),
+                        local_google_identity(&body),
                     ),
-                    Ok((429, _, _)) => (None, true, BTreeMap::new()),
-                    _ => (None, false, BTreeMap::new()),
+                    Ok((429, _, _)) => (None, true, BTreeMap::new(), None),
+                    _ => (None, false, BTreeMap::new(), None),
                 };
                 let partial =
                     waiting || windows.iter().filter(|w| w.id != "argon-weekly").count() < 4;
@@ -136,7 +137,7 @@ impl Readers {
                         pool_models,
                         ..Default::default()
                     },
-                    None,
+                    who,
                 )));
             }
             let status = self
@@ -186,7 +187,7 @@ impl Readers {
                         partial: true,
                         ..Default::default()
                     },
-                    None,
+                    local_google_identity(&status),
                 )));
             }
         }
@@ -221,6 +222,13 @@ impl Readers {
             "Antigravity's usage is read only while it runs.",
         ))
     }
+}
+
+/// Who the account is, as agy says it (`GetUserStatus`): its Google address, hashed as every
+/// account's identity is, so the same account on another computer is one row (#5781). Never its
+/// sign-in.
+pub(super) fn local_google_identity(body: &Value) -> Option<String> {
+    str_at(&body["userStatus"]["email"]).map(|email| identity("google", email))
 }
 
 pub(super) fn local_google_plan(body: &Value) -> Option<String> {

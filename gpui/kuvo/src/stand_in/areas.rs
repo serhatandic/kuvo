@@ -1329,6 +1329,13 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             for (window, line) in &mut lines {
                 window["read"] = json!(now - 0.5 * MINUTE);
                 line["title"] = window["title"].clone();
+                // (Its parts, under a heading of its group, as the box says them: #5785.)
+                let title = window["title"].as_str().unwrap_or_default().to_owned();
+                if let Some((lead, span)) = title.rsplit_once(" · ") {
+                    line["lead"] = json!(lead);
+                    line["span"] = json!(span);
+                    line["grouped"] = json!(true);
+                }
                 // (90% used: the box words it in warning, as it does from there.)
                 if window["used"].as_f64() >= Some(0.9) {
                     line["tone"] = json!("warning");
