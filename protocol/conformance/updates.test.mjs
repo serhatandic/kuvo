@@ -5108,7 +5108,7 @@ test("the Helper menu applies only to an own-home Mac", async t => {
 });
 
 
-test("the Helper menu includes a known session's background work in the list", { timeout: 45000 }, async t => {
+test("the Helper menu counts a known session's background work, without calling the session at work", { timeout: 45000 }, async t => {
   // (On the Rust box the conversation is a coding agent's, on the scripted Grok.)
   const { computer } = await bench(t, { agents: true });
   const here = await computer("Helper retained background");
@@ -5126,16 +5126,20 @@ test("the Helper menu includes a known session's background work in the list", {
     assert.equal(answer.status, 200, answer.text);
     return answer.json;
   };
-  const facts = await until(async () => { const facts = await read(); return facts.working === 1 && facts; }, "the known background session to be listed as working");
-  assert.deepEqual(facts.sessions, [{ id: session.id, title: session.title, bot: "Background bot" }]);
-  assert.equal(facts.background, 1);
+  // (A command left running isn't a turn, so its session isn't at work: the menu counts its work
+  // with the unknown session's as background, and the computer as busy, so quitting or updating
+  // says so.)
+  const facts = await until(async () => { const facts = await read(); return facts.background === 2 && facts; }, "the known session's background work to be counted");
+  assert.equal(facts.working, 0);
+  assert.deepEqual(facts.sessions, []);
   assert.equal(facts.busy, true);
   const list = await request(resident, "GET", "kuvo/sessions/list");
   assert.equal(list.json.sessions[session.id].running, true);
   const events = await openLine(resident, "", "kuvo/box/at-work/events", {}, 20_000);
   try {
     const frames = events.frames();
-    assert.equal((await frames.next()).value.working, 1);
+    const first = (await frames.next()).value;
+    assert.deepEqual([first.working, first.background, first.busy], [0, 2, true]);
     await menuBackground(file, {});
     // The engine's next session event observes the new background inventory too (the Rust box
     // follows the inventory itself).
