@@ -1278,7 +1278,8 @@ impl Workspace {
                 }
                 // Where a new one starts: set once, as the list is first read.
                 if self.landing_place.is_none() {
-                    let place = self.default_place();
+                    let on = self.landing.read(cx).runs_on().map(str::to_owned);
+                    let place = self.default_place_on(on.as_deref());
                     self.landing_place = Some(place.clone());
                     self.landing.update(cx, |composer, cx| composer.set_start(place, cx));
                 }
@@ -2766,10 +2767,19 @@ impl Workspace {
         self.new_session(None, window, cx);
     }
 
-    /// The landing view, for a new conversation in `project` (or the one picked last).
+    /// The landing view, for a new conversation in `project` (or the one picked last). A project's
+    /// sessions run on its computer: Runs on is set to it first (another computer's from its key in
+    /// the lists), and where that computer can't be picked now, nothing opens.
     pub fn new_session(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.client.gate().is_held() {
             return;
+        }
+        if let Some(project) = &project {
+            let computer = kuvo_box::sessions::project_elsewhere(project).map(|(on, _)| on.to_owned());
+            self.landing.update(cx, |composer, cx| composer.pick_computer(computer.clone(), cx));
+            if self.landing.read(cx).runs_on() != computer.as_deref() {
+                return;
+            }
         }
         self.area = Area::Sessions;
         self.session_menu.active_popover = None;
@@ -2779,8 +2789,9 @@ impl Workspace {
             self.landing_place = Some(StartIn::Project(project));
             self.landing_picked = true;
         } else if !self.landing_picked {
-            // The newest project's, as it opens; it stays put while you write.
-            self.landing_place = Some(self.default_place());
+            // The newest project's of the computer it runs on, as it opens; it stays put while you write.
+            let on = self.landing.read(cx).runs_on().map(str::to_owned);
+            self.landing_place = Some(self.default_place_on(on.as_deref()));
         }
         let place = self.landing_place();
         self.landing.update(cx, |composer, cx| composer.set_start(place, cx));
@@ -2825,6 +2836,25 @@ impl Workspace {
     fn default_place_on(&self, computer: Option<&str>) -> StartIn {
         let Some(computer) = computer else { return self.default_place() };
         self.landing_projects(Some(computer)).into_iter().next().map_or(StartIn::Chat, |(directory, _)| StartIn::Project(directory))
+    }
+
+    /// Where a new one set to start at `place` starts once `computer` (none: this one) is picked in
+    /// Runs on, where it can carry over: the same project where it's that computer's, else that
+    /// computer's project of the same name; a chat picked stays a chat. Never a folder of another
+    /// computer than the one it runs on.
+    fn same_place_on(&self, place: &StartIn, computer: Option<&str>) -> Option<StartIn> {
+        match place {
+            StartIn::Project(directory) => {
+                let projects = self.landing_projects(computer);
+                if projects.iter().any(|(key, _)| key == directory) {
+                    return Some(place.clone());
+                }
+                let name = self.project_name(directory);
+                projects.into_iter().find(|(_, other)| *other == name).map(|(key, _)| StartIn::Project(key))
+            }
+            StartIn::Chat => self.landing_picked.then_some(StartIn::Chat),
+            StartIn::Side(_) => None,
+        }
     }
 
     /// The projects a new one can start in on a computer (none: this one), newest first, by
@@ -2911,12 +2941,18 @@ impl Workspace {
                     self.unsent.insert(session.clone());
                 }
             }
-            // Another computer picked in Runs on: a new one starts where that computer's lists
-            // say (its newest project, else a chat), with what it offers read there.
+            // Another computer picked in Runs on: a new one starts in that computer's own project
+            // of the one set (the same one, from a project's +, or the one of the same name), else
+            // where its lists say (its newest project, else a chat), with what it offers read there.
             ComposerEvent::RunsOn(computer) => {
-                let place = self.default_place_on(computer.as_deref());
+                let place = match self.same_place_on(&self.landing_place(), computer.as_deref()) {
+                    Some(place) => place,
+                    None => {
+                        self.landing_picked = false;
+                        self.default_place_on(computer.as_deref())
+                    }
+                };
                 self.landing_place = Some(place.clone());
-                self.landing_picked = false;
                 self.place_panel(cx);
                 self.landing.update(cx, |composer, cx| {
                     composer.set_start(place, cx);
