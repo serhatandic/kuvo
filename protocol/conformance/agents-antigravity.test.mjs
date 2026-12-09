@@ -176,7 +176,7 @@ describe("Antigravity's sign-in as it runs", () => {
 });
 
 describe("Antigravity's thinking levels", () => {
-  test("each model's levels, as agy lists them, are offered and kept with its models; the one picked is set once, as the conversation starts", { timeout: 90000 }, async () => {
+  test("each model's levels, as agy lists them, are offered and kept with its models; the one picked is set as the conversation starts, and again only once another is picked", { timeout: 90000 }, async () => {
     const id = "ses_agy_levels";
     await withAgy({}, async (acp) => {
       for (const turn of ["first", "second"]) {
@@ -184,8 +184,17 @@ describe("Antigravity's thinking levels", () => {
         await acp.prompt(id, turn);
         await acp.idles(id, turn === "first" ? 1 : 2);
       }
-      const levels = acp.sent("session/set_config_option").filter((message) => message.params.configId === "thought_level");
-      assert.deepEqual(levels.map((message) => message.params.value), ["xhigh"], JSON.stringify(acp.sent("session/set_config_option")));
+      const levels = () => acp.sent("session/set_config_option").filter((message) => message.params.configId === "thought_level").map((message) => message.params.value);
+      assert.deepEqual(levels(), ["xhigh"], JSON.stringify(acp.sent("session/set_config_option")));
+      // (Another level picked partway never reached agy, though Kuvo showed it.)
+      const picked = await request(acp.listener, "POST", acp.route(id) + "/model", { model: { providerID: provider, id: "acp-test", variant: "low" } }, headers);
+      assert.equal(picked.status, 200, picked.text);
+      for (const [turn, count] of [["third", 3], ["fourth", 4]]) {
+        acp.script(turn, [words(`The ${turn}.`)]);
+        await acp.prompt(id, turn);
+        await acp.idles(id, count);
+      }
+      assert.deepEqual(levels(), ["xhigh", "low"], JSON.stringify(acp.sent("session/set_config_option")));
       const models = await offered(acp.listener);
       assert.deepEqual(models.find((model) => model.id === "acp-test")?.efforts, ["low", "high", "xhigh"], JSON.stringify(models));
       assert.deepEqual(models.find((model) => model.id === "acp-fast")?.efforts ?? [], [], JSON.stringify(models));

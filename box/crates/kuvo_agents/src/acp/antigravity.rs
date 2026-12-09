@@ -988,20 +988,30 @@ impl Flavour for Antigravity {
                 setup.set("kuvoModel", model);
                 self.save_models(setup, credential, setup.get("kuvoFresh") == true);
             }
-            // Its thinking level: the one picked, set once as the conversation starts (set later,
-            // it would drop what it has cached of the conversation).
-            let fresh = setup.0.remove("kuvoFresh").is_some();
-            let option = setup.option("thought_level", "thought_level");
-            if let (true, Some(level), Some(id)) =
-                (fresh, variant, option.map(|option| option["id"].clone()))
+            // Its thinking level: the one picked, set where it's on another (as the conversation
+            // starts, after you pick another, or after a model's own default came with it). Set
+            // only then: each change drops what it has cached of the conversation.
+            setup.0.remove("kuvoFresh");
+            let option = setup.option("thought_level", "thought_level").cloned();
+            if let (Some(level), Some(option)) = (variant, option)
+                && option["currentValue"].as_str() != Some(level)
             {
+                let id = option["id"].clone();
                 let params = json!({"sessionId": session, "configId": id, "value": level});
-                rpc.request(
-                    "session/set_config_option",
-                    Some(params),
-                    Some(Duration::from_secs(30)),
-                )
-                .await?;
+                let response = rpc
+                    .request(
+                        "session/set_config_option",
+                        Some(params),
+                        Some(Duration::from_secs(30)),
+                    )
+                    .await?;
+                if response["configOptions"].is_array() {
+                    setup.set("configOptions", response["configOptions"].clone());
+                } else if let Some(options) = setup.0.get_mut("configOptions").and_then(Value::as_array_mut)
+                    && let Some(option) = options.iter_mut().find(|option| option["id"] == id)
+                {
+                    option["currentValue"] = json!(level);
+                }
             }
             Ok(())
         })
