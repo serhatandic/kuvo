@@ -397,20 +397,16 @@ impl Readers {
                 let folder = managed.unwrap_or_else(|| self.root.join("antigravity"));
                 let profile = folder.join("profile");
                 let acp = profile.join("antigravity-acp");
-                // agy's sign-in, as Kuvo noted it once agy said it's signed in; else Google's
-                // earlier agent's, known only by its file being there: what's in it is never read
-                // and never leaves this computer (#5778). Either is read only from its own local
-                // server, while it runs.
-                let mark = if let Some(raw) = read_json(&acp.join("kuvo-sign-in.json"))? {
-                    let Some(id) = str_at(&raw["id"]) else {
-                        return Ok(None);
-                    };
-                    sign_mark(id)
-                } else if acp.join("acp_token.json").is_file() {
-                    sign_mark("antigravity-earlier-agent")
-                } else {
+                // agy's sign-in, as Kuvo noted it once agy said it's signed in (never the sign-in
+                // itself, #5778); none, signed out. Read only from agy's own local server, while
+                // it runs.
+                let Some(raw) = read_json(&acp.join("kuvo-sign-in.json"))? else {
                     return Ok(None);
                 };
+                let Some(id) = str_at(&raw["id"]) else {
+                    return Ok(None);
+                };
+                let mark = sign_mark(id);
                 (
                     Provider::Antigravity,
                     mark,
@@ -554,7 +550,7 @@ impl Readers {
                                 AgentKind::Cursor if !readers.isolated||readers.fixture.is_some()=>{wanted.insert(managed.unwrap_or_else(||readers.root.join("cursor")).join("auth.json"));},
                                 AgentKind::Antigravity if with_google=>{
                                     let folder=managed.unwrap_or_else(||readers.root.join("antigravity")).join("profile/antigravity-acp");
-                                    for name in ["acp_token.json","kuvo-sign-in.json"] {wanted.insert(folder.join(name));}
+                                    wanted.insert(folder.join("kuvo-sign-in.json"));
                                 },
                                 _=>{},
                             }

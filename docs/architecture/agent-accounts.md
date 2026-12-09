@@ -83,9 +83,11 @@ maker's installer. Antigravity is Google's `agy` CLI, run as `agy acp --gemini-d
 - **Sign-out and removal:** ACP `logout`, then Kuvo's note and model list go.
 - **Models:** as the account's session lists them; Claude and GPT models are named
   "Claude Opus 5.5 (Antigravity)", "GPT-6.2 Sol (Antigravity)", apart from Claude Code's and Codex's.
-- An account still on `agy` 1.3 (the pinned download) keeps running and shows **Sign in again to
-  update Antigravity**; signing in again removes its token file. Google moved 1.5's sign-in into
-  the keyring, so this step can't be avoided.
+- **Google's earlier agent** (1.3, which accounts signed in before `agy` ran on) isn't run. As a
+  box starts, what it still runs is stopped, Kuvo's install of it goes from Antigravity's folder,
+  and an account signed in only on it is signed out: its `acp_token.json` and the model list kept
+  under it go. Its conversations go on with `agy` at their next message, once `agy` is installed
+  and signed in.
 
 ## Updates and notices
 

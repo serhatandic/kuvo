@@ -171,7 +171,7 @@ pub(crate) trait Flavour: Send + Sync + 'static {
     fn launch_key(&self, mode: &Mode, directory: &Path, model: &str) -> io::Result<String>;
     /// The process for that key, for its holder to start.
     fn launch(&self, mode: &Mode, directory: &Path, model: &str) -> io::Result<Launch>;
-    /// The version a held process runs (Antigravity's `agy`, or its earlier agent), in its record.
+    /// The version a held process runs (Antigravity's `agy`), in its record.
     fn version(&self) -> Option<String> {
         None
     }

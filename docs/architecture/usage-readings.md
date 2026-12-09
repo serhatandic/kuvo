@@ -21,9 +21,7 @@ reading comes from see [agent accounts](agent-accounts.md).
   credentials). Read settings hourly when billing omits the plan. An explicit team-only quota
   removes an older personal ring.
 - **Antigravity:** never its sign-in: Kuvo doesn't read it, send it anywhere or renew it, and asks
-  no Google host (#5778). An account signed in on Google's earlier agent is known by its token
-  file being there, never by what's in it. Either is read from its own local server, which runs
-  only while it does, so between its runs there's nothing to ask ("read only while it runs"). A reading it took stays current for
+  no Google host (#5778). It's read from agy's own local server, which runs only while agy does, so between its runs there's nothing to ask ("read only while it runs"). A reading it took stays current for
   its ten minutes like any other; a reader with nothing to ask never greys it. Its windows are its
   groups' ("Gemini Models"): which model IDs a group counts comes from agy itself (the group's
   "Models within this group" and each model's label and ID in its status), never a list of ours.

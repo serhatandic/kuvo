@@ -1,10 +1,11 @@
 // Antigravity through each resident, on a scripted `agy acp` (acp.test.ts, antigravity-agy.test.ts):
 // its account and models from its home, signing in with Google's code, its modes, its reads
-// through Kuvo, its plan's limit, an account from before agy, Kuvo's tools from two conversations
+// through Kuvo, its plan's limit, an account on Google's earlier agent at the update, Kuvo's tools from two conversations
 // at once, and a command it leaves running. Its record (`brain/…/transcript.jsonl`) is written
 // here as `agy` 1.5.20 writes it.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -82,50 +83,77 @@ describe("Antigravity's account", () => {
     });
   });
 
-  /** The layout an account signed in before agy left: Google's earlier agent and its token (a stand-in). */
-  const earlier = (token) => (acp) => {
+});
+
+describe("Antigravity's earlier agent, at the update", () => {
+  const id = "ses_agy_earlier";
+  const earlierQuestion = "Which branch did we settle on before the update?";
+  /** What a box that ran Google's earlier agent kept: its install, an account signed in on it, a conversation on it. */
+  const earlier = (acp) => {
     const root = path.join(acp.home, "agents", "antigravity");
-    write(path.join(root, "1.3.0", ".complete"), "");
-    write(path.join(root, "profile", "antigravity-acp", "acp_token.json"), JSON.stringify({ token: { refresh_token: token } }));
+    for (const name of [".complete", "agy_acp_server.par", "localharness_external"]) write(path.join(root, "1.3.0", name), "");
+    write(path.join(root, "profile", "antigravity-acp", "acp_token.json"), JSON.stringify({ token: { refresh_token: "earlier-refresh" } }));
+    // (Its models, kept under its refresh token's fingerprint.)
+    const credential = createHash("sha256").update("earlier-refresh").digest("hex").slice(0, 16);
+    write(path.join(root, "profile", "kuvo-models.json"), JSON.stringify({ credential, current: "acp-test", models: [{ value: "acp-test", name: "ACP Test" }] }));
+    acp.seed(id, provider, { directory: acp.home, messages: [
+      { type: "user", text: earlierQuestion },
+      { type: "assistant", content: [{ type: "text", id: "prt_earlier", text: "The release branch." }] },
+      { type: "idle", outcome: "succeeded" },
+    ] });
+    const ids = JSON.parse(fs.readFileSync(path.join(acp.home, "agents/sessions", id, "messages.json"), "utf8")).map((row) => row.id);
+    write(path.join(acp.home, "agents/sessions", id, "agent.json"), JSON.stringify({ threads: { [provider]: { state: { acpSession: "earlier-native" }, seen: ids.at(-1) } } }));
+    write(path.join(acp.root, "own-sessions-only"), "");
   };
 
-  test("an account signed in before agy, with agy missing, says to install agy, without offering an update", { timeout: 60000 }, async () => {
-    await withAgy({ names: [], agy: false }, async (acp) => {
-      const said = (await account(acp.listener)).metadata.message;
-      assert.doesNotMatch(said, /update/i);
-      assert.match(said, /install agy/i);
-    }, earlier("fixture-refresh"));
-  });
-
-  test("an account signed in before agy, with agy here, is signed in once agy takes that sign-in: no Google page", { timeout: 90000 }, async () => {
-    await withAgy({ agy: false }, async (acp) => {
-      const before = await account(acp.listener);
-      assert.doesNotMatch(before.metadata.message, /update/i);
-      assert.match(before.metadata.message, /sign in/i);
-      assert.equal(acp.started("agy").length, 0, "Reading the account started agy");
+  test("an account on it is signed out, its install goes, and its conversation goes on with agy once agy is installed and signed in", { timeout: 120000 }, async () => {
+    await withAgy({ names: [], agy: false, env: () => ({ KUVO_TEST_ANTIGRAVITY_LIMITS: "1" }) }, async (acp) => {
+      const root = path.join(acp.home, "agents", "antigravity");
+      const profile = path.join(root, "profile");
+      // Kuvo's copy of its sign-in and what was kept under it are gone; its install too (as the
+      // resident takes up its agents, which may be just after it answers).
+      await until(() => !fs.existsSync(path.join(profile, "antigravity-acp", "acp_token.json")), "Its token file is still there.");
+      assert.equal(fs.existsSync(path.join(profile, "kuvo-models.json")), false, "The models kept under its sign-in are still there.");
+      assert.equal(fs.existsSync(path.join(root, "1.3.0")), false, "Its install is still there.");
+      assert.ok(fs.existsSync(profile), "The account's home went.");
+      // Signed out, with what to do: install agy here.
+      const row = await account(acp.listener);
+      assert.deepEqual(row.connections ?? [], [], JSON.stringify(row));
+      assert.match(row.metadata.message, /install/i);
+      // Usage has nothing of it to show: no reading, no 0.
+      assert.equal((await request(acp.listener, "POST", "kuvo/agents/api/kuvo/limits/refresh", {}, headers)).status, 200);
+      const limits = await until(async () => {
+        const view = await request(acp.listener, "GET", "kuvo/agents/api/kuvo/limits", undefined, headers);
+        return !view.json.data.refreshPending && view.json.data;
+      }, "Usage never settled.");
+      assert.ok(!limits.accounts.some((each) => each.provider === provider), JSON.stringify(limits.accounts));
+      assert.ok(!limits.rows.some((each) => each.provider === provider), JSON.stringify(limits.rows));
+      // Its conversation says what's missing, once.
+      await acp.prompt(id, "Still there?");
+      const first = await acp.idles(id, 2);
+      assert.equal(idles(first).at(-1).outcome, "failed", JSON.stringify(idles(first).at(-1)));
+      assert.match(JSON.stringify(idles(first).at(-1)), /install/i);
+      await new Promise((done) => setTimeout(done, 3000));
+      assert.equal(idles(await acp.rows(id)).length, 2, "It tried again by itself.");
+      // agy installed and signed in (Google's page), the conversation goes on there.
+      standInAcp(acp.root, ["agy"]);
       const started = await request(acp.listener, "POST", oauth, { methodID: "oauth-personal" }, headers, 20000);
       assert.equal(started.status, 200, started.text);
       const { attemptID } = started.json.data;
-      await until(async () => {
-        const checked = await request(acp.listener, "GET", `${oauth}/${attemptID}`, undefined, headers);
-        return checked.json?.data?.status === "complete";
-      }, "agy never took the earlier sign-in.");
-      assert.equal(acp.heard().filter((line) => line.login).length, 0, "Google's page was asked for");
-      assert.ok((await offered(acp.listener)).some((model) => model.id === "acp-test"));
-    }, earlier("accepted-legacy"));
-  });
-
-  test("an account signed in before agy that agy won't take signs in on Google's page, as any", { timeout: 90000 }, async () => {
-    await withAgy({ agy: false }, async (acp) => {
-      const started = await request(acp.listener, "POST", oauth, { methodID: "oauth-personal" }, headers, 20000);
-      assert.equal(started.status, 200, started.text);
-      const { attemptID } = started.json.data;
-      const page = await until(async () => {
-        const checked = await request(acp.listener, "GET", `${oauth}/${attemptID}`, undefined, headers);
-        return checked.json?.data?.url && checked.json.data;
-      }, "Google's page never came.");
-      assert.equal(page.url, "https://accounts.example.test/o/oauth2?client=agy");
-    }, earlier("refused-legacy"));
+      await until(async () => (await request(acp.listener, "GET", `${oauth}/${attemptID}`, undefined, headers)).json?.data?.url, "Google's page never came.");
+      const pasted = await request(acp.listener, "POST", `${oauth}/${attemptID}/complete`, { code: "good-code" }, headers, 20000);
+      assert.ok(pasted.status < 300, pasted.text);
+      await until(async () => (await request(acp.listener, "GET", `${oauth}/${attemptID}`, undefined, headers)).json?.data?.status === "complete", "The sign-in never finished.");
+      acp.script("go on", [words("Back on agy.")]);
+      await acp.prompt(id, "go on");
+      const rows = await acp.idles(id, 3);
+      assert.notEqual(idles(rows).at(-1).outcome, "failed", JSON.stringify(idles(rows).at(-1)));
+      assert.ok(texts(rows).join("").includes("Back on agy."), JSON.stringify(rows.slice(-3)));
+      // In a conversation of agy's own, told what came before.
+      const prompt = acp.sent("session/prompt").at(-1).params.prompt.map((part) => part.text ?? "").join("\n");
+      assert.ok(prompt.includes(earlierQuestion), prompt);
+      assert.ok(acp.sent("session/new").length >= 2, "agy never opened a conversation of its own for it.");
+    }, earlier);
   });
 });
 

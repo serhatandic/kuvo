@@ -99,20 +99,26 @@ impl Directory {
     /// take them up): each holder stops its agent as on SIGTERM, and goes once it has. Nothing waits.
     pub async fn stop_all(&self) -> io::Result<()> {
         for record in self.records().await? {
-            if record.identity.process.state() != ProcessState::Live {
-                continue;
-            }
-            // (Any system: a Windows holder has no SIGTERM to hear.)
-            kuvo_store::files::write_atomic(&stop_request(&self.folder, &record.id), b"")?;
-            #[cfg(unix)]
-            if let Some(holder) = kuvo_os::process::AdoptedProcess::open(
-                record.pid,
-                Some(&record.identity.process.start_identity),
-                |_| true,
-                None,
-            )? {
-                holder.terminate()?;
-            }
+            self.stop(&record)?;
+        }
+        Ok(())
+    }
+
+    /// Ask one held agent to stop, as `stop_all` does; a resident never takes it up again.
+    pub fn stop(&self, record: &Record) -> io::Result<()> {
+        if record.identity.process.state() != ProcessState::Live {
+            return Ok(());
+        }
+        // (Any system: a Windows holder has no SIGTERM to hear.)
+        kuvo_store::files::write_atomic(&stop_request(&self.folder, &record.id), b"")?;
+        #[cfg(unix)]
+        if let Some(holder) = kuvo_os::process::AdoptedProcess::open(
+            record.pid,
+            Some(&record.identity.process.start_identity),
+            |_| true,
+            None,
+        )? {
+            holder.terminate()?;
         }
         Ok(())
     }

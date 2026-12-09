@@ -96,7 +96,7 @@ pub(super) async fn factories(
     if let Err(error) = adopt_console_folder(&home).await {
         eprintln!("Kuvo could not register the previous Claude Code account: {error}");
     }
-    kuvo_agents::acp::forget_old_antigravity(&home).await;
+    kuvo_agents::acp::retire_earlier_antigravity(&home).await;
     let Ok(binary) = std::env::current_exe() else {
         return HashMap::new();
     };
