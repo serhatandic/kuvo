@@ -2751,14 +2751,15 @@ impl QueueEvents {
         }
         let at = disk::now();
         if kind == "session.execution.succeeded" {
-            // (A turn went through: a later stop without a known reset waits from the start again.)
-            let queues = engine.queues.clone();
-            let session = session.to_owned();
-            tokio::spawn(async move {
-                if queues.get(&session).await.is_ok_and(|queue| queue.probes > 0) {
-                    let _ = queues.put(&session, |queue| queue.probes = 0).await;
+            // (A turn went through: a later stop without a known reset waits from the start again,
+            // and a stop older than it is over, whichever was heard first.)
+            let (engine, session) = (engine.clone(), session.to_owned());
+            tokio::spawn(stop.clone().run_until_cancelled_owned(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if let Err(error) = went_through(&engine, &session, at).await {
+                    eprintln!("Updating the engine's queue: {error}");
                 }
-            });
+            }));
         }
         let operation = match kind {
             "session.execution.started" => QueueEvent::Started,
@@ -2979,6 +2980,11 @@ async fn react(engine: &Engine, session: &str, operation: QueueEvent, at: u64) -
         }
         if matches!(operation, QueueEvent::Failed(_)) {
             let page = lease.recent(engine, session, 6).await.unwrap_or_default();
+            // (It ran again since, a message of yours sent at once, say: what stopped it is over,
+            // and holding it now would keep it held after a turn that went through.)
+            if ran_since_failed(&page) {
+                return Ok(());
+            }
             if page
                 .iter()
                 .find(|row| row["type"] != "idle")
@@ -3059,6 +3065,60 @@ async fn react(engine: &Engine, session: &str, operation: QueueEvent, at: u64) -
         }
     }
     Ok(())
+}
+
+/// Whether a conversation's newest rows (`recent`, newest first) show it ran again since its turn
+/// that failed: a message, a step or a turn's end that went through, newer than that failure. Rows
+/// between turns (a note, a model switched) aren't a run.
+fn ran_since_failed(page: &[Value]) -> bool {
+    for row in page {
+        match row["type"].as_str() {
+            Some("idle") if row["outcome"] == "failed" => return false,
+            Some("idle" | "user" | "assistant") => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// A turn went through at `at`: what it tried at a limit counts no more, and a limit stop kept from
+/// before it is over (its failure was heard first, or held after it ran again: #5749's order). Not
+/// one you paused it at. What waited goes on as the turn's end drains it.
+pub(crate) async fn went_through(engine: &Engine, session: &str, at: u64) -> io::Result<()> {
+    let kept = engine.queues.get(session).await?;
+    if kept.probes == 0 && kept.limit_stop.is_none() {
+        return Ok(());
+    }
+    let _turn = engine.turn(session).await;
+    let saved = engine.queues.get(session).await?;
+    let over = saved.limit_stop.as_ref().is_some_and(|stop| !stop.releasing && stop.stopped_at.is_some_and(|stopped| stopped < at));
+    if saved.probes == 0 && !over {
+        return Ok(());
+    }
+    let released = engine
+        .queues
+        .put(session, |state| {
+            state.probes = 0;
+            if state.limit_stop.as_ref().is_some_and(|stop| !stop.releasing && stop.stopped_at.is_some_and(|stopped| stopped < at)) {
+                state.limit_stop = None;
+                state.resumed_limit_at = Some(at);
+                if state.user_paused != Some(true) {
+                    state.paused = false;
+                }
+            }
+        })
+        .await?;
+    if !over || released.paused {
+        return Ok(());
+    }
+    let Ok(_admitted) = crate::session_move::admit(engine, session, None).await else {
+        return Ok(());
+    };
+    let Some(place) = Place::passive(engine, session).await else {
+        return Ok(());
+    };
+    let entries = inbox(engine, place.target(), session).await.map_err(io::Error::other)?;
+    drain(engine, place.target(), session, &released, &entries).await.map(drop)
 }
 
 /// Returns whether there is no remaining retry for the head of this queue.

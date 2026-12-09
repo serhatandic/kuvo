@@ -220,3 +220,94 @@ async fn a_message_sent_while_paused_goes_ahead_of_session_news() {
     let queue = store.get("ses_bot").await.unwrap();
     assert_eq!(queue.order(&inbox), ["msg_newsInLine", "msg_fromUser", "msg_another", "msg_newsOnBox"]);
 }
+
+/// A conversation's agent that takes what's sent, and whose newest rows are as a test sets them.
+#[derive(Default)]
+struct Ran {
+    sent: std::sync::Mutex<Vec<String>>,
+    rows: std::sync::Mutex<Vec<Value>>,
+}
+
+impl AgentSessionSource for Ran {
+    fn inventory(&self) -> AgentSessionRead<'_> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move {
+            Ok(Some(json!({ "id": id, "model": { "providerID": "stand-in", "id": "one" } }).as_object().unwrap().clone()))
+        })
+    }
+
+    fn line<'a>(&'a self, _: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
+        Box::pin(async { Ok(Some(vec![])) })
+    }
+
+    fn put_in_line<'a>(&'a self, _: &'a str, prompt: crate::AgentLinePrompt) -> AgentCall<'a, ()> {
+        Box::pin(async move {
+            self.sent.lock().unwrap().push(prompt.id);
+            Ok(())
+        })
+    }
+
+    fn has_message<'a>(&'a self, _: &'a str, id: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move { Ok(self.sent.lock().unwrap().iter().any(|item| item == id)) })
+    }
+
+    fn recent<'a>(&'a self, _: &'a str, _: u32) -> AgentCall<'a, Vec<Value>> {
+        Box::pin(async move { Ok(self.rows.lock().unwrap().clone()) })
+    }
+}
+
+// A turn stops at a usage limit, and the conversation runs again before or after the queue keeps
+// that stop (a message you sent at once, its turn going through): whichever comes first, it isn't
+// held by the older stop afterwards, and what waits goes (#5749's row, which said blocked until
+// it ran again, and stayed so when the stop came last).
+#[tokio::test]
+async fn a_conversation_that_ran_again_after_its_limit_is_never_held_by_that_older_stop() {
+    use super::{QueueEvent, react, went_through};
+    let failed = json!({ "type": "idle", "outcome": "failed" });
+    let ran = json!([{ "type": "idle", "outcome": "succeeded" }, { "type": "assistant" }, { "type": "user" }, failed]);
+    let limit = |at: u64| json!({ "type": "limit", "message": "Usage limit reached.", "limit": { "scope": "provider", "resetsAt": at + 3_600_000 } });
+
+    // The stop is kept only after it ran again (your message went at once, before the queue heard
+    // of the failure): it isn't kept.
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Ran::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let at = crate::disk::now();
+    react(&engine, SESSION, QueueEvent::Reopen, at + 5).await.unwrap();
+    *agents.rows.lock().unwrap() = ran.as_array().unwrap().clone();
+    let stop = engine.queues.limits.classify(&limit(at), at).unwrap();
+    react(&engine, SESSION, QueueEvent::Failed(Some(stop)), at).await.unwrap();
+    let queue = engine.queues.get(SESSION).await.unwrap();
+    assert!(!queue.is_paused() && !queue.has_limit_stop(), "held by a stop older than its run");
+
+    // The stop is kept first, then a turn goes through: it's let go of, and what waited goes.
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Ran::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    *agents.rows.lock().unwrap() = vec![failed.clone()];
+    let at = crate::disk::now();
+    let stop = engine.queues.limits.classify(&limit(at), at).unwrap();
+    react(&engine, SESSION, QueueEvent::Failed(Some(stop)), at).await.unwrap();
+    let prompt = super::Prompt { id: "msg_waitsForIt".into(), text: "Next".into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
+    assert!(engine.queues.keep(SESSION, &prompt, None, None, None).await.unwrap());
+    assert!(engine.queues.get(SESSION).await.unwrap().has_limit_stop());
+    went_through(&engine, SESSION, at + 5).await.unwrap();
+    let queue = engine.queues.get(SESSION).await.unwrap();
+    assert!(!queue.is_paused() && !queue.has_limit_stop(), "still held after a turn went through");
+    assert_eq!(*agents.sent.lock().unwrap(), ["msg_waitsForIt"]);
+
+    // One you paused stays paused.
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Ran::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    *agents.rows.lock().unwrap() = vec![failed];
+    let at = crate::disk::now();
+    let stop = engine.queues.limits.classify(&limit(at), at).unwrap();
+    react(&engine, SESSION, QueueEvent::Failed(Some(stop)), at).await.unwrap();
+    assert!(engine.pause_for_user(SESSION, true).await.is_ok());
+    went_through(&engine, SESSION, at + 5).await.unwrap();
+    assert!(engine.queues.get(SESSION).await.unwrap().is_paused());
+}
