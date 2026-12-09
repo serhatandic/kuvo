@@ -3,7 +3,7 @@
 // when room opens. Single opt-in: a sign-up counts at once and nothing is mailed for it; the one
 // mail each list gets carries a link (and List-Unsubscribe headers) that takes the address off.
 
-import { secretsEqual } from "./crypto.ts";
+import { randomToken, secretsEqual, sha256Hex } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 
 export type ReleaseList = "launch" | "windows" | "linux";
@@ -19,9 +19,82 @@ export function parseReleaseList(value: unknown): ReleaseList | null {
   return typeof value === "string" && Object.hasOwn(RELEASE_LISTS, value) ? (value as ReleaseList) : null;
 }
 
-/** Adds `email` to `list`. Nothing changes, and nothing is said, if it's on already. */
-export function joinReleaseList(deps: Deps, email: string, list: ReleaseList): void {
-  deps.db.run("INSERT INTO release_lists (email, list, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (email, list) DO NOTHING", email, list, deps.clock.now());
+/** Adds `email` to `list`: true if it wasn't on it. Nothing changes if it's on already. */
+export function joinReleaseList(deps: Deps, email: string, list: ReleaseList): boolean {
+  return deps.db.run("INSERT INTO release_lists (email, list, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (email, list) DO NOTHING", email, list, deps.clock.now()) > 0;
+}
+
+// Answers. Right after joining the launch list on the website, the page asks two optional things:
+// which system the person uses, and whether sandboxes interest them too. Every website join to a
+// release list hands the page an answer token, alike whether or not the address was new; only a
+// join that added the address to the launch list keeps its hash. So a token for an address that
+// was on the list already saves nothing, and joining with someone else's address can't change
+// their answers.
+
+export type AnswerSystem = "mac" | "windows" | "linux";
+
+/** How long a join's answer token works: the page asks right away. */
+export const ANSWER_TOKEN_MS = 24 * 60 * 60_000;
+
+export function parseAnswerSystem(value: unknown): AnswerSystem | null {
+  return value === "mac" || value === "windows" || value === "linux" ? value : null;
+}
+
+/** A website join's answer token. `keep`: the join added the address to the launch list, so the token may save answers. */
+export function answerToken(deps: Deps, email: string, keep: boolean): string {
+  const token = randomToken("wla");
+  if (keep) {
+    const now = deps.clock.now();
+    deps.db.run(
+      `INSERT INTO waitlist_answers (email, token_hash, token_expires_at, created_at) VALUES (?1, ?2, ?3, ?4)
+       ON CONFLICT (email) DO UPDATE SET token_hash = excluded.token_hash, token_expires_at = excluded.token_expires_at`,
+      email,
+      sha256Hex(token),
+      now + ANSWER_TOKEN_MS,
+      now,
+    );
+  }
+  return token;
+}
+
+export interface Answers {
+  /** null: taken back. */
+  system?: AnswerSystem | null;
+  sandboxes?: boolean;
+}
+
+/**
+ * Saves what `token`'s join was asked afterwards; only the answers given change. A token that
+ * saves nothing (unknown, run out, or from a join that didn't add the address) is no error: the
+ * page can't tell, so it can't learn whether an address was on the list.
+ */
+export function saveAnswers(deps: Deps, token: string, answers: Answers): void {
+  const now = deps.clock.now();
+  const row = deps.db.get<{ email: string }>("SELECT email FROM waitlist_answers WHERE token_hash = ?1 AND token_expires_at > ?2", sha256Hex(token), now);
+  if (!row) return;
+  deps.db.transaction(() => {
+    if (answers.system !== undefined) deps.db.run("UPDATE waitlist_answers SET system = ?1, answered_at = ?2 WHERE email = ?3", answers.system, now, row.email);
+    if (answers.sandboxes !== undefined)
+      deps.db.run("UPDATE waitlist_answers SET sandboxes = ?1, answered_at = ?2 WHERE email = ?3", answers.sandboxes ? 1 : 0, now, row.email);
+  });
+}
+
+/** Clears answer tokens that ran out; the answers stay. */
+export function pruneAnswerTokens(deps: Deps): void {
+  deps.db.run("UPDATE waitlist_answers SET token_hash = NULL, token_expires_at = NULL WHERE token_expires_at <= ?1", deps.clock.now());
+}
+
+export interface AnswerCounts {
+  system: Record<AnswerSystem, number>;
+  sandboxes: number;
+}
+
+export function answerCounts(deps: Deps): AnswerCounts {
+  const counts: AnswerCounts = { system: { mac: 0, windows: 0, linux: 0 }, sandboxes: 0 };
+  for (const row of deps.db.all<{ system: AnswerSystem; n: number }>("SELECT system, COUNT(*) AS n FROM waitlist_answers WHERE system IS NOT NULL GROUP BY system"))
+    counts.system[row.system] = row.n;
+  counts.sandboxes = deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM waitlist_answers WHERE sandboxes = 1")?.n ?? 0;
+  return counts;
 }
 
 export type ReleaseListCounts = Record<ReleaseList, number>;
@@ -71,6 +144,10 @@ export function readUnsubscribeToken(deps: Deps, token: string): { email: string
 export function unsubscribe(deps: Deps, token: string): ReleaseList | null {
   const named = readUnsubscribeToken(deps, token);
   if (!named) return null;
-  deps.db.run("DELETE FROM release_lists WHERE email = ?1 AND list = ?2", named.email, named.list);
+  deps.db.transaction(() => {
+    deps.db.run("DELETE FROM release_lists WHERE email = ?1 AND list = ?2", named.email, named.list);
+    // The answers came with the launch sign-up, and go with it.
+    if (named.list === "launch") deps.db.run("DELETE FROM waitlist_answers WHERE email = ?1", named.email);
+  });
   return named.list;
 }

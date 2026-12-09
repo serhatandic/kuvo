@@ -89,7 +89,8 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
 | `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sales are paused, which prices are launch prices (`launchPrice`, from `src/plans.ts`: kept by whoever subscribes at it while they stay subscribed), each plan's words for Plans (`pitch`, `points`, an optional quiet `note`, and `recommended` for the one Plans raises), and whether the licence can be bought now (`licence.available`). Signed in, an account's granted plans show as on sale even while sales are paused |
 | `POST /signin/start` | anyone | `{email}` + `Idempotency-Key` header: mails a code; the same answer for every email |
 | `POST /signin/verify` | anyone | `{challengeId, code, label?}`: a session token, making the account if new |
-| `POST /waitlist` | anyone | `{plan, email, turnstileToken}` from the website (the sandbox waitlist), or `{list, email, turnstileToken}` with `list` one of `launch`, `windows`, `linux` (a release list): joined at once, nothing mailed, the same answer whether or not the address was on the list. Signed in: `{plan}` or `{list}`. The one route the website's pages call (CORS for `WEBSITE_ORIGINS`) |
+| `POST /waitlist` | anyone | `{plan, email, turnstileToken}` from the website (the sandbox waitlist), or `{list, email, turnstileToken}` with `list` one of `launch`, `windows`, `linux` (a release list): joined at once, nothing mailed, the same answer whether or not the address was on the list. A website join to a release list also answers with an `answerToken` (for any address, new or not). Signed in: `{plan}` or `{list}`. The website's pages call it and the next route (CORS for `WEBSITE_ORIGINS`) |
+| `POST /waitlist/answers` | a join's `answerToken` | `{answerToken, system?, sandboxes?}`: the two optional questions the website asks after a launch-list join, `system` one of `mac`, `windows`, `linux` (or `null` to take it back) and `sandboxes` true or false. Only the token of a join that added the address saves, for a day; any other gets the same `{saved: true}` |
 | `GET /waitlist/confirm` | a link mailed before single opt-in | A page saying the person is on the list (migration 0005 counted them) |
 | `GET /unsubscribe?token=` | the link in a release list's mail | Takes that address off that list and redirects to `WEBSITE_URL/unsubscribed/` |
 | `POST /unsubscribe?token=` | the mail app | The same, as RFC 8058's one-click unsubscribe (`List-Unsubscribe-Post`) |
@@ -106,7 +107,7 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
 | `POST /billing/portal` | signed in | `{url}`: Creem's portal (card, invoices, cancel, renew) |
 | `GET /licence` | signed in | Whether the account has the work licence, and through what |
 | `POST /licence/checkout` | signed in | `{billing}`: opens the licence's Creem checkout; refused with `sales_paused` while a pause is open |
-| `GET /admin/overview` | admin | Capacity, used, held and free units, sales by plan, licences, chargebacks, waitlist, release lists, pauses, flags, alerts |
+| `GET /admin/overview` | admin | Capacity, used, held and free units, sales by plan, licences, chargebacks, waitlist, release lists, the launch list's answers (systems, sandboxes), pauses, flags, alerts |
 | `PUT /admin/capacity` | admin | `{units}`: the units for sale |
 | `POST /admin/pauses`, `POST /admin/pauses/:id/end` | admin | Stops new sales with `{reason}`; ends a pause (automatic ones too) |
 | `POST /admin/flags/:id/end` | admin | Lifts a flag before its day is up |
@@ -128,7 +129,7 @@ Installed boxes read these answers and drop fields they don't know, so add field
   signs that computer out, from it or from any other (they're listed with their last use and can
   be ended one by one). Only a token's SHA-256 is stored.
 - **Limits** (`src/rate-limits.ts`): 5 starts per email and 20 per IP, 30 checks per IP, 10
-  waitlist joins per IP and 5 licence checkouts per account, every 15 minutes; one inbox gets at
+  waitlist joins and 30 answers to its questions per IP, and 5 licence checkouts per account, every 15 minutes; one inbox gets at
   most 10 codes a day, from however many IPs; nginx has its own per-route limits in front.
 - **Holds** (`src/sales.ts`): one SQL statement takes a hold only if used + new units ≤ capacity,
   no pause is open, and neither the account nor its IP is blocked or flagged. Per account: one
@@ -163,6 +164,12 @@ Installed boxes read these answers and drop fields they don't know, so add field
   again) and mails nothing, so every address gets the same answer as fast; it hears of room the
   next time some opens. When room opens, entries are mailed in order, counting each one's plan
   against the free units; a signed-in join while there's room is mailed at once.
+- **Answers** (`src/release-lists.ts`, `waitlist_answers`): after a launch-list join the website
+  asks which system the person uses and whether sandboxes interest them too, both optional. The
+  join's answer token says whose answers they are, so they need no second human check; only a join
+  that added the address keeps the token's hash (for a day), so joining with someone else's address
+  can't change their answers, and every join gets a token alike. Unsubscribing from the launch list
+  deletes them.
 - **Release lists** (`src/release-lists.ts`): the same checks and limits as the waitlist's website
   joins, one entry per address and list, never mailed when room opens. Each list gets one mail when
   its release is out (`releaseOutMail` in `src/mail.ts` renders it; sending it to a list is not
@@ -302,7 +309,7 @@ rm account.sqlite
 
 Emails; account ids; hashed sessions; Creem customer and subscription ids, products and states;
 plan and sandbox states; HMACs of IPs (rate limits for 15 minutes, checkouts for the per-IP
-rule, flags for a day); waitlist emails until they buy or leave; release list emails until they
+rule, flags for a day); waitlist emails until they buy or leave; release list emails, and the launch list's answers (a system, sandboxes or not), until they
 unsubscribe or 12 months after launch (that clean-up is not built yet: it's done by hand). No card
 data (Creem holds it), no conversations or files.
 

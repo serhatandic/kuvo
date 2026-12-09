@@ -22,7 +22,17 @@ import { ApiError } from "./errors.ts";
 import { checkBoatAlarms, endPause, openPause } from "./pauses.ts";
 import { parseBilling, parsePlanId, type Billing, type PlanId } from "./plans.ts";
 import { pruneRateCounters, spend } from "./rate-limits.ts";
-import { joinReleaseList, parseReleaseList, unsubscribe, type ReleaseList } from "./release-lists.ts";
+import {
+  answerToken,
+  joinReleaseList,
+  parseAnswerSystem,
+  parseReleaseList,
+  pruneAnswerTokens,
+  saveAnswers,
+  unsubscribe,
+  type Answers,
+  type ReleaseList,
+} from "./release-lists.ts";
 import { availability, expireHolds, overview, releaseHold, setCapacity } from "./sales.ts";
 import { authenticate, listSessions, revokeSession, type Signedin } from "./sessions.ts";
 import { checkIdempotencyKey, normalizeEmail, pruneSignIn, startSignIn, verifySignIn } from "./signin.ts";
@@ -32,8 +42,8 @@ import { createGrant, grantedPlans, listGrants, renewGrants, revokeGrant } from 
 
 type Body = Record<string, unknown>;
 
-/** The one route the website's pages call from the browser (the waitlist form). */
-const WEBSITE_PATH = "/v1/waitlist";
+/** The only routes the website's pages call from the browser: the waitlist form, and its two questions after. */
+const WEBSITE_PATHS = new Set(["/v1/waitlist", "/v1/waitlist/answers"]);
 
 /**
  * All a rented computer may ask of the service, through the broker host: its own claim and
@@ -237,24 +247,44 @@ export function createService(deps: Deps): Service {
   route("POST", "/v1/waitlist", async (c) => {
     const input = await c.body();
     if (input.list !== undefined && input.plan !== undefined) invalid();
-    const join = async (address: string, proven: boolean) => {
-      if (input.list !== undefined) joinReleaseList(deps, address, releaseList(input.list));
-      else await joinWaitlist(deps, address, plan(input.plan), proven);
-    };
     const who = c.header("authorization") ? c.signedIn() : null;
     if (who) {
-      await join(who.email, true);
+      if (input.list !== undefined) joinReleaseList(deps, who.email, releaseList(input.list));
+      else await joinWaitlist(deps, who.email, plan(input.plan), true);
       return json({ joined: true }, 202);
     }
     const ip = c.ip();
     spend(deps, "waitlist_join_ip", ip);
     const address = email(input.email);
-    if (input.list !== undefined) releaseList(input.list);
-    else plan(input.plan);
+    const list = input.list !== undefined ? releaseList(input.list) : null;
+    const planId = list ? null : plan(input.plan);
     if (!(await deps.humanCheck.verify(optionalText(input.turnstileToken, 4096), ip))) throw new ApiError("human_check_failed");
-    // The same answer whether or not the address was on the list already.
-    await join(address, false);
-    return json({ joined: true }, 202);
+    // The same answer whether or not the address was on the list already: a release list's join
+    // gets an answer token either way (release-lists.ts › Answers).
+    if (!list) {
+      await joinWaitlist(deps, address, planId!, false);
+      return json({ joined: true }, 202);
+    }
+    const added = joinReleaseList(deps, address, list);
+    return json({ joined: true, answerToken: answerToken(deps, address, added && list === "launch") }, 202);
+  });
+
+  // The two optional things the website asks right after a launch-list join: `system` (mac,
+  // windows, linux, or null to take it back) and `sandboxes` (true or false). The join's answer
+  // token is all it needs; one that saves nothing gets the same answer.
+  route("POST", "/v1/waitlist/answers", async (c) => {
+    const input = await c.body();
+    spend(deps, "waitlist_answers_ip", c.ip());
+    const token = text(input.answerToken, 100);
+    const answers: Answers = {};
+    if (input.system !== undefined) answers.system = input.system === null ? null : (parseAnswerSystem(input.system) ?? invalid());
+    if (input.sandboxes !== undefined) {
+      if (typeof input.sandboxes !== "boolean") invalid();
+      answers.sandboxes = input.sandboxes;
+    }
+    if (answers.system === undefined && answers.sandboxes === undefined) invalid();
+    saveAnswers(deps, token, answers);
+    return json({ saved: true }, 202);
   });
 
   // Confirmation links mailed before single opt-in: their entries count already (migration 0005).
@@ -442,8 +472,8 @@ export function createService(deps: Deps): Service {
       const host = request.headers.get("host")?.toLowerCase().replace(/:\d+$/, "").replace(/\.$/, "");
       if (brokerHost !== null && host === brokerHost &&
           !(request.method === "POST" && BROKER_ROUTE.test(url.pathname))) return json({ error: "not_found" }, 404);
-      if (url.pathname !== WEBSITE_PATH) return answer(request, url, clientIp);
-      // The website's form posts here from kuvo.run (CORS): its origins, and only this route.
+      if (!WEBSITE_PATHS.has(url.pathname)) return answer(request, url, clientIp);
+      // The website's form posts here from kuvo.run (CORS): its origins, and only these routes.
       const origin = request.headers.get("origin");
       const allowed = origin !== null && deps.config.websiteOrigins.has(origin);
       const headers = new Headers({ vary: "Origin" });
@@ -473,6 +503,7 @@ export function createService(deps: Deps): Service {
       await rentals?.tick();
       await checkBoatAlarms(deps);
       pruneRateCounters(deps);
+      pruneAnswerTokens(deps);
       pruneSignIn(deps);
       pruneSpikeData(deps);
     },
