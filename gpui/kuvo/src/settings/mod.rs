@@ -89,22 +89,11 @@ pub struct AddMachine;
 /// rented sandbox's Cancel Sandbox (`cancel-sandbox:<key>`).
 pub struct ShowInComputers(pub String);
 
-/// Marketplace › Apps › Your Servers was asked for, for the computer shown (its key; none: the
-/// window's).
-pub struct OpenMarketplace {
-    pub computer: Option<String>,
-}
-
 /// An integration's sheet in Marketplace › Integrations was asked for (a token's row in the Vault,
 /// #5638), by its id: integrations are the same on all your computers.
 pub struct OpenIntegration {
     pub id: String,
     /// The computer whose sign-in it was asked for (its key): the sheet opens at its row.
-    pub computer: Option<String>,
-}
-
-/// Import Bots was asked for, on the computer shown (its key; none: the window's).
-pub struct ImportBots {
     pub computer: Option<String>,
 }
 
@@ -409,9 +398,7 @@ impl Item {
 impl EventEmitter<Pick> for SettingsView {}
 impl EventEmitter<AddMachine> for SettingsView {}
 impl EventEmitter<ShowInComputers> for SettingsView {}
-impl EventEmitter<OpenMarketplace> for SettingsView {}
 impl EventEmitter<OpenIntegration> for SettingsView {}
-impl EventEmitter<ImportBots> for SettingsView {}
 impl EventEmitter<Opened> for SettingsView {}
 
 /// An address a row opened (System Settings, a web page), opened already.
@@ -1086,26 +1073,9 @@ impl SettingsView {
                         _ => true,
                     });
                     blocks
-                }).chain(Self::pointer(&entry.id)).chain(self.import_row(&entry.id)).collect()
+                }).collect()
             }
         }
-    }
-
-    /// What a tab says is elsewhere: agents' servers and apps are in Marketplace › Apps.
-    fn pointer(tab: &str) -> Option<Block> {
-        (tab == "agents").then(|| {
-            let row = Row::new("row-marketplace-apps", "Servers and apps", "Programs and web services that give agents more tools, each computer's own servers among them.", Control::Buttons(vec![rows::Push::new("Open Marketplace", Act::Marketplace)]));
-            Block::Group("Tools".into(), String::new(), vec![row])
-        })
-    }
-
-    /// Import Bots, on the Agents tab of a computer that brings bots over (`bots.import`).
-    fn import_row(&self, tab: &str) -> Option<Block> {
-        if tab != "agents" || !self.client.as_ref().is_some_and(BoxClient::imports_bots) {
-            return None;
-        }
-        let row = Row::new("row-import-bots", "Bring Your Bots Over", "Bring your bots over from another bot app. Nothing there is changed.", Control::Buttons(vec![rows::Push::new("Bring Over…", Act::ImportBots)]));
-        Some(Block::Group("Bots".into(), String::new(), vec![row]))
     }
 
     /// The blocks of the sections drawn on a topic that are the same on all your computers.
@@ -2429,8 +2399,6 @@ impl SettingsView {
                 // (What it says now, at once: the observer above goes after this.)
                 self.updates = Some((updates.clone(), updates.read(cx).facts().clone()));
             }
-            Act::Marketplace => cx.emit(OpenMarketplace { computer: self.computer.clone() }),
-            Act::ImportBots => cx.emit(ImportBots { computer: self.computer.clone() }),
             Act::Yours(change) => crate::yours::change(change, cx),
             // The box's Try Again for its coding agents: busy until it answers (once they run,
             // or with how they stand now), then the page read again from the box.
