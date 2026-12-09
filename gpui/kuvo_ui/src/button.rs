@@ -32,8 +32,9 @@ pub enum ButtonStyle {
     /// A row's action: outlined and clear at rest, filled under the pointer. Off, only its words
     /// and edge fade.
     Outlined,
-    /// A row's action that takes something away: red words and a red-tinted edge and wash. The
-    /// strong red is its confirmation's ([`ButtonStyle::Destructive`]).
+    /// A row's action that takes something away: tinted with the danger colour (a faint fill and
+    /// edge, its words as any button's). The strong red is its confirmation's
+    /// ([`ButtonStyle::Destructive`]).
     Removal,
     /// Quiet actions in toolbars and rows: no fill until the pointer is over it.
     Ghost,
@@ -69,11 +70,19 @@ impl ButtonSize {
     fn padding(self, pill: bool) -> Pixels {
         let base = match self {
             Self::Small => space::S2,
-            Self::Row => px(10.),
+            Self::Row => space::S2,
             Self::Medium => space::S3,
             Self::Large => space::S5,
         };
         if pill { base + px(4.) } else { base }
+    }
+
+    /// Between its icon, its words and its mark.
+    fn gap(self) -> Pixels {
+        match self {
+            Self::Row => space::S1,
+            _ => space::S1_5,
+        }
     }
 
     fn type_size(self) -> TypeSize {
@@ -388,11 +397,11 @@ impl RenderOnce for Button {
             ButtonStyle::Removal => {
                 let dark = theme.appearance == crate::Appearance::Dark;
                 Look {
-                    fill: None,
-                    hover: c.danger.opacity(if dark { 0.14 } else { 0.07 }),
-                    pressed: c.danger.opacity(if dark { 0.22 } else { 0.13 }),
-                    text: c.danger,
-                    border: Some(c.danger.opacity(if dark { 0.55 } else { 0.42 })),
+                    fill: Some(c.danger.opacity(if dark { 0.16 } else { 0.08 })),
+                    hover: c.danger.opacity(if dark { 0.24 } else { 0.13 }),
+                    pressed: c.danger.opacity(if dark { 0.32 } else { 0.19 }),
+                    text: c.text,
+                    border: Some(c.danger.opacity(if dark { 0.5 } else { 0.38 })),
                 }
             }
             ButtonStyle::Ghost => Look {
@@ -403,10 +412,10 @@ impl RenderOnce for Button {
                 border: None,
             },
         };
-        let washes = matches!(self.style, ButtonStyle::Secondary | ButtonStyle::Outlined | ButtonStyle::Removal | ButtonStyle::Ghost);
+        let washes = matches!(self.style, ButtonStyle::Secondary | ButtonStyle::Outlined | ButtonStyle::Ghost);
         // (An outlined one that's off fades only its words and edge, never the whole of it.)
         let soft_off = self.disabled && matches!(self.style, ButtonStyle::Outlined | ButtonStyle::Removal);
-        let look = if soft_off { Look { text: c.text_faint, border: Some(c.border), ..look } } else { look };
+        let look = if soft_off { Look { fill: None, text: c.text_faint, border: Some(c.border), ..look } } else { look };
         let height = self.size.height();
         let rounding = if self.pill { radius::PILL } else { radius::NAV };
         let ring = c.focus_ring;
@@ -427,7 +436,7 @@ impl RenderOnce for Button {
         });
         // Where it leads, quieter than its words (a removal's and an off one's in their colour).
         let mark_color = match self.style {
-            ButtonStyle::Outlined | ButtonStyle::Secondary | ButtonStyle::Ghost if !soft_off => c.text_muted,
+            ButtonStyle::Outlined | ButtonStyle::Removal | ButtonStyle::Secondary | ButtonStyle::Ghost if !soft_off => c.text_muted,
             _ => look.text,
         };
         let mark = match self.leads {
@@ -447,7 +456,7 @@ impl RenderOnce for Button {
             .flex_none()
             .items_center()
             .justify_center()
-            .gap(space::S1_5)
+            .gap(self.size.gap())
             .h(height)
             .rounded(rounding)
             .text_ui(self.size.type_size())
@@ -459,10 +468,6 @@ impl RenderOnce for Button {
             button = button.w(height);
         } else {
             button = button.px(self.size.padding(self.pill));
-            // (A mark after the words sits a little closer to the edge, as the words' own space.)
-            if mark.is_some() {
-                button = button.pr(self.size.padding(self.pill) - px(3.));
-            }
         }
         if self.full_width {
             button = button.w_full();

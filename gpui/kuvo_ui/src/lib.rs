@@ -26,10 +26,10 @@ pub mod text_field;
 pub mod theme;
 
 pub use button::{Button, ButtonSize, ButtonStyle, Leads, ShownState};
-pub use group::{Empty, Heading};
+pub use group::{Empty, ListHeader};
 pub use icon::{Assets, Icon, IconName, IconSize};
 pub use notice::{Notice, NoticeSlot, Said, Tone};
-pub use row::{ListRow, TextRow, TextRowMode};
+pub use row::{ListRow, RowSpacing, TextRow, TextRowMode};
 pub use text_field::{Pasted, TextField, TextFieldEvent};
 pub use theme::{ActiveTheme, Appearance, StyledType, TextRole, TextSize, Theme, ThemePicks, TypeSize};
 
