@@ -51,7 +51,10 @@ pub(crate) struct Projection {
     /// A summary you asked for: its row (the turn's own ID) says how it went,
     /// and the conversation's last outcome stays as it was.
     summary: bool,
-    own: bool,
+    /// A subagent's turn: what it saw isn't its conversation's agent's to note.
+    child: bool,
+    /// A turn its agent began by itself (`TurnKind::AgentStarted`), handed nothing as it began.
+    began_itself: bool,
     summary_started: Option<u64>,
     snapshots: Option<crate::session_store::TurnSnapshots>,
     limits: Arc<dyn PlanLimits>,
@@ -72,7 +75,7 @@ pub(crate) const SAVE_EVERY: std::time::Duration = std::time::Duration::from_mil
 
 impl Projection {
     pub(crate) fn for_child(mut self) -> Self {
-        self.own = true;
+        self.child = true;
         self
     }
 
@@ -165,7 +168,8 @@ impl Projection {
             replay_from,
             spent: Usage::default(),
             summary: false,
-            own: matches!(input.kind, TurnKind::AgentStarted),
+            child: false,
+            began_itself: matches!(input.kind, TurnKind::AgentStarted),
             summary_started: None,
             snapshots: None,
             limits: Arc::new(Unheard),
@@ -311,6 +315,7 @@ impl Projection {
                 (self.replay_from > 0)
                     .then(|| format!("{}{}", row_prefix(&self.turn), self.replay_from))
                     .as_deref(),
+                self.began_itself,
             )
             .await?;
         if result.took_prompt {
@@ -973,7 +978,7 @@ impl TurnWriter for Projection {
             }
             if let TurnEvent::Finished(result) = &event.event
                 && !self.summary
-                && !self.own
+                && !self.child
                 && let Some(last) = rows.last().and_then(|row| row["id"].as_str())
             {
                 // Keep native progress before the idle row becomes visible. A crash between
@@ -988,6 +993,7 @@ impl TurnWriter for Projection {
                         (self.replay_from > 0)
                             .then(|| format!("{}{}", row_prefix(&self.turn), self.replay_from))
                             .as_deref(),
+                        self.began_itself,
                     )
                     .await?;
             }
@@ -1678,6 +1684,135 @@ mod tests {
             .map(|row| row["content"][0]["text"].as_str().unwrap()).collect();
         assert_eq!(text, ["Before the crash", "Started again and finished"]);
         assert_eq!(rows.last().unwrap()["outcome"], "succeeded");
+    }
+
+    /// A steer the agent never got to is told on the next conversation, whichever comes first: the
+    /// turn ending with it missed, or its handoff noted as taken (a Stop just after its bytes went
+    /// to Claude Code ends the turn before the box hears the handoff went through).
+    #[tokio::test]
+    async fn a_missed_steer_is_handed_over_even_when_its_handoff_is_heard_after_the_turn_ended() {
+        for handoff_first in [true, false] {
+            let home = tempfile::tempdir().unwrap();
+            let store = SessionStore::new(home.path().to_owned());
+            let session = "ses_missedSteer";
+            let mut input = input("msg_first");
+            input.kind = TurnKind::Prompt(Prompt {
+                id: input.id.clone(), text: "First task".into(), files: vec![], synthetic: false, card_answer: None,
+            });
+            let provider = input.model.provider.clone();
+            store.create(json!({
+                "id": session, "location": {"directory": home.path()},
+                "model": {"providerID": provider, "id": input.model.id},
+                "time": {"created": 1, "updated": 1}
+            }).as_object().unwrap().clone()).await.unwrap();
+            store.write_messages(session, vec![
+                json!({"type":"user","id":input.id,"text":"First task","time":{"created":1}}),
+            ]).await.unwrap();
+            let mut projection = Projection::start(store.clone(), session.into(), "build".into(), &input, None, None).await.unwrap();
+            projection.apply(&EventEnvelope {
+                position: None, delivery: crate::session::Delivery::Live,
+                event: TurnEvent::TextDelta { kind: TextKind::Text, block: None, delta: "The first part.".into() },
+            }).await.unwrap();
+            // The handoff went through: its row written, noted as taken by this agent.
+            let handoff = || async {
+                store.write_messages(session, vec![
+                    json!({"type":"user","id":"msg_missed","text":"The missed one","time":{"created":5}}),
+                ]).await.unwrap();
+                let provider = provider.clone();
+                store.edit_line(session, move |line| {
+                    line.note_seen_steer(&provider, "msg_missed");
+                    ((), true)
+                }).await.unwrap();
+            };
+            if handoff_first {
+                handoff().await;
+            }
+            projection.apply(&EventEnvelope {
+                position: None, delivery: crate::session::Delivery::Live,
+                event: TurnEvent::Finished(TurnResult {
+                    outcome: Outcome::Interrupted, took_prompt: true, missed: vec!["msg_missed".into()],
+                }),
+            }).await.unwrap();
+            if !handoff_first {
+                handoff().await;
+            }
+            store.write_messages(session, vec![
+                json!({"type":"user","id":"msg_next","text":"Go on now","time":{"created":9}}),
+            ]).await.unwrap();
+            let told = store.handover(session, &provider, "msg_next", false, None).await.unwrap();
+            let history = told.history.unwrap_or_default();
+            assert!(history.contains("The missed one"), "handoff first: {handoff_first}\n{history}");
+            assert!(!history.contains("First task"), "handoff first: {handoff_first}\n{history}");
+        }
+    }
+
+    /// A turn the agent began by itself (a background command it ran ended) is its own: its next
+    /// message doesn't bring it its own replies as if another agent had written them. Another
+    /// agent that takes the conversation over is told them, a message the agent missed in it is
+    /// still told, and a subagent's turn leaves its parent's cursor as it was.
+    #[tokio::test]
+    async fn a_turn_the_agent_began_by_itself_is_seen_by_it_and_told_to_another_agent() {
+        async fn turn(store: &SessionStore, session: &str, input: &TurnInput, words: &str, missed: Vec<String>, child: bool) {
+            let projection = Projection::start(store.clone(), session.into(), "build".into(), input, None, None).await.unwrap();
+            let mut projection = if child { projection.for_child() } else { projection };
+            let live = |event| EventEnvelope { position: None, delivery: crate::session::Delivery::Live, event };
+            projection.apply(&live(TurnEvent::TextDelta { kind: TextKind::Text, block: None, delta: words.into() })).await.unwrap();
+            projection.apply(&live(TurnEvent::Finished(TurnResult { outcome: Outcome::Succeeded, took_prompt: true, missed }))).await.unwrap();
+        }
+        let user = |id: &str, text: &str| json!({"type":"user","id":id,"text":text,"time":{"created":1}});
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        let session = "ses_ownTurn";
+        let mut first = input("msg_first");
+        first.kind = TurnKind::Prompt(Prompt { id: first.id.clone(), text: "First task".into(), files: vec![], synthetic: false, card_answer: None });
+        let claude = first.model.provider.clone();
+        store.create(json!({
+            "id": session, "location": {"directory": home.path()},
+            "model": {"providerID": claude, "id": first.model.id},
+            "time": {"created": 1, "updated": 1}
+        }).as_object().unwrap().clone()).await.unwrap();
+        store.write_messages(session, vec![user(&first.id, "First task")]).await.unwrap();
+        turn(&store, session, &first, "I started the build in the background.", vec![], false).await;
+        // The build ended and the agent went on by itself.
+        store.write_messages(session, vec![user("msg_own", "The background build finished.")]).await.unwrap();
+        turn(&store, session, &input("msg_own"), "The build passed.", vec![], false).await;
+        store.write_messages(session, vec![user("msg_next", "Go on now")]).await.unwrap();
+        let told = store.handover(session, &claude, "msg_next", false, None).await.unwrap();
+        assert_eq!(told.history, None, "its own replies again:\n{}", told.history.clone().unwrap_or_default());
+        let other = store.handover(session, "codex", "msg_next", false, None).await.unwrap().history.unwrap_or_default();
+        assert!(other.contains("The build passed."), "another agent is told its replies:\n{other}");
+
+        // Another agent's reply it wasn't told, then a turn it began by itself (handed nothing)
+        // that missed a message sent meanwhile: both are still told.
+        store.write_messages(session, vec![
+            json!({"type":"assistant","id":"msg_codex","model":{"providerID":"codex","id":"gpt-test"},
+                "content":[{"type":"text","text":"Codex looked too."}],"time":{"created":2,"completed":3}}),
+            user("msg_own2", "Another background command finished."),
+        ]).await.unwrap();
+        let mut own = input("msg_own2");
+        own.kind = TurnKind::AgentStarted;
+        let mut projection = Projection::start(store.clone(), session.into(), "build".into(), &own, None, None).await.unwrap();
+        let live = |event| EventEnvelope { position: None, delivery: crate::session::Delivery::Live, event };
+        projection.apply(&live(TurnEvent::TextDelta { kind: TextKind::Text, block: None, delta: "Looking at it.".into() })).await.unwrap();
+        store.write_messages(session, vec![user("msg_steer", "Skip the docs")]).await.unwrap();
+        projection.apply(&live(TurnEvent::Finished(TurnResult { outcome: Outcome::Succeeded, took_prompt: true, missed: vec!["msg_steer".into()] }))).await.unwrap();
+        store.write_messages(session, vec![user("msg_after", "And then?")]).await.unwrap();
+        let told = store.handover(session, &claude, "msg_after", false, None).await.unwrap().history.unwrap_or_default();
+        assert!(told.contains("Skip the docs"), "the missed message is told:\n{told}");
+        assert!(told.contains("Codex looked too."), "what it wasn't told before its own turn is told:\n{told}");
+        assert!(!told.contains("The build passed."), "not its earlier replies:\n{told}");
+
+        // A subagent's turn, in its own conversation, leaves that conversation's cursor as it was.
+        let child = "ses_ownTurnChild";
+        store.create(json!({
+            "id": child, "location": {"directory": home.path()},
+            "model": {"providerID": claude, "id": first.model.id},
+            "time": {"created": 1, "updated": 1}
+        }).as_object().unwrap().clone()).await.unwrap();
+        store.write_messages(child, vec![user("msg_task", "Look into the tests")]).await.unwrap();
+        turn(&store, child, &input("msg_task"), "The tests are fine.", vec![], true).await;
+        let agent: Value = serde_json::from_slice(&std::fs::read(home.path().join(child).join("agent.json")).unwrap_or_default()).unwrap_or(Value::Null);
+        assert!(agent.pointer(&format!("/threads/{}/seen", crate::accounts::Provider::slot(&claude))).is_none(), "{agent}");
     }
 
     fn input(id: &str) -> TurnInput {

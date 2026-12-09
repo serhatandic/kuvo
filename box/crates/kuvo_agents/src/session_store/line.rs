@@ -178,6 +178,16 @@ impl SessionStore {
                         else {
                             continue;
                         };
+                        // Its turn ended first, with it missed: the agent never got it.
+                        if let Some(Value::Array(missed)) = slot.get_mut("missedSteers")
+                            && let Some(at) = missed.iter().position(|id| id == input.as_str())
+                        {
+                            missed.remove(at);
+                            if missed.is_empty() {
+                                slot.remove("missedSteers");
+                            }
+                            continue;
+                        }
                         let seen = slot
                             .entry("seenSteers")
                             .or_insert_with(|| Value::Array(Vec::new()));

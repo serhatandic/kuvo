@@ -333,6 +333,22 @@ fn unseen(folder: &Path, seen: Option<&str>) -> io::Result<Vec<Value>> {
     Ok(rows.into_iter().skip(start).collect())
 }
 
+// Whether something before `turn` (one the agent began by itself, so handed nothing) is still
+// to be told to the agent of `slot`: its cursor is missing, or what lies between it and the turn
+// says something (an empty notice doesn't). A turn whose row isn't found keeps its cursor too.
+fn untold_before(folder: &Path, slot: &serde_json::Map<String, Value>, turn: &str) -> io::Result<bool> {
+    let Some(seen) = slot.get("seen").and_then(Value::as_str) else {
+        return Ok(true);
+    };
+    let taken: Vec<_> = list(slot.get("seenSteers").unwrap_or(&Value::Null)).collect();
+    let rows = after(folder, Some(seen))?;
+    let Some(at) = rows.iter().position(|row| row["id"] == turn) else {
+        return Ok(true);
+    };
+    let between: Vec<_> = rows[..at].iter().filter(|row| !taken.contains(&&row["id"])).cloned().collect();
+    Ok(!items(&between, false, &Names::new()).is_empty())
+}
+
 // This is needed only for another attempt of the same prompt (the usual next input is
 // in the unseen suffix). A missing/retired cursor is never treated as having taken it.
 fn saw_prompt(folder: &Path, seen: &str, prompt: &str) -> io::Result<bool> {
@@ -467,6 +483,7 @@ impl SessionStore {
         final_row: &str,
         result: &TurnResult,
         replay_from: Option<&str>,
+        began_itself: bool,
     ) -> io::Result<()> {
         let provider = Provider::slot(provider);
         let session = id.to_owned();
@@ -487,10 +504,25 @@ impl SessionStore {
                 result.outcome,
                 crate::session::Outcome::Failed(_) | crate::session::Outcome::AgentExited(_)
             );
+            // A turn the agent began by itself was handed nothing as it began: what came before
+            // it that the agent hasn't been told yet stays to be told, so the cursor stays.
+            let untold = began_itself && untold_before(folder, slot, &turn)?;
+            // A missed steer whose handoff the box hasn't heard yet (Stop just after it went to
+            // the agent): its row comes later and is noted as taken then; it isn't.
+            let had_missed = slot.remove("missedSteers").is_some();
             let seen = if result.missed.is_empty() && (!failed || result.took_prompt) {
                 Some(final_row.clone())
             } else {
                 let rows = after(folder, Some(&turn))?;
+                let unheard: Vec<_> = result
+                    .missed
+                    .iter()
+                    .filter(|id| !rows.iter().any(|row| row["id"].as_str() == Some(id.as_str())))
+                    .cloned()
+                    .collect();
+                if !unheard.is_empty() {
+                    slot.insert("missedSteers".into(), json!(unheard));
+                }
                 let start = replay_from
                     .as_ref()
                     .and_then(|id| {
@@ -507,6 +539,9 @@ impl SessionStore {
                         })
                 });
                 if failed && !result.took_prompt && !worked {
+                    if had_missed || !unheard.is_empty() {
+                        files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
+                    }
                     return Ok(());
                 }
                 let missed = rows.iter().position(|row| {
@@ -520,9 +555,12 @@ impl SessionStore {
                     None => Some(final_row),
                 }
             };
-            if let Some(seen) = seen {
+            let seen = seen.filter(|_| !untold);
+            if let Some(seen) = &seen {
                 slot.insert("seen".into(), json!(seen));
                 slot.remove("seenSteers");
+            }
+            if seen.is_some() || had_missed || slot.contains_key("missedSteers") {
                 files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
             }
             Ok(())

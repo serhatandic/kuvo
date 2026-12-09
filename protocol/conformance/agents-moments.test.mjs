@@ -157,7 +157,13 @@ test("a Claude plan reset releases a starter's waiting letters and clears the li
   assert.equal(after.line, undefined);
 });
 
-test("a fresh accepted reading releases an unknown-reset Claude plan stop, but an old reading does not", { timeout: 90000 }, async t => {
+// What Usage reads of the account goes on a stop with no known reset only once a quarter of an
+// hour has passed since it (#5749: what failed at a limit is never sent again at once): before
+// that, no reading does, an old one or a fresh one. After it, a fresh reading that says it's over
+// does, and one that says it's still used up doesn't. (The quarter of an hour passes as the box
+// keeps the stop, set back while it's stopped; a try of its own at that time is left out, as on
+// an account where a try could cost money, so only the reading can release it.)
+test("a fresh accepted reading releases an unknown-reset Claude plan stop once its floor has passed, and no other reading does", { timeout: 120000 }, async t => {
   const claude = await scriptedClaude({ signedIn: true });
   t.after(() => claude.close());
   const own = claude.env.CLAUDE_CONFIG_DIR ??= path.join(claude.env.HOME, "claude-config");
@@ -176,7 +182,7 @@ test("a fresh accepted reading releases an unknown-reset Claude plan stop, but a
   const session = JSON.parse(fs.readFileSync(header, "utf8"));
   session.metadata = { kuvo: { startedBy: starter } };
   fs.writeFileSync(header, JSON.stringify(session));
-  const listener = await claude.start();
+  let listener = await claude.start();
   const limits = "kuvo/agents/api/kuvo/limits";
   const base = "kuvo/sessions/" + id + "/queue";
   const queue = async () => (await request(listener, "GET", base, undefined, headers)).json;
@@ -188,17 +194,39 @@ test("a fresh accepted reading releases an unknown-reset Claude plan stop, but a
       return !d?.refreshPending && d?.accounts.find(a => a.provider === "claude-code")?.windows?.some(w => w.used === used);
     }, "The fixture plan's reading was not accepted.");
   };
+  // An old reading, from before the stop.
   await refresh(.1);
   claude.script("Unknown limit", [result(["$UUID"], "error_during_execution", { result: "Claude AI usage limit reached" })]);
   await claude.prompt(id, "Unknown limit");
   await claude.idles(id, 1);
-  await until(async () => (await queue()).line, "The unknown limit never stopped the queue.");
+  const stopped = await until(async () => { const q = await queue(); return q.limit && q; }, "The unknown limit never stopped the queue.");
+  // (Nothing tried by itself sooner: on this plan, nothing tried by itself at all.)
+  assert.ok(stopped.limit.goesOn === "you" || stopped.limit.checkAt - stopped.limit.since >= 15 * 60_000, JSON.stringify(stopped.limit));
   const letter = await request(listener, "POST", "kuvo/agent-tools",
     { name: "send_message", session: starter, arguments: { to: id, text: "After refill.", delivery: "now" } }, headers);
   assert.equal(letter.status, 200, letter.text);
   assert.equal((await queue()).paused, true, "An older healthy reading must not release the new stop.");
+  // A fresh reading that says it's over, before the floor: it still waits.
   meter(20);
   await refresh(.2);
+  assert.equal((await queue()).paused, true, "A fresh reading went on before a quarter of an hour had passed.");
+  // The account now reads used up; then a quarter of an hour on, as the box keeps the stop.
+  meter(100);
+  await refresh(1);
+  await claude.stop();
+  const file = path.join(claude.home, "run", "queues.json");
+  const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+  saved[id].limitStop.stoppedAt -= 16 * 60_000;
+  saved[id].limitStop.pays = true;
+  fs.writeFileSync(file, JSON.stringify(saved));
+  listener = await claude.start();
+  await refresh(1);
+  const held = await queue();
+  assert.equal(held.paused, true, "A reading that says it's used up released the stop.");
+  assert.equal(held.limit?.goesOn, "you", JSON.stringify(held.limit));
+  // A fresh reading that says it's over: it goes on, and what waited is sent.
+  meter(30);
+  await refresh(.3);
   await claude.idles(id, 2);
   assert.equal((await queue()).paused, false);
 });
