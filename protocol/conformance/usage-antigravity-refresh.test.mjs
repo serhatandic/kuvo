@@ -111,3 +111,79 @@ test("a ↻ with agy idle reads its quota through agy, sends it nothing, and lea
   assert.deepEqual(kept("conversations"), []);
   assert.deepEqual(cloudCalls, []);
 });
+
+// #5778: Kuvo never sends an Antigravity sign-in anywhere, nor renews one. An account signed in on
+// Google's earlier agent (only its token file) is read like agy's: from its own local server while
+// it runs. Every request the box makes goes through a recording proxy, and Google's cloud API is a
+// stand-in that records what reaches it: neither may hear of Antigravity, nor see the token.
+test("an account signed in on the earlier agent is read only from its own local server, never from Google", { timeout: 120000 }, async () => {
+  const token = "fixture-earlier-agent-token";
+  const proxied = [], cloudHeard = [], quotaHeard = [];
+  const proxy = createServer((req, res) => { proxied.push(req.url); res.writeHead(502); res.end(); });
+  proxy.on("connect", (req, socket) => { proxied.push(req.url); socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n"); });
+  const cloudStandIn = createServer((req, res) => {
+    let body = ""; req.on("data", chunk => body += chunk);
+    req.on("end", () => { cloudHeard.push({ url: req.url, auth: req.headers.authorization, body }); res.writeHead(500); res.end("{}"); });
+  });
+  const local = createServer((req, res) => {
+    quotaHeard.push(JSON.stringify({ url: req.url, headers: req.headers }));
+    const method = req.url.split("/").at(-1);
+    const iso = at => new Date(at).toISOString();
+    const answer = method === "RetrieveUserQuotaSummary" ? { response: { groups: [
+      { displayName: "Gemini Models", description: "Models within this group: ACP Test", buckets: [
+        { bucketId: "gemini-weekly", window: "weekly", remainingFraction: 0.4, resetTime: iso(Date.now() + 3 * 86_400_000) },
+        { bucketId: "gemini-5h", window: "5h", remainingFraction: 0.9, resetTime: iso(Date.now() + 3_600_000) }] },
+      { displayName: "Claude and GPT models", description: "Models within this group: Claude Fixture", buckets: [
+        { bucketId: "3p-weekly", window: "weekly", remainingFraction: 1, resetTime: iso(Date.now() + 6 * 86_400_000) },
+        { bucketId: "3p-5h", window: "5h", remainingFraction: 1, resetTime: iso(Date.now() + 3_600_000) }] }] } }
+      : method === "GetUserStatus" ? { userStatus: { userTier: { name: "Google AI Pro" } } } : {};
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(answer));
+  });
+  for (const server of [proxy, cloudStandIn, local]) await listen(server);
+  const earlier = await scriptedAcp({ names: ["agy"], grok: false, agy: false, env: root => ({
+    KUVO_TEST_ANTIGRAVITY_LIMITS: "1",
+    KUVO_TEST_AG_PROC_ROOT: path.join(root, "fixture-proc"),
+    KUVO_TEST_USAGE_BASE: `http://127.0.0.1:${cloudStandIn.address().port}/`,
+    HTTPS_PROXY: `http://127.0.0.1:${proxy.address().port}`, HTTP_PROXY: `http://127.0.0.1:${proxy.address().port}`,
+    ALL_PROXY: `http://127.0.0.1:${proxy.address().port}`, NO_PROXY: "127.0.0.1,localhost,::1",
+  }) });
+  try {
+    const profile = path.join(earlier.home, "agents", "antigravity", "profile");
+    fs.mkdirSync(path.join(earlier.root, "fixture-proc"), { recursive: true });
+    fs.mkdirSync(path.join(profile, "antigravity-acp"), { recursive: true });
+    fs.writeFileSync(path.join(profile, "antigravity-acp", "acp_token.json"), JSON.stringify({ access_token: token, refresh_token: token + "-refresh", expires_at: Math.floor(Date.now() / 1000) - 60 }));
+    await earlier.start();
+    const read = async () => {
+      const pressed = await request(earlier.listener, "POST", `${base}/refresh`, {}, headers, 20000);
+      assert.equal(pressed.status, 200, pressed.text);
+      return until(async () => {
+        const answer = await request(earlier.listener, "GET", base, undefined, headers, 20000);
+        return !answer.json.data.refreshPending && answer.json.data;
+      }, () => `It never settled.\n${earlier.log()}`, 60000, 100);
+    };
+    // Not running: nothing to read, and nothing asked of anyone else (its token expired, too).
+    const idle = row(await read());
+    assert.equal(idle?.problem?.reason, "no-source", JSON.stringify(idle));
+    // Running: its own local server, found as /proc shows it, answers.
+    const proc = path.join(earlier.root, "fixture-proc", "777");
+    fs.mkdirSync(path.join(proc, "fd"), { recursive: true });
+    fs.mkdirSync(path.join(proc, "net"), { recursive: true });
+    fs.writeFileSync(path.join(proc, "cmdline"), "/bin/language_server\0--csrf_token\0fixture-csrf\0");
+    fs.writeFileSync(path.join(proc, "environ"), `GEMINI_HOME=${profile}\0`);
+    fs.symlinkSync("socket:[777]", path.join(proc, "fd", "5"));
+    fs.writeFileSync(path.join(proc, "net", "tcp"), "sl local_address rem_address st tx_queue tr tm->when retrnsmt uid timeout inode\n0: 0100007F:" + local.address().port.toString(16).padStart(4, "0") + " 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 777\n");
+    const running = row(await read());
+    assert.equal(gemini(running)?.used, 0.6, JSON.stringify(running));
+    assert.equal(running.problem, undefined);
+    // Nothing of Antigravity reached Google, its cloud stand-in or anything else, and its token
+    // went nowhere, its local server included.
+    assert.deepEqual(proxied.filter(url => /google/i.test(url)), [], proxied.join("\n"));
+    assert.deepEqual(cloudHeard.filter(heard => heard.url.includes("antigravity") || JSON.stringify(heard).includes(token)), [], JSON.stringify(cloudHeard));
+    assert.ok(!quotaHeard.some(heard => heard.includes(token)), "The token went to its local server");
+    assert.ok(!proxied.some(url => url.includes(token)));
+  } finally {
+    await earlier.close();
+    for (const server of [proxy, cloudStandIn, local]) { server.close(); server.closeAllConnections(); }
+  }
+});

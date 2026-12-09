@@ -109,12 +109,8 @@ struct CursorSignIn {
 #[derive(Default)]
 struct GoogleSignIn {
     mark: String,
-    access: Option<String>,
-    until: u64,
     refusals: Refusals,
     held: BTreeMap<String, u64>,
-    plan_body: Option<Value>,
-    plan_at: u64,
 }
 impl GoogleSignIn {
     fn hold(&mut self, url: &str, until: u64) {
@@ -132,16 +128,6 @@ struct CursorKey {
     api_key_expires_at_ms: Option<u64>,
 }
 #[derive(Clone)]
-struct Google {
-    access: Option<String>,
-    refresh: Option<String>,
-    expires: Option<u64>,
-    identity: Option<String>,
-    login: Option<String>,
-    client_id: Option<String>,
-    client_secret: Option<String>,
-}
-#[derive(Clone)]
 enum Credential {
     Grok {
         home: PathBuf,
@@ -152,7 +138,6 @@ enum Credential {
         expires_at: Option<u64>,
     },
     Antigravity {
-        credential: Option<Google>,
         profile: PathBuf,
     },
 }
@@ -190,39 +175,6 @@ fn cursor_key(
     let mut saved: CursorKey = serde_json::from_slice(&bytes)?;
     saved.api_key = saved.api_key.trim().to_owned();
     Ok((!saved.api_key.is_empty()).then_some(saved))
-}
-fn google(folder: &Path) -> std::io::Result<Option<Google>> {
-    let Some(raw) = read_json(&folder.join("profile/antigravity-acp/acp_token.json"))? else {
-        return Ok(None);
-    };
-    let v = raw.get("token").filter(|v| v.is_object()).unwrap_or(&raw);
-    let access = str_at(&v["access_token"])
-        .or_else(|| str_at(&v["accessToken"]))
-        .map(str::to_owned);
-    let refresh = str_at(&v["refresh_token"])
-        .or_else(|| str_at(&v["refreshToken"]))
-        .map(str::to_owned);
-    if access.is_none() && refresh.is_none() {
-        return Ok(None);
-    }
-    let id_token = str_at(&v["id_token"]).or_else(|| str_at(&v["idToken"]));
-    let identity = id_token
-        .and_then(jwt_subject)
-        .or_else(|| access.as_deref().and_then(jwt_subject))
-        .map(|id| identity("google", &id));
-    let expires = number(&v["expires_at"])
-        .map(|n| (n * 1000.0) as u64)
-        .or_else(|| iso(&v["expiry"]))
-        .or_else(|| iso(&v["expiresAt"]));
-    Ok(Some(Google {
-        access,
-        refresh,
-        expires,
-        identity,
-        login: claims(id_token).and_then(|v| str_at(&v["email"]).map(str::to_owned)),
-        client_id: str_at(&v["client_id"]).map(str::to_owned),
-        client_secret: str_at(&v["client_secret"]).map(str::to_owned),
-    }))
 }
 async fn watch_credential(
     path: PathBuf,
@@ -326,7 +278,6 @@ impl Readers {
         &self,
         record: &AgentAccount,
         account: &Account,
-        credential: Option<&Google>,
         profile: &Path,
         at: u64,
     ) -> Result<Plan, Problem> {
@@ -339,14 +290,13 @@ impl Readers {
                 None => Ok(None),
             }
         };
-        self.google_read_opening(open, account, credential, profile, at).await
+        self.google_read_opening(open, account, profile, at).await
     }
     /// `google_read_opened`, `open` opening agy where nothing runs to read.
     async fn google_read_opening<F, Fut>(
         &self,
         open: F,
         account: &Account,
-        credential: Option<&Google>,
         profile: &Path,
         at: u64,
     ) -> Result<Plan, Problem>
@@ -354,7 +304,7 @@ impl Readers {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = std::io::Result<Option<kuvo_agents::roster::UsageOpen>>>,
     {
-        let first = self.google_read(account, credential, profile, at).await;
+        let first = self.google_read(account, profile, at).await;
         if !matches!(&first, Err(problem) if problem.reason == Some(ProblemReason::NoSource)) {
             return first;
         }
@@ -369,7 +319,7 @@ impl Readers {
         // (Its server comes up as the conversation opens: looked for a little while.)
         let mut read = first;
         for _ in 0..40 {
-            read = self.google_read(account, credential, profile, now()).await;
+            read = self.google_read(account, profile, now()).await;
             if !matches!(&read, Err(problem) if problem.reason == Some(ProblemReason::NoSource)) {
                 break;
             }
@@ -381,7 +331,8 @@ impl Readers {
     /// Antigravity's account is read in production; an isolated test only
     /// reads its own loopback stand-in.
     fn reads_google(&self, service: &Service) -> bool {
-        service.reads(&Provider::Antigravity) && (!self.isolated || self.fixture.is_some())
+        // (Only its own local server is ever asked: an isolated test finds it only in its fixture.)
+        service.reads(&Provider::Antigravity)
     }
     /// An account whose plan can be read; Antigravity's only `with_google` (`reads_google`).
     fn candidate(
@@ -445,38 +396,27 @@ impl Readers {
             AgentKind::Antigravity if with_google => {
                 let folder = managed.unwrap_or_else(|| self.root.join("antigravity"));
                 let profile = folder.join("profile");
-                let marker = read_json(&profile.join("antigravity-acp/kuvo-sign-in.json"))?;
-                let credential = if marker.is_some() {
-                    None
-                } else {
-                    google(&folder)?
-                };
-                let (mark, who) = if let Some(cred) = &credential {
-                    (
-                        sign_mark(&serde_json::to_string(&[
-                            cred.access.as_deref(),
-                            cred.refresh.as_deref(),
-                        ])?),
-                        cred.identity.clone(),
-                    )
-                } else {
-                    let Some(raw) = marker else {
-                        return Ok(None);
-                    };
+                let acp = profile.join("antigravity-acp");
+                // agy's sign-in, as Kuvo noted it once agy said it's signed in; else Google's
+                // earlier agent's, known only by its file being there: what's in it is never read
+                // and never leaves this computer (#5778). Either is read only from its own local
+                // server, while it runs.
+                let mark = if let Some(raw) = read_json(&acp.join("kuvo-sign-in.json"))? {
                     let Some(id) = str_at(&raw["id"]) else {
                         return Ok(None);
                     };
-                    (sign_mark(id), None)
+                    sign_mark(id)
+                } else if acp.join("acp_token.json").is_file() {
+                    sign_mark("antigravity-earlier-agent")
+                } else {
+                    return Ok(None);
                 };
                 (
                     Provider::Antigravity,
                     mark,
-                    who,
-                    credential.as_ref().and_then(|cred| cred.login.clone()),
-                    Credential::Antigravity {
-                        credential,
-                        profile,
-                    },
+                    None,
+                    None,
+                    Credential::Antigravity { profile },
                 )
             }
             _ => return Ok(None),
@@ -712,19 +652,12 @@ impl Readers {
                         self.cursor_read(&source.account, key, at).await
                     }
                 }
-                Credential::Antigravity {
-                    credential,
-                    profile,
-                } if explicit => {
-                    self.google_read_opened(&source.record, &source.account, credential.as_ref(), profile, at)
+                Credential::Antigravity { profile } if explicit => {
+                    self.google_read_opened(&source.record, &source.account, profile, at)
                         .await
                 }
-                Credential::Antigravity {
-                    credential,
-                    profile,
-                } => {
-                    self.google_read(&source.account, credential.as_ref(), profile, at)
-                        .await
+                Credential::Antigravity { profile } => {
+                    self.google_read(&source.account, profile, at).await
                 }
             };
             let (windows, mut facts) = match result {
@@ -755,7 +688,9 @@ impl Readers {
                             }
                         }
                     }
-                    failed |= problem.kind == ProblemKind::Failed;
+                    // (Nothing to ask, as Antigravity when it isn't running, isn't a failed read.)
+                    failed |= problem.kind == ProblemKind::Failed
+                        && problem.reason != Some(ProblemReason::NoSource);
                     (
                         vec![],
                         Facts {
