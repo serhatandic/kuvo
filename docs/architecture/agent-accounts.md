@@ -56,12 +56,12 @@ notice when it changes, and never sends a token anywhere.
 - **Claude:** the Agent SDK's usage call with `skipBehaviors`, on the account's sign-in. Resets
   read Claude Code's `.credentials.json` where it keeps one (Linux): there is no reset request.
 - **Cursor:** with the account's SDK key.
-- **Antigravity (`agy`):** its own server while it runs (`RetrieveUserQuotaSummary`,
-  `GetUserStatus` on its loopback port), no credential sent; while it isn't running, the row says
-  usage shows once it runs. `agy` keeps its sign-in itself, so Kuvo has no token for Google's
-  quota service. **Off for now:** Google doesn't let other programs use an Antigravity sign-in,
-  so Kuvo neither reads nor shows its plan limits (`antigravity_plan_limits` in
-  `box/crates/kuvo_services/src/usage/limits.rs`).
+- **Antigravity (`agy`):** only its own server while it runs (`RetrieveUserQuotaSummary`,
+  `GetUserStatus` on its loopback port, with the CSRF token `agy` started it with), no credential
+  sent; a ↻ opens `agy` briefly where it's idle. Google's terms let no other program use an
+  Antigravity sign-in, so Kuvo never reads one and never asks a Google host. Who the account is
+  comes from `agy` (`GetUserStatus`'s address, hashed as every identity), so one account signed in
+  on several computers is one row; it's kept for that sign-in between runs.
 
 See [usage readings](usage-readings.md) for how readings are merged and shown.
 

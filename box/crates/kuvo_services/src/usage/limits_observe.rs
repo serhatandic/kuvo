@@ -272,6 +272,15 @@ impl Service {
             .entries
             .get(&account.provider)
             .filter(|entry| same_sign_in(&entry.account, &account));
+        // Who the account is, once its maker said it, stays known for the same sign-in while a
+        // read can't say it again (Antigravity between `agy`'s runs, #5781): its rows on other
+        // computers stay one.
+        let mut account = account;
+        if account.identity.is_none()
+            && let Some(old) = old.filter(|old| old.account.sign_in == account.sign_in)
+        {
+            account.identity = old.account.identity.clone();
+        }
         let sibling = state
             .entries
             .values()

@@ -1136,6 +1136,15 @@ pub struct CardLine {
     /// When it resets, written short for a row's last column; none where the box knows no reset.
     #[serde(default, deserialize_with = "lenient")]
     pub resets: Option<CardWord>,
+    /// Its title in its two parts, where the box gives them: what leads it ("Claude and GPT") and
+    /// its span ("5-hour"). A row too narrow for both shortens the lead and keeps the span.
+    #[serde(default, deserialize_with = "lenient")]
+    pub lead: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub span: Option<String>,
+    /// Drawn under a heading of its lead, shared with the lines beside it, as its span alone.
+    #[serde(default)]
+    pub grouped: bool,
 }
 
 /// A window that needs you, as the box says it at a card's foot: its account's row where it names

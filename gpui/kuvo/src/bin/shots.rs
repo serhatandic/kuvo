@@ -1159,6 +1159,9 @@ const SCREENS: &[Screen] = &[
     // then read, as the Mac mini's ↻ read it.
     Screen { slug: "rail-card-antigravity-reading", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(first_card_refreshing) },
     Screen { slug: "rail-card-antigravity-read", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    // #5778, #5781, #5785: the Mac mini's reading of an account, its windows under their groups,
+    // and this computer's account still on Google's earlier agent, offering agy's install.
+    Screen { slug: "rail-card-antigravity-two-computers", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_antigravity_mini) },
     // #5283: the Ledger: one account open, several closed (one used up, one running out, named at
     // the foot), one of them opened in place.
     Screen { slug: "rail-card-ledger-one", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
@@ -4805,6 +4808,14 @@ fn ring_card_opened(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<
     });
 }
 
+/// Antigravity's two accounts, the Mac mini's opened in place.
+fn ring_card_antigravity_mini(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.rings().update(cx, |rings, cx| {
+        rings.show_card(0, cx);
+        rings.toggle_account("antigravity#mini".into(), cx);
+    });
+}
+
 fn ring_card_1(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.rings().update(cx, |rings, cx| rings.show_card(1, cx));
 }
@@ -5590,6 +5601,7 @@ fn main() -> anyhow::Result<()> {
                 "rail-card-antigravity-4" | "rail-card-codex-no-resets" => stand_in.set_usage_sample(UsageSample::CardsFew),
                 "rail-card-antigravity-as-of" | "rail-card-antigravity-reading" | "rail-card-codex-old-week" => stand_in.set_usage_sample(UsageSample::CardsAsOf),
                 "rail-card-antigravity-read" => stand_in.set_usage_sample(UsageSample::CardsRead),
+                "rail-card-antigravity-two-computers" => stand_in.set_usage_sample(UsageSample::CardsEarlier),
                 slug if slug.starts_with("rail-card-") => stand_in.set_usage_sample(UsageSample::Cards),
                 _ => {}
             }

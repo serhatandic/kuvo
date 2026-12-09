@@ -4544,6 +4544,86 @@ test('a lost remote reset answer is recovered and two signed-in computers share 
 });
 
 
+// A stand-in for every Google host, which an Antigravity reading never reaches: what reached it,
+// by path.
+const googleNever=async t=>{
+  const http=await import('node:http');const calls=[];
+  const server=http.createServer((req,res)=>{calls.push(req.url);res.writeHead(500,{'Content-Type':'application/json'});res.end('{}');});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
+  return {url:'http://127.0.0.1:'+server.address().port+'/',calls};
+};
+const agyEnv=(folder,google)=>({...antigravityOn(folder),KUVO_TEST_AG_PROC_ROOT:path.join(folder,'account','fixture-proc'),KUVO_TEST_USAGE_BASE:google.url});
+// agy running for a box's Antigravity home, its own server as `/proc` shows it (Unix only), and the
+// account signed in through agy (Kuvo's note). `answer(method, csrf)` says what the server answers.
+const agyRunning=async(t,box,answer,{csrf='fixture-csrf',pid=4242}={})=>{
+  const fs=await import('node:fs'),http=await import('node:http');
+  const server=http.createServer((req,res)=>{
+    const body=answer(req.url.split('/').at(-1),req.headers['x-codeium-csrf-token']);
+    res.writeHead(body?200:404,{'Content-Type':'application/json'});res.end(JSON.stringify(body??{}));
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
+  const profile=path.join(box.home,'agents','antigravity','profile');
+  write(path.join(profile,'antigravity-acp','kuvo-sign-in.json'),JSON.stringify({id:'fixture-agy-sign-in-'+pid}));
+  const folder=path.join(box.env.KUVO_TEST_AG_PROC_ROOT,String(pid));
+  write(path.join(folder,'cmdline'),'/bin/language_server\0--csrf_token\0'+csrf+'\0');
+  write(path.join(folder,'environ'),'GEMINI_HOME='+profile+'\0');
+  fs.mkdirSync(path.join(folder,'fd'),{recursive:true});
+  fs.symlinkSync('socket:['+pid+']',path.join(folder,'fd','5'));
+  write(path.join(folder,'net','tcp'),'sl local_address rem_address st tx_queue tr tm->when retrnsmt uid timeout inode\n0: 0100007F:'+server.address().port.toString(16).padStart(4,'0')+' 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 '+pid+'\n');
+  return server;
+};
+
+// #5781: one Google account, signed in through agy on two computers, was a row per computer: agy
+// said nothing of who it is. Each one's agy says it now (its address, hashed): one row, on both
+// computers, with its limits, and it stays one while agy isn't running on one of them.
+test('one Antigravity account on two computers is one row, by who agy says it is',{timeout:120000},async t=>{
+  if(process.platform==='win32')return t.skip('The synthetic /proc fixture is Unix-only.');
+  const {computer,leases}=await bench(t);
+  const at=Date.now(),google=await googleNever(t);
+  const studio=await computer('AgyStudio',undefined,folder=>agyEnv(folder,google));
+  const lab=await computer('AgyLab',undefined,folder=>agyEnv(folder,google));
+  const answer=(gemini,weekly)=>method=>method==='GetUserStatus'?{userStatus:{email:'Same.Account@example.invalid',name:'Fixture',userTier:{name:'Pro'}}}
+    :{groups:[{displayName:'Gemini',buckets:[{bucketId:'gemini-5h',remainingFraction:gemini,resetTime:new Date(at+7200000).toISOString()},{bucketId:'gemini-weekly',remainingFraction:weekly,resetTime:new Date(at+5*86400000).toISOString()}]}]};
+  await agyRunning(t,studio,answer(.9,.6));
+  await agyRunning(t,lab,answer(.5,.55),{pid:4343});
+  const base='kuvo/agents/api/kuvo/limits';
+  const main=studio.connect(await studio.start().ready());
+  const refresh=async call=>{
+    assert.equal((await call('POST',base+'/refresh',{})).status,200);
+    return until(async()=>{const data=(await call('GET',base)).json.data;return !data.refreshPending&&data.rows.some(r=>r.provider==='antigravity'&&r.windows?.length)&&data;},'Antigravity did not settle',20000,100);
+  };
+  const own=(await refresh(main)).rows.find(r=>r.provider==='antigravity');
+  assert.ok(own.identity,'agy said who the account is');
+  const setup=await main('GET','kuvo/setup');
+  const invite=await main('POST','kuvo/computers/add/code',{},{'x-kuvo-from':'mac'});
+  assert.equal(invite.status,201,invite.text);
+  await until(()=>leases.leaseFor(setup.json.setup),'The main did not claim its relay lease');
+  const joined=await lab.join(invite.json.code);
+  assert.equal(joined.code,0,joined.log);
+  const call=lab.connect(await lab.start().ready());
+  await refresh(call);
+  let last;
+  const one=async call=>{
+    const rows=(last=(await call('GET',base)).json.data).rows.filter(r=>r.service==='antigravity');
+    return rows.length===1&&rows[0].boxes?.length===2&&rows[0];
+  };
+  const seen=await until(()=>one(main),()=>'Studio shows the account more than once: '+JSON.stringify(last?.rows?.filter(r=>r.service==='antigravity')),30000,250);
+  await until(()=>one(call),()=>'Lab shows the account more than once: '+JSON.stringify(last?.rows?.filter(r=>r.service==='antigravity')),30000,250);
+  assert.equal(seen.identity,own.identity);
+  assert.deepEqual(seen.windows.map(w=>w.id).sort(),['gemini-5h','gemini-weekly']);
+  // agy stops on Lab: its next read can't say who the account is, and the row stays one.
+  (await import('node:fs')).rmSync(path.join(lab.env.KUVO_TEST_AG_PROC_ROOT,'4343'),{recursive:true});
+  await refresh(main);
+  assert.equal((await call('POST',base+'/refresh',{})).status,200);
+  await until(async()=>{const data=(await call('GET',base)).json.data;return !data.refreshPending;},'Lab did not read again',20000,100);
+  const still=await until(()=>one(call),()=>'Lab split the account once agy stopped: '+JSON.stringify(last?.rows?.filter(r=>r.service==='antigravity')),30000,250);
+  assert.equal(still.identity,own.identity);
+  await until(()=>one(main),()=>'Studio split the account once Lab’s agy stopped: '+JSON.stringify(last?.rows?.filter(r=>r.service==='antigravity')),30000,250);
+  assert.deepEqual(google.calls,[]);
+});
+
 test('Antigravity generation stores price the shared expected days and ignore older and unowned profiles',async t=>{
   const fs=await import('node:fs');const {DatabaseSync}=await import('node:sqlite');
   const corpus=JSON.parse(fs.readFileSync(new URL('../../box/test/fixtures/usage/antigravity-blobs.json',import.meta.url),'utf8'));

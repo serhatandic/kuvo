@@ -436,3 +436,27 @@ fn a_cards_refresh_asks_the_box_once_a_click_beside_when_it_was_read(cx: &mut Te
     click(cx, "ring-card-refresh");
     assert_eq!(stand_in.usage_refreshes(), 3);
 }
+
+/// #5785: "Claude and GPT · 5-hour" and "· Weekly" were both cut to "Claude and GP…". Where the box
+/// puts windows under a heading of their group, the card draws it once, each window by its span.
+/// #5778: an account that can't say its usage here offers the box's Install agy, which opens
+/// Accounts.
+#[gpui::test]
+fn windows_of_a_group_go_under_its_heading_and_an_install_offer_opens_accounts(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsEarlier);
+    rest_on(cx, "ring-0");
+    click(cx, "ledger-antigravity-Mini");
+    for (heading, under) in [("gemini-5h", ["gemini-5h", "gemini-weekly"]), ("3p-5h", ["3p-5h", "3p-weekly"])] {
+        let heading = bounds(cx, &format!("card-antigravity-Mini-group-{heading}")).expect("its group's heading");
+        for window in under {
+            let row = bounds(cx, &format!("card-antigravity-Mini-line-{window}")).expect("its window");
+            assert!(row.top() >= heading.bottom(), "{window} under its heading");
+        }
+    }
+    assert!(!shown(cx, "card-antigravity-Mini-group-gemini-weekly"), "one heading for a group");
+    let row = bounds(cx, "ledger-antigravity-Air").expect("this computer's row");
+    let button = bounds(cx, "card-antigravity-Air-action").expect("Install agy");
+    assert!(row.contains(&button.center()));
+    click(cx, "card-antigravity-Air-action");
+    assert!(shown(cx, "account-claude-code"), "Accounts opens");
+}

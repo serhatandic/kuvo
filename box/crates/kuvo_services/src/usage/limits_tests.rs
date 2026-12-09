@@ -1064,6 +1064,46 @@ mod notice_and_peer_tests {
         );
         reader.abort();
     }
+    /// #5781: who an account is, once its maker said it (Antigravity's agy while it runs), stays
+    /// known for the same sign-in when a later read can't say it, so its row stays one with its
+    /// other computers'; a new sign-in starts unknown. (Any agent: here Cursor's row, as
+    /// Antigravity's are off in this crate's tests.)
+    #[tokio::test]
+    pub(super) async fn who_an_account_is_stays_known_for_its_sign_in_between_reads() {
+        use crate::usage::plan_facts::{Facts, Problem, ProblemReason};
+        let home = tempfile::tempdir().unwrap();
+        let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+            .await
+            .unwrap()
+            .start(None)
+            .unwrap();
+        let service = Service::new(
+            home.path().to_owned(),
+            settings::Service::new(home.path().to_owned(), setup.handle()),
+            Default::default(),
+            "Fixture".into(),
+            "fixture-local".into(),
+        );
+        let mut said = account();
+        said.provider = "cursor".into();
+        said.service = Provider::Cursor;
+        let unknown = Account { identity: None, ..said.clone() };
+        let at = now();
+        let read = |account: &Account, at: u64, windows: Vec<Window>, problem: Option<Problem>| {
+            service.confirm_standalone_accounts(std::slice::from_ref(account), &Default::default(), at);
+            service
+                .observe_confirmed_facts(account.clone(), windows, Facts { checked: Some(at), problem, ..Default::default() }, at, at)
+                .unwrap();
+            service.answer(at)["data"]["rows"][0]["identity"].clone()
+        };
+        let mut window = weekly(at, 0.3);
+        window.source = Source::Usage;
+        assert_eq!(read(&said, at, vec![window], None), "abcdefabcdefabcd");
+        let idle = Problem::failed(ProblemReason::NoSource, "Nothing to ask just now.");
+        assert_eq!(read(&unknown, at + MIN, vec![], Some(idle.clone())), "abcdefabcdefabcd", "kept between runs");
+        let other = Account { sign_in: "another-sign-in".into(), ..unknown };
+        assert!(read(&other, at + 2 * MIN, vec![], Some(idle)).is_null(), "a new sign-in starts unknown");
+    }
     #[tokio::test]
     pub(super) async fn cursor_no_header_hold_doubles_and_an_answer_clears_it() {
         use crate::usage::plan_facts::{Facts, Problem, ProblemKind};
