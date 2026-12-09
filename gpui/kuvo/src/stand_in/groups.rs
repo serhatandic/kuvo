@@ -146,6 +146,21 @@ impl Groups {
         Groups { chats: vec![launch, design, planning], next: 1, down: false }
     }
 
+    /// No group chats.
+    pub fn none() -> Groups {
+        Groups { chats: Vec::new(), next: 1, down: false }
+    }
+
+    /// One chat, `name`, with `members` (bot ids) and what was said in it (times in seconds),
+    /// finished: no one talking, nothing unread.
+    pub fn only(id: &str, name: &str, purpose: Option<&str>, members: &[&str], messages: Vec<Value>) -> Groups {
+        let chat = Chat {
+            id: id.into(), name: name.into(), purpose: purpose.map(Into::into), members: members.iter().map(|member| (*member).to_owned()).collect(), messages,
+            speaking: None, discussing: false, paused: false, unread: false, activity: Vec::new(), busy: false, stopped: Vec::new(), asking: false,
+        };
+        Groups { chats: vec![chat], next: 1, down: false }
+    }
+
     /// Its answer to `method route`, if it's one of the group chats' routes, and the chat it changed.
     /// `bots`: the box's bots, then your other computers' (`computer`), as `kuvo/bots` lists them;
     /// `now` in ms.

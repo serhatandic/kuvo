@@ -1548,11 +1548,45 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "outputs-popover-collapsed", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity_folded) },
     Screen { slug: "outputs-popover-loading", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity_loading) },
     Screen { slug: "stage-viewer-single", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(open_single_picture) },
+    // The website's pictures (kuvo.run's landing page): one demo world (`stand_in::landing`), every
+    // picture at one size. Hero: a bot splitting a job across three computers. Bots: a group
+    // chat's night. Computers: Computers, each at work. Plans: a session waiting out its plan's limit.
+    Screen { slug: "site-hero", width: 1120., height: 700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(site_chief) },
+    Screen { slug: "site-bots", width: 1120., height: 700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(site_group) },
+    Screen { slug: "site-computers", width: 1120., height: 700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(site_computers) },
+    Screen { slug: "site-plans", width: 1120., height: 700., session: Some("ses_notes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // The same on a phone: each scene in a narrow window, so its words wrap rather than shrink.
+    // (Computers' is a closer crop of the picture above.)
+    Screen { slug: "site-hero-phone", width: 400., height: 640., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(site_chief_phone) },
+    Screen { slug: "site-bots-phone", width: 400., height: 940., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(site_group) },
+    Screen { slug: "site-plans-phone", width: 540., height: 760., session: Some("ses_notes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // An agent's own to-do tool is an ordinary step (#5750): a conversation at work with the
     // sidebar beside it, and a bot at work with its row in Bots; no card, count or line.
     Screen { slug: "todo5750-conversation", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "todo5750-bot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
 ];
+
+/// Chief's conversation among the bots, its Activity open: three sessions at work.
+fn site_chief(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.show_area(Area::Bots, window, cx);
+    workspace.open_bot_chat("bot_chief", "ses_chief", None, window, cx);
+    open_activity(workspace, cx);
+}
+/// Chief's conversation, the sidebar folded.
+fn site_chief_phone(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.show_area(Area::Bots, window, cx);
+    workspace.open_bot_chat("bot_chief", "ses_chief", None, window, cx);
+    workspace.toggle_sidebar(window, cx);
+}
+/// The "Release 2.4" group chat, the sidebar folded.
+fn site_group(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "group:grp_release", window, cx);
+    workspace.toggle_sidebar(window, cx);
+}
+/// Computers, build-server's page.
+fn site_computers(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Computers, "computer:key_build_server", window, cx);
+}
 
 /// An area's row, picked: what its page shows.
 fn pick(workspace: &mut Workspace, area: Area, key: &str, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -5199,6 +5233,7 @@ fn main() -> anyhow::Result<()> {
                 let width = match screen.slug {
                     "sidebar-wide" => 420.,
                     "sidebar-narrow-sessions" => 228.,
+                    "site-hero" | "site-plans" => 228.,
                     "sidebar-narrow-bots" | "bots-compact-states" | "sidebar-search-results" | "sidebar-search-empty" => kuvo::sidebar::COMPACT_WIDTH,
                     _ => kuvo::sidebar::WIDTH,
                 };
@@ -6590,6 +6625,9 @@ fn main() -> anyhow::Result<()> {
                 "agents-accounts-down" | "agents-accounts-down-narrow" | "agents-usage-down" | "agents-rail-down" => stand_in.agents_down("The coding agents keep stopping. Kuvo tries again in about 5 minutes.", true),
                 "agents-accounts-restarting" => stand_in.agents_restarting(),
                 _ => {}
+            }
+            if let Some(scene) = screen.slug.strip_prefix("site-") {
+                stand_in.landing(scene.trim_end_matches("-phone"), NOW);
             }
             let agents = stand_in.clone();
             let client = BoxClient::new(stand_in);
