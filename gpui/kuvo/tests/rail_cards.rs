@@ -393,6 +393,24 @@ fn a_rows_tooltip_and_its_resets_are_the_boxs_words(cx: &mut TestAppContext) {
     assert!(shown(cx, "card-claude-Max-line-five_hour-when-2h 30m"), "how long until it resets, as the box says to write it");
 }
 
+/// #5305: a ↻ the box is still reading after it answered (Antigravity, opened just to read it,
+/// takes longer than the answer waits) keeps turning, the card saying it's refreshing, until the
+/// box says it's done; its numbers stay as they were meanwhile.
+#[gpui::test]
+fn a_refresh_keeps_turning_while_the_box_still_reads(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, UsageSample::Cards);
+    stand_in.delay_usage_refresh();
+    rest_on(cx, "ring-1");
+    click(cx, "ring-card-refresh");
+    assert_eq!(stand_in.usage_refreshes(), 1);
+    assert!(shown(cx, "ring-card-refresh-turning"), "it says it's reading after the box answered");
+    assert!(shown(cx, "ring-card-updated-Updated 2m ago"), "with its last reading and its time");
+    stand_in.complete_usage_refresh(UsageSample::Cards);
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "ring-card-refresh") && !shown(cx, "ring-card-refresh-turning"), "and stops once it's done");
+}
+
 /// #5067: a card's ↻, at its head's right beside when its numbers were read (the box's words),
 /// asks the box to read every account's limits again: once a click. The rings carry none.
 #[gpui::test]

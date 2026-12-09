@@ -1456,6 +1456,12 @@ impl StandIn {
         self.state().areas.backup
     }
 
+    /// A ↻ the box is still reading after it answered (`refreshPending`), as Antigravity opened
+    /// just to read it is, until `complete_usage_refresh`.
+    pub fn delay_usage_refresh(&self) {
+        self.state().areas.usage_refresh_delayed = true;
+    }
+
     pub fn complete_usage_refresh(&self, sample: areas::UsageSample) {
         let mut state = self.state();
         state.areas.usage_refresh_pending = false;
