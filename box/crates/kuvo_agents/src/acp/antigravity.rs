@@ -1125,6 +1125,10 @@ impl Flavour for Antigravity {
     fn record_brain(&self) -> Option<PathBuf> {
         Some(self.acp_folder().join("brain"))
     }
+
+    fn prompts_while_left_running(&self) -> bool {
+        true
+    }
 }
 
 /// Signing in an account from before `agy`: `agy` is asked to use the sign-in it has; only if it

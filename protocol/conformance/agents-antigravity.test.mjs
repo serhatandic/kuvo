@@ -467,6 +467,88 @@ describe("A command Antigravity leaves running", () => {
       acp.seed(second, provider, { directory: acp.home });
     });
   });
+
+  // (#5776: a message sent meanwhile waited for the command's end, as ACP turns took none partway;
+  // `agy` takes another prompt then, answering the one before at once, and goes on with the command.)
+  test("a message sent while it waits on the command, steered or Send Now, is answered at once; the command goes on and its end comes after", { timeout: 120000 }, async () => {
+    const id = "ses_agy_steered_meanwhile";
+    await withAgy({}, async (acp) => {
+      const brain = path.join(acp.home, "agents", "antigravity", "profile", "antigravity-acp", "brain");
+      const record = (native, steps) => write(path.join(brain, native, ".system_generated", "logs", "transcript.jsonl"), steps.map((step, index) => JSON.stringify({ step_index: index, status: "DONE", ...step })).join("\n") + "\n");
+      const prompts = (text) => acp.sent("session/prompt").filter((message) => message.params.prompt.some((part) => part.text?.includes(text)));
+      const send = (msg, words, delivery) => request(acp.listener, "POST", `kuvo/sessions/${id}/send`, { id: msg, words, delivery }, headers);
+      const call = { toolCallId: "build", name: "run_command", kind: "execute", title: "cargo build", rawInput: { CommandLine: "cargo build", WaitMsBeforeAsync: 500, toolSummary: "Build it" } };
+      acp.script("Build it and wait", [
+        { update: { sessionUpdate: "tool_call", ...call, status: "in_progress" } },
+        { spawn: "build-ends" },
+        words("Started the build; waiting for it."),
+        { left: "build-ends" },
+        { update: { sessionUpdate: "tool_call_update", ...call, status: "completed", rawOutput: { output: "Command exited with code 0.\n\nCommand output:\nFinished build\n", exit_code: 0 }, content: [{ type: "content", content: { type: "text", text: "Finished build" } }] } },
+        words("The build finished."),
+      ]);
+      acp.script("What's 2+2", [words("4")]);
+      acp.script("And 3+3", [words("6")]);
+      await acp.prompt(id, "Build it and wait");
+      const native = await until(() => prompts("Build it and wait")[0]?.params.sessionId, "It never had the prompt.");
+      const at = new Date().toISOString();
+      await until(async () => texts(await acp.rows(id)).join("").includes("Started the build"), "It never said it started.");
+      const steps = [
+        { type: "USER_INPUT", created_at: at, content: "Build it and wait" },
+        { type: "PLANNER_RESPONSE", tool_calls: [{ name: "run_command", args: { CommandLine: '"cargo build"', WaitMsBeforeAsync: "500", toolSummary: '"Build it"' } }] },
+        { type: "GENERIC", status: "RUNNING", content: `Created At: ${at}\nTool is running as a background task with task id: ${native}/task-2\nTask Description: cargo build` },
+        { type: "PLANNER_RESPONSE", content: "Started the build; waiting for it." },
+      ];
+      record(native, steps);
+      const agy = acp.started("agy")[0].pid;
+      const going = async (why) => {
+        const rows = await acp.rows(id);
+        assert.equal(idles(rows).length, 0, `${why}: the turn ended. ${JSON.stringify(rows.slice(-4))} ${JSON.stringify(acp.heard().slice(-8))}`);
+        assert.ok((() => { try { process.kill(agy, 0); return true; } catch { return false; } })(), `${why}: agy was stopped.`);
+        assert.ok(!fs.existsSync(path.join(acp.root, "build-ends-ran")), `${why}: the command ended.`);
+      };
+      // (Its record is looked at once a second: by then the turn waits only on the command.)
+      await new Promise((done) => setTimeout(done, 2500));
+
+      // Return in the composer: it reaches agy as a prompt now, and its answer shows.
+      const steered = await send("msg_agySteered", "What's 2+2", "steer");
+      assert.equal(steered.status, 200, steered.text);
+      await until(() => prompts("What's 2+2").length === 1, () => `The message didn't reach agy: ${JSON.stringify(acp.sent("session/prompt").map((message) => message.params.prompt.map((part) => part.text)))}`, 8000);
+      await until(async () => texts(await acp.rows(id)).join("").includes("4"), "Its answer never showed.", 8000);
+      assert.ok(acp.heard().some((line) => line.answeredEarly !== undefined), "agy wasn't asked mid-wait");
+      const stepsAfter = [...steps, { type: "USER_INPUT", created_at: new Date().toISOString(), content: "What's 2+2" }, { type: "PLANNER_RESPONSE", content: "4" }];
+      record(native, stepsAfter);
+      await new Promise((done) => setTimeout(done, 2500));
+      await going("After the message");
+
+      // Send Now, while it waits again: the same, with nothing stopped.
+      const now = await send("msg_agySentNow", "And 3+3", "now");
+      assert.equal(now.status, 200, now.text);
+      await until(() => prompts("And 3+3").length === 1, "Send Now didn't reach agy.", 8000);
+      await until(async () => texts(await acp.rows(id)).join("").includes("6"), "Its answer to Send Now never showed.", 8000);
+      assert.equal(acp.sent("session/cancel").length, 0, "Send Now stopped it");
+      const stepsLater = [...stepsAfter, { type: "USER_INPUT", created_at: new Date().toISOString(), content: "And 3+3" }, { type: "PLANNER_RESPONSE", content: "6" }];
+      record(native, stepsLater);
+      await new Promise((done) => setTimeout(done, 2500));
+      await going("After Send Now");
+      const users = (await acp.rows(id)).filter((row) => row.type === "user").map((row) => row.text);
+      assert.deepEqual(users.map((text) => ["Build it and wait", "What's 2+2", "And 3+3"].find((words) => text?.includes(words))), ["Build it and wait", "What's 2+2", "And 3+3"], JSON.stringify(users));
+
+      // The command ends: within the newest prompt, whose answer ends the turn.
+      acp.go("build-ends");
+      await until(() => fs.existsSync(path.join(acp.root, "build-ends-ran")), "The command was stopped before it ended.");
+      record(native, [...stepsLater,
+        { type: "SYSTEM_MESSAGE", content: `[Message] sender=${native}/task-2 content=Task id "${native}/task-2" finished with result:\nFinished build` },
+        { type: "PLANNER_RESPONSE", content: "The build finished." }]);
+      const rows = await acp.idles(id);
+      assert.equal(idles(rows).length, 1, JSON.stringify(rows.slice(-4)));
+      assertMatch(idles(rows).at(-1), { outcome: "succeeded" });
+      assert.match(texts(rows).join(""), /Started the build; waiting for it\..*4.*6.*The build finished\./s);
+      assertMatch(toolCalls(rows).find((tool) => tool.name === "shell"), { state: { status: "completed" } });
+      assert.equal(acp.started("agy").length, 1, "agy was started again");
+      // (Kuvo's instructions went with the first prompt only.)
+      assert.deepEqual(acp.sent("session/prompt").map((message) => message.params.prompt[0].text.includes("Work Queue")), [true, false, false]);
+    }, (acp) => acp.seed(id, provider, { directory: acp.home }));
+  });
 });
 
 test("Antigravity's record children and parent finish once through a resident replacement", {timeout:120000}, async t => {

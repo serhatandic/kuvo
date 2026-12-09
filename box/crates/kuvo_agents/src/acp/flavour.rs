@@ -260,6 +260,11 @@ pub(crate) trait Flavour: Send + Sync + 'static {
     fn record_brain(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// Takes another prompt while one only waits on a command it left running (its record says
+    /// so): it answers that one at once and goes on with the command.
+    fn prompts_while_left_running(&self) -> bool {
+        false
+    }
     /// How much the model holds, as it said.
     fn note_context(&self, _model: &str, _size: u64) {}
     /// What it said as a turn opened its session (its models).

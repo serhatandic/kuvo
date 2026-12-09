@@ -22,8 +22,10 @@ export const providers = { grok: "grok-cli", agy: "antigravity" };
  * was given, as `agy` does: its stdio program kept open, or over HTTP; the answer is kept as
  * `{mcp: {session, name, isError, text}}`), `{spawn: file}` (a command it leaves running, a child
  * process of its own until `file` is there in its root, which then writes `<file>-ran`), `{opens: url}` (a command of its own opens a page: through `$BROWSER` where it's set, and
- * writing it to `$TMPDIR/url`), `{say: line}` (a line of its own on stdout, not ACP) or `{wait:
- * ms}`. As `agy`, its models have a `<model>-<level>` entry for each thinking level, as agy's do.
+ * writing it to `$TMPDIR/url`), `{say: line}` (a line of its own on stdout, not ACP), `{wait:
+ * ms}` or `{left: file}` (as `agy` waits on a command it left running, until `file` is there: a
+ * prompt to the conversation meanwhile has this one answered at once, plays its own steps, then the
+ * rest of this one's, and is answered after them). As `agy`, its models have a `<model>-<level>` entry for each thinking level, as agy's do.
  * What it reads it keeps in `acp-heard.jsonl`. `acp-capabilities.json` adds to what it says it can do
  * (`{ promptCapabilities: { image: true } }`).
  */
@@ -169,8 +171,9 @@ const setup = (sessionId) => ({
        { id: "mode", category: "mode", currentValue: "default", options: [{ value: "default" }, { value: "yolo" }, { value: "plan" }] }]
     : [{ id: "reasoning_effort", category: "thought_level", currentValue: "high", options: [] }],
 });
-async function play(sessionId, id, steps) {
-  const state = { stop: undefined };
+async function play(sessionId, id, steps, earlier) {
+  const state = { stop: undefined, id };
+  state.done = new Promise((resolve) => (state.ended = resolve));
   running.set(sessionId, state);
   let stopReason = "end_turn";
   let own;
@@ -180,6 +183,7 @@ async function play(sessionId, id, steps) {
     if (state.cancelled) break;
     if (step === "hang") { await new Promise((resolve) => (state.stop = resolve)); break; }
     if (step.until) { await wait(step.until); continue; }
+    if (step.left) { state.left = true; await wait(step.left); state.left = false; continue; }
     if (step.wait) { await new Promise((resolve) => setTimeout(resolve, step.wait)); continue; }
     if (step.say) { process.stdout.write(step.say + "\n"); continue; }
     if (step.spawn) {
@@ -207,8 +211,11 @@ async function play(sessionId, id, steps) {
     if (step.ext) { send({ method: step.ext[0], params: { sessionId, ...step.ext[1] } }); continue; }
     if (step.ask) await askBox(sessionId, step.ask);
   }
-  running.delete(sessionId);
-  send({ id, result: { stopReason: state.cancelled ? "cancelled" : stopReason } });
+  // (What it left running ends within the newest prompt, answered after it.)
+  if (earlier) { state.left = true; await earlier.done; state.left = false; }
+  if (running.get(sessionId) === state) running.delete(sessionId);
+  state.ended();
+  if (state.id !== undefined) send({ id: state.id, result: { stopReason: state.cancelled ? "cancelled" : stopReason } });
   if (own) {
     await wait(own.until);
     for (const step of own.steps) {
@@ -273,7 +280,14 @@ process.stdin.on("data", (chunk) => {
       }
       const scripts = read("acp-script.json", {});
       const steps = Object.entries(scripts).find(([key]) => text.includes(key))?.[1] ?? [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } } }];
-      play(params.sessionId, id, steps);
+      // As agy: a prompt while it waits on what it left running has the earlier one answered now.
+      const earlier = name === "agy" ? running.get(params.sessionId) : undefined;
+      if (earlier?.left && earlier.id !== undefined) {
+        send({ id: earlier.id, result: { stopReason: "end_turn" } });
+        heard({ answeredEarly: earlier.id });
+        earlier.id = undefined;
+        play(params.sessionId, id, steps, earlier);
+      } else play(params.sessionId, id, steps);
     }
     else if (id !== undefined) answer({});
   }

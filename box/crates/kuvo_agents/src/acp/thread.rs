@@ -30,8 +30,8 @@ use crate::{
     session::{
         ActiveTurn, Answer, AskSink, Decision, Delivery, EventEnvelope, Field, FieldKind, FormOption, Limit,
         Outcome, OwnTurns, PermissionAsk, PermissionMode, Preflight, Prompt, PromptFile,
-        QuestionAsk, SessionContext, Thread, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult,
-        TurnSink, VendorState,
+        QuestionAsk, SessionContext, Steer, Thread, TurnError, TurnEvent, TurnInput, TurnKind,
+        TurnResult, TurnSink, VendorState,
     },
     tool_relay::{AgentTools, Holder, ToolRelay},
 };
@@ -72,6 +72,8 @@ type Reply<T> = oneshot::Sender<io::Result<T>>;
 
 enum Command {
     Start(Box<TurnInput>, Arc<dyn TurnSink>, Reply<()>),
+    /// A message for the turn under way, taken only while it waits on what it left running.
+    Steer(String, Box<Prompt>, Reply<Steer>),
     Interrupt(String, Reply<()>),
     DiscardOwn(Reply<bool>),
     RestoreIdle(Arc<Process>, Value, Reply<()>),
@@ -89,6 +91,8 @@ pub(super) struct Conversation {
     commands: mpsc::Sender<Command>,
     /// Where a turn handed to the next resident reports, kept open while this one is here.
     _handed: Arc<Plain<Vec<Arc<dyn TurnSink>>>>,
+    /// Its turn takes a message now: it only waits on what it left running (#5776).
+    steerable: Arc<AtomicBool>,
 }
 
 impl Conversation {
@@ -96,6 +100,7 @@ impl Conversation {
         let (commands, receiver) = mpsc::channel(16);
         let (events_in, events) = mpsc::unbounded_channel();
         let busy = Arc::new(AtomicBool::new(false));
+        let steerable = Arc::new(AtomicBool::new(false));
         let native = context
             .state
             .get("acpSession")
@@ -131,6 +136,7 @@ impl Conversation {
                 setup: Setup::default(),
                 stale: false,
                 busy,
+                steerable: steerable.clone(),
                 handed: handed.clone(),
                 active: None,
                 last_rules: None,
@@ -148,6 +154,7 @@ impl Conversation {
         Self {
             commands,
             _handed: handed,
+            steerable,
         }
     }
 
@@ -209,9 +216,11 @@ impl Thread for Conversation {
         Box::pin(self.send(Command::DiscardOwn))
     }
 
-    /// ACP v1 has no accepted mid-prompt submission: wait for the prompt's own end.
+    /// ACP v1 has no accepted mid-prompt submission: a message waits for the prompt's own end.
+    /// Antigravity takes another prompt while it only waits on a command it left running, so
+    /// then a message goes to it as one (#5776).
     fn takes_steers(&self) -> bool {
-        false
+        self.steerable.load(Ordering::Relaxed)
     }
 }
 
@@ -221,6 +230,13 @@ struct Turn {
 }
 
 impl ActiveTurn for Turn {
+    fn steer(&self, prompt: Prompt) -> AdapterCall<'_, Steer> {
+        Box::pin(
+            self.conversation
+                .send(|reply| Command::Steer(self.id.clone(), Box::new(prompt), reply)),
+        )
+    }
+
     fn interrupt(&self) -> AdapterCall<'_, ()> {
         Box::pin(
             self.conversation
@@ -321,6 +337,9 @@ async fn unsent(sink: &dyn TurnSink, error: impl ToString) -> io::Result<()> {
 }
 
 struct Record {
+    /// Where its record stood as the turn's first prompt went: what was left running since is
+    /// the turn's, whichever of its prompts is the latest.
+    from: i64,
     mark: i64,
     sent: u64,
     candidate: Option<i64>,
@@ -396,6 +415,7 @@ struct Actor {
     /// Its process can't go on for it (stopped mid-turn): the next turn starts another.
     stale: bool,
     busy: Arc<AtomicBool>,
+    steerable: Arc<AtomicBool>,
     handed: Arc<Plain<Vec<Arc<dyn TurnSink>>>>,
     active: Option<Active>,
     /// The last turn's rules, for the files it reads or writes through Kuvo between turns.
@@ -513,6 +533,10 @@ impl Actor {
                     self.turn_away().await;
                 }
                 let _ = reply.send(Ok(had));
+            }
+            Command::Steer(turn, prompt, reply) => {
+                let result = self.steer(&turn, *prompt).await;
+                let _ = reply.send(result);
             }
             Command::Interrupt(turn, reply) => {
                 let result = self.interrupt(&turn).await;
@@ -1013,7 +1037,9 @@ impl Actor {
             params["_meta"] = meta;
         }
         if let Some(mark) = self.records.as_mut().map(|records| records.begin(&native)) {
+            let from = active.record.as_ref().map_or(mark, |record| record.from);
             active.record = Some(Record {
+                from,
                 mark,
                 sent: now(),
                 candidate: None,
@@ -1127,7 +1153,13 @@ impl Actor {
                 records.begin(&native);
             }
             active.record_position = note.from;
+            let from = note
+                .state
+                .as_ref()
+                .and_then(|state| state["recordFrom"].as_i64())
+                .unwrap_or(mark);
             active.record = Some(Record {
+                from,
                 mark,
                 sent,
                 candidate: None,
@@ -1175,6 +1207,7 @@ impl Actor {
                 records.start_turn();
                 records.begin(self.native.as_deref().unwrap_or_default());
                 Record {
+                    from: i64::MAX,
                     mark: i64::MAX,
                     sent: now(),
                     candidate: None,
@@ -2074,6 +2107,39 @@ impl Actor {
             .await
     }
 
+    /// A message for the turn under way while it only waits on what it left running: sent as
+    /// another prompt of the turn's, which `agy` takes, answering the one before at once. The
+    /// command goes on, and its end comes within this prompt, whose answer ends the turn.
+    async fn steer(&mut self, turn: &str, prompt: Prompt) -> io::Result<Steer> {
+        let taken = self.steerable.load(Ordering::Relaxed)
+            && self.active.as_ref().is_some_and(|active| {
+                active.id == turn && !active.stopping && !active.own && !active.process.closed()
+            });
+        if !taken {
+            return Ok(Steer::Declined);
+        }
+        // (Its next look at the record says whether it waits again: not before agy has it.)
+        self.steerable.store(false, Ordering::Relaxed);
+        let Some(active) = self.active.as_ref() else {
+            return Ok(Steer::Declined);
+        };
+        let images = active.process.capabilities().images;
+        // (The instructions went with the turn's first prompt: none with this one.)
+        let told = self
+            .state
+            .get("acpInstructions")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let (content, _) = self.prompt_content(&prompt, &told, images).await;
+        self.prompt(content).await?;
+        let sent = self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.id == turn && active.request.is_some());
+        Ok(if sent { Steer::Accepted } else { Steer::Declined })
+    }
+
     /// Stop: what it asks is withdrawn (it hears each was cancelled) and it's told to cancel; a
     /// turn that hasn't ended a while later ends as stopped.
     async fn interrupt(&mut self, turn: &str) -> io::Result<()> {
@@ -2157,6 +2223,7 @@ impl Actor {
             note["state"]["records"] = serde_json::to_value(checkpoint)?;
             if let Some(record) = active.record.as_ref() {
                 note["state"]["recordMark"] = json!(record.mark);
+                note["state"]["recordFrom"] = json!(record.from);
             }
             active.process.note_turn(native, Some(note)).await;
         }
@@ -2207,7 +2274,19 @@ impl Actor {
         if active.stopping || active.own {
             return Ok(());
         }
+        let waiting = self.shared.flavour.prompts_while_left_running()
+            && active.request.is_some()
+            && records.waiting_on_tasks(record.from, record.mark);
+        if waiting && !self.steerable.swap(true, Ordering::Relaxed) {
+            // (What waits to go into the turn is looked at now.)
+            let sink = active.sink.clone();
+            sink.event(envelope(TurnEvent::StepBoundary)).await?;
+            return Ok(());
+        } else if !waiting {
+            self.steerable.store(false, Ordering::Relaxed);
+        }
         let candidate = records.answer(
+            record.from,
             record.mark,
             record.sent,
             &active.projection.said,
@@ -2272,6 +2351,7 @@ impl Actor {
         let Some(mut active) = self.active.take() else {
             return Ok(());
         };
+        self.steerable.store(false, Ordering::Relaxed);
         let native = self.native.clone().unwrap_or_default();
         if !active.process.closed() {
             active.process.close_children(&self.session);
