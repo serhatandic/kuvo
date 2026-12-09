@@ -12,6 +12,8 @@ use crate::paths;
 use crate::transport::Request;
 
 pub const FOLDER_PATHS: &str = "folders.paths";
+/// A box that makes a folder by its name in one (`POST kuvo/folders {"in", "name"}`).
+pub const NEW_FOLDER: &str = "folders.new";
 pub const FILE_TEXT_PATH: &str = "file.text.path";
 
 /// One folder, as a Files panel lists it: its folders (version control's own left out) and its
@@ -105,6 +107,24 @@ impl BoxClient {
     /// no files, and none of the hidden ones. Refused as [`BoxClient::folder`] is.
     pub fn folders_in(&self, path: &str) -> std::result::Result<Folder, std::result::Result<Unreadable, Error>> {
         self.read_folder(format!("kuvo/folders?path={}", paths::query_value(path)), false)
+    }
+
+    /// Whether this computer makes a new folder by its name in one, as a folder chooser's New
+    /// Folder asks (`folders.new`), as its box last said (it isn't asked here).
+    pub fn makes_folders(&self) -> bool {
+        self.advertised(NEW_FOLDER)
+    }
+
+    /// A new folder called `name` in the folder at `folder` (`folders.new`): its full path. A name
+    /// the box refuses (one already there, one with a separator in it) is [`Error::Refused`], with
+    /// its words.
+    pub fn make_folder(&self, folder: &str, name: &str) -> Result<String> {
+        #[derive(Deserialize)]
+        struct Made {
+            path: String,
+        }
+        let made: Made = self.value(&Request::post("kuvo/folders", serde_json::json!({ "in": folder, "name": name })))?;
+        Ok(made.path)
     }
 
     /// The folder at `path` (a full one, on the box), as a Files panel lists it. A folder the box

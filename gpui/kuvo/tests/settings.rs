@@ -2245,6 +2245,50 @@ fn a_folder_picker_browses_the_selected_computers_box_and_cancel_sends_nothing(c
     assert!(sent[0]["value"].as_str().unwrap().ends_with("/Documents"));
 }
 
+/// New Folder… in the folder chooser: the name typed in place; one the computer refuses (with a
+/// separator in it, or already there) says why right there; one it makes is opened, ready for
+/// Choose.
+#[gpui::test]
+fn new_folder_in_the_folder_chooser_makes_it_and_opens_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never,NOW);
+    stand_in.add_settings_section(json!({"id":"worktrees","title":"Worktrees","group":"Projects","icon":"folder"}), json!({
+        "id":"worktrees","title":"Worktrees","groups":[{"id":"place","rows":[{
+            "id":"place","title":"Folder","kind":"folder","value":"","can":true,
+            "folder":{"choose":"Choose a Folder…","clear":"Default","prompt":"Choose","message":"Choose where worktrees go."}
+        }]}]
+    }));
+    let (workspace,cx)=open(cx,stand_in.clone());
+    section(&workspace,cx,"worktrees");
+    click(cx,"row-place-browse");
+    click(cx,"settings-folder-4");
+    assert!(!shown(cx,"settings-new-folder"));
+    click(cx,"settings-folder-new");
+    assert!(shown(cx,"settings-new-folder-name"));
+    let problem = |cx: &mut VisualTestContext| shown(cx,"settings-new-folder-problem");
+    cx.simulate_input("a/b");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(problem(cx) && shown(cx,"settings-folder-picker"), "said in place, the chooser still open");
+    cx.simulate_keystrokes("cmd-a backspace");
+    assert!(!problem(cx), "gone as the name changes");
+    cx.simulate_input("api");
+    click(cx,"settings-new-folder-make");
+    assert!(problem(cx));
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("trees");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let asked = bodies(&stand_in,"POST","kuvo/folders");
+    assert_eq!(asked.len(),3);
+    assert!(asked[2]["in"].as_str().unwrap().ends_with("/Projects"));
+    assert_eq!(asked[2]["name"],json!("trees"));
+    assert!(!shown(cx,"settings-new-folder") && !shown(cx,"settings-folder-0"), "the new folder, empty, is open");
+    click(cx,"settings-folder-choose");
+    let sent=bodies(&stand_in,"PATCH","kuvo/settings/worktrees");
+    assert_eq!(sent.len(),1);
+    assert!(sent[0]["value"].as_str().unwrap().ends_with("/Projects/trees"));
+}
+
 #[gpui::test]
 fn multiline_instructions_keep_whitespace_and_return_adds_a_line(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never,NOW);

@@ -259,6 +259,8 @@ pub struct SettingsView {
     confirm: Option<Confirm>,
     rename_account: Option<RenameAccount>,
     folder_picker: Option<FolderPicker>,
+    /// New Folder… open in the folder chooser (drawn only while it's open).
+    new_folder: Option<NewFolder>,
     sign_in: Option<Entity<SignIn>>,
     added_sign_in: Option<String>,
     sign_in_closed: Option<Subscription>,
@@ -341,6 +343,16 @@ struct RenameAccount {
     name: String,
     field: Entity<TextField>,
     focus: bool,
+    _events: Subscription,
+}
+
+/// New Folder…, in a folder chooser: the name being typed in place, and why the computer didn't
+/// make it.
+pub(crate) struct NewFolder {
+    pub(crate) field: Entity<TextField>,
+    pub(crate) focus: bool,
+    pub(crate) making: bool,
+    pub(crate) problem: Option<String>,
     _events: Subscription,
 }
 
@@ -472,6 +484,7 @@ impl SettingsView {
             confirm: None,
             rename_account: None,
             folder_picker: None,
+            new_folder: None,
             sign_in: None,
             added_sign_in: None,
             sign_in_closed: None,
@@ -2516,7 +2529,8 @@ impl SettingsView {
         self.rebuild(cx);
     }
 
-    pub(crate) fn browse_folder(&mut self, path: String, cx: &mut Context<Self>) {
+    pub fn browse_folder(&mut self, path: String, cx: &mut Context<Self>) {
+        self.new_folder = None;
         let Some(picker) = self.folder_picker.as_mut() else { return };
         if let Some(prev) = picker.folder.take() {
             picker.back = Some(prev.path);
@@ -2535,6 +2549,61 @@ impl SettingsView {
                 }
                 Err(Ok(why)) => picker.problem = Some(why.message),
                 Err(Err(error)) => picker.problem = Some(said(&error)),
+            }
+        }, cx);
+    }
+
+    /// New Folder… in the folder chooser: a name typed in place, in the folder shown.
+    pub fn open_new_folder(&mut self, cx: &mut Context<Self>) {
+        let field = cx.new(|cx| TextField::new(cx).placeholder("Folder name"));
+        let events = cx.subscribe(&field, |this: &mut SettingsView, _, event: &TextFieldEvent, cx| {
+            match event {
+                TextFieldEvent::Submit(_) => this.make_new_folder(cx),
+                TextFieldEvent::Cancel => this.new_folder = None,
+                TextFieldEvent::Changed => {
+                    if let Some(new) = this.new_folder.as_mut() {
+                        new.problem = None;
+                    }
+                }
+            }
+            cx.notify();
+        });
+        self.new_folder = Some(NewFolder { field, focus: true, making: false, problem: None, _events: events });
+        cx.notify();
+    }
+
+    /// The name typed in New Folder…, while it's open.
+    pub fn new_folder_field(&self) -> Option<&Entity<TextField>> {
+        self.new_folder.as_ref().map(|new| &new.field)
+    }
+
+    /// Asks the computer to make the folder named in New Folder…, in the folder shown; made, the
+    /// chooser opens it, ready for Choose. Refused, it says why in place.
+    pub(crate) fn make_new_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.folder_picker.as_ref().and_then(|picker| picker.folder.as_ref()).map(|folder| folder.path.clone()) else { return };
+        let Some(new) = self.new_folder.as_mut().filter(|new| !new.making) else { return };
+        let name = new.field.read(cx).text().to_owned();
+        if name.trim().is_empty() {
+            return;
+        }
+        new.making = true;
+        new.problem = None;
+        cx.notify();
+        let shown = path.clone();
+        self.run("settings-new-folder", move |client| client.make_folder(&path, &name), move |this, made, cx| {
+            // (Gone elsewhere meanwhile: nothing to open.)
+            if this.folder_picker.as_ref().is_none_or(|picker| picker.path != shown) {
+                return;
+            }
+            match made {
+                Ok(path) => this.browse_folder(path, cx),
+                Err(error) => {
+                    if let Some(new) = this.new_folder.as_mut() {
+                        new.making = false;
+                        new.problem = Some(said(&error));
+                        new.focus = true;
+                    }
+                }
             }
         }, cx);
     }

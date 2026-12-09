@@ -169,6 +169,7 @@ pub(super) fn advertised(
         "config",
         "file.text.path",
         "folders.files",
+        "folders.new",
         "folders.paths",
         "folders.suggested",
         "settings.flows",

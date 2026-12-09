@@ -1065,6 +1065,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings1129-this-mac-agents", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     Screen { slug: "settings1129-this-mac-permissions", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_permissions) },
     Screen { slug: "settings1129-this-mac-projects", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_projects) },
+    // New Folder… in the folder chooser (Worktree folder), the name being typed in place.
+    Screen { slug: "settings-row-folder-new", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings_folder_new) },
     Screen { slug: "settings1129-this-mac-browser", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_browser) },
     Screen { slug: "settings1129-this-mac-vault", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_vault) },
     Screen { slug: "settings1129-this-mac-storage", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
@@ -2682,6 +2684,21 @@ settings_shot!(settings1129_this_mac_accounts, "box//accounts", "");
 settings_shot!(settings1129_this_mac_agents, "box//agents", "");
 settings_shot!(settings1129_this_mac_permissions, "box//permissions", "");
 settings_shot!(settings1129_this_mac_projects, "box//projects", "");
+/// The folder chooser of This Mac's Worktree folder, in ~/Projects, with New Folder… open and a
+/// name being typed.
+fn settings_folder_new(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "box//projects", window, cx);
+    let Some(row) = w.client().settings_page("worktrees").ok().and_then(|page| page.row("worktrees-folder").cloned()) else { return };
+    let Some(words) = row.folder.clone() else { return };
+    view.update(cx, |view, cx| {
+        view.act(kuvo::settings::Act::Folder { at: kuvo::settings::At::of("worktrees", &row), words }, cx);
+        view.browse_folder(format!("{}/Projects", kuvo::stand_in::HOME), cx);
+        view.open_new_folder(cx);
+    });
+    if let Some(field) = view.read(cx).new_folder_field().cloned() {
+        field.update(cx, |field, cx| field.set_text("trees", cx));
+    }
+}
 settings_shot!(settings1129_this_mac_browser, "box//browser", "");
 settings_shot!(settings1129_this_mac_vault, "box//vault", "");
 settings_shot!(settings1129_this_mac_storage, "box//storage", "");

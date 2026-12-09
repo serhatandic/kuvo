@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Choose a Folder… has New Folder…: type a name and the folder is made on that computer, in the folder shown, and opened, ready to choose. A name that's already there, or one with / in it, says why right under it.
 - One Antigravity account signed in on several computers shows as one row in Usage, with each limit from its newest reading, instead of a row per computer.
 - On a usage card, limits of one group are listed under its name ("Claude and GPT", then "5-hour" and "Weekly"), so their names are never cut to look alike.
 - Coming back to Sessions from another area shows the conversation you had open. Before, when another conversation had a new reply meanwhile, Sessions opened that one instead. Pressing Sessions again while you're in it still opens a new reply the sidebar doesn't show.

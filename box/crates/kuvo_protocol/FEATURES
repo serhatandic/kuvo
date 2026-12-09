@@ -109,6 +109,7 @@ file.text.path
 files.find
 folders
 folders.files
+folders.new
 folders.paths
 folders.suggested
 folders.tree

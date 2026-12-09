@@ -68,11 +68,13 @@ pub struct FirstRun {
     pub no_folders: bool,
     /// Its suggested folders can't be read now (`503`).
     pub folders_fail: bool,
+    /// The folders New Folder… made (`POST kuvo/folders {"in", "name"}`), by their full paths.
+    pub made_folders: Vec<String>,
 }
 
 impl Default for FirstRun {
     fn default() -> FirstRun {
-        FirstRun { welcomed: true, welcomed_fails: false, setup_fails: false, ready_says: None, ready_fails: false, no_welcome: false, free: false, only_free: false, no_folders: false, folders_fail: false }
+        FirstRun { welcomed: true, welcomed_fails: false, setup_fails: false, ready_says: None, ready_fails: false, no_welcome: false, free: false, only_free: false, no_folders: false, folders_fail: false, made_folders: Vec::new() }
     }
 }
 
@@ -175,7 +177,31 @@ fn folder(path: &str) -> Option<Result<Vec<(&'static str, bool)>, &'static str>>
     })
 }
 
+/// A folder's full path, from one as a request names it (`~`: the home folder).
+fn full_path(path: &str) -> String {
+    match path.strip_prefix('~') {
+        Some(rest) => format!("{HOME}{}", rest.trim_end_matches('/')),
+        None => path.trim_end_matches('/').to_owned(),
+    }
+}
+
 impl FirstRun {
+    /// A folder's folders with those New Folder… made in it (a made one has none), or why it
+    /// can't be read; none for a folder that isn't there.
+    fn listed(&self, path: &str) -> Option<Result<Vec<(String, bool)>, &'static str>> {
+        let full = full_path(path);
+        let made = self.made_folders.iter().filter_map(|made| made.rsplit_once('/').filter(|(parent, _)| *parent == full).map(|(_, name)| (name.to_owned(), false)));
+        let mut folders: Vec<(String, bool)> = match folder(path) {
+            Some(Ok(folders)) => folders.into_iter().map(|(name, repository)| (name.to_owned(), repository)).collect(),
+            Some(Err(reason)) => return Some(Err(reason)),
+            None if self.made_folders.contains(&full) => Vec::new(),
+            None => return None,
+        };
+        folders.extend(made);
+        folders.sort_by_key(|(name, _)| name.to_lowercase());
+        Some(Ok(folders))
+    }
+
     /// Its answer to `method route`, if it's one of these routes (`now`: the moment its sample is
     /// made at).
     pub fn answer(&mut self, method: &str, route: &str, query: &dyn Fn(&str) -> Option<String>, body: &Value, now: f64) -> Option<(u16, Value)> {
@@ -209,11 +235,34 @@ impl FirstRun {
             }
             ("GET", "kuvo/folders") => {
                 let path = query("path").unwrap_or_default();
-                let full = if path == "~" || path == "~/" { HOME.to_owned() } else { path.trim_end_matches('/').to_owned() };
-                match folder(&path)? {
+                let full = full_path(&path);
+                match self.listed(&path)? {
                     Ok(folders) => (200, json!({ "path": full, "home": HOME, "parent": full.rsplit_once('/').map(|(parent, _)| if parent.is_empty() { "/" } else { parent }), "folders": folders.iter().map(|(name, repository)| json!({ "name": name, "path": format!("{}/{name}", full.trim_end_matches('/')), "repository": repository })).collect::<Vec<_>>(), "files": [], "fileEntries": [] })),
                     Err(reason) => (403, json!({ "message": format!("{full} can’t be read here."), "reason": reason })),
                 }
+            }
+            // New Folder…, refused as a box refuses (`kuvo_services::files::folders::make`).
+            ("POST", "kuvo/folders") if body.get("name").is_some() => {
+                let name = body["name"].as_str().unwrap_or_default().trim().to_owned();
+                let inside = body["in"].as_str().unwrap_or_default();
+                if name.is_empty() {
+                    return Some((400, json!({ "message": "Name the new folder." })));
+                }
+                if name.contains('/') {
+                    return Some((400, json!({ "message": "A folder's name can't have / in it." })));
+                }
+                if name == "." || name == ".." {
+                    return Some((400, json!({ "message": format!("{name} can't be a folder's name.") })));
+                }
+                let Some(Ok(there)) = self.listed(inside) else {
+                    return Some((404, json!({ "message": format!("There's no folder {} here.", full_path(inside)) })));
+                };
+                if there.iter().any(|(each, _)| each.eq_ignore_ascii_case(&name)) {
+                    return Some((409, json!({ "message": format!("There's already something called {name} there.") })));
+                }
+                let made = format!("{}/{name}", full_path(inside).trim_end_matches('/'));
+                self.made_folders.push(made.clone());
+                (200, json!({ "path": made }))
             }
             _ => return None,
         })
