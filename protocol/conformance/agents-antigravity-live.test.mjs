@@ -10,11 +10,15 @@ import { test } from "node:test";
 import {
   boxBinary, isolatedEnv, localRelay, openLine, privateHome, request, scratch, startBox, until, write,
 } from "./adapter.mjs";
-import { stopFixtureHolders } from "./claude.mjs";
+import { answerSessionAsk, sessionAsks, stopFixtureHolders } from "./claude.mjs";
 
 const program = process.env.KUVO_CONFORMANCE_AGY;
 const sourceProfile = process.env.KUVO_CONFORMANCE_AGY_PROFILE;
 const modelId = process.env.KUVO_CONFORMANCE_AGY_MODEL || "gemini-4-hydrogen";
+// For the case of a command it leaves running: how long it runs, in minutes (none: skipped), and
+// on which of agy's models (one of its own Claude or GPT models spares its Gemini week).
+const leftMinutes = Number(process.env.KUVO_CONFORMANCE_AGY_LEFT_MINUTES || 0);
+const leftModel = process.env.KUVO_CONFORMANCE_AGY_LEFT_MODEL || "claude-sonnet-5-5";
 const provider = "antigravity";
 const headers = { "x-kuvo-from": "app" };
 
@@ -28,15 +32,21 @@ function copyPrivate(from, to, mode = 0o400) {
   fs.chmodSync(to, mode);
 }
 
-test("a real Antigravity turn on Gemini 4 Hydrogen streams to the app's feed and ends cleanly", {
-  skip: !(program && sourceProfile) && "Set KUVO_CONFORMANCE_AGY and KUVO_CONFORMANCE_AGY_PROFILE.",
-  timeout: 240000,
-}, async () => {
+/** A box in a temporary home of its own on the real `agy`, signed in with read-only copies of
+ * the sign-in files; `close` stops it and deletes the home. */
+async function startLive() {
   const root = fs.realpathSync(scratch());
   const home = path.join(root, "box");
   const work = path.join(root, "work");
   const relay = await localRelay();
-  let box, line;
+  let box;
+  const close = async () => {
+    await box?.stop();
+    await stopFixtureHolders(home);
+    await relay.close();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    assert.equal(fs.existsSync(root), false, `Temp home wasn't deleted: ${root}`);
+  };
   try {
     privateHome(home);
     fs.mkdirSync(work, { recursive: true });
@@ -86,7 +96,20 @@ test("a real Antigravity turn on Gemini 4 Hydrogen streams to the app's feed and
     box = startBox({ binary: boxBinary(), home, env, relay });
     const listener = await box.ready();
     const call = (method, route, body) => request(listener, method, route, body, headers, 60000);
+    return { box, listener, call, work, dstToken, tokenBefore, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
 
+test("a real Antigravity turn on Gemini 4 Hydrogen streams to the app's feed and ends cleanly", {
+  skip: !(program && sourceProfile) && "Set KUVO_CONFORMANCE_AGY and KUVO_CONFORMANCE_AGY_PROFILE.",
+  timeout: 240000,
+}, async () => {
+  const { box, listener, call, work, dstToken, tokenBefore, close } = await startLive();
+  let line;
+  try {
     // Follow the app's agents feed on the line before starting the turn.
     const watch = Buffer.from(JSON.stringify({ agents: "kuvo/agents/api/event" })).toString("base64url");
     line = await openLine(listener, "?watch=" + watch);
@@ -170,10 +193,70 @@ test("a real Antigravity turn on Gemini 4 Hydrogen streams to the app's feed and
     await reader;
   } finally {
     line?.close();
-    await box?.stop();
-    await stopFixtureHolders(home);
-    await relay.close();
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
-    assert.equal(fs.existsSync(root), false, `Temp home wasn't deleted: ${root}`);
+    await close();
+  }
+});
+
+// (#5681, #5666 on the real agy: its Kuvo tools were refused, and a command it left running was
+// stopped with agy once its record had its last words.)
+test("a real Antigravity session uses Kuvo's tools, and a command it leaves running keeps running while another chat comes and goes, and its result comes back", {
+  skip: !(program && sourceProfile && leftMinutes) && "Set KUVO_CONFORMANCE_AGY, KUVO_CONFORMANCE_AGY_PROFILE and KUVO_CONFORMANCE_AGY_LEFT_MINUTES.",
+  timeout: (leftMinutes + 10) * 60000,
+}, async () => {
+  const { call, listener, work, close } = await startLive();
+  const seconds = Math.round(leftMinutes * 60);
+  // (Its commands are asked about: each ask is allowed once, as you would.)
+  let allowing = true;
+  const allow = async (id) => {
+    while (allowing) {
+      for (const ask of await sessionAsks(listener, id).catch(() => [])) {
+        if (ask.kind === "permission") await answerSessionAsk(listener, id, ask.id, { answer: "once" }).catch(() => {});
+      }
+      await new Promise((done) => setTimeout(done, 1000));
+    }
+  };
+  const start = async (words) => {
+    const started = await call("POST", "kuvo/sessions", { folder: work, model: { providerID: provider, id: leftModel }, approval: "askFirst" });
+    assert.equal(started.status, 200, started.text);
+    const id = started.json.info?.id ?? started.json.id;
+    const sent = await call("POST", `kuvo/sessions/${id}/send`, { id: `msg_${Date.now().toString(36)}agyleft`, words, delivery: "steer" });
+    assert.equal(sent.status, 200, sent.text);
+    allow(id);
+    return id;
+  };
+  const rows = async (id) => (await call("GET", `kuvo/agents/api/session/${id}/message?limit=200&order=asc`)).json?.data ?? [];
+  const said = (list) => list.filter((row) => row.type === "assistant").flatMap((row) => row.content ?? []).filter((part) => part.type === "text").map((part) => part.text).join("");
+  const tools = (list) => list.filter((row) => row.type === "assistant").flatMap((row) => row.content ?? []).filter((part) => part.type === "tool");
+  try {
+    const first = await start([
+      "Do these in order, without asking me anything:",
+      "1. Call Kuvo's vault_items tool, then Kuvo's queue_add tool with the title \"Left running check\".",
+      `2. Run this command in the background with your own command tool, without waiting for it: \`sleep ${seconds}; echo left-running-done\``,
+      "3. End your turn at once, saying only \"Left it running.\"",
+      "When the command finishes, reply with exactly what it printed.",
+    ].join("\n"));
+    let list = [];
+    await until(async () => said(list = await rows(first)).includes("Left it running"), () => `It never left the command running: ${JSON.stringify(list).slice(-1500)}`, 300000, 1000);
+    const refused = tools(list).filter((tool) => /isn't running in it/.test(JSON.stringify(tool.state)));
+    assert.deepEqual(refused.map((tool) => [tool.name, tool.state?.input]), [], `Kuvo's tools were refused: ${JSON.stringify(tools(list).map((tool) => [tool.name, tool.state?.status, tool.state?.input]))}`);
+    for (const name of ["kuvo_vault_items", "kuvo_queue_add"]) {
+      assert.equal(tools(list).find((tool) => tool.name === name)?.state?.status, "completed", `${name}: ${JSON.stringify(tools(list).map((tool) => [tool.name, tool.state?.status]))}`);
+    }
+    await new Promise((done) => setTimeout(done, 30000));
+    assert.equal((await rows(first)).some((row) => row.type === "idle"), false, "The turn ended with the command running.");
+
+    // Another chat comes and goes meanwhile.
+    const second = await start("Reply with the word OK.");
+    await until(async () => (await rows(second)).some((row) => row.type === "idle"), "The second chat never ended.", 300000, 1000);
+    const active = await call("GET", "kuvo/agents/api/session/active");
+    assert.ok(active.json?.data?.[first], `The first isn't working: ${JSON.stringify(active.json)}`);
+
+    await until(async () => (list = await rows(first)).some((row) => row.type === "idle"), () => `The first never ended: ${JSON.stringify(list).slice(-1500)}`, (leftMinutes + 5) * 60000, 5000);
+    assert.equal(list.filter((row) => row.type === "idle").at(-1).outcome ?? "succeeded", "succeeded", JSON.stringify(list.slice(-2)));
+    assert.match(said(list), /left-running-done/, said(list));
+    console.log(`Live Antigravity left running ${leftMinutes} min on ${leftModel}: ${JSON.stringify(said(list).trim().slice(-200))}`);
+  } finally {
+    allowing = false;
+    await close();
   }
 });

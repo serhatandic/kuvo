@@ -1,7 +1,10 @@
 // Antigravity through each resident, on a scripted `agy acp` (acp.test.ts, antigravity-agy.test.ts):
 // its account and models from its home, signing in with Google's code, its modes, its reads
-// through Kuvo, its plan's limit, and an account from before agy.
+// through Kuvo, its plan's limit, an account from before agy, Kuvo's tools from two conversations
+// at once, and a command it leaves running. Its record (`brain/…/transcript.jsonl`) is written
+// here as `agy` 1.5.20 writes it.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -318,6 +321,151 @@ describe("Antigravity's turns", () => {
   test("a session made only to check the sign-in leaves nothing in its home", { timeout: 20000 }, async () => {
     const brain = path.join(acp.home, "agents", "antigravity", "profile", "antigravity-acp", "brain");
     assert.equal(fs.existsSync(brain) ? fs.readdirSync(brain).length : 0, 0);
+  });
+});
+
+describe("Antigravity and Kuvo's tools", () => {
+  // (#5681: `agy` adds its own `toolSummary` to a call's arguments, which the tool never gets, and
+  // names Kuvo's tools `mcp_kuvo_…`: the box found no call of the conversation's like the one it
+  // served, and said "Only a conversation's own tool call can use Work Queue tools".)
+  test("two conversations at once each add, read and note Work Queue items and list their Vault items, as themselves", { timeout: 90000 }, async () => {
+    const sessions = [["ses_agyToolsOne", "Agy One"], ["ses_agyToolsTwo", "Agy Two"]];
+    await withAgy({}, async (acp) => {
+      // (agy calls a tool by its name, `mcp_kuvo_…`, or through its `call_mcp_tool`.)
+      const kuvo = (session, call, name, args, summary, wrapped = false) => [
+        { update: { sessionUpdate: "tool_call", toolCallId: `${session}-${call}`, status: "in_progress", ...(wrapped
+          ? { name: "call_mcp_tool", kind: "execute", title: `MCP Tool ${name}`, rawInput: { Arguments: args, ServerName: "kuvo", ToolName: name } }
+          : { name: `mcp_kuvo_${name}`, kind: "other", title: `Run mcp_kuvo_${name}`, rawInput: { ...args, toolSummary: summary } }) } },
+        { mcp: { name, arguments: args } },
+        { update: { sessionUpdate: "tool_call_update", toolCallId: `${session}-${call}`, status: "completed", content: [{ type: "content", content: { type: "text", text: "(said)" } }] } },
+      ];
+      for (const [id, title] of sessions) {
+        acp.script(`go ${id}`, [
+          ...kuvo(id, "add", "queue_add", { title: `Made by ${title}` }, "Add an item"),
+          // (Both conversations are at their calls together.)
+          { until: "both-going" },
+          ...kuvo(id, "list", "queue_list", {}, "Read my queue"),
+          ...kuvo(id, "vault", "vault_items", {}, "List my vault items", true),
+          words("Done."),
+        ]);
+      }
+      await Promise.all(sessions.map(([id]) => acp.prompt(id, `go ${id}`)));
+      const answers = () => acp.heard().filter((line) => line.mcp);
+      await until(() => answers().length >= 2, () => ["Neither added its item.", JSON.stringify(answers()), acp.log()].join("\n"), 30000);
+      acp.go("both-going");
+      for (const [id] of sessions) await acp.idles(id);
+      const natives = Object.fromEntries(sessions.map(([id]) => [id, acp.sent("session/prompt").find((message) => message.params.prompt.some((part) => part.text?.includes(`go ${id}`))).params.sessionId]));
+      const said = (id) => Object.fromEntries(answers().filter((line) => line.mcp.session === natives[id]).map((line) => [line.mcp.name, line.mcp]));
+      const numbers = {};
+      for (const [id, title] of sessions) {
+        for (const name of ["queue_add", "queue_list", "vault_items"]) {
+          assert.equal(said(id)[name]?.isError, false, `${title}'s ${name}: ${JSON.stringify(said(id)[name])}`);
+        }
+        numbers[id] = said(id).queue_add.text.match(new RegExp(`^Added #(\\d+) "Made by ${title}"`))?.[1];
+        assert.ok(numbers[id], said(id).queue_add.text);
+        assert.match(said(id).queue_list.text, new RegExp(`#${numbers[id]}\\b.*Made by ${title}`));
+        // (Each call shows as Kuvo's tool, with the arguments it was given.)
+        const shown = toolCalls(await acp.rows(id)).find((tool) => tool.name === "kuvo_queue_add");
+        assert.deepEqual(shown?.state?.input, { title: `Made by ${title}` }, JSON.stringify(toolCalls(await acp.rows(id))));
+      }
+      // Each notes its own item, both at once.
+      for (const [id, title] of sessions) {
+        acp.script(`note ${id}`, [{ until: "both-noting" }, ...kuvo(id, "note", "queue_update", { item: `#${numbers[id]}`, note: `Checked by ${title}` }, "Note my item", true), words("Noted.")]);
+      }
+      await Promise.all(sessions.map(([id]) => acp.prompt(id, `note ${id}`)));
+      acp.go("both-noting");
+      for (const [id] of sessions) await acp.idles(id, 2);
+      for (const [id, title] of sessions) {
+        assert.equal(said(id).queue_update?.isError, false, `${title}'s queue_update: ${JSON.stringify(said(id).queue_update)}`);
+        assert.deepEqual(toolCalls(await acp.rows(id)).find((tool) => tool.name === "kuvo_queue_update")?.state?.input, { item: `#${numbers[id]}`, note: `Checked by ${title}` });
+        const item = await request(acp.listener, "GET", `kuvo/work-queue/items/${numbers[id]}`, undefined, headers);
+        assert.equal(item.status, 200, item.text);
+        assert.deepEqual(item.json.item.created.by, { session: id, name: title });
+        assert.deepEqual(item.json.item.notes.map((note) => [note.text, note.by]), [[`Checked by ${title}`, { session: id, name: title }]]);
+      }
+    }, (acp) => {
+      for (const [id, title] of sessions) acp.seed(id, provider, { directory: acp.home, title });
+    });
+  });
+});
+
+describe("A command Antigravity leaves running", () => {
+  // (#5666: once its record had its last words, the box took its prompt as answered, though `agy`
+  // answers it only once what it left running ends, and stopped `agy` as outdated: the command, a
+  // child of agy's, ended with it, and the session said it was finished.)
+  test("keeps running with the turn still under way, also when a second conversation starts and ends meanwhile, and its result comes back", { timeout: 120000 }, async () => {
+    const [first, second] = ["ses_agy_left_running", "ses_agy_meanwhile"];
+    await withAgy({}, async (acp) => {
+      const brain = path.join(acp.home, "agents", "antigravity", "profile", "antigravity-acp", "brain");
+      const record = (native, steps) => write(path.join(brain, native, ".system_generated", "logs", "transcript.jsonl"), steps.map((step, index) => JSON.stringify({ step_index: index, status: "DONE", ...step })).join("\n") + "\n");
+      const native = (text) => until(() => acp.sent("session/prompt").find((message) => message.params.prompt.some((part) => part.text?.includes(text)))?.params.sessionId, `It never had "${text}".`);
+      const call = { toolCallId: "build", name: "run_command", kind: "execute", title: "cargo build", rawInput: { CommandLine: "cargo build", WaitMsBeforeAsync: 500, toolSummary: "Build it" } };
+      acp.script("Build it and wait", [
+        { update: { sessionUpdate: "tool_call", ...call, status: "in_progress" } },
+        { spawn: "build-ends" },
+        { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Started the build; waiting for it." } } },
+        // (`agy` answers the prompt only once the command ends, and says so first.)
+        { until: "build-ends" },
+        { update: { sessionUpdate: "tool_call_update", ...call, status: "completed", rawOutput: { output: "Command exited with code 0.\n\nCommand output:\nFinished build\n", exit_code: 0 }, content: [{ type: "content", content: { type: "text", text: "Finished build" } }] } },
+        words("The build finished."),
+      ]);
+      await acp.prompt(first, "Build it and wait");
+      const firstNative = await native("Build it and wait");
+      // (As agy keeps it: once it has the prompt.)
+      const at = new Date().toISOString();
+      let seen = [];
+      await until(async () => texts(seen = await acp.rows(first)).join("").includes("Started the build"), () => ["It never said it started.", JSON.stringify(seen.slice(-3)), JSON.stringify(acp.heard().slice(-4)), acp.log()].join("\n"));
+      const started = [
+        { type: "USER_INPUT", created_at: at, content: "Build it and wait" },
+        { type: "PLANNER_RESPONSE", tool_calls: [{ name: "run_command", args: { CommandLine: '"cargo build"', WaitMsBeforeAsync: "500", toolSummary: '"Build it"' } }] },
+        { type: "GENERIC", status: "RUNNING", content: `Created At: ${at}\nTool is running as a background task with task id: ${firstNative}/task-2\nTask Description: cargo build` },
+        { type: "PLANNER_RESPONSE", content: "Started the build; waiting for it." },
+      ];
+      record(firstNative, started);
+      const agy = acp.started("agy")[0].pid;
+      const alive = () => { try { process.kill(agy, 0); return true; } catch { return false; } };
+      const going = async (why) => {
+        const rows = await acp.rows(first);
+        assert.equal(idles(rows).length, 0, `${why}: the turn ended. ${JSON.stringify(rows.slice(-3))}`);
+        const active = await request(acp.listener, "GET", "kuvo/agents/api/session/active", undefined, headers);
+        assert.ok(active.json?.data?.[first], `${why}: the session isn't working. ${JSON.stringify(active.json)}`);
+        assert.ok(alive(), `${why}: agy was stopped. ${acp.log()}`);
+      };
+      // (The box looks at its record every second: not without pause, its CPU busy all the while.)
+      const cpu = () => process.platform === "win32" ? 0 : execFileSync("ps", ["-o", "time=", "-p", String(acp.listener.pid)], { encoding: "utf8" })
+        .trim().split(":").reduce((total, part) => total * 60 + Number(part), 0);
+      const before = cpu();
+      await new Promise((done) => setTimeout(done, 5000));
+      await going("With the command running");
+      assert.ok(cpu() - before < 2.5, `The box was busy ${(cpu() - before).toFixed(1)} s of the 5 s it waited.`);
+
+      // A second conversation, in the same agy, whose prompt its record answers before agy does.
+      acp.script("Something else", [words("Something else done."), { until: "second-answers" }]);
+      await acp.prompt(second, "Something else");
+      const secondNative = await native("Something else");
+      const secondAt = new Date().toISOString();
+      await until(async () => texts(await acp.rows(second)).join("").includes("Something else done."), "The second never said it was done.");
+      record(secondNative, [{ type: "USER_INPUT", created_at: secondAt, content: "Something else" }, { type: "PLANNER_RESPONSE", content: "Something else done." }]);
+      await acp.idles(second);
+      await new Promise((done) => setTimeout(done, 3000));
+      await going("After a second conversation");
+      assert.equal(acp.started("agy").length, 1, "agy was started again");
+
+      // The command ends: agy says so, its answer comes, and the turn ends with it.
+      acp.go("build-ends");
+      await until(() => fs.existsSync(path.join(acp.root, "build-ends-ran")), "The command was stopped before it ended.");
+      record(firstNative, [...started,
+        { type: "SYSTEM_MESSAGE", content: `[Message] sender=${firstNative}/task-2 content=Task id "${firstNative}/task-2" finished with result:\nFinished build` },
+        { type: "PLANNER_RESPONSE", content: "The build finished." }]);
+      const rows = await acp.idles(first);
+      assertMatch(idles(rows).at(-1), { outcome: "succeeded" });
+      assert.match(texts(rows).join(""), /Started the build; waiting for it\..*The build finished\./s);
+      assertMatch(toolCalls(rows).find((tool) => tool.name === "shell"), { state: { status: "completed" } });
+      acp.go("second-answers");
+    }, (acp) => {
+      acp.seed(first, provider, { directory: acp.home });
+      acp.seed(second, provider, { directory: acp.home });
+    });
   });
 });
 

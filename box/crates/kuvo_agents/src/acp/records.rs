@@ -326,11 +326,15 @@ fn envelope(event: TurnEvent) -> EventEnvelope {
     }
 }
 fn completed(steps: &[Step]) -> bool {
-    if !steps.last().is_some_and(|step| {
+    steps.last().is_some_and(|step| {
         step.kind == Kind::PlannerResponse && step.status == Status::Done && step.calls.is_empty()
-    }) {
-        return false;
-    }
+    }) && !tasks_running(steps)
+}
+
+/// Whether a command it left running in the background (a step that says "running as a
+/// background task with task id: …") hasn't said it ended yet: a message from that task after it.
+/// Meanwhile its prompt isn't over, though its last words may read as an answer (#5666).
+fn tasks_running(steps: &[Step]) -> bool {
     let mut arrived = BTreeMap::<&str, i64>::new();
     for step in steps.iter().filter(|step| step.kind == Kind::SystemMessage) {
         if let Some(sender) = step
@@ -344,7 +348,7 @@ fn completed(steps: &[Step]) -> bool {
                 .or_insert(step.index);
         }
     }
-    steps
+    !steps
         .iter()
         .filter(|step| step.status == Status::Running)
         .all(|step| {
@@ -602,6 +606,10 @@ impl Records {
             return None;
         }
         let latest = steps.iter().max_by_key(|step| step.index)?;
+        let since: Vec<Step> = steps.iter().filter(|step| step.index > input.index).cloned().collect();
+        if tasks_running(&since) {
+            return None;
+        }
         if latest.index <= input.index
             || latest.kind != Kind::PlannerResponse
             || latest.status != Status::Done
