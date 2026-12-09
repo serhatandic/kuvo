@@ -878,14 +878,15 @@ test("Marketplace never edits a folder skill that came from GitHub", async t => 
   mkdirSync(folder, { recursive: true });
   const text = "---\nname: notes\ndescription: Take notes\n---\nWrite it down.\n";
   writeFileSync(path.join(folder, "SKILL.md"), text);
-  writeFileSync(path.join(folder, ".kuvo-source.json"), JSON.stringify({ repository: "someone/skills", path: "notes" }));
+  writeFileSync(path.join(folder, ".kuvo-source.json"), JSON.stringify({ repository: "someone/skills", path: "notes", commit: "0123456789abcdef0123456789abcdef01234567", ref: "main" }));
   const ready = await box.start().ready();
   const app = { "x-kuvo-from": "app" };
   const read = await request(ready, "GET", "kuvo/marketplace/skills/notes", undefined, app);
   assert.equal(read.status, 200, read.text);
   const edited = await request(ready, "PATCH", "kuvo/marketplace/skills/notes", { was: read.json.revision, description: "Other", instructions: "Other words." }, app);
   assert.equal(edited.status, 409, edited.text);
-  assert.equal(edited.json.message, "notes came from GitHub, so it isn’t edited here.");
+  // (Read above, it's in the shared library now, with its source.)
+  assert.equal(edited.json.message, "Edit a copy of this skill or install an updated version.");
   assert.equal(readFileSync(path.join(folder, "SKILL.md"), "utf8"), text);
 });
 
