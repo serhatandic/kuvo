@@ -477,6 +477,41 @@ describe("A command Antigravity leaves running", () => {
     });
   });
 
+  // (Its record's last words, "Waiting for the reviewer…", were taken as its answer while a
+  // subagent it started was still at work, and agy was stopped: the subagent was cancelled and the
+  // session reported only that it was waiting.)
+  test("a subagent it started keeps the turn going until it reports back, and agy isn't stopped meanwhile", { timeout: 90000 }, async () => {
+    const id = "ses_agy_subagent_waits";
+    await withAgy({}, async (acp) => {
+      const brain = path.join(acp.home, "agents", "antigravity", "profile", "antigravity-acp", "brain");
+      const record = (native, steps) => write(path.join(brain, native, ".system_generated", "logs", "transcript.jsonl"), steps.map((step, index) => JSON.stringify({ step_index: index, status: "DONE", ...step })).join("\n") + "\n");
+      acp.script("Check it with a reviewer", [words("Waiting for the reviewer."), { until: "reviewer-done" }, words("The reviewer found nothing.")]);
+      await acp.prompt(id, "Check it with a reviewer");
+      const native = await until(() => acp.sent("session/prompt")[0]?.params.sessionId, "It never had the prompt.");
+      const at = new Date().toISOString();
+      await until(async () => texts(await acp.rows(id)).join("").includes("Waiting for the reviewer."), "It never said it waits.");
+      const child = "0b9e5c2e-1d2a-4f6b-9c3e-7a1b2c3d4e5f";
+      const steps = [
+        { type: "USER_INPUT", created_at: at, content: "Check it with a reviewer" },
+        { type: "PLANNER_RESPONSE", tool_calls: [{ name: "invoke_subagent", args: { Role: '"Reviewer"' } }] },
+        { type: "GENERIC", content: `Created At: ${at}\nCreated the following subagent: {\n  "conversationId":  "${child}",\n  "role":  "Reviewer"\n}` },
+        { type: "PLANNER_RESPONSE", content: "Waiting for the reviewer." },
+      ];
+      record(native, steps);
+      const agy = acp.started("agy")[0].pid;
+      await new Promise((done) => setTimeout(done, 4000));
+      assert.equal(idles(await acp.rows(id)).length, 0, "The turn ended with the subagent at work.");
+      assert.ok((() => { try { process.kill(agy, 0); return true; } catch { return false; } })(), "agy was stopped.");
+      acp.go("reviewer-done");
+      record(native, [...steps,
+        { type: "SYSTEM_MESSAGE", content: `[Message] sender=${child} priority=MESSAGE_PRIORITY_HIGH content=Nothing found.` },
+        { type: "PLANNER_RESPONSE", content: "The reviewer found nothing." }]);
+      const rows = await acp.idles(id);
+      assertMatch(idles(rows).at(-1), { outcome: "succeeded" });
+      assert.match(texts(rows).join(""), /Waiting for the reviewer\..*The reviewer found nothing\./s);
+    }, (acp) => acp.seed(id, provider, { directory: acp.home }));
+  });
+
   // (#5776: a message sent meanwhile waited for the command's end, as ACP turns took none partway;
   // `agy` takes another prompt then, answering the one before at once, and goes on with the command.)
   test("a message sent while it waits on the command, steered or Send Now, is answered at once; the command goes on and its end comes after", { timeout: 120000 }, async () => {

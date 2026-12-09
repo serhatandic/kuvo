@@ -332,8 +332,10 @@ fn completed(steps: &[Step]) -> bool {
 }
 
 /// Whether a command it left running in the background (a step that says "running as a
-/// background task with task id: …") hasn't said it ended yet: a message from that task after it.
-/// Meanwhile its prompt isn't over, though its last words may read as an answer (#5666).
+/// background task with task id: …") or a subagent it started (a step that says "Created the
+/// following subagent: {"conversationId": …}") hasn't said it ended yet: a message from that task
+/// or subagent after it. Meanwhile its prompt isn't over, though its last words ("Waiting for the
+/// reviewer…") may read as an answer (#5666).
 fn tasks_running(steps: &[Step]) -> bool {
     let mut arrived = BTreeMap::<&str, i64>::new();
     for step in steps.iter().filter(|step| step.kind == Kind::SystemMessage) {
@@ -348,15 +350,25 @@ fn tasks_running(steps: &[Step]) -> bool {
                 .or_insert(step.index);
         }
     }
-    !steps
+    let tasks = steps
         .iter()
         .filter(|step| step.status == Status::Running)
-        .all(|step| {
-            step.content
+        .map(|step| {
+            let task = step
+                .content
                 .split_once("task id: ")
-                .and_then(|(_, rest)| rest.split_whitespace().next())
-                .is_some_and(|task| arrived.get(task).is_some_and(|last| *last > step.index))
-        })
+                .and_then(|(_, rest)| rest.split_whitespace().next());
+            (step.index, task)
+        });
+    let subagents = steps.iter().filter_map(|step| {
+        let (_, rest) = step.content.split_once("Created the following subagent")?;
+        let (_, rest) = rest.split_once("\"conversationId\"")?;
+        let id = rest.split('"').nth(1)?;
+        Some((step.index, Some(id)))
+    });
+    !tasks.chain(subagents).all(|(index, sender)| {
+        sender.is_some_and(|sender| arrived.get(sender).is_some_and(|last| *last > index))
+    })
 }
 impl Child {
     async fn read(&mut self, brain: &Path, sink: &dyn TurnSink) -> io::Result<()> {
