@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Coming back to Sessions from another area shows the conversation you had open. Before, when another conversation had a new reply meanwhile, Sessions opened that one instead. Pressing Sessions again while you're in it still opens a new reply the sidebar doesn't show.
 - Another computer's project in the sidebar has its + too: it opens New Session set to run on that computer, in that project. While that computer isn't answering, the + is off and says why as you point at it.
 - Picking another computer under Runs on in New Session moves the project to that computer's own project of the same name (else its newest), and so does opening New Session again. Before, it could keep this computer's project, and sending failed with "There's no project called … on" that computer.
 - Kuvo no longer reads Antigravity's sign-in or sends it to Google to read its usage, for accounts signed in with its earlier agent too: every Antigravity account is read from Antigravity itself, on your computer, while it runs (or on ↻).

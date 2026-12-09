@@ -91,6 +91,32 @@ fn the_rail_switches_areas_and_sessions_comes_back_to_what_was_open(cx: &mut Tes
 }
 
 #[gpui::test]
+fn sessions_comes_back_to_the_conversation_open_though_another_got_a_reply_meanwhile(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    // (The box names its unread conversations across your computers, and nothing waits on you.)
+    stand_in.share_setup_lists();
+    stand_in.name_unread_targets();
+    for id in ["ses_cms", "ses_limits", "ses_move"] {
+        stand_in.set_facts(id, |facts| { facts.as_object_mut().unwrap().remove("asked"); });
+    }
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "session-project-ses_signup");
+    click(cx, "rail-queue");
+    assert_eq!(area(&workspace, cx), Area::Queue);
+    // Meanwhile another conversation gets a reply: the newest, and unread.
+    stand_in.set_facts("ses_webhook", |facts| facts["updated"] = serde_json::json!(NOW));
+    stand_in.unread("ses_webhook", NOW);
+    workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "rail-sessions-dot-new").is_some(), "the rail says there's a new reply");
+
+    click(cx, "rail-sessions");
+    assert_eq!(area(&workspace, cx), Area::Sessions);
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)), Some("ses_signup".into()), "the one that was open");
+    assert!(stand_in.is_unread("ses_webhook"), "the other is left for you");
+}
+
+#[gpui::test]
 fn only_the_area_on_screen_asks_the_box(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, cx) = open(cx, stand_in.clone());

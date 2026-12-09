@@ -3898,9 +3898,10 @@ impl Workspace {
             self.open_settings(window, cx);
             return;
         }
-        // When the Sessions rail has unread work but none of its rows show a new-reply mark
-        // (folded, paged out, or filtered), use the first target named by the box.
-        if area == Area::Sessions && self.waiting().sessions == 0 && self.open_hidden_unread(window, cx) {
+        // When the Sessions rail is pressed again with unread work but none of its rows show a
+        // new-reply mark (folded, paged out, or filtered), use the first target named by the box.
+        // (Coming back from another area, Sessions shows the conversation that was open.)
+        if area == Area::Sessions && self.area == Area::Sessions && self.waiting().sessions == 0 && self.open_hidden_unread(window, cx) {
             return;
         }
         if area != self.area {
