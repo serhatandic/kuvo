@@ -263,6 +263,8 @@ struct Active {
     prompt_id: Option<String>,
     /// Its prompt's request under way (one taken up from its holder: the earlier resident's).
     request: Option<Value>,
+    /// Its earlier prompts' requests: what their answers say they used is the turn's too.
+    earlier: Vec<Value>,
     /// The instructions this message carries, kept as told once the agent took it.
     instructed: Option<String>,
     answered: bool,
@@ -310,6 +312,7 @@ impl Active {
             prompt: 0,
             prompt_id: None,
             request: None,
+            earlier: Vec::new(),
             instructed: None,
             answered: false,
             renewed: false,
@@ -1055,7 +1058,9 @@ impl Actor {
             "session":self.session,"from":from,"turn":active.id,
             "state":{"model":crate::session::ModelRef{provider:active.provider.clone(),id:active.model.clone(),variant:active.variant.clone()}}
         }));
-        active.request = None;
+        if let Some(earlier) = active.request.take() {
+            active.earlier.push(earlier);
+        }
         if let Some(note) = &turn_note {
             process.note_turn(&native, Some(note.clone())).await;
         }
@@ -1299,6 +1304,11 @@ impl Actor {
                 if ours {
                     let answer = answer.map_err(|error| Failure::Refused(error));
                     self.prompt_answered(answer).await?;
+                } else if let (Some(active), Ok(answer)) = (self.active.as_mut(), &answer)
+                    && active.process.id == process
+                    && active.earlier.contains(&id)
+                {
+                    active.projection.answered(answer);
                 }
             }
             Event::Stopped { process, exit } => self.stopped(process, exit).await?,
@@ -1940,6 +1950,7 @@ impl Actor {
             Ok(result) => {
                 if let Some(active) = &mut self.active {
                     active.answered = true;
+                    active.projection.answered(&result);
                 }
                 match result["stopReason"].as_str() {
                     Some("rate_limit") => self.limited(Some(format!(

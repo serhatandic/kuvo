@@ -260,6 +260,11 @@ pub(crate) trait Flavour: Send + Sync + 'static {
     fn record_brain(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// Its prompts' answers say what their model calls used, in full: its steps' own readings
+    /// (what the conversation fills) aren't counted then.
+    fn reports_prompt_usage(&self) -> bool {
+        false
+    }
     /// Summarizes the conversation when sent `/compact`.
     fn compacts(&self) -> bool {
         false

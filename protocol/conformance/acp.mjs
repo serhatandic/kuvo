@@ -23,7 +23,7 @@ export const providers = { grok: "grok-cli", agy: "antigravity" };
  * `{mcp: {session, name, isError, text}}`), `{spawn: file}` (a command it leaves running, a child
  * process of its own until `file` is there in its root, which then writes `<file>-ran`), `{opens: url}` (a command of its own opens a page: through `$BROWSER` where it's set, and
  * writing it to `$TMPDIR/url`), `{say: line}` (a line of its own on stdout, not ACP), `{wait:
- * ms}` or `{left: file}` (as `agy` waits on a command it left running, until `file` is there: a
+ * ms}`, `{usage: {...}}` (what its answer says the prompt used, as `agy` 1.5 says it) or `{left: file}` (as `agy` waits on a command it left running, until `file` is there: a
  * prompt to the conversation meanwhile has this one answered at once, plays its own steps, then the
  * rest of this one's, and is answered after them). As `agy`, its models have a `<model>-<level>` entry for each thinking level, as agy's do.
  * What it reads it keeps in `acp-heard.jsonl`. `acp-capabilities.json` adds to what it says it can do
@@ -184,6 +184,7 @@ async function play(sessionId, id, steps, earlier) {
     if (step === "hang") { await new Promise((resolve) => (state.stop = resolve)); break; }
     if (step.until) { await wait(step.until); continue; }
     if (step.left) { state.left = true; await wait(step.left); state.left = false; continue; }
+    if (step.usage) { state.usage = step.usage; continue; }
     if (step.wait) { await new Promise((resolve) => setTimeout(resolve, step.wait)); continue; }
     if (step.say) { process.stdout.write(step.say + "\n"); continue; }
     if (step.spawn) {
@@ -215,7 +216,7 @@ async function play(sessionId, id, steps, earlier) {
   if (earlier) { state.left = true; await earlier.done; state.left = false; }
   if (running.get(sessionId) === state) running.delete(sessionId);
   state.ended();
-  if (state.id !== undefined) send({ id: state.id, result: { stopReason: state.cancelled ? "cancelled" : stopReason } });
+  if (state.id !== undefined) send({ id: state.id, result: { stopReason: state.cancelled ? "cancelled" : stopReason, ...(state.usage && { usage: state.usage }) } });
   if (own) {
     await wait(own.until);
     for (const step of own.steps) {

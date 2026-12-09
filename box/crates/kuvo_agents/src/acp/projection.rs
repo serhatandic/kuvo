@@ -78,6 +78,9 @@ pub(super) struct Projection {
     reported_model: Option<String>,
     /// Whether `turn_completed` already reported per-model token usage for this turn.
     reported_turn_usage: bool,
+    /// What its prompts' answers said they used, added up (`agy`'s: input, cached and output
+    /// apart, for all its model calls), for the turn's last step.
+    prompt_usage: Option<Usage>,
 }
 
 impl Projection {
@@ -96,6 +99,19 @@ impl Projection {
     fn synthetic_id(&mut self, name: &str) -> String {
         self.synthetic += 1;
         format!("acp-{name}-{}", self.synthetic)
+    }
+
+    /// What a prompt's answer says it used (`usage`), added to the turn's.
+    pub fn answered(&mut self, answer: &Value) {
+        let Some(used) = super::wire::prompt_usage(answer) else {
+            return;
+        };
+        let total = self.prompt_usage.get_or_insert_with(Usage::default);
+        total.input += used.input;
+        total.output += used.output;
+        total.reasoning += used.reasoning;
+        total.cache_read += used.cache_read;
+        total.cache_write += used.cache_write;
     }
 
     /// A step's usage, as the context gauge reads it: what the conversation fills.
@@ -317,7 +333,10 @@ impl Projection {
         self.tools_since_text = false;
         self.settle_reads(events, false, cx);
         events.push(TurnEvent::StepEnded {
-            usage: self.step_usage(),
+            // (One whose prompt's answer says what it used has it said once, as the turn ends.)
+            usage: (!cx.flavour.reports_prompt_usage())
+                .then(|| self.step_usage())
+                .flatten(),
             finish: None,
             error: None,
         });
@@ -619,10 +638,17 @@ impl Projection {
             events.push(tool_event(&id, &name, failed(input, &why), Map::new()));
         }
         self.settle_reads(&mut events, true, cx);
-        events.push(TurnEvent::StepEnded {
-            usage: (!self.reported_turn_usage)
+        let usage = match self.prompt_usage.take() {
+            Some(mut usage) => {
+                usage.model = self.reported_model.clone();
+                Some(usage)
+            }
+            None => (!self.reported_turn_usage)
                 .then(|| self.step_usage())
                 .flatten(),
+        };
+        events.push(TurnEvent::StepEnded {
+            usage,
             finish: None,
             error: None,
         });

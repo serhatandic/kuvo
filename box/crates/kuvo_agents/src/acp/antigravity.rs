@@ -1140,6 +1140,11 @@ impl Flavour for Antigravity {
         true
     }
 
+    /// `agy` says in each prompt's answer what it used; Google's earlier agent didn't.
+    fn reports_prompt_usage(&self) -> bool {
+        self.runtime() == Runtime::Agy
+    }
+
     /// `agy` lists `/compact` among its commands; Google's earlier agent had none.
     fn compacts(&self) -> bool {
         self.runtime() == Runtime::Agy

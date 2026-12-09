@@ -560,6 +560,29 @@ describe("A command Antigravity leaves running", () => {
   });
 });
 
+describe("What an Antigravity turn used", () => {
+  // (Each step was saved as having read the whole conversation anew, at full price: agy's own
+  // account, in each prompt's answer, splits what was cached from what was read, and adds output.)
+  test("is what agy's answer says: input, cached, output and thinking apart, once for the turn, not each step's reading of the conversation", { timeout: 90000 }, async () => {
+    const id = "ses_agy_used";
+    await withAgy({}, async (acp) => {
+      const usage = (used) => ({ update: { sessionUpdate: "usage_update", used, size: 1000000 } });
+      acp.script("Count it", [
+        usage(14268),
+        { update: { sessionUpdate: "tool_call", toolCallId: "ls", kind: "read", title: "ls", status: "completed", rawInput: { CommandLine: "ls" } } },
+        usage(14304), words("DONE"),
+        { usage: { inputTokens: 5904, outputTokens: 118, cachedReadTokens: 22550, cachedWriteTokens: 0, thoughtTokens: 40, totalTokens: 28612 } },
+      ]);
+      await acp.prompt(id, "Count it");
+      await acp.idles(id);
+      const header = await request(acp.listener, "GET", `kuvo/agents/api/session/${id}`, undefined, headers);
+      assertMatch(header.json?.data?.tokens, { input: 5904, output: 118, reasoning: 40, cache: { read: 22550, write: 0 } });
+      // (The ring still reads what the conversation fills.)
+      assert.equal(header.json?.data?.context?.used, 14304, header.text);
+    }, (acp) => acp.seed(id, provider, { directory: acp.home }));
+  });
+});
+
 describe("Summarizing an Antigravity conversation", () => {
   // (agy lists `/compact`, and Kuvo refused to summarize Antigravity: "can't summarize on request".
   // It takes no "Summarize long conversations at" of its own, so it went on past it, every step
