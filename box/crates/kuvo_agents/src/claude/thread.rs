@@ -502,7 +502,6 @@ impl Conversation {
             })
             .map(|completion| PendingCompletion {
                 sequence: completion.sequence,
-                text: completion.text,
                 message: completion.message,
             })
             .collect();
@@ -546,7 +545,6 @@ impl Conversation {
                 own: None,
                 offered: JoinSet::new(),
                 owns: 0,
-                last_ended: None,
                 notification: None,
                 pending_completions,
                 native_notifications: HashSet::new(),
@@ -752,8 +750,6 @@ struct Actor {
     /// Each offer's answer, by the number of the turn it was made for.
     offered: JoinSet<(u64, bool)>,
     owns: u64,
-    /// What the last command or task it had going did as it ended, for a turn it begins after.
-    last_ended: Option<String>,
     /// A background completion Claude has not yet started answering on its own.
     notification: Option<Notification>,
     pending_completions: Vec<PendingCompletion>,
@@ -775,7 +771,6 @@ struct Notification {
 /// A task that ended as a preceding turn was still underway, for the turn after it.
 struct PendingCompletion {
     sequence: u64,
-    text: String,
     message: Value,
 }
 
@@ -1334,7 +1329,6 @@ impl Actor {
         if !matches!(&input.kind, TurnKind::Recover { .. }) {
             self.passed.clear();
         }
-        self.last_ended = None;
         let id = input.id;
         let model = input.model;
         let plan = input.plan;
@@ -1723,7 +1717,6 @@ impl Actor {
             .await
             .map_err(|error| pipe.classify_loss(error))?;
         self.answered.clear();
-        self.last_ended = None;
         self.running = Some(Running {
             id: input.id,
             model: input.model,
@@ -1771,26 +1764,17 @@ impl Actor {
             }
             return;
         }
-        if message["subtype"] == "task_notification"
-            && let Some(ended) = self.tasks.ended(message)
-        {
-            self.last_ended = Some(ended);
-        }
-        let begins = main && message["type"] != "result" && main_turn_frame(message);
-        if !begins {
+        if !begins_own_turn(message) {
             return;
         }
-        let text = self
-            .last_ended
-            .take()
-            .unwrap_or_else(|| "Claude Code carried on by itself.".into());
-        self.offer_own(sequence, text);
+        self.offer_own(sequence);
         if let Some(own) = &mut self.own {
             own.said.push(OwnFrame::Message(sequence, message.clone()));
         }
     }
 
-    fn offer_own(&mut self, sequence: u64, text: String) {
+    /// (Its reply shows as any other does: nothing is said before it.)
+    fn offer_own(&mut self, sequence: u64) {
         self.owns += 1;
         let number = self.owns;
         self.own = Some(Own {
@@ -1807,7 +1791,7 @@ impl Actor {
             self.provider.clone(),
         );
         self.offered.spawn(async move {
-            let taken = own_turns.offer(&session, &provider, text).await;
+            let taken = own_turns.offer(&session, &provider).await;
             (number, taken)
         });
     }
@@ -1826,12 +1810,13 @@ impl Actor {
             .get(task_id)
             .is_some_and(|(_, background)| *background);
         let reserved = self.tasks.completion_reserved(task_id);
-        let Some(text) = self
+        if self
             .tasks
             .keep_completion(sequence, message, background_child)
-        else {
+            .is_none()
+        {
             return;
-        };
+        }
         if self.native_notifications.contains(task_id) {
             self.pending_completions
                 .retain(|pending| pending.message["task_id"] != task_id);
@@ -1875,13 +1860,12 @@ impl Actor {
         if self.running.is_some() || self.own.as_ref().is_some_and(Own::spoke) {
             self.pending_completions.push(PendingCompletion {
                 sequence,
-                text,
                 message: message.clone(),
             });
             return;
         }
         if self.own.is_none() {
-            self.offer_own(sequence, text);
+            self.offer_own(sequence);
         }
         if let Some(own) = &mut self.own {
             self.tasks.resume_from(task_id, own.from.saturating_add(1));
@@ -1932,7 +1916,7 @@ impl Actor {
                     self.tasks.resume_from(id, sequence);
                 }
             }
-            self.offer_own(sequence, first.text.clone());
+            self.offer_own(sequence);
             if let Some(own) = &mut self.own {
                 own.notifications
                     .extend(pending.into_iter().map(|pending| pending.message));
@@ -1973,7 +1957,6 @@ impl Actor {
                 {
                     self.pending_completions.push(PendingCompletion {
                         sequence: completion.sequence,
-                        text: completion.text.clone(),
                         message: completion.message.clone(),
                     });
                 }
@@ -4001,6 +3984,15 @@ fn image_bytes(path: &Path) -> Option<String> {
         .read_to_end(&mut bytes)
         .ok()?;
     (bytes.len() as u64 <= LIMIT).then(|| base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// A frame of its main conversation that begins a turn of its own, with no turn here. Not the
+/// session's state: Claude Code says it's `requires_action` and `running` again around a background
+/// subagent's permission request too, after its turn's result, with no turn begun.
+fn begins_own_turn(message: &Value) -> bool {
+    main_turn_frame(message)
+        && message["type"] != "result"
+        && message["subtype"] != "session_state_changed"
 }
 
 fn main_turn_frame(message: &Value) -> bool {

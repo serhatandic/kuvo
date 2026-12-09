@@ -1493,7 +1493,8 @@ describe("Claude Code's background commands", () => {
     assert.notEqual(answered?.hookSpecificOutput?.permissionDecision, "deny", JSON.stringify(answered));
     const rows = await box.claude.idles(id, 2, "The turn it began on its own never showed.");
     assert.ok(texts(rows).includes("The build finished."), JSON.stringify(rows.slice(-4)));
-    assert.deepEqual(rows.flatMap(row => row.type === "synthetic" ? [row.text] : []), ["A command left running in the background finished."]);
+    // Its reply shows as any other: its turn's row says nothing before it (no centred line).
+    assert.deepEqual(rows.flatMap(row => row.type === "synthetic" ? [row.text] : []), [""]);
   });
 
   // (The last turn's rules: between turns there's no one to ask, so what your rules ask about

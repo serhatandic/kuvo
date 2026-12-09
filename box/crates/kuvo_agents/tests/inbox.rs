@@ -1877,7 +1877,7 @@ async fn a_turn_its_agent_began_that_failed_to_start_is_said_delivered() {
     let id = case.create("ses_ownFails");
     case.with(|script| script.fails_to_open = true);
     let mut events = case.runs.events();
-    assert!(own_turns.offer(&id, "codex-cli", "Picked up where it left off".into()).await, "its own turn wasn't taken");
+    assert!(own_turns.offer(&id, "codex-cli").await, "its own turn wasn't taken");
     let said = tokio::time::timeout(Duration::from_secs(5), said_delivered(&mut events))
         .await
         .expect("its turn was never said delivered");
@@ -2133,13 +2133,13 @@ async fn late_native_offer_after_stop_is_declined_until_next_user_message() {
     let own = case.with(|script| script.own_turns.clone()).unwrap();
     assert!(case.runs.interrupt(id.clone()).await.unwrap());
     case.settled(&id, 1).await;
-    assert!(!own.offer(&id, "codex-cli", "Late task result".into()).await);
+    assert!(!own.offer(&id, "codex-cli").await);
     assert_eq!(case.runs(), ["first"]);
 
     case.with(|script| script.mode = Mode::Replies);
     case.send(&id, "another message", Delivery::Steer).await;
     case.settled(&id, 2).await;
-    assert!(own.offer(&id, "codex-cli", "New task result".into()).await);
+    assert!(own.offer(&id, "codex-cli").await);
     case.settled(&id, 3).await;
 }
 
@@ -2159,7 +2159,7 @@ async fn an_idle_thread_opened_before_the_resident_can_offer_its_next_turn() {
     // Idle holder adoption uses the context before SessionRuns starts.
     let own = store.context(id, "codex-cli").await.unwrap().unwrap().own_turns;
     let offering = tokio::spawn(async move {
-        own.offer(id, "codex-cli", "The background result came in".into()).await
+        own.offer(id, "codex-cli").await
     });
     let script = script();
     let runs = start(&root, &store, &script).await;
@@ -2167,5 +2167,9 @@ async fn an_idle_thread_opened_before_the_resident_can_offer_its_next_turn() {
         "a restored idle agent never reached the resident's own-turn endpoint");
     let case = Case { _scratch:scratch, root, store, script, runs, sent:0 };
     case.settled(id, 1).await;
-    assert!(case.rows(id).await.iter().any(|row| row["text"] == "The background result came in"));
+    // Its reply shows as any other: nothing is said before it.
+    let rows = case.rows(id).await;
+    let began: Vec<_> = rows.iter().filter(|row| row["type"] == "synthetic").map(|row| &row["text"]).collect();
+    assert_eq!(began, [""], "{rows:?}");
+    assert!(rows.iter().any(|row| row["type"] == "assistant"), "{rows:?}");
 }
