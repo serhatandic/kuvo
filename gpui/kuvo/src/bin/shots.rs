@@ -1122,6 +1122,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "project-menu-read", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // Another computer's project has its menu too, Remove Project in it (#5451).
     Screen { slug: "project-menu-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // Another computer's project has its + too, beside its ••• (#5789): two named alike.
+    Screen { slug: "project-plus-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "send-refused-summary", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "send-refused-full", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_send_a", 2)], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "send-unconfirmed-full", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(open_unconfirmed_send) },
@@ -5303,8 +5305,14 @@ fn main() -> anyhow::Result<()> {
                     stand_in.set_lacks(&["projects.remove.remote"]);
                 }
             }
-            if screen.slug.starts_with("remove-project-elsewhere") || screen.slug == "project-menu-elsewhere" {
+            if screen.slug.starts_with("remove-project-elsewhere") || matches!(screen.slug, "project-menu-elsewhere" | "project-plus-elsewhere") {
                 stand_in.share_setup_lists();
+                if screen.slug == "project-plus-elsewhere" {
+                    let mini = stand_in.peer_box("key_devbox").expect("its peer");
+                    mini.set_computer_name("mini-local");
+                    BoxClient::new(stand_in.clone()).make_project("/Users/sam/Desktop/main/kuvo-ai", Some("Kuvo Code"), &[]).expect("made here");
+                    BoxClient::new(mini).make_project("/Users/sam/Projects/kuvo-ai", Some("Kuvo Code"), &[]).expect("made there");
+                }
                 if screen.slug.ends_with("-away") {
                     stand_in.setup_away("key_devbox", NOW - 20.0 * 60_000., false);
                 }
@@ -6889,7 +6897,7 @@ fn main() -> anyhow::Result<()> {
             // The pointer resting on a row or mark, where the batch's screens say.
             // The pointer on a mark, where the shots kept where it's drawn (batch 2's tooltips), or a
             // right-click on the rail's Work Queue.
-            if matches!(screen.slug, "tooltip-rail-dot" | "tooltip-bot-mark" | "tooltip-computer-dot" | "rail-menu-hide" | "projects-menu-read-all" | "projects-header-hover" | "project-menu-read" | "project-menu-elsewhere") {
+            if matches!(screen.slug, "tooltip-rail-dot" | "tooltip-bot-mark" | "tooltip-computer-dot" | "rail-menu-hide" | "projects-menu-read-all" | "projects-header-hover" | "project-menu-read" | "project-menu-elsewhere" | "project-plus-elsewhere") {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
                 let name = match screen.slug {
                     "tooltip-rail-dot" => "rail-bots",
@@ -6898,6 +6906,7 @@ fn main() -> anyhow::Result<()> {
                     "projects-menu-read-all" | "projects-header-hover" => "header-projects",
                     "project-menu-read" => "project-Website",
                     "project-menu-elsewhere" => "project-Billing",
+                    "project-plus-elsewhere" => "project-Kuvo Code",
                     _ => "rail-queue",
                 };
                 cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));

@@ -684,18 +684,19 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
                 .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("Project actions").build(cx))
                 .child(Icon::new(IconName::More).color(c.icon));
             let more = kuvo_ui::menu::PopoverMenu::new(SharedString::from(format!("project-menu-{directory}")), more, build.clone()).align_right();
-            // (Another computer's project: a new session there starts from Runs on.)
-            let add = (!elsewhere).then(|| {
-                Button::icon_only(SharedString::from(format!("new-in-{directory}")), IconName::Plus, format!("New session in {}", group.name))
-                    .disabled(workspace.client().gate().is_held())
-                    .size(ButtonSize::Small)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.new_session(Some(start_in.clone()), window, cx);
-                    }))
-            });
+            // (Another computer's project: a new session runs there, so it's off while that
+            // computer can't be picked in Runs on, saying why.)
+            let unreachable = elsewhere.then(|| not_there_now(workspace, directory)).flatten();
+            let add = Button::icon_only(SharedString::from(format!("new-in-{directory}")), IconName::Plus, format!("New session in {}", group.name))
+                .disabled(workspace.client().gate().is_held() || unreachable.is_some())
+                .when_some(unreachable, |button, why| button.tooltip(why))
+                .size(ButtonSize::Small)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.new_session(Some(start_in.clone()), window, cx);
+                }));
             let mut header = header
-                .hover_trailing(div().flex().items_center().gap(space::S0_5).child(more).children(add))
+                .hover_trailing(div().flex().items_center().gap(space::S0_5).child(more).child(add))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_project(&toggle, cx)));
             if let Some(trailing) = trailing {
                 header = header.trailing(trailing);
@@ -1305,6 +1306,26 @@ fn projects_menu(cx: &mut Context<Workspace>) -> impl Fn(&mut Window, &mut App) 
                 workspace.update(cx, |workspace, cx| workspace.mark_all_read(cx)).ok();
             }))
         })
+    }
+}
+
+/// Why another computer's project can't have a new session now, in the words its conversations
+/// use: its computer isn't answering (since when), is updating, or isn't one Runs on can reach.
+/// None where it can.
+fn not_there_now(workspace: &Workspace, directory: &str) -> Option<String> {
+    let (key, _) = kuvo_box::sessions::project_elsewhere(directory)?;
+    let row = workspace.runs_on().iter().find(|row| row.computer.id == key && !row.here);
+    let name = row.map(|row| row.computer.name.clone())
+        .or_else(|| workspace.listing().projects().get(directory).and_then(|project| project.on.as_ref()).map(|on| on.name.clone()))
+        .unwrap_or_else(|| "Its computer".to_owned());
+    match row {
+        Some(row) if !row.away => None,
+        Some(row) if row.updating => Some(format!("{name} is updating")),
+        Some(row) => Some(match row.last_seen {
+            Some(seen) => format!("{name} isn’t answering · seen {}", crate::time::ago(seen, workspace.now())),
+            None => format!("{name} isn’t answering"),
+        }),
+        None => Some(format!("{name} can’t be reached now")),
     }
 }
 
