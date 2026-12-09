@@ -1680,6 +1680,66 @@ mod tests {
         assert_eq!(rows.last().unwrap()["outcome"], "succeeded");
     }
 
+    /// A steer the agent never got to is told on the next conversation, whichever comes first: the
+    /// turn ending with it missed, or its handoff noted as taken (a Stop just after its bytes went
+    /// to Claude Code ends the turn before the box hears the handoff went through).
+    #[tokio::test]
+    async fn a_missed_steer_is_handed_over_even_when_its_handoff_is_heard_after_the_turn_ended() {
+        for handoff_first in [true, false] {
+            let home = tempfile::tempdir().unwrap();
+            let store = SessionStore::new(home.path().to_owned());
+            let session = "ses_missedSteer";
+            let mut input = input("msg_first");
+            input.kind = TurnKind::Prompt(Prompt {
+                id: input.id.clone(), text: "First task".into(), files: vec![], synthetic: false, card_answer: None,
+            });
+            let provider = input.model.provider.clone();
+            store.create(json!({
+                "id": session, "location": {"directory": home.path()},
+                "model": {"providerID": provider, "id": input.model.id},
+                "time": {"created": 1, "updated": 1}
+            }).as_object().unwrap().clone()).await.unwrap();
+            store.write_messages(session, vec![
+                json!({"type":"user","id":input.id,"text":"First task","time":{"created":1}}),
+            ]).await.unwrap();
+            let mut projection = Projection::start(store.clone(), session.into(), "build".into(), &input, None, None).await.unwrap();
+            projection.apply(&EventEnvelope {
+                position: None, delivery: crate::session::Delivery::Live,
+                event: TurnEvent::TextDelta { kind: TextKind::Text, block: None, delta: "The first part.".into() },
+            }).await.unwrap();
+            // The handoff went through: its row written, noted as taken by this agent.
+            let handoff = || async {
+                store.write_messages(session, vec![
+                    json!({"type":"user","id":"msg_missed","text":"The missed one","time":{"created":5}}),
+                ]).await.unwrap();
+                let provider = provider.clone();
+                store.edit_line(session, move |line| {
+                    line.note_seen_steer(&provider, "msg_missed");
+                    ((), true)
+                }).await.unwrap();
+            };
+            if handoff_first {
+                handoff().await;
+            }
+            projection.apply(&EventEnvelope {
+                position: None, delivery: crate::session::Delivery::Live,
+                event: TurnEvent::Finished(TurnResult {
+                    outcome: Outcome::Interrupted, took_prompt: true, missed: vec!["msg_missed".into()],
+                }),
+            }).await.unwrap();
+            if !handoff_first {
+                handoff().await;
+            }
+            store.write_messages(session, vec![
+                json!({"type":"user","id":"msg_next","text":"Go on now","time":{"created":9}}),
+            ]).await.unwrap();
+            let told = store.handover(session, &provider, "msg_next", false, None).await.unwrap();
+            let history = told.history.unwrap_or_default();
+            assert!(history.contains("The missed one"), "handoff first: {handoff_first}\n{history}");
+            assert!(!history.contains("First task"), "handoff first: {handoff_first}\n{history}");
+        }
+    }
+
     fn input(id: &str) -> TurnInput {
         TurnInput {
             id: id.into(),

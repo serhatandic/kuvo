@@ -487,10 +487,22 @@ impl SessionStore {
                 result.outcome,
                 crate::session::Outcome::Failed(_) | crate::session::Outcome::AgentExited(_)
             );
+            // A missed steer whose handoff the box hasn't heard yet (Stop just after it went to
+            // the agent): its row comes later and is noted as taken then; it isn't.
+            slot.remove("missedSteers");
             let seen = if result.missed.is_empty() && (!failed || result.took_prompt) {
                 Some(final_row.clone())
             } else {
                 let rows = after(folder, Some(&turn))?;
+                let unheard: Vec<_> = result
+                    .missed
+                    .iter()
+                    .filter(|id| !rows.iter().any(|row| row["id"].as_str() == Some(id.as_str())))
+                    .cloned()
+                    .collect();
+                if !unheard.is_empty() {
+                    slot.insert("missedSteers".into(), json!(unheard));
+                }
                 let start = replay_from
                     .as_ref()
                     .and_then(|id| {
@@ -507,6 +519,9 @@ impl SessionStore {
                         })
                 });
                 if failed && !result.took_prompt && !worked {
+                    if !unheard.is_empty() {
+                        files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
+                    }
                     return Ok(());
                 }
                 let missed = rows.iter().position(|row| {
