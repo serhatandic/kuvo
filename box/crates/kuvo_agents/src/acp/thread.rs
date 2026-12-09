@@ -2201,6 +2201,9 @@ impl Actor {
         let Some(record) = active.record.as_mut() else {
             return Ok(());
         };
+        // Looked at again a second from now: not on every pass of the loop, which would keep a
+        // core busy for as long as the turn runs.
+        record.next = Instant::now() + RECORD_LOOK;
         if active.stopping || active.own {
             return Ok(());
         }
