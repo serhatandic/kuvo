@@ -255,9 +255,15 @@ pub(super) async fn describe(engine: &Engine, session: &str, stop: &mut LimitSto
     let Ok(Ok(Some(context))) = tokio::time::timeout(Duration::from_secs(1), source.plan_limit_context(session)).await else {
         return;
     };
-    if let Some(account) = engine.agent_models.as_ref().and_then(|models| models.plan_account(&context.provider)) {
-        stop.account = Some(account.title);
-        stop.pays = account.pays;
+    if let Some(models) = engine.agent_models.as_ref() {
+        if let Some(account) = models.plan_account(&context.provider) {
+            stop.account = Some(account.title);
+            stop.pays = account.pays;
+        }
+        // (Where it didn't say when it resets, its account may, if read while its agent still runs.)
+        if stop.resets_at.is_none() {
+            models.plan_limit_read(&context.provider);
+        }
     }
     stop.provider = Some(context.provider);
     stop.model = Some(context.model);
@@ -372,6 +378,19 @@ pub(super) fn watch(engine: Engine, stop: CancellationToken) -> tokio::task::Joi
                         }
                         if stop.due(now) || stop.check_at().is_some_and(|at| at <= now) {
                             due.push(session);
+                        } else if stop.resets_at.is_none()
+                            && !stop.releasing
+                            && let Some(reset) = plan_reset(&engine, &session, &stop).await
+                            && reset > disk::now()
+                        {
+                            // (A reset its account names, still ahead: it goes on then, and says so
+                            // from now; one gone by is believed only from the floor on, below.)
+                            let _ = engine.queues.put(&session, |state| {
+                                if let Some(kept) = state.limit_stop.as_mut().filter(|kept| kept.resets_at.is_none()) {
+                                    kept.resets_at = Some(reset);
+                                    kept.settle();
+                                }
+                            }).await;
                         } else if floor <= now
                             && let Some(reset) = plan_reset(&engine, &session, &stop).await
                             && (reset <= disk::now() || stop.resets_at.is_none()) {

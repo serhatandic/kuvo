@@ -282,22 +282,24 @@ impl Readers {
                 Ok((status, body, _)) if (200..300).contains(&status) => body,
                 _ => continue,
             };
-            if let Some(windows) = antigravity_summary(&[summary], at) {
+            if let Some(windows) = antigravity_summary(std::slice::from_ref(&summary), at) {
                 if windows.is_empty() {
                     return Err(problem(
                         ProblemKind::Failed,
                         "Antigravity's quota summary has no readable buckets.",
                     ));
                 }
-                let (plan, waiting) = match self
+                let (plan, waiting, pool_models) = match self
                     .google_local_call(state, &client, &endpoint, "GetUserStatus", at)
                     .await
                 {
-                    Ok((status, body, _)) if (200..300).contains(&status) => {
-                        (local_google_plan(&body), false)
-                    }
-                    Ok((429, _, _)) => (None, true),
-                    _ => (None, false),
+                    Ok((status, body, _)) if (200..300).contains(&status) => (
+                        local_google_plan(&body),
+                        false,
+                        antigravity_pools(std::slice::from_ref(&summary), &body),
+                    ),
+                    Ok((429, _, _)) => (None, true, BTreeMap::new()),
+                    _ => (None, false, BTreeMap::new()),
                 };
                 let partial =
                     waiting || windows.iter().filter(|w| w.id != "argon-weekly").count() < 4;
@@ -306,6 +308,7 @@ impl Readers {
                     Facts {
                         plan,
                         partial,
+                        pool_models,
                         ..Default::default()
                     },
                     who,
@@ -414,7 +417,7 @@ impl Readers {
         let Some(credential) = credential else {
             return Err(Problem::failed(
                 ProblemReason::NoSource,
-                "Antigravity's usage isn't readable on this computer yet.",
+                "Antigravity's usage is read only while it runs.",
             ));
         };
         let mut access = self.google_access(state, credential, id, at, false).await?;
@@ -709,6 +712,70 @@ pub(crate) fn antigravity_summary(bodies: &[Value], at: u64) -> Option<Vec<Windo
         }
     }
     Some(windows)
+}
+/// Which of agy's models each quota window counts, as agy itself says: a group's description
+/// names its models ("Models within this group: Gemini 4 Neon, Orchestrator (Neon)"), and its
+/// status lists each model's label and ID ("Gemini 4 Neon (High)", `gemini-4-neon-high`, as a
+/// conversation names its model). By window ID; a group agy doesn't name, or a model it doesn't
+/// list, counts none.
+pub(crate) fn antigravity_pools(summaries: &[Value], status: &Value) -> BTreeMap<String, Vec<String>> {
+    let models = status["userStatus"]["cascadeModelConfigData"]["clientModelConfigs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| Some((str_at(&c["label"])?, str_at(&c["modelId"])?)))
+        .collect::<Vec<_>>();
+    let mut pools = BTreeMap::<String, Vec<String>>::new();
+    let groups = summaries.iter().flat_map(|b| {
+        b["response"]["groups"]
+            .as_array()
+            .or_else(|| b["groups"].as_array())
+            .into_iter()
+            .flatten()
+    });
+    for group in groups {
+        let Some((_, list)) = group["description"]
+            .as_str()
+            .and_then(|words| words.split_once("Models within this group:"))
+        else {
+            continue;
+        };
+        let names = list
+            .trim()
+            .trim_end_matches('.')
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .collect::<Vec<_>>();
+        // (A model's label is its name, or its name and its thinking level: "Gemini 4 Neon (High)".)
+        let counted = models
+            .iter()
+            .filter(|(label, _)| {
+                names.iter().any(|name| {
+                    label == name || label.strip_prefix(name).is_some_and(|rest| rest.starts_with(" ("))
+                })
+            })
+            .map(|(_, id)| (*id).to_owned())
+            .collect::<BTreeSet<_>>();
+        if counted.is_empty() {
+            continue;
+        }
+        for bucket in group["buckets"].as_array().into_iter().flatten() {
+            let Some(id) = str_at(&bucket["bucketId"]) else {
+                continue;
+            };
+            let window = if group["displayName"] == "Gemini 4 Argon" && bucket["window"] == "weekly" {
+                "argon-weekly"
+            } else {
+                id
+            };
+            let pool = pools.entry(window.to_owned()).or_default();
+            pool.extend(counted.iter().cloned());
+            pool.sort();
+            pool.dedup();
+        }
+    }
+    pools
 }
 pub(crate) fn antigravity_legacy(configurations: &[Value], at: u64) -> Vec<Window> {
     let mut pools: BTreeMap<&str, (f64, Value)> = BTreeMap::new();

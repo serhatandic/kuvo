@@ -57,9 +57,10 @@ const CARRY_ON: u32 = 3;
 const INCLUDED_NOTE: &str =
     "The attached files are on disk here (what's in them is in this message already):";
 const OPEN_NOTE: &str = "Open these attached files with your tools if you need them:";
-/// An agent's words for a usage limit.
-const LIMIT_WORDS: [&str; 7] = [
+/// An agent's words for a usage limit (agy's own: "Individual quota reached. … Resets in 3h30m45s.").
+const LIMIT_WORDS: [&str; 8] = [
     "resource_exhausted",
+    "individual quota reached",
     "usage limit reached",
     "usage limit exceeded",
     "quota exceeded",

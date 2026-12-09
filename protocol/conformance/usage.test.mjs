@@ -2297,7 +2297,7 @@ test('Antigravity reads only its running profile’s owned loopback TLS server w
   assert.equal(cloudCalls.length,0);
   fs.rmSync(path.join(proc,'102'),{recursive:true});
   const stopped=await refresh(r=>r.problem?.kind==='failed');
-  assert.equal(stopped.problem.message,"Antigravity's usage isn't readable on this computer yet.");assert.equal(stopped.problem.reason,'no-source');
+  assert.equal(stopped.problem.message,"Antigravity's usage is read only while it runs.");assert.equal(stopped.problem.reason,'no-source');
   assert.equal(cloudCalls.length,0);
   add(102,profile,'fixture-csrf',102,server.address().port);
   // The prior OAuth source is admitted only without an agy's newer marker.
@@ -5311,7 +5311,7 @@ test('OpenUsage-shaped Antigravity quota uses its own project and prefers the da
   write(path.join(profile,'kuvo-sign-in.json'),JSON.stringify({id:'agy_fixture'}));
   const count=calls.length,missing=await refresh();
   assert.equal(missing.problem.reason,'no-source');
-  assert.equal(missing.card.note,"Antigravity's usage isn't readable on this computer yet.");
+  assert.equal(missing.card.note,"Antigravity's usage is read only while it runs.");
   assert.equal(calls.length,count);
 });
 

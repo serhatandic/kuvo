@@ -293,6 +293,7 @@ fn a_card_whose_numbers_arent_current_keeps_them_and_says_as_of_when(cx: &mut Te
     rest_on(cx, "ring-0");
     assert!(shown(cx, "card-antigravity-line-gemini-5h") && shown(cx, "card-antigravity-line-gemini-weekly"), "its last numbers, never an empty card");
     assert!(shown(cx, "ring-card-aside"), "when they're from, a bare time at its head");
+    assert!(shown(cx, "card-antigravity-note"), "and why they're old, under them");
 }
 
 /// Codex "as of 11:11" looked bright green at 19:22 (#5298). Readings the box says are all old

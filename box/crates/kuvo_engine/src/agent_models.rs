@@ -14,6 +14,9 @@ pub trait AgentModelSource: Send + Sync {
     /// A current plan reading that proves room, or names an exhausted window's reset.
     fn plan_limit_reset(&self, _provider: &str, _model: &str, _stopped_at: u64, _model_scoped: bool) -> Option<u64> { None }
     fn plan_limit_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> { None }
+    /// A conversation on `provider` stopped at its limit with no reset said: read its account now
+    /// where that's only possible while its agent runs (`plan_limit_changes` tells the reading).
+    fn plan_limit_read(&self, _provider: &str) {}
     /// What Usage calls the account `provider` runs on, and whether a try on it may cost money;
     /// none where Usage doesn't read it.
     fn plan_account(&self, _provider: &str) -> Option<PlanAccount> { None }

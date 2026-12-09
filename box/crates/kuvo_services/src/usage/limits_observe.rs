@@ -492,6 +492,10 @@ impl Service {
                 if facts.plan.is_none() && !entry.no_allowance() {
                     facts.plan = entry.facts.plan.clone();
                 }
+                // (Which models a group counts, as last said, where this reading couldn't say.)
+                if facts.pool_models.is_empty() {
+                    facts.pool_models = std::mem::take(&mut entry.facts.pool_models);
+                }
                 entry.facts = facts;
             }
         }

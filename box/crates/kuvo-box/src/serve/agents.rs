@@ -214,6 +214,8 @@ pub(super) struct Models {
     pub agents: ResidentAgents,
     /// Where each account's plan ("Max") is read, as its usage was last read here (none: no plans).
     pub limits: Option<kuvo_services::usage::limits::Service>,
+    /// The readers of accounts Kuvo reads itself (Antigravity's, from agy's own server).
+    pub standalone: Option<kuvo_services::usage::standalone::Readers>,
 }
 
 impl Models {
@@ -243,6 +245,20 @@ impl AgentModelSource for Models {
 
     fn plan_limit_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         Some(self.limits.as_ref()?.subscribe())
+    }
+
+    fn plan_limit_read(&self, provider: &str) {
+        let (Some(limits), Some(readers)) = (&self.limits, &self.standalone) else {
+            return;
+        };
+        // (Only what's read from its agent's own running program: never a CLI started for it.)
+        if !limits.read_while_running(provider) {
+            return;
+        }
+        let (limits, readers, provider) = (limits.clone(), readers.clone(), provider.to_owned());
+        tokio::spawn(async move {
+            readers.refresh(limits, Some(&provider), false).await;
+        });
     }
 
     fn plan_account(&self, provider: &str) -> Option<kuvo_engine::PlanAccount> {

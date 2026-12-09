@@ -253,25 +253,35 @@ impl Entry {
     /// newer than the failure can prove room; a reading near the failure can name a reset
     /// the error omitted. An unrelated model's meter alone proves neither.
     fn reset_after(&self, model: &str, stopped_at: u64, now: u64, model_scoped: bool) -> Option<u64> {
-        if self.no_allowance() || self.facts.problem.is_some() {
+        // (A check that failed after a reading doesn't undo the reset it read; only a plan with
+        // no allowance, or one that ended, has none.)
+        if self.no_allowance()
+            || self.facts.problem.as_ref().is_some_and(|p| p.kind == super::plan_facts::ProblemKind::Ended)
+        {
             return None;
         }
         let model = model.to_ascii_lowercase();
         let matches = |name: &str| !name.is_empty() && model.contains(&name.to_ascii_lowercase());
-        let model_known = self.trails.values().any(|trail| {
-            trail.current.model.as_deref().is_some_and(matches)
-        });
+        // (A window the agent says counts a group of models, Antigravity's, names them by ID.)
+        let pool = |window: &Window| self.facts.pool_models.get(&window.id).filter(|ids| !ids.is_empty());
+        let named = |window: &Window| window.model.is_some() || pool(window).is_some();
+        let counts = |window: &Window| {
+            window.model.as_deref().is_some_and(matches)
+                || pool(window).is_some_and(|ids| ids.iter().any(|id| id.eq_ignore_ascii_case(&model)))
+        };
+        let model_known = self.trails.values().any(|trail| counts(&trail.current));
         // For a default alias, the actual model can be any of the named windows.
         let windows: Vec<_> = self.trails.values().map(|trail| &trail.current)
-            .filter(|window| !model_known || window.model.as_deref().is_none_or(matches))
+            .filter(|window| !model_known || !named(window) || counts(window))
             .collect();
         if windows.is_empty()
             || model_scoped && ((!model_known && model != "default")
-                || !windows.iter().any(|window| window.model.is_some()))
+                || !windows.iter().any(|window| named(window)))
         {
             return None;
         }
-        if !self.facts.partial && self.partial_missing.is_empty()
+        if self.facts.problem.is_none()
+            && !self.facts.partial && self.partial_missing.is_empty()
             && self.facts.checked.is_some_and(|checked| checked > stopped_at)
             && windows.iter().all(|window| {
                 window.read > stopped_at && window.fresh(now) && window.used < 0.99
@@ -284,7 +294,7 @@ impl Entry {
                 && window.resets_at.is_none_or(|reset| reset >= stopped_at && reset >= window.read)
         }).collect();
         if exhausted.is_empty()
-            || model_scoped && !exhausted.iter().any(|window| window.model.is_some())
+            || model_scoped && !exhausted.iter().any(|window| named(window))
             || exhausted.iter().any(|window| window.resets_at.is_none())
         {
             return None;
@@ -653,6 +663,14 @@ impl Service {
             .reset_after(model, stopped_at, now(), model_scoped)
     }
 
+    /// Whether `provider`'s usage is read only while its agent runs (Antigravity, from agy's own
+    /// server): what stopped at its limit is worth reading at once, while it still runs.
+    pub fn read_while_running(&self, provider: &str) -> bool {
+        self.state.lock().ok().and_then(|state| {
+            state.entries.get(provider).map(|entry| entry.account.service == Provider::Antigravity)
+        }).unwrap_or(false)
+    }
+
     /// The account `provider` signs in with, as Usage lists it (its title, and its plan where it's
     /// read), and whether a try on it may cost money: a balance to spend, or extra usage.
     pub fn plan_account(&self, provider: &str) -> Option<(String, bool)> {
@@ -722,7 +740,10 @@ impl Service {
             .map(|(entry, id)| (entry.account.clone(), id.clone()))
     }
     pub fn describe(&self, zone: Option<&str>) -> String {
-        let now = now();
+        self.describe_at(zone, now())
+    }
+    /// What `describe` says at `now`.
+    pub fn describe_at(&self, zone: Option<&str>, now: u64) -> String {
         let answer = self.answer(now);
         super::plan_tool_words::describe(&self.name, &answer["data"]["rows"], now, zone)
     }

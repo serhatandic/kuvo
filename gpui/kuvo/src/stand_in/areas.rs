@@ -1300,8 +1300,9 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             }
             only["usage"] = usage_display(&only, now);
             only["card"]["asOf"] = json!([{ "text": "as of ", "at": read, "as": "time", "tone": "faint" }]);
-            // (All its readings old: the box says so of the card and of each line.)
+            // (All its readings old: the box says so of the card and of each line, and why: #5770.)
             only["card"]["stale"] = json!(true);
+            only["card"]["note"] = json!("Antigravity's usage is read only while it runs.");
             for line in only["card"]["lines"].as_array_mut().unwrap() {
                 line["stale"] = json!(true);
             }

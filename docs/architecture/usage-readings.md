@@ -20,8 +20,13 @@ reading comes from see [agent accounts](agent-accounts.md).
 - **Grok:** the CLI owns the sign-in; read its billing answer (or the same endpoint for OpenCode
   credentials). Read settings hourly when billing omits the plan. An explicit team-only quota
   removes an older personal ring.
-- **Antigravity:** its own sign-in, never a Gemini credential. Where the CLI offers no
-  account-scoped quota source, usage is "not readable on this computer yet". Until `agy` supplies
+- **Antigravity:** its own sign-in, never a Gemini credential, read from `agy`'s own local server, which runs only while `agy` does, so between
+  its runs there's nothing to ask ("read only while it runs"). A reading it took stays current for
+  its ten minutes like any other; a reader with nothing to ask never greys it. Its windows are its
+  groups' ("Gemini Models"): which model IDs a group counts comes from agy itself (the group's
+  "Models within this group" and each model's label and ID in its status), never a list of ours.
+  A conversation that stops at its limit without a time is read at once, while agy still runs,
+  and waits until its model's group resets. Until `agy` supplies
   its maker account identity, an opaque `agy` sign-in is never merged across computers. Gemini has
   no standalone meter.
 - **OpenCode Go and others:** an idle rolling window has no reset (only zero usage at the
@@ -33,7 +38,9 @@ reading comes from see [agent accounts](agent-accounts.md).
 
 - **Windows:** one `Window` model: stable semantic identity, actual units when given, source (turn
   or usage). Unknown values are absent, not zero. The last good reading stays distinct from the
-  latest attempt; freshness and expiry are reported in one place. After a reset, show waiting for
+  latest attempt; freshness and expiry are reported in one place. A failed read greys the last
+  reading, but not a turn's own reading (only a refused sign-in does) and not a reader that has
+  nothing to ask on that computer. After a reset, show waiting for
   a reading, not the old percentage.
 - **Errors and scheduling:** distinguish expired sign-in, network, invalid response, rate limit
   and refused request, and primary from optional requests. One refresh schedule, bounded calls,

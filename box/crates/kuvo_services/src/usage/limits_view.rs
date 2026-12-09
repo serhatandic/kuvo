@@ -1,7 +1,7 @@
 //! Client-facing presentation from the accepted account windows, not a second reader.
 use super::{Entry, Provider, ordered_trails};
 use crate::usage::{
-    plan_facts::{Extra, ProblemKind},
+    plan_facts::{Extra, Problem, ProblemKind, ProblemReason},
     readings::{Source, Window},
 };
 use serde::{Deserialize, Serialize};
@@ -340,11 +340,23 @@ pub(super) struct Member {
     pub away: bool,
     pub away_at: Option<u64>,
 }
+/// Whether the reader's last answer leaves a reading taken at `read` current for its time: a failed
+/// read greys it, but not a reader with nothing to ask on this computer (Antigravity between its
+/// runs), nor a reader's failure beside a turn's own reading (only a refused sign-in does).
+fn reading_holds(problem: Option<&Problem>, checked: Option<u64>, read: u64, source: Source) -> bool {
+    problem.is_none_or(|p| {
+        p.unknown && checked == Some(read)
+            || p.reason == Some(ProblemReason::NoSource)
+            || source == Source::Turn && p.kind != ProblemKind::Expired
+    })
+}
+#[allow(clippy::too_many_arguments)]
 fn meter(
     member: Option<&Member>,
     title: String,
     used: f64,
     read: u64,
+    source: Source,
     reset: Option<u64>,
     fresh_until: u64,
     now: u64,
@@ -354,11 +366,12 @@ fn meter(
     let fresh = member
         .filter(|m| {
             !m.away
-                && m.entry
-                    .facts
-                    .problem
-                    .as_ref()
-                    .is_none_or(|p| p.unknown && m.entry.facts.checked == Some(read))
+                && reading_holds(
+                    m.entry.facts.problem.as_ref(),
+                    m.entry.facts.checked,
+                    read,
+                    source,
+                )
         })
         .map_or(0, |m| {
             fresh_until
@@ -400,7 +413,7 @@ fn meter(
 pub(super) fn display(entry: &Entry, members: &[Member], now: u64) -> Value {
     let mut meters = vec![];
     let mut used_members = vec![];
-    let mut add = |index: Option<usize>, title, used, read, reset, fresh_until, window| {
+    let mut add = |index: Option<usize>, title, used, read, source, reset, fresh_until, window| {
         if let Some(index) = index
             && !used_members.contains(&index)
         {
@@ -411,6 +424,7 @@ pub(super) fn display(entry: &Entry, members: &[Member], now: u64) -> Value {
             title,
             used,
             read,
+            source,
             reset,
             fresh_until,
             now,
@@ -445,6 +459,7 @@ pub(super) fn display(entry: &Entry, members: &[Member], now: u64) -> Value {
                 usage_title(w),
                 w.used,
                 w.read,
+                w.source,
                 w.resets_at,
                 w.fresh_until(),
                 Some(w.id.clone()),
@@ -468,6 +483,7 @@ pub(super) fn display(entry: &Entry, members: &[Member], now: u64) -> Value {
                 "Credits".into(),
                 1. - b.left / limit,
                 members[index].entry.facts.meter_read().unwrap_or(0),
+                Source::Usage,
                 None,
                 members[index]
                     .entry
@@ -503,6 +519,7 @@ pub(super) fn display(entry: &Entry, members: &[Member], now: u64) -> Value {
                     name.clone(),
                     amount / limit,
                     members[index].entry.facts.meter_read().unwrap_or(0),
+                    Source::Usage,
                     *resets_at,
                     members[index]
                         .entry
@@ -529,7 +546,12 @@ pub(super) fn display(entry: &Entry, members: &[Member], now: u64) -> Value {
         !meters.is_empty(),
         entry.facts.checked.is_some(),
         problem_source.map(|m| m.name.as_str()),
-    );
+    )
+    .filter(|_| {
+        // (A reader with nothing to ask says nothing beside a current reading.)
+        !(entry.facts.problem.as_ref().is_some_and(|p| p.reason == Some(ProblemReason::NoSource))
+            && meters.iter().any(|m| m.state == "fresh"))
+    });
     let updated = meters
         .iter()
         .map(|m| m.read_at)
@@ -876,6 +898,11 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
         } else {
             problem.message.clone()
         })
+    } else if problem.is_some_and(|p| p.reason == Some(ProblemReason::NoSource))
+        && lines.iter().any(|line| !line.stale)
+    {
+        // (Nothing to ask just now, beside a reading that's current: nothing to say yet.)
+        None
     } else if let Some(problem) = problem {
         row["usage"]["status"]["words"]
             .as_str()
@@ -1288,5 +1315,6 @@ pub(super) fn merged_facts(members: &[Member]) -> crate::usage::plan_facts::Fact
         problem,
         partial: false,
         hold_until: None,
+        pool_models: Default::default(),
     }
 }

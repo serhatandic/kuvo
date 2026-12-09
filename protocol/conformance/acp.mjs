@@ -448,7 +448,7 @@ export function agentsOn(home, env) {
 }
 
 /** One resident on the scripted ACP agents. */
-export async function scriptedAcp({ names = ["grok", "agy"], grok = true, agy = true, grokNative = false, released = false } = {}) {
+export async function scriptedAcp({ names = ["grok", "agy"], grok = true, agy = true, grokNative = false, released = false, env: extra = () => ({}) } = {}) {
   const binary = boxBinary();
   const root = scratch();
   const home = path.join(root, "box");
@@ -465,7 +465,7 @@ export async function scriptedAcp({ names = ["grok", "agy"], grok = true, agy = 
   if (grok) seedGrokAuth(grokHome);
   if (agy) seedAgyAuth(home);
   const system = process.platform === "win32" ? path.join(base.SystemRoot, "System32") : "/usr/bin:/bin";
-  const given = { ...base, CODEX_HOME: path.join(base.HOME, ".codex"), GROK_HOME: grokHome, CLAUDE_CONFIG_DIR: path.join(base.HOME, ".claude"), KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_PATH_ONLY: "1", KUVO_SANDBOX: "off", KUVO_ACP_ROOT: base.HOME, PATH: [bin, system].join(path.delimiter) };
+  const given = { ...base, CODEX_HOME: path.join(base.HOME, ".codex"), GROK_HOME: grokHome, CLAUDE_CONFIG_DIR: path.join(base.HOME, ".claude"), KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_PATH_ONLY: "1", KUVO_SANDBOX: "off", KUVO_ACP_ROOT: base.HOME, PATH: [bin, system].join(path.delimiter), ...extra(base.HOME) };
   // (`released`: as a released box's start runs it.)
   const env = released ? releasedStart(home, given) : given;
   write(path.join(home, "folder-version.json"), '{"version":23}\n');

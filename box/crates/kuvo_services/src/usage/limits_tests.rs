@@ -73,6 +73,54 @@ mod notice_and_peer_tests {
         assert_eq!(entry.reset_after("default", stopped, now, true), None);
     }
 
+    /// #5779: Antigravity's windows are its groups', not a model's. agy says which of its models a
+    /// group counts; a model's stop takes its own group's reset, never another's, and a later check
+    /// that found nothing to ask (agy stopped) doesn't hide it.
+    #[test]
+    fn a_models_stop_takes_the_reset_of_the_group_agy_says_counts_it() {
+        use crate::usage::plan_facts::{Facts, Problem, ProblemReason};
+        let stopped = START + MIN;
+        let now = stopped + MIN;
+        let group = |id: &str, name: &str, used: f64, reset: u64| Window {
+            id: id.into(),
+            used,
+            minutes: Some(10080),
+            resets_at: Some(reset),
+            model: None,
+            name: Some(name.into()),
+            amount: None,
+            read: stopped + 30_000,
+            source: Source::Usage,
+        };
+        let gemini = group("gemini-weekly", "Gemini · Weekly", 1.0, now + 3 * 60 * MIN);
+        let others = group("3p-weekly", "Claude and GPT · Weekly", 1.0, now + 9 * 60 * MIN);
+        let mut entry = Entry {
+            account: Account { provider: "antigravity".into(), service: Provider::Antigravity, ..account() },
+            facts: Facts { checked: Some(stopped + 30_000), ..Default::default() },
+            trails: BTreeMap::from([
+                (gemini.limit_key(), Trail::new(gemini.clone()).unwrap()),
+                (others.limit_key(), Trail::new(others.clone()).unwrap()),
+            ]),
+            partial_missing: BTreeSet::new(),
+            window_order: vec![],
+            notices: vec![],
+            refusals: 0,
+            borrowed_until: None,
+        };
+        // (Before agy says which models a group counts, a model's stop has no reset of its own.)
+        assert_eq!(entry.reset_after("gemini-4-neon-high", stopped, now, true), None);
+        entry.facts.pool_models = BTreeMap::from([
+            ("gemini-weekly".into(), vec!["gemini-4-neon-high".into(), "gemini-pro-orchestrator-neon".into()]),
+            ("3p-weekly".into(), vec!["claude-opus-5-5-high".into()]),
+        ]);
+        assert_eq!(entry.reset_after("gemini-4-neon-high", stopped, now, true), gemini.resets_at);
+        assert_eq!(entry.reset_after("claude-opus-5-5-high", stopped, now, true), others.resets_at);
+        assert_eq!(entry.reset_after("gemini-9-unlisted", stopped, now, true), None);
+        entry.facts.problem = Some(Problem::failed(ProblemReason::NoSource, "Antigravity's usage is read only while it runs."));
+        entry.facts.checked = Some(now);
+        assert_eq!(entry.reset_after("gemini-4-neon-high", stopped, now, true), gemini.resets_at);
+    }
+
     #[test]
     pub(super) fn an_early_timer_wake_does_not_consume_the_real_projection_deadline() {
         let mut projected = START;

@@ -255,3 +255,36 @@ async fn a_grok_refusal_pauses_passive_reads_only_until_the_next_read_is_due() {
     assert!(limits.defer_passive(&account, at + every - 1, every));
     assert!(!limits.defer_passive(&account, at + every, every));
 }
+
+/// #5779: which of agy's models each quota window counts, from agy's own answers as agy 1.5.27
+/// gave them on the Mac mini: a group's description names its models, its status lists each
+/// model's label (with its thinking level) and ID. A group naming no model agy lists counts none.
+#[test]
+fn agys_groups_name_the_models_each_window_counts() {
+    use serde_json::json;
+    let summary = json!({"response":{"groups":[
+        {"displayName":"Gemini Models","description":"Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Orchestrator (Neon)",
+         "buckets":[{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.1168623,"resetTime":"2026-12-12T22:23:57Z"},
+                    {"bucketId":"gemini-5h","window":"5h","remainingFraction":1,"resetTime":"2026-12-09T19:17:24Z"}]},
+        {"displayName":"Claude and GPT models","description":"Models within this group: Claude Opus 5.5",
+         "buckets":[{"bucketId":"3p-weekly","window":"weekly","remainingFraction":0.94261146,"resetTime":"2026-12-16T13:46:07Z"}]},
+        {"displayName":"Gemini 4 Argon","description":"Models within this group: Gemini 4 Argon",
+         "buckets":[{"bucketId":"argon-7d","window":"weekly","remainingFraction":1}]},
+        {"displayName":"Unnamed","buckets":[{"bucketId":"other-5h","remainingFraction":1}]}
+    ]}});
+    let config = |label: &str, id: &str| json!({"label":label,"modelId":id,"quotaInfo":{"remainingFraction":0.1168623}});
+    let status = json!({"userStatus":{"cascadeModelConfigData":{"clientModelConfigs":[
+        config("Gemini 4 Neon (High)", "gemini-4-neon-high"), config("Gemini 4 Neon (Low)", "gemini-4-neon-low"),
+        config("Gemini 4 Carbon (Medium)", "gemini-4-carbon-medium"), config("Orchestrator (Neon)", "gemini-pro-orchestrator-neon"),
+        config("Gemini 4 Neonish (High)", "not-in-a-group"), config("Claude Opus 5.5 (High)", "claude-opus-5-5-high"),
+        config("Gemini 4 Argon (High)", "gemini-4-argon-high")
+    ]}}});
+    let pools = super::google::antigravity_pools(&[summary], &status);
+    let gemini = vec!["gemini-4-carbon-medium", "gemini-4-neon-high", "gemini-4-neon-low", "gemini-pro-orchestrator-neon"];
+    assert_eq!(pools["gemini-weekly"], gemini);
+    assert_eq!(pools["gemini-5h"], gemini);
+    assert_eq!(pools["3p-weekly"], vec!["claude-opus-5-5-high"]);
+    assert_eq!(pools["argon-weekly"], vec!["gemini-4-argon-high"]);
+    assert!(!pools.contains_key("other-5h"));
+    assert!(super::google::antigravity_pools(&[json!({"groups":[]})], &status).is_empty());
+}

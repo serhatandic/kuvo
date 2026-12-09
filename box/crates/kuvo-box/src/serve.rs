@@ -431,6 +431,7 @@ pub async fn run(
                 runtime,
                 agents: accounts,
                 limits: Some(limits.clone()),
+                standalone: standalone_plans.clone(),
             }))
             .with_agent_sessions(Arc::new(inventory))
     } else {

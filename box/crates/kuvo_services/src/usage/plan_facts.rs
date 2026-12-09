@@ -1,5 +1,6 @@
 //! Plan facts read from a maker, apart from the accepted time-window trail.
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -206,6 +207,11 @@ pub struct Facts {
     pub next: Option<u64>,
     #[serde(default, rename = "holdUntil", skip_serializing_if = "Option::is_none")]
     pub hold_until: Option<u64>,
+    /// The models each window counts, by window ID, as the agent itself names them where a window
+    /// is a group's rather than a model's (Antigravity's "Gemini Models": its model IDs, as a
+    /// conversation names its model).
+    #[serde(default, rename = "poolModels", skip_serializing_if = "BTreeMap::is_empty")]
+    pub pool_models: BTreeMap<String, Vec<String>>,
 }
 
 impl Facts {
