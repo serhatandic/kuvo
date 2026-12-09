@@ -114,7 +114,9 @@ pub async fn read(ctx: &Context) -> Value {
         ],
     );
     agents["title"] = json!("Coding Agents");
-    let mut groups = vec![group("computer", vec![state, version_row, devices])];
+    let mut computer = group("computer", vec![state, version_row, devices]);
+    computer["title"] = json!("Kuvo");
+    let mut groups = vec![computer];
     // A Mac's box keeps its Mac awake while agents work, unless you turn it off.
     let work = ctx
         .ask(Method::GET, "kuvo/work/settings", None)

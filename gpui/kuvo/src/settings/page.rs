@@ -13,7 +13,8 @@ use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TextRole, TypeSize,
     button::{Button, ButtonSize},
     menu::{Menu, MenuEntry, PopoverMenu},
-    row::{NavRow, SectionHeader},
+    group::{Empty, Heading},
+    row::{ListRow, NavRow, SectionHeader},
     small::{Switch, spinner},
     theme::{APCA_FAINT, APCA_MARK, ensure_minimum_contrast, radius, space},
 };
@@ -130,15 +131,8 @@ impl SettingsView {
         let Some(item) = self.items.get(ix).cloned() else { return div().into_any_element() };
         let body: AnyElement = match item {
             Item::Title(title) => div().debug_selector(|| "settings-title".into()).pt(space::S8).text_ui(TypeSize::Title).medium().text_color(c.text).child(title).into_any_element(),
-            Item::Group { label, words } => div()
-                .pt(space::S6)
-                .pb(space::S2)
-                .flex()
-                .flex_col()
-                .gap(space::S1)
-                .when(!label.is_empty(), |d| d.child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(label)))
-                .when(!words.is_empty(), |d| d.child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words)))
-                .into_any_element(),
+            // Every group's heading (a group never draws without one: `mod.rs`).
+            Item::Group { label, words } => Heading::new(("settings-group", ix), label).selector(format!("settings-group-{ix}")).note(words).into_any_element(),
             Item::Row { row, first, last } => self.row(*row, first, last, cx),
             Item::Keys { row, first, last } => super::keyboard::line(row, first, last, cx),
             Item::Note { key, words, busy: true, .. } => {
@@ -164,18 +158,12 @@ impl SettingsView {
                 .children(busy.then(|| div().pt(px(3.)).child(spinner("settings-reading", IconSize::Nav, c.text_muted))))
                 .child(div().flex_1().min_w_0().child(words))
                 .into_any_element(),
-            Item::Nothing(query) => div().debug_selector(|| "settings-nothing-found".into()).pt(space::S4).text_ui(TypeSize::Body).text_color(c.text_muted).child(format!("No settings match “{query}”.")).into_any_element(),
+            Item::Nothing(query) => div().pt(space::S4).child(Empty::new("settings-nothing-found", format!("No settings match “{query}”.")).then("Try fewer words, or other ones.")).into_any_element(),
             Item::Aside { key, icon, title, words } => div()
-                .debug_selector(move || key.into())
                 .h(px(560.))
                 .flex()
-                .flex_col()
                 .items_center()
-                .justify_center()
-                .gap(space::S3)
-                .child(div().flex().items_center().justify_center().size(px(48.)).rounded(radius::PILL).bg(c.sunken).child(Icon::new(icon).size(IconSize::Card).color(c.icon)))
-                .child(div().text_center().text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
-                .child(div().max_w(px(420.)).text_center().text_ui(TypeSize::Body).text_color(c.text_muted).child(words))
+                .child(Empty::new(key, title).icon(icon).then(words).whole())
                 .into_any_element(),
             Item::Unreached(line) => crate::stale::unreached("settings-unreached", &line, self.fresh_retrying(), cx.listener(|this, _, _, cx| this.try_again(cx)), cx),
             Item::End => div().h(space::S10).into_any_element(),
@@ -193,6 +181,10 @@ impl SettingsView {
             Layout::Beside => {}
         }
         let Row { key, leading, title, detail, tone, why, control, badge, notice, flow, aside, tags, .. } = row;
+        // A list with nothing in it (or nothing that matches): the empty state, as its card's row.
+        if title.is_empty() && matches!(control, Control::None) && matches!(leading, Leading::None) && !detail.is_empty() && notice.is_none() && flow.is_none() {
+            return Empty::new(SharedString::from(key.clone()), detail).selector(key).in_card(first, last).into_any_element();
+        }
         // A folded line: its chevron first, pressed whole to open or fold it.
         let (leading, control, folds) = match control {
             Control::Fold { open, act } => (Leading::None, Control::None, Some((open, act))),
@@ -236,22 +228,10 @@ impl SettingsView {
             Some((open, _)) => Some(Icon::new(if *open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Nav).color(c.icon).into_any_element()),
             None => leading,
         };
-        // A card of rows, each its own item: the card's edge drawn a side at a time, a hairline
-        // between rows.
-        let card = |d: gpui::Stateful<gpui::Div>| {
-            d.w_full()
-                .bg(c.card)
-                .border_color(c.border)
-                .border_l_1()
-                .border_r_1()
-                .when(first, |d| d.rounded_t(radius::POPOVER).border_t_1())
-                .when(last, |d| d.rounded_b(radius::POPOVER).border_b_1())
-                .px(space::S5)
-        };
+        // A list's search, across its card's row.
         if matches!(&control, Control::Field { save: Act::Filter, .. }) {
-            let selector = key.clone();
             let control = self.control(&key, control, cx);
-            return card(div().id(SharedString::from(key)).debug_selector(move || selector)).child(div().py(space::S3).when(!last, |d| d.border_b_1().border_color(c.border)).child(control)).into_any_element();
+            return ListRow::new(SharedString::from(key.clone()), "").selector(key).body(control).compact(true).in_card(first, last).into_any_element();
         }
         let badge = badge.map(|(words, tone)| badge_of(&key, words, tone, cx));
         // What's wrong with it, inside its row as the one notice (its first line what happened,
@@ -262,15 +242,15 @@ impl SettingsView {
             kuvo_ui::Notice::inline(format!("{key}-notice"), tone, what).detail_opt(why)
         });
         let flow = flow.map(|flow| self.flow(&key, flow, cx));
-        // A row that opens a page is pressed whole, its › at the end.
-        let opens = match (&control, &folds) {
-            (Control::Opens(act), _) => Some(act.clone()),
-            (_, Some((_, act))) => Some(act.clone()),
+        // A row that opens a page is pressed whole, its › at the end; a folded line, its chevron first.
+        let presses = match (&control, &folds) {
+            (Control::Opens(act), _) => Some((act.clone(), true)),
+            (_, Some((_, act))) => Some((act.clone(), false)),
             _ => None,
         };
         let control = match control {
-            Control::Opens(_) => Icon::new(IconName::ChevronRight).color(c.icon).into_any_element(),
-            control => self.control(&key, control, cx),
+            Control::Opens(_) | Control::None => None,
+            control => Some(self.control(&key, control, cx)),
         };
         let aside = aside.map(|words| {
             let selector = format!("{key}-aside");
@@ -281,93 +261,78 @@ impl SettingsView {
             let selector = format!("{key}-tags");
             div().debug_selector(move || selector).flex_none().flex().items_center().gap(space::S4).text_ui(TypeSize::Small).text_color(c.text_muted).children(tags)
         });
-        let selector = key.clone();
         let why_selector = format!("{key}-why");
         let needs_you = format!("{key}-needs-you");
-        card(div().id(SharedString::from(key)).debug_selector(move || selector))
-            .when_some(opens, |d, act| d.cursor_pointer().hover(|d| d.bg(c.hover)).on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))))
-            .child(
+        // A row that needs you (a sign-in that ended): the box's line as the one notice inside it;
+        // else its quiet line.
+        let line: Option<AnyElement> = (!detail.is_empty()).then(|| {
+            if tone == Tone::Warning {
+                kuvo_ui::Notice::inline(needs_you, kuvo_ui::Tone::Warning, detail).into_any_element()
+            } else if one_line {
+                let words = SharedString::from(detail.clone());
+                div().id(line_id.clone()).min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis_middle().text_ui(TypeSize::Small).text_color(c.text_muted)
+                    .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx)).child(detail).into_any_element()
+            } else {
+                div().text_ui(TypeSize::Small).text_color(c.text_muted).child(detail).into_any_element()
+            }
+        });
+        let mut drawn = ListRow::new(SharedString::from(key.clone()), title).selector(key).compact(folds.is_some()).in_card(first, last);
+        if let Some(leading) = leading {
+            drawn = drawn.before(leading);
+        }
+        if let Some(badge) = badge {
+            drawn = drawn.title_extra(badge);
+        }
+        if let Some(line) = line {
+            drawn = drawn.line_element(line);
+        }
+        // Why it can't be changed from here, in the box's words: drawn, never hidden.
+        if let Some(why) = why {
+            drawn = drawn.below(
                 div()
+                    .debug_selector(move || why_selector)
+                    .pt(space::S0_5)
                     .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .py(if folds.is_some() { space::S3 } else { space::S4 })
-                    .when(!last, |d| d.border_b_1().border_color(c.border))
-                    .children(leading)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(space::S0_5)
-                            .when(!title.is_empty() || badge.is_some(), |d| {
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(space::S2)
-                                        .min_w_0()
-                                        .child(div().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
-                                        .children(badge),
-                                )
-                            })
-                            // A row that needs you (a sign-in that ended): the box's line as the
-                            // one notice inside it; else its quiet line.
-                            .when(!detail.is_empty(), |d| d.child(if tone == Tone::Warning {
-                                kuvo_ui::Notice::inline(needs_you, kuvo_ui::Tone::Warning, detail).into_any_element()
-                            } else if one_line {
-                                let words = SharedString::from(detail.clone());
-                                div().id(line_id.clone()).min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis_middle().text_ui(TypeSize::Small).text_color(c.text_muted)
-                                    .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx)).child(detail).into_any_element()
-                            } else {
-                                div().text_ui(TypeSize::Small).text_color(c.text_muted).child(detail).into_any_element()
-                            }))
-                            // Why it can't be changed from here, in the box's words: drawn, never hidden.
-                            .children(why.map(|why| {
-                                div()
-                                    .debug_selector(move || why_selector)
-                                    .pt(space::S0_5)
-                                    .flex()
-                                    .items_start()
-                                    .gap(space::S1)
-                                    .text_ui(TypeSize::Small)
-                                    .text_color(c.text_faint)
-                                    .child(div().pt(px(2.)).child(Icon::new(IconName::Info).size(IconSize::Nav).color(c.text_faint)))
-                                    .child(div().flex_1().min_w_0().child(why))
-                            }))
-                            .children(notice)
-                            .children(flow),
-                    )
-                    .children(tags)
-                    .children(aside)
-                    .child(div().flex_none().max_w(px(360.)).child(control)),
-            )
-            .into_any_element()
+                    .items_start()
+                    .gap(space::S1)
+                    .text_ui(TypeSize::Small)
+                    .text_color(c.text_faint)
+                    .child(div().pt(px(2.)).child(Icon::new(IconName::Info).size(IconSize::Nav).color(c.text_faint)))
+                    .child(div().flex_1().min_w_0().child(why)),
+            );
+        }
+        if let Some(notice) = notice {
+            drawn = drawn.below(notice);
+        }
+        if let Some(flow) = flow {
+            drawn = drawn.below(flow);
+        }
+        if let Some(tags) = tags {
+            drawn = drawn.after(tags);
+        }
+        if let Some(aside) = aside {
+            drawn = drawn.after(aside);
+        }
+        if let Some(control) = control {
+            drawn = drawn.after(div().flex_none().max_w(px(360.)).child(control));
+        }
+        drawn = match presses {
+            Some((act, true)) => drawn.opens(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))),
+            Some((act, false)) => drawn.on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))),
+            None => drawn,
+        };
+        drawn.into_any_element()
     }
 
     /// A group's own heading: its title, how many beside it, and its Add… at the end.
     fn heading(&mut self, row: Row, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
         let Row { key, title, aside, control, .. } = row;
         let control = self.control(&key, control, cx);
-        let selector = key.clone();
-        div()
-            .id(SharedString::from(key.clone()))
-            .debug_selector(move || selector)
-            .pt(space::S6)
-            .pb(space::S2)
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
-            .children(aside.map(|count| {
-                let selector = format!("{key}-count");
-                div().debug_selector(move || selector).text_ui(TypeSize::Small).text_color(c.text_muted).child(count)
-            }))
-            .child(div().flex_1())
-            .child(control)
-            .into_any_element()
+        let mut heading = Heading::new(SharedString::from(key.clone()), title).selector(key).end(control);
+        if let Some(count) = aside {
+            heading = heading.count(count);
+        }
+        heading.into_any_element()
     }
 
     /// Over a list's card: its filters on the left, its search on the right.
@@ -391,27 +356,11 @@ impl SettingsView {
             .into_any_element()
     }
 
-    /// A card of its own: its words, then its buttons under them (a list with nothing in it yet).
+    /// A list with nothing in it yet: the empty state, a card of its own, its first steps at its end.
     fn alone(&mut self, row: Row, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
         let Row { key, detail, control, .. } = row;
         let control = self.control(&key, control, cx);
-        let selector = key.clone();
-        div()
-            .id(SharedString::from(key.clone()))
-            .debug_selector(move || selector)
-            .w_full()
-            .p(space::S6)
-            .rounded(radius::POPOVER)
-            .border_1()
-            .border_color(c.border)
-            .bg(c.card)
-            .flex()
-            .flex_col()
-            .gap(space::S4)
-            .child(div().max_w(px(560.)).text_ui(TypeSize::Body).text_color(c.text_muted).child(detail))
-            .child(control)
-            .into_any_element()
+        Empty::new(SharedString::from(key.clone()), detail).selector(key).action(control).in_card(true, true).into_any_element()
     }
 
     /// Buttons, each as the box styles it; one with a menu opens it (Add…'s kinds), each kind with
@@ -420,11 +369,13 @@ impl SettingsView {
         let this = cx.entity().downgrade();
         let buttons: Vec<AnyElement> = steps.into_iter().map(|step| {
             let id = SharedString::from(format!("{key}-{}", step.label.to_lowercase().replace([' ', '…'], "-").trim_end_matches('-')));
-            let button = Button::new(id.clone(), step.label);
+            let leads = step.act.as_ref().map_or(kuvo_ui::Leads::Here, Act::leads);
+            let button = Button::new(id.clone(), step.label).size(ButtonSize::Row).leads(leads);
             let button = match step.style {
                 Style::Primary => button.primary(),
                 Style::Quiet => button.ghost().quiet(),
-                Style::Normal => button,
+                Style::Removal => button.removal(),
+                Style::Normal => button.outlined(),
             };
             if step.picks.is_empty() {
                 return match step.act {
@@ -579,22 +530,25 @@ impl SettingsView {
                             .bg(c.card)
                             .child(div().flex_1().min_w_0().child(field)),
                     )
-                    .child(Button::new(go, title).size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))))
+                    .child(Button::new(go, title).size(ButtonSize::Row).outlined().on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))))
             }))
             .when(!buttons.is_empty(), |d| d.child(div().flex().flex_wrap().gap(space::S2).children(buttons)))
             .into_any_element()
     }
 
+    /// A row's buttons, the one row button each: outlined, red-tinted for one that takes
+    /// something away (what asks first is its confirmation, whose button is the strong red), a ›
+    /// or ↗ for where it leads.
     fn buttons(&mut self, key: &str, buttons: Vec<Push>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         buttons
             .into_iter()
             .map(|push| {
                 let id = SharedString::from(format!("{key}-{}", push.label.to_lowercase().replace([' ', '…'], "-").trim_end_matches('-')));
-                // (One that takes something away is drawn as the rest: what asks first is the
-                // confirm, whose button is the destructive one.)
                 // (A Copy just used says so, with a check, for two seconds; its id stays.)
                 let copied = matches!(&push.act, Some(Act::Copy(text)) if self.copied.as_ref().is_some_and(|(copied, _)| copied == text));
-                let button = if copied { Button::new(id, "Copied").icon(IconName::Check) } else { Button::new(id, push.label) }.size(ButtonSize::Small);
+                let leads = push.leads();
+                let button = if copied { Button::new(id, "Copied").icon(IconName::Check) } else { Button::new(id, push.label).leads(leads) }.size(ButtonSize::Row);
+                let button = if push.removes { button.removal() } else { button.outlined() };
                 match push.act {
                     Some(act) => button.on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))).into_any_element(),
                     None => button.disabled(true).into_any_element(),
@@ -684,7 +638,8 @@ impl SettingsView {
                     cx,
                 )
             }
-            Control::Buttons(buttons) => div().flex().gap(space::S2).children(self.buttons(key, buttons, cx)).into_any_element(),
+            // (More than fit beside the row's words go on under each other, from its end.)
+            Control::Buttons(buttons) => div().flex().flex_wrap().justify_end().gap(space::S2).children(self.buttons(key, buttons, cx)).into_any_element(),
             Control::Field { more, lines, unit, save, browse, picks, busy, .. } => {
                 let field = self.field(key).cloned();
                 let leave = field.as_ref().map(|field| field.focus_handle(cx));
@@ -873,7 +828,7 @@ impl SettingsView {
                 let menu = (!menu.is_empty()).then(|| self.control(key, Control::Menu { shown: None, choices: menu.into_iter().map(|push| (push.label, None, None, push.act, false)).collect() }, cx));
                 let switch = switch.map(|(on, act)| self.control(key, Control::Switch { on, act }, cx));
                 let busy = busy.map(|words| self.control(key, Control::Busy(words), cx));
-                div().flex().items_center().gap(space::S2).children(busy).children(self.buttons(key, buttons, cx)).children(menu).children(switch).into_any_element()
+                div().flex().flex_wrap().justify_end().items_center().gap(space::S2).children(busy).children(self.buttons(key, buttons, cx)).children(menu).children(switch).into_any_element()
             }
         }
     }
@@ -956,15 +911,11 @@ fn parts_drawn(key: &str, parts: &[Part], open: bool, expand: Act, cx: &mut Cont
             .child("Breakdown")
             .on_click(cx.listener(move |this, _, _, cx| this.act(expand.clone(), cx)));
         let list = open.then(|| {
-            div()
+            kuvo_ui::row::card_piece(true, true, cx)
                 .debug_selector({ let key = key.to_owned(); move || format!("{key}-breakdown-list") })
                 .mt(space::S1)
                 .flex()
                 .flex_col()
-                .rounded(radius::POPOVER)
-                .border_1()
-                .border_color(c.border)
-                .bg(c.card)
                 .px(space::S5)
                 .children(made_of.iter().flat_map(|part| {
                     let heading = div().pt(space::S3).pb(space::S1).text_ui(TypeSize::Small).medium().text_color(c.text).child(part.title.clone()).into_any_element();

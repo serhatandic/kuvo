@@ -1,4 +1,8 @@
-//! Buttons: primary, secondary and ghost, in a rounded or pill shape, and icon-only buttons.
+//! Buttons: primary, secondary, outlined and ghost, in a rounded or pill shape, and icon-only
+//! buttons. The one button for a row's end is [`ButtonSize::Row`] and [`ButtonStyle::Outlined`]
+//! ([`ButtonStyle::Removal`] for one that takes something away), with a › after its words when it
+//! opens a page under this one and a ↗ when it goes somewhere else ([`Button::opens`],
+//! [`Button::away`]).
 //!
 //! Every button shows a wash under the pointer, a deeper one while pressed, and fades when
 //! disabled. Buttons are tab stops: a keyboard focus draws the accent ring, and Return or
@@ -22,9 +26,15 @@ use crate::{
 pub enum ButtonStyle {
     /// The one thing to do here: filled, inverted from the surface.
     Primary,
-    /// A real choice that isn't the main one: outlined.
+    /// A real choice that isn't the main one: outlined, on the surface's fill.
     #[default]
     Secondary,
+    /// A row's action: outlined and clear at rest, filled under the pointer. Off, only its words
+    /// and edge fade.
+    Outlined,
+    /// A row's action that takes something away: red words and a red-tinted edge and wash. The
+    /// strong red is its confirmation's ([`ButtonStyle::Destructive`]).
+    Removal,
     /// Quiet actions in toolbars and rows: no fill until the pointer is over it.
     Ghost,
     /// Filled with the accent, for the one action that sends something (the composer's send).
@@ -35,8 +45,10 @@ pub enum ButtonStyle {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonSize {
-    /// 24 px tall: inside rows and dense toolbars.
+    /// 24 px tall: dense toolbars and inline marks.
     Small,
+    /// 28 px tall, its words at the body's size: at a row's end.
+    Row,
     /// 32 px tall: most buttons.
     #[default]
     Medium,
@@ -48,6 +60,7 @@ impl ButtonSize {
     pub fn height(self) -> Pixels {
         match self {
             Self::Small => px(24.),
+            Self::Row => px(28.),
             Self::Medium => px(32.),
             Self::Large => px(40.),
         }
@@ -56,6 +69,7 @@ impl ButtonSize {
     fn padding(self, pill: bool) -> Pixels {
         let base = match self {
             Self::Small => space::S2,
+            Self::Row => px(10.),
             Self::Medium => space::S3,
             Self::Large => space::S5,
         };
@@ -65,10 +79,23 @@ impl ButtonSize {
     fn type_size(self) -> TypeSize {
         match self {
             Self::Small => TypeSize::Caption,
+            Self::Row => TypeSize::Body,
             Self::Medium => TypeSize::Small,
             Self::Large => TypeSize::Body,
         }
     }
+}
+
+/// Where a button leads, said by a mark after its words.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Leads {
+    /// It does its thing here.
+    #[default]
+    Here,
+    /// It opens a page under this one: ›.
+    Opens,
+    /// It goes somewhere else (another view, the browser, another app): ↗.
+    Away,
 }
 
 /// A state a button can be shown in without the pointer, so the gallery and tests can show
@@ -89,6 +116,7 @@ pub struct Button {
     label: Option<SharedString>,
     icon: Option<IconName>,
     icon_after: Option<IconName>,
+    leads: Leads,
     shortcut: Option<SharedString>,
     style: ButtonStyle,
     size: ButtonSize,
@@ -121,6 +149,7 @@ impl Button {
             label: Some(label.into()),
             icon: None,
             icon_after: None,
+            leads: Leads::Here,
             shortcut: None,
             style: ButtonStyle::default(),
             size: ButtonSize::default(),
@@ -165,6 +194,31 @@ impl Button {
 
     pub fn ghost(self) -> Self {
         self.style(ButtonStyle::Ghost)
+    }
+
+    pub fn outlined(self) -> Self {
+        self.style(ButtonStyle::Outlined)
+    }
+
+    pub fn removal(self) -> Self {
+        self.style(ButtonStyle::Removal)
+    }
+
+    /// It opens a page under this one: a › after its words.
+    pub fn opens(mut self) -> Self {
+        self.leads = Leads::Opens;
+        self
+    }
+
+    /// It goes somewhere else: a ↗ after its words.
+    pub fn away(mut self) -> Self {
+        self.leads = Leads::Away;
+        self
+    }
+
+    pub fn leads(mut self, leads: Leads) -> Self {
+        self.leads = leads;
+        self
     }
 
     pub fn destructive(self) -> Self {
@@ -324,6 +378,23 @@ impl RenderOnce for Button {
                 text: c.text,
                 border: Some(c.border_strong),
             },
+            ButtonStyle::Outlined => Look {
+                fill: self.selected.then_some(c.selected),
+                hover: c.hover,
+                pressed: c.pressed,
+                text: c.text,
+                border: Some(c.border_strong),
+            },
+            ButtonStyle::Removal => {
+                let dark = theme.appearance == crate::Appearance::Dark;
+                Look {
+                    fill: None,
+                    hover: c.danger.opacity(if dark { 0.14 } else { 0.07 }),
+                    pressed: c.danger.opacity(if dark { 0.22 } else { 0.13 }),
+                    text: c.danger,
+                    border: Some(c.danger.opacity(if dark { 0.55 } else { 0.42 })),
+                }
+            }
             ButtonStyle::Ghost => Look {
                 fill: self.selected.then_some(c.selected),
                 hover: c.hover,
@@ -332,7 +403,10 @@ impl RenderOnce for Button {
                 border: None,
             },
         };
-        let washes = matches!(self.style, ButtonStyle::Secondary | ButtonStyle::Ghost);
+        let washes = matches!(self.style, ButtonStyle::Secondary | ButtonStyle::Outlined | ButtonStyle::Removal | ButtonStyle::Ghost);
+        // (An outlined one that's off fades only its words and edge, never the whole of it.)
+        let soft_off = self.disabled && matches!(self.style, ButtonStyle::Outlined | ButtonStyle::Removal);
+        let look = if soft_off { Look { text: c.text_faint, border: Some(c.border), ..look } } else { look };
         let height = self.size.height();
         let rounding = if self.pill { radius::PILL } else { radius::NAV };
         let ring = c.focus_ring;
@@ -351,6 +425,16 @@ impl RenderOnce for Button {
             ButtonStyle::Ghost => c.icon,
             _ => look.text,
         });
+        // Where it leads, quieter than its words (a removal's and an off one's in their colour).
+        let mark_color = match self.style {
+            ButtonStyle::Outlined | ButtonStyle::Secondary | ButtonStyle::Ghost if !soft_off => c.text_muted,
+            _ => look.text,
+        };
+        let mark = match self.leads {
+            Leads::Here => None,
+            Leads::Opens => Some(IconName::ChevronRight),
+            Leads::Away => Some(IconName::External),
+        };
         let disabled = self.disabled;
 
         // Found by its id in tests (`debug_bounds`).
@@ -375,6 +459,10 @@ impl RenderOnce for Button {
             button = button.w(height);
         } else {
             button = button.px(self.size.padding(self.pill));
+            // (A mark after the words sits a little closer to the edge, as the words' own space.)
+            if mark.is_some() {
+                button = button.pr(self.size.padding(self.pill) - px(3.));
+            }
         }
         if self.full_width {
             button = button.w_full();
@@ -397,7 +485,9 @@ impl RenderOnce for Button {
         let hover_fill = if washes { look.fill.map_or(look.hover, |f| blend(f, look.hover)) } else { look.hover };
 
         let filled = look.fill.is_some();
-        if disabled {
+        if soft_off {
+            button = button.cursor_default();
+        } else if disabled {
             button = button.opacity(0.4).cursor_default();
         } else if self.loading {
             button = button.cursor_default();
@@ -449,6 +539,7 @@ impl RenderOnce for Button {
                 }
             }))
             .children(self.icon_after.map(|i| Icon::new(i).size(size).color(icon_color)))
+            .children(mark.map(|i| Icon::new(i).size(IconSize::Nav).color(mark_color)))
             .children(self.shortcut.map(|keys| keycap(keys, keycap_border, if disabled { faint } else { icon_color }).into_any_element()))
     }
 }

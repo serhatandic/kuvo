@@ -13,7 +13,7 @@ fn unit(bytes: u64) -> Value {
     json!({"name":unit.name,"factor":unit.factor,"decimals":unit.decimals,"rounding":unit.rounding})
 }
 
-/// Where the age Clean Up Old Sessions goes by is kept, and the ages it offers, in days.
+/// Where the age Clean Up's old sessions go by is kept, and the ages it offers, in days.
 const CLEAN_UP: &str = "box/clean-up.json";
 const AGES: [(u64, &str); 3] = [(30, "30 days"), (90, "90 days"), (365, "A year")];
 const DAY_MS: u64 = 86_400_000;
@@ -153,7 +153,7 @@ pub async fn read(ctx: &Context) -> Value {
             let words = sessions_words(old.len());
             let mut row = json!({"id":"old-sessions","title":if old.is_empty() { format!("No sessions older than {since}") } else { format!("{words} not used in {since}") },
                 "line":"Pinned sessions, bots’ sessions and ones at work always stay.","kind":"actions","value":old,
-                "actions":[{"id":"clean-up","title":"Clean Up Old Sessions…","style":"destructive","can":true,
+                "actions":[{"id":"clean-up","title":"Delete…","style":"destructive","can":true,
                     "confirm":{"title":format!("Delete {words} not used in {since}?"),"body":format!("Their conversations, wake-ups and watches go from {where_}, for good. Pinned sessions, bots’ sessions, ones at work and the files in your projects stay."),"button":"Delete"}}]});
             if old.is_empty() {
                 row["actions"][0]["can"] = json!({"why":format!("None older than {since}.")});
@@ -164,15 +164,17 @@ pub async fn read(ctx: &Context) -> Value {
     }
     let logs: u64 = super::sizes::log_files(&ctx.settings.home).iter().map(|(_, bytes)| bytes).sum();
     clean.push(json!({"id":"logs","title":"Logs","line":if logs == 0 { "None now.".to_owned() } else { format!("{} now. What Kuvo and its engine write down as they run, to find what went wrong.", file_size(logs)) },"kind":"actions","value":logs,
-        "actions":[{"id":"delete","title":"Delete Logs…","style":"destructive","can":if logs > 0 {json!(true)} else {json!({"why":"None now."})},
+        "actions":[{"id":"delete","title":"Delete…","style":"destructive","can":if logs > 0 {json!(true)} else {json!({"why":"None now."})},
             "confirm":{"title":format!("Delete Kuvo’s logs on {where_}?"),"body":"Logs being written start again from nothing. Your sessions, settings and files stay.","button":"Delete Logs"}}]}));
     let mut cleaning = group("clean-up", clean);
     cleaning["title"] = json!("Clean Up");
     groups.push(cleaning);
-    groups.push(group("manage",vec![
+    let mut manage = group("manage",vec![
         json!({"id":"manage-worktrees","title":"Worktrees","line":"Sessions’ own copies of a project, and where they go.","kind":"open","section":"worktrees"}),
         json!({"id":"manage-archived","title":"Archived Sessions","line":"Bring sessions back, or delete them for good.","kind":"open","section":"archived"}),
-    ]));
+    ]);
+    manage["title"] = json!("Manage");
+    groups.push(manage);
     let mut page = page("storage", "Storage", groups);
     if !notes.is_empty() {
         page["notes"] = json!(notes);

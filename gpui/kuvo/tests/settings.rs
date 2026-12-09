@@ -3129,7 +3129,7 @@ fn stop_kuvo_here_says_what_stops_and_what_stays_first(cx: &mut TestAppContext) 
     assert_eq!(stand_in.seen_at("POST", "kuvo/settings/computer/state/stop").len(), 1);
 }
 
-/// A computer's Advanced tab, as its box describes it: Copy Diagnostics puts the box's words on
+/// A computer's Advanced tab, as its box describes it: Diagnostics' Copy puts the box's words on
 /// the clipboard and sends nothing; Reset to Defaults asks first. A section is drawn on the tab
 /// its box names, over this app's own table; one naming a tab this app hasn't, on Advanced.
 #[gpui::test]
@@ -3148,13 +3148,36 @@ fn advanced_copies_diagnostics_and_a_section_goes_on_the_tab_its_box_names(cx: &
     click(cx, "settings-tab-advanced");
     assert!(shown(cx, "row-from-tomorrow") && shown(cx, "row-logs-folder") && shown(cx, "row-reset"));
     assert!(!shown(cx, "row-settings-file"), "Kuvo's settings aren't a file to edit (#5211)");
-    click(cx, "row-diagnostics-copy-diagnostics");
+    click(cx, "row-diagnostics-copy");
     let copied = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
     assert!(copied.starts_with("Kuvo Code 1.4.0\n"), "{copied}");
     assert!(stand_in.seen_at("POST", "kuvo/settings/advanced/diagnostics/copy").is_empty());
 }
 
-/// Copy Diagnostics says Copied, with a check, for two seconds after each click (as a message's
+/// A group's rows are never drawn without a heading: one a box sends without its own (an older
+/// box's) belongs under the heading before it, in that group's card, with no gap where a heading
+/// would be.
+#[gpui::test]
+fn a_group_without_a_heading_is_drawn_under_the_one_before_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let row = |id: &str| json!({ "id": id, "title": id, "kind": "status", "value": "Kept" });
+    stand_in.add_settings_section(
+        json!({ "id": "tomorrow", "title": "Tomorrow", "group": "System", "icon": "sparkle", "line": "", "keywords": [], "tab": "advanced" }),
+        json!({ "id": "tomorrow", "title": "Tomorrow", "groups": [
+            { "id": "titled", "title": "Titled", "rows": [row("titled-row")] },
+            { "id": "untitled", "rows": [row("untitled-row")] },
+        ] }),
+    );
+    let (_workspace, cx) = open(cx, stand_in);
+    click(cx, "rail-settings");
+    click(cx, "settings-computer-here");
+    click(cx, "settings-tab-advanced");
+    let titled = bounds(cx, "row-titled-row").expect("the titled group's row");
+    let untitled = bounds(cx, "row-untitled-row").expect("the untitled group's row");
+    assert_eq!(untitled.origin.y, titled.origin.y + titled.size.height, "in the same card, right under it");
+}
+
+/// Diagnostics' Copy says Copied, with a check, for two seconds after each click (as a message's
 /// Copy does), and stays the same button to click again meanwhile.
 #[gpui::test]
 fn copy_diagnostics_says_copied_for_two_seconds(cx: &mut TestAppContext) {
@@ -3165,21 +3188,21 @@ fn copy_diagnostics_says_copied_for_two_seconds(cx: &mut TestAppContext) {
     click(cx, "settings-tab-advanced");
     let view = settings(&workspace, cx);
     let copied = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.copied().map(str::to_owned));
-    let width = |cx: &mut VisualTestContext| bounds(cx, "row-diagnostics-copy-diagnostics").expect("the button").size.width;
+    let width = |cx: &mut VisualTestContext| bounds(cx, "row-diagnostics-copy").expect("the button").size.width;
     let at_rest = width(cx);
     assert_eq!(copied(cx), None);
-    click(cx, "row-diagnostics-copy-diagnostics");
+    click(cx, "row-diagnostics-copy");
     assert_eq!(copied(cx).as_deref(), Some(kuvo::stand_in::settings::DIAGNOSTICS));
-    assert!(width(cx) < at_rest, "drawn as Copied, narrower than Copy Diagnostics");
+    assert_ne!(width(cx), at_rest, "drawn as Copied, with its check");
     cx.executor().advance_clock(std::time::Duration::from_millis(1500));
-    click(cx, "row-diagnostics-copy-diagnostics");
+    click(cx, "row-diagnostics-copy");
     cx.executor().advance_clock(std::time::Duration::from_millis(1000));
     cx.run_until_parked();
     assert!(copied(cx).is_some(), "a second click starts its two seconds again");
     cx.executor().advance_clock(std::time::Duration::from_millis(1100));
     cx.run_until_parked();
-    assert_eq!(copied(cx), None, "back to Copy Diagnostics");
-    assert_eq!(width(cx), at_rest, "drawn as Copy Diagnostics again");
+    assert_eq!(copied(cx), None, "back to Copy");
+    assert_eq!(width(cx), at_rest, "drawn as Copy again");
 }
 
 /// Git as the box describes it: no Save buttons; a field is saved as it's left (or on Return),

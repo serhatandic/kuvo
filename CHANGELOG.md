@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Settings' buttons are larger and easier to read, and say where they lead: › opens a page under this one, ↗ goes somewhere else. One that removes something is red, and one that can't be used fades only its words and outline. The labels are shorter where the row already names the thing ("Delete…", "Remove…", "Remove Kuvo…", "Copy"). Every card in Settings now sits under a heading, and an empty list says so in its own row.
 - Antigravity runs only on Google's agy now. An Antigravity account still on Google's earlier agent is signed out at this update, and Kuvo removes its copy of that agent; sign in again in Settings › Accounts (Kuvo installs agy there if it's missing). Its conversations go on with agy at your next message. Your own Antigravity app and `~/.gemini` aren't touched.
 - Choose a Folder… has New Folder…: type a name and the folder is made on that computer, in the folder shown, and opened, ready to choose. A name that's already there, or one with / in it, says why right under it.
 - A Claude Code reply is no longer followed by a grey "Claude Code carried on by itself." line. A subagent it left running asking to use a tool after the reply was taken for a new turn of its own, which then sat open and said nothing. A turn an agent really does begin by itself (after a command it left running ends, say) now shows its reply like any other, with no line before it.

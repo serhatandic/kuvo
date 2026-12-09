@@ -13,7 +13,9 @@ of those here. All paths are in `gpui/kuvo/src`.
    `~/.kuvo-code/desktop/settings.json`. A page that can't be read is its defaults; unknown keys are
    kept as they were.
 3. **The rows**: `rows::yours`, a `"<id>" => ...` arm returning `Block`s. Use the row kinds
-   (`Control::Switch`, `Menu`, `Buttons`, `Field`…), never hand-drawn elements. A switch:
+   (`Control::Switch`, `Menu`, `Buttons`, `Field`…), never hand-drawn elements: Settings draws
+   them with `kuvo_ui`'s shared pieces (`ListRow`, `Heading`, `Empty`, and the row's `Button`
+   at `ButtonSize::Row`). Every group (`Block::Group`) has its heading. A switch:
    `yours_switch(now.x, Change::X)`. A menu: `Act::Yours(Change::…)` per choice. Something only the
    system opens: `Act::Open(url)`. What the page needs beyond your settings (a list read from the
    system) goes in `YoursFacts`, filled by `SettingsView`, with a `set_…` for tests and shots.

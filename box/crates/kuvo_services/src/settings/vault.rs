@@ -1146,17 +1146,21 @@ pub async fn read(ctx: &Context) -> Value {
     }
     notes.push(json!({"words":kept_words(state,&computer),"tone":"quiet"}));
     if state.made {
-        groups.push(group("pause", vec![
+        let mut pause = group("pause", vec![
             json!({"id":"pause","title":"Pause Agents’ Use","line":"Stops bots from using the Vault. Computers that are away stop when they reconnect.","kind":"switch","value":state.paused,"can":true}),
-        ]));
+        ]);
+        pause["title"] = json!("Agents’ Use");
+        groups.push(pause);
         // Backup: only from the app on this computer, where the file is saved and opened.
         if local_caller && count > 0 {
             let last = known.last_backup.and_then(|at| jiff::Timestamp::from_millisecond(at).ok())
                 .map_or_else(|| "No backup yet".to_owned(), |at| format!("Last backup: {}", day_words(at.to_zoned(zone.clone()), &now)));
-            groups.push(group("backup", vec![json!({"id":"backup","title":"Backup","line":last,"kind":"actions","actions":[
+            let mut backup = group("backup", vec![json!({"id":"backup","title":"Backup","line":last,"kind":"actions","actions":[
                 {"id":"restore","title":"Restore…","sheet":"vault-restore"},
                 {"id":"backup","title":"Back Up…","sheet":"vault-backup"},
-            ]})]));
+            ]})]);
+            backup["title"] = json!("Backup");
+            groups.push(backup);
         }
         let items=known.activity.iter().map(|entry|{
             let mut entry=entry.clone();if entry.get("botName").is_none()&&let Some(bot)=known.bots.iter().find(|b|entry["bot"]==b.id){entry["botName"]=json!(bot.name);}

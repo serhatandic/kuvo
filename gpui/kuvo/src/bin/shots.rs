@@ -26,6 +26,10 @@ use kuvo_box::accounts::Side;
 use kuvo_box::BoxClient;
 use kuvo_ui::{Appearance, Assets, Theme};
 
+/// Drafts of the pieces shared across the app (`pieces-*`).
+#[path = "shots/pieces.rs"]
+mod pieces;
+
 /// The moment the stand-in's sessions are seen at, so the times read the same in every shot.
 const NOW: f64 = 1_794_650_000_000.0;
 
@@ -1068,7 +1072,7 @@ const SCREENS: &[Screen] = &[
     // New Folder… in the folder chooser (Worktree folder), the name being typed in place.
     Screen { slug: "settings-row-folder-new", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings_folder_new) },
     Screen { slug: "settings1129-this-mac-browser", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_browser) },
-    Screen { slug: "settings1129-this-mac-vault", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_vault) },
+    Screen { slug: "settings1129-this-mac-vault", width: 1280., height: 2700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_vault) },
     Screen { slug: "settings1129-this-mac-storage", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
     Screen { slug: "settings1129-this-mac-advanced", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_advanced) },
     Screen { slug: "settings1205-advanced-copied", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1205_advanced_copied) },
@@ -7291,6 +7295,7 @@ fn main() -> anyhow::Result<()> {
     launch_shots(&mut cx, &only, &out)?;
     home_shots(&mut cx, &only, &out)?;
     dots_shots(&mut cx, &only, &out)?;
+    pieces::shots(&mut cx, &only, &out)?;
     group_faces_shots(&mut cx, &only, &out)
 }
 

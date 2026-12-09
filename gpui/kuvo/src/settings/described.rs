@@ -108,6 +108,7 @@ fn step(described: &Described, action: &Action, drawing: &Drawing) -> Step {
     let style = match action.style.as_deref() {
         Some("primary") => Style::Primary,
         Some("quiet") => Style::Quiet,
+        Some("destructive") => Style::Removal,
         _ => Style::Normal,
     };
     let picks = action.menu.iter().map(|each| MenuPick { label: each.title.clone(), icon: each.icon.as_deref().map(super::rows::icon_named), act: push(described, each, drawing).act, divider: each.divider }).collect::<Vec<_>>();
@@ -468,7 +469,7 @@ fn push(described: &Described, action: &Action, drawing: &Drawing) -> Push {
             None => Act::Do { at: At::of(drawing.section, described), action: action.id.clone(), confirm: action.confirm.clone(), asked: false },
         }),
     };
-    Push { label: action.title.clone(), act }
+    Push { label: action.title.clone(), act, removes: action.style.as_deref() == Some("destructive") }
 }
 
 fn shown_value(row: &Described) -> String {

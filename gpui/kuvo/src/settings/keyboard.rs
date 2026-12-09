@@ -2,8 +2,8 @@
 //! group, each shortcut a row with its keys as caps in a right-aligned column.
 //!
 //! The shortcuts can't be changed in the app (there is no user keymap), so nothing here offers to.
-use gpui::{AnyElement, App, InteractiveElement, IntoElement, ParentElement, Styled, div, prelude::FluentBuilder as _, px};
-use kuvo_ui::{ActiveTheme, StyledType, TypeSize, theme::{radius, space}};
+use gpui::{AnyElement, App, IntoElement, ParentElement, SharedString, Styled, div, px};
+use kuvo_ui::{ActiveTheme, StyledType, TypeSize, theme::space};
 
 use super::shortcuts::Shortcut;
 
@@ -161,38 +161,12 @@ pub fn groups(shortcuts: &[Shortcut], query: &str) -> Vec<KeyGroup> {
 pub fn line(row: KeyRow, first: bool, last: bool, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
     let KeyRow { key, title, place, keys, .. } = row;
-    // (The card's edge drawn a side at a time, as Settings' other rows do.)
-    div()
-        .debug_selector(move || key)
-        .w_full()
-        .bg(c.card)
-        .border_color(c.border)
-        .border_l_1()
-        .border_r_1()
-        .when(first, |d| d.rounded_t(radius::POPOVER).border_t_1())
-        .when(last, |d| d.rounded_b(radius::POPOVER).border_b_1())
-        .px(space::S5)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(space::S3)
-                .min_h(px(44.))
-                .py(space::S2)
-                .when(!last, |d| d.border_b_1().border_color(c.border))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_baseline()
-                        .gap(space::S2)
-                        .child(div().min_w_0().truncate().text_ui(TypeSize::Body).text_color(c.text).child(title))
-                        .when_some(place, |d, place| d.child(div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_faint).child(place))),
-                )
-                .child(caps(keys, cx)),
-        )
-        .into_any_element()
+    // One of its group card's rows, as every list's row is drawn: what it does (and where), then its keys.
+    let mut line = kuvo_ui::ListRow::new(SharedString::from(key.clone()), title).selector(key).compact(true).in_card(first, last).after(caps(keys, cx));
+    if let Some(place) = place {
+        line = line.title_extra(div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_faint).child(place));
+    }
+    line.into_any_element()
 }
 
 /// A row's keys: each keystroke's caps, with "or", "/" or "…" between.
