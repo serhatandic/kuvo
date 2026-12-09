@@ -1175,8 +1175,12 @@ fn models_file(profile: &Path) -> PathBuf {
 /// A held process of Google's earlier agent: an Antigravity holder that doesn't say it runs
 /// `agy` (the earlier agent's said its release, or nothing). Never taken up again.
 pub(super) fn earlier_holder(record: &crate::hold::Record) -> bool {
-    let meta = |key: &str| record.meta.get(key).and_then(Value::as_str);
-    meta("kind") == Some(AgentKind::Antigravity.name()) && meta("version") != Some(VERSION)
+    earlier_meta(&record.meta)
+}
+
+fn earlier_meta(meta: &Metadata) -> bool {
+    let text = |key: &str| meta.get(key).and_then(Value::as_str);
+    text("kind") == Some(AgentKind::Antigravity.name()) && text("version") != Some(VERSION)
 }
 
 /// Google's earlier agent goes, as a resident starts (a second time finds nothing): what it still
@@ -1214,16 +1218,22 @@ pub async fn retire_earlier_agent(home: &Home) {
     }
 }
 
+/// (What can't go now, as a file the agent just asked to stop still has open, goes as the next
+/// resident starts: nothing here is read any more meanwhile.)
 fn retire(root: &Path, profiles: &[PathBuf]) -> io::Result<()> {
     for profile in profiles {
         let token = acp_folder(profile).join("acp_token.json");
         if sign_in_file(profile).exists() || !token.exists() {
             continue;
         }
-        std::fs::remove_file(&token)?;
-        match std::fs::remove_file(models_file(profile)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
+        let signed_out = std::fs::remove_file(&token).and_then(|()| {
+            match std::fs::remove_file(models_file(profile)) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            }
+        });
+        if let Err(error) = signed_out {
+            eprintln!("{} isn't signed out yet: {error}", profile.display());
         }
     }
     let release = |name: &str| {
@@ -1245,7 +1255,11 @@ fn retire(root: &Path, profiles: &[PathBuf]) -> io::Result<()> {
     };
     for entry in entries {
         let entry = entry?;
-        let is_release = entry.file_name().to_str().is_some_and(release);
+        // (A release, or one an earlier box was still downloading.)
+        let is_release = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| release(name) || name.starts_with(".install-"));
         if is_release && entry.file_type()?.is_dir() {
             // (One still running where files can't go while it does, on Windows, goes next time.)
             if let Err(error) = std::fs::remove_dir_all(entry.path()) {
@@ -1273,7 +1287,9 @@ mod tests {
         std::fs::write(sign_in_file(&agy), r#"{"id":"agy_1"}"#).unwrap();
         std::fs::create_dir_all(root.join("1.3.0")).unwrap();
         std::fs::write(root.join("1.3.0/program"), "").unwrap();
+        std::fs::create_dir_all(root.join(".install-att_1")).unwrap();
         retire(root, &[earlier.clone(), agy.clone()]).unwrap();
+        assert!(!root.join(".install-att_1").exists());
         assert!(!acp_folder(&earlier).join("acp_token.json").exists());
         assert!(!models_file(&earlier).exists());
         assert!(!root.join("1.3.0").exists());
@@ -1281,6 +1297,18 @@ mod tests {
         assert!(acp_folder(&agy).join("acp_token.json").exists() && models_file(&agy).exists());
         assert!(root.join("accounts").exists() && earlier.exists());
         retire(root, &[earlier]).unwrap();
+    }
+
+    #[test]
+    fn only_a_held_antigravity_that_isnt_agy_is_the_earlier_agents() {
+        let meta = |value: Value| value.as_object().cloned().unwrap();
+        assert!(!earlier_meta(&meta(json!({"kind": "antigravity", "version": "agy"}))));
+        assert!(earlier_meta(&meta(json!({"kind": "antigravity", "version": "1.3.0"}))));
+        assert!(earlier_meta(&meta(json!({"kind": "antigravity"}))));
+        assert!(!earlier_meta(&meta(json!({"kind": "grok"}))));
+        assert!(!earlier_meta(&meta(json!({}))));
+        // What a held `agy` records is what it's recognised by.
+        assert_eq!(Antigravity::new(Home::new(std::env::temp_dir()).unwrap(), "antigravity".into(), None, PathBuf::new(), None).version().as_deref(), Some(VERSION));
     }
 
     #[test]
