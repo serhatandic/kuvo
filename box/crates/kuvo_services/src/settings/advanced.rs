@@ -60,14 +60,14 @@ pub async fn read(ctx: &Context) -> Value {
         _ => json!({"id": id, "title": words, "can": {"why": format!("Open it on {title} itself.")}}),
     };
     let logs = ctx.settings.home.join("run");
-    let mut files = group("files", vec![
+    // (The logs folder is what to look in when something's wrong: in that card, not one of its own.)
+    let mut diagnosis = group("diagnostics", vec![
+        json!({"id": "diagnostics", "title": "Diagnostics",
+            "line": "Versions and what runs here, to send with a problem you report. Never your names, files or sessions.", "kind": "actions",
+            "actions": [{"id": "copy", "title": "Copy", "copies": diagnostics(ctx).await}]}),
         json!({"id": "logs-folder", "title": "Logs", "line": crate::config::shown_root(&logs), "kind": "actions",
             "actions": [opens("show", "Show Logs", &logs)]}),
     ]);
-    files["title"] = json!("Files");
-    let mut diagnosis = group("diagnostics", vec![json!({"id": "diagnostics", "title": "Diagnostics",
-        "line": "Versions and what runs here, to send with a problem you report. Never your names, files or sessions.", "kind": "actions",
-        "actions": [{"id": "copy", "title": "Copy", "copies": diagnostics(ctx).await}]})]);
     diagnosis["title"] = json!("When Something’s Wrong");
     let mut reset = group("reset", vec![json!({"id": "reset", "title": "Reset to defaults",
         "line": format!("What these pages keep for {where_} alone goes back to how it starts."), "kind": "actions",
@@ -81,7 +81,7 @@ pub async fn read(ctx: &Context) -> Value {
     let info = ctx.ask(Method::GET, "kuvo/info", None).await.unwrap_or_default();
     let name = info["name"].as_str().filter(|name| !name.is_empty()).unwrap_or(where_.as_str()).to_owned();
     let remove = leaving_group(&name, kuvo_setup::leaving::rented(&ctx.settings.home));
-    page("advanced", "Advanced", vec![files, diagnosis, reset, remove])
+    page("advanced", "Advanced", vec![diagnosis, reset, remove])
 }
 
 /// How Kuvo leaves this computer, last on the tab: Remove Kuvo (a sheet the client opens, which

@@ -1122,13 +1122,11 @@ pub async fn read(ctx: &Context) -> Value {
         filters.extend(kinds.into_iter().map(|(id, title)| json!({"id":id,"title":title})));
         list["filters"] = json!(filters);
     }
-    let mut card = group("items", vec![list]);
-    card["title"] = json!("Items");
-    groups.push(card);
-    // Integrations' tokens and sign-ins, each computer's own (#5638): one folded line, open to see
-    // where each is kept, and changed only in Integrations. It asks every computer, so it isn't
-    // read for a search or a form's check, and a page never waits long on it: past a moment, what
-    // was last heard is shown.
+    let mut items_card = vec![list];
+    // Integrations' tokens and sign-ins, each computer's own (#5638): one folded line, the last of
+    // the Items card (they're the Vault's items too, #5799), open to see where each is kept, and
+    // changed only in Integrations. It asks every computer, so it isn't read for a search or a
+    // form's check, and a page never waits long on it: past a moment, what was last heard is shown.
     if !ctx.searching && !ctx.quiet && let Some(kept) = integration_tokens(ctx).await {
         let tokens = kept["tokens"].as_array().cloned().unwrap_or_default();
         let items = tokens.iter().map(integration_row).collect::<Vec<_>>();
@@ -1141,21 +1139,25 @@ pub async fn read(ctx: &Context) -> Value {
                 [one] => list["badge"] = json!({"words":format!("{} refused its sign-in", text(&one["title"])),"tone":"warning"}),
                 more => list["badge"] = json!({"words":format!("{} integrations refused their sign-ins", more.len()),"tone":"warning"}),
             }
-            groups.push(group("integration-tokens", vec![list]));
+            items_card.push(list);
         }
     }
+    let mut card = group("items", items_card);
+    card["title"] = json!("Items");
+    groups.push(card);
     notes.push(json!({"words":kept_words(state,&computer),"tone":"quiet"}));
     if state.made {
         let mut pause = group("pause", vec![
             json!({"id":"pause","title":"Pause Agents’ Use","line":"Stops bots from using the Vault. Computers that are away stop when they reconnect.","kind":"switch","value":state.paused,"can":true}),
         ]);
-        pause["title"] = json!("Agents’ Use");
+        pause["title"] = json!("Agents’ Access");
         groups.push(pause);
         // Backup: only from the app on this computer, where the file is saved and opened.
         if local_caller && count > 0 {
             let last = known.last_backup.and_then(|at| jiff::Timestamp::from_millisecond(at).ok())
                 .map_or_else(|| "No backup yet".to_owned(), |at| format!("Last backup: {}", day_words(at.to_zoned(zone.clone()), &now)));
-            let mut backup = group("backup", vec![json!({"id":"backup","title":"Backup","line":last,"kind":"actions","actions":[
+            // (Under its heading, the row says when.)
+            let mut backup = group("backup", vec![json!({"id":"backup","title":last,"kind":"actions","actions":[
                 {"id":"restore","title":"Restore…","sheet":"vault-restore"},
                 {"id":"backup","title":"Back Up…","sheet":"vault-backup"},
             ]})]);

@@ -2653,7 +2653,8 @@ fn the_vault_lists_integration_tokens_and_each_opens_its_integration(cx: &mut Te
     // (Tall enough that the whole page is drawn: it's below the sign-ins and keys.)
     cx.simulate_resize(size(px(1280.), px(4000.)));
     let view = section(&workspace, cx, "vault");
-    let rows = view.read_with(cx, |view, _| view.page_rows().into_iter().filter(|key| key.starts_with("row-integration-")).collect::<Vec<_>>());
+    // (In the Items card, after its own line: #5799.)
+    let rows = view.read_with(cx, |view, _| view.page_rows().into_iter().filter(|key| key.starts_with("row-integration-") && key != "row-integration-tokens").collect::<Vec<_>>());
     assert_eq!(rows, ["row-integration-github-here-key", "row-integration-github-hetzner-key", "row-integration-linear-here-key", "row-integration-sentry-lokum-key"]);
     let on_hetzner = "row-integration-github-hetzner-key";
     assert_eq!(view.read_with(cx, |view, _| view.row_detail(on_hetzner)).as_deref(), Some("hetzner · Token ••••••••"));
@@ -3177,6 +3178,21 @@ fn a_group_without_a_heading_is_drawn_under_the_one_before_it(cx: &mut TestAppCo
     assert_eq!(untitled.origin.y, titled.origin.y + titled.size.height, "in the same card, right under it");
 }
 
+/// Appearance › Show in Sidebar: each area's row has its icon before its name, the one the rail
+/// draws it with (both from `Area::icon`, #5805).
+#[gpui::test]
+fn show_in_sidebar_draws_each_area_with_its_rail_icon(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, cx) = open(cx, stand_in);
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(1400.)));
+    click(cx, "rail-settings");
+    click(cx, "setting-appearance");
+    for area in Area::HIDEABLE {
+        let row = format!("row-show-{}", area.slug());
+        assert!(shown(cx, &format!("{row}-icon")), "{row} has its icon");
+    }
+}
+
 /// Diagnostics' Copy says Copied, with a check, for two seconds after each click (as a message's
 /// Copy does), and stays the same button to click again meanwhile.
 #[gpui::test]
@@ -3503,14 +3519,27 @@ fn the_vault_lists_its_items_in_one_list_with_only_what_isnt_the_default(cx: &mu
     assert!(shown(cx, "row-integration-tokens") && !shown(cx, "row-integration-github-k1"));
     click(cx, "row-integration-tokens");
     assert!(shown(cx, "row-integration-github-k1"));
-    // Backup: one row, its two buttons.
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-backup")).as_deref(), Some("Last backup: Nov 28"));
+    // Backup: under its heading, one row saying when, its two buttons.
+    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-backup")).as_deref(), Some("Last backup: Nov 28"));
     assert!(shown(cx, "row-backup-restore") && shown(cx, "row-backup-back-up"));
     // Add…: a menu of the kinds, then importing.
     click(cx, "row-items-heading-add");
     for kind in ["Sign-in", "API Key", "SSH Key", "File", "Note", "Import from a Password Manager…"] {
         assert!(shown(cx, &format!("menu-item-{kind}")), "{kind} in Add…");
     }
+}
+
+/// Every card on the Vault page is under a heading (#5799): the integration tokens are the Items
+/// card's last row, Pause Agents' Use is under Agents' Access, Backup under its own.
+#[gpui::test]
+fn every_card_on_the_vault_page_has_its_heading(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx, view) = vault_page(cx, "three");
+    let cards = view.read_with(cx, |view, _| view.page_cards());
+    let headings: Vec<&str> = cards.iter().map(|(heading, _)| heading.as_str()).collect();
+    assert_eq!(headings, ["Items", "Agents’ Access", "Backup", "Activity"]);
+    assert_eq!(cards[0].1.last().map(String::as_str), Some("row-integration-tokens"));
+    assert!(cards[0].1.iter().any(|key| key == "row-item-v_github0001"));
+    assert_eq!(cards[1].1, ["row-pause"]);
 }
 
 #[gpui::test]
@@ -3748,7 +3777,7 @@ fn a_backup_asks_its_you_first_wants_its_password_twice_and_never_keeps_it(cx: &
     });
     cx.run_until_parked();
     assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "saved");
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-backup")).as_deref(), Some("Last backup: today"), "the page behind says so at once");
+    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-backup")).as_deref(), Some("Last backup: today"), "the page behind says so at once");
     let calls = stand_in.with_vault(|vault| vault.calls.clone());
     let backup = calls.iter().find(|(route, _)| route == "POST kuvo/vault/backup").unwrap();
     assert_eq!(backup.1["password"], json!(19), "the stand-in keeps its length, as the test reads it");

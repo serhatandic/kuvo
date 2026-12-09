@@ -1169,6 +1169,30 @@ impl SettingsView {
         self.items.iter().flat_map(Item::rows).map(|row| row.key.clone()).collect()
     }
 
+    /// The page open's cards, in order: the heading over each (empty: none) and its rows' keys.
+    pub fn page_cards(&self) -> Vec<(String, Vec<String>)> {
+        let mut cards: Vec<(String, Vec<String>)> = Vec::new();
+        let mut heading = String::new();
+        for item in &self.items {
+            match item {
+                Item::Group { label, .. } => heading = label.clone(),
+                // (A list's heading row heads its card; its search and filters sit over it.)
+                Item::Row { row, .. } if row.layout == rows::Layout::Heading => heading = row.title.clone(),
+                Item::Row { row, .. } if row.layout == rows::Layout::Above => {}
+                Item::Row { row, first, .. } => {
+                    if *first || cards.is_empty() {
+                        cards.push((std::mem::take(&mut heading), Vec::new()));
+                    }
+                    if let Some((_, rows)) = cards.last_mut() {
+                        rows.push(row.key.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        cards
+    }
+
     /// Every word on the page open: its groups' headings, its rows' titles, lines and whys, and its
     /// notes.
     pub fn page_words(&self) -> String {

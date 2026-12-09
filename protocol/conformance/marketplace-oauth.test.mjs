@@ -355,12 +355,14 @@ test("a token entered once is checked, then kept on two other computers, never i
   const vaultTokens = async box => {
     const page = await box.call("GET","kuvo/settings/vault",undefined,header);
     assert.equal(page.status,200,page.text);
-    const group = page.json.groups.find(g => g.id === "integration-tokens");
-    if (!group) return [];
-    // One folded line on the Vault page, its count in its title (#5656).
-    assert.match(group.rows[0].title,/^\d+ integration tokens?$/);
-    assert.equal(group.rows[0].folded,true);
-    return group.rows[0].items.map(r => {
+    // One folded line, the Items card's last (#5656, #5799), its count in its title.
+    const items = page.json.groups.find(g => g.id === "items")?.rows ?? [];
+    const list = items.find(r => r.id === "integration-tokens");
+    if (!list) return [];
+    assert.equal(items.at(-1),list);
+    assert.match(list.title,/^\d+ integration tokens?$/);
+    assert.equal(list.folded,true);
+    return list.items.map(r => {
       assert.ok(!r.actions,"nothing to change it in the Vault");
       return [r.title,r.line,r.kind,r.integration,r.badge?.words];
     }).sort();
