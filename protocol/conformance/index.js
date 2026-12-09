@@ -96,6 +96,7 @@ const areas = new Map([
   ["marketplace-fleet", "./marketplace-fleet.test.mjs"],
   ["marketplace-oauth", "./marketplace-oauth.test.mjs"],
   ["usage", "./usage.test.mjs"],
+  ["usage-antigravity-refresh", "./usage-antigravity-refresh.test.mjs"],
   ["updates", "./updates.test.mjs"],
   ["switch", "./switch.test.mjs"],
   ["vault", "./vault.test.mjs"],

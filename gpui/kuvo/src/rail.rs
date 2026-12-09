@@ -242,6 +242,9 @@ pub struct Rings {
     /// turning, for shots.
     refreshing: Option<Task<()>>,
     refresh_held: bool,
+    /// The box still reading after it answered a ↻ (`refreshPending`): Antigravity opened just to
+    /// read it takes longer than the answer waits. The ↻ turns until it's done.
+    box_reading: bool,
     /// Now, as a window's "resets in" counts from it (fixed for shots).
     now: Option<f64>,
     _following: Option<Task<()>>,
@@ -265,7 +268,7 @@ pub struct Rings {
 
 impl Rings {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> Rings {
-        let mut rings = Rings { client, live, accounts: None, rail: None, opened: Vec::new(), anchor: Rc::default(), confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0 };
+        let mut rings = Rings { client, live, accounts: None, rail: None, opened: Vec::new(), anchor: Rc::default(), confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0 };
         if live {
             if rings.client.streams() {
                 let follow = rings.client.follow_usage();
@@ -330,6 +333,7 @@ impl Rings {
             Ok(snapshot) => {
                 self.accounts = Some(snapshot.rows);
                 self.rail = snapshot.rail;
+                self.box_reading = snapshot.refresh_pending;
                 self.agents = None;
             }
             Err(error) => {
@@ -659,7 +663,7 @@ impl Render for Rings {
         // (Restarting: each card says so, in the box's words, under what was last read.)
         let updating = self.agents.as_ref().filter(|_| restarting).map(|state| state.message.clone());
         let (room, raised) = card_room(self.anchor.get(), window.viewport_size().height);
-        let state = CardState { opened: self.opened.clone(), anchor: self.anchor.clone(), room, raised, confirming: self.confirming.clone(), resetting: self.resetting.is_some(), said: self.reset_said.clone(), refreshing: self.refreshing.is_some() || self.refresh_held };
+        let state = CardState { opened: self.opened.clone(), anchor: self.anchor.clone(), room, raised, confirming: self.confirming.clone(), resetting: self.resetting.is_some(), said: self.reset_said.clone(), refreshing: self.refreshing.is_some() || self.refresh_held || self.box_reading };
         let mut rings: Vec<AnyElement> = accounts.iter().take(most).enumerate().map(|(ix, shown)| ring_button(ix, shown, now, card == Some(ix), updating.clone(), &state, cx)).collect();
         // Past the rail's room: "+N", opening the rest beside it, laid out as the rail lays them
         // out; each opens its card as a rail ring does.

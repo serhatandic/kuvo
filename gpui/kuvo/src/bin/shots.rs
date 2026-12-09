@@ -1155,6 +1155,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "rail-card-antigravity-4", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
     Screen { slug: "rail-card-codex-no-resets", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
     Screen { slug: "rail-card-antigravity-as-of", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    // #5305: its ↻ while Antigravity isn't running: reading (its last numbers kept, the ↻ turning),
+    // then read, as the Mac mini's ↻ read it.
+    Screen { slug: "rail-card-antigravity-reading", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(first_card_refreshing) },
+    Screen { slug: "rail-card-antigravity-read", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
     // #5283: the Ledger: one account open, several closed (one used up, one running out, named at
     // the foot), one of them opened in place.
     Screen { slug: "rail-card-ledger-one", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
@@ -4775,6 +4779,13 @@ fn ring_card(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspa
     workspace.rings().update(cx, |rings, cx| rings.show_card(0, cx));
 }
 
+fn first_card_refreshing(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.rings().update(cx, |rings, cx| {
+        rings.show_card(0, cx);
+        rings.hold_refreshing(cx);
+    });
+}
+
 fn rings_more(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.rings().update(cx, |rings, cx| rings.show_more(cx));
 }
@@ -5577,7 +5588,8 @@ fn main() -> anyhow::Result<()> {
                 "usage-failed" => stand_in.set_usage_sample(UsageSample::Failed),
                 "usage-stale" => stand_in.set_usage_sample(UsageSample::Stale),
                 "rail-card-antigravity-4" | "rail-card-codex-no-resets" => stand_in.set_usage_sample(UsageSample::CardsFew),
-                "rail-card-antigravity-as-of" | "rail-card-codex-old-week" => stand_in.set_usage_sample(UsageSample::CardsAsOf),
+                "rail-card-antigravity-as-of" | "rail-card-antigravity-reading" | "rail-card-codex-old-week" => stand_in.set_usage_sample(UsageSample::CardsAsOf),
+                "rail-card-antigravity-read" => stand_in.set_usage_sample(UsageSample::CardsRead),
                 slug if slug.starts_with("rail-card-") => stand_in.set_usage_sample(UsageSample::Cards),
                 _ => {}
             }

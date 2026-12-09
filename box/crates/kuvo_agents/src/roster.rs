@@ -62,7 +62,43 @@ impl std::fmt::Display for NotOffered {
 
 impl std::error::Error for NotOffered {}
 
+/// An agent opened only so its usage can be read where it says it only while it runs (Antigravity:
+/// `agy`'s quota server is up only while a conversation is open). Nothing is sent to it. `close`
+/// ends it and removes the conversation it opened, leaving nothing in its list; dropped unclosed,
+/// it's closed in the background.
+pub struct UsageOpen {
+    close: Option<BoxFuture<'static, ()>>,
+}
+
+impl UsageOpen {
+    pub fn new(close: BoxFuture<'static, ()>) -> Self {
+        Self { close: Some(close) }
+    }
+
+    pub async fn close(mut self) {
+        if let Some(close) = self.close.take() {
+            close.await;
+        }
+    }
+}
+
+impl Drop for UsageOpen {
+    fn drop(&mut self) {
+        if let Some(close) = self.close.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(close);
+        }
+    }
+}
+
 pub trait Agent: Adoption {
+    /// Opens it, without a prompt, only so its usage can be read now: where its usage is readable
+    /// only while it runs, and it's signed in here. None elsewhere.
+    fn open_for_usage(&self) -> AdapterCall<'_, Option<UsageOpen>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// The current plan sign-in's fingerprint and its stable, maker-specific account identity.
     /// A read-only local check, never a credential refresh.
     fn plan_sign_in(&self) -> BoxFuture<'_, Option<PlanSignIn>> {

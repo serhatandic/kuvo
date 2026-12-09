@@ -26,7 +26,10 @@ reading comes from see [agent accounts](agent-accounts.md).
   groups' ("Gemini Models"): which model IDs a group counts comes from agy itself (the group's
   "Models within this group" and each model's label and ID in its status), never a list of ours.
   A conversation that stops at its limit without a time is read at once, while agy still runs,
-  and waits until its model's group resets. Until `agy` supplies
+  and waits until its model's group resets. A ↻ while agy isn't running opens it with a
+  conversation and sends nothing (`Agent::open_for_usage`), reads its server as it comes up, then
+  closes it and removes that conversation's files: agy's list is as it was, no tokens are spent.
+  Only a ↻ does: a passive read never opens it. Until `agy` supplies
   its maker account identity, an opaque `agy` sign-in is never merged across computers. Gemini has
   no standalone meter.
 - **OpenCode Go and others:** an idle rolling window has no reset (only zero usage at the
@@ -49,7 +52,7 @@ reading comes from see [agent accounts](agent-accounts.md).
   supply a reading.
 - **Passive reads never launch a CLI.** A passive limits read (rail, menu, deadline wake,
   restart) may read running providers and HTTP makers, never a coding-agent CLI; only an explicit
-  refresh asks the native Codex, Claude or Grok CLI. One Claude refresh reads each signed-in
+  refresh asks the native Codex, Claude or Grok CLI, or opens Antigravity's `agy` to read it. One Claude refresh reads each signed-in
   account once, in turn, and a second press joins that round. Claude's idle grant check never
   launches a CLI just for a reset deadline. A limits feed a client opened may request a full
   reading when a known account has no reading, only turn data or stale limits.

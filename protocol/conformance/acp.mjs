@@ -152,6 +152,26 @@ async function callKuvo(sessionId, name, args) {
   return { isError: Boolean(said.error || said.result?.isError), text: said.error?.message ?? (said.result?.content ?? []).map((part) => part.text ?? "").join("") };
 }
 process.stdin.on("end", () => { for (const client of toolClients.values()) client.child.kill(); });
+// (agy, where KUVO_TEST_AGY_QUOTA_PORT says: a conversation it opens is kept as agy keeps one, and
+// its own quota server comes up with it, as /proc shows it (KUVO_TEST_AG_PROC_ROOT), on that port,
+// until the conversation is closed or agy ends.)
+const quotaEntry = () => path.join(process.env.KUVO_TEST_AG_PROC_ROOT, String(process.pid));
+function quotaServer(sessionId) {
+  const acp = path.join(process.env.GEMINI_HOME, "antigravity-acp");
+  fs.mkdirSync(path.join(acp, "conversations"), { recursive: true });
+  fs.writeFileSync(path.join(acp, "conversations", sessionId + ".db"), "");
+  fs.mkdirSync(path.join(acp, "brain", sessionId, "scratch"), { recursive: true });
+  const entry = quotaEntry();
+  fs.mkdirSync(path.join(entry, "fd"), { recursive: true });
+  fs.mkdirSync(path.join(entry, "net"), { recursive: true });
+  fs.writeFileSync(path.join(entry, "cmdline"), ["agy", "acp", "--gemini-dir", process.env.GEMINI_HOME, ""].join("\0"));
+  fs.writeFileSync(path.join(entry, "environ"), "GEMINI_HOME=" + process.env.GEMINI_HOME + "\0");
+  try { fs.symlinkSync("socket:[" + process.pid + "]", path.join(entry, "fd", "5")); } catch {}
+  const port = Number(process.env.KUVO_TEST_AGY_QUOTA_PORT);
+  fs.writeFileSync(path.join(entry, "net", "tcp"), "sl local_address rem_address st tx_queue tr tm->when retrnsmt uid timeout inode\n0: 0100007F:" + port.toString(16).padStart(4, "0") + " 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 " + process.pid + "\n");
+}
+const quotaGone = () => { if (process.env.KUVO_TEST_AGY_QUOTA_PORT) fs.rmSync(quotaEntry(), { recursive: true, force: true }); };
+process.on("exit", quotaGone);
 const wait = (file) => new Promise((resolve) => { const look = () => fs.existsSync(own(file)) ? resolve() : setTimeout(look, 20); look(); });
 // A request that waits for the box's answer, kept with it in acp-heard.jsonl.
 async function askBox(sessionId, [method, params]) {
@@ -240,7 +260,9 @@ process.stdin.on("data", (chunk) => {
     else if (method === "session/new") {
       const opened = () => {
         if (!signedIn()) return refuse(-32000, "Authentication required");
+        if (fs.existsSync(own("agy-open-fails"))) return refuse(-32603, "Antigravity couldn't open a conversation.");
         const sessionId = "acp-" + process.pid + "-" + ++made;
+        if (name === "agy" && process.env.KUVO_TEST_AGY_QUOTA_PORT) quotaServer(sessionId);
         toolServers.set(sessionId, kuvoServer(params));
         answer(setup(sessionId));
       };
@@ -259,7 +281,8 @@ process.stdin.on("data", (chunk) => {
       options.find(option => option.id === "thought_level").currentValue = defaults[params.value] ?? "high";
       answer({ configOptions: options });
     }
-    else if (method === "session/set_model" || method === "session/set_config_option" || method === "session/close") answer({});
+    else if (method === "session/close") { quotaGone(); answer({}); }
+    else if (method === "session/set_model" || method === "session/set_config_option") answer({});
     else if (method === "session/cancel") { const state = running.get(params.sessionId); if (state) { state.cancelled = true; state.stop?.(); } }
     else if (method === "session/prompt") {
       const text = params.prompt.filter((part) => part.type === "text").map((part) => part.text).join("\n");

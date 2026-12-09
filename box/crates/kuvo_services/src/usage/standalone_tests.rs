@@ -288,3 +288,78 @@ fn agys_groups_name_the_models_each_window_counts() {
     assert!(!pools.contains_key("other-5h"));
     assert!(super::google::antigravity_pools(&[json!({"groups":[]})], &status).is_empty());
 }
+
+/// #5305, on a real computer with Antigravity signed in and idle (not run by default): a ↻'s read
+/// through agy itself. agy is opened with a conversation and nothing sent, its own server read,
+/// then closed, and its conversations and their folders are as they were. agy runs in its own
+/// Antigravity folder with its own sign-in (Kuvo never reads it); its holder and Kuvo's own files
+/// are in a folder of the test's.
+///
+/// `KUVO_TEST_REAL_AGY_HOLDER=<built kuvo-box> cargo test … -- --ignored a_refresh_reads_idle_agy`
+#[tokio::test]
+#[ignore = "real agy and its sign-in on this computer"]
+async fn a_refresh_reads_idle_agy_and_leaves_its_conversations_as_they_were() {
+    use kuvo_agents::{accounts::AgentKind, roster::Factory};
+    let holder = std::path::PathBuf::from(std::env::var("KUVO_TEST_REAL_AGY_HOLDER").expect("KUVO_TEST_REAL_AGY_HOLDER"));
+    let personal = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+    let folder = personal.join(".kuvo-code/agents/antigravity");
+    let profile = folder.join("profile");
+    let acp = profile.join("antigravity-acp");
+    let listed = |name: &str| {
+        let mut names = std::fs::read_dir(acp.join(name)).unwrap().flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        names.sort();
+        names
+    };
+    let (conversations, brain) = (listed("conversations"), listed("brain"));
+    let scratch = tempfile::tempdir().unwrap();
+    let home = kuvo_store::home::Home::new(scratch.path().join(".kuvo-code")).unwrap();
+    std::fs::create_dir_all(home.root().join("agents")).unwrap();
+    let record: AgentAccount = serde_json::from_value(serde_json::json!({"kind":"antigravity","id":"default"})).unwrap();
+    let agent = kuvo_agents::acp::AcpFactory::new(AgentKind::Antigravity, home.clone(), holder, None)
+        .create(&record, Some(folder.clone()))
+        .unwrap();
+    let readers = Readers {
+        root: home.root().join("agents"),
+        personal: personal.clone(),
+        accounts: Accounts::for_home(&home),
+        env: std::env::vars_os().collect(),
+        client: reqwest::Client::new(),
+        fixture: None,
+        isolated: false,
+        cursor: Default::default(),
+        antigravity: Default::default(),
+        agents: Default::default(),
+    };
+    let account = Account {
+        provider: "antigravity".into(),
+        service: Provider::Antigravity,
+        account: Some("default".into()),
+        label: None,
+        identity: None,
+        sign_in: "real".into(),
+        login: None,
+        notice_card: None,
+    };
+    let at = now();
+    // (Idle: nothing to read without opening it.)
+    let idle = readers.google_read(&account, None, &profile, at).await;
+    assert!(matches!(&idle, Err(p) if p.reason == Some(ProblemReason::NoSource)), "{:?}", idle.map(|(w, ..)| w.len()));
+    let (windows, facts, _) = readers
+        .google_read_opening(|| agent.open_for_usage(), &account, None, &profile, at)
+        .await
+        .expect("a reading through agy");
+    for w in &windows {
+        eprintln!("{}: {:.0}% used, resets {:?}, read {}", w.title(), w.used * 100., w.resets_at, w.read);
+    }
+    eprintln!("plan {:?}, models per window {:?}", facts.plan, facts.pool_models);
+    assert!(windows.iter().any(|w| w.id == "gemini-weekly"));
+    assert!(windows.iter().all(|w| w.read >= at));
+    // (agy ended with its conversation: nothing of it runs on.)
+    let running = std::process::Command::new("ps").args(["-axww", "-o", "command="]).output().unwrap();
+    let running = String::from_utf8_lossy(&running.stdout);
+    assert!(!running.lines().any(|line| line.contains(" hold ") && line.contains(&scratch.path().to_string_lossy().into_owned())),
+        "its holder still runs");
+    assert_eq!(listed("conversations"), conversations, "agy's conversations as they were");
+    assert_eq!(listed("brain"), brain, "and their folders");
+}

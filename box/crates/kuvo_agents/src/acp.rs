@@ -170,6 +170,10 @@ impl Agent for Acp {
         self.flavour().probe()
     }
 
+    fn open_for_usage(&self) -> AdapterCall<'_, Option<crate::roster::UsageOpen>> {
+        self.flavour().open_for_usage()
+    }
+
     fn models(&self, refresh: bool) -> AdapterCall<'_, Models> {
         self.flavour().models(refresh)
     }
