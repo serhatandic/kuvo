@@ -37,6 +37,12 @@ const agents = {
       ...streams("$UUID", [{ type: "text", text: "Reading the notes." }]),
       result(["$UUID"], "error_during_execution", { result: "Claude AI usage limit reached", errors: ["Claude AI usage limit reached"] }),
     ],
+    // (Its limit, saying it reset a minute before the turn stopped: what it last read of its window.)
+    limitedPast: () => [
+      ...streams("$UUID", [{ type: "text", text: "Reading the notes." }]),
+      { type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour", resetsAt: String(Math.floor(Date.now() / 1000) - 60), utilization: 1 } },
+      result(["$UUID"], "error_during_execution"),
+    ],
   },
   Codex: {
     provider: codexProvider,
@@ -55,6 +61,14 @@ const agents = {
       const error = { message: "You've hit your usage limit.", codexErrorInfo: "usageLimitExceeded" };
       return [["error", { error, willRetry: false }], { end: { status: "failed", error } }];
     },
+    limitedPast: () => {
+      const error = { message: "You've hit your usage limit.", codexErrorInfo: "usageLimitExceeded" };
+      return [
+        ["account/rateLimits/updated", { rateLimits: { limitId: "codex", primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) - 60 } } }],
+        ["error", { error, willRetry: false }],
+        { end: { status: "failed", error } },
+      ];
+    },
   },
   Antigravity: {
     provider: acpProviders.agy,
@@ -70,6 +84,7 @@ const agents = {
       ];
     },
     limitedNow: () => [{ end: "rate_limit" }],
+    // (No `limitedPast`: it says its reset only as a time from now, never one gone by.)
   },
 };
 
@@ -86,7 +101,7 @@ for (const [name, agent] of Object.entries(agents)) {
     const starter = "ses_limitLead";
     before(async () => {
       box = await agent.make();
-      for (const id of [starter, "ses_limitHolds", "ses_limitAlone", "ses_limitTaken", "ses_limitGone", "ses_limitOld", "ses_limitAgain", "ses_limitKept"]) {
+      for (const id of [starter, "ses_limitHolds", "ses_limitAlone", "ses_limitTaken", "ses_limitGone", "ses_limitOld", "ses_limitAgain", "ses_limitKept", "ses_limitPast"]) {
         folders[id] = path.join(box.home, "projects", id);
         write(path.join(folders[id], "notes.txt"), "line one\n");
         agent.seed(box, id, folders[id]);
@@ -248,7 +263,9 @@ for (const [name, agent] of Object.entries(agents)) {
 
     test("what failed at its limit isn't sent again at once, though the limit said it resets at once", { timeout: 90000 }, async () => {
       const id = "ses_limitAgain";
-      const first = (await limit(id, 2)).limit;
+      // (Held long enough to see it held and send to it, however slow the turn: a reset seconds
+      // away could pass before either, and it goes on at once then, as it should.)
+      const first = (await limit(id, 15)).limit;
       box.script("Try the tests again.", agent.limited(2));
       assert.deepEqual(await send(id, "msg_againTests", "Try the tests again."), { waits: true });
       // The reset passes: it goes, once, and ends at the limit again.
@@ -259,6 +276,22 @@ for (const [name, agent] of Object.entries(agents)) {
       waitsAWhile(again);
       assert.equal(await told(id, "Try the tests again."), 1);
       assert.equal((await box.rows(id)).filter(row => row.type === "idle" && row.outcome === "failed").length, 2);
+    });
+
+    // The reset it says may have gone by as its turn stops (an old reading of its window, or a
+    // slow turn): it isn't tried at once, which would most often end at the limit again. Its row
+    // says when it tries instead, a time still to come, and what's sent meanwhile waits for it.
+    test("a limit whose reset had gone by as it stopped says when it tries instead, and what's sent waits for it", { timeout: 60000, skip: !agent.limitedPast && "it says its reset only as a time from now" }, async () => {
+      const id = "ses_limitPast";
+      box.script(`Work on ${id}`, agent.limitedPast());
+      assert.equal((await request(box.listener, "POST", `kuvo/sessions/${id}/send`, { id: "msg_limitPastWork", words: `Work on ${id}`, delivery: "steer" }, headers, 45000)).status, 200);
+      await box.idles(id, 1, "Its turn never ended at the limit.");
+      const held = await until(async () => { const shown = await queue(id); return shown.limit && shown; }, () => `It never stopped at the limit.\n${box.log()}`, 20000, 50);
+      waitsAWhile(held);
+      assert.ok((held.limit.resetsAt ?? held.limit.checkAt ?? Infinity) > Date.now(), JSON.stringify(held.limit));
+      assert.deepEqual(await send(id, "msg_pastCarryOn", "Carry on with the notes."), { waits: true });
+      assert.deepEqual((await listing(id, 1)).items.map(item => item.words), ["Carry on with the notes."]);
+      assert.equal(await told(id, "Carry on with the notes."), 0);
     });
 
     test("a queue an older Kuvo kept, its messages weeks old, sends none by itself, and one sent at the limit isn't sent again", { timeout: 90000 }, async () => {

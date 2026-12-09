@@ -455,7 +455,10 @@ describe("a bot and the sessions it starts", () => {
     // The bot writes again: it waits for the limit's reset, goes, and ends at the same limit.
     claude.script("Go on with the exports", [limited(25)]);
     assert.equal((await tool("send_message", { to: session, text: "Go on with the exports" })).isError, false);
-    await claude.idles(session, 4, "The try at the limit never ended.");
+    // (It goes only at the reset, 25 s after the follow-up's script: waited for from then on, not
+    // for a fixed while from now.)
+    await until(async () => (await claude.rows(session)).filter(row => row.type === "idle").length >= 4,
+      () => `The try at the limit never ended.\n${claude.log().split("\n").slice(-30).join("\n")}`, 60000, 200);
     // What it left running ends: a turn it begins by itself, which goes through.
     claude.script(notified, [say("The watcher stopped."), result(["$UUID"])]);
     claude.go("x1-ends");

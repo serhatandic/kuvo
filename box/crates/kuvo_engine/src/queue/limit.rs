@@ -119,7 +119,9 @@ impl LimitStop {
 
     /// The stop as it's kept: a reset that isn't after it isn't one, and after a try Kuvo made by
     /// itself that ended at the limit again, its reset is no sooner than its `floor`. So a limit
-    /// that says it resets at once, again and again, is tried less and less often (#5749).
+    /// that says it resets at once, again and again, is tried less and less often (#5749). (A
+    /// reset gone by as it stops is most often an old reading, as Codex's last window: trying at
+    /// once would end at the limit again. Its row then says when it tries instead, and keeps to it.)
     pub(super) fn settle(&mut self) {
         let Some(stopped) = self.stopped_at else { return };
         if self.resets_at.is_some_and(|reset| reset <= stopped) {
