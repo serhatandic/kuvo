@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { ConfigError, parseConfig } from "../src/config.ts";
 import { releaseOutMail } from "../src/mail.ts";
 import { unsubscribeLink, type ReleaseList } from "../src/release-lists.ts";
-import { call, db, deps, humanCheck, mail, overview, setCapacity, signIn, testEnv, useService } from "./http.ts";
+import { call, clock, DAY, db, deps, humanCheck, mail, minuteJob, overview, setCapacity, signIn, testEnv, useService } from "./http.ts";
 
 useService({ WEBSITE_ORIGINS: "https://kuvo.run,https://www.kuvo.run" });
 
@@ -31,7 +31,8 @@ describe("release lists", () => {
   it("the getting-ready page's form: the person is on the launch list at once, and nothing is mailed", async () => {
     const joined = await fromWebsite({ email: "Lea@Example.com", list: "launch", turnstileToken: "t" });
     assert.equal(joined.status, 202, joined.text);
-    assert.deepEqual(joined.json, { joined: true });
+    assert.equal(joined.json.joined, true);
+    assert.match(joined.json.answerToken, /^wla_[A-Za-z0-9_-]{43}$/);
     assert.deepEqual(listsOf("lea@example.com"), ["launch"]);
     assert.deepEqual((await overview()).releaseLists, { launch: 1, windows: 0, linux: 0 });
     assert.deepEqual(mail.sent, []);
@@ -42,7 +43,9 @@ describe("release lists", () => {
     const again = await fromWebsite({ email: "MAX@example.com", list: "launch" });
     const stranger = await fromWebsite({ email: "new@example.com", list: "launch" });
     assert.equal(again.status, stranger.status);
-    assert.deepEqual(again.json, stranger.json);
+    // Each gets an answer token of its own, alike in shape and length.
+    assert.deepEqual(Object.keys(again.json), Object.keys(stranger.json));
+    assert.notEqual(again.json.answerToken, stranger.json.answerToken);
     assert.deepEqual(again.headers.get("content-length"), stranger.headers.get("content-length"));
     assert.equal((await overview()).releaseLists.launch, 2);
     assert.deepEqual(mail.sent, []);
@@ -134,7 +137,12 @@ describe("release lists", () => {
     const evilPost = await call("POST", "/v1/waitlist", { body: { email: "d@example.com", list: "launch" }, headers: { origin: "http://kuvo.run" } });
     assert.equal(evilPost.headers.get("access-control-allow-origin"), null);
 
-    // Only the waitlist route: sign-in, unsubscribing and the rest aren't for pages on other origins.
+    // The questions after a join may be posted from kuvo.run too.
+    const answering = await preflight("https://kuvo.run", "/v1/waitlist/answers");
+    assert.equal(answering.headers.get("access-control-allow-origin"), "https://kuvo.run");
+    assert.equal((await preflight("https://evil.example", "/v1/waitlist/answers")).headers.get("access-control-allow-origin"), null);
+
+    // Only the waitlist's routes: sign-in, unsubscribing and the rest aren't for pages on other origins.
     const signin = await preflight("https://kuvo.run", "/v1/signin/start");
     assert.equal(signin.headers.get("access-control-allow-origin"), null);
     assert.equal(signin.status, 405);
@@ -244,5 +252,101 @@ describe("the mail when a release is out, and unsubscribing", () => {
     assert.deepEqual(listsOf(odd), ["launch"]);
     assert.equal((await call("GET", local(unsubscribeLink(deps(), odd, "launch")))).status, 303);
     assert.deepEqual(listsOf(odd), []);
+  });
+});
+
+describe("the two questions after joining: which system, and sandboxes too", () => {
+  /** The page's answers, sent with the join's token. */
+  const answer = (body: Record<string, unknown>, ip = "198.51.100.20") =>
+    call("POST", "/v1/waitlist/answers", { body, ip, headers: { origin: KUVO_RUN } });
+
+  const answersOf = (email: string) =>
+    db().get<{ system: string | null; sandboxes: number }>("SELECT system, sandboxes FROM waitlist_answers WHERE email = ?1", email);
+
+  const join = async (email: string, list = "launch") => (await fromWebsite({ email, list })).json.answerToken as string;
+
+  it("a new sign-up's token saves its system and sandbox interest, each changeable, and the overview counts them", async () => {
+    const token = await join("ada@example.com");
+    const saved = await answer({ answerToken: token, system: "windows" });
+    assert.equal(saved.status, 202, saved.text);
+    assert.deepEqual(saved.json, { saved: true });
+    assert.equal(saved.headers.get("access-control-allow-origin"), KUVO_RUN);
+    assert.deepEqual({ ...answersOf("ada@example.com") }, { system: "windows", sandboxes: 0 });
+
+    await answer({ answerToken: token, sandboxes: true });
+    await answer({ answerToken: token, system: "linux" });
+    assert.deepEqual({ ...answersOf("ada@example.com") }, { system: "linux", sandboxes: 1 });
+    // Taken back: a second click on the same choice.
+    await answer({ answerToken: token, system: null, sandboxes: false });
+    assert.deepEqual({ ...answersOf("ada@example.com") }, { system: null, sandboxes: 0 });
+
+    await answer({ answerToken: token, system: "mac", sandboxes: true });
+    const other = await join("bo@example.com");
+    await answer({ answerToken: other, system: "mac" });
+    assert.deepEqual((await overview()).waitlistAnswers, { system: { mac: 2, windows: 0, linux: 0 }, sandboxes: 1 });
+    // Answering is never on a mailing list of its own, and nothing is mailed.
+    assert.deepEqual(listsOf("ada@example.com"), ["launch"]);
+    assert.deepEqual(mail.sent, []);
+  });
+
+  it("a join with an address on the list already gets a token that saves nothing, with the same answers", async () => {
+    const first = await join("cal@example.com");
+    await answer({ answerToken: first, system: "mac" });
+    // Someone else joins with that address: their token looks the same and is answered the same.
+    const again = await join("CAL@example.com");
+    const saved = await answer({ answerToken: again, system: "linux", sandboxes: true });
+    assert.equal(saved.status, 202);
+    assert.deepEqual(saved.json, { saved: true });
+    assert.deepEqual({ ...answersOf("cal@example.com") }, { system: "mac", sandboxes: 0 });
+    // The first token still works.
+    await answer({ answerToken: first, sandboxes: true });
+    assert.deepEqual({ ...answersOf("cal@example.com") }, { system: "mac", sandboxes: 1 });
+  });
+
+  it("only launch-list joins keep a token; a made-up one saves nothing either", async () => {
+    const windows = await join("dee@example.com", "windows");
+    assert.match(windows, /^wla_/);
+    assert.equal((await answer({ answerToken: windows, system: "windows" })).status, 202);
+    assert.equal(answersOf("dee@example.com"), undefined);
+    assert.equal((await answer({ answerToken: "wla_made-up", system: "mac" })).status, 202);
+    assert.equal(db().get<{ n: number }>("SELECT COUNT(*) AS n FROM waitlist_answers WHERE system IS NOT NULL")?.n, 0);
+  });
+
+  it("a token runs out after a day, and the minute job clears it; the answers stay", async () => {
+    const token = await join("eli@example.com");
+    await answer({ answerToken: token, system: "linux" });
+    clock.advance(DAY);
+    await answer({ answerToken: token, system: "mac" });
+    assert.equal(answersOf("eli@example.com")?.system, "linux");
+    await minuteJob();
+    assert.deepEqual(
+      { ...db().get<Record<string, unknown>>("SELECT system, token_hash, token_expires_at FROM waitlist_answers WHERE email = ?1", "eli@example.com") },
+      { system: "linux", token_hash: null, token_expires_at: null },
+    );
+  });
+
+  it("unsubscribing from the launch list takes the answers too; another list's doesn't", async () => {
+    const token = await join("fay@example.com");
+    await fromWebsite({ email: "fay@example.com", list: "linux" });
+    await answer({ answerToken: token, system: "linux", sandboxes: true });
+    await call("GET", local(unsubscribeLink(deps(), "fay@example.com", "linux")));
+    assert.equal(answersOf("fay@example.com")?.system, "linux");
+    await call("GET", local(unsubscribeLink(deps(), "fay@example.com", "launch")));
+    assert.equal(answersOf("fay@example.com"), undefined);
+  });
+
+  it("refused: no token, an unknown system, sandboxes that isn't true or false, nothing to save, too many from one IP", async () => {
+    const token = await join("gus@example.com");
+    for (const body of [{ system: "mac" }, { answerToken: token, system: "bsd" }, { answerToken: token, sandboxes: "yes" }, { answerToken: token }]) {
+      const refused = await answer(body);
+      assert.equal(refused.status, 400, JSON.stringify(body));
+      assert.equal(refused.json.error, "invalid_request");
+    }
+    assert.deepEqual({ ...answersOf("gus@example.com") }, { system: null, sandboxes: 0 });
+
+    for (let i = 0; i < 30; i++) await answer({ answerToken: token, sandboxes: i % 2 === 0 }, "192.0.2.88");
+    const limited = await answer({ answerToken: token, system: "mac" }, "192.0.2.88");
+    assert.equal(limited.status, 429);
+    assert.equal(answersOf("gus@example.com")?.system, null);
   });
 });

@@ -14,6 +14,8 @@ export const RATE_RULES = {
   signin_start_ip: { limit: 20, windowMs: FIFTEEN_MINUTES },
   signin_check_ip: { limit: 30, windowMs: FIFTEEN_MINUTES },
   waitlist_join_ip: { limit: 10, windowMs: FIFTEEN_MINUTES },
+  // The two questions after a join, each one click that can be changed: room for changing them.
+  waitlist_answers_ip: { limit: 30, windowMs: FIFTEEN_MINUTES },
   licence_checkout_account: { limit: 5, windowMs: FIFTEEN_MINUTES },
 } as const;
 

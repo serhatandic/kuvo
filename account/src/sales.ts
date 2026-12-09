@@ -11,7 +11,7 @@ import { listPauses, type PauseView } from "./pauses.ts";
 import { LICENCE, PLAN_IDS, PLANS, type Billing, type PlanId } from "./plans.ts";
 import type { Signedin } from "./sessions.ts";
 import { activeAlerts, listFlags, type AlertView, type FlagView } from "./spikes.ts";
-import { releaseListCounts, type ReleaseListCounts } from "./release-lists.ts";
+import { answerCounts, releaseListCounts, type AnswerCounts, type ReleaseListCounts } from "./release-lists.ts";
 import { notifyWaitlist, waitlistCounts } from "./waitlist.ts";
 
 export const HOLD_RULES = {
@@ -278,6 +278,8 @@ export interface Overview extends SalesState {
   chargebacks: number;
   waitlist: { waiting: number; notified: number };
   releaseLists: ReleaseListCounts;
+  /** What launch-list joins said after joining: their systems, and how many want sandboxes too. */
+  waitlistAnswers: AnswerCounts;
   pauses: PauseView[];
   flags: FlagView[];
   alerts: AlertView[];
@@ -314,6 +316,7 @@ export function overview(deps: Deps): Overview {
     chargebacks: deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM disputes")?.n ?? 0,
     waitlist: waitlistCounts(deps),
     releaseLists: releaseListCounts(deps),
+    waitlistAnswers: answerCounts(deps),
     pauses: listPauses(deps),
     flags: listFlags(deps),
     alerts: activeAlerts(deps),
