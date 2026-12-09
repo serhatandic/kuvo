@@ -1129,6 +1129,11 @@ impl Flavour for Antigravity {
     fn prompts_while_left_running(&self) -> bool {
         true
     }
+
+    /// `agy` lists `/compact` among its commands; Google's earlier agent had none.
+    fn compacts(&self) -> bool {
+        self.runtime() == Runtime::Agy
+    }
 }
 
 /// Signing in an account from before `agy`: `agy` is asked to use the sign-in it has; only if it

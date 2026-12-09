@@ -938,9 +938,7 @@ impl Actor {
             model: Some(input.model.clone()),
         }))
         .await?;
-        if compact {
-            sink.event(envelope(TurnEvent::CompactionStarted)).await?;
-        }
+        // (A summary asked for has its row from the turn itself: none of the agent's.)
         process.touch();
         if let Some(records) = self.records.as_mut() {
             records.start_turn();
@@ -2397,11 +2395,6 @@ impl Actor {
         let mut events = active.projection.end(&cx);
         if let Some(title) = self.own_title(&active.process).await {
             events.push(TurnEvent::Titled(title));
-        }
-        if active.compact {
-            events.push(TurnEvent::CompactionEnded {
-                succeeded: matches!(outcome, Outcome::Succeeded),
-            });
         }
         let outcome = if active.stopping && !matches!(outcome, Outcome::Failed(_)) {
             Outcome::Interrupted

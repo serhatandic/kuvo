@@ -551,6 +551,49 @@ describe("A command Antigravity leaves running", () => {
   });
 });
 
+describe("Summarizing an Antigravity conversation", () => {
+  // (agy lists `/compact`, and Kuvo refused to summarize Antigravity: "can't summarize on request".
+  // It takes no "Summarize long conversations at" of its own, so it went on past it, every step
+  // paying for the whole conversation.)
+  const usage = (used) => ({ update: { sessionUpdate: "usage_update", used, size: 1000000 } });
+  test("on request, and by itself once a turn ends past the limit: agy is sent /compact, the summary shows, and the conversation goes on in the same session", { timeout: 120000 }, async () => {
+    const id = "ses_agy_summarized";
+    await withAgy({}, async (acp) => {
+      const prompts = () => acp.sent("session/prompt").map((message) => [message.params.sessionId, message.params.prompt[0].text.split("\n\n").at(-1)]);
+      acp.script("First words", [usage(20000), words("Noted.")]);
+      acp.script("/compact", [usage(9000)]);
+      await acp.prompt(id, "First words");
+      await acp.idles(id);
+      const header = await request(acp.listener, "GET", `kuvo/agents/api/session/${id}`, undefined, headers);
+      assert.equal(header.json?.data?.summarize?.value, "400000", header.text);
+      assert.equal(header.json?.data?.context?.window, 1000000, header.text);
+
+      // You ask.
+      const asked = await request(acp.listener, "POST", `${acp.route(id)}/compact`, {}, headers, 20000);
+      assert.equal(asked.status, 200, asked.text);
+      let rows = await acp.idles(id, 2);
+      assertMatch(rows.filter((row) => row.type === "compaction").at(-1), { status: "completed" });
+      assert.equal(idles(rows).at(-1).outcome, "succeeded");
+
+      // A turn that ends past 400k: summarized before the next message, which goes on after it.
+      acp.script("A long one", [usage(450000), words("Long done.")]);
+      await acp.prompt(id, "A long one");
+      rows = await acp.idles(id, 4);
+      assert.equal(rows.filter((row) => row.type === "compaction" && row.status === "completed").length, 2, JSON.stringify(rows.slice(-4)));
+      acp.script("After the summary", [usage(12000), words("Still here.")]);
+      await acp.prompt(id, "After the summary");
+      rows = await acp.idles(id, 5);
+      assert.match(texts(rows).join(""), /Still here\./);
+      const native = prompts()[0][0];
+      assert.deepEqual(prompts(), [[native, "First words"], [native, "/compact"], [native, "A long one"], [native, "/compact"], [native, "After the summary"]]);
+      assert.equal(acp.sent("session/new").length, 1);
+      // (One under the limit isn't summarized.)
+      await new Promise((done) => setTimeout(done, 1500));
+      assert.equal(prompts().length, 5);
+    }, (acp) => acp.seed(id, provider, { directory: acp.home }));
+  });
+});
+
 test("Antigravity's record children and parent finish once through a resident replacement", {timeout:120000}, async t => {
   const binary=boxBinary();
   const root=scratch(), home=path.join(root,"box"), relay=await localRelay();

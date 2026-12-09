@@ -50,7 +50,16 @@ impl Compaction {
 
 /// The agents that summarize at this computer's choice.
 fn chooses(kind: AgentKind) -> bool {
-    matches!(kind, AgentKind::Claude | AgentKind::Codex | AgentKind::Grok)
+    matches!(
+        kind,
+        AgentKind::Claude | AgentKind::Codex | AgentKind::Grok | AgentKind::Antigravity
+    )
+}
+
+/// The agents that take no such choice of their own: Kuvo asks them to summarize once a turn
+/// ends past it.
+pub fn asked_at_limit(kind: AgentKind) -> bool {
+    kind == AgentKind::Antigravity
 }
 
 fn setting(choice: Compaction) -> Value {

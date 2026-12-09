@@ -2122,6 +2122,9 @@ impl Service {
             return;
         }
         self.settle_relays(state, session, live.as_ref()).await;
+        if succeeded && live.as_ref().is_some_and(|live| !live.compacting) {
+            self.summarize_when_full(state, session).await;
+        }
         for command in std::mem::take(&mut state.conversation(session).waiting_files) {
             self.handle(state, command).await;
         }

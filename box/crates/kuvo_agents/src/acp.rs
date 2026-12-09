@@ -193,9 +193,9 @@ impl Agent for Acp {
         true
     }
 
-    /// Grok summarizes when asked; Antigravity can't be.
+    /// Summarizes when asked (`/compact`): Grok, and Antigravity through `agy`.
     fn compacts(&self) -> bool {
-        matches!(self.flavour().kind(), AgentKind::Grok)
+        self.flavour().compacts()
     }
 
     fn sign_in(&self, request: Request) -> AdapterCall<'_, Arc<dyn Attempt>> {

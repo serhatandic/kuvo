@@ -5,6 +5,7 @@ use super::{Cancelled, Command, Compacting, Doing, Edited, LineEdit, Live, Reply
 use crate::{
     inbox::{Delivery, InboxEvent, Input, SavedReceipt, StartState, next_in_line},
     session::{Steer, TurnKind},
+    session_view,
     turn_runtime::RunningTurn,
     turn_setup::turn_setup,
 };
@@ -670,6 +671,33 @@ impl Service {
             Some(live) if !live.compacting => Compacting::Waiting,
             _ => Compacting::Now,
         })
+    }
+
+    /// An agent that takes no "Summarize long conversations at" of its own (Antigravity): once a
+    /// turn of its ends with the conversation past it, the conversation is summarized before
+    /// what's next, as the others do by themselves.
+    pub(super) async fn summarize_when_full(&self, state: &mut State, session: &str) {
+        let Ok(Some(header)) = self.store.read(session).await else {
+            return;
+        };
+        let fields = header.into_fields();
+        let kind = fields
+            .get("contextModel")
+            .or_else(|| fields.get("model"))
+            .and_then(|model| model["providerID"].as_str())
+            .and_then(crate::accounts::Provider::of_model)
+            .map(|provider| provider.kind)
+            .filter(|kind| session_view::asked_at_limit(*kind));
+        let (Some(kind), Some(context)) = (kind, fields.get("context")) else {
+            return;
+        };
+        let choice = session_view::Compaction::read(&self.settings.home);
+        let at = session_view::summarize_at(kind, context["window"].as_u64(), choice);
+        if at.is_some_and(|at| context["used"].as_u64().is_some_and(|used| used >= at))
+            && let Err(error) = self.compact(state, session).await
+        {
+            eprintln!("Kuvo could not summarize {session} at its limit: {error}");
+        }
     }
 
     /// Why the conversation can't be summarized now, in a sentence. `working`:

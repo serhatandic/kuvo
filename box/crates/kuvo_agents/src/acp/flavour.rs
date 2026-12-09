@@ -260,6 +260,10 @@ pub(crate) trait Flavour: Send + Sync + 'static {
     fn record_brain(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// Summarizes the conversation when sent `/compact`.
+    fn compacts(&self) -> bool {
+        false
+    }
     /// Takes another prompt while one only waits on a command it left running (its record says
     /// so): it answers that one at once and goes on with the command.
     fn prompts_while_left_running(&self) -> bool {
