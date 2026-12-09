@@ -260,3 +260,51 @@ test("a real Antigravity session uses Kuvo's tools, and a command it leaves runn
     await close();
   }
 });
+
+// (#5776 on the real agy: a message sent while it waited on a command it left running waited for
+// the command's end.)
+test("a message to a real Antigravity session waiting on a command it left running is answered at once, and the command's result still comes back", {
+  skip: !(program && sourceProfile && leftMinutes) && "Set KUVO_CONFORMANCE_AGY, KUVO_CONFORMANCE_AGY_PROFILE and KUVO_CONFORMANCE_AGY_LEFT_MINUTES.",
+  timeout: (leftMinutes + 10) * 60000,
+}, async () => {
+  const { call, listener, work, close } = await startLive();
+  const seconds = Math.round(leftMinutes * 60);
+  let allowing = true;
+  const allow = async (id) => {
+    while (allowing) {
+      for (const ask of await sessionAsks(listener, id).catch(() => [])) {
+        if (ask.kind === "permission") await answerSessionAsk(listener, id, ask.id, { answer: "once" }).catch(() => {});
+      }
+      await new Promise((done) => setTimeout(done, 1000));
+    }
+  };
+  const rows = async (id) => (await call("GET", `kuvo/agents/api/session/${id}/message?limit=200&order=asc`)).json?.data ?? [];
+  const said = (list) => list.filter((row) => row.type === "assistant").flatMap((row) => row.content ?? []).filter((part) => part.type === "text").map((part) => part.text).join("");
+  try {
+    const started = await call("POST", "kuvo/sessions", { folder: work, model: { providerID: provider, id: leftModel }, approval: "askFirst" });
+    assert.equal(started.status, 200, started.text);
+    const id = started.json.info?.id ?? started.json.id;
+    const send = (words, delivery = "steer") => call("POST", `kuvo/sessions/${id}/send`, { id: `msg_${Date.now().toString(36)}agysteer`, words, delivery });
+    assert.equal((await send([
+      `Run this command in the background with your own command tool, without waiting for it: \`sleep ${seconds}; echo left-running-done\``,
+      "Then end your turn at once, saying only \"Left it running.\"",
+      "When the command finishes, reply with exactly what it printed.",
+    ].join("\n"))).status, 200);
+    allow(id);
+    let list = [];
+    await until(async () => said(list = await rows(id)).includes("Left it running"), () => `It never left the command running: ${JSON.stringify(list).slice(-1500)}`, 300000, 1000);
+    await new Promise((done) => setTimeout(done, 10000));
+    const asked = Date.now();
+    assert.equal((await send("What is 17 + 25? Reply with just the number.")).status, 200);
+    await until(async () => said(list = await rows(id)).includes("42"), () => `The message wasn't answered: ${JSON.stringify(list).slice(-1500)}`, 90000, 1000);
+    const answeredIn = Math.round((Date.now() - asked) / 1000);
+    assert.equal(list.some((row) => row.type === "idle"), false, "The turn ended with the command running.");
+    await until(async () => (list = await rows(id)).some((row) => row.type === "idle"), () => `It never ended: ${JSON.stringify(list).slice(-1500)}`, (leftMinutes + 5) * 60000, 5000);
+    assert.equal(list.filter((row) => row.type === "idle").at(-1).outcome ?? "succeeded", "succeeded", JSON.stringify(list.slice(-2)));
+    assert.match(said(list), /left-running-done/, said(list));
+    console.log(`Live Antigravity steered while waiting ${leftMinutes} min on ${leftModel}: answered in ${answeredIn} s; ${JSON.stringify(said(list).trim().slice(-200))}`);
+  } finally {
+    allowing = false;
+    await close();
+  }
+});
