@@ -18,7 +18,10 @@ export const providers = { grok: "grok-cli", agy: "antigravity" };
  * for a file in its root), `"hang"` (until it's told to cancel), `{end: stopReason}`, `{error:
  * {code, message}}`, `{own: {until, steps}}` (what it says or asks by itself once its answer went: `update`, `ext`
  * and `ask` steps, and `until` to wait for a file between them),
- * `{opens: url}` (a command of its own opens a page: through `$BROWSER` where it's set, and
+ * `{mcp: {name, arguments}}` (calls Kuvo's tool `name` through the tool server this conversation
+ * was given, as `agy` does: its stdio program kept open, or over HTTP; the answer is kept as
+ * `{mcp: {session, name, isError, text}}`), `{spawn: file}` (a command it leaves running, a child
+ * process of its own until `file` is there in its root, which then writes `<file>-ran`), `{opens: url}` (a command of its own opens a page: through `$BROWSER` where it's set, and
  * writing it to `$TMPDIR/url`), `{say: line}` (a line of its own on stdout, not ACP) or `{wait:
  * ms}`. As `agy`, its models have a `<model>-<level>` entry for each thinking level, as agy's do.
  * What it reads it keeps in `acp-heard.jsonl`. `acp-capabilities.json` adds to what it says it can do
@@ -101,6 +104,54 @@ const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", 
 const waiting = new Map();
 let asked = 0, made = 0;
 const running = new Map();
+// Kuvo's tool server each conversation was given, and the one open for it.
+const toolServers = new Map(), toolClients = new Map();
+const kuvoServer = (params) => (params.mcpServers ?? []).find((server) => server.name === "kuvo");
+async function callKuvo(sessionId, name, args) {
+  const server = toolServers.get(sessionId);
+  if (!server) return { isError: true, text: "No kuvo server was given." };
+  if (server.url) {
+    const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+    for (const { name, value } of server.headers ?? []) headers[name] = value;
+    let next = 0;
+    const post = async (method, params) => {
+      const answer = await fetch(server.url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: ++next, method, params }) });
+      const session = answer.headers.get("mcp-session-id");
+      if (session) headers["mcp-session-id"] = session;
+      const text = await answer.text();
+      const line = text.split("\n").find((each) => each.startsWith("data:"));
+      return JSON.parse(line ? line.slice(5) : text);
+    };
+    await post("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "antigravity-client", version: "1" } });
+    const said = await post("tools/call", { name, arguments: args, _meta: { "antigravity.google/conversation_id": sessionId } });
+    return { isError: Boolean(said.error || said.result?.isError), text: said.error?.message ?? (said.result?.content ?? []).map((part) => part.text ?? "").join("") };
+  }
+  let client = toolClients.get(sessionId);
+  if (!client) {
+    const env = { ...process.env };
+    for (const { name, value } of Array.isArray(server.env) ? server.env : []) env[name] = value;
+    const child = require("node:child_process").spawn(server.command, server.args ?? [], { env, stdio: ["pipe", "pipe", "ignore"] });
+    const waiting = new Map();
+    let out = "", next = 0;
+    child.stdout.on("data", (chunk) => {
+      out += chunk;
+      for (let at = out.indexOf("\n"); at >= 0; at = out.indexOf("\n")) {
+        const line = out.slice(0, at).trim(); out = out.slice(at + 1);
+        if (!line) continue;
+        const message = JSON.parse(line);
+        waiting.get(message.id)?.(message); waiting.delete(message.id);
+      }
+    });
+    const ask = (method, params) => new Promise((resolve) => { const id = ++next; waiting.set(id, resolve); child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n"); });
+    client = { child, ask, ready: ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "antigravity-client", version: "1" } })
+      .then(() => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n")) };
+    toolClients.set(sessionId, client);
+  }
+  await client.ready;
+  const said = await client.ask("tools/call", { name, arguments: args, _meta: { "antigravity.google/conversation_id": sessionId } });
+  return { isError: Boolean(said.error || said.result?.isError), text: said.error?.message ?? (said.result?.content ?? []).map((part) => part.text ?? "").join("") };
+}
+process.stdin.on("end", () => { for (const client of toolClients.values()) client.child.kill(); });
 const wait = (file) => new Promise((resolve) => { const look = () => fs.existsSync(own(file)) ? resolve() : setTimeout(look, 20); look(); });
 // A request that waits for the box's answer, kept with it in acp-heard.jsonl.
 async function askBox(sessionId, [method, params]) {
@@ -131,6 +182,14 @@ async function play(sessionId, id, steps) {
     if (step.until) { await wait(step.until); continue; }
     if (step.wait) { await new Promise((resolve) => setTimeout(resolve, step.wait)); continue; }
     if (step.say) { process.stdout.write(step.say + "\n"); continue; }
+    if (step.spawn) {
+      const done = path.join(root, step.spawn);
+      const command = 'const fs = require("node:fs"); const look = () => fs.existsSync(process.argv[1]) ? fs.writeFileSync(process.argv[1] + "-ran", "") : setTimeout(look, 50); look();';
+      const child = require("node:child_process").spawn(process.execPath, ["-e", command, done], { stdio: "ignore" });
+      heard({ spawned: child.pid });
+      continue;
+    }
+    if (step.mcp) { const said = await callKuvo(sessionId, step.mcp.name, step.mcp.arguments ?? {}); heard({ mcp: { session: sessionId, name: step.mcp.name, ...said } }); continue; }
     // {knows: fallback}: what this conversation of the agent knows (acp-knowledge.json, by its session), as a reply.
     if (step.knows !== undefined) { const known = read("acp-knowledge.json", {})[sessionId]; send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: known ?? step.knows } } } }); continue; }
     if (step.opens) {
@@ -179,11 +238,17 @@ process.stdin.on("data", (chunk) => {
     else if (method === "authenticate") signedIn() ? answer({}) : refuse(-32000, "Authentication required");
     else if (method === "logout") { fs.rmSync(path.join(process.env.GEMINI_HOME, "agy-signed-in"), { force: true }); answer({}); }
     else if (method === "session/new") {
-      const opened = () => signedIn() ? answer(setup("acp-" + process.pid + "-" + ++made)) : refuse(-32000, "Authentication required");
+      const opened = () => {
+        if (!signedIn()) return refuse(-32000, "Authentication required");
+        const sessionId = "acp-" + process.pid + "-" + ++made;
+        toolServers.set(sessionId, kuvoServer(params));
+        answer(setup(sessionId));
+      };
       if (fs.existsSync(own("hold-session-new"))) wait("finish-session-new").then(opened);
       else opened();
     }
     else if (method === "session/load" || method === "session/resume") {
+      toolServers.set(params.sessionId, kuvoServer(params));
       for (const update of read("acp-replay.json", [])) send({ method: "session/update", params: { sessionId: params.sessionId, update, _meta: { isReplay: true } } });
       answer(setup(params.sessionId));
     }

@@ -1,6 +1,8 @@
 // Antigravity through each resident, on a scripted `agy acp` (acp.test.ts, antigravity-agy.test.ts):
 // its account and models from its home, signing in with Google's code, its modes, its reads
-// through Kuvo, its plan's limit, and an account from before agy.
+// through Kuvo, its plan's limit, an account from before agy, and Kuvo's tools from two conversations
+// at once. Its record (`brain/…/transcript.jsonl`) is written
+// here as `agy` 1.5.20 writes it.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -318,6 +320,71 @@ describe("Antigravity's turns", () => {
   test("a session made only to check the sign-in leaves nothing in its home", { timeout: 20000 }, async () => {
     const brain = path.join(acp.home, "agents", "antigravity", "profile", "antigravity-acp", "brain");
     assert.equal(fs.existsSync(brain) ? fs.readdirSync(brain).length : 0, 0);
+  });
+});
+
+describe("Antigravity and Kuvo's tools", () => {
+  // (#5681: `agy` adds its own `toolSummary` to a call's arguments, which the tool never gets, and
+  // names Kuvo's tools `mcp_kuvo_…`: the box found no call of the conversation's like the one it
+  // served, and said "Only a conversation's own tool call can use Work Queue tools".)
+  test("two conversations at once each add, read and note Work Queue items and list their Vault items, as themselves", { timeout: 90000 }, async () => {
+    const sessions = [["ses_agyToolsOne", "Agy One"], ["ses_agyToolsTwo", "Agy Two"]];
+    await withAgy({}, async (acp) => {
+      // (agy calls a tool by its name, `mcp_kuvo_…`, or through its `call_mcp_tool`.)
+      const kuvo = (session, call, name, args, summary, wrapped = false) => [
+        { update: { sessionUpdate: "tool_call", toolCallId: `${session}-${call}`, status: "in_progress", ...(wrapped
+          ? { name: "call_mcp_tool", kind: "execute", title: `MCP Tool ${name}`, rawInput: { Arguments: args, ServerName: "kuvo", ToolName: name } }
+          : { name: `mcp_kuvo_${name}`, kind: "other", title: `Run mcp_kuvo_${name}`, rawInput: { ...args, toolSummary: summary } }) } },
+        { mcp: { name, arguments: args } },
+        { update: { sessionUpdate: "tool_call_update", toolCallId: `${session}-${call}`, status: "completed", content: [{ type: "content", content: { type: "text", text: "(said)" } }] } },
+      ];
+      for (const [id, title] of sessions) {
+        acp.script(`go ${id}`, [
+          ...kuvo(id, "add", "queue_add", { title: `Made by ${title}` }, "Add an item"),
+          // (Both conversations are at their calls together.)
+          { until: "both-going" },
+          ...kuvo(id, "list", "queue_list", {}, "Read my queue"),
+          ...kuvo(id, "vault", "vault_items", {}, "List my vault items", true),
+          words("Done."),
+        ]);
+      }
+      await Promise.all(sessions.map(([id]) => acp.prompt(id, `go ${id}`)));
+      const answers = () => acp.heard().filter((line) => line.mcp);
+      await until(() => answers().length >= 2, () => ["Neither added its item.", JSON.stringify(answers()), acp.log()].join("\n"), 30000);
+      acp.go("both-going");
+      for (const [id] of sessions) await acp.idles(id);
+      const natives = Object.fromEntries(sessions.map(([id]) => [id, acp.sent("session/prompt").find((message) => message.params.prompt.some((part) => part.text?.includes(`go ${id}`))).params.sessionId]));
+      const said = (id) => Object.fromEntries(answers().filter((line) => line.mcp.session === natives[id]).map((line) => [line.mcp.name, line.mcp]));
+      const numbers = {};
+      for (const [id, title] of sessions) {
+        for (const name of ["queue_add", "queue_list", "vault_items"]) {
+          assert.equal(said(id)[name]?.isError, false, `${title}'s ${name}: ${JSON.stringify(said(id)[name])}`);
+        }
+        numbers[id] = said(id).queue_add.text.match(new RegExp(`^Added #(\\d+) "Made by ${title}"`))?.[1];
+        assert.ok(numbers[id], said(id).queue_add.text);
+        assert.match(said(id).queue_list.text, new RegExp(`#${numbers[id]}\\b.*Made by ${title}`));
+        // (Each call shows as Kuvo's tool, with the arguments it was given.)
+        const shown = toolCalls(await acp.rows(id)).find((tool) => tool.name === "kuvo_queue_add");
+        assert.deepEqual(shown?.state?.input, { title: `Made by ${title}` }, JSON.stringify(toolCalls(await acp.rows(id))));
+      }
+      // Each notes its own item, both at once.
+      for (const [id, title] of sessions) {
+        acp.script(`note ${id}`, [{ until: "both-noting" }, ...kuvo(id, "note", "queue_update", { item: `#${numbers[id]}`, note: `Checked by ${title}` }, "Note my item", true), words("Noted.")]);
+      }
+      await Promise.all(sessions.map(([id]) => acp.prompt(id, `note ${id}`)));
+      acp.go("both-noting");
+      for (const [id] of sessions) await acp.idles(id, 2);
+      for (const [id, title] of sessions) {
+        assert.equal(said(id).queue_update?.isError, false, `${title}'s queue_update: ${JSON.stringify(said(id).queue_update)}`);
+        assert.deepEqual(toolCalls(await acp.rows(id)).find((tool) => tool.name === "kuvo_queue_update")?.state?.input, { item: `#${numbers[id]}`, note: `Checked by ${title}` });
+        const item = await request(acp.listener, "GET", `kuvo/work-queue/items/${numbers[id]}`, undefined, headers);
+        assert.equal(item.status, 200, item.text);
+        assert.deepEqual(item.json.item.created.by, { session: id, name: title });
+        assert.deepEqual(item.json.item.notes.map((note) => [note.text, note.by]), [[`Checked by ${title}`, { session: id, name: title }]]);
+      }
+    }, (acp) => {
+      for (const [id, title] of sessions) acp.seed(id, provider, { directory: acp.home, title });
+    });
   });
 });
 
