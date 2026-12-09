@@ -547,6 +547,7 @@ impl Projection {
         state: ToolState,
         metadata: &Map<String, Value>,
     ) -> Value {
+        let (name, state) = as_run(name, state);
         if let Some(&(step, part)) = self.calls.get(&id) {
             let step = &mut self.steps[step];
             if let Part::Tool { body } = &mut step.parts[part] {
@@ -921,10 +922,13 @@ fn saved_text(row: Option<&Value>, index: usize, kind: TextKind) -> Option<&Valu
 }
 
 fn saved_tool<'a>(row: Option<&'a Value>, id: &str, name: &str) -> Option<&'a Value> {
+    // (A call_tool step still streaming was saved as the tool it ran, under the same server.)
+    let through = name.strip_suffix(kuvo_store::own_tools::CALL).filter(|_| kuvo_store::own_tools::is(name, kuvo_store::own_tools::CALL));
     row?.get("content")?
         .as_array()?
         .iter()
-        .find(|part| part["type"] == "tool" && part["id"] == id && part["name"] == name)
+        .find(|part| part["type"] == "tool" && part["id"] == id && (part["name"] == name
+            || through.is_some_and(|server| part["name"].as_str().is_some_and(|saved| saved.starts_with(server)))))
 }
 
 /// The already saved assistant step contains the prefix this replay managed
@@ -1348,6 +1352,27 @@ pub(crate) fn user(prompt: &Prompt) -> Value {
     body
 }
 
+/// A call through Kuvo's call_tool is kept as the tool it ran, with that tool's arguments, so its
+/// step, its card and what it shows are the same as when the tool is called directly.
+fn as_run(name: String, state: ToolState) -> (String, ToolState) {
+    let input = match &state {
+        ToolState::Running { input }
+        | ToolState::Completed { input, .. }
+        | ToolState::Failed { input, .. } => input,
+        ToolState::Streaming(_) => return (name, state),
+    };
+    let Some((name, arguments)) = kuvo_store::own_tools::called(&name, input) else {
+        return (name, state);
+    };
+    let state = match state {
+        ToolState::Running { .. } => ToolState::Running { input: arguments },
+        ToolState::Completed { content, .. } => ToolState::Completed { input: arguments, content },
+        ToolState::Failed { content, error, .. } => ToolState::Failed { input: arguments, content, error },
+        streaming @ ToolState::Streaming(_) => streaming,
+    };
+    (name, state)
+}
+
 fn tool(
     id: &str,
     name: &str,
@@ -1589,6 +1614,43 @@ mod tests {
         let stopped = state(&projection.stop_tools(true), "c2");
         assert_eq!(stopped["error"], json!({"type": "aborted", "message": "Stopped."}));
         assert_eq!(stopped["metadata"]["output"], "2 passed\n");
+    }
+
+    /// A tool an agent runs through Kuvo's call_tool is kept as that tool, with its arguments: its
+    /// step, card and what it shows are as when it's called directly.
+    #[tokio::test]
+    async fn a_call_through_call_tool_is_kept_as_the_tool_it_ran() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        let input = TurnInput {
+            id: "turn_call".into(),
+            kind: TurnKind::AgentStarted,
+            model: ModelRef { provider: "antigravity".into(), id: "test".into(), variant: None },
+            instructions: String::new(),
+            permissions: PermissionMode::AskFirst,
+            plan: false,
+            start_cancel: Default::default(),
+            bot: false,
+        };
+        let mut projection = Projection::start(store, "ses_call".into(), "build".into(), &input, None, None).await.unwrap();
+        let through = json!({"name": "show_in_panel", "arguments": {"path": "/tmp/plan.md"}});
+        let part = |rows: &[Value]| {
+            rows.iter().flat_map(|row| row["content"].as_array().cloned().unwrap_or_default())
+                .find(|part| part["id"] == "c1").unwrap()
+        };
+        let streaming = projection.rows(&TurnEvent::Tool { id: "c1".into(), name: "kuvo_call_tool".into(), state: ToolState::Streaming("{\"name\":".into()), metadata: Map::new() });
+        assert_eq!(part(&streaming)["name"], "kuvo_call_tool");
+        projection.rows(&TurnEvent::Tool { id: "c1".into(), name: "kuvo_call_tool".into(), state: ToolState::Running { input: through.clone() }, metadata: Map::new() });
+        let done = projection.rows(&TurnEvent::Tool {
+            id: "c1".into(),
+            name: "kuvo_call_tool".into(),
+            state: ToolState::Completed { input: through, content: vec![ToolOutput::Text("Shown.".into())] },
+            metadata: Map::new(),
+        });
+        let done = part(&done);
+        assert_eq!(done["name"], "kuvo_show_in_panel");
+        assert_eq!(done["state"]["input"], json!({"path": "/tmp/plan.md"}));
+        assert_eq!(done["state"]["status"], "completed");
     }
 
     /// A long reply written fast: every piece is told as it comes, but its step is saved at most

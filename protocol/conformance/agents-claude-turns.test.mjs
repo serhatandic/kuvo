@@ -415,7 +415,7 @@ describe("Kuvo Code's tools for Claude Code", () => {
       params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "conformance", version: "1" } } });
     const listed = await call({ jsonrpc: "2.0", id: 2, method: "tools/list" }, opened.session);
     const names = (listed.json.result?.tools ?? []).map(tool => tool.name);
-    assert.ok(names.includes("start_session"), JSON.stringify(listed.json).slice(0, 400));
+    assert.ok(names.includes("find_tools") && names.includes("queue_show"), JSON.stringify(listed.json).slice(0, 400));
     assert.doesNotMatch(JSON.stringify(listed.json.result.tools), /sandbox/i);
   });
 });
@@ -450,7 +450,7 @@ describe("Kuvo Code's tools for Claude Code, as a released box starts", () => {
     const opened = await call({ jsonrpc: "2.0", id: 1, method: "initialize",
       params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "conformance", version: "1" } } });
     const listed = await call({ jsonrpc: "2.0", id: 2, method: "tools/list" }, opened.session);
-    assert.ok((listed.json.result?.tools ?? []).some(tool => tool.name === "start_session"), JSON.stringify(listed.json).slice(0, 400));
+    assert.ok((listed.json.result?.tools ?? []).some(tool => tool.name === "find_tools"), JSON.stringify(listed.json).slice(0, 400));
   });
 });
 

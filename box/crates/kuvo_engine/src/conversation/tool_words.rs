@@ -502,6 +502,10 @@ impl Servers {
         {
             return Some(words);
         }
+        // (A call through call_tool, kept from before its step was saved as the tool it ran.)
+        if let Some((called, arguments)) = kuvo_store::own_tools::called(name, input) {
+            return self.words(&called, &arguments, metadata);
+        }
         if let Some(tool) = kuvo_store::own_tools::tool(name) {
             return Some(own_words(tool, input));
         }

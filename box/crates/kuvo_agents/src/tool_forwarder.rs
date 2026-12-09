@@ -175,10 +175,10 @@ impl Shared {
             .expect("the call table is never poisoned")
             .insert(key_of(&id), cancel.clone());
         let tool_call = method.as_deref() == Some("tools/call");
+        // (By the tool it runs: a browser call through call_tool is a browser call.)
         let name = message
             .get("params")
-            .and_then(|params| params.get("name"))
-            .and_then(Value::as_str)
+            .and_then(kuvo_store::own_tools::runs)
             .map(str::to_owned);
         let replay = !tool_call || name.is_some_and(|name| {
             !name.starts_with("browser_") && !name.starts_with("integration_")
@@ -305,7 +305,7 @@ impl Shared {
     ) -> Result<(u16, Option<Value>), reqwest::Error> {
         let browser_progress = serde_json::from_str::<Value>(&body).is_ok_and(|message| {
             message["method"] == "tools/call"
-                && message["params"]["name"].as_str().is_some_and(|name| name.starts_with("browser_"))
+                && kuvo_store::own_tools::runs(&message["params"]).is_some_and(|name| name.starts_with("browser_"))
                 && !message["params"]["_meta"]["progressToken"].is_null()
         });
         let mut request = self

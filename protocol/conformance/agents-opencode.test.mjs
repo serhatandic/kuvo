@@ -289,14 +289,14 @@ describe("OpenCode conversations", { skip }, () => {
     timeout: 90000, skip: (process.platform === "win32") && "The Rust box, as a Unix release starts it.",
   }, async () => {
     script.push(
-      { tools: [{ name: "kuvo_list_wake_ups", args: {} }] },
+      { tools: [{ name: "kuvo_queue_list", args: {} }] },
       { tools: [{ name: "kuvo_integration_list", args: {} }] },
       { text: "Listed them." },
     );
     const id = await begin();
-    await send(id, "List my wake-ups.");
+    await send(id, "List my items.");
     const rows = await answered(id, "Listed them.");
-    const listed = tools(rows).find(part => part.name === "kuvo_list_wake_ups");
+    const listed = tools(rows).find(part => part.name === "kuvo_queue_list");
     const offered = (lastTurn()?.tools ?? []).map(tool => tool.function?.name ?? tool.name);
     assert.equal(listed?.state?.status, "completed", JSON.stringify({ offered, tools: tools(rows) }).slice(0, 2500));
     assert.ok(offered.includes("kuvo_integration_list"), JSON.stringify(offered));
@@ -304,6 +304,45 @@ describe("OpenCode conversations", { skip }, () => {
     const integrations = tools(rows).find(part => part.name === "kuvo_integration_list");
     assert.equal(integrations?.state?.status, "completed", JSON.stringify(integrations));
     assert.ok(integrations.state.content?.some(part => part.type === "text" && part.text === "[]"), JSON.stringify(integrations.state));
+  });
+
+  // Kuvo lists a few of its tools (each listed definition goes with every step); find_tools
+  // describes the rest and call_tool runs one. OpenCode refuses a name it wasn't given.
+  test("its model finds a tool of Kuvo's that isn't listed and runs it through call_tool", {
+    timeout: 90000, skip: (process.platform === "win32") && "The Rust box, as a Unix release starts it.",
+  }, async () => {
+    script.push(
+      { tools: [{ name: "kuvo_queue_labels", args: { add: "Direct" } }] },
+      { tools: [{ name: "kuvo_find_tools", args: { query: "queue_labels" } }] },
+      { tools: [{ name: "kuvo_call_tool", args: { name: "queue_labels", arguments: { add: "Finder" } } }] },
+      { text: "Added it." },
+    );
+    const id = await begin();
+    await send(id, "Add a label.");
+    // (A Work Queue change asks first in a conversation that asks first.)
+    const allowing = setInterval(async () => {
+      const asks = (await call("GET", `kuvo/sessions/${id}/asks`)).json?.asks ?? [];
+      for (const ask of asks.filter(each => each.kind === "permission")) await call("POST", `kuvo/sessions/${id}/asks/${encodeURIComponent(ask.id)}`, { answer: "once" });
+    }, 250);
+    let rows;
+    try { rows = await answered(id, "Added it."); } finally { clearInterval(allowing); }
+    const offered = (lastTurn()?.tools ?? []).map(tool => tool.function?.name ?? tool.name);
+    for (const name of ["kuvo_find_tools", "kuvo_call_tool", "kuvo_queue_show", "kuvo_queue_update"]) assert.ok(offered.includes(name), JSON.stringify(offered));
+    // (A plain session's are those of any agent: no bot's tools either.)
+    for (const name of ["kuvo_queue_labels", "kuvo_browser_navigate", "kuvo_kuvo_help", "kuvo_start_session", "kuvo_show_file", "kuvo_schedule_wake_up"]) assert.ok(!offered.includes(name), JSON.stringify(offered));
+    assert.equal(offered.filter(name => name.startsWith("kuvo_")).length, 11, JSON.stringify(offered));
+    const steps = tools(rows);
+    const found = steps.find(part => part.name === "kuvo_find_tools");
+    assert.equal(found?.state?.status, "completed", JSON.stringify(steps).slice(0, 3000));
+    assert.match(JSON.stringify(found.state.content ?? found.state.output), /queue_labels/);
+    const ran = steps.filter(part => part.name === "kuvo_queue_labels" && part.state?.status === "completed");
+    assert.deepEqual(ran.map(part => part.state.input), [{ add: "Finder" }], JSON.stringify(steps).slice(0, 3000));
+    // (Its answer is the tool's: the label was made, not refused.)
+    assert.match(JSON.stringify(ran[0].state.content ?? ran[0].state.output), /Made the label Finder/, JSON.stringify(ran[0]));
+    // What OpenCode did with the name it wasn't given: the model was told it can't.
+    const refused = model.requests.flatMap(asked => asked.messages).filter(message => message.role === "tool").map(words).find(text => /queue_labels/.test(text) && !/Finder/.test(text));
+    assert.ok(refused, JSON.stringify(steps).slice(0, 3000));
+    console.log("OpenCode, a call to a tool it wasn't given:", refused.slice(0, 300));
   });
 
   test("a command it asks to run waits on the app's asks; Allow Once runs it", { timeout: 90000 }, async () => {

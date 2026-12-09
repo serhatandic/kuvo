@@ -289,7 +289,10 @@ pub(crate) fn kuvo_tool(call: &Call, known: &KnownTools) -> (String, Value) {
         .find_map(|text| server_prefixed(text, known))
         && (name.starts_with("integration_") || known.has(&name) != Some(false))
     {
-        return (format!("{TOOL_SERVER_NAME}_{name}"), args);
+        // (call_tool and integration_call have an `arguments` of their own: named by the agent,
+        // their input is as it came, not what's in it.)
+        let own = [kuvo_store::own_tools::CALL, "integration_call"].contains(&name.as_str());
+        return (format!("{TOOL_SERVER_NAME}_{name}"), if own { raw.clone() } else { args });
     }
     // Antigravity names a tool only in its title ("Running show_widget").
     let titled = titled(title);
@@ -710,6 +713,23 @@ mod tests {
         // (Its own tool keeps its words, as what it does.)
         let own = call(json!({"kind":"other","title":"Run browser_subagent","rawInput":{"Task":"look","toolSummary":"Look around"}}));
         assert_eq!(kuvo_tool(&own, &none).1, json!({"Task":"look","description":"Look around"}));
+    }
+
+    /// call_tool's and integration_call's own `arguments` is one of their fields, not a wrapper of
+    /// them: by name or through call_mcp_tool, their whole input stays.
+    #[test]
+    fn a_tool_whose_field_is_arguments_keeps_its_input() {
+        let none = KnownTools::default();
+        let through = json!({"name":"queue_labels","arguments":{"queue":"mine"}});
+        let named = call(json!({"toolCallId":"toolu_3","name":"mcp_kuvo_call_tool","kind":"other","title":"Run mcp_kuvo_call_tool",
+            "rawInput":{"name":"queue_labels","arguments":{"queue":"mine"},"toolSummary":"Find the labels"}}));
+        assert_eq!(kuvo_tool(&named, &none), ("kuvo_call_tool".into(), through.clone()));
+        let wrapped = call(json!({"name":"call_mcp_tool","kind":"execute","title":"MCP Tool call_tool",
+            "rawInput":{"Arguments":through,"ServerName":"kuvo","ToolName":"call_tool"}}));
+        assert_eq!(kuvo_tool(&wrapped, &none), ("kuvo_call_tool".into(), through));
+        let integration = json!({"integration":"docs","tool":"read","arguments":{}});
+        let named = call(json!({"name":"mcp_kuvo_integration_call","kind":"other","title":"Run mcp_kuvo_integration_call","rawInput":integration}));
+        assert_eq!(kuvo_tool(&named, &none), ("kuvo_integration_call".into(), integration));
     }
 
     #[test]

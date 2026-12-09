@@ -152,10 +152,16 @@ test("the tool server lists browser and show tools and answers an attributed sho
   assert.equal(started.serverInfo.name,"kuvo");
   assert.equal(started.protocolVersion,"2025-06-18");
   const {tools} = await ask("tools/list");
-  for (const name of ["browser_navigate","browser_snapshot","browser_click","browser_ask_code","show_file","show_in_panel","mark_final","list_agents"]) {
-    const found = tools.find(t=>t.name===name);
-    assert.ok(found,`Missing ${name}`);
-    assert.equal(found.inputSchema.type,"object");
+  for (const name of ["find_tools","call_tool"]) assert.ok(tools.some(t=>t.name===name),`Missing ${name}`);
+  // (The rest aren't listed: find_tools describes them.)
+  for (const query of ["browser_navigate browser_snapshot browser_click browser_ask_code","show_file show_in_panel mark_final list_agents"]) {
+    const found = await ask("tools/call",{name:"find_tools",arguments:{query}});
+    const described = JSON.parse(found.content[0].text.split("\n")[0]);
+    for (const name of query.split(" ")) {
+      const tool = described.find(t=>t.name===name);
+      assert.ok(tool,`Missing ${name}`);
+      assert.equal(tool.inputSchema.type,"object");
+    }
   }
   // (Not offered until the desktop app draws widgets in chat (4cf198f8c); a call to it is still answered.)
   assert.equal(tools.some(t=>t.name==="show_widget"),false,"show_widget offered");

@@ -910,7 +910,7 @@ impl ToolRelay {
         };
         let streaming = !body.is_array()
             && body["method"] == "tools/call"
-            && body["params"]["name"].as_str().is_some_and(|name| name.starts_with("browser_"))
+            && kuvo_store::own_tools::runs(&body["params"]).is_some_and(|name| name.starts_with("browser_"))
             && !body["params"]["_meta"]["progressToken"].is_null()
             && parts.headers.get(header::ACCEPT).and_then(|v| v.to_str().ok())
                 .is_some_and(|v| v.contains("text/event-stream"));

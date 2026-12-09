@@ -55,6 +55,16 @@ pub struct Root {
     auth: Option<PathBuf>,
     flat: bool,
 }
+/// What an Antigravity database was last read as: its stamp, and by which reader. A database read
+/// by an earlier reader is read again once (2: each call timed by the step it made, not the step
+/// sharing its number). An older box takes this for a cursor it can't read, and reads it again.
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+struct AntigravityCursor {
+    stamp: super::engine_index::Stamp,
+    reader: u32,
+}
+const ANTIGRAVITY_READER: u32 = 2;
+
 #[cfg(test)]
 impl Root {
     pub(super) fn fixture(folder: PathBuf, kind: Kind, provider: &str) -> Self {
@@ -568,8 +578,9 @@ pub(super) fn fold_file(
         let Some(stamp) = super::engine_index::stamp(path)? else {
             return Ok(BTreeSet::new());
         };
+        let stamp = AntigravityCursor { stamp, reader: ANTIGRAVITY_READER };
         if latest
-            .and_then(|s| serde_json::from_str::<super::engine_index::Stamp>(s).ok())
+            .and_then(|s| serde_json::from_str::<AntigravityCursor>(s).ok())
             .as_ref()
             == Some(&stamp)
         {

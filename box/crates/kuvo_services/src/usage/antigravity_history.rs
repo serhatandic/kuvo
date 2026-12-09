@@ -95,6 +95,10 @@ fn first_step(data: &[u8]) -> Option<u64> {
         Field::Bytes(packed) => varint(packed, &mut 0),
     }
 }
+fn step_time(step: &[u8]) -> Option<i64> {
+    (step.len() <= MAX_BLOB).then_some(())?;
+    bytes(step, 1).and_then(timestamp)
+}
 pub fn generation(
     data: &[u8],
     step: Option<&[u8]>,
@@ -125,9 +129,7 @@ pub fn generation(
         .and_then(|t| bytes(t, 4))
         .and_then(timestamp)
         .or_else(|| {
-            step.filter(|s| s.len() <= MAX_BLOB)
-                .and_then(|s| bytes(s, 1))
-                .and_then(timestamp)
+            step.and_then(step_time)
         })?;
     let (model, alternate) = if id.as_deref().is_some_and(|id| id.ends_with("-default")) {
         (label.or_else(|| id.clone()), id)
@@ -199,19 +201,21 @@ pub fn read(
             // Get only the bounded blobs of this generation.
             let data: Option<Vec<u8>> = row.get(1)?;
             // Its time, when it has none of its own, is the time of the
-            // step it produced; only an older agy without that list falls
-            // back to the step that shares its number.
+            // step it produced; only where that isn't there (an older agy
+            // without the list) the step that shares its number.
             let step: Option<Vec<u8>> = match step_query.as_mut() {
                 Some(steps) => {
-                    let at = data
-                        .as_deref()
-                        .and_then(first_step)
-                        .and_then(|s| i64::try_from(s).ok())
-                        .unwrap_or(next);
-                    steps
-                        .query_row([at], |r| r.get(0))
-                        .optional()?
-                        .flatten()
+                    let mut at = |idx: i64| -> rusqlite::Result<Option<Vec<u8>>> {
+                        Ok(steps.query_row([idx], |r| r.get(0)).optional()?.flatten())
+                    };
+                    let produced = match data.as_deref().and_then(first_step).and_then(|s| i64::try_from(s).ok()) {
+                        Some(idx) => at(idx)?.filter(|step| step_time(step).is_some()),
+                        None => None,
+                    };
+                    match produced {
+                        Some(step) => Some(step),
+                        None => at(next)?,
+                    }
                 }
                 None => None,
             };
@@ -365,6 +369,9 @@ mod parity_corpus {
             &[(1, untimed_generation(None))],
             &[(1, step_at(t0)), (8, step_at(t0 + 40))],
         );
+        assert_eq!(seen, [(1, t0 as i64 * 1000)]);
+        // (Or where the step it names isn't there.)
+        let seen = times(&[(1, untimed_generation(Some(&[9])))], &[(1, step_at(t0)), (8, step_at(t0 + 40))]);
         assert_eq!(seen, [(1, t0 as i64 * 1000)]);
     }
     #[test]

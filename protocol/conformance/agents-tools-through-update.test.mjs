@@ -30,6 +30,8 @@ const enabled = process.env.KUVO_TEST_MARKETPLACE_TLS === "1";
 const skip = process.platform === "win32" ? "The keeper's release folders are Unix's here."
   : !enabled && "Set KUVO_TEST_MARKETPLACE_TLS=1 with a box built with agent-runtime-fixture.";
 const BOT_ONLY = ["set_job", "notify_user", "schedule_wake_up", "watch_for_change", "stop_session", "compact_session", "make_project"];
+// (Listed for a bot, beside the few every conversation is.)
+const LISTED_BOT = ["start_session", "show_file", "answer_ask", "schedule_wake_up", "watch_for_change", "cancel_wake_up"];
 // (A conversation that may use every tool without asking.)
 const allowed = { permissions: [], metadata: { kuvo: { applied: "fullAccess" } } };
 const tls = new URL("../../box/crates/kuvo_services/src/marketplace/test-tls/", import.meta.url);
@@ -140,8 +142,8 @@ function releases(binary, home, env, relay) {
 }
 
 /** Each list it was given from `from` on: its own, `before`, or `before` without what went (`gone`). */
-function ownLists(tools, from, before, gone, who) {
-  const allowed = [before, before.filter(name => !gone.includes(name))].map(names => JSON.stringify(names));
+function ownLists(tools, from, before, gone, who, also = []) {
+  const allowed = [before, before.filter(name => !gone.includes(name)), ...also].map(names => JSON.stringify(names));
   for (const { at, names, error } of tools.lists.filter(list => list.at >= from)) {
     if (!names) continue; // (Not answered: an agent keeps the list it had.)
     assert.ok(allowed.includes(JSON.stringify(names)), `${who} was given another's list at ${at}: `
@@ -246,11 +248,25 @@ for (const [name, agent] of Object.entries(agents)) {
       }
       const before = {};
       for (const [kind, client] of Object.entries(tools)) before[kind] = await client.open();
-      for (const name of ["queue_list", "queue_update", "vault_items", "vault_ask", "integration_list", "integration_call", "browser_navigate"]) {
-        assert.ok(before.plain.includes(name) && before.bot.includes(name), `${name} is missing: ${JSON.stringify(before)}`);
-      }
-      assert.deepEqual(before.plain.filter(name => BOT_ONLY.includes(name)), [], "A session isn't given a bot's tools.");
-      assert.deepEqual(BOT_ONLY.filter(name => !before.bot.includes(name)), [], "A bot has its own tools.");
+      // (A released box before the short list listed every tool; this one lists a few, and
+      // find_tools for the rest, the Vault's among them.)
+      const own = lists => {
+        for (const name of ["queue_list", "queue_update", "integration_list", "integration_call"]) {
+          assert.ok(lists.plain.includes(name) && lists.bot.includes(name), `${name} is missing: ${JSON.stringify(lists)}`);
+        }
+        assert.deepEqual(lists.plain.filter(name => BOT_ONLY.includes(name)), [], "A session isn't given a bot's tools.");
+        const short = lists.plain.includes("find_tools");
+        assert.deepEqual((short ? LISTED_BOT : BOT_ONLY).filter(name => !lists.bot.includes(name)), [], "A bot has its own tools.");
+        return short;
+      };
+      own(before);
+      const shortList = async () => {
+        for (const client of Object.values(tools)) {
+          const vault = await client.call("find_tools", { query: "vault_items vault_ask" });
+          assert.match(vault.text, /"vault_items".*"vault_ask"|"vault_ask".*"vault_items"/s, vault.text);
+        }
+        assert.deepEqual(before.plain.filter(name => LISTED_BOT.includes(name)), [], "A session isn't given a bot's tools.");
+      };
 
       // The update: asked for its list over and over while it happens, and again as it's told.
       const update = async to => {
@@ -269,11 +285,22 @@ for (const [name, agent] of Object.entries(agents)) {
         }
       };
       const first = await update(next);
+      // From a released box before the short list, each conversation's list changes once, to the
+      // short one; a tool it had listed before is still answered when it calls it by name.
+      const changed = !before.plain.includes("find_tools");
+      const was = { ...before };
+      if (changed) {
+        assert.ok(own(first.settled), `The update didn't hand the short list: ${JSON.stringify(first.settled)}`);
+        Object.assign(before, first.settled);
+      }
+      await shortList();
       for (const kind of Object.keys(tools)) {
-        ownLists(tools[kind], first.from, before[kind], [], `The ${kind} conversation`);
+        ownLists(tools[kind], first.from, before[kind], [], `The ${kind} conversation`, changed ? [was[kind]] : []);
         assert.deepEqual(first.settled[kind], before[kind], `The ${kind} conversation's tools changed with the update.`);
         const queue = await tools[kind].call("queue_list");
         assert.equal(queue.isError, false, JSON.stringify(queue.said));
+        const unlisted = await tools[kind].call("kuvo_help", { question: "What is a bot?" });
+        assert.equal(unlisted.isError, false, JSON.stringify(unlisted.said));
       }
 
       // Two integrations connected here; one of them switched off as the box updates again.
