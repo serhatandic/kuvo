@@ -356,30 +356,42 @@ impl RenderOnce for SectionHeader {
     }
 }
 
-/// One row of a list, the one way a list's row is drawn: before it (a tile, a mark), its title
-/// (and what's beside it) over its line, what's under that (a notice, a reason), what shows only
-/// under the pointer, then after it (a value, a control, buttons at [`crate::ButtonSize::Row`]).
-/// One that opens what it names is pressed whole, its › at the end. In a card drawn a row at a
-/// time ([`ListRow::in_card`]), it draws its piece of the card's edge and a hairline under it,
-/// but under the last. Its title stays one line (an ellipsis); its line wraps, so the box's words
-/// are never cut.
+/// How much room a [`ListRow`] has over and under it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RowSpacing {
+    /// A row of a card or a page's list: 16 px over and under.
+    #[default]
+    Sparse,
+    /// A folded line, a list's search, a dense list: 12 px.
+    Dense,
+}
+
+/// One row of a list, the one way a list's row is drawn: what's at its start (a tile, a mark),
+/// its title (and what's beside it) over its description, what's under that (a notice, a reason),
+/// then its end slot (a value, a control, buttons at [`crate::ButtonSize::Row`]), which what's
+/// shown under the pointer can take the place of. A row that folds has its chevron in the gutter
+/// before it, so its title lines up with the rest. One that opens what it names is pressed whole,
+/// its › at the end. In a card drawn a row at a time ([`ListRow::in_card`]), it draws its piece of
+/// the card's edge and a hairline under it, but under the last. Its title stays one line (an
+/// ellipsis); its description wraps, so the box's words are never cut.
 #[derive(IntoElement)]
 pub struct ListRow {
     id: ElementId,
     selector: Option<String>,
     title: SharedString,
     title_extra: Vec<AnyElement>,
-    line: Option<AnyElement>,
+    description: Option<AnyElement>,
     below: Vec<AnyElement>,
     body: Option<AnyElement>,
-    before: Option<AnyElement>,
-    on_hover: Vec<AnyElement>,
-    after: Vec<AnyElement>,
-    opens: Option<ClickHandler>,
-    /// Whether its › shows (not on a folded line, whose chevron is before it).
-    mark: bool,
+    start_slot: Option<AnyElement>,
+    end_slot: Vec<AnyElement>,
+    end_slot_on_hover: Option<AnyElement>,
+    toggle: Option<bool>,
+    on_click: Option<ClickHandler>,
+    /// Whether its › shows (a row that opens what it names).
+    opens: bool,
     card: Option<(bool, bool)>,
-    compact: bool,
+    spacing: RowSpacing,
     shown: Option<RowState>,
 }
 
@@ -390,16 +402,17 @@ impl ListRow {
             selector: None,
             title: title.into(),
             title_extra: Vec::new(),
-            line: None,
+            description: None,
             below: Vec::new(),
             body: None,
-            before: None,
-            on_hover: Vec::new(),
-            after: Vec::new(),
-            opens: None,
-            mark: false,
+            start_slot: None,
+            end_slot: Vec::new(),
+            end_slot_on_hover: None,
+            toggle: None,
+            on_click: None,
+            opens: false,
             card: None,
-            compact: false,
+            spacing: RowSpacing::Sparse,
             shown: None,
         }
     }
@@ -411,17 +424,17 @@ impl ListRow {
     }
 
     /// Its quiet line under the title, wrapping.
-    pub fn line(self, line: impl Into<SharedString>) -> Self {
-        let line: SharedString = line.into();
-        if line.is_empty() {
+    pub fn description(self, words: impl Into<SharedString>) -> Self {
+        let words: SharedString = words.into();
+        if words.is_empty() {
             return self;
         }
-        self.line_element(LineWords(line))
+        self.description_element(Description(words))
     }
 
-    /// Its line drawn some other way (cut in its middle, a notice in its place).
-    pub fn line_element(mut self, element: impl IntoElement) -> Self {
-        self.line = Some(element.into_any_element());
+    /// Its description drawn some other way (cut in its middle, a notice in its place).
+    pub fn description_element(mut self, element: impl IntoElement) -> Self {
+        self.description = Some(element.into_any_element());
         self
     }
 
@@ -431,45 +444,51 @@ impl ListRow {
         self
     }
 
-    /// Under its line: a reason, a notice, a flow it leads.
+    /// Under its description: a reason, a notice, a flow it leads.
     pub fn below(mut self, element: impl IntoElement) -> Self {
         self.below.push(element.into_any_element());
         self
     }
 
-    /// In place of its title and line: one control across the row (a list's search).
+    /// In place of its title and description: one control across the row (a list's search).
     pub fn body(mut self, element: impl IntoElement) -> Self {
         self.body = Some(element.into_any_element());
         self
     }
 
-    pub fn before(mut self, element: impl IntoElement) -> Self {
-        self.before = Some(element.into_any_element());
+    pub fn start_slot(mut self, element: impl IntoElement) -> Self {
+        self.start_slot = Some(element.into_any_element());
         self
     }
 
-    /// Shown only while the pointer is over the row (or when [`RowState::Hovered`] is shown).
-    pub fn on_hover(mut self, element: impl IntoElement) -> Self {
-        self.on_hover.push(element.into_any_element());
+    /// At its end; several are laid side by side.
+    pub fn end_slot(mut self, element: impl IntoElement) -> Self {
+        self.end_slot.push(element.into_any_element());
         self
     }
 
-    pub fn after(mut self, element: impl IntoElement) -> Self {
-        self.after.push(element.into_any_element());
+    /// Takes the end slot's place while the pointer is over the row (or [`RowState::Hovered`]).
+    pub fn end_slot_on_hover(mut self, element: impl IntoElement) -> Self {
+        self.end_slot_on_hover = Some(element.into_any_element());
         self
     }
 
-    /// Pressed whole, it opens what it names: a › at its end, a wash under the pointer.
-    pub fn opens(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.opens = Some(Rc::new(handler));
-        self.mark = true;
+    /// It folds: its chevron, open or not, in the gutter before it. Give it [`ListRow::on_click`].
+    pub fn toggle(mut self, open: impl Into<Option<bool>>) -> Self {
+        self.toggle = open.into();
         self
     }
 
-    /// Pressed whole, with no › (a folded line, its chevron before it).
+    /// Pressed whole (a folded line opens or folds), a wash under the pointer.
     pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.opens = Some(Rc::new(handler));
-        self.mark = false;
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// Pressed whole, it opens what it names: a › at its end.
+    pub fn opens(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self.opens = true;
         self
     }
 
@@ -479,9 +498,8 @@ impl ListRow {
         self
     }
 
-    /// Less space over and under it (a folded line).
-    pub fn compact(mut self, compact: bool) -> Self {
-        self.compact = compact;
+    pub fn spacing(mut self, spacing: RowSpacing) -> Self {
+        self.spacing = spacing;
         self
     }
 
@@ -493,9 +511,9 @@ impl ListRow {
 
 /// A row's quiet line, wrapping.
 #[derive(IntoElement)]
-struct LineWords(SharedString);
+struct Description(SharedString);
 
-impl RenderOnce for LineWords {
+impl RenderOnce for Description {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         div().text_ui(TypeSize::Small).text_color(cx.theme().colors.text_muted).child(self.0)
     }
@@ -509,15 +527,6 @@ impl RenderOnce for ListRow {
         let group: SharedString = format!("list-row-{selector}").into();
         let hovered = self.shown == Some(RowState::Hovered);
         let last = self.card.is_some_and(|(_, last)| last);
-        let on_hover = (!self.on_hover.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(space::S2)
-                .when(!hovered, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
-                .children(self.on_hover)
-        });
         let words = match self.body {
             Some(body) => div().flex_1().min_w_0().child(body),
             None => div()
@@ -537,21 +546,47 @@ impl RenderOnce for ListRow {
                             .children(self.title_extra.into_iter().map(|e| div().flex().flex_none().items_center().child(e))),
                     )
                 })
-                .children(self.line)
+                .children(self.description)
                 .children(self.below),
         };
-        let opens = self.opens.is_some();
+        let end = (!self.end_slot.is_empty()).then(|| div().flex().flex_none().items_center().gap(space::S2).children(self.end_slot));
+        // Its end slot, or what takes its place under the pointer.
+        let end: Option<AnyElement> = match (end, self.end_slot_on_hover) {
+            (end, None) => end.map(IntoElement::into_any_element),
+            (end, Some(swap)) => Some(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_end()
+                    .child(div().flex().items_center().when(!hovered, |d| d.invisible().group_hover(group.clone(), |s| s.visible())).child(swap))
+                    .children(end.map(|end| {
+                        div().absolute().inset_0().flex().items_center().justify_end().when(hovered, |d| d.invisible()).when(!hovered, |d| d.group_hover(group.clone(), |s| s.invisible())).child(end)
+                    }))
+                    .into_any_element(),
+            ),
+        };
+        let pressable = self.on_click.is_some();
+        // (A folded line's chevron, in the gutter before it.)
+        let toggle = self.toggle.map(|open| {
+            div().absolute().left(px(-18.)).top_0().bottom_0().flex().items_center().child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Nav).color(c.icon))
+        });
         let inner = div()
+            .relative()
             .flex()
             .items_center()
             .gap(space::S3)
-            .py(if self.compact { space::S3 } else { space::S4 })
+            .py(match self.spacing {
+                RowSpacing::Sparse => space::S4,
+                RowSpacing::Dense => space::S3,
+            })
             .when(self.card.is_some() && !last, |d| d.border_b_1().border_color(c.border))
-            .children(self.before.map(|before| div().flex().flex_none().items_center().child(before)))
+            .children(toggle)
+            .children(self.start_slot.map(|start| div().flex().flex_none().items_center().child(start)))
             .child(words)
-            .children(on_hover)
-            .when(!self.after.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap(space::S2).children(self.after)))
-            .when(opens && self.mark, |d| d.child(Icon::new(IconName::ChevronRight).size(IconSize::Nav).color(c.icon)));
+            .children(end)
+            .when(self.opens, |d| d.child(Icon::new(IconName::ChevronRight).size(IconSize::Nav).color(c.icon)));
         let row = match self.card {
             Some((first, last)) => card_piece(first, last, cx).card_corners(first, last).px(space::S5),
             None => div().w_full(),
@@ -560,10 +595,10 @@ impl RenderOnce for ListRow {
             .id(self.id)
             .group(group)
             .debug_selector(move || selector)
-            .when(hovered && opens, |d| d.bg(hover))
+            .when(hovered && pressable, |d| d.bg(hover))
             .when(self.shown == Some(RowState::Pressed), |d| d.bg(pressed))
             .child(inner);
-        if let Some(handler) = self.opens {
+        if let Some(handler) = self.on_click {
             row = row.cursor_pointer().hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)).on_click(move |e, w, cx| handler(e, w, cx));
         }
         row

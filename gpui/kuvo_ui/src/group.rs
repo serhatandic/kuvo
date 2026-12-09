@@ -1,13 +1,14 @@
 //! A group's two other pieces, beside its rows ([`crate::row::ListRow`]): the heading every group
 //! of rows has, and what's there when there's nothing.
 //!
-//! - [`Heading`]: its title, how many beside it, a line of words under it, and at its end what
-//!   acts on the whole group (an Add…). A card of rows never floats without one: the heading says
-//!   what the rows are.
+//! - [`ListHeader`]: its title, how many beside it, and at its end what acts on the whole group
+//!   (an Add…) on one 28 px line, then a line of words under it. A card of rows never floats
+//!   without one: the header says what the rows are.
 //! - [`Empty`]: what's so, then what can be done: its actions, or its words say where. It's also
 //!   what says something can't be done from here, with what can be done instead; never a
-//!   disabled button alone. In a list it's a row of its own (in a card or not); filling a view,
-//!   it's centred ([`Empty::whole`]).
+//!   disabled button alone. In a list it's a row of its own (in a card or not); a list with nothing
+//!   in it at all is a dashed box of its own ([`Empty::boxed`]); filling a view, it's centred
+//!   ([`Empty::whole`]).
 
 use gpui::{AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder as _, px};
 
@@ -17,22 +18,22 @@ use crate::{
     theme::{ActiveTheme, StyledType, TypeSize, radius, space},
 };
 
-/// A group's heading: over its card (or its rows), with space above it to set it off from the
+/// A group's header: over its card (or its rows), with space above it to set it off from the
 /// group before.
 #[derive(IntoElement)]
-pub struct Heading {
+pub struct ListHeader {
     id: ElementId,
     selector: Option<String>,
     title: SharedString,
     count: Option<SharedString>,
-    note: Option<SharedString>,
-    end: Vec<AnyElement>,
+    meta: Option<SharedString>,
+    end_slot: Vec<AnyElement>,
 }
 
-impl Heading {
-    /// A heading always has its title: a group's rows are drawn under one.
+impl ListHeader {
+    /// A header always has its title: a group's rows are drawn under one.
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), selector: None, title: title.into(), count: None, note: None, end: Vec::new() }
+        Self { id: id.into(), selector: None, title: title.into(), count: None, meta: None, end_slot: Vec::new() }
     }
 
     pub fn selector(mut self, selector: impl Into<String>) -> Self {
@@ -47,22 +48,22 @@ impl Heading {
     }
 
     /// A line of words under its title.
-    pub fn note(mut self, note: impl Into<SharedString>) -> Self {
-        let note: SharedString = note.into();
-        if !note.is_empty() {
-            self.note = Some(note);
+    pub fn meta(mut self, words: impl Into<SharedString>) -> Self {
+        let words: SharedString = words.into();
+        if !words.is_empty() {
+            self.meta = Some(words);
         }
         self
     }
 
     /// What acts on the whole group, at its end.
-    pub fn end(mut self, element: impl IntoElement) -> Self {
-        self.end.push(element.into_any_element());
+    pub fn end_slot(mut self, element: impl IntoElement) -> Self {
+        self.end_slot.push(element.into_any_element());
         self
     }
 }
 
-impl RenderOnce for Heading {
+impl RenderOnce for ListHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = &cx.theme().colors;
         let selector = self.selector.unwrap_or_else(|| format!("{}", self.id));
@@ -73,26 +74,19 @@ impl RenderOnce for Heading {
             .pt(space::S6)
             .pb(space::S2)
             .flex()
-            .items_end()
-            .gap(space::S3)
+            .flex_col()
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .h(px(28.))
                     .flex()
-                    .flex_col()
-                    .gap(space::S1)
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap(space::S2)
-                            .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(self.title))
-                            .children(self.count.map(|count| div().debug_selector(move || count_selector).text_ui(TypeSize::Small).text_color(c.text_muted).child(count))),
-                    )
-                    .children(self.note.map(|note| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(note))),
+                    .items_center()
+                    .gap(space::S2)
+                    .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(self.title))
+                    .children(self.count.map(|count| div().debug_selector(move || count_selector).text_ui(TypeSize::Small).text_color(c.text_muted).child(count)))
+                    .child(div().flex_1())
+                    .children(self.end_slot),
             )
-            .when(!self.end.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap(space::S2).children(self.end)))
+            .children(self.meta.map(|meta| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(meta)))
     }
 }
 
@@ -106,13 +100,14 @@ pub struct Empty {
     then: Option<SharedString>,
     actions: Vec<AnyElement>,
     whole: bool,
+    boxed: bool,
     card: Option<(bool, bool)>,
 }
 
 impl Empty {
     /// What's so ("No sessions older than 90 days.").
     pub fn new(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), selector: None, icon: None, words: words.into(), then: None, actions: Vec::new(), whole: false, card: None }
+        Self { id: id.into(), selector: None, icon: None, words: words.into(), then: None, actions: Vec::new(), whole: false, boxed: false, card: None }
     }
 
     pub fn selector(mut self, selector: impl Into<String>) -> Self {
@@ -146,6 +141,13 @@ impl Empty {
         self
     }
 
+    /// A list with nothing in it at all: a dashed box of its own, its words centred, its actions
+    /// under them.
+    pub fn boxed(mut self) -> Self {
+        self.boxed = true;
+        self
+    }
+
     /// A card of its own, or its last row: whether it's the card's first and last.
     pub fn in_card(mut self, first: bool, last: bool) -> Self {
         self.card = Some((first, last));
@@ -173,6 +175,26 @@ impl RenderOnce for Empty {
                 .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Title).medium().text_color(c.text).child(self.words))
                 .children(self.then.map(|then| div().max_w(px(420.)).text_ui(TypeSize::Body).text_color(c.text_muted).child(then)))
                 .when(!self.actions.is_empty(), |d| d.child(div().pt(space::S2).flex().gap(space::S2).children(self.actions)))
+                .into_any_element();
+        }
+        if self.boxed {
+            return div()
+                .id(self.id)
+                .debug_selector(move || selector)
+                .w_full()
+                .p(space::S4)
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(space::S1)
+                .text_center()
+                .rounded(radius::POPOVER)
+                .border_1()
+                .border_dashed()
+                .border_color(c.border_strong)
+                .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Small).text_color(c.text_muted).child(self.words))
+                .children(self.then.map(|then| div().max_w(px(480.)).text_ui(TypeSize::Small).text_color(c.text_faint).child(then)))
+                .when(!self.actions.is_empty(), |d| d.child(div().pt(space::S2).flex().flex_wrap().justify_center().gap(space::S2).children(self.actions)))
                 .into_any_element();
         }
         let last = self.card.is_some_and(|(_, last)| last);

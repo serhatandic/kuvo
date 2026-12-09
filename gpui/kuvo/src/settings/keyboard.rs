@@ -162,7 +162,7 @@ pub fn line(row: KeyRow, first: bool, last: bool, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
     let KeyRow { key, title, place, keys, .. } = row;
     // One of its group card's rows, as every list's row is drawn: what it does (and where), then its keys.
-    let mut line = kuvo_ui::ListRow::new(SharedString::from(key.clone()), title).selector(key).compact(true).in_card(first, last).after(caps(keys, cx));
+    let mut line = kuvo_ui::ListRow::new(SharedString::from(key.clone()), title).selector(key).spacing(kuvo_ui::RowSpacing::Dense).in_card(first, last).end_slot(caps(keys, cx));
     if let Some(place) = place {
         line = line.title_extra(div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_faint).child(place));
     }

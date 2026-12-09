@@ -13,8 +13,8 @@ use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TextRole, TypeSize,
     button::{Button, ButtonSize},
     menu::{Menu, MenuEntry, PopoverMenu},
-    group::{Empty, Heading},
-    row::{ListRow, NavRow, SectionHeader},
+    group::{Empty, ListHeader},
+    row::{ListRow, NavRow, RowSpacing, SectionHeader},
     small::{Switch, spinner},
     theme::{APCA_FAINT, APCA_MARK, ensure_minimum_contrast, radius, space},
 };
@@ -132,7 +132,7 @@ impl SettingsView {
         let body: AnyElement = match item {
             Item::Title(title) => div().debug_selector(|| "settings-title".into()).pt(space::S8).text_ui(TypeSize::Title).medium().text_color(c.text).child(title).into_any_element(),
             // Every group's heading (a group never draws without one: `mod.rs`).
-            Item::Group { label, words } => Heading::new(("settings-group", ix), label).selector(format!("settings-group-{ix}")).note(words).into_any_element(),
+            Item::Group { label, words } => ListHeader::new(("settings-group", ix), label).selector(format!("settings-group-{ix}")).meta(words).into_any_element(),
             Item::Row { row, first, last } => self.row(*row, first, last, cx),
             Item::Keys { row, first, last } => super::keyboard::line(row, first, last, cx),
             Item::Note { key, words, busy: true, .. } => {
@@ -224,14 +224,10 @@ impl SettingsView {
                 Some(div().debug_selector(move || id).flex().flex_none().items_center().justify_center().size(tile).child(crate::bot_face::bot_face(&bot, &look, px(24.))).into_any_element())
             }
         };
-        let leading = match folds.as_ref() {
-            Some((open, _)) => Some(Icon::new(if *open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Nav).color(c.icon).into_any_element()),
-            None => leading,
-        };
         // A list's search, across its card's row.
         if matches!(&control, Control::Field { save: Act::Filter, .. }) {
             let control = self.control(&key, control, cx);
-            return ListRow::new(SharedString::from(key.clone()), "").selector(key).body(control).compact(true).in_card(first, last).into_any_element();
+            return ListRow::new(SharedString::from(key.clone()), "").selector(key).body(control).spacing(RowSpacing::Dense).in_card(first, last).into_any_element();
         }
         let badge = badge.map(|(words, tone)| badge_of(&key, words, tone, cx));
         // What's wrong with it, inside its row as the one notice (its first line what happened,
@@ -276,15 +272,19 @@ impl SettingsView {
                 div().text_ui(TypeSize::Small).text_color(c.text_muted).child(detail).into_any_element()
             }
         });
-        let mut drawn = ListRow::new(SharedString::from(key.clone()), title).selector(key).compact(folds.is_some()).in_card(first, last);
+        let mut drawn = ListRow::new(SharedString::from(key.clone()), title).selector(key).in_card(first, last);
+        // A folded line: its chevron in the gutter before it, pressed whole to open or fold it.
+        if let Some((open, _)) = &folds {
+            drawn = drawn.toggle(*open).spacing(RowSpacing::Dense);
+        }
         if let Some(leading) = leading {
-            drawn = drawn.before(leading);
+            drawn = drawn.start_slot(leading);
         }
         if let Some(badge) = badge {
             drawn = drawn.title_extra(badge);
         }
         if let Some(line) = line {
-            drawn = drawn.line_element(line);
+            drawn = drawn.description_element(line);
         }
         // Why it can't be changed from here, in the box's words: drawn, never hidden.
         if let Some(why) = why {
@@ -308,13 +308,13 @@ impl SettingsView {
             drawn = drawn.below(flow);
         }
         if let Some(tags) = tags {
-            drawn = drawn.after(tags);
+            drawn = drawn.end_slot(tags);
         }
         if let Some(aside) = aside {
-            drawn = drawn.after(aside);
+            drawn = drawn.end_slot(aside);
         }
         if let Some(control) = control {
-            drawn = drawn.after(div().flex_none().max_w(px(360.)).child(control));
+            drawn = drawn.end_slot(div().flex_none().max_w(px(360.)).child(control));
         }
         drawn = match presses {
             Some((act, true)) => drawn.opens(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))),
@@ -328,7 +328,7 @@ impl SettingsView {
     fn heading(&mut self, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let Row { key, title, aside, control, .. } = row;
         let control = self.control(&key, control, cx);
-        let mut heading = Heading::new(SharedString::from(key.clone()), title).selector(key).end(control);
+        let mut heading = ListHeader::new(SharedString::from(key.clone()), title).selector(key).end_slot(control);
         if let Some(count) = aside {
             heading = heading.count(count);
         }
@@ -356,11 +356,11 @@ impl SettingsView {
             .into_any_element()
     }
 
-    /// A list with nothing in it yet: the empty state, a card of its own, its first steps at its end.
+    /// A list with nothing in it yet: the empty state, a dashed box of its own, its first steps under its words.
     fn alone(&mut self, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let Row { key, detail, control, .. } = row;
         let control = self.control(&key, control, cx);
-        Empty::new(SharedString::from(key.clone()), detail).selector(key).action(control).in_card(true, true).into_any_element()
+        Empty::new(SharedString::from(key.clone()), detail).selector(key).action(control).boxed().into_any_element()
     }
 
     /// Buttons, each as the box styles it; one with a menu opens it (Add…'s kinds), each kind with

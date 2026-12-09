@@ -103,8 +103,8 @@ impl Render for Host {
                     .child(
                         div().debug_selector(|| "list-row-wrap".into()).w_full().min_w_0().child(
                             ListRow::new("list-long", LONG_SUMMARY)
-                                .line(LONG_OPTION)
-                                .after(div().debug_selector(|| "list-row-end".into()).child("Open")),
+                                .description(LONG_OPTION)
+                                .end_slot(div().debug_selector(|| "list-row-end".into()).child("Open")),
                         ),
                     ),
             )
