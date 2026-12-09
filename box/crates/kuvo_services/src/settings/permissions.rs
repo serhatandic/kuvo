@@ -4,60 +4,11 @@ use super::*;
 
 const NOT_A_LIST: &str =
     "The engine's permissions here aren't a list of rules: change them in its settings file.";
-pub(super) const ACTIONS: [(&str, &str, Option<&str>); 8] = [
-    (
-        "edit",
-        "Edit files",
-        Some("Changing, creating or deleting files."),
-    ),
-    ("shell", "Run commands", Some("In the terminal.")),
-    (
-        "read",
-        "Read files",
-        Some("Files ending in .env ask first unless you allow this."),
-    ),
-    (
-        "external_directory",
-        "Work outside the project",
-        Some("In folders that aren't the project's."),
-    ),
-    ("webfetch", "Open web pages", None),
-    ("websearch", "Search the web", None),
-    ("subagent", "Hand work to subagents", None),
-    ("skill", "Use skills", None),
-];
-pub(super) const EFFECTS: [(&str, &str); 3] = [
-    ("allow", "Allow"),
-    ("ask", "Ask First"),
-    ("deny", "Don't Allow"),
-];
+pub(super) use kuvo_protocol::approval::{ACTIONS, EFFECTS, engine_default};
 
-pub(super) fn engine_default(action: &str) -> &'static str {
-    if action == "external_directory" {
-        "ask"
-    } else {
-        "allow"
-    }
-}
-/// The modes a new session can start in, as approvals name them.
-const MODES: [(&str, &str); 3] = [("askFirst", "Ask First"), ("acceptEdits", "Accept Edits"), ("fullAccess", "Full Access")];
-
-/// The mode a new session starts in here: the one picked last, here or in a conversation's mode
-/// menu. Full Access is offered once it's been confirmed in a conversation.
+/// The mode a new session starts in here, as the one definition says it.
 fn mode_row(approval: &Value) -> Value {
-    let confirmed = approval["fullAccess"] == true;
-    let value = match approval["default"].as_str() {
-        Some("acceptEdits") => "acceptEdits",
-        Some("fullAccess") if confirmed => "fullAccess",
-        _ => "askFirst",
-    };
-    let choices: Vec<Value> = MODES.iter().filter(|(id, _)| *id != "fullAccess" || confirmed).map(|(id, title)| json!({"id": id, "title": title})).collect();
-    let line = if confirmed {
-        "Picking another in a conversation's mode menu changes it too."
-    } else {
-        "Picking another in a conversation's mode menu changes it too. Full Access is offered once you've confirmed it in one."
-    };
-    json!({"id": "default-mode", "title": "New sessions start in", "line": line, "kind": "choice", "value": value, "choices": choices, "can": true})
+    kuvo_protocol::approval::default_mode_row(approval["fullAccess"] == true, approval["default"].as_str())
 }
 
 pub(super) fn choice<'a>(rules: &'a Value, action: &str) -> Option<&'a str> {
@@ -113,11 +64,11 @@ pub async fn read(ctx: &Context) -> Value {
                 row["kind"] = json!("choice"); row["value"] = json!(chosen.unwrap_or(default)); row["choices"] = json!(choices); row["can"] = json!(true);
                 row
             }).collect();
-            let mut card = group("when",rows); card["title"] = json!("When the Agent Wants To"); card["note"] = json!(if listed {"For every session and mode. Don't Allow holds even in Full Access. Codex, Cursor, Grok and Antigravity may read files without asking."} else {NOT_A_LIST}); groups.push(card);
+            let mut card = group("when",rows); card["title"] = json!("When the Agent Wants To"); card["note"] = json!(if listed {kuvo_protocol::approval::ACTIONS_NOTE} else {NOT_A_LIST}); groups.push(card);
         }
         Err(e) => notes.push(json!({"words":said(e,"The engine's settings couldn't be read.").await,"tone":"warning"})),
     }
-    notes.push(json!({"words":"Rules for particular commands or files, approvals saved with Always, and blocks aren't on this page yet.","tone":"quiet"}));
+    notes.push(json!({"words":kuvo_protocol::approval::NOT_ON_THE_PAGE,"tone":"quiet"}));
     json!({"id":"permissions","title":"Permissions","groups":groups,"notes":notes})
 }
 

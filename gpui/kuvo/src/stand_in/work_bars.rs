@@ -1,7 +1,7 @@
 //! The stand-in's modes and what runs besides a turn, as a box answers them (PROTOCOL.md,
 //! "Approval" and "Work › Background work"): each conversation's mode (this computer's own, Full
 //! Access confirmed once here, are `kuvo/approval`'s, which the settings' stand-in keeps and hands
-//! in as `here`), each command a conversation left running with what it printed, and each subagent
+//! in as `here`; the modes themselves are the box's), each command a conversation left running with what it printed, and each subagent
 //! at work under it.
 
 use std::collections::{BTreeMap, HashMap};
@@ -9,18 +9,31 @@ use std::sync::mpsc::Sender;
 
 use serde_json::{Value, json};
 
-const MODES: [&str; 4] = ["askFirst", "acceptEdits", "auto", "fullAccess"];
+use kuvo_protocol::approval;
 
-/// A mode as the box offers it, with its name and its line (box/src/link/work/approval.ts,
-/// `APPROVAL_WORDS`).
-fn worded(mode: &str) -> Value {
-    let (title, detail) = match mode {
-        "askFirst" => ("Ask First", "Asks before it edits files or runs commands."),
-        "acceptEdits" => ("Accept Edits", "Edits files in the project on its own; asks before commands."),
-        "auto" => ("Auto", "Auto isn't available in this version."),
-        _ => ("Full Access", "Runs everything and never asks."),
-    };
-    json!({ "approval": mode, "title": title, "detail": detail })
+/// This computer's modes, as its box keeps them (`kuvo/approval`); what they're called and which
+/// are offered come from the box's own definition (`kuvo_protocol::approval`).
+#[derive(Clone, Debug)]
+pub struct Here {
+    /// Full Access confirmed on this computer.
+    pub full_access: bool,
+    /// The mode a new conversation starts in: the one picked last.
+    pub default: String,
+    /// Your other computers may start work here.
+    pub other_computers: bool,
+}
+
+impl Default for Here {
+    fn default() -> Self {
+        Here { full_access: false, default: approval::FIRST.to_owned(), other_computers: false }
+    }
+}
+
+impl Here {
+    /// `kuvo/approval`'s answer.
+    pub fn answer(&self) -> Value {
+        approval::here(self.full_access, &self.default, self.other_computers)
+    }
 }
 
 #[derive(Default)]
@@ -53,30 +66,10 @@ pub struct WorkBars {
 pub type BotWork = Option<(Vec<Value>, Vec<Value>)>;
 
 impl WorkBars {
-    /// `session`'s mode as the box shows it, with this computer's (`here`, as `kuvo/approval` says).
-    pub fn shown(&self, session: &str, here: &Value) -> Value {
-        let approval = self.approvals.get(session).cloned().unwrap_or_else(|| here["default"].as_str().unwrap_or("auto").to_owned());
-        let held = here["auto"]["engine"]["held"].clone();
-        let full_access = here["fullAccess"] == json!(true);
-        let effective = if approval == "auto" && !held.is_null() { "askFirst".to_owned() } else { approval.clone() };
-        let options: Vec<Value> = MODES
-            .iter()
-            .map(|mode| {
-                let mut option = worded(mode);
-                if *mode == "auto" && !held.is_null() {
-                    option["held"] = held.clone();
-                }
-                if *mode == "fullAccess" && !full_access {
-                    option["unavailable"] = json!({ "reason": "fullAccessOff", "why": "Confirm it once on this computer first." });
-                }
-                option
-            })
-            .collect();
-        let mut shown = json!({ "approval": approval, "effective": effective, "stored": true, "plan": false, "options": options });
-        if approval == "auto" && !held.is_null() {
-            shown["held"] = held;
-        }
-        shown
+    /// `session`'s mode as the box shows it, with this computer's (`here`).
+    pub fn shown(&self, session: &str, here: &Here) -> Value {
+        let picked = self.approvals.get(session).cloned().unwrap_or_else(|| here.default.clone());
+        json!({ "approval": picked, "effective": picked, "stored": true, "plan": false, "options": approval::options(here.full_access) })
     }
 
     /// How many run for each session, as `kuvo/work/background` counts them.
@@ -154,7 +147,7 @@ impl WorkBars {
     }
 
     /// What it answers of `route`, if it's one of these.
-    pub fn answer(&mut self, method: &str, route: &str, body: &Value, folder: Option<&str>, here: &mut Value) -> Option<(u16, Value)> {
+    pub fn answer(&mut self, method: &str, route: &str, body: &Value, folder: Option<&str>, here: &mut Here) -> Option<(u16, Value)> {
         let segments: Vec<&str> = route.split('/').collect();
         Some(match (method, segments.as_slice()) {
             ("GET", ["kuvo", "sessions", session, "approval"]) => match self.parents.get(*session) {
@@ -167,15 +160,15 @@ impl WorkBars {
                 None => (200, self.shown(session, here)),
             },
             ("PUT", ["kuvo", "sessions", session, "approval"]) => {
-                let Some(approval) = body.get("approval").and_then(Value::as_str).filter(|mode| MODES.contains(mode)) else {
+                let Some(picked) = body.get("approval").and_then(Value::as_str).filter(|mode| approval::offered(mode).is_some()) else {
                     return Some((400, json!({ "message": "That isn't a mode." })));
                 };
-                if approval == "fullAccess" && here["fullAccess"] != json!(true) {
+                if picked == "fullAccess" && !here.full_access {
                     return Some((409, json!({ "message": "Full Access isn’t on for this computer.", "reason": "fullAccessOff" })));
                 }
-                self.approvals.insert((*session).to_owned(), approval.to_owned());
+                self.approvals.insert((*session).to_owned(), picked.to_owned());
                 // (The last picked is what a new one starts with.)
-                here["default"] = json!(approval);
+                here.default = picked.to_owned();
                 (200, self.shown(session, here))
             }
             ("GET", ["kuvo", "work", "background"]) => (200, self.counts()),
@@ -210,27 +203,4 @@ impl WorkBars {
             _ => return None,
         })
     }
-}
-
-/// This computer's modes (`kuvo/approval`, `here`) with each one a new conversation can start in,
-/// as a box says them (`options`, on the engine and on the coding agents).
-pub fn with_options(here: &Value) -> Value {
-    let held = here["auto"]["engine"]["held"].clone();
-    let full_access = here["fullAccess"] == json!(true);
-    let options: Vec<Value> = MODES
-        .iter()
-        .map(|mode| {
-            let mut option = worded(mode);
-            if *mode == "auto" && !held.is_null() {
-                option["held"] = held.clone();
-            }
-            if *mode == "fullAccess" && !full_access {
-                option["unavailable"] = json!({ "reason": "fullAccessOff", "why": "Confirm it once on this computer first." });
-            }
-            option
-        })
-        .collect();
-    let mut said = here.clone();
-    said["options"] = json!({ "engine": options, "agents": options });
-    said
 }

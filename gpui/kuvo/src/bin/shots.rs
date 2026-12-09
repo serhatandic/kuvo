@@ -1521,7 +1521,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bars-bot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
     Screen { slug: "bars-narrow", width: 760., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // The mode menu and Full Access the first time; a new session's Local or Worktree.
-    Screen { slug: "mode-chip-held", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "mode-menu", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mode_menu) },
     Screen { slug: "mode-full-access", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(full_access_question) },
     Screen { slug: "landing-worktree", width: 1280., height: 820., session: None, typed: Some("Make the footer links work on mobile"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(landing_worktree) },
@@ -6612,14 +6611,11 @@ fn main() -> anyhow::Result<()> {
                 stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "msg_send_end", "time": { "created": NOW - 44_000. }, "outcome": "succeeded" }));
             }
             if screen.slug.starts_with("composer5269-") {
-                stand_in.set_approvals(true, None);
+                stand_in.set_full_access(true);
                 for session in ["ses_signup", "ses_mira"] {
                     stand_in.set_running(session, false);
                     stand_in.set_context(session, serde_json::json!({ "used": 76_000, "window": 200_000, "summarizeAt": 160_000 }));
                 }
-            }
-            if screen.slug == "mode-chip-held" {
-                stand_in.set_approvals(false, Some("Auto isn’t available in this version."));
             }
             match screen.slug {
                 "agents-accounts-down" | "agents-accounts-down-narrow" | "agents-usage-down" | "agents-rail-down" => stand_in.agents_down("The coding agents keep stopping. Kuvo tries again in about 5 minutes.", true),

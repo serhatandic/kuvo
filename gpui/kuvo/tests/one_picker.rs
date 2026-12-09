@@ -170,11 +170,11 @@ fn fast_is_offered_where_the_provider_has_it_and_kept_by_the_box(cx: &mut TestAp
 #[gpui::test]
 fn the_permissions_show_the_boxs_words_and_set_the_conversations_mode(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_approvals(true, None);
+    stand_in.set_full_access(true);
     let (_, cx) = conversation(cx, stand_in.clone());
     click(cx, "model-chip");
     click(cx, "model-permissions");
-    assert!(shown(cx, "model-permission-title-Auto") && shown(cx, "model-permission-detail-Auto isn't available in this version."));
+    assert!(shown(cx, "model-permission-title-Ask First") && shown(cx, "model-permission-detail-Asks before it edits files or runs commands."));
     click(cx, "model-permission-acceptEdits");
     assert_eq!(stand_in.approval_of("ses_signup").as_deref(), Some("acceptEdits"));
     assert!(!shown(cx, "model-permissions-popover") && shown(cx, "model-picker"), "the popover closes; the picker stays");

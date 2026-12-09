@@ -140,13 +140,16 @@ fn computers(at_work: &[(&str, Vec<(&str, &str, &str)>)], studio_away: bool) -> 
         let working = work.len();
         let away = studio_away && key == STUDIO_MINI.0;
         let mut computer = json!({
-            "key": key, "name": name, "kind": kind, "here": key == "key_stand_in", "reach": if away { "away" } else { "connected" },
-            "version": "0.8.0", "kuvo": "0.8.0", "engine": "2.3.0", "system": system, "via": if key == "key_stand_in" { "here" } else { "relay" },
+            "key": key, "name": name, "kind": kind, "reach": if away { "away" } else { "connected" },
+            "version": "0.8.0", "kuvo": "0.8.0", "engine": "2.3.0", "system": system,
             "working": working, "atWork": work, "limits": ["claude", "codex"], "features": kuvo_box::gate::REQUIRED, "actions": [],
             "title": if away { "Offline" } else { "Connected" },
             "workingTitle": format!("{working} {} at work", if working == 1 { "session" } else { "sessions" }),
             "reachTitles": { "connecting": "Connecting…", "held": "Needs an update", "away": "Offline", "notPaired": "Hasn’t taken this app yet", "unreached": "Can’t be reached from this app" },
         });
+        if key == "key_stand_in" {
+            computer["here"] = json!(true);
+        }
         if away {
             computer["lastSeen"] = json!(0);
             computer["detail"] = json!(format!("{name} is asleep. It shows here again by itself once it wakes, with what it runs."));
@@ -203,6 +206,9 @@ impl StandIn {
         bots.elsewhere.clear();
         state.bots = bots;
         state.groups = super::groups::Groups::none();
+        // (Agents that work on their own: Full Access, confirmed here.)
+        state.settings.approval.full_access = true;
+        state.settings.approval.default = "fullAccess".into();
         state.areas.usage = if scene == "plans" { super::areas::UsageSample::LandingOut } else { super::areas::UsageSample::Landing };
         // (Your computers, each with its work; studio-mini asleep where Computers shows it.)
         let at_work = vec![
@@ -282,16 +288,12 @@ impl StandIn {
             ]),
             idle("msg_c_i1", t + 45_000.0),
         ]);
-        self.set_bot_work("bot_chief", sessions.iter().map(|(session, title, (key, _), agent, state)| {
+        self.set_bot_work("bot_chief", sessions.iter().map(|(session, title, _, agent, state)| {
             let (provider, model, _) = agent.model();
-            let mut row = json!({
+            json!({
                 "session": session, "title": title, "folder": acorn(), "project": acorn(), "startedBy": "bot_chief", "depth": 1, "tokens": 48_210,
                 "state": state, "started": t + 45_000.0, "provider": agent.provider(), "model": { "providerID": provider, "id": model },
-            });
-            if *key != "key_stand_in" {
-                row["computer"] = json!(key);
-            }
-            row
+            })
         }).collect());
         self.set_bot_now("bot_chief", json!({ "working": 3, "asking": 0, "state": "working", "since": t }));
     }

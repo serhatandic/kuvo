@@ -175,7 +175,7 @@ fn hundreds_of_models_open_with_only_those_in_sight_drawn_and_any_is_found(cx: &
 #[gpui::test]
 fn the_composers_row_is_under_its_box_on_one_line(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_approvals(true, None);
+    stand_in.set_full_access(true);
     // (The status slot shows where its box gives a context reading.)
     stand_in.set_context("ses_signup", json!({ "used": 76_000, "window": 200_000 }));
     let (_, cx) = conversation(cx, stand_in.clone());
@@ -617,7 +617,7 @@ fn controls_with_legacy_catalog(cx: &mut TestAppContext, bot: bool) {
     if bot {
         stand_in.add_agent_session(session);
     }
-    stand_in.set_approvals(true, None);
+    stand_in.set_full_access(true);
     let empty = json!({"models": [], "known":{"engine":false,"agents":false}, "scoped":true});
     stand_in.set_offered_answer(empty.clone());
     stand_in.set_model_state(session, Value::Null);
@@ -658,7 +658,7 @@ fn controls_survive_restart(cx: &mut TestAppContext, bot: bool) {
     if bot {
         stand_in.add_agent_session(session);
     }
-    stand_in.set_approvals(true, None);
+    stand_in.set_full_access(true);
     let model = json!({"providerID":"anthropic","id":"claude-opus-5-5"});
     let state = |effort| json!({"model":model,"name":"Claude Opus 5.5","runs":true,"effectiveEffort":effort});
     stand_in.set_header_model(session, model.clone());

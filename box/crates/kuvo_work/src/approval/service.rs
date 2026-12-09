@@ -23,27 +23,7 @@ use serde_json::{Map, Value, json};
 use super::{Approval, Approvals, Kept, Rule, Unavailable};
 use crate::bots::here::BotHere;
 
-const ALL: [Approval; 3] = [
-    Approval::AskFirst,
-    Approval::AcceptEdits,
-    Approval::FullAccess,
-];
 const RETRY: Duration = Duration::from_secs(2);
-
-fn words(approval: Approval) -> (&'static str, &'static str) {
-    match approval {
-        Approval::AskFirst => ("Ask First", "Asks before it edits files or runs commands."),
-        Approval::AcceptEdits => (
-            "Accept Edits",
-            "Edits files in the project on its own; asks before commands.",
-        ),
-        Approval::Auto => unreachable!("unavailable approval is not offered"),
-        Approval::FullAccess => (
-            "Full Access",
-            "Runs everything and never asks.",
-        ),
-    }
-}
 
 fn why(not: &Unavailable) -> Value {
     json!({"reason": not.reason, "why": not.why})
@@ -99,21 +79,9 @@ impl ApprovalService {
         )
     }
 
+    /// The modes offered, as the one definition says them (`kuvo_protocol::approval`).
     fn options(&self) -> Vec<Value> {
-        ALL.iter()
-            .map(|each| {
-                let (title, detail) = words(*each);
-                let mut option = json!({"approval": each, "title": title, "detail": detail});
-                if let Some(not) = self.approvals.unavailable(*each) {
-                    option[if not.reason == "sandbox" {
-                        "held"
-                    } else {
-                        "unavailable"
-                    }] = why(&not);
-                }
-                option
-            })
-            .collect()
+        kuvo_protocol::approval::options(self.approvals.full_access_allowed())
     }
 
     /// A conversation's approval as clients read it.
@@ -134,15 +102,13 @@ impl ApprovalService {
         shown
     }
 
-    /// This computer's: whether Full Access may be picked, the default, and whether Auto runs.
+    /// This computer's: whether Full Access may be picked, the default, and the modes offered.
     fn here(&self) -> Value {
-        json!({
-            "fullAccess": self.approvals.full_access_allowed(),
-            "default": self.approvals.default_approval(),
-            "auto": {"engine": {}, "agents": {}},
-            "options": {"engine": self.options(), "agents": self.options()},
-            "otherComputers": self.approvals.other_computers_allowed(),
-        })
+        kuvo_protocol::approval::here(
+            self.approvals.full_access_allowed(),
+            self.approvals.default_approval().word(),
+            self.approvals.other_computers_allowed(),
+        )
     }
 
     /// The rules and notes a conversation gets for `wanted`; none where they're already so.
@@ -560,18 +526,4 @@ async fn newest_first(engine: &BotEngine) -> Vec<Value> {
     let updated = |data: &Value| data["time"]["updated"].as_f64().unwrap_or(0.0);
     listed.sort_by(|a, b| updated(b).total_cmp(&updated(a)));
     listed
-}
-
-#[cfg(test)]
-mod words_tests {
-    use super::*;
-
-    #[test]
-    fn offered_modes_do_not_describe_a_command_sandbox() {
-        for mode in ALL {
-            let (title, detail) = words(mode);
-            assert!(!format!("{title} {detail}").to_lowercase().contains("sandbox"));
-        }
-        assert_eq!(words(Approval::FullAccess).1, "Runs everything and never asks.");
-    }
 }
