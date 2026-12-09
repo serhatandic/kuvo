@@ -1056,7 +1056,7 @@ const SCREENS: &[Screen] = &[
     // each step of signing in.
     // Settings (#5111): each topic and tab.
     Screen { slug: "settings1129-general", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_general) },
-    Screen { slug: "settings1129-appearance", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_appearance) },
+    Screen { slug: "settings1129-appearance", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_appearance) },
     // (#5268) The light theme's menu open, Paper pointed at: the whole window tried in it.
     Screen { slug: "themes1202-trying", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_appearance) },
     Screen { slug: "settings1129-notifications", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_notifications) },

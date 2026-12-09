@@ -3134,6 +3134,21 @@ fn a_group_without_a_heading_is_drawn_under_the_one_before_it(cx: &mut TestAppCo
     assert_eq!(untitled.origin.y, titled.origin.y + titled.size.height, "in the same card, right under it");
 }
 
+/// Appearance › Show in Sidebar: each area's row has its icon before its name, the one the rail
+/// draws it with (both from `Area::icon`, #5805).
+#[gpui::test]
+fn show_in_sidebar_draws_each_area_with_its_rail_icon(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, cx) = open(cx, stand_in);
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(1400.)));
+    click(cx, "rail-settings");
+    click(cx, "setting-appearance");
+    for area in Area::HIDEABLE {
+        let row = format!("row-show-{}", area.slug());
+        assert!(shown(cx, &format!("{row}-icon")), "{row} has its icon");
+    }
+}
+
 /// Diagnostics' Copy says Copied, with a check, for two seconds after each click (as a message's
 /// Copy does), and stays the same button to click again meanwhile.
 #[gpui::test]

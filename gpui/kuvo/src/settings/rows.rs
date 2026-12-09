@@ -778,7 +778,8 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
             let areas = crate::area::Area::HIDEABLE.iter().map(|area| {
                 let on = now.shows_area(area.slug());
                 let act = Act::Yours(Change::ShowInSidebar(area.slug().to_owned(), !on));
-                Row::new(format!("row-show-{}", area.slug()), area.name(), "", Control::Switch { on, act: Some(act) })
+                // (Each with the icon the rail draws it with, from the same place: #5805.)
+                Row::new(format!("row-show-{}", area.slug()), area.name(), "", Control::Switch { on, act: Some(act) }).leading(Leading::Icon(area.icon()))
             }).collect();
             vec![
                 Block::Group("Theme".into(), String::new(), vec![theme, light, dark]),
