@@ -1459,9 +1459,8 @@ impl Actor {
             self.session.clone(),
             self.shared.provider.clone(),
         );
-        let text = format!("{} carried on by itself.", self.shared.name());
         self.asks.spawn(async move {
-            Settled::Offered(own_turns.offer(&session, &provider, text).await)
+            Settled::Offered(own_turns.offer(&session, &provider).await)
         });
     }
 

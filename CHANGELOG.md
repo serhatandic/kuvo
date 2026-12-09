@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A Claude Code reply is no longer followed by a grey "Claude Code carried on by itself." line. A subagent it left running asking to use a tool after the reply was taken for a new turn of its own, which then sat open and said nothing. A turn an agent really does begin by itself (after a command it left running ends, say) now shows its reply like any other, with no line before it.
 - One Antigravity account signed in on several computers shows as one row in Usage, with each limit from its newest reading, instead of a row per computer.
 - On a usage card, limits of one group are listed under its name ("Claude and GPT", then "5-hour" and "Weekly"), so their names are never cut to look alike.
 - Coming back to Sessions from another area shows the conversation you had open. Before, when another conversation had a new reply meanwhile, Sessions opened that one instead. Pressing Sessions again while you're in it still opens a new reply the sidebar doesn't show.

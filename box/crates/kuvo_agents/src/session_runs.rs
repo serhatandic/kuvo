@@ -397,7 +397,6 @@ impl SessionRuns {
                 let request = line::Request::OwnTurn {
                     session: offer.session,
                     provider: offer.provider,
-                    text: offer.text,
                     reply,
                 };
                 let sent = commands.send(Command::Line(request)).await.is_ok();

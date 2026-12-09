@@ -96,7 +96,6 @@ pub(super) enum Request {
     OwnTurn {
         session: String,
         provider: String,
-        text: String,
         reply: Reply<bool>,
     },
 }
@@ -182,7 +181,6 @@ pub(super) struct PassOn {
 /// A turn an agent began on its own, taken: it starts once nothing runs.
 pub(super) struct OwnStart {
     model: crate::session::ModelRef,
-    text: String,
 }
 
 pub(super) enum Stopping {
@@ -412,10 +410,9 @@ impl Service {
             Request::OwnTurn {
                 session,
                 provider,
-                text,
                 reply,
             } => {
-                let taken = self.own_turn(state, &session, provider, text).await;
+                let taken = self.own_turn(state, &session, provider).await;
                 let _ = reply.send(Ok(taken));
             }
         }
@@ -495,7 +492,6 @@ impl Service {
         state: &mut State,
         session: &str,
         provider: String,
-        text: String,
     ) -> bool {
         let closing = state.closing;
         let Ok(Some(header)) = self.store.read(session).await else {
@@ -535,15 +531,16 @@ impl Service {
             Doing::Stopping(_) => false,
         };
         if taken {
-            conversation.own = Some(OwnStart { model, text });
+            conversation.own = Some(OwnStart { model });
             self.advance(state, session, None).await;
         }
         taken
     }
 
     /// The turn an agent began on its own, on the conversation's model, if that's still its
-    /// agent's: shown as what it carried on with. One that can't start here is stopped (nothing
-    /// would show what it does), its asks with it.
+    /// agent's: its reply shows as any other, with no words of ours before it (its row, with none,
+    /// marks where its turn begins). One that can't start here is stopped (nothing would show
+    /// what it does), its asks with it.
     async fn start_own(&self, state: &mut State, session: &str, own: OwnStart) {
         let provider = own.model.provider.clone();
         if self.begin_own(state, session, own).await.is_none() {
@@ -575,7 +572,7 @@ impl Service {
         turn.instructions = with_yours(&self.settings.home, self.store.instructions(session).await.unwrap_or_default());
         let shown = crate::session::Prompt {
             id: id.clone(),
-            text: own.text,
+            text: String::new(),
             files: Vec::new(),
             synthetic: true,
             card_answer: None,

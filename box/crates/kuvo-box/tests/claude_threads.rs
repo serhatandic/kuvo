@@ -50,6 +50,11 @@ fn a_prior_result_also_stays_separate_across_replacement() {
 }
 
 #[test]
+fn a_background_subagent_asking_after_a_reply_begins_no_turn_of_its_own() {
+    run_fixture("state-after-result");
+}
+
+#[test]
 fn a_decision_being_answered_reaches_claude_before_replacement() {
     run_fixture("drain-ask");
 }
@@ -224,6 +229,7 @@ fn run_claude_adapter() {
                 "own-result-handover" => own_result(root, true).await,
                 "drain-ask" => drain_ask(root).await,
                 "removed-skills" => removed_skills(root).await,
+                "state-after-result" => state_after_result(root).await,
                 _ => panic!("unexpected fixture case"),
             }
         })
@@ -1200,6 +1206,71 @@ async fn removed_skills(root: PathBuf) {
     agent.shutdown().await.unwrap();
 }
 
+/// Claude Code says its session's state changes (`requires_action`, then `running`) on its main
+/// conversation when a subagent it left running in the background asks to use a tool, after the
+/// reply's result too. That begins no turn of its own: nothing is offered to the conversation (no
+/// line under the reply), and the next message is answered as usual.
+async fn state_after_result(root: PathBuf) {
+    let (runtime, factory) = fixture_runtime(&root);
+    let roster = activate(&runtime, factory).await;
+    let agent = claude(&roster);
+    let (offers, mut offered) = mpsc::unbounded_channel();
+    let mut own_context = context(&root, VendorState::default());
+    own_context.own_turns = kuvo_agents::session::OwnTurns::new(offers);
+    let holder = agent.open_thread(own_context).await.unwrap();
+    let said = |events: &[EventEnvelope]| {
+        events
+            .iter()
+            .filter_map(|event| match &event.event {
+                TurnEvent::TextDelta { delta, .. } => Some(delta.clone()),
+                _ => None,
+            })
+            .collect::<String>()
+    };
+    let succeeded = |events: &[EventEnvelope]| {
+        matches!(&events.last().unwrap().event,
+            TurnEvent::Finished(result) if matches!(result.outcome, Outcome::Succeeded))
+    };
+    let (sink, mut frames, _) = Sink::new();
+    holder
+        .start(
+            fixture_prompt("turn_reply", "reply while a background subagent asks"),
+            sink,
+        )
+        .await
+        .unwrap();
+    let reply = finish(&mut frames).await;
+    assert_eq!(said(&reply), "Here's my answer");
+    assert!(succeeded(&reply), "{reply:?}");
+    // Read in order, with no turn here: Kuvo answers the request Claude Code sends after them
+    // (`native-running-ack`) once it has read them, or offers a turn of its own first.
+    let read = async {
+        while !root.join("native-running-ack").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        () = read => {}
+        _ = offered.recv() => panic!("a turn of its own was offered after the reply"),
+    }
+    let (sink, mut frames, _) = Sink::new();
+    holder
+        .start(
+            fixture_prompt("turn_next", "answer after the subagent asked"),
+            sink,
+        )
+        .await
+        .unwrap();
+    let next = finish(&mut frames).await;
+    assert_eq!(said(&next), "And the next one");
+    assert!(succeeded(&next), "{next:?}");
+    assert!(
+        offered.try_recv().is_err(),
+        "a turn of its own was offered after the reply"
+    );
+    agent.shutdown().await.unwrap();
+}
+
 async fn own_result(root: PathBuf, replacement: bool) {
     let (runtime, factory) = fixture_runtime(&root);
     let roster = activate(&runtime, factory.clone()).await;
@@ -1883,6 +1954,21 @@ fn claude_wire_fixture() {
                             }
                             emit(late);
                         });
+                    }
+                    "reply while a background subagent asks" => {
+                        assistant("reply", "Here's my answer");
+                        result(vec![message["uuid"].clone()]);
+                        // As Claude Code says it around the subagent's permission request.
+                        for state in ["requires_action", "running"] {
+                            emit(json!({"type":"system","subtype":"session_state_changed",
+                                "state":state,"sdk_host_only":true,"session_id":native}));
+                        }
+                        emit(json!({"type":"control_request","request_id":"native-barrier",
+                            "request":{"subtype":"fixture_barrier"}}));
+                    }
+                    "answer after the subagent asked" => {
+                        assistant("next", "And the next one");
+                        result(vec![message["uuid"].clone()]);
                     }
                     "answer next prompt" => {
                         assert!(own, "the old native turn must still be ending");

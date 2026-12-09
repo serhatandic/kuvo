@@ -736,7 +736,7 @@ test("a Claude background child's first words and native permission still belong
   const rows=await claude.idles(child);assert.match(texts(rows).join(""),/The child read the notes/);assert.equal(rows.at(-1).outcome,"succeeded");
   // The parent shows the turn it carried on in, and nothing of its child's.
   const after=await claude.idles(parent,2);assert.deepEqual(after.slice(0,before.length),before);const added=after.slice(before.length);
-  assert.deepEqual(added.flatMap(row=>row.type==="synthetic"?[row.text]:[]),["A task it had going finished."]);
+  assert.deepEqual(added.flatMap(row=>row.type==="synthetic"?[row.text]:[]),[""]);
   assert.deepEqual(added.map(row=>row.type),["synthetic","assistant","idle"]);assert.deepEqual(toolCalls(added),[]);
   assert.deepEqual(texts(added),["The review is in."]);assert.equal(added.at(-1).outcome,"succeeded");
   claude.go("after-child");assert.equal((await until(()=>asked("background-stray"),()=>claude.log())).behavior,"deny");

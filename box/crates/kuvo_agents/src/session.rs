@@ -25,12 +25,11 @@ pub struct SessionContext {
 }
 
 /// A turn an agent began on its own (Grok after a task of its own ended), offered to the
-/// resident: `taken` says whether a turn there takes it (`TurnKind::AgentStarted`).
+/// resident: `taken` says whether a turn there takes it (`TurnKind::AgentStarted`). Its reply
+/// shows as any other does, with nothing said before it.
 pub struct OwnTurn {
     pub session: String,
     pub provider: String,
-    /// What the conversation shows for it.
-    pub text: String,
     pub taken: tokio::sync::oneshot::Sender<bool>,
 }
 
@@ -69,7 +68,7 @@ impl OwnTurns {
     }
 
     /// Offers one: whether it's taken (never, with no resident to take it).
-    pub async fn offer(&self, session: &str, provider: &str, text: String) -> bool {
+    pub async fn offer(&self, session: &str, provider: &str) -> bool {
         let Some(endpoint) = &self.0 else { return false };
         let mut ready = endpoint.subscribe();
         let sender = {
@@ -81,7 +80,6 @@ impl OwnTurns {
         let offer = OwnTurn {
             session: session.into(),
             provider: provider.into(),
-            text,
             taken,
         };
         sender.send(offer).is_ok() && answer.await.unwrap_or(false)
