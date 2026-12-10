@@ -176,11 +176,11 @@ impl SettingsView {
         let leading: Option<AnyElement> = match leading {
             Leading::None => None,
             Leading::Mark(service) => Some(match kuvo_ui::icon::Mark::of_service(&service) {
-                Some(drawn) => div().debug_selector(move || mark).flex().flex_none().items_center().justify_center().size(tile).rounded(radius::PILL).bg(c.sunken).child(drawn.in_tile(tile)).into_any_element(),
+                Some(drawn) => kuvo_ui::AvatarFrame::new(tile).disc().selector(mark).child(drawn.in_tile(tile)).into_any_element(),
                 // A service a newer box names, with no mark here: its first letter.
-                None => div().debug_selector(move || letter).child(initial(&service, cx)).into_any_element(),
+                None => div().debug_selector(move || letter).child(initial(&service)).into_any_element(),
             }),
-            Leading::Initial(name) => Some(div().debug_selector(move || letter).child(initial(&name, cx)).into_any_element()),
+            Leading::Initial(name) => Some(div().debug_selector(move || letter).child(initial(&name)).into_any_element()),
             // An integration's picture, on its plate as Marketplace draws it; its first letter
             // until it's read, or where there's none.
             Leading::Logo { route, name } => Some(match self.logo(&route, cx) {
@@ -189,7 +189,7 @@ impl SettingsView {
                     div().debug_selector(move || id).flex().flex_none().items_center().justify_center().size(tile).rounded(radius::NAV).bg(c.art.logo_plate).border_1().border_color(c.border).overflow_hidden()
                         .child(gpui::StyledImage::object_fit(gpui::img(image).size(px(18.)), gpui::ObjectFit::Contain)).into_any_element()
                 }
-                None => div().debug_selector(move || letter).child(initial(&name, cx)).into_any_element(),
+                None => div().debug_selector(move || letter).child(initial(&name)).into_any_element(),
             }),
             // What kind of thing it is, in a tile of its own.
             Leading::Icon(icon) => {
@@ -198,7 +198,7 @@ impl SettingsView {
             }
             Leading::Face { bot, look } => {
                 let id = format!("{key}-face");
-                Some(div().debug_selector(move || id).flex().flex_none().items_center().justify_center().size(tile).child(crate::bot_face::bot_face(&bot, &look, px(24.))).into_any_element())
+                Some(kuvo_ui::AvatarFrame::new(tile).selector(id).child(crate::bot_face::bot_face(&bot, &look, kuvo_ui::AvatarSize::Medium.pixels())).into_any_element())
             }
         };
         // A list's search, across its card's row.
@@ -879,10 +879,8 @@ impl SettingsView {
     }
 }
 
-fn initial(name: &str, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    let letter = name.chars().next().map(|first| first.to_uppercase().to_string()).unwrap_or_default();
-    div().flex().flex_none().items_center().justify_center().size(px(28.)).rounded(radius::PILL).bg(c.sunken).text_ui(TypeSize::Small).medium().text_color(c.text_muted).child(letter).into_any_element()
+fn initial(name: &str) -> AnyElement {
+    kuvo_ui::Avatar::new(name.to_owned()).size(kuvo_ui::AvatarSize::Large).into_any_element()
 }
 
 /// Windows of use, as the rail's hover card shows them: each one's name, share and meter, and
@@ -1113,7 +1111,7 @@ impl Render for SettingsView {
                         .gap(space::S2)
                         .child(up_button)
                         .child(Icon::new(IconName::Folder).size(IconSize::Nav).color(c.icon))
-                        .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(picker.path)),
+                        .child(div().flex_1().min_w_0().child(kuvo_ui::PathLine::new(picker.path).strong())),
                 )
                 .children(new_folder)
                 .child(body)
@@ -1241,21 +1239,9 @@ fn computer_head(head: super::Head, computer: Option<String>, cx: &mut Context<S
     // (Under its name: the quiet line while it isn't answering, #994.)
     let line = line.map(|(line, retrying)| crate::stale::bar("settings-stale", &line, retrying, cx.listener(|this, _, _, cx| this.try_again(cx)), cx));
     let tabs = tabs.into_iter().map(|(id, title)| {
-        let chosen = id == open;
-        let selector = format!("settings-tab-{id}");
         let place = box_key(computer.as_deref().unwrap_or_default(), &id);
-        div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .px(space::S2)
-            .pb(space::S2)
-            .mb(px(-1.))
-            .cursor_pointer()
-            .text_ui(TypeSize::Small)
-            .border_b_2()
-            .when(chosen, |d| d.border_color(c.text).text_color(c.text).medium())
-            .when(!chosen, |d| d.border_color(gpui::transparent_black()).text_color(c.text_muted).hover(|d| d.text_color(c.text)))
-            .child(title)
+        kuvo_ui::Tab::new(format!("settings-tab-{id}"), title)
+            .selected(id == open)
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(Pick { place: place.clone(), record: true })))
     });
     div()
@@ -1270,7 +1256,7 @@ fn computer_head(head: super::Head, computer: Option<String>, cx: &mut Context<S
                 .when(!kind.is_empty(), |d| d.child(div().debug_selector(|| "settings-computer-kind".into()).text_ui(TypeSize::Body).text_color(c.text_faint).child(format!("· {kind}")))),
         )
         .children(line)
-        .child(div().debug_selector(|| "settings-tabs".into()).flex().flex_wrap().gap(space::S1).border_b_1().border_color(c.border).children(tabs))
+        .child(kuvo_ui::UnderlineTabs::new("settings-tabs").tabs(tabs))
         .into_any_element()
 }
 

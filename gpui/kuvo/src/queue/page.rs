@@ -319,7 +319,7 @@ impl QueueView {
             let words = format!("For {}", assignee.name);
             div().id(SharedString::from(selector.clone())).debug_selector(move || selector)
                 .tooltip(move |_, cx| Tooltip::new(words.clone()).build(cx))
-                .child(who_mark(look.as_ref(), &assignee.id, &assignee.name, px(18.), cx))
+                .child(who_mark(look.as_ref(), &assignee.id, &assignee.name, px(18.)))
         });
         let due = item.due.as_ref().map(|due| {
             let selector = format!("item-{id}-due");
@@ -536,7 +536,7 @@ impl QueueView {
         }
         if facts.assignee.is_some() || facts.assign {
             let (mark, words) = match &facts.assignee {
-                Some((_, id, name)) => (who_mark(facts.look.as_ref(), id, name, px(16.), cx), name.clone()),
+                Some((_, id, name)) => (who_mark(facts.look.as_ref(), id, name, px(16.)), name.clone()),
                 None => (quiet(IconName::User), "Assignee".to_owned()),
             };
             chips.push(self.chip(&target, Field::Assignee, mark, words, facts.assignee.is_some(), facts.assign, false, facts.why.as_ref(), in_sheet, cx));

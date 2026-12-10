@@ -354,7 +354,7 @@ impl RenderOnce for Chip {
             .flex_none()
             .items_center()
             .gap(space::S1)
-            .h(crate::marks::chip_height(self.small))
+            .h(crate::theme::scaled(px(if self.small { 18. } else { 22. })))
             .px(if self.small { space::S1_5 } else { space::S2 })
             .rounded(if self.pill { radius::PILL } else { radius::SMALL })
             .bg(bg)

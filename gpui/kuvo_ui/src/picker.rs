@@ -293,17 +293,7 @@ impl RenderOnce for PickerList {
                     // More rows than fit: the last ones fade, so it's seen that it scrolls.
                     .when(more_below, |d| {
                         let selector = format!("{id}-more");
-                        d.child(
-                            div()
-                                .debug_selector(move || selector)
-                                .absolute()
-                                .left_0()
-                                .right_0()
-                                .bottom_0()
-                                .h(px(28.))
-                                .rounded_b(radius::POPOVER)
-                                .bg(gpui::linear_gradient(180., gpui::linear_color_stop(c.elevated.opacity(0.), 0.), gpui::linear_color_stop(c.elevated, 1.))),
-                        )
+                        d.child(crate::marks::ScrollFade::bottom(c.elevated).size(px(28.)).corners(radius::POPOVER).selector(selector))
                     }),
             )
             .children(self.footer.into_iter().map(|footer| div().px(space::S3).pb(space::S1).child(footer)))

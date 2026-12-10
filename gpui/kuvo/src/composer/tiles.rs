@@ -248,15 +248,9 @@ fn open_pictures(gallery: &[PathBuf], at: usize, client: &BoxClient, return_focu
     crate::image_viewer::open(crate::image_viewer::OpenRequest { items, active: at, return_focus: Some(return_focus.clone()), on_change: None }, window, cx);
 }
 
-/// A name cut in its middle to fit a tile ("Pasted…46.png"); whole where it fits.
+/// A name cut in its middle to fit a tile ("Pasted….46.png"); whole where it fits.
 pub fn short_name(name: &str) -> String {
-    let chars: Vec<char> = name.chars().collect();
-    if chars.len() <= 14 {
-        return name.to_owned();
-    }
-    let head: String = chars[..6].iter().collect();
-    let tail: String = chars[chars.len() - 7..].iter().collect();
-    format!("{head}…{tail}")
+    kuvo_ui::middle_cut(name, 14)
 }
 
 /// What a tile draws: its place among the tiles around it (`at`, the number its parts' selectors

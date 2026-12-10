@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::{
     icon::{Icon, IconName, IconSize},
-    theme::{ActiveTheme, StyledType, TypeSize, radius, scaled},
+    theme::{ActiveTheme, StyledType, TypeSize, radius},
 };
 
 /// How big a status dot is.
@@ -461,18 +461,21 @@ impl RenderOnce for AvatarFrame {
     }
 }
 
-/// An avatar for someone with no face: their initials on a quiet disc, sized by the frame.
+/// An avatar for someone or something with no face of its own: its first letter on a quiet disc
+/// (an account, a service a newer box names, a coding agent with no mark).
 #[derive(IntoElement)]
 pub struct Avatar {
     name: SharedString,
     size: Pixels,
     status: Option<Hsla>,
+    edge: bool,
     colored: bool,
+    selector: Option<SharedString>,
 }
 
 impl Avatar {
     pub fn new(name: impl Into<SharedString>) -> Self {
-        Self { name: name.into(), size: AvatarSize::Medium.pixels(), status: None, colored: false }
+        Self { name: name.into(), size: AvatarSize::Large.pixels(), status: None, edge: false, colored: false, selector: None }
     }
 
     pub fn size(mut self, size: impl Into<Pixels>) -> Self {
@@ -486,6 +489,12 @@ impl Avatar {
         self
     }
 
+    /// The disc with an edge, where it sits on a card or a row of the same colour.
+    pub fn edge(mut self) -> Self {
+        self.edge = true;
+        self
+    }
+
     /// On a fill picked by the name, from the theme's avatar colours, so people tell each other
     /// apart in a long list.
     pub fn colored(mut self) -> Self {
@@ -493,16 +502,21 @@ impl Avatar {
         self
     }
 
-    /// The letters shown: the first letter of the first two words.
-    pub fn initials(name: &str) -> String {
-        name.split_whitespace().filter_map(|word| word.chars().next()).take(2).flat_map(char::to_uppercase).collect()
+    pub fn selector(mut self, selector: impl Into<SharedString>) -> Self {
+        self.selector = Some(selector.into());
+        self
+    }
+
+    /// The letter shown: the name's first, in capitals.
+    pub fn initial(name: &str) -> String {
+        name.trim().chars().next().map(|first| first.to_uppercase().collect()).unwrap_or_default()
     }
 }
 
 impl RenderOnce for Avatar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = &cx.theme().colors;
-        // Initials in one of the type sizes, by how big the avatar is.
+        // The letter in one of the type sizes, by how big the avatar is.
         let type_size = if self.size < px(28.) {
             TypeSize::Caption
         } else if self.size < px(36.) {
@@ -514,7 +528,7 @@ impl RenderOnce for Avatar {
             let hash = self.name.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
             c.avatars[hash as usize % c.avatars.len()]
         });
-        let initials = div()
+        let letter = div()
             .size_full()
             .flex()
             .items_center()
@@ -524,9 +538,14 @@ impl RenderOnce for Avatar {
             .text_ui(type_size)
             .medium()
             .text_color(if fill.is_some() { c.text } else { c.text_muted })
-            .child(Self::initials(&self.name));
-        let frame = AvatarFrame::new(self.size).child(initials);
-        let frame = if fill.is_some() { frame } else { frame.edge() };
+            .child(Self::initial(&self.name));
+        let mut frame = AvatarFrame::new(self.size).child(letter);
+        if fill.is_none() {
+            frame = if self.edge { frame.edge() } else { frame.disc() };
+        }
+        if let Some(selector) = self.selector {
+            frame = frame.selector(selector);
+        }
         match self.status {
             Some(status) => frame.status(status),
             None => frame,
@@ -551,12 +570,13 @@ pub struct ScrollFade {
     edge: FadeEdge,
     color: Hsla,
     size: Pixels,
+    corners: Option<Pixels>,
     selector: Option<SharedString>,
 }
 
 impl ScrollFade {
     pub fn new(edge: FadeEdge, color: Hsla) -> Self {
-        Self { edge, color, size: px(24.), selector: None }
+        Self { edge, color, size: px(24.), corners: None, selector: None }
     }
 
     pub fn bottom(color: Hsla) -> Self {
@@ -570,6 +590,12 @@ impl ScrollFade {
     /// How deep the fade is; 24 px unless the region's lines want it deeper.
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = size;
+        self
+    }
+
+    /// The region's corners on its faded edge, where the region is rounded (a popover).
+    pub fn corners(mut self, radius: Pixels) -> Self {
+        self.corners = Some(radius);
         self
     }
 
@@ -600,11 +626,32 @@ impl RenderOnce for ScrollFade {
                 FadeEdge::Right => d.top_0().bottom_0().right_0().w(size),
                 FadeEdge::Left => d.top_0().bottom_0().left_0().w(size),
             })
+            .when_some(self.corners, |d, radius| match self.edge {
+                FadeEdge::Bottom => d.rounded_b(radius),
+                FadeEdge::Top => d.rounded_t(radius),
+                FadeEdge::Right => d.rounded_r(radius),
+                FadeEdge::Left => d.rounded_l(radius),
+            })
             .bg(gradient)
     }
 }
 
-/// The height a chip is drawn at.
-pub(crate) fn chip_height(small: bool) -> Pixels {
-    scaled(px(if small { 18. } else { 22. }))
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_avatar_shows_the_first_letter_of_the_name() {
+        assert_eq!(Avatar::initial("mira"), "M");
+        assert_eq!(Avatar::initial("Sam Rivera"), "S");
+        assert_eq!(Avatar::initial("  ölçü"), "Ö");
+        assert_eq!(Avatar::initial(""), "");
+    }
+
+    #[test]
+    fn a_face_size_is_one_of_the_named_ones() {
+        assert_eq!(AvatarSize::Small.pixels(), px(20.));
+        assert_eq!(Pixels::from(AvatarSize::Preview), px(72.));
+    }
 }

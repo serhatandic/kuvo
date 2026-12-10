@@ -81,12 +81,13 @@ pub struct PathLine {
     most: usize,
     look: Look,
     color: Option<Hsla>,
+    hover: Option<(SharedString, Hsla)>,
     selector: Option<SharedString>,
 }
 
 impl PathLine {
     pub fn new(path: impl Into<SharedString>) -> Self {
-        Self { path: path.into(), most: 48, look: Look::Quiet, color: None, selector: None }
+        Self { path: path.into(), most: 48, look: Look::Quiet, color: None, hover: None, selector: None }
     }
 
     /// The most characters shown.
@@ -111,6 +112,12 @@ impl PathLine {
         self
     }
 
+    /// Its words in `color` while the pointer is over the row `group` names.
+    pub fn group_hover(mut self, group: impl Into<SharedString>, color: Hsla) -> Self {
+        self.hover = Some((group.into(), color));
+        self
+    }
+
     pub fn selector(mut self, selector: impl Into<SharedString>) -> Self {
         self.selector = Some(selector.into());
         self
@@ -128,6 +135,9 @@ impl RenderOnce for PathLine {
         let mut line = div().min_w_0().truncate().text_ui(size).text_color(self.color.unwrap_or(color));
         if self.look == Look::Strong {
             line = line.medium();
+        }
+        if let Some((group, color)) = self.hover {
+            line = line.group_hover(group, move |s| s.text_color(color));
         }
         if let Some(selector) = self.selector {
             line = line.debug_selector(move || selector.to_string());

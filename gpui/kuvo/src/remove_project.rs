@@ -165,7 +165,7 @@ impl Workspace {
     /// The open confirm's folder on its own line: as it's shown, and whole (its tooltip), for tests.
     pub fn remove_project_folder_line(&self) -> Option<(String, String)> {
         let removing = self.removing_project.as_ref()?;
-        Self::remove_message(removing).contains(&removing.folder).then(|| (middle_cut(&removing.folder, FOLDER_LINE), removing.folder.clone()))
+        Self::remove_message(removing).contains(&removing.folder).then(|| (kuvo_ui::middle_cut(&removing.folder, FOLDER_LINE), removing.folder.clone()))
     }
 
     fn remove_title(removing: &Removing) -> String {
@@ -294,11 +294,8 @@ impl Workspace {
             .debug_selector(|| "remove-project-folder".into())
             .w_full()
             .min_w_0()
-            .truncate()
-            .text_mono(TypeSize::Caption)
-            .text_color(c.text)
             .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(whole.clone()).build(cx))
-            .child(middle_cut(&removing.folder, FOLDER_LINE));
+            .child(kuvo_ui::PathLine::new(removing.folder.clone()).most(FOLDER_LINE).color(c.text));
         div()
             .flex()
             .flex_col()
@@ -346,53 +343,5 @@ impl Workspace {
             .on_confirm(crate::overlay::closing(cx, |this: &mut Self, _, cx| this.remove_project(cx)));
         // (Its card takes its own presses, so only the dimming around it dismisses: #5475.)
         Some(crate::overlay::sheet("remove-project-sheet", gpui::div().id("remove-project-card").occlude().child(card), crate::overlay::closing(cx, |this: &mut Self, _, cx| this.close_remove_project(cx)), cx))
-    }
-}
-
-/// `path` in at most `most` characters, cut in its middle at its folders' edges: its first folders
-/// and its last ones, with … between (its own name always whole).
-fn middle_cut(path: &str, most: usize) -> String {
-    // (A Windows computer's folders are parted by `\`.)
-    let sep = if path.contains('\\') && !path.contains('/') { "\\" } else { "/" };
-    let parts: Vec<&str> = path.split(sep).collect();
-    if path.chars().count() <= most || parts.len() < 3 {
-        return path.to_owned();
-    }
-    let shown = |head: usize, tail: usize| format!("{}{sep}…{sep}{}", parts[..head].join(sep), parts[parts.len() - tail..].join(sep));
-    let (mut head, mut tail) = (1, 1);
-    // (An absolute path's first part is empty: its first folder comes with it.)
-    if parts[0].is_empty() && parts.len() > 3 && shown(2, 1).chars().count() <= most {
-        head = 2;
-    }
-    let mut grow_tail = true;
-    loop {
-        let (next_head, next_tail) = if grow_tail { (head, tail + 1) } else { (head + 1, tail) };
-        let fits = next_head + next_tail < parts.len() && shown(next_head, next_tail).chars().count() <= most;
-        if fits {
-            (head, tail) = (next_head, next_tail);
-        } else {
-            let (other_head, other_tail) = if grow_tail { (head + 1, tail) } else { (head, tail + 1) };
-            if other_head + other_tail >= parts.len() || shown(other_head, other_tail).chars().count() > most {
-                break;
-            }
-            (head, tail) = (other_head, other_tail);
-        }
-        grow_tail = !grow_tail;
-    }
-    let cut = shown(head, tail);
-    if cut.chars().count() < path.chars().count() { cut } else { path.to_owned() }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::middle_cut;
-
-    #[test]
-    fn a_long_folder_is_cut_in_its_middle_at_its_folders_edges() {
-        let folder = "/private/var/folders/x7/k2m9q4h81n_5d0rlw3c6tj8g0000gn/T/run.kuvo.code/agents/mc4-work";
-        assert_eq!(middle_cut(folder, 48), "/private/var/…/T/run.kuvo.code/agents/mc4-work");
-        assert_eq!(middle_cut("/Users/sam/Projects/website", 48), "/Users/sam/Projects/website");
-        assert_eq!(middle_cut("/a/very-long-folder-name-that-is-its-own-name-and-more", 20), "/a/very-long-folder-name-that-is-its-own-name-and-more");
-        assert_eq!(middle_cut(r"C:\Users\sam\AppData\Local\Temp\run.kuvo.code\agents\mc4-work", 40), r"C:\Users\…\run.kuvo.code\agents\mc4-work");
     }
 }

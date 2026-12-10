@@ -226,7 +226,7 @@ impl BotsView {
         let size = if profile { profile_avatar_size() } else { px(ELSEWHERE_AVATAR_SIZE) };
         let avatar = match (profile, look) {
             (true, Some(look)) => profile_face(id, look, size),
-            _ => face_or_blank(id, look, size, cx),
+            _ => face_or_blank(id, look, size),
         };
         let ready = self.templates().is_some();
         let can_edit = editable && ready && (look.is_some() || self.first_look().is_some()) && self.can_open_editor();
@@ -735,10 +735,10 @@ impl BotsView {
 }
 
 /// A look's face, the creature `id`'s; with none (the box's to pick), a quiet blank of the same size.
-fn face_or_blank(id: &str, look: Option<&Look>, size: gpui::Pixels, cx: &App) -> AnyElement {
+fn face_or_blank(id: &str, look: Option<&Look>, size: gpui::Pixels) -> AnyElement {
     match look {
         Some(look) => bot_face(id, look, size),
-        None => div().flex().flex_none().items_center().justify_center().size(size).rounded(radius::PILL).bg(cx.theme().colors.sunken).child(Icon::new(IconName::Bot).color(cx.theme().colors.icon)).into_any_element(),
+        None => kuvo_ui::AvatarFrame::blank(size).into_any_element(),
     }
 }
 

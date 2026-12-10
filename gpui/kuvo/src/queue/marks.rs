@@ -3,7 +3,7 @@
 //! box names (a status's or a priority's id, a label's colour, a bot's look); one this doesn't know
 //! gets a plain mark, never none.
 
-use gpui::{AnyElement, App, InteractiveElement, IntoElement, ParentElement, Pixels, Styled, div, px};
+use gpui::{AnyElement, App, IntoElement, ParentElement, Pixels, Styled, div, px};
 use kuvo_box::areas::Look;
 use kuvo_ui::{ActiveTheme, Icon, IconName, StyledType, TypeSize, theme::radius, theme::space};
 
@@ -101,37 +101,10 @@ fn agent_mark(id: &str) -> Option<(kuvo_ui::icon::Mark, String)> {
 
 /// Who an item is for: a bot's still face where the box gave its look; a coding agent's own mark;
 /// else an initial.
-pub(crate) fn who_mark(look: Option<&Look>, id: &str, name: &str, size: Pixels, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
+pub(crate) fn who_mark(look: Option<&Look>, id: &str, name: &str, size: Pixels) -> AnyElement {
     match (look, agent_mark(id)) {
         (Some(look), _) => bot_face(id, look, size),
-        (None, Some(drawn)) => div()
-            .debug_selector({
-                let selector = format!("agent-mark-{}", drawn.1);
-                move || selector
-            })
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(size)
-            .child(drawn.0.in_tile(size))
-            .into_any_element(),
-        (None, None) => div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(size)
-            .rounded(radius::PILL)
-            .bg(c.sunken)
-            .border_1()
-            .border_color(c.border)
-            .text_size(size * 0.56)
-            .line_height(size)
-            .medium()
-            .text_color(c.text_muted)
-            .child(name.chars().next().map(|first| first.to_uppercase().to_string()).unwrap_or_default())
-            .into_any_element(),
+        (None, Some(drawn)) => kuvo_ui::AvatarFrame::new(size).selector(format!("agent-mark-{}", drawn.1)).child(drawn.0.in_tile(size)).into_any_element(),
+        (None, None) => kuvo_ui::Avatar::new(name.to_owned()).size(size).edge().into_any_element(),
     }
 }

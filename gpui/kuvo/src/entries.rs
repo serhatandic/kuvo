@@ -1086,7 +1086,7 @@ fn user_message(ix: usize, key: &str, parts: &Parts, open: &HashSet<Fold>, toggl
                     .when(!whole, |d| d.max_h(line * output::FOLDED as f32).overflow_hidden())
                     .children(blocks)
                     .when(!whole, |d| {
-                        d.child(div().absolute().left_0().right_0().bottom_0().h(line * 2.).bg(gpui::linear_gradient(180., gpui::linear_color_stop(c.sunken.opacity(0.), 0.), gpui::linear_color_stop(c.sunken, 1.))))
+                        d.child(kuvo_ui::ScrollFade::bottom(c.sunken).size(line * 2.))
                     })
                     .into_any_element(),
                 div()
@@ -1213,7 +1213,7 @@ fn pasted_box(ix: usize, part: usize, text: String, lines: usize, whole: bool, u
                         ),
                 )
                 // (Lines that go on past its edge fade into it.)
-                .child(div().absolute().top_0().bottom_0().right_0().w(px(24.)).bg(gpui::linear_gradient(90., gpui::linear_color_stop(c.card.opacity(0.), 0.), gpui::linear_color_stop(c.card, 1.)))),
+                .child(kuvo_ui::ScrollFade::right(c.card)),
         )
         .when(folded, |d| d.child(div().h(space::S2)))
         .children(foot)

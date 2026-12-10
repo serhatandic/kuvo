@@ -1316,7 +1316,7 @@ impl AreaView {
                 let face = match &there.look {
                     Some(look) if move_status.is_some() => crate::bot_face::still_bot_face(&there.id, look, px(BOT_FACE)),
                     Some(look) => bot_face(&there.id, look, px(BOT_FACE)),
-                    None => div().flex().flex_none().items_center().justify_center().size(px(BOT_FACE)).rounded(radius::PILL).bg(c.sunken).child(Icon::new(kuvo_ui::IconName::Bot).color(c.icon)).into_any_element(),
+                    None => kuvo_ui::AvatarFrame::blank(px(BOT_FACE)).into_any_element(),
                 };
                 let mark = self.elsewhere_mark(listed, &there, self.now());
                 let raw_detail_color = mark.as_ref().map_or(c.text_muted, |mark| mark.detail_color(&c));

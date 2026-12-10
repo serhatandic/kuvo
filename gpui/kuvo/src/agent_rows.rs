@@ -104,15 +104,11 @@ fn list(id: &'static str, rows: Vec<AnyElement>, cx: &App) -> AnyElement {
 }
 
 /// An agent's mark: its service's, else its name's first letter in a small round tile.
-fn mark(row: &AgentRow, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
+fn mark(row: &AgentRow) -> AnyElement {
     let size = px(MARK);
     match row.icon.as_deref().and_then(kuvo_ui::icon::Mark::of_service) {
-        Some(mark) => div().flex().flex_none().items_center().justify_center().size(size).child(mark.size(size)).into_any_element(),
-        None => {
-            let letter = row.name.chars().next().map(|first| first.to_uppercase().to_string()).unwrap_or_default();
-            div().flex().flex_none().items_center().justify_center().size(size).rounded(radius::PILL).bg(c.sunken).border_1().border_color(c.border).text_ui(TypeSize::Caption).medium().text_color(c.text_muted).child(letter).into_any_element()
-        }
+        Some(mark) => kuvo_ui::AvatarFrame::new(size).child(mark.size(size)).into_any_element(),
+        None => kuvo_ui::Avatar::new(row.name.clone()).size(size).edge().into_any_element(),
     }
 }
 
@@ -177,7 +173,7 @@ fn agent_row(row: &AgentRow, shown: &mut Shown, on: &OnPress, cx: &App) -> AnyEl
                 .px(space::S4)
                 .min_h(px(44.))
                 .py(space::S1_5)
-                .child(mark(row, cx))
+                .child(mark(row))
                 .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(row.name.clone()))
                 .child(row_end(row, shown, open, on, cx)),
         )

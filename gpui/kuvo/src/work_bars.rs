@@ -1958,7 +1958,7 @@ impl ActivityCard {
         let c = cx.theme().colors.clone();
         let selector = format!("activity-output-{}", artifact.id);
         let clicked = artifact.clone();
-        let mut row = TextRow::truncated(selector.clone(), middle_trim(&artifact.name, 34))
+        let mut row = TextRow::truncated(selector.clone(), kuvo_ui::middle_cut(&artifact.name, 34))
             .debug_selector(selector)
             .leading(slot(Icon::new(output_icon(artifact)).size(IconSize::Nav).color(c.icon)))
             .trailing(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(ext_tag(&artifact.name)));
@@ -3073,19 +3073,6 @@ fn ext_tag(name: &str) -> String {
         .unwrap_or_else(|| "FILE".into())
 }
 
-/// Middle-truncates long filenames so distinguishing suffixes stay visible.
-fn middle_trim(name: &str, max_chars: usize) -> String {
-    let chars: Vec<char> = name.chars().collect();
-    if chars.len() <= max_chars || max_chars < 10 {
-        return name.to_owned();
-    }
-    let tail = (max_chars / 3).clamp(4, 11);
-    let head = max_chars.saturating_sub(tail + 1);
-    let start: String = chars[..head].iter().collect();
-    let end: String = chars[chars.len() - tail..].iter().collect();
-    format!("{start}…{end}")
-}
-
 const CAPTION_LIMIT: usize = 15;
 
 fn is_caption_sep(ch: char) -> bool {
@@ -3204,7 +3191,7 @@ fn compact_stem(stem: &str, limit: usize) -> String {
     let tokens: Vec<&str> = stem.split(|c| matches!(c, '-' | '_' | ' ')).filter(|t| !t.is_empty()).collect();
     match tokens.as_slice() {
         [first, .., last] if tokens.len() >= 2 => join_pair(first, last, limit),
-        _ => middle_trim(stem, limit),
+        _ => kuvo_ui::middle_cut(stem, limit),
     }
 }
 
@@ -3266,7 +3253,7 @@ fn strip_captions(names: &[&str]) -> Vec<String> {
                         if diff.chars().count() <= CAPTION_LIMIT {
                             diff.to_owned()
                         } else {
-                            middle_trim(diff, CAPTION_LIMIT)
+                            kuvo_ui::middle_cut(diff, CAPTION_LIMIT)
                         }
                     }
                     _ => String::new(),
@@ -3287,7 +3274,7 @@ fn strip_captions(names: &[&str]) -> Vec<String> {
                 captions[idx] = if name.chars().count() <= CAPTION_LIMIT {
                     name.to_owned()
                 } else {
-                    middle_trim(name, CAPTION_LIMIT)
+                    kuvo_ui::middle_cut(name, CAPTION_LIMIT)
                 };
             }
         }

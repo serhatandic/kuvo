@@ -500,7 +500,7 @@ impl QueueView {
                 let item = match &pick.mark {
                     Mark::Status(id) => item.leading(status_mark(id, cx)),
                     Mark::Priority(id) => item.leading(priority_mark(id, cx)),
-                    Mark::Who(look, id, name) => item.leading(who_mark(look.as_ref(), id, name, px(16.), cx)),
+                    Mark::Who(look, id, name) => item.leading(who_mark(look.as_ref(), id, name, px(16.))),
                     Mark::Icon(icon) => item.leading_icon(*icon),
                     Mark::Dot(color) => item.leading(div().flex().flex_none().items_center().justify_center().size(px(16.)).child(label_dot(color))),
                 };

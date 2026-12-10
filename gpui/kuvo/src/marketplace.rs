@@ -2903,7 +2903,7 @@ impl MarketplaceView {
                         cx.notify();
                     }))
                     .child(Icon::new(IconName::File).size(IconSize::XSmall).color(icon_color))
-                    .child(div().text_ui(TypeSize::Caption).text_color(text_color).child(file.path.clone()))
+                    .child(kuvo_ui::PathLine::new(file.path.clone()).color(text_color))
                     .into_any_element()
             })
             .collect();

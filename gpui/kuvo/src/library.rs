@@ -649,22 +649,10 @@ impl LibraryView {
 
     fn top_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let tabs = div().flex().items_center().gap(px(20.)).children(Tab::ALL.into_iter().map(|tab| {
-            let active = self.tab == tab;
-            div()
-                .id(SharedString::from(format!("library-tab-{}", tab.label())))
-                .debug_selector(move || format!("library-tab-{}", tab.label().to_lowercase()))
-                .cursor_pointer()
-                .h(px(36.))
-                .flex()
-                .items_center()
-                .border_b_2()
-                .border_color(if active { c.text } else { gpui::transparent_black() })
-                .text_ui(TypeSize::Small)
-                .when(active, |d| d.medium().text_color(c.text))
-                .when(!active, |d| d.text_color(c.text_muted).hover(|s| s.text_color(c.text)))
+        let tabs = kuvo_ui::UnderlineTabs::new("library-tabs").on_rule().tabs(Tab::ALL.into_iter().map(|tab| {
+            kuvo_ui::Tab::new(format!("library-tab-{}", tab.label().to_lowercase()), tab.label())
+                .selected(self.tab == tab)
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_tab(tab, cx)))
-                .child(tab.label())
         }));
         let toggle = |mode: Mode, icon: IconName, label: &'static str, cx: &mut Context<Self>| {
             kuvo_ui::Segment::icon_only(icon, label)
@@ -680,7 +668,8 @@ impl LibraryView {
             .border_b_1()
             .border_color(c.border)
             .flex()
-            .items_center()
+            // (The tabs' underline lies on the bar's rule.)
+            .items_end()
             .justify_between()
             .child(tabs)
             .child(div().pb(px(6.)).child(track))
