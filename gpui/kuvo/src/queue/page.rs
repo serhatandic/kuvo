@@ -165,7 +165,6 @@ impl QueueView {
     }
 
     fn row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
         let Some(row) = self.rows.get(ix).cloned() else { return div().into_any_element() };
         // (A thin gap above each lane's band but the first, the same folded or open, and above
         // each item: a row's highlight sits inset by it.)
@@ -191,16 +190,8 @@ impl QueueView {
                 div().pt(space::S4).debug_selector(move || said).child(kuvo_ui::Empty::new("queue-empty", words).boxed()).into_any_element()
             }
             Row::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(SharedString::from(key), words).into_any_element(),
-            Row::Note { key, words, busy: false } => div()
-                .debug_selector(move || key)
-                .pt(space::S3)
-                .flex()
-                .items_start()
-                .gap(space::S2)
-                .text_ui(TypeSize::Small)
-                .text_color(c.text_muted)
-                .child(div().flex_1().min_w_0().child(words))
-                .into_any_element(),
+            Row::Note { key, words, busy: false } => kuvo_ui::Empty::new(SharedString::from(key), words).line().into_any_element(),
+            Row::Failed { key, words } => kuvo_ui::CouldntLoad::new(SharedString::from(key), words).line().into_any_element(),
             Row::More { key } => {
                 // (In view: the next page of its group is asked for, once this is drawn.)
                 let this = cx.entity().downgrade();

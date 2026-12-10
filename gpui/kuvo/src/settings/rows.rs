@@ -1110,7 +1110,8 @@ fn usage(facts: &Facts) -> Vec<Block> {
         }
         // (Not read for the coding agents' state, said once above.)
         Reading::Failed(_) if agents.is_some() => {}
-        Reading::Failed(_) => blocks.push(note("note-usage-settings", "Couldn’t load usage notices.", false)),
+        // (A failure, said as Settings says every one: a warning.)
+        Reading::Failed(_) => blocks.push(Block::Note { key: "note-usage-settings".into(), words: "Couldn’t load usage notices.".into(), busy: false, warning: true }),
         Reading::NotYet => blocks.push(note("note-usage-settings", "Reading usage notices…", true)),
     }
     blocks

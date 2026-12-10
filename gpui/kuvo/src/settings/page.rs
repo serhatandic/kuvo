@@ -147,17 +147,7 @@ impl SettingsView {
                 .pt(space::S4)
                 .child(kuvo_ui::Notice::said(key, kuvo_ui::Tone::Warning, words))
                 .into_any_element(),
-            Item::Note { key, words, busy, warning } => div()
-                .debug_selector(move || key)
-                .pt(space::S4)
-                .flex()
-                .items_start()
-                .gap(space::S2)
-                .text_ui(TypeSize::Small)
-                .text_color(if warning { c.warning_text } else { c.text_muted })
-                .children(busy.then(|| div().pt(px(3.)).child(spinner("settings-reading", IconSize::Nav, c.text_muted))))
-                .child(div().flex_1().min_w_0().child(words))
-                .into_any_element(),
+            Item::Note { key, words, .. } => Empty::new(SharedString::from(key), words).line().into_any_element(),
             Item::Nothing(query) => div().pt(space::S4).child(Empty::new("settings-nothing-found", format!("No settings match “{query}”.")).then("Try fewer words, or other ones.")).into_any_element(),
             Item::Aside { key, icon, title, words } => div()
                 .h(px(560.))
@@ -1120,7 +1110,7 @@ impl Render for SettingsView {
                 kuvo_ui::Notice::said("folder-picker-problem", kuvo_ui::Tone::Error, problem).into_any_element()
             } else if let Some(folder) = &picker.folder {
                 if folder.folders.is_empty() {
-                    div().px(space::S1).py(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child("No folders in here.").into_any_element()
+                    Empty::new("settings-folder-none", "No folders in here.").dense().into_any_element()
                 } else {
                     let count = folder.folders.len();
                     let rows: Vec<_> = folder

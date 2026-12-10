@@ -146,6 +146,8 @@ enum Item {
     /// A few quiet buttons at the foot of a computer's page.
     Foot(Vec<Quiet>),
     Note { key: String, words: String, busy: bool },
+    /// What couldn't be read, and why: [`kuvo_ui::CouldntLoad`], in a page's line.
+    Failed { key: String, words: String },
     /// Its backups, in one row as its own box says them (`key`: the computer's), over Settings;
     /// `busy`: Back Up Now asked.
     Backup { key: String, row: kuvo_box::backups::BackupRow, busy: bool },
@@ -481,6 +483,7 @@ impl ComputersView {
             Item::Fact { key: at, title, value, .. } if at == key => Some((title.clone(), value.clone())),
             Item::Working { title, .. } if key == "fact-at-work" => Some((title.clone(), String::new())),
             Item::Note { key: at, words, .. } if at == key => Some((words.clone(), String::new())),
+            Item::Failed { key: at, words } if at == key => Some((words.clone(), String::new())),
             Item::Work { key: at, title, line, .. } if at == key => Some((title.clone(), line.clone())),
             Item::Backup { row, .. } if key == "computer-backup" => Some(self.backup_said(row)),
             Item::Head { line, .. } if key == "computer-head-line" => Some((line.clone(), String::new())),
@@ -974,7 +977,7 @@ impl ComputersView {
             }
             Reading::Failed(why) => {
                 items.push(Item::Top);
-                items.push(Item::Note { key: "computers-failed".into(), words: format!("Your computers couldn’t be read: {why}"), busy: false });
+                items.push(Item::Failed { key: "computers-failed".into(), words: format!("Your computers couldn’t be read: {why}") });
                 items.push(Item::End);
                 return items;
             }
@@ -1854,17 +1857,8 @@ impl ComputersView {
                     .into_any_element()
             }
             Item::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(gpui::SharedString::from(key), words).into_any_element(),
-            Item::Note { key, words, busy } => div()
-                .debug_selector(move || key)
-                .pt(space::S2)
-                .flex()
-                .items_start()
-                .gap(space::S2)
-                .text_ui(TypeSize::Small)
-                .text_color(c.text_muted)
-                .children(busy.then(|| div().pt(px(3.)).child(spinner("computers-reading", IconSize::Nav, c.text_muted))))
-                .child(div().flex_1().min_w_0().child(words))
-                .into_any_element(),
+            Item::Note { key, words, .. } => kuvo_ui::Empty::new(gpui::SharedString::from(key), words).line().into_any_element(),
+            Item::Failed { key, words } => kuvo_ui::CouldntLoad::new(gpui::SharedString::from(key), words).line().into_any_element(),
             Item::AddForm { .. } => self.add_form(cx),
             Item::Hosts(hosts) => div()
                 .debug_selector(|| "add-hosts".into())

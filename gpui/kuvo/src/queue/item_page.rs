@@ -566,8 +566,10 @@ impl QueueView {
                 (Reading::NotYet, _) | (_, Reading::NotYet) => ("item-loading", "Loading…".to_owned()),
                 _ => ("item-gone", "This item isn’t in the Work Queue any more.".to_owned()),
             };
-            let note: AnyElement = if key == "item-loading" { LoadingLabel::new(key, words).into_any_element() } else {
-                div().debug_selector(move || key.to_owned()).pt(space::S6).text_ui(TypeSize::Small).text_color(c.text_muted).child(words).into_any_element()
+            let note: AnyElement = match key {
+                "item-loading" => LoadingLabel::new(key, words).into_any_element(),
+                "item-failed" => kuvo_ui::CouldntLoad::new(key, words).line().into_any_element(),
+                _ => kuvo_ui::Empty::new(key, words).line().into_any_element(),
             };
             return div().size_full().flex().flex_col().child(self.page_bar(None, cx)).child(div().px(space::S8).child(note)).into_any_element();
         };
@@ -838,7 +840,7 @@ impl QueueView {
         }
         let Some(whole) = whole else {
             let why = match &self.whole { Reading::Failed(why) => why.clone(), _ => String::new() };
-            return div().debug_selector(|| "item-failed".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(format!("The rest of it couldn’t be read: {why}")).into_any_element();
+            return kuvo_ui::CouldntLoad::new("item-failed", format!("The rest of it couldn’t be read: {why}")).line().into_any_element();
         };
         if whole.told {
             // (Its computer isn't answering: why is said once, under its title.)

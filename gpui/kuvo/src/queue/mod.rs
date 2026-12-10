@@ -208,6 +208,8 @@ enum Row {
     /// Nothing to list, in a line.
     Empty(String),
     Note { key: String, words: String, busy: bool },
+    /// What couldn't be read, and why: [`kuvo_ui::CouldntLoad`], in a page's line.
+    Failed { key: String, words: String },
     /// The end of what a group lists so far, with more to come: drawn, it asks for them.
     More { key: String },
     End,
@@ -930,7 +932,7 @@ impl QueueView {
     fn unread(&self) -> Option<Vec<Row>> {
         match &self.said {
             Reading::NotYet => return Some(vec![Row::Note { key: "queue-loading".into(), words: "Loading the Work Queue…".into(), busy: true }, Row::End]),
-            Reading::Failed(why) => return Some(vec![Row::Note { key: "queue-failed".into(), words: format!("The Work Queue couldn’t be read: {why}"), busy: false }, Row::End]),
+            Reading::Failed(why) => return Some(vec![Row::Failed { key: "queue-failed".into(), words: format!("The Work Queue couldn’t be read: {why}") }, Row::End]),
             Reading::Ready(_) => {}
         }
         // (Further down a group, what's listed stays while the rest comes.)
@@ -944,7 +946,7 @@ impl QueueView {
         }
         match &self.found {
             Reading::NotYet => Some(vec![Row::Note { key: "search-loading".into(), words: format!("Searching for “{}”…", self.query), busy: true }, Row::End]),
-            Reading::Failed(why) => Some(vec![Row::Note { key: "search-failed".into(), words: format!("The search couldn’t be read: {why}"), busy: false }, Row::End]),
+            Reading::Failed(why) => Some(vec![Row::Failed { key: "search-failed".into(), words: format!("The search couldn’t be read: {why}") }, Row::End]),
             Reading::Ready(_) => None,
         }
     }

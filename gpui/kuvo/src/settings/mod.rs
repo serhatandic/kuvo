@@ -158,6 +158,8 @@ pub(crate) enum Standing {
     /// It can't be reached now, or from this app yet: a title and a line saying so; `away`: it's
     /// away or being reached, so what was read from it before is still shown (#994).
     Not { title: String, words: String, away: bool },
+    /// Which computers there are isn't read yet: what's said while it is.
+    Reading(String),
 }
 
 /// What a confirm asks before it does it.
@@ -752,7 +754,7 @@ impl SettingsView {
         if self.computer.is_none() {
             return (Some(self.home.clone()), Standing::Reached);
         }
-        let Some(computer) = self.shown_computer() else { return (None, Standing::Not { title: "Reading your computers…".into(), words: String::new(), away: false }) };
+        let Some(computer) = self.shown_computer() else { return (None, Standing::Reading("Reading your computers…".into())) };
         let name = &computer.name;
         let not = |title: String, words: String| (None, Standing::Not { title, words, away: false });
         let away = |title: String, words: String| (None, Standing::Not { title, words, away: true });
@@ -1275,7 +1277,8 @@ impl SettingsView {
             _ if searching => items = self.found_items(),
             // Nothing kept of it to show: the box's empty state, with Try Again (an older box's
             // words otherwise).
-            (Standing::Not { .. }, _) if self.side == Side::Computer && !self.shows_page() && let Some(line) = unreached.clone() => items.push(Item::Unreached(line)),
+            (Standing::Not { .. } | Standing::Reading(_), _) if self.side == Side::Computer && !self.shows_page() && let Some(line) = unreached.clone() => items.push(Item::Unreached(line)),
+            (Standing::Reading(words), _) if self.side == Side::Computer && !self.shows_page() => items.push(Item::Note { key: "settings-reading-computers".into(), words: words.clone(), busy: true, warning: false }),
             (Standing::Not { title, words, .. }, _) if self.side == Side::Computer && !self.shows_page() => items.push(Item::Aside { key: "settings-away", icon: IconName::Computer, title: title.clone(), words: words.clone() }),
             (_, Some(_)) if let Some(line) = unreached.clone() => items.push(Item::Unreached(line)),
             (_, Some(entry)) => {

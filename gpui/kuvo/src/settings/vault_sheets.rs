@@ -17,7 +17,7 @@ use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TextField, TextFieldEvent, TypeSize,
     button::{Button, ButtonSize},
     menu::{Menu, MenuEntry, PopoverMenu},
-    small::{Checkbox, spinner},
+    small::{Checkbox, LoadingLabel, spinner},
     theme::{radius, space},
 };
 use serde_json::{Value, json};
@@ -737,7 +737,7 @@ impl VaultSheet {
                 body.push(muted("Read only on this computer. Closing this sheet forgets what was read.".into()));
                 body
             }
-            Step::Reading { file } => vec![div().debug_selector(|| "vault-import-reading".into()).flex().items_center().gap(space::S2).py(space::S6).text_ui(TypeSize::Small).text_color(c.text_muted).child(spinner("vault-import-spinner", IconSize::Nav, c.text_muted)).child(format!("Reading {file}…")).into_any_element()],
+            Step::Reading { file } => vec![div().py(space::S6).child(LoadingLabel::new("vault-import-reading", format!("Reading {file}…")).compact()).into_any_element()],
             Step::Encrypted { said } => {
                 let mut body = vec![div().text_ui(TypeSize::Body).text_color(c.text).child("Kuvo can only read an unencrypted export file.").into_any_element()];
                 body.push(match &said.help {

@@ -298,13 +298,21 @@ impl RemoveKuvo {
             None => {
                 return frame
                     .child(sheet_parts::heading(format!("Remove Kuvo from {name}"), String::new(), cx))
-                    .child(div().debug_selector(|| "remove-kuvo-reading".into()).flex().items_center().gap(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(kuvo_ui::small::spinner("remove-kuvo-spinner", IconSize::Nav, c.text_muted)).child(format!("Asking {name} what removing Kuvo does…")))
+                    .child(kuvo_ui::LoadingLabel::new("remove-kuvo-reading", format!("Asking {name} what removing Kuvo does…")).compact())
                     .child(self.foot(format!("Remove Kuvo from {name}"), false, cx));
             }
             Some(Err(problem)) => {
                 return frame
                     .child(sheet_parts::heading(format!("Remove Kuvo from {name}"), String::new(), cx))
-                    .child(sheet_parts::callout("remove-kuvo-unread", IconName::Warning, c.warning, div().child(format!("{name} couldn’t say what removing Kuvo does: {problem}")).into_any_element(), cx))
+                    .child(
+                        kuvo_ui::CouldntLoad::new("remove-kuvo-unread", format!("{name} couldn’t say what removing Kuvo does."))
+                            .icon(IconName::Warning)
+                            .then(problem.clone())
+                            .on_retry(cx.listener(|this, _, _, cx| {
+                                this.plan = None;
+                                this.read(cx);
+                            })),
+                    )
                     .child(self.foot(format!("Remove Kuvo from {name}"), false, cx));
             }
             Some(Ok(plan)) => plan,
