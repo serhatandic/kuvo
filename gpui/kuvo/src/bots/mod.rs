@@ -166,6 +166,8 @@ enum Item {
     Session { session: WorkSession, project: String, ago: String, first: bool, last: bool },
     More { count: usize },
     Note { key: String, words: String, busy: bool },
+    /// What couldn't be read, and what to do: [`kuvo_ui::CouldntLoad`], in a page's line.
+    Failed { key: String, words: String },
     Empty { none: bool },
     End,
 }
@@ -729,7 +731,7 @@ impl BotsView {
     fn nothing_items(&self) -> Vec<Item> {
         match &self.said {
             Reading::NotYet => vec![Item::Note { key: "bots-loading".into(), words: "Loading bots…".into(), busy: true }, Item::End],
-            Reading::Failed(_) => vec![Item::Note { key: "bots-failed".into(), words: "Couldn’t load bots. Reopen Bots to try again.".into(), busy: false }, Item::End],
+            Reading::Failed(_) => vec![Item::Failed { key: "bots-failed".into(), words: "Couldn’t load bots. Reopen Bots to try again.".into() }, Item::End],
             Reading::Ready(said) => vec![Item::Empty { none: said.bots.is_empty() }, Item::End],
         }
     }
@@ -738,7 +740,7 @@ impl BotsView {
         let Some(bot) = self.bot() else {
             return match &self.said {
                 Reading::NotYet => vec![Item::Note { key: "bots-loading".into(), words: "Loading bots…".into(), busy: true }, Item::End],
-                Reading::Failed(_) => vec![Item::Note { key: "bots-failed".into(), words: "Couldn’t load bots. Reopen Bots to try again.".into(), busy: false }, Item::End],
+                Reading::Failed(_) => vec![Item::Failed { key: "bots-failed".into(), words: "Couldn’t load bots. Reopen Bots to try again.".into() }, Item::End],
                 // Gone from the box's list since it was picked (deleted or moved, from anywhere).
                 Reading::Ready(_) => vec![Item::Note { key: "bot-gone".into(), words: format!("This bot isn’t on {} any more.", self.this_box), busy: false }, Item::End],
             };
@@ -764,7 +766,7 @@ impl BotsView {
         items.push(Item::Group("Recent sessions".into()));
         match &self.work {
             Reading::NotYet => items.push(Item::Note { key: "work-loading".into(), words: "Loading its sessions…".into(), busy: true }),
-            Reading::Failed(_) => items.push(Item::Note { key: "work-failed".into(), words: "Couldn’t load sessions. Reopen this page to try again.".into(), busy: false }),
+            Reading::Failed(_) => items.push(Item::Failed { key: "work-failed".into(), words: "Couldn’t load sessions. Reopen this page to try again.".into() }),
             Reading::Ready(work) if work.sessions.is_empty() => items.push(Item::Note { key: "work-none".into(), words: "It hasn’t started a session yet.".into(), busy: false }),
             Reading::Ready(work) => {
                 let count = work.sessions.len();
@@ -907,7 +909,7 @@ impl BotsView {
         let Some(there) = self.there(id) else {
             return match &self.said {
                 Reading::NotYet => vec![Item::Note { key: "bots-loading".into(), words: "Loading bots…".into(), busy: true }, Item::End],
-                Reading::Failed(_) => vec![Item::Note { key: "bots-failed".into(), words: "Couldn’t load bots. Reopen Bots to try again.".into(), busy: false }, Item::End],
+                Reading::Failed(_) => vec![Item::Failed { key: "bots-failed".into(), words: "Couldn’t load bots. Reopen Bots to try again.".into() }, Item::End],
                 // No computer lists it now, and nothing waits for it: deleted, or it went through.
                 Reading::Ready(_) => vec![Item::Note { key: "elsewhere-done".into(), words: "None of your computers lists this bot now.".into(), busy: false }, Item::End],
             };
@@ -996,7 +998,7 @@ impl BotsView {
         let mut items = vec![Item::Title("New Bot".into())];
         match &self.templates {
             Reading::NotYet => items.push(Item::Note { key: "new-loading".into(), words: "Loading…".into(), busy: true }),
-            Reading::Failed(why) => items.push(Item::Note { key: "new-failed".into(), words: format!("New Bot couldn’t be read: {why}"), busy: false }),
+            Reading::Failed(why) => items.push(Item::Failed { key: "new-failed".into(), words: format!("New Bot couldn’t be read: {why}") }),
             Reading::Ready(_) => return Vec::new(),
         }
         items.push(Item::End);

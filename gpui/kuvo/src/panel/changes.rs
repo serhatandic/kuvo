@@ -572,16 +572,12 @@ impl ChangesView {
             Load::Loading => div().px(space::S4).py(space::S2).child(kuvo_ui::small::LoadingLabel::new(SharedString::from(format!("diff-loading-{key}")), "Reading its changes…").compact()).into_any_element(),
             Load::Failed(why) => {
                 let again = file.clone();
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .px(space::S4)
-                    .py(space::S2)
-                    .text_ui(TypeSize::Caption)
-                    .child(div().flex_1().min_w_0().text_color(c.text_muted).child(format!("Its changes couldn’t be read: {why}")))
-                    .child(Button::new(SharedString::from(format!("diff-again-{key}")), "Try Again").ghost().size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.load(again.clone(), cx))))
-                    .into_any_element()
+                note(
+                    kuvo_ui::CouldntLoad::new(SharedString::from(format!("diff-failed-{key}")), format!("Its changes couldn’t be read: {why}"))
+                        .on_retry(cx.listener(move |this, _, _, cx| this.load(again.clone(), cx)))
+                        .dense(),
+                )
+                .into_any_element()
             }
             Load::Ready(_) if opened.unshown.is_some() && can_view_image => {
                 let clicked = file.clone();
@@ -604,8 +600,8 @@ impl ChangesView {
                     )
                     .into_any_element()
             }
-            Load::Ready(_) if opened.unshown.is_some() => note(opened.unshown.unwrap_or_default(), &c).into_any_element(),
-            Load::Ready(lines) if lines.is_empty() => note("Nothing to show.", &c).into_any_element(),
+            Load::Ready(_) if opened.unshown.is_some() => note(kuvo_ui::Empty::new(SharedString::from(format!("diff-unshown-{key}")), opened.unshown.unwrap_or_default()).dense()).into_any_element(),
+            Load::Ready(lines) if lines.is_empty() => note(kuvo_ui::Empty::new(SharedString::from(format!("diff-none-{key}")), "Nothing to show.").dense()).into_any_element(),
             Load::Ready(lines) => {
                 let this = cx.entity().downgrade();
                 let at = key.clone();
@@ -899,9 +895,9 @@ fn mark(file: &ChangedFile, c: &kuvo_ui::theme::Colors) -> Option<(&'static str,
     }
 }
 
-/// A quiet line in a view's place.
-fn note(text: impl Into<SharedString>, c: &kuvo_ui::theme::Colors) -> impl IntoElement {
-    div().px(space::S4).py(space::S2).text_ui(TypeSize::Caption).text_color(c.text_faint).child(text.into())
+/// A data state in a diff's place, inset as the diff is (the piece's own inset taken off).
+fn note(state: impl IntoElement) -> impl IntoElement {
+    div().px(space::S4 - space::S2).py(space::S2 - space::S1_5).child(state)
 }
 
 impl Focusable for ChangesView {

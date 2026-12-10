@@ -40,15 +40,25 @@ pub fn session_menu(cx: &mut App) -> Entity<Menu> {
     })
 }
 
+/// A menu whose list is still on its way, has nothing in it, or couldn't be read.
+fn states_menus(cx: &mut App) -> [Entity<Menu>; 3] {
+    [
+        cx.new(|cx| Menu::new(cx).width(px(220.)).header("Move to…").loading("Loading your computers…")),
+        cx.new(|cx| Menu::new(cx).width(px(220.)).header("Move to…").empty("No other computers yet.")),
+        cx.new(|cx| Menu::new(cx).width(px(220.)).header("Move to…").failed("Couldn’t load your computers. Reopen the menu to try again.")),
+    ]
+}
+
 /// The menus on the page that the shot opens, or shows in place.
 pub struct Menus {
     pub model: PopoverMenuHandle,
     pub context: Entity<Menu>,
+    pub states: [Entity<Menu>; 3],
 }
 
 impl Menus {
     pub fn new(cx: &mut Context<Gallery>) -> Self {
-        Self { model: PopoverMenuHandle::default(), context: session_menu(cx) }
+        Self { model: PopoverMenuHandle::default(), context: session_menu(cx), states: states_menus(cx) }
     }
 }
 
@@ -58,6 +68,7 @@ pub fn page(menus: &Menus, _window: &mut Window, cx: &mut Context<Gallery>) -> A
         "A dropdown from a button, a menu where you right-click, and cards and tooltips that appear when the pointer rests. Menus take the keyboard: arrows to move, Return to choose, Escape to close.",
         vec![
             section("Dropdown and context menu", menus_row(menus, cx), cx),
+            section("Loading, nothing there, couldn’t load", states_row(menus), cx),
             section("Hover card and tooltips", hovers(cx), cx),
         ],
         cx,
@@ -118,6 +129,10 @@ fn menus_row(menus: &Menus, cx: &App) -> impl IntoElement {
                         .child(div().absolute().top(px(44.)).left(px(268.)).child(menus.context.clone())),
                 ),
         )
+}
+
+fn states_row(menus: &Menus) -> impl IntoElement {
+    div().flex().items_start().gap(space::S6).children(menus.states.iter().cloned())
 }
 
 fn hovers(cx: &App) -> impl IntoElement {

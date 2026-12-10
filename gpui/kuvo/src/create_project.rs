@@ -377,10 +377,10 @@ impl CreateProject {
             up_button = up_button.on_click(cx.listener(move |this, _, _, cx| this.browse(parent.clone(), cx)));
         }
         let list: AnyElement = if let Some(problem) = &browsing.problem {
-            kuvo_ui::Notice::said("create-project-problem", kuvo_ui::Tone::Error, problem.clone()).into_any_element()
+            kuvo_ui::CouldntLoad::new("create-project-problem", problem.clone()).dense().into_any_element()
         } else if let Some(folder) = &browsing.folder {
             if folder.folders.is_empty() {
-                div().px(space::S3).py(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child("No folders in here.").into_any_element()
+                kuvo_ui::Empty::new("create-project-no-folders", "No folders in here.").dense().into_any_element()
             } else {
                 let rows: Vec<AnyElement> = folder
                     .folders

@@ -61,8 +61,17 @@ const MOST_HEIGHT: f32 = 420.;
 /// One line of a menu.
 pub enum MenuItem {
     Entry(MenuEntry),
+    /// A group's heading: what the entries under it are ("Runs on").
     Header(SharedString),
     Separator,
+    /// What it lists is still on its way ("Loading…"): [`crate::LoadingLabel::dense`].
+    Loading(SharedString),
+    /// It has nothing to list, or why there's nothing to do here ("No other computers yet."):
+    /// [`crate::Empty::dense`].
+    Empty(SharedString),
+    /// What it lists couldn't be read, and why: [`crate::CouldntLoad::dense`]. Reopening the menu
+    /// reads it again.
+    Failed(SharedString),
 }
 
 pub struct MenuEntry {
@@ -238,6 +247,24 @@ impl Menu {
         self
     }
 
+    /// What it lists is still on its way.
+    pub fn loading(mut self, words: impl Into<SharedString>) -> Self {
+        self.items.push(MenuItem::Loading(words.into()));
+        self
+    }
+
+    /// It has nothing to list.
+    pub fn empty(mut self, words: impl Into<SharedString>) -> Self {
+        self.items.push(MenuItem::Empty(words.into()));
+        self
+    }
+
+    /// What it lists couldn't be read, and why.
+    pub fn failed(mut self, words: impl Into<SharedString>) -> Self {
+        self.items.push(MenuItem::Failed(words.into()));
+        self
+    }
+
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = width;
         self
@@ -393,6 +420,9 @@ impl Render for Menu {
         let rows = self.items.iter().enumerate().map(|(ix, item)| -> AnyElement {
             match item {
                 MenuItem::Separator => div().h(px(1.)).mx(space::S2).my(space::S1).bg(c.border_strong).into_any_element(),
+                MenuItem::Loading(words) => crate::LoadingLabel::new(("menu-loading", ix), words.clone()).dense().into_any_element(),
+                MenuItem::Empty(words) => crate::Empty::new(("menu-empty", ix), words.clone()).selector(format!("menu-empty-{words}")).dense().into_any_element(),
+                MenuItem::Failed(words) => crate::CouldntLoad::new(("menu-failed", ix), words.clone()).selector(format!("menu-failed-{words}")).dense().into_any_element(),
                 MenuItem::Header(label) => div()
                     .debug_selector({ let selector = format!("menu-header-{label}"); move || selector })
                     .px(space::S2)

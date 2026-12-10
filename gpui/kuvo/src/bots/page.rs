@@ -140,17 +140,8 @@ impl BotsView {
                     .on_click(cx.listener(|this, _, _, cx| this.act(Act::ShowAll, cx))))
                 .into_any_element(),
             Item::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(gpui::SharedString::from(key), words).into_any_element(),
-            Item::Note { key, words, busy } => div()
-                .debug_selector(move || key)
-                .pt(space::S2)
-                .flex()
-                .items_start()
-                .gap(space::S2)
-                .text_ui(TypeSize::Small)
-                .text_color(c.text_muted)
-                .children(busy.then(|| div().pt(px(3.)).child(spinner("bots-reading", IconSize::Nav, c.text_muted))))
-                .child(div().flex_1().min_w_0().child(words))
-                .into_any_element(),
+            Item::Note { key, words, .. } => kuvo_ui::Empty::new(gpui::SharedString::from(key), words).line().into_any_element(),
+            Item::Failed { key, words } => kuvo_ui::CouldntLoad::new(gpui::SharedString::from(key), words).line().into_any_element(),
             Item::Empty { none } => self.empty(none, cx),
             Item::End => div().h(space::S10).into_any_element(),
         };
@@ -674,11 +665,13 @@ impl BotsView {
     fn look_picker(&mut self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let Some(looks) = self.templates().map(|templates| templates.looks.clone()) else {
-            let words = match &self.templates {
-                crate::areas::Reading::Failed(_) => "Couldn’t load avatars. Reopen this page to try again.".to_owned(),
-                _ => "Loading…".to_owned(),
+            return match &self.templates {
+                crate::areas::Reading::Failed(_) => kuvo_ui::CouldntLoad::new("look-picker-failed", "Couldn’t load avatars.")
+                    .on_retry(cx.listener(|this, _, _, cx| this.read_offers(cx)))
+                    .dense()
+                    .into_any_element(),
+                _ => kuvo_ui::LoadingLabel::new("look-picker-loading", "Loading avatars…").compact().into_any_element(),
             };
-            return div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words).into_any_element();
         };
         let label = |words: &'static str| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words);
         let tone = cx.theme().colors.art.bot;

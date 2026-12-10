@@ -547,7 +547,7 @@ impl QueueView {
                 Field::Labels if !typed => "No labels yet. Type a name to make the first one.",
                 _ => "Nothing matches.",
             };
-            div().debug_selector(|| "picker-empty".into()).px(space::S2).py(space::S3).text_ui(TypeSize::Small).text_color(c.text_muted).child(words)
+            kuvo_ui::Empty::new("picker-empty", words).dense()
         });
         div()
             .id("queue-picker")

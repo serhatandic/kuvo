@@ -858,7 +858,7 @@ impl SignIn {
         }
         let mut out = vec![div().debug_selector(|| "sign-in-search".into()).child(self.search.clone()).into_any_element()];
         if found.is_empty() {
-            out.push(quiet("Nothing found.", cx));
+            out.push(kuvo_ui::Empty::new("sign-in-nothing-found", "Nothing found.").dense().into_any_element());
         } else {
             out.push(list.into_any_element());
         }

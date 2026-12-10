@@ -614,18 +614,35 @@ fn loading_is_visible(elapsed: Duration) -> bool {
     elapsed >= Duration::from_millis(200)
 }
 
+/// Where it's drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LoadingForm {
+    /// A region of a page or a list: its words, pulsing once the read is slow.
+    Region,
+    /// In a picture's or a file's place, as [`crate::Empty::tile`]: the tile, a spinner and its words.
+    Tile,
+    /// Over the picture viewer's dark chrome, as [`crate::Empty::viewer`]: a spinner and its words.
+    Viewer,
+}
+
 /// Quiet progress for a region being read. Brief reads stay invisible.
+///
+/// In a picture's or a file's place ([`Self::tile`]) and in the viewer ([`Self::viewer`]) it's a
+/// spinner over its words instead, shown at once: the room for what's coming is kept from the
+/// start, so a tile never appears late and pushes what's under it.
 #[derive(IntoElement)]
 pub struct LoadingLabel {
     id: ElementId,
     words: SharedString,
     fill: bool,
     compact: bool,
+    dense: bool,
+    form: LoadingForm,
 }
 
 impl LoadingLabel {
     pub fn new(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), words: words.into(), fill: false, compact: false }
+        Self { id: id.into(), words: words.into(), fill: false, compact: false, dense: false, form: LoadingForm::Region }
     }
     /// Occupy the remaining space of a column.
     pub fn fill(mut self) -> Self { self.fill = true; self }
@@ -633,21 +650,66 @@ impl LoadingLabel {
     /// A quiet placeholder inside one list row.
     pub fn compact(mut self) -> Self { self.compact = true; self }
 
+    /// One quiet line in a dense list (the sidebar, a menu), at its start, where
+    /// [`crate::Empty::dense`]'s words sit.
+    pub fn dense(mut self) -> Self { self.dense = true; self }
+
+    /// In a picture's or a file's place, filling the room kept for it: the tile, a spinner and
+    /// its words (the picture's name).
+    pub fn tile(mut self) -> Self { self.form = LoadingForm::Tile; self }
+
+    /// Over a picture opened in the viewer, whose chrome is dark in every theme.
+    pub fn viewer(mut self) -> Self { self.form = LoadingForm::Viewer; self }
 }
 
 impl RenderOnce for LoadingLabel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = &cx.theme().colors;
+        let selector = self.id.to_string();
+        let spinner_id = SharedString::from(format!("{selector}-spinner"));
+        match self.form {
+            LoadingForm::Tile => {
+                return div()
+                    .debug_selector(move || selector)
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(space::S1_5)
+                    .p(space::S3)
+                    .rounded(crate::group::TILE_CORNERS)
+                    .bg(c.sunken)
+                    .child(spinner(spinner_id, IconSize::Nav, c.text_faint))
+                    .child(div().max_w_full().truncate().text_ui(TypeSize::Caption).text_color(c.text_muted).child(self.words))
+                    .into_any_element();
+            }
+            LoadingForm::Viewer => {
+                return div()
+                    .debug_selector(move || selector)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(space::S2)
+                    .child(spinner(spinner_id, IconSize::Card, c.viewer.text))
+                    .child(div().text_ui(TypeSize::Caption).text_color(c.viewer.text_muted).child(self.words))
+                    .into_any_element();
+            }
+            LoadingForm::Region => {}
+        }
         let started = *window.use_keyed_state((self.id.clone(), "started"), cx, |_, _| std::time::Instant::now()).read(cx);
         let color = cx.theme().colors.text_muted;
-        let selector = self.id.to_string();
         let reduce_motion = cx.reduce_motion();
-        div().debug_selector(move || selector).w_full().min_h(px(if self.compact { 24. } else { 160. })).flex().items_center().justify_center()
+        div().debug_selector(move || selector).w_full().flex().items_center()
+            .when(self.dense, |d| d.px(space::S2).py(space::S1_5))
+            .when(!self.dense, |d| d.min_h(px(if self.compact { 24. } else { 160. })).justify_center())
             .when(self.fill, |d| d.flex_1().h_full().min_h_0())
             .text_ui(TypeSize::Small).text_color(color).child(self.words)
             .with_animation(self.id, crate::motion::pulse_animation(), move |label, delta| {
                 let opacity = if !reduce_motion && !loading_is_visible(started.elapsed()) { 0. } else { delta };
                 label.opacity(opacity)
             })
+            .into_any_element()
     }
 }
 

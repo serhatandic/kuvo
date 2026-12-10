@@ -82,7 +82,7 @@ impl QueueView {
                 .child(div().flex().flex_wrap().gap(space::S1).children(kinds))
                 .child(picker.field.clone())
                 .child(div().id("link-item-results").max_h(px(260.)).overflow_y_scroll()
-                    .when(empty, |d| d.p(space::S3).text_ui(TypeSize::Small).text_color(c.text_muted).child("No matching items."))
+                    .when(empty, |d| d.child(kuvo_ui::Empty::new("link-item-none", "No matching items.").dense()))
                     .children(choices)))))
     }
 }

@@ -344,7 +344,7 @@ fn what_the_box_cant_say_is_said_with_a_way_to_ask_again(cx: &mut TestAppContext
     // The folders couldn't be read: No project can still be picked, and Try Again reads them.
     assert!(shown(cx, "first-run-folders-failed") && shown(cx, "first-run-no-project"));
     stand_in.set_first_run(|first_run| first_run.folders_fail = false);
-    click(cx, "first-run-folders-failed-again");
+    click(cx, "first-run-folders-failed-retry");
     assert!(shown(cx, "first-run-folder-0") && !shown(cx, "first-run-folders-failed"));
 }
 
@@ -698,7 +698,7 @@ fn this_computers_row_shows_only_while_its_kuvo_isnt_ready(cx: &mut TestAppConte
     cx.run_until_parked();
     assert_eq!(first_run.read_with(cx, |run, _| run.computer_row()), Some(ComputerRow::Failed { title: "Couldn’t start".into(), why: "Kuvo isn’t answering on this Mac.".into() }));
     assert!(shown(cx, "first-run-computer-failed") && !shown(cx, "agent-rows"));
-    click(cx, "first-run-computer-again");
+    click(cx, "first-run-computer-failed-retry");
     assert_eq!(first_run.read_with(cx, |run, _| run.computer_row()), None);
     assert!(!shown(cx, "first-run-computer-failed") && shown(cx, "agent-rows"));
     assert_eq!(step(&workspace, cx), Step::Welcome);

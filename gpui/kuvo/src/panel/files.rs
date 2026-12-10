@@ -15,7 +15,7 @@ use kuvo_box::find::{FILES_FIND, Found};
 use kuvo_box::folders::{FileText, Folder, Unreadable};
 use kuvo_ui::code_block::CodeBlock;
 use kuvo_ui::text_field::TextFieldEvent;
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextField, TypeSize, theme::{APCA_FAINT, ensure_minimum_contrast, radius, space}};
+use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, StyledType, TextField, TypeSize, theme::{APCA_FAINT, ensure_minimum_contrast, radius, space}};
 
 use super::{Load, Place, run};
 
@@ -365,12 +365,13 @@ impl FilesView {
                     .into_any_element()
             }
             Row::Note { folder, depth, read } => {
-                let note = |text: String| Self::line(format!("note-{folder}")).pl(indent(*depth) + px(18.)).text_ui(TypeSize::Caption).text_color(c.text_faint).child(text);
+                // (In the files' place, at the tree's own row height and indent.)
+                let place = |piece: AnyElement| div().w_full().h(px(26.)).pl(indent(*depth) + px(18.)).pr(space::S1).child(piece).into_any_element();
                 match read {
                     Read::Loading => Self::line(format!("note-{folder}")).pl(indent(*depth) + px(18.)).child(kuvo_ui::small::LoadingLabel::new(SharedString::from(format!("tree-loading-{folder}")), "Reading…").compact()).into_any_element(),
-                    Read::Listed(_) => note("Empty".into()).into_any_element(),
-                    Read::Unreadable(Unreadable { reason, message }) => self.unreadable(folder, *depth, reason.clone().unwrap_or_else(|| message.clone()), cx),
-                    Read::Failed(why) => self.unreadable(folder, *depth, why.clone(), cx),
+                    Read::Listed(_) => place(kuvo_ui::Empty::new(SharedString::from(format!("note-{folder}")), "Empty").in_row().into_any_element()),
+                    Read::Unreadable(Unreadable { reason, message }) => place(self.unreadable(folder, reason.clone().unwrap_or_else(|| message.clone()), cx)),
+                    Read::Failed(why) => place(self.unreadable(folder, why.clone(), cx)),
                 }
             }
         }
@@ -379,28 +380,19 @@ impl FilesView {
     /// An open folder the box couldn't read, in its files' place: why, as the computer says it, and
     /// Try Again, so it never looks empty (one line, as every row of the tree is; the whole reason
     /// on hover).
-    fn unreadable(&self, folder: &str, depth: usize, why: String, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
+    fn unreadable(&self, folder: &str, why: String, cx: &mut Context<Self>) -> AnyElement {
         let again = folder.to_owned();
-        let selector = format!("unreadable-{folder}");
+        let said: SharedString = format!("Couldn’t read this folder: {why}").into();
         div()
-            .id(SharedString::from(format!("unreadable-{folder}")))
-            .debug_selector(move || selector)
-            .flex()
-            .w_full()
-            .items_center()
-            .gap(space::S1_5)
-            .h(px(26.))
-            .pl(space::S2 + px(14. * depth as f32) + px(18.))
-            .pr(space::S1)
-            .text_ui(TypeSize::Caption)
-            .tooltip({
-                let said: SharedString = format!("Couldn’t read this folder: {why}").into();
-                move |_, cx| kuvo_ui::menu::Tooltip::new(said.clone()).build(cx)
-            })
-            .child(Icon::new(IconName::Warning).size(IconSize::Nav).color(c.text_faint))
-            .child(div().flex_1().min_w_0().truncate().text_color(c.text_muted).child(format!("Couldn’t read it: {why}")))
-            .child(Button::new(SharedString::from(format!("retry-{folder}")), "Try Again").ghost().size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.retry(&again, cx))))
+            .id(SharedString::from(format!("unreadable-tip-{folder}")))
+            .size_full()
+            .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(said.clone()).build(cx))
+            .child(
+                kuvo_ui::CouldntLoad::new(SharedString::from(format!("unreadable-{folder}")), format!("Couldn’t read it: {why}"))
+                    .icon(IconName::Warning)
+                    .on_retry(cx.listener(move |this, _, _, cx| this.retry(&again, cx)))
+                    .in_row(),
+            )
             .into_any_element()
     }
 

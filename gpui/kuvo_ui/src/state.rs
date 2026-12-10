@@ -6,8 +6,8 @@
 //! - couldn't load, with Try Again: [`CouldntLoad`] (here);
 //! - nothing there: [`crate::group::Empty`].
 //!
-//! [`CouldntLoad`] takes [`Empty`]'s forms (a row, a card's row, a dashed box, filling a view, or
-//! quietly) so a list that failed sits where its rows or its empty state would, and adds two of
+//! [`CouldntLoad`] takes [`Empty`]'s forms (a row, a card's row, a dashed box, filling a view,
+//! quietly, a page's line, a picture's tile, or over a picture in the viewer) so a list that failed sits where its rows or its empty state would, and adds two of
 //! its own for data that's shown but couldn't be refreshed: [`CouldntLoad::bar`] under a page's title and
 //! [`CouldntLoad::note`] on one part of a page. Its Try Again is one cluster ([`retry`]): a ghost
 //! button where it sits beside words, a plain one where it stands alone under them; while it runs,
@@ -49,6 +49,14 @@ enum Form {
     /// On one part of a page with several (one computer's row): no surface, so the parts that
     /// answered don't look stale beside it.
     Note,
+    /// A line of words on a page, as [`Empty::line`].
+    Line,
+    /// In a picture's or a file's place, as [`Empty::tile`].
+    Tile,
+    /// Over a picture opened in the viewer, as [`Empty::viewer`].
+    Viewer,
+    /// One line in a row of a list whose rows are all one height, as [`Empty::in_row`].
+    InRow,
 }
 
 /// What couldn't be read, why, and Try Again.
@@ -61,6 +69,7 @@ pub struct CouldntLoad {
     then: Option<SharedString>,
     form: Form,
     retry: Option<Retry>,
+    actions: Vec<AnyElement>,
 }
 
 struct Retry {
@@ -74,7 +83,7 @@ struct Retry {
 impl CouldntLoad {
     /// What couldn't be read ("Couldn’t load the Library.").
     pub fn new(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), selector: None, icon: None, words: words.into(), then: None, form: Form::Row, retry: None }
+        Self { id: id.into(), selector: None, icon: None, words: words.into(), then: None, form: Form::Row, retry: None, actions: Vec::new() }
     }
 
     pub fn selector(mut self, selector: impl Into<String>) -> Self {
@@ -102,6 +111,12 @@ impl CouldntLoad {
     /// the words say what to do).
     pub fn on_retry(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.retry = Some(Retry { label: "Try Again".into(), on_click: Box::new(handler), busy: false, busy_words: "Trying again…".into(), tried: None });
+        self
+    }
+
+    /// Something else that can be done (Open in Finder), after Try Again.
+    pub fn action(mut self, element: impl IntoElement) -> Self {
+        self.actions.push(element.into_any_element());
         self
     }
 
@@ -185,6 +200,30 @@ impl CouldntLoad {
         self.form = Form::Note;
         self
     }
+
+    /// A line of words on a page, under what it's about, as [`Empty::line`].
+    pub fn line(mut self) -> Self {
+        self.form = Form::Line;
+        self
+    }
+
+    /// In a picture's or a file's place, filling the room kept for it, as [`Empty::tile`].
+    pub fn tile(mut self) -> Self {
+        self.form = Form::Tile;
+        self
+    }
+
+    /// One line in a row of a list whose rows are all one height, as [`Empty::in_row`].
+    pub fn in_row(mut self) -> Self {
+        self.form = Form::InRow;
+        self
+    }
+
+    /// Over a picture opened in the viewer, as [`Empty::viewer`].
+    pub fn viewer(mut self) -> Self {
+        self.form = Form::Viewer;
+        self
+    }
 }
 
 /// Try Again's cluster, found as `{id}-retry`, `{id}-refreshing` and `{id}-tried`. `stacked`:
@@ -251,9 +290,10 @@ impl RenderOnce for CouldntLoad {
                         .children(self.then.map(|then| div().text_ui(TypeSize::Small).text_color(c.text_faint).child(then))),
                 )
                 .children(retry)
+                .children(self.actions)
                 .into_any_element();
         }
-        let stacked = matches!(self.form, Form::Whole { .. } | Form::Boxed | Form::Quiet);
+        let stacked = matches!(self.form, Form::Whole { .. } | Form::Boxed | Form::Quiet | Form::Tile | Form::Viewer);
         let mut empty = Empty::new(self.id, self.words).selector(selector.clone());
         if let Some(icon) = self.icon {
             empty = empty.icon(icon);
@@ -264,6 +304,9 @@ impl RenderOnce for CouldntLoad {
         if let Some(r) = self.retry {
             empty = empty.action(retry(&selector, r, stacked, cx));
         }
+        for action in self.actions {
+            empty = empty.action(action);
+        }
         match self.form {
             Form::Card { first, last } => empty.in_card(first, last),
             Form::Boxed => empty.boxed(),
@@ -271,7 +314,11 @@ impl RenderOnce for CouldntLoad {
             Form::Whole { fill: true } => empty.fill(),
             Form::Quiet => empty.quiet(),
             Form::Dense => empty.dense(),
-            _ => empty,
+            Form::Line => empty.line(),
+            Form::Tile => empty.tile(),
+            Form::Viewer => empty.viewer(),
+            Form::InRow => empty.in_row(),
+            Form::Row | Form::Bar | Form::Note => empty,
         }
         .into_any_element()
     }

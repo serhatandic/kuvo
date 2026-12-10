@@ -1776,7 +1776,15 @@ impl BotImport {
         body.extend(self.problem_notice());
         match (&self.sources, &self.preview) {
             (Reading::Failed(why), None) => {
-                body.push(kuvo_ui::Notice::said("import-sources-failed", kuvo_ui::Tone::Error, why.clone()).into_any_element());
+                body.push(
+                    kuvo_ui::CouldntLoad::new("import-sources-failed", why.clone())
+                        .on_retry(cx.listener(|this, _, _, cx| {
+                            this.sources = Reading::NotYet;
+                            this.read_sources(cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
             }
             (_, Some(preview)) => {
                 if let Some(nothing) = &preview.nothing_new {
@@ -1816,13 +1824,7 @@ impl BotImport {
             }
             (Reading::Ready(_), None) if !self.previewing && self.wanted().is_empty() => {
                 body.push(
-                    div()
-                        .debug_selector(|| "import-none-found".into())
-                        .py(space::S4)
-                        .text_ui(TypeSize::Small)
-                        .text_color(c.text_muted)
-                        .child(format!("No other bot apps were found on {}.", self.computer))
-                        .into_any_element(),
+                    kuvo_ui::Empty::new("import-none-found", format!("No other bot apps were found on {}.", self.computer)).line().into_any_element(),
                 );
             }
             _ => {}
@@ -1849,7 +1851,7 @@ impl BotImport {
     fn zip_body(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
         let copy: AnyElement = match &self.export_skill {
-            Reading::Failed(why) => kuvo_ui::Notice::said("import-skill-failed", kuvo_ui::Tone::Error, why.clone()).into_any_element(),
+            Reading::Failed(why) => kuvo_ui::CouldntLoad::new("import-skill-failed", why.clone()).on_retry(cx.listener(|this, _, _, cx| this.show_zip(cx))).into_any_element(),
             _ => div()
                 .debug_selector(|| "import-copy-skill".into())
                 .child(

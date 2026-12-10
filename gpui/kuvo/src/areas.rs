@@ -1208,7 +1208,7 @@ impl AreaView {
             .into_any_element();
         let bots = match &self.bots {
             Reading::NotYet => return vec![header, loading("bots-loading", "Loading bots…")],
-            Reading::Failed(why) => return vec![header, CouldntLoad::new("bots-failed", "Bots couldn’t be read").then(why.clone()).dense().into_any_element()],
+            Reading::Failed(why) => return vec![header, CouldntLoad::new("bots-failed", "Bots couldn’t be read.").then(why.clone()).dense().into_any_element()],
             Reading::Ready(bots) => bots,
         };
         let mut rows = vec![header];
@@ -1366,7 +1366,7 @@ impl AreaView {
         let new_group = Button::icon_only("new-group", kuvo_ui::IconName::Plus, "New Group").ghost().size(ButtonSize::Small).icon_size(kuvo_ui::IconSize::Medium).tooltip("New Group").selected(self.is_selected("new-group")).disabled(self.client.gate().is_held()).on_click(self.row_click("new-group".into(), cx));
         rows.push(SectionHeader::new("groups", "Group Chats").action(div().debug_selector(|| "new-group".into()).child(new_group)).into_any_element());
         if let (true, Some(why)) = (bots.groups.is_empty(), &bots.groups_failed) {
-            rows.push(CouldntLoad::new("groups-failed", "Group chats couldn’t be read").then(why.clone()).dense().into_any_element());
+            rows.push(CouldntLoad::new("groups-failed", "Group chats couldn’t be read.").then(why.clone()).dense().into_any_element());
         }
         let now = self.now();
         for group in &bots.groups {
@@ -1414,7 +1414,7 @@ impl AreaView {
         let c = cx.theme().colors.clone();
         let queue = match &self.queue {
             Reading::NotYet => return vec![loading("queue-loading", "Loading the Work Queue…")],
-            Reading::Failed(why) => return vec![CouldntLoad::new("queue-failed", "The Work Queue couldn’t be read").then(why.clone()).dense().into_any_element()],
+            Reading::Failed(why) => return vec![CouldntLoad::new("queue-failed", "The Work Queue couldn’t be read.").then(why.clone()).dense().into_any_element()],
             Reading::Ready(queue) => queue,
         };
         // The counts are the box's (`counts`, across your computers): none is counted here. Each says
@@ -1449,7 +1449,7 @@ impl AreaView {
         });
         rows.push(SectionHeader::new("labels", "Labels").action(div().debug_selector(|| "new-label".into()).child(new_label)).into_any_element());
         if queue.labels.is_empty() {
-            rows.push(Empty::new("labels-none", "No labels yet").then("Make one with +, to say what kind of work an item is.").dense().into_any_element());
+            rows.push(Empty::new("labels-none", "No labels yet.").then("Make one with +, to say what kind of work an item is.").dense().into_any_element());
         }
         for label in &queue.labels {
             let key = format!("label:{}", label.id);
@@ -1543,7 +1543,7 @@ impl AreaView {
             }
             Reading::Failed(why) => {
                 rows.push(self.this_row(cx));
-                rows.push(CouldntLoad::new("computers-failed", "Your other computers couldn’t be read").then(why.clone()).dense().into_any_element());
+                rows.push(CouldntLoad::new("computers-failed", "Your other computers couldn’t be read.").then(why.clone()).dense().into_any_element());
                 rows.push(add_row(self, cx));
                 return rows;
             }

@@ -285,7 +285,7 @@ pub fn build_menu_items(
         any_above = true;
     }
     if items.is_empty() {
-        items.push(MenuItem::Header("No actions available.".into()));
+        items.push(MenuItem::Empty("No actions available.".into()));
     }
     items
 }
@@ -312,7 +312,7 @@ pub(crate) fn menu_from_actions(
         let mut menu = Menu::new(cx).width(px(208.));
         let items = match result {
             Ok(actions) => build_menu_items(&actions, session_id, anchor, workspace, moves),
-            Err(error) => vec![MenuItem::Header(error.to_string().into())],
+            Err(error) => vec![MenuItem::Failed(error.to_string().into())],
         };
         menu.set_items(items, cx);
         menu
@@ -336,7 +336,7 @@ pub(crate) fn open_actions_menu(
         return menu_from_actions(result, session_id, anchor, workspace, moves, cx);
     }
 
-    let menu = cx.new(|cx| Menu::new(cx).width(px(208.)).header("Loading…"));
+    let menu = cx.new(|cx| Menu::new(cx).width(px(208.)).loading("Loading…"));
     let weak_menu = menu.downgrade();
     window
         .spawn(cx, async move |cx| {
@@ -359,7 +359,7 @@ pub(crate) fn open_actions_menu(
                 .update(cx, |menu, cx| {
                     let items = match result {
                         Ok(actions) => build_menu_items(&actions, session_id, anchor, workspace, moves),
-                        Err(error) => vec![MenuItem::Header(error.to_string().into())],
+                        Err(error) => vec![MenuItem::Failed(error.to_string().into())],
                     };
                     menu.set_items(items, cx);
                 })

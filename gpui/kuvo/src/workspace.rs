@@ -4827,7 +4827,7 @@ impl Workspace {
             let menu = cx.new(|cx| {
                 let mut menu = Menu::new(cx).width(px(240.)).header("Move to Project");
                 if projects.is_empty() {
-                    menu = menu.header("No projects on this computer yet.");
+                    menu = menu.empty("No projects on this computer yet.");
                 }
                 for (directory, name) in projects {
                     let (workspace, session) = (workspace.clone(), session.clone());

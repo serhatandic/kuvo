@@ -394,16 +394,7 @@ impl RenderOnce for Button {
                 text: c.text,
                 border: Some(c.border_strong),
             },
-            ButtonStyle::Removal => {
-                let dark = theme.appearance == crate::Appearance::Dark;
-                Look {
-                    fill: None,
-                    hover: c.danger.opacity(if dark { 0.16 } else { 0.08 }),
-                    pressed: c.danger.opacity(if dark { 0.24 } else { 0.13 }),
-                    text: c.danger,
-                    border: Some(c.danger.opacity(if dark { 0.5 } else { 0.38 })),
-                }
-            }
+            ButtonStyle::Removal => Look { fill: None, hover: c.removal.hover, pressed: c.removal.pressed, text: c.danger, border: Some(c.removal.edge) },
             ButtonStyle::Ghost => Look {
                 fill: self.selected.then_some(c.selected),
                 hover: c.hover,

@@ -11,11 +11,11 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Image, ImageFormat, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px,
+    StyledImage as _, Window, div, img, px,
 };
 use kuvo_box::BoxClient;
 use kuvo_box::pictures::{self, PICTURE_MOST, Picture, Source};
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize, small::spinner, theme::{radius, space}};
+use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize, theme::{radius, space}};
 
 /// What's been read of a picture.
 #[derive(Clone, Debug, PartialEq)]
@@ -241,39 +241,27 @@ pub fn picture(picture: &Picture, most_w: f32, most_h: f32, looks: &Looks, cx: &
         }
         read => {
             let (w, h) = (most_w.min(240.), most_h.min(140.));
-            let (lead, words, again): (AnyElement, String, bool) = match read {
-                // Non-show_file pictures (e.g. a phone photo not yet on disk) keep Try Again.
-                Some(Read::Missing) => (
-                    Icon::new(IconName::Image).size(IconSize::Card).color(c.text_faint).into_any_element(),
-                    picture.name.as_ref().map_or_else(|| "Couldn't read it".to_owned(), |name| format!("{name}\nCouldn't read it")),
-                    true,
-                ),
-                // (Named, as a file that can't be drawn here is still what was sent: a HEIC photo.)
-                Some(Read::Failed { why, again }) => (Icon::new(IconName::Image).size(IconSize::Card).color(c.text_faint).into_any_element(), picture.name.as_ref().map_or_else(|| why.clone(), |name| format!("{name}\n{why}")), *again),
-                _ => (spinner(SharedString::from(format!("reading-{}", picture.id)), IconSize::Nav, c.text_faint).into_any_element(), name, false),
-            };
+            let named = |words: &str| picture.name.as_ref().map_or_else(|| words.to_owned(), |name| format!("{name}\n{words}"));
             let (retry, key) = (looks.again.clone(), picture.id.as_str().to_owned());
-            let again_selector = format!("picture-again-{}", picture.id);
-            div()
-                .debug_selector(move || selector)
-                .w(px(w))
-                .h(px(h))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(space::S1_5)
-                .p(space::S3)
-                .rounded(radius::CARD)
-                .bg(c.sunken)
-                .border_1()
-                .border_color(c.border)
-                .child(lead)
-                .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).text_center().line_clamp(3).child(words))
-                .when(again, |d| {
-                    d.child(div().debug_selector(move || again_selector).child(Button::new(SharedString::from(format!("picture-again-{}", picture.id)), "Try Again").size(ButtonSize::Small).on_click(move |_, window, cx| retry(&key, window, cx))))
-                })
-                .into_any_element()
+            let piece_id = SharedString::from(format!("picture-tile-{}", picture.id));
+            let state: AnyElement = match read {
+                // Non-show_file pictures (e.g. a phone photo not yet on disk) keep Try Again.
+                // (Named, as a file that can't be drawn here is still what was sent: a HEIC photo.)
+                Some(Read::Missing) | Some(Read::Failed { .. }) => {
+                    let (why, again) = match read {
+                        Some(Read::Failed { why, again }) => (why.clone(), *again),
+                        _ => ("Couldn’t read it".to_owned(), true),
+                    };
+                    let failed = kuvo_ui::CouldntLoad::new(piece_id, named(&why)).icon(IconName::Image).tile();
+                    if again {
+                        failed.on_retry(move |_, window, cx| retry(&key, window, cx)).into_any_element()
+                    } else {
+                        failed.into_any_element()
+                    }
+                }
+                _ => kuvo_ui::LoadingLabel::new(SharedString::from(format!("reading-{}", picture.id)), name).tile().into_any_element(),
+            };
+            div().debug_selector(move || selector).w(px(w)).h(px(h)).child(state).into_any_element()
         }
     };
     div()

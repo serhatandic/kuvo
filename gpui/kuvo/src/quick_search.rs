@@ -438,10 +438,11 @@ impl Workspace {
                         .child(snippet.trim().to_owned())
                 }))
         });
-        let message = match (search.finding, search.failed, empty) {
-            (true, _, _) => Some("Searching conversations…"),
-            (_, true, _) => Some("Conversations couldn’t be searched."),
-            (_, _, true) => Some("No matches."),
+        let said = |words: &str| SharedString::from(format!("sidebar-search-{words}"));
+        let message: Option<AnyElement> = match (search.finding, search.failed, empty) {
+            (true, _, _) => Some(kuvo_ui::LoadingLabel::new(said("Searching conversations…"), "Searching conversations…").compact().into_any_element()),
+            (_, true, _) => Some(kuvo_ui::CouldntLoad::new(said("Conversations couldn’t be searched."), "Conversations couldn’t be searched.").dense().into_any_element()),
+            (_, _, true) => Some(kuvo_ui::Empty::new(said("No matches."), "No matches.").dense().into_any_element()),
             _ => None,
         };
         let popup =
@@ -504,13 +505,7 @@ impl Workspace {
                         .track_scroll(&search.scroll)
                         .p(space::S2)
                         .children(rows)
-                        .children(message.map(|words| {
-                            div()
-                                .debug_selector(move || format!("sidebar-search-{words}"))
-                                .p(space::S2)
-                                .text_color(c.text_muted)
-                                .child(words)
-                        })),
+                        .children(message),
                 );
         Some(
             crate::overlay::over_window(
