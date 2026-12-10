@@ -4,6 +4,7 @@ use http::Method;
 use http_body_util::BodyExt;
 use kuvo_agents::tool_relay::NativeTools;
 use kuvo_server::{Caller, DispatchRequest, Dispatcher, LocalOrigin, Transport, WeakDispatcher};
+use kuvo_store::own_tools;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{future::Future, io, path::PathBuf, pin::Pin, sync::{Arc, OnceLock}, time::Duration};
@@ -35,6 +36,21 @@ pub trait BotSessions: Send + Sync {
     fn is_bot<'a>(&'a self, session: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 }
 
+/// How the box weighs one of its tools run through call_tool: as a direct call to it is, in the
+/// conversation (`session`) whose running step it is, by that conversation's own permissions.
+pub trait ToolApproval: Send + Sync {
+    /// Whether it may run; why not, in words for the agent.
+    fn approve<'a>(
+        &'a self,
+        session: &'a str,
+        session_bound: bool,
+        name: &'a str,
+        arguments: &'a Value,
+        operation: Option<&'a str>,
+        cancel: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
+}
+
 pub struct ToolServer {
     definitions: Definitions,
     dispatcher: OnceLock<WeakDispatcher>,
@@ -42,6 +58,7 @@ pub struct ToolServer {
     skill_editor: OnceLock<Arc<crate::marketplace::routes::skill_editor::Editor>>,
     marketplace: OnceLock<std::sync::Weak<crate::marketplace::routes::MarketplaceService>>,
     bots: OnceLock<Arc<dyn BotSessions>>,
+    approval: OnceLock<Arc<dyn ToolApproval>>,
     home: PathBuf,
     mac: bool,
     version: String,
@@ -76,6 +93,7 @@ impl ToolServer {
             skill_editor: OnceLock::new(),
             marketplace: OnceLock::new(),
             bots: OnceLock::new(),
+            approval: OnceLock::new(),
             home,
             mac,
             version,
@@ -90,6 +108,10 @@ impl ToolServer {
     }
     pub fn set_marketplace(&self, marketplace: &std::sync::Arc<crate::marketplace::routes::MarketplaceService>) {
         let _ = self.marketplace.set(std::sync::Arc::downgrade(marketplace));
+    }
+    /// The resident conversation policy used for indirect calls.
+    pub fn set_approval(&self, approval: Arc<dyn ToolApproval>) {
+        let _ = self.approval.set(approval);
     }
     /// How to tell a bot's conversation, to offer bot-only tools to bots alone. Until it's set,
     /// every conversation is offered every tool.
@@ -210,7 +232,10 @@ impl ToolServer {
             tools.retain(|t| !t["name"].as_str().is_some_and(|name| BOT_ONLY.contains(&name)));
         }
         let routes = bot.map_or("", |bot| self.routes_for(bot));
-        let mut note = format!("{}{routes}{}", self.definitions.instructions, self.definitions.rules);
+        let mut note = format!(
+            "{}{routes}\n- A tool named here that isn't in your list: find_tools describes it, call_tool runs it.{}",
+            self.definitions.instructions, self.definitions.rules
+        );
         if vault.is_empty() {
             if let Some(sign_in) = tools.iter_mut().find(|t| t["name"] == "browser_sign_in")
                 && let Some(fields) = sign_in["inputSchema"]["properties"].as_object_mut()
@@ -225,6 +250,111 @@ impl ToolServer {
         tools.extend(queue);
         if self.skill_editor.get().is_some() { tools.push(crate::marketplace::routes::skill_editor::Editor::tool_definition()); }
         (tools, note)
+    }
+
+    /// What tools/list hands an agent: the few tools every conversation needs (a bot's too, for
+    /// a bot or a connection shared by several conversations), and the pair that finds and runs
+    /// the rest. Every definition listed is sent with each of the agent's steps.
+    async fn listed(&self, session: Option<&str>, cancel: CancellationToken) -> Vec<Value> {
+        let bot = match session {
+            Some(_) => Some(self.bot(session).await),
+            None => None,
+        };
+        let (mut tools, _) = self.tool_list(session, cancel).await;
+        tools.retain(|tool| {
+            let name = tool["name"].as_str().unwrap_or_default();
+            match bot {
+                Some(bot) => own_tools::LISTED.contains(&name) || (bot && own_tools::LISTED_BOT.contains(&name)),
+                None => own_tools::listed_shared(name),
+            }
+        });
+        tools.extend(finder());
+        tools
+    }
+
+    /// find_tools' answer: with no words, the name and first sentence of each tool this
+    /// conversation may use; with words or names, the full definitions of those that match.
+    async fn find(&self, session: Option<&str>, arguments: &Value, cancel: CancellationToken) -> Value {
+        let (tools, _) = self.tool_list(session, cancel).await;
+        let query = arguments["query"].as_str().unwrap_or_default().to_lowercase();
+        let words: Vec<&str> = query
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .map(own_tools::bare)
+            .filter(|word| !word.is_empty())
+            .collect();
+        let named = |tool: &Value| tool["name"].as_str().unwrap_or_default().to_owned();
+        if words.is_empty() {
+            let lines: Vec<String> = tools.iter().map(|tool| {
+                let description = tool["description"].as_str().unwrap_or_default();
+                let first = description.split_inclusive(". ").next().unwrap_or(description).trim();
+                format!("{}: {first}", named(tool))
+            }).collect();
+            return text(format!("{}\n\nAsk find_tools with a name or a few words for a tool's arguments; run it with call_tool.", lines.join("\n")), false);
+        }
+        // An exact name first, then a name with the word in it, then a description.
+        let rank = |tool: &Value| -> Option<u8> {
+            let name = named(tool);
+            let description = tool["description"].as_str().unwrap_or_default().to_lowercase();
+            words.iter().filter_map(|word| {
+                if name == *word { Some(0) }
+                else if name.contains(word) { Some(1) }
+                else if description.contains(word) { Some(2) }
+                else { None }
+            }).min()
+        };
+        let mut found: Vec<(u8, &Value)> = tools.iter().filter_map(|tool| Some((rank(tool)?, tool))).collect();
+        found.sort_by_key(|(rank, _)| *rank);
+        if found.is_empty() {
+            let names: Vec<String> = tools.iter().map(named).collect();
+            return text(format!("None of Kuvo's tools matches \"{query}\". They are: {}.", names.join(", ")), false);
+        }
+        const SHOWN: usize = 6;
+        let shown: Vec<Value> = found.iter().take(SHOWN).map(|(_, tool)| json!({"name":tool["name"],"description":tool["description"],"inputSchema":tool["inputSchema"]})).collect();
+        let mut words = serde_json::to_string(&shown).unwrap_or_default();
+        if found.len() > SHOWN {
+            let more: Vec<String> = found[SHOWN..].iter().map(|(_, tool)| named(tool)).collect();
+            words.push_str(&format!("\nAlso matching (ask for one by name): {}.", more.join(", ")));
+        }
+        words.push_str("\nRun one with call_tool: its name, and its arguments as an object.");
+        text(words, false)
+    }
+
+    /// call_tool's call as the call of the tool it names, which only this conversation's own
+    /// tools can be: the same checks and the same answer as if it were called directly.
+    async fn through(&self, session: Option<&str>, params: &Value, cancel: CancellationToken) -> Result<Value, String> {
+        let arguments = &params["arguments"];
+        let Some(named) = arguments["name"].as_str().filter(|name| !name.trim().is_empty()) else {
+            return Err("call_tool needs the name of the tool to run (find_tools lists them).".into());
+        };
+        let name = own_tools::bare(named.trim());
+        if name.starts_with("integration_") {
+            return Err(format!("{name} is an integration's: run it with integration_call."));
+        }
+        // (Its arguments go under `arguments`: given beside its name, they'd be lost.)
+        let stray: Vec<&str> = arguments.as_object().into_iter().flatten()
+            .map(|(key, _)| key.as_str()).filter(|key| !["name", "arguments"].contains(key)).collect();
+        if !stray.is_empty() {
+            return Err(format!("call_tool takes only name and arguments: put {} under arguments.", stray.join(", ")));
+        }
+        let (tools, _) = self.tool_list(session, cancel).await;
+        // (A bot's tool, asked for by another conversation, is refused as when called directly; a
+        // Vault or Work Queue tool whose route doesn't answer just now says so, as when called directly.)
+        let known = tools.iter().any(|tool| tool["name"] == name)
+            || BOT_ONLY.contains(&name)
+            || name.starts_with("vault_")
+            || name.starts_with("queue_");
+        if [own_tools::FIND, own_tools::CALL].contains(&name) || !known {
+            return Err(format!("Kuvo has no tool named {name} for this conversation. find_tools lists them."));
+        }
+        let given = &arguments["arguments"];
+        if !given.is_null() && !given.is_object() {
+            return Err(format!("call_tool's arguments for {name} must be an object."));
+        }
+        let mut inner = json!({"name":name,"arguments":if given.is_object() { given.clone() } else { json!({}) }});
+        if let Some(meta) = params.get("_meta") {
+            inner["_meta"] = meta.clone();
+        }
+        Ok(inner)
     }
     // Check the same schemas that tools/list publishes, before a handler can
     // ignore a misspelled field or make any changes. Use the full static schema
@@ -308,7 +438,21 @@ impl ToolServer {
         cancel: CancellationToken,
         progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
     ) -> Value {
+        let through;
+        let via = params["name"] == own_tools::CALL;
+        let params = if via && !self.exclusive(session) {
+            through = match self.through(session, params, cancel.clone()).await {
+                Ok(inner) => inner,
+                Err(why) => return text(why, true),
+            };
+            &through
+        } else {
+            params
+        };
         let name = params["name"].as_str().unwrap_or_default();
+        if name == own_tools::FIND && !self.exclusive(session) {
+            return self.find(session, &params["arguments"], cancel).await;
+        }
         if name == "skill_draft" {
             return match self.skill_editor.get() {
                 Some(editor) => match editor.tool(session, session_bound, &params["arguments"]).await {
@@ -328,6 +472,21 @@ impl ToolServer {
             Ok(warning) => warning,
             Err(why) => return text(why, true),
         };
+        // Run through call_tool, it's weighed on the box as a direct call to it is, whatever its
+        // agent asked about call_tool itself. (The Work Queue's own route already does so.)
+        if via && !name.starts_with("queue_") {
+            let refused = match (session, self.approval.get()) {
+                (Some(session), Some(approval)) => {
+                    let operation = params["_meta"]["kuvo.operation"].as_str();
+                    approval.approve(session, session_bound, name, &params["arguments"], operation, cancel.clone()).await.err()
+                }
+                (None, _) => Some(format!("Kuvo couldn't tell which conversation runs {name}.")),
+                (_, None) => Some(format!("{name} can't be run through call_tool here.")),
+            };
+            if let Some(why) = refused {
+                return text(why, true);
+            }
+        }
         let mut answer = self.dispatch_call(session, session_bound, params, cancel, progress).await;
         if let Some(warning) = warning
             && let Some(content) = answer["content"].as_array_mut()
@@ -572,6 +731,22 @@ fn nested_unknown(value: &Value, schema: &Value, path: &str, import: bool, impor
     None
 }
 
+/// The pair every conversation is listed, which reaches the tools that aren't.
+fn finder() -> [Value; 2] {
+    [
+        json!({
+            "name": own_tools::FIND,
+            "description": "Finds Kuvo's tools that aren't in your list and describes them: the browser, the Vault, wake-ups, sessions, projects, models, help with Kuvo, the Work Queue's labels and more. Give a tool's name or a few words for its description and arguments; with nothing, it lists them all. Run one with call_tool.",
+            "inputSchema": {"type":"object","properties":{"query":{"type":"string","description":"Tool names or words, like \"browser\" or \"list_projects\"."}}}
+        }),
+        json!({
+            "name": own_tools::CALL,
+            "description": "Runs one of Kuvo's tools that isn't in your list (find_tools gives its name and arguments). It does just what the tool does when called directly.",
+            "inputSchema": {"type":"object","properties":{"name":{"type":"string","description":"The tool's name, like \"browser_navigate\"."},"arguments":{"type":"object","description":"The tool's arguments."}},"required":["name"]}
+        }),
+    ]
+}
+
 pub(super) fn text(words: impl Into<String>, error: bool) -> Value {
     json!({"content":[{"type":"text","text":words.into()}],"isError":error})
 }
@@ -614,7 +789,7 @@ impl NativeTools for ToolServer {
                 }
                 "ping" => json!({}),
                 "tools/list" if self.exclusive(session) => json!({"tools":[crate::marketplace::routes::skill_editor::Editor::tool_definition()]}),
-                "tools/list" => json!({"tools":self.tool_list(session, cancel).await.0}),
+                "tools/list" => json!({"tools":self.listed(session, cancel).await}),
                 "tools/call" => {
                     self.call(session, session_bound, params, cancel, progress)
                         .await

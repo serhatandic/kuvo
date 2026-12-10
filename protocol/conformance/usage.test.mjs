@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { bench, setEngineCredentials } from './bench.mjs';
 import './usage-codex-regressions.test.mjs';
@@ -1444,6 +1445,70 @@ test('Antigravity generation metadata supplies native calls without reading conv
     db.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(2,generation(50));
     let last;await until(async()=>{last=await tokens();return last===1750;},()=>{const kept=new DatabaseSync(path.join(box.home,'agents','usage','insights-2.sqlite'),{readOnly:true});try{return 'New Antigravity generation did not reach Insights\n'+last+'\n'+JSON.stringify(kept.prepare('SELECT * FROM native_file').all())+'\n'+resident.log();}finally{kept.close();}});
   }finally{db.close();}
+});
+
+/** A conversation of two Kuvo steps (5,001 and 7,001 tokens of their own) whose agy database
+ * has two calls (3,500 tokens), as agy 1.5 writes them: no time of their own, only the steps they
+ * made (gen_metadata field 2), numbered apart from them. */
+function antigravitySteps(home){
+  const at=Math.floor((Date.now()-300000)/1000)*1000;
+  const id='ses_antigravity_steps', native='native-ag-steps';
+  const model={providerID:'antigravity',id:'claude-sonnet-5-5'};
+  const varint=n=>{const out=[];while(n>=128){out.push((n%128)|128);n=Math.floor(n/128);}out.push(n);return Buffer.from(out);};
+  const integer=(field,value)=>Buffer.concat([varint(field*8),varint(value)]);
+  const bytes=(field,value)=>Buffer.concat([varint(field*8+2),varint(value.length),value]);
+  const generation=(steps,input,output)=>Buffer.concat([
+    bytes(2,Buffer.concat(steps.map(varint))),
+    bytes(1,Buffer.concat([bytes(19,Buffer.from(model.id)),bytes(4,Buffer.concat([integer(2,input),integer(3,output)]))]))
+  ]);
+  const step=ms=>bytes(1,integer(1,ms/1000));
+  const folder=path.join(home,'agents','antigravity','profile','antigravity-acp','conversations');
+  fs.mkdirSync(folder,{recursive:true});
+  const db=new DatabaseSync(path.join(folder,native+'.db'));
+  db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB)');
+  db.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(0,generation([1],1000,200));
+  db.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(1,generation([8],2000,300));
+  for(const [idx,time] of [[0,at-80000],[1,at-80000],[8,at-20000]])db.prepare('INSERT INTO steps VALUES (?,?)').run(idx,step(time));
+  db.close();
+  const session=path.join(home,'agents','sessions',id);
+  write(path.join(session,'session.json'),JSON.stringify({id,title:'Antigravity steps',model,agent:'build',projectID:'fixture',time:{created:at-120000,updated:at},location:{directory:home}}));
+  write(path.join(session,'agent.json'),JSON.stringify({threads:{antigravity:{state:{acpSession:native}}}}));
+  write(path.join(session,'messages.json'),JSON.stringify([
+    {id:'step_first',type:'assistant',time:{created:at-100000,completed:at-60000},model,agent:'build',tokens:{input:5000,output:1,cache:{read:0,write:0}},content:[]},
+    {id:'step_second',type:'assistant',time:{created:at-40000,completed:at},model,agent:'build',tokens:{input:7000,output:1,cache:{read:0,write:0}},content:[]}
+  ]));
+}
+async function insightsTokens(call){
+  const response=await call('GET','kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC');
+  assert.equal(response.status,200,response.text);
+  return response.json.data.totals.tokens;
+}
+
+test('Each Antigravity call lands on the Kuvo step that made it, so no step is counted on top of agy’s own calls',async t=>{
+  const {computer}=await bench(t);
+  const box=await computer('AntigravitySteps',undefined,antigravityOn);
+  antigravitySteps(box.home);
+  const call=box.connect(await box.start().ready());
+  let last;
+  await until(async()=>(last=await insightsTokens(call))===3500,()=>'Insights counted '+last+' tokens for agy’s 3,500');
+});
+
+// A database an earlier box read (one before 12-09 put every call on the first step) is read again
+// once by this one. KUVO_CONFORMANCE_PREVIOUS_BOX_BIN names the earlier box.
+test('An Antigravity history an earlier box counted is counted again once, as agy’s own calls',{skip:!process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN&&'Set KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.'},async t=>{
+  const {computer}=await bench(t);
+  const box=await computer('AntigravityReread',undefined,antigravityOn);
+  antigravitySteps(box.home);
+  const earlier=box.start(boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN));
+  const before=box.connect(await earlier.ready());
+  let counted;
+  await until(async()=>(counted=await insightsTokens(before))>=3500,'The earlier box never counted the conversation');
+  await new Promise(resolve=>setTimeout(resolve,2000));
+  counted=await insightsTokens(before);
+  await earlier.stop();
+  const call=box.connect(await box.start().ready());
+  let last;
+  await until(async()=>(last=await insightsTokens(call))===3500,()=>'After the earlier box counted '+counted+', this one counts '+last+' for agy’s 3,500');
 });
 
 test('Antigravity history reads only usable generation stores, follows WAL changes and forgets removed databases',async t=>{

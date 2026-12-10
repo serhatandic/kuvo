@@ -520,9 +520,43 @@ impl SessionRuns {
     pub async fn approve_queue_tool(
         &self,
         session: &str,
+        caller: &str,
         name: &str,
         writing: bool,
+        call: Option<&str>,
         ask_id: Option<&str>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> io::Result<bool> {
+        // Like another MCP tool that changes things: Ask First's
+        // command/edit rules require approval, but reads don't.
+        let id = format!("queue-{}", ask_id.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned));
+        self.approve_tool(session, caller, name, call, id, writing, cancel).await
+    }
+
+    /// One of Kuvo's tools run through call_tool, weighed on the box as a direct call to it is:
+    /// the conversation's own ask for that tool (`kuvo_<name>`), with its Blocks, rules, mode and
+    /// remembered answers, shown on its running step (`call`), which is saved as that tool.
+    pub async fn approve_own_tool(
+        &self,
+        session: &str,
+        caller: &str,
+        name: &str,
+        call: Option<&str>,
+        ask_id: Option<&str>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> io::Result<bool> {
+        let id = format!("tool-{}", ask_id.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned));
+        self.approve_tool(session, caller, name, call, id, false, cancel).await
+    }
+
+    async fn approve_tool(
+        &self,
+        session: &str,
+        caller: &str,
+        name: &str,
+        call: Option<&str>,
+        id: String,
+        unclassified: bool,
         cancel: tokio_util::sync::CancellationToken,
     ) -> io::Result<bool> {
         use crate::session::PermissionAsk;
@@ -532,22 +566,37 @@ impl SessionRuns {
                 reply,
             })
             .await?;
-        let Some(sink) = sink else {
+        let Some(mut sink) = sink else {
             return Ok(false);
         };
-        let id = format!("queue-{}", ask_id.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned));
+        // Native child tools use their parent's approval card and remembered answers, but keep
+        // the rules of the role that made the call, as their native permission hooks do.
+        let role = if caller != session {
+            let child = self.store.read(caller).await?.ok_or(io::ErrorKind::NotFound)?.into_fields();
+            if let (Some(role), Some(source)) = (child["agent"].as_str(), self.agents.subagents()) {
+                source.read().await?.rules_for(role)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(role) = role {
+            let Some(with_role) = sink.for_role(role) else {
+                return Ok(false);
+            };
+            sink = with_role;
+        }
         let ask = PermissionAsk {
             id: id.clone(),
-            tool_call_id: None,
+            tool_call_id: call.map(str::to_owned),
             action: kuvo_store::own_tools::named(name),
             resources: vec!["*".into()],
             save: vec![],
             message: None,
             metadata: Default::default(),
             already_weighed: false,
-            // Like another MCP tool that changes things: Ask First's
-            // command/edit rules require approval, but reads don't.
-            unclassified: writing,
+            unclassified,
         };
         tokio::select! {
             biased;

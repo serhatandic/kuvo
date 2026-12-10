@@ -72,14 +72,11 @@ async fn help_an_agent_asks_offline_about_this_release_and_setup() {
     let instructions = opened["instructions"].as_str().unwrap();
     assert!(instructions.contains("How to use Kuvo itself (a setting, a button, bots, computers): kuvo_help, before you answer."));
     assert!(!instructions.contains("webfetch"));
-    let listed = call("tools/list", json!({})).await;
-    assert!(
-        listed["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["name"] == "kuvo_help")
-    );
+    // Not listed (agents call it rarely): found by its name, with what it takes.
+    let found = call("tools/call", json!({"name":"find_tools","arguments":{"query":"kuvo_help"}})).await;
+    let found = found["content"][0]["text"].as_str().unwrap();
+    let described: Value = serde_json::from_str(found.lines().next().unwrap()).unwrap();
+    assert_eq!(described[0]["name"], "kuvo_help", "{found}");
     let ask = |params: Value| call("tools/call", json!({"name":"kuvo_help","arguments":params}));
     let answer = ask(json!({"question":"How do I add a new machine?", "platform":"mac","version":"unavailable-version"})).await;
     assert_eq!(answer["isError"], false);

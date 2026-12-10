@@ -68,6 +68,26 @@ The contract does not depend on an agent re-reading a config file, restarting it
 or refreshing a thread. Notification-aware clients get the individual named tools; clients
 with a fixed catalog can discover and call the same current tools through the stable pair.
 
+## Kuvo's own tools, the same way
+
+Each tool listed is sent with every step of an agent that doesn't defer definitions (all but
+Claude Code), so `tools/list` holds only what agents call in many conversations
+(`own_tools::LISTED`, and `LISTED_BOT` for a bot) and the pair `find_tools` (a name or words:
+the matching definitions; nothing: every name) and `call_tool` (a name and its arguments). A call
+through `call_tool` is the tool's own call: the same checks and answer, and its step is saved
+as that tool with its arguments. The native tool server checks the conversation's live policy
+for that inner tool before dispatching (the Work Queue's route already does this). This is
+independent of whether the agent's approval request includes arguments, including on Codex.
+Only the inner tool can be approved and remembered; the conversation's Blocks and native
+child role rules still apply. A stopped or unverified call cannot run. Every agent gets the same, but for a bot on OpenCode: its one
+connection for every conversation lists only the bots' own tools of a bot's list (as before,
+each conversation that isn't a bot's leaves them out; a box gone back to an older release knows
+only those), so such a bot reaches start_session, show_file, answer_ask and cancel_wake_up
+through `call_tool`. A found tool isn't
+added to the list by `list_changed`: OpenCode, Cursor and Antigravity keep the list they got,
+and for the others a changed list would change the start of every later request and its
+cached prompt. The server's notes say how to reach a tool they name that isn't listed.
+
 This contract is for Kuvo's native tool server and the Marketplace's Streamable HTTP
 MCP apps. A developer who replaces Kuvo's tool server with an explicitly configured
 external program is replacing its tool surface, including this catalog. Local command

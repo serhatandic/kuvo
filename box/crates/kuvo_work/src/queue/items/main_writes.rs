@@ -560,6 +560,7 @@ impl Writer {
         let caller = ActiveTool {
             call: None,
             root: session.to_owned(),
+            session: session.to_owned(),
             name: agent["name"].as_str().map(str::to_owned),
             seat: agent["seat"] == true,
             group: agent["group"].as_str().map(str::to_owned),

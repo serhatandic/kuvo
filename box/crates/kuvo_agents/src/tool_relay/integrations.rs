@@ -463,3 +463,20 @@ fn event_end(buffer: &[u8]) -> Option<(usize, usize)> {
         )
         .min()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::permission_action;
+    use serde_json::json;
+
+    /// An integration's generic call is weighed as the integration's tool. (call_tool stays itself:
+    /// the box weighs the tool it runs.)
+    #[test]
+    fn a_generic_call_is_weighed_as_the_tool_it_runs() {
+        let through = json!({"name":"stop_session","arguments":{"session":"ses_x"}});
+        assert_eq!(permission_action("kuvo_call_tool", &through), None);
+        let integration = json!({"integration":"docs","tool":"read","arguments":{}});
+        assert_eq!(permission_action("kuvo_integration_call", &integration).as_deref(), Some("marketplace-docs_read"));
+        assert_eq!(permission_action("kuvo_queue_show", &json!({})), None);
+    }
+}

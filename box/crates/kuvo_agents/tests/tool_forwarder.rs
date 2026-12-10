@@ -161,12 +161,15 @@ async fn a_browser_call_is_never_sent_twice_and_refusals_are_told() {
     // A browser call the relay says to send again is answered as it is.
     agent.send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_type"}})).await;
     assert_eq!(agent.answer().await["error"]["data"]["kuvoRelayRestart"], true);
+    // (And so is one run through call_tool: it's a browser call too.)
+    agent.send(json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"call_tool","arguments":{"name":"browser_click","arguments":{}}}})).await;
+    assert_eq!(agent.answer().await["error"]["data"]["kuvoRelayRestart"], true);
     agent.input.write_all(b"not json\n").await.unwrap();
     assert_eq!(
         agent.answer().await,
         json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}})
     );
-    assert_eq!(seen.lock().unwrap().len(), 3);
+    assert_eq!(seen.lock().unwrap().len(), 4);
 }
 
 #[tokio::test]

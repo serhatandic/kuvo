@@ -1,6 +1,6 @@
 //! Antigravity's bounded generation metadata, decoded without opening reply bodies.
 use super::native_logs::{Counts, Observation};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::path::Path;
 const MAX_BLOB: usize = 1_048_576;
 const SAFE: u64 = 9_007_199_254_740_991;
@@ -83,6 +83,22 @@ fn timestamp(data: &[u8]) -> Option<i64> {
     }
     (seconds * 1000).try_into().ok()
 }
+/// The first step a generation produced. agy numbers generations and steps
+/// apart (generations 0-4 were steps 1, 8, 15, 22 and 27), and writes the
+/// steps a generation made in the outer field 2, as packed varints.
+fn first_step(data: &[u8]) -> Option<u64> {
+    if data.len() > MAX_BLOB {
+        return None;
+    }
+    match field(data, 2)? {
+        Field::Number(step) => Some(step),
+        Field::Bytes(packed) => varint(packed, &mut 0),
+    }
+}
+fn step_time(step: &[u8]) -> Option<i64> {
+    (step.len() <= MAX_BLOB).then_some(())?;
+    bytes(step, 1).and_then(timestamp)
+}
 pub fn generation(
     data: &[u8],
     step: Option<&[u8]>,
@@ -113,9 +129,7 @@ pub fn generation(
         .and_then(|t| bytes(t, 4))
         .and_then(timestamp)
         .or_else(|| {
-            step.filter(|s| s.len() <= MAX_BLOB)
-                .and_then(|s| bytes(s, 1))
-                .and_then(timestamp)
+            step.and_then(step_time)
         })?;
     let (model, alternate) = if id.as_deref().is_some_and(|id| id.ends_with("-default")) {
         (label.or_else(|| id.clone()), id)
@@ -163,15 +177,16 @@ pub fn read(
         [],
         |r| r.get(0),
     )?;
-    let step = if steps {
-        "(SELECT CASE WHEN length(metadata)<=1048576 THEN metadata END FROM steps WHERE idx=g.idx)"
-    } else {
-        "NULL"
-    };
-    let sql = format!(
-        "SELECT idx, CASE WHEN length(data)<=1048576 THEN data END,{step} FROM gen_metadata g WHERE idx>? AND data IS NOT NULL ORDER BY idx LIMIT 8"
-    );
-    let mut query = read.prepare(&sql)?;
+    let mut query = read.prepare(
+        "SELECT idx, CASE WHEN length(data)<=1048576 THEN data END FROM gen_metadata WHERE idx>? AND data IS NOT NULL ORDER BY idx LIMIT 8",
+    )?;
+    let mut step_query = steps
+        .then(|| {
+            read.prepare(
+                "SELECT CASE WHEN length(metadata)<=1048576 THEN metadata END FROM steps WHERE idx=?",
+            )
+        })
+        .transpose()?;
     let mut index = -1i64;
     loop {
         let mut rows = query.query([index])?;
@@ -185,7 +200,25 @@ pub fn read(
             count += 1;
             // Get only the bounded blobs of this generation.
             let data: Option<Vec<u8>> = row.get(1)?;
-            let step: Option<Vec<u8>> = row.get(2)?;
+            // Its time, when it has none of its own, is the time of the
+            // step it produced; only where that isn't there (an older agy
+            // without the list) the step that shares its number.
+            let step: Option<Vec<u8>> = match step_query.as_mut() {
+                Some(steps) => {
+                    let mut at = |idx: i64| -> rusqlite::Result<Option<Vec<u8>>> {
+                        Ok(steps.query_row([idx], |r| r.get(0)).optional()?.flatten())
+                    };
+                    let produced = match data.as_deref().and_then(first_step).and_then(|s| i64::try_from(s).ok()) {
+                        Some(idx) => at(idx)?.filter(|step| step_time(step).is_some()),
+                        None => None,
+                    };
+                    match produced {
+                        Some(step) => Some(step),
+                        None => at(next)?,
+                    }
+                }
+                None => None,
+            };
             if let Some(event) = data
                 .as_ref()
                 .and_then(|blob| generation(blob, step.as_deref(), session, index as u64))
@@ -199,6 +232,7 @@ pub fn read(
         }
     }
     drop(query);
+    drop(step_query);
     read.commit()?;
     Ok(())
 }
@@ -256,6 +290,89 @@ mod parity_corpus {
             panic!("an old generation survived the cutoff")
         })
         .unwrap();
+    }
+    fn tag(out: &mut Vec<u8>, mut value: u64) {
+        while value >= 0x80 {
+            out.push(value as u8 | 0x80);
+            value >>= 7;
+        }
+        out.push(value as u8);
+    }
+    fn message(number: u64, body: &[u8]) -> Vec<u8> {
+        let mut out = vec![];
+        tag(&mut out, number << 3 | 2);
+        tag(&mut out, body.len() as u64);
+        out.extend_from_slice(body);
+        out
+    }
+    fn number(number: u64, value: u64) -> Vec<u8> {
+        let mut out = vec![];
+        tag(&mut out, number << 3);
+        tag(&mut out, value);
+        out
+    }
+    /// A generation with no time of its own: usage, a model, and (when given)
+    /// the steps it produced, packed in the outer field 2 as agy writes them.
+    fn untimed_generation(steps: Option<&[u64]>) -> Vec<u8> {
+        let usage = [number(2, 100), number(3, 10)].concat();
+        let wrapped = [message(4, &usage), message(19, b"claude-sonnet")].concat();
+        let mut out = vec![];
+        if let Some(steps) = steps {
+            let mut packed = vec![];
+            for step in steps {
+                tag(&mut packed, *step);
+            }
+            out.extend(message(2, &packed));
+        }
+        out.extend(message(1, &wrapped));
+        out
+    }
+    fn step_at(seconds: u64) -> Vec<u8> {
+        message(1, &number(1, seconds))
+    }
+    fn times(generations: &[(i64, Vec<u8>)], steps: &[(i64, Vec<u8>)]) -> Vec<(u64, i64)> {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB);
+             CREATE TABLE steps(idx INTEGER PRIMARY KEY,metadata BLOB);",
+        )
+        .unwrap();
+        for (idx, data) in generations {
+            db.execute("INSERT INTO gen_metadata VALUES(?,?)", rusqlite::params![idx, data])
+                .unwrap();
+        }
+        for (idx, metadata) in steps {
+            db.execute("INSERT INTO steps VALUES(?,?)", rusqlite::params![idx, metadata])
+                .unwrap();
+        }
+        let mut seen = vec![];
+        read(&db, "fixture", 0, |idx, event| {
+            seen.push((idx, event.at));
+            Ok(())
+        })
+        .unwrap();
+        seen
+    }
+    #[test]
+    fn a_generation_is_timed_by_the_step_it_produced_not_the_step_sharing_its_index() {
+        let t0 = 1_796_830_794;
+        let seen = times(
+            &[(1, untimed_generation(Some(&[8])))],
+            &[(1, step_at(t0)), (8, step_at(t0 + 40))],
+        );
+        assert_eq!(seen, [(1, (t0 as i64 + 40) * 1000)]);
+    }
+    #[test]
+    fn a_generation_without_its_step_list_keeps_the_step_at_its_own_index() {
+        let t0 = 1_796_830_794;
+        let seen = times(
+            &[(1, untimed_generation(None))],
+            &[(1, step_at(t0)), (8, step_at(t0 + 40))],
+        );
+        assert_eq!(seen, [(1, t0 as i64 * 1000)]);
+        // (Or where the step it names isn't there.)
+        let seen = times(&[(1, untimed_generation(Some(&[9])))], &[(1, step_at(t0)), (8, step_at(t0 + 40))]);
+        assert_eq!(seen, [(1, t0 as i64 * 1000)]);
     }
     #[test]
     fn bounded_generation_fixture() {

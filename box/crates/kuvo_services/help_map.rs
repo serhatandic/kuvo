@@ -1189,8 +1189,10 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             "label" => Some("control"),
             _ => None,
         };
+        // The shared Modal is the first argument of the computers' sheet footer.
+        let index = usize::from(name == "sheet_foot");
         if let Some(kind) = kind
-            && let Some(label) = call.args.first()
+            && let Some(label) = call.args.iter().nth(index)
         {
             // A child may be an entire element, not a label.
             if kind != "text" || lit(label).is_some() {

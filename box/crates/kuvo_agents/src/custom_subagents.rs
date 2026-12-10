@@ -189,6 +189,11 @@ pub struct ClaudeSettings {
 }
 
 impl Subagents {
+    /// The same role rules used by an agent's native permission asks.
+    pub(crate) fn rules_for(&self, role: &str) -> Option<Vec<Rule>> {
+        self.agents.iter().find(|agent| agent.name == role).map(|agent| agent.rules.clone())
+    }
+
     pub fn opencode(&self) -> Value {
         if self.opencode.is_object() {
             self.opencode.clone()

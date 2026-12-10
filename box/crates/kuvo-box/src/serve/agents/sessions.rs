@@ -453,13 +453,29 @@ impl AgentSessionSource for Inventory {
     fn approve_queue_tool<'a>(
         &'a self,
         session: &'a str,
+        caller: &'a str,
         name: &'a str,
         writing: bool,
+        call: Option<&'a str>,
         ask: Option<&'a str>,
         cancel: tokio_util::sync::CancellationToken,
     ) -> AgentCall<'a, bool> {
         Box::pin(async move {
-            self.runs()?.approve_queue_tool(session, name, writing, ask, cancel).await
+            self.runs()?.approve_queue_tool(session, caller, name, writing, call, ask, cancel).await
+        })
+    }
+
+    fn approve_own_tool<'a>(
+        &'a self,
+        session: &'a str,
+        caller: &'a str,
+        name: &'a str,
+        call: Option<&'a str>,
+        ask: Option<&'a str>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            self.runs()?.approve_own_tool(session, caller, name, call, ask, cancel).await
         })
     }
 
