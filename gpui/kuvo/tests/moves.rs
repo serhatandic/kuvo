@@ -108,6 +108,22 @@ fn a_reason_every_computer_shares_is_said_once_over_them(cx: &mut TestAppContext
     assert!(stand_in.seen_at("POST", "kuvo/moves").is_empty());
 }
 
+/// The Move to… menu said "Reopen the menu to try again" when it couldn't read where it can go.
+/// Its Try Again reads them again, the menu staying open.
+#[gpui::test]
+fn the_move_menu_reads_its_computers_again_from_its_try_again(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
+    let (_, cx) = open(cx, &stand_in, Scenario::PlacesFailOnce);
+    right_click(cx, "bot-bot_mira");
+    assert!(cx.debug_bounds("menu-failed-Couldn’t load your computers.").is_some(), "why there's nothing to pick");
+    assert!(cx.debug_bounds("menu-item-Studio").is_none());
+    click(cx, "menu-failed-Couldn’t load your computers.-retry");
+    assert!(cx.debug_bounds("menu").is_some(), "the menu stays open");
+    assert!(cx.debug_bounds("menu-item-Studio").is_some(), "the computers, read again");
+    assert!(cx.debug_bounds("menu-failed-Couldn’t load your computers.").is_none());
+    assert_eq!(stand_in.seen_at("GET", "kuvo/moves/places").len(), 2);
+}
+
 #[gpui::test]
 fn a_reason_one_computer_has_stays_under_it(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);

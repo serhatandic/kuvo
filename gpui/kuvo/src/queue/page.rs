@@ -192,7 +192,13 @@ impl QueueView {
             }
             Row::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(SharedString::from(key), words).into_any_element(),
             Row::Note { key, words, busy: false } => kuvo_ui::Empty::new(SharedString::from(key), words).line().into_any_element(),
-            Row::Failed { key, words } => kuvo_ui::CouldntLoad::new(SharedString::from(key), words).line().into_any_element(),
+            Row::Failed { key, words } => {
+                let search = key == "search-failed";
+                kuvo_ui::CouldntLoad::new(SharedString::from(key), words)
+                    .line()
+                    .on_retry(cx.listener(move |this, _, _, cx| if search { this.search(cx) } else { this.read(cx) }))
+                    .into_any_element()
+            }
             Row::More { key } => {
                 // (In view: the next page of its group is asked for, once this is drawn.)
                 let this = cx.entity().downgrade();

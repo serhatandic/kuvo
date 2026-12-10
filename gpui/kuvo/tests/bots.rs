@@ -1005,10 +1005,9 @@ fn bots_that_cant_be_read_and_a_box_with_none_say_so(cx: &mut TestAppContext) {
     let (_workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     assert!(shown(cx, "bots-failed") && !shown(cx, "bots-empty"));
-    // Read again as the area opens: what it says now.
+    // Its Try Again reads them again, in place (it said "Reopen Bots to try again").
     stand_in.bots_readable(true);
-    click(cx, "rail-sessions");
-    click(cx, "rail-bots");
+    click(cx, "bots-failed-retry");
     assert!(shown(cx, "bot-bot_mira") && shown(cx, "bots-empty"));
 }
 

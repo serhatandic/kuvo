@@ -142,7 +142,7 @@ impl BotsView {
                 .into_any_element(),
             Item::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(gpui::SharedString::from(key), words).into_any_element(),
             Item::Note { key, words, .. } => kuvo_ui::Empty::new(gpui::SharedString::from(key), words).line().into_any_element(),
-            Item::Failed { key, words } => kuvo_ui::CouldntLoad::new(gpui::SharedString::from(key), words).line().into_any_element(),
+            Item::Failed { key, words } => kuvo_ui::CouldntLoad::new(gpui::SharedString::from(key), words).line().on_retry(cx.listener(|this, _, _, cx| this.act(Act::TryAgain, cx))).into_any_element(),
             Item::Empty { none } => self.empty(none, cx),
             Item::End => div().h(space::S10).into_any_element(),
         };
@@ -241,7 +241,7 @@ impl BotsView {
             .child(avatar)
             .when(editable && !ready, |d| {
                 let words = match self.templates {
-                    crate::areas::Reading::Failed(_) => "Couldn’t load avatars. Reopen this page to try again.",
+                    crate::areas::Reading::Failed(_) => "Couldn’t load avatars.",
                     _ => "Loading avatars…",
                 };
                 d.tooltip(move |_, cx| Tooltip::new(words).build(cx))

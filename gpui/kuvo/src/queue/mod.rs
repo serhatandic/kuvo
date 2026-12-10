@@ -677,7 +677,7 @@ impl QueueView {
     /// narrows it when an answer comes is asked next (so words typed quickly are a request for the
     /// first and one for the last, not one a letter), and an answer is only ever taken for what
     /// narrows the list now.
-    fn search(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn search(&mut self, cx: &mut Context<Self>) {
         let by = self.narrowing();
         if by.is_empty() {
             self.found = Reading::NotYet;

@@ -72,6 +72,8 @@ pub enum Act {
     Chat,
     /// Marketplace › Agents.
     Marketplace,
+    /// Read again what couldn't be read: the bots, and what the page shows.
+    TryAgain,
     OpenSession(String),
     ShowAll,
     Rename,
@@ -731,7 +733,7 @@ impl BotsView {
     fn nothing_items(&self) -> Vec<Item> {
         match &self.said {
             Reading::NotYet => vec![Item::Note { key: "bots-loading".into(), words: "Loading bots…".into(), busy: true }, Item::End],
-            Reading::Failed(_) => vec![Item::Failed { key: "bots-failed".into(), words: "Couldn’t load bots. Reopen Bots to try again.".into() }, Item::End],
+            Reading::Failed(_) => vec![Item::Failed { key: "bots-failed".into(), words: "Couldn’t load bots.".into() }, Item::End],
             Reading::Ready(said) => vec![Item::Empty { none: said.bots.is_empty() }, Item::End],
         }
     }
@@ -740,7 +742,7 @@ impl BotsView {
         let Some(bot) = self.bot() else {
             return match &self.said {
                 Reading::NotYet => vec![Item::Note { key: "bots-loading".into(), words: "Loading bots…".into(), busy: true }, Item::End],
-                Reading::Failed(_) => vec![Item::Failed { key: "bots-failed".into(), words: "Couldn’t load bots. Reopen Bots to try again.".into() }, Item::End],
+                Reading::Failed(_) => vec![Item::Failed { key: "bots-failed".into(), words: "Couldn’t load bots.".into() }, Item::End],
                 // Gone from the box's list since it was picked (deleted or moved, from anywhere).
                 Reading::Ready(_) => vec![Item::Note { key: "bot-gone".into(), words: format!("This bot isn’t on {} any more.", self.this_box), busy: false }, Item::End],
             };
@@ -751,6 +753,10 @@ impl BotsView {
         }
         let mut items = vec![Item::Head(Box::new(bot.clone()))];
         items.extend(self.notices(id));
+        // (What it can be couldn't be read: said once, with Try Again, and its rows left blank.)
+        if matches!(self.templates, Reading::Failed(_)) || matches!(self.offered, Reading::Failed(_)) {
+            items.push(Item::Failed { key: "offers-failed".into(), words: "Couldn’t load its models, personalities and avatars.".into() });
+        }
 
         items.push(Item::Group("Brain".into()));
         let rows = self.setting_rows(bot);
@@ -766,7 +772,7 @@ impl BotsView {
         items.push(Item::Group("Recent sessions".into()));
         match &self.work {
             Reading::NotYet => items.push(Item::Note { key: "work-loading".into(), words: "Loading its sessions…".into(), busy: true }),
-            Reading::Failed(_) => items.push(Item::Failed { key: "work-failed".into(), words: "Couldn’t load sessions. Reopen this page to try again.".into() }),
+            Reading::Failed(_) => items.push(Item::Failed { key: "work-failed".into(), words: "Couldn’t load its sessions.".into() }),
             Reading::Ready(work) if work.sessions.is_empty() => items.push(Item::Note { key: "work-none".into(), words: "It hasn’t started a session yet.".into(), busy: false }),
             Reading::Ready(work) => {
                 let count = work.sessions.len();
@@ -851,7 +857,7 @@ impl BotsView {
                 .unwrap_or_else(|| ("Personality unavailable".into(), "Choose another personality.".into())),
         };
         let description = match self.templates {
-            Reading::Failed(_) => "Couldn’t load personalities. Reopen this page to try again.".into(),
+            Reading::Failed(_) => "Couldn’t load personalities.".into(),
             _ => description,
         };
         let control = if self.is_busy("bot-personality") {
@@ -896,7 +902,7 @@ impl BotsView {
             (Reading::Failed(_), _) => Control::Text(String::new()),
         };
         let model_line = match &self.offered {
-            Reading::Failed(_) => "Couldn’t load models. Reopen this page to try again.".into(),
+            Reading::Failed(_) => "Couldn’t load models.".into(),
             _ => String::new(),
         };
         vec![
@@ -909,7 +915,7 @@ impl BotsView {
         let Some(there) = self.there(id) else {
             return match &self.said {
                 Reading::NotYet => vec![Item::Note { key: "bots-loading".into(), words: "Loading bots…".into(), busy: true }, Item::End],
-                Reading::Failed(_) => vec![Item::Failed { key: "bots-failed".into(), words: "Couldn’t load bots. Reopen Bots to try again.".into() }, Item::End],
+                Reading::Failed(_) => vec![Item::Failed { key: "bots-failed".into(), words: "Couldn’t load bots.".into() }, Item::End],
                 // No computer lists it now, and nothing waits for it: deleted, or it went through.
                 Reading::Ready(_) => vec![Item::Note { key: "elsewhere-done".into(), words: "None of your computers lists this bot now.".into(), busy: false }, Item::End],
             };
@@ -1188,6 +1194,8 @@ impl BotsView {
             // (As Back: to where New Bot was opened from, never an empty page.)
             Act::CancelNew => cx.emit(BotsEvent::Back),
             Act::Marketplace => cx.emit(BotsEvent::Marketplace),
+            // (Its area reads the list and this page again.)
+            Act::TryAgain => cx.emit(BotsEvent::Changed),
             Act::ImportBots => cx.emit(BotsEvent::ImportBots(None)),
         }
         self.rebuild(cx);

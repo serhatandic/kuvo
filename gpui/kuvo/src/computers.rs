@@ -1858,7 +1858,8 @@ impl ComputersView {
             }
             Item::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(gpui::SharedString::from(key), words).into_any_element(),
             Item::Note { key, words, .. } => kuvo_ui::Empty::new(gpui::SharedString::from(key), words).line().into_any_element(),
-            Item::Failed { key, words } => kuvo_ui::CouldntLoad::new(gpui::SharedString::from(key), words).line().into_any_element(),
+            // (Its area reads the list again.)
+            Item::Failed { key, words } => kuvo_ui::CouldntLoad::new(gpui::SharedString::from(key), words).line().on_retry(cx.listener(|_, _, _, cx| cx.emit(ComputersEvent::ReadAgain))).into_any_element(),
             Item::AddForm { .. } => self.add_form(cx),
             Item::Hosts(hosts) => div()
                 .debug_selector(|| "add-hosts".into())

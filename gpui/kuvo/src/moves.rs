@@ -1,6 +1,6 @@
 //! Desktop controls for Move to Computer. A workspace asks the computer that owns the item.
 
-use std::{collections::HashMap, time::Duration};
+use std::{cell::RefCell, collections::HashMap, rc::{Rc, Weak}, time::Duration};
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
@@ -257,113 +257,131 @@ impl MovesView {
         cx: &mut App,
     ) -> Entity<Menu> {
         let state = view.read(cx);
-        let (live, busy) = (state.live, state.busy(&target));
+        let busy = state.busy(&target);
         let busy_words = state
             .moving(&target)
             .and_then(|moving| moving.progress.clone());
-        let client = match &source {
-            Some(source) => state
-                .computers
-                .as_ref()
-                .and_then(|computers| computers.client(&source.key)),
-            None => Some(state.client.clone()),
-        };
         let source_error = source
+            .as_ref()
             .map(|source| {
                 format!(
                     "Kuvo on {} couldn’t be reached. Check the connection and try again.",
                     source.name
                 )
             })
-            .unwrap_or_else(|| {
-                "Couldn’t load your computers. Reopen the menu to try again.".into()
-            });
-        let target_for_read = target.clone();
+            .unwrap_or_else(|| "Couldn’t load your computers.".into());
         let return_to = window.focused(cx);
         let heading = move || match &current {
             Some(computer) => MenuItem::Entry(MenuEntry::new(computer.clone()).checked(true)),
             None => MenuItem::Header("Move to…".into()),
         };
         let menu = cx.new(|cx| Menu::new(cx).width(px(320.)));
-        let show_status = |status: MenuItem, cx: &mut App| {
-            menu.update(cx, |menu, cx| menu.set_items(vec![heading(), status], cx));
-        };
         if busy {
-            show_status(MenuItem::Loading(busy_words.unwrap_or_else(|| "Starting the move…".into()).into()), cx);
+            let status = MenuItem::Loading(busy_words.unwrap_or_else(|| "Starting the move…".into()).into());
+            menu.update(cx, |menu, cx| menu.set_items(vec![heading(), status], cx));
             return menu;
         }
-        let Some(client) = client else {
-            show_status(MenuItem::Failed(source_error.into()), cx);
-            return menu;
-        };
-        if live {
-            show_status(MenuItem::Loading("Looking for your computers…".into()), cx);
-        }
-        let source_client = client.clone();
-        let view = view.downgrade();
-        let fill = move |result: kuvo_box::Result<Places>,
-                         menu: &mut Menu,
-                         cx: &mut Context<Menu>| {
-            let mut items = vec![heading()];
-            match result {
-                Ok(list) if list.places.is_empty() => {
-                    items.push(MenuItem::Empty("No other computers yet.".into()))
-                }
-                Ok(list) => {
-                    let why = |place: &Place| place.why.clone().unwrap_or_else(|| "This computer needs a newer Kuvo Code to move things from here. It updates by itself: try again once it has.".into());
-                    let can = |place: &Place| place.ok && place.confirm.is_some();
-                    // One reason for every computer (the thing moved is busy, say): said once, over
-                    // them, rather than under each.
-                    let shared = list.places.first().filter(|_| list.places.len() > 1 && list.places.iter().all(|place| !can(place)))
-                        .map(why)
-                        .filter(|first| list.places.iter().all(|place| why(place) == *first));
-                    if let Some(shared) = &shared {
-                        items.push(MenuItem::Header(shared.clone().into()));
+        // Reads where it can go; its Try Again reads it again, the menu staying open. (It holds
+        // itself only weakly: what's running it, or the Try Again showing, keeps it.)
+        type Read = dyn Fn(&mut Window, &mut App);
+        let again: Rc<RefCell<Option<Weak<Read>>>> = Rc::default();
+        let (view, menu_weak) = (view.downgrade(), menu.downgrade());
+        let read: Rc<Read> = Rc::new({
+            let again = again.clone();
+            move |window, cx| {
+                let (Some(state), Some(menu)) = (view.upgrade(), menu_weak.upgrade()) else { return };
+                let state = state.read(cx);
+                let live = state.live;
+                let client = match &source {
+                    Some(source) => state.computers.as_ref().and_then(|computers| computers.client(&source.key)),
+                    None => Some(state.client.clone()),
+                };
+                let this = again.borrow().as_ref().and_then(Weak::upgrade);
+                let failed = {
+                    let this = this.clone();
+                    move |words: String| match this.clone() {
+                        Some(read) => MenuItem::retry(words, move |window, cx| read(window, cx)),
+                        None => MenuItem::Failed(words.into()),
                     }
-                    for place in list.places {
-                        let mut entry = MenuEntry::new(place.name.clone()).icon(IconName::Computer);
-                        if place.ok && place.confirm.is_some() {
-                            let (view, return_to) = (view.clone(), return_to.clone());
-                            let choice = Choice {
-                                client: source_client.clone(),
-                                target: target.clone(),
-                                place,
-                            };
-                            entry = entry.on_select(move |window, cx| {
-                                view.update(cx, |view, cx| {
-                                    view.ask_choice(choice.clone(), return_to.clone(), window, cx)
-                                })
-                                .ok();
-                            });
-                            items.push(MenuItem::Entry(entry));
-                        } else {
-                            let why = why(&place);
-                            items.push(MenuItem::Entry(entry.disabled(true)));
-                            if shared.is_none() {
-                                items.push(MenuItem::Header(why.into()));
+                };
+                let Some(client) = client else {
+                    let status = failed(source_error.clone());
+                    menu.update(cx, |menu, cx| menu.set_items(vec![heading(), status], cx));
+                    return;
+                };
+                if live {
+                    menu.update(cx, |menu, cx| menu.set_items(vec![heading(), MenuItem::Loading("Looking for your computers…".into())], cx));
+                }
+                let (source_client, target_for_read) = (client.clone(), target.clone());
+                let (view, target, return_to, source_error) = (view.clone(), target.clone(), return_to.clone(), source_error.clone());
+                let heading = heading.clone();
+                let fill = move |result: kuvo_box::Result<Places>, menu: &mut Menu, cx: &mut Context<Menu>| {
+                    let mut items = vec![heading()];
+                    match result {
+                        Ok(list) if list.places.is_empty() => {
+                            items.push(MenuItem::Empty("No other computers yet.".into()))
+                        }
+                        Ok(list) => {
+                            let why = |place: &Place| place.why.clone().unwrap_or_else(|| "This computer needs a newer Kuvo Code to move things from here. It updates by itself: try again once it has.".into());
+                            let can = |place: &Place| place.ok && place.confirm.is_some();
+                            // One reason for every computer (the thing moved is busy, say): said once, over
+                            // them, rather than under each.
+                            let shared = list.places.first().filter(|_| list.places.len() > 1 && list.places.iter().all(|place| !can(place)))
+                                .map(why)
+                                .filter(|first| list.places.iter().all(|place| why(place) == *first));
+                            if let Some(shared) = &shared {
+                                items.push(MenuItem::Header(shared.clone().into()));
+                            }
+                            for place in list.places {
+                                let mut entry = MenuEntry::new(place.name.clone()).icon(IconName::Computer);
+                                if place.ok && place.confirm.is_some() {
+                                    let (view, return_to) = (view.clone(), return_to.clone());
+                                    let choice = Choice {
+                                        client: source_client.clone(),
+                                        target: target.clone(),
+                                        place,
+                                    };
+                                    entry = entry.on_select(move |window, cx| {
+                                        view.update(cx, |view, cx| {
+                                            view.ask_choice(choice.clone(), return_to.clone(), window, cx)
+                                        })
+                                        .ok();
+                                    });
+                                    items.push(MenuItem::Entry(entry));
+                                } else {
+                                    let why = why(&place);
+                                    items.push(MenuItem::Entry(entry.disabled(true)));
+                                    if shared.is_none() {
+                                        items.push(MenuItem::Header(why.into()));
+                                    }
+                                }
                             }
                         }
+                        Err(error) => items.push(failed(words(&error, &source_error))),
                     }
+                    menu.set_items(items, cx);
+                };
+                if live {
+                    let weak = menu.downgrade();
+                    window
+                        .spawn(cx, async move |cx| {
+                            let result = cx
+                                .background_executor()
+                                .spawn(async move { client.move_places(&target_for_read) })
+                                .await;
+                            weak.update(cx, |menu, cx| fill(result, menu, cx)).ok();
+                            // (Kept to here, so its Try Again can still run it.)
+                            drop(this);
+                        })
+                        .detach();
+                } else {
+                    let result = client.move_places(&target_for_read);
+                    menu.update(cx, |menu, cx| fill(result, menu, cx));
                 }
-                Err(error) => items.push(MenuItem::Failed(words(&error, &source_error).into())),
             }
-            menu.set_items(items, cx);
-        };
-        if live {
-            let weak = menu.downgrade();
-            window
-                .spawn(cx, async move |cx| {
-                    let result = cx
-                        .background_executor()
-                        .spawn(async move { client.move_places(&target_for_read) })
-                        .await;
-                    weak.update(cx, |menu, cx| fill(result, menu, cx)).ok();
-                })
-                .detach();
-        } else {
-            let result = client.move_places(&target_for_read);
-            menu.update(cx, |menu, cx| fill(result, menu, cx));
-        }
+        });
+        *again.borrow_mut() = Some(Rc::downgrade(&read));
+        read(window, cx);
         menu
     }
 

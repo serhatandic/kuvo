@@ -68,9 +68,19 @@ pub enum MenuItem {
     /// It has nothing to list, or why there's nothing to do here ("No other computers yet."):
     /// [`crate::Empty::dense`].
     Empty(SharedString),
-    /// What it lists couldn't be read, and why: [`crate::CouldntLoad::dense`]. Reopening the menu
-    /// reads it again.
+    /// What it lists couldn't be read, and why: [`crate::CouldntLoad::dense`], with nothing to try
+    /// again (use [`MenuItem::retry`] where the menu can read it again).
     Failed(SharedString),
+    /// What it lists couldn't be read, and why, with Try Again: it reads it again in place, the menu
+    /// staying open (its caller shows Loading, then what it found).
+    Retry(SharedString, Handler),
+}
+
+impl MenuItem {
+    /// [`MenuItem::Retry`]: `words` and a Try Again that runs `again`.
+    pub fn retry(words: impl Into<SharedString>, again: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        MenuItem::Retry(words.into(), Rc::new(again))
+    }
 }
 
 pub struct MenuEntry {
@@ -264,6 +274,12 @@ impl Menu {
         self
     }
 
+    /// What it lists couldn't be read, and why, with a Try Again that reads it again.
+    pub fn failed_retry(mut self, words: impl Into<SharedString>, again: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.items.push(MenuItem::retry(words, again));
+        self
+    }
+
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = width;
         self
@@ -422,6 +438,14 @@ impl Render for Menu {
                 MenuItem::Loading(words) => crate::LoadingLabel::new(("menu-loading", ix), words.clone()).dense().into_any_element(),
                 MenuItem::Empty(words) => crate::Empty::new(("menu-empty", ix), words.clone()).selector(format!("menu-empty-{words}")).dense().into_any_element(),
                 MenuItem::Failed(words) => crate::CouldntLoad::new(("menu-failed", ix), words.clone()).selector(format!("menu-failed-{words}")).dense().into_any_element(),
+                MenuItem::Retry(words, again) => {
+                    let again = again.clone();
+                    crate::CouldntLoad::new(("menu-failed", ix), words.clone())
+                        .selector(format!("menu-failed-{words}"))
+                        .dense()
+                        .on_retry(move |_, window, cx| again(window, cx))
+                        .into_any_element()
+                }
                 MenuItem::Header(label) => div()
                     .debug_selector({ let selector = format!("menu-header-{label}"); move || selector })
                     .px(space::S2)
