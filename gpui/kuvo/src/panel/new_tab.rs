@@ -123,11 +123,11 @@ pub(super) fn render(panel: &SidePanel, computer: &BoxClient, place: Option<&Pla
 fn found(panel: &SidePanel, cx: &mut Context<SidePanel>) -> Option<AnyElement> {
     let (query, found) = panel.found()?.clone();
     let c = cx.theme().colors.clone();
-    let note = |text: String| div().mt(space::S4).px(space::S2).text_ui(TypeSize::Small).text_color(c.text_faint).child(text).into_any_element();
+    let note = |state: AnyElement| div().mt(space::S4).child(state).into_any_element();
     Some(match found {
         super::Load::Loading => div().mt(space::S4).px(space::S2).child(kuvo_ui::small::LoadingLabel::new("new-tab-finding", "Finding…").compact()).into_any_element(),
-        super::Load::Failed(why) => note(format!("Couldn’t search: {why}")),
-        super::Load::Ready(found) if found.files.is_empty() => note(format!("No files match “{query}”.")),
+        super::Load::Failed(why) => note(kuvo_ui::CouldntLoad::new("new-tab-find-failed", format!("Couldn’t search: {why}")).dense().into_any_element()),
+        super::Load::Ready(found) if found.files.is_empty() => note(kuvo_ui::Empty::new("new-tab-found-none", format!("No files match “{query}”.")).dense().into_any_element()),
         super::Load::Ready(found) => div()
             .debug_selector(|| "new-tab-found".into())
             .mt(space::S3)

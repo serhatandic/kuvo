@@ -21,9 +21,8 @@ use gpui::{
     WindowId, anchored, deferred, div, img, point, prelude::FluentBuilder as _, px,
 };
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
     menu::Tooltip,
-    small::spinner,
     theme::{Viewer, radius, space},
 };
 
@@ -806,65 +805,25 @@ impl Render for ImageViewer {
                 };
                 frame
             }
-            Read::Missing => div()
-                .id("picture-stage-missing")
-                .px(space::S5)
-                .py(space::S4)
-                .rounded(radius::CARD)
-                .bg(pill_bg)
-                .border_1()
-                .border_color(pill_edge)
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(space::S2)
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .child(Icon::new(IconName::Image).size(IconSize::Card).color(fg_muted))
-                .child(
-                    div()
-                        .text_ui(TypeSize::Body)
-                        .text_color(fg)
-                        .child("That file isn\u{2019}t there anymore."),
-                )
-                .into_any_element(),
+            Read::Missing => kuvo_ui::Empty::new("picture-stage-missing", "That file isn\u{2019}t there anymore.").icon(IconName::Image).viewer().into_any_element(),
             Read::Failed { why, again } => {
-                let can_retry = *again && item.loader.is_some();
-                div()
-                    .id("picture-stage-failed")
-                    .px(space::S5)
-                    .py(space::S4)
-                    .rounded(radius::CARD)
-                    .bg(pill_bg)
-                    .border_1()
-                    .border_color(pill_edge)
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(space::S2)
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(Icon::new(IconName::Image).size(IconSize::Card).color(fg_muted))
-                    .child(div().text_ui(TypeSize::Body).text_color(fg).child(why.clone()))
-                    .when(can_retry, |d| {
-                        d.child(
-                            Button::new("picture-retry", "Try Again")
-                                .size(ButtonSize::Small)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.retry_active(cx);
-                                })),
-                        )
-                    })
-                    .into_any_element()
+                let failed = kuvo_ui::CouldntLoad::new("picture-stage-failed", why.clone()).icon(IconName::Image).viewer();
+                if *again && item.loader.is_some() {
+                    failed
+                        .on_retry(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.retry_active(cx);
+                        }))
+                        .into_any_element()
+                } else {
+                    failed.into_any_element()
+                }
             }
+            // (A click on it stays on it: it doesn't close the viewer.)
             Read::Reading => div()
                 .id("picture-stage-loading")
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(space::S2)
                 .on_click(|_, _, cx| cx.stop_propagation())
-                .child(spinner("viewer-reading", IconSize::Card, fg))
-                .child(div().text_ui(TypeSize::Caption).text_color(fg_muted).child("Loading image\u{2026}"))
+                .child(kuvo_ui::LoadingLabel::new("viewer-reading", "Loading image\u{2026}").viewer())
                 .into_any_element(),
         };
 

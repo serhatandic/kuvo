@@ -358,12 +358,13 @@ impl FileView {
                             .child(img(thumb.clone()).size_full().object_fit(ObjectFit::Contain)).into_any_element(),
                         read => {
                             let name = if alt.is_empty() { url } else { alt };
-                            let why = match read {
-                                Some(Read::Failed { why, .. }) => format!("{name} — {why}"),
-                                Some(Read::Missing) => format!("{name} — Image not found."),
-                                _ => name.to_owned(),
-                            };
-                            div().text_color(cx.theme().colors.text_muted).child(why).into_any_element()
+                            let id = SharedString::from(format!("file-markdown-picture-{url}"));
+                            match read {
+                                Some(Read::Failed { why, .. }) => kuvo_ui::CouldntLoad::new(id, format!("{name} — {why}")).dense().into_any_element(),
+                                Some(Read::Missing) => kuvo_ui::Empty::new(id, format!("{name} — Image not found.")).dense().into_any_element(),
+                                // (Its name in its place while it's read, as text without its picture.)
+                                _ => div().text_color(cx.theme().colors.text_muted).child(name.to_owned()).into_any_element(),
+                            }
                         }
                     }
                 });
@@ -380,13 +381,20 @@ impl FileView {
                     .child(img(thumb.clone()).size_full().object_fit(ObjectFit::Contain)))
                 .child(Button::new("files-open-image", "View Image").icon(IconName::ExpandEditor).size(ButtonSize::Small)
                     .on_click(cx.listener(|this, _, window, cx| this.open_image_in_viewer(window, cx)))).into_any_element(),
+            // (Still being read: never said as failed before it has.)
+            Drawing::Picture(Read::Reading) => kuvo_ui::small::LoadingLabel::new("file-picture-loading", "Reading…").fill().into_any_element(),
+            Drawing::Picture(Read::Missing) => kuvo_ui::Empty::new("file-picture-failed", "Image Not Found").then("This file was deleted.").quiet().when_some(self.finder(), |e, finder| e.action(finder)).into_any_element(),
             Drawing::Picture(read) => {
-                let why = match read {
-                    Read::Missing => "This file was deleted.",
-                    Read::Failed { why, .. } => why,
-                    _ => "Couldn’t load this image.",
+                let (why, again) = match read {
+                    Read::Failed { why, again } => (why.as_str(), *again),
+                    _ => ("Couldn’t load this image.", true),
                 };
-                kuvo_ui::Empty::new("file-picture-failed", "Couldn’t Show This Image").then(why.to_owned()).quiet().when_some(self.finder(), |e, finder| e.action(finder)).into_any_element()
+                kuvo_ui::CouldntLoad::new("file-picture-failed", "Couldn’t Show This Image")
+                    .then(why.to_owned())
+                    .when(again, |piece| piece.on_retry(cx.listener(|this, _, _, cx| this.reload(cx))))
+                    .when_some(self.finder(), |piece, finder| piece.action(finder))
+                    .quiet()
+                    .into_any_element()
             }
             Drawing::Pdf(picture) => div().flex().flex_col().items_center().gap(space::S3).p(space::S4)
                 .children(picture.as_ref().map(|picture| img(picture.clone()).w_full().h(px(360.)).object_fit(ObjectFit::Contain)))

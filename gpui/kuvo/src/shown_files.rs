@@ -2,7 +2,7 @@
 //! pictures at their own shape with nothing around them (`pictures::flow`: one as large as the
 //! conversation allows, several sharing a row), each caption under it, other files as compact horizontal cards (type badge, name,
 //! `kind · size`, Open, and Preview for text files), missing files as calm dashed tombstones with
-//! no retry, and fetch failures with Try again.
+//! no retry, and fetch failures with Try Again.
 //!
 //! All rendering reads only [`ViewModel`]; [`adapt`] is the single adapter from `kuvo_box`
 //! groundwork facts (`ShownFile`, `FileInfo`, picture read state, and open-action status).
@@ -200,7 +200,7 @@ pub fn adapt(
 
 /// Renders a turn's shown files in call order: consecutive displayable pictures share the flow
 /// (`pictures::flow`); other files render as compact
-/// horizontal cards; missing files as dashed tombstones; fetch failures with Try again.
+/// horizontal cards; missing files as dashed tombstones; fetch failures with Try Again.
 pub fn render_group(files: &[ViewModel], actions: &Actions, cx: &App) -> AnyElement {
     let mut blocks: Vec<AnyElement> = Vec::new();
     let mut pics: Vec<&ViewModel> = Vec::new();
@@ -242,7 +242,6 @@ pub fn render_group(files: &[ViewModel], actions: &Actions, cx: &App) -> AnyElem
 /// A run of shown pictures in the flow (`pictures::flow`): each read one at its own shape, as large
 /// as the conversation allows; one being read as a quiet tile with its name.
 fn pictures_in_flow(items: &[&ViewModel], actions: &Actions, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
     let pieces = items.iter().map(|file| {
         let mut piece = match &file.state {
             State::Ready { picture: Some(pic), .. } => {
@@ -252,24 +251,15 @@ fn pictures_in_flow(items: &[&ViewModel], actions: &Actions, cx: &App) -> AnyEle
             _ => {
                 let selector = format!("picture-{}", file.id);
                 pictures::Flowed {
-                key: file.id.clone(),
-                shape: pictures::Shape::Tile { width: LOADING.0 },
-                body: div()
-                    .debug_selector(move || selector)
-                    .w_full()
-                    .h(px(LOADING.1))
-                    .rounded(radius::NAV)
-                    .bg(c.sunken)
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(space::S1_5)
-                    .p(space::S3)
-                    .child(spinner(SharedString::from(format!("shown-loading-{}", file.id)), IconSize::Nav, c.text_faint))
-                    .child(div().max_w_full().truncate().text_ui(TypeSize::Caption).text_color(c.text_muted).child(file.name.clone()))
-                    .into_any_element(),
-                caption: None,
+                    key: file.id.clone(),
+                    shape: pictures::Shape::Tile { width: LOADING.0 },
+                    body: div()
+                        .debug_selector(move || selector)
+                        .w_full()
+                        .h(px(LOADING.1))
+                        .child(kuvo_ui::LoadingLabel::new(SharedString::from(format!("shown-loading-{}", file.id)), file.name.clone()).tile())
+                        .into_any_element(),
+                    caption: None,
                 }
             }
         };
@@ -615,7 +605,7 @@ fn failed_row(file: &ViewModel, why: &str, again: bool, actions: &Actions, cx: &
                             .flex_none()
                             .debug_selector(move || retry_selector)
                             .child(
-                                Button::new(SharedString::from(format!("shown-again-{}", file.id)), "Try again")
+                                Button::new(SharedString::from(format!("shown-again-{}", file.id)), "Try Again")
                                     .size(ButtonSize::Small)
                                     .on_click(move |_, window, cx| retry(&retry_id, window, cx)),
                             ),

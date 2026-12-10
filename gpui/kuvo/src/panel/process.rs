@@ -239,8 +239,9 @@ impl Render for ProcessView {
             Load::Ready(printed) => {
                 let text = plain(&printed.output).into_owned();
                 let note = match printed.state {
-                    PrintedState::Ended => Some("It ended."),
-                    PrintedState::Unread => Some("Couldn’t read it just now; it’s read again in a moment."),
+                    PrintedState::Ended => Some(div().debug_selector(|| "process-note".into()).text_ui(TypeSize::Caption).text_color(c.text_faint).child("It ended.").into_any_element()),
+                    // (What it printed before stays shown over it.)
+                    PrintedState::Unread => Some(kuvo_ui::CouldntLoad::new("process-note", "Couldn’t read it just now; it’s read again in a moment.").note().into_any_element()),
                     _ => None,
                 };
                 div()
@@ -257,11 +258,11 @@ impl Render for ProcessView {
                     .gap(space::S2)
                     .when(printed.cut, |d| d.child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("Its latest output")))
                     .child(if text.trim().is_empty() {
-                        div().text_ui(TypeSize::Small).text_color(c.text_faint).child("Nothing printed yet.").into_any_element()
+                        kuvo_ui::Empty::new("process-nothing", "Nothing printed yet.").dense().into_any_element()
                     } else {
                         div().debug_selector(|| "process-text".into()).text_mono(TypeSize::Small).text_color(c.text).child(text).into_any_element()
                     })
-                    .children(note.map(|note| div().debug_selector(|| "process-note".into()).text_ui(TypeSize::Caption).text_color(c.text_faint).child(note)))
+                    .children(note)
                     .children(self.stop_failed.clone().map(|why| kuvo_ui::Notice::inline("stop-failed", kuvo_ui::Tone::Error, "It couldn’t be stopped").detail(why)))
                     .into_any_element()
             }
