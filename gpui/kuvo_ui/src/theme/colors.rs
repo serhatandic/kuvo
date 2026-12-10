@@ -59,6 +59,9 @@ pub struct Colors {
     /// A destructive button under the pointer and pressed, each dark enough for white words.
     pub danger_hover: Hsla,
     pub danger_pressed: Hsla,
+    /// A button that takes something away, outlined: its red wash under the pointer and pressed,
+    /// and its red-tinted edge.
+    pub removal: Removal,
     /// Behind a diff's added and removed lines.
     pub diff_added_wash: Hsla,
     pub diff_removed_wash: Hsla,
@@ -74,6 +77,15 @@ pub struct Colors {
     pub viewer: Viewer,
     /// The shadows' colours (see [`super::Theme::elevated_shadow`] and the others).
     pub shadows: Shadows,
+}
+
+/// An outlined button that takes something away: clear at rest, a red wash under the pointer and a
+/// deeper one pressed, a red-tinted edge. A little stronger on dark, where red reads softer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Removal {
+    pub hover: Hsla,
+    pub pressed: Hsla,
+    pub edge: Hsla,
 }
 
 /// The colours of shadows: under what's lifted, under a selected row's card, under a card.
@@ -287,6 +299,11 @@ impl Colors {
             accent_pressed,
             danger_hover,
             danger_pressed,
+            removal: Removal {
+                hover: p.danger.opacity(if dark { 0.16 } else { 0.08 }),
+                pressed: p.danger.opacity(if dark { 0.24 } else { 0.13 }),
+                edge: p.danger.opacity(if dark { 0.5 } else { 0.38 }),
+            },
             diff_added_wash: p.success.opacity(if dark { 0.12 } else { 0.10 }),
             diff_removed_wash: p.danger.opacity(if dark { 0.14 } else { 0.09 }),
             backdrop_dot: if dark { white().opacity(0.10) } else { p.text.opacity(0.12) },

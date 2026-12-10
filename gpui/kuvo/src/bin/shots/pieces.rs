@@ -138,12 +138,10 @@ impl Button {
 
     fn draw(self, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
-        let dark = cx.theme().appearance == kuvo_ui::Appearance::Dark;
         // Outlined, clear at rest; a wash under the pointer, a deeper one pressed. One that takes
         // something away says so in red words and a red-tinted edge and wash.
         let (text, edge, hover, pressed, mark) = if self.removes {
-            let edge = c.danger.opacity(if dark { 0.55 } else { 0.42 });
-            (c.danger, edge, c.danger.opacity(if dark { 0.14 } else { 0.07 }), c.danger.opacity(if dark { 0.22 } else { 0.13 }), c.danger)
+            (c.danger, c.removal.edge, c.removal.hover, c.removal.pressed, c.danger)
         } else {
             (c.text, c.border_strong, c.hover, c.pressed, c.icon)
         };
