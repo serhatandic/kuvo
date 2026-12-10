@@ -6,7 +6,7 @@
 
 use std::{
     fs, io,
-    path::{Path, PathBuf},
+    path::Path,
     time::{Duration, SystemTime},
 };
 
@@ -57,36 +57,7 @@ impl Reach for WakeEngine {
     }
 }
 
-/// The seconds since 1970 now.
-pub fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() as i64)
-}
-
-/// A folder kept as a lock, as `kuvo-wake` keeps one (`mkdir`), let go when dropped; one left by
-/// a round killed outright is taken over once it's `stale`.
-pub(crate) struct FolderLock(PathBuf);
-
-impl FolderLock {
-    pub(crate) fn take(path: PathBuf, stale: Duration) -> Option<Self> {
-        let old = fs::metadata(&path)
-            .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|at| SystemTime::now().duration_since(at).ok())
-            .is_some_and(|age| age > stale);
-        if old {
-            let _ = fs::remove_dir(&path);
-        }
-        fs::create_dir(&path).ok().map(|()| Self(path))
-    }
-}
-
-impl Drop for FolderLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.0);
-    }
-}
+pub use kuvo_store::now_secs as now;
 
 /// Client changes and rounds use the same owner-marked lock, recoverable as soon as
 /// the previous resident exits, not after a stale clock timeout.

@@ -154,9 +154,7 @@ fn link_of(link: &kuvo_store::link::Link, is_mac: bool, setup: &dyn super::setup
     HeldLink { secret, setup }
 }
 
-fn now_ms() -> i64 {
-    jiff::Timestamp::now().as_millisecond()
-}
+use kuvo_store::now_ms;
 
 fn is_bot(id: &str) -> bool {
     id.strip_prefix("bot_").is_some_and(|rest| {
@@ -297,11 +295,11 @@ impl Bots {
     }
 
     /// The edits lock (`run/.bots-held.lock`), as the TypeScript box takes it.
-    async fn held_lock(&self) -> Option<crate::wakes::fire::FolderLock> {
+    async fn held_lock(&self) -> Option<kuvo_store::locks::StaleLock> {
         let lock = self.inner.run.join(".bots-held.lock");
         for _ in 0..60 {
             if let Some(held) =
-                crate::wakes::fire::FolderLock::take(lock.clone(), Duration::from_secs(10))
+                kuvo_store::locks::StaleLock::take(&lock, Duration::from_secs(10))
             {
                 return Some(held);
             }

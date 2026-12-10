@@ -236,11 +236,23 @@ pub enum OnBusy {
     Refuse,
 }
 
-/// The stale directory protocol used by legacy best-effort readers/writers.
+/// A folder kept as a lock (`mkdir`), the protocol the TypeScript box and `kuvo-wake` share: one
+/// left by a holder killed outright is taken over once it's `stale`. Dropping the guard removes
+/// only the folder it made: one another process took over since (this one held past the stale
+/// limit) stays theirs.
 #[derive(Debug)]
 pub struct StaleLock {
     path: PathBuf,
-    identity: Option<u64>,
+    identity: Option<FolderIdentity>,
+}
+
+/// What tells one folder from another made at the same path later: its inode (which Linux may
+/// give the next one again), and when it was made where the system says.
+type FolderIdentity = (u64, Option<SystemTime>);
+
+fn folder_identity(path: &Path) -> Option<FolderIdentity> {
+    let id = platform::directory_id(path)?;
+    Some((id, fs::metadata(path).and_then(|meta| meta.created()).ok()))
 }
 
 impl StaleLock {
@@ -251,20 +263,24 @@ impl StaleLock {
         on_busy: OnBusy,
     ) -> io::Result<Option<Self>> {
         files::create_private_dirs(files::parent(path)?)?;
+        let make = || match fs::create_dir(path) {
+            Ok(()) => Ok(Some(Self {
+                path: path.into(),
+                identity: folder_identity(path),
+            })),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+            Err(error) => Err(error),
+        };
         match with_deadline(wait, Duration::from_millis(10), || {
-            match fs::create_dir(path) {
-                Ok(()) => Ok(Some(Self {
-                    path: path.into(),
-                    identity: platform::directory_id(path),
-                })),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    if older_than(path, stale) {
-                        let _ = fs::remove_dir(path);
-                    }
-                    Ok(None)
-                }
-                Err(error) => Err(error),
+            if let Some(guard) = make()? {
+                return Ok(Some(guard));
             }
+            // One left past the stale limit is taken over at once.
+            if older_than(path, stale) {
+                let _ = fs::remove_dir(path);
+                return make();
+            }
+            Ok(None)
         }) {
             Ok(guard) => Ok(Some(guard)),
             Err(error)
@@ -276,11 +292,16 @@ impl StaleLock {
             Err(error) => Err(files::at("claiming", path, error)),
         }
     }
+
+    /// The lock now if it's free (or stale), without waiting: none if it's held or can't be made.
+    pub fn take(path: &Path, stale: Duration) -> Option<Self> {
+        Self::acquire(path, stale, Duration::ZERO, OnBusy::Proceed).ok().flatten()
+    }
 }
 
 impl Drop for StaleLock {
     fn drop(&mut self) {
-        if self.identity.is_some() && self.identity == platform::directory_id(&self.path) {
+        if self.identity.is_some() && self.identity == folder_identity(&self.path) {
             let _ = fs::remove_dir(&self.path);
         }
     }

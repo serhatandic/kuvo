@@ -837,3 +837,28 @@ fn a_link_owner_merges_an_independent_change_and_refuses_a_stale_or_unreadable_r
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 }
+
+#[test]
+fn a_lock_taken_over_after_its_stale_limit_is_left_to_its_new_holder() {
+    let temp = tempfile::tempdir().unwrap();
+    let lock = temp.path().join(".firing");
+    let ours = StaleLock::take(&lock, STALE).expect("free");
+    // Held past the stale limit, another process takes it over: its own folder in its place.
+    fs::remove_dir(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    drop(ours);
+    assert!(lock.is_dir(), "the other process's lock stays");
+    assert!(StaleLock::take(&lock, STALE).is_none(), "still held");
+}
+
+#[test]
+fn a_stale_lock_is_taken_over_in_one_try() {
+    let temp = tempfile::tempdir().unwrap();
+    let lock = temp.path().join(".firing");
+    fs::create_dir(&lock).unwrap();
+    assert!(StaleLock::take(&lock, STALE).is_none(), "fresh: still its holder's");
+    std::thread::sleep(Duration::from_millis(20));
+    let guard = StaleLock::take(&lock, Duration::from_millis(1)).expect("stale: taken over at once");
+    drop(guard);
+    assert!(!lock.exists());
+}

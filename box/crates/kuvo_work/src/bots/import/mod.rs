@@ -1000,8 +1000,8 @@ async fn update(
     if activity.working > 0 || activity.asking > 0 {
         return Err("Wait until the bot finishes its current work before updating it.".into());
     }
-    let _wake_lock = crate::wakes::fire::FolderLock::take(
-        bots.bots_folder().join(".firing"),
+    let _wake_lock = kuvo_store::locks::StaleLock::take(
+        &bots.bots_folder().join(".firing"),
         Duration::from_secs(600),
     )
     .ok_or("A wake-up is being sent. Try again in a moment.")?;
