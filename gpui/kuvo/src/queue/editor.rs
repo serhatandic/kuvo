@@ -45,7 +45,7 @@ impl QueueView {
     pub(super) fn suggestions_menu(&self, suggestions: Vec<(u64, String)>, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let selected = self.suggestion_at.min(suggestions.len().saturating_sub(1));
-        div().mx(space::S5).mb(space::S2).popover_inset(kuvo_ui::Inset::Menu, cx)
+        div().mb(space::S2).popover_inset(kuvo_ui::Inset::Menu, cx)
             .children(suggestions.into_iter().enumerate().map(|(at, (number, title))| {
                 let on = at == selected;
                 let row_bg = on.then(|| colors.elevated.blend(colors.hover));
@@ -98,7 +98,8 @@ impl QueueView {
         }).collect();
         let links = self.field_links(&text, cx);
         let height = f32::from(self.viewport.height);
-        let reserve = if self.enlarged { 294. } else { 247. };
+        // (What the sheet holds besides the editor: its bars, other fields and the room between them.)
+        let reserve = if self.enlarged { 318. } else { 271. };
         let reserve = reserve + if suggestions { 170. } else { 0. } + if !extras.is_empty() { 70. } else { 0. }
             + if self.sheet_error.is_some() { 48. } else { 0. };
         let limit = if page { 4000. } else if self.enlarged { (height - reserve).max(72.) } else { (height - reserve - 32.).clamp(76., 455.) };

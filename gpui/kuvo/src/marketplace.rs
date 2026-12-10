@@ -2253,24 +2253,18 @@ impl MarketplaceView {
 
     /// A sheet's card: its title and close, what's in it, and its foot (what went wrong, on the
     /// left; its buttons on the right).
-    fn frame(&self, key: &'static str, width: f32, title: String, body: Vec<AnyElement>, buttons: Vec<AnyElement>, note: Option<String>, cx: &mut Context<Self>) -> AnyElement {
-        self.frame_with(key, width, title, body, Vec::new(), buttons, note, cx)
+    fn frame(&self, key: &'static str, width: f32, title: SheetHead, body: Vec<AnyElement>, buttons: Vec<AnyElement>, note: Option<String>, cx: &mut Context<Self>) -> AnyElement {
+        self.frame_parts(key, width, title, body, Vec::new(), buttons, note, cx)
     }
 
-    /// The same, with buttons on the left of its foot too (what undoes: Disconnect, Remove).
+    /// The same, with buttons on the left of its foot too (what undoes: Disconnect, Remove). A
+    /// sheet about one thing has its head for a title: the thing's tile, its name and what it is,
+    /// once, in place of a title over a repeat of it.
     #[allow(clippy::too_many_arguments)]
-    fn frame_with(&self, key: &'static str, width: f32, title: String, body: Vec<AnyElement>, left: Vec<AnyElement>, buttons: Vec<AnyElement>, note: Option<String>, cx: &mut Context<Self>) -> AnyElement {
-        let head = div().text_ui(TypeSize::Body).medium().text_color(cx.theme().colors.text).child(title).into_any_element();
-        self.frame_parts(key, width, head, body, left, buttons, note, cx)
-    }
-
-    /// A sheet's card under a title of its own (the sheet that is its subject says its name there,
-    /// with its mark, once, in place of a title over a repeat of it).
-    #[allow(clippy::too_many_arguments)]
-    fn frame_parts(&self, key: &'static str, width: f32, head: AnyElement, body: Vec<AnyElement>, left: Vec<AnyElement>, buttons: Vec<AnyElement>, note: Option<String>, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn frame_parts(&self, key: &'static str, width: f32, title: SheetHead, body: Vec<AnyElement>, left: Vec<AnyElement>, buttons: Vec<AnyElement>, note: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let problem = self.sheet_problem.clone();
-        let mut sheet = kuvo_ui::Modal::new(key)
+        let sheet = kuvo_ui::Modal::new(key)
             .bars()
             .track_focus(&self.sheet_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
@@ -2279,8 +2273,18 @@ impl MarketplaceView {
                 }
             }))
             .w(px(width))
-            .max_h(px(680.))
-            .title_element(head)
+            .max_h(px(680.));
+        let sheet = match title {
+            SheetHead::Title(title) => sheet.title(title),
+            SheetHead::Subject { tile, name, words, detail } => {
+                let sheet = sheet.head(tile).description(words).title_detail(detail.unwrap_or_default());
+                match name {
+                    SubjectName::Words(name) => sheet.title(name),
+                    SubjectName::Drawn(name) => sheet.title_element(name),
+                }
+            }
+        };
+        let mut sheet = sheet
             .close("market-sheet-close", cx.listener(|this, _, _, cx| this.close_sheet(cx)))
             .when(matches!(self.sheet, Some(Sheet::App(_))), |d| d.track_body_scroll(&self.sheet_scroll))
             .children(body)
@@ -2333,25 +2337,9 @@ impl MarketplaceView {
             .into_any_element()
     }
 
-    fn heading(&self, tile: AnyElement, title: String, summary: String, extra: Option<String>, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        div()
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .child(tile)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(div().text_role(TextRole::RowTitle).text_color(c.text).child(title))
-                    .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(summary))
-                    .children(extra.map(|extra| div().truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(extra))),
-            )
-            .into_any_element()
+    /// A sheet's head: the thing's tile, its name, what it is, and where it's from.
+    fn subject(&self, tile: AnyElement, title: String, summary: String, extra: Option<String>) -> SheetHead {
+        SheetHead::Subject { tile, name: SubjectName::Words(title), words: summary, detail: extra }
     }
 
     fn waiting(&self, words: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -2403,7 +2391,7 @@ impl MarketplaceView {
             self.cancel(cx),
             Button::new("market-sheet-submit", submit).primary().loading(self.working).disabled(self.working).on_click(cx.listener(|this, _, window, cx| this.submit_form(window, cx))).into_any_element(),
         ];
-        Some(self.frame("market-form-sheet", width, title, body, buttons, None, cx))
+        Some(self.frame("market-form-sheet", width, SheetHead::Title(title), body, buttons, None, cx))
     }
 
     /// Add Integration: the link or command, where it goes (a link: every computer; a command: the
@@ -2585,7 +2573,7 @@ impl MarketplaceView {
                 .on_click(cx.listener(|this, _, window, cx| this.add_integration(window, cx)))
                 .into_any_element(),
         ];
-        Some(self.frame("market-add-sheet", 560., words.title.into(), body, buttons, None, cx))
+        Some(self.frame("market-add-sheet", 560., SheetHead::Title(words.title.into()), body, buttons, None, cx))
     }
 
     fn app_sheet(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2609,11 +2597,11 @@ impl MarketplaceView {
         let c = cx.theme().colors.clone();
         let listed = self.app_item(&id).cloned().or_else(|| details.as_ref().map(|details| details.item.clone()));
         let mut body = Vec::new();
-        if let Some(item) = &listed {
+        let head = listed.as_ref().map(|item| {
             let tile = self.tile(Section::Apps, item, 44., cx);
             let place = item.is_local().then(|| item.computer_name.clone().map(|name| format!("On {name}"))).flatten();
-            body.push(self.heading(tile, item.title.clone(), item.summary.clone(), details.as_ref().and_then(|details| details.url.clone()).or(place), cx));
-        }
+            self.subject(tile, item.title.clone(), item.summary.clone(), details.as_ref().and_then(|details| details.url.clone()).or(place))
+        });
         let mut buttons = vec![self.cancel(cx)];
         let mut left = Vec::new();
         match (&details, &failed) {
@@ -2695,9 +2683,8 @@ impl MarketplaceView {
                 }
             }
         }
-        let title = listed.map(|item| item.title).unwrap_or_default();
         let width = if left.is_empty() { 520. } else { 640. };
-        Some(self.frame_with("market-app-sheet", width, title, body, left, buttons, None, cx))
+        Some(self.frame_parts("market-app-sheet", width, head.unwrap_or(SheetHead::Title(String::new())), body, left, buttons, None, cx))
     }
 
     fn agent_sheet(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2722,12 +2709,12 @@ impl MarketplaceView {
                     Some(why) => kuvo_ui::CouldntLoad::new("market-sheet-failed", why).into_any_element(),
                     None => self.waiting("Loading…", cx),
                 });
-                return Some(self.frame("market-agent-sheet", 600., "Add Agent".into(), body, buttons, None, cx));
+                return Some(self.frame("market-agent-sheet", 600., SheetHead::Title("Add Agent".into()), body, buttons, None, cx));
             }
         };
         let labels = details.labels.clone();
         let face = crate::bot_face::still_bot_face(&details.item.id, &agent_look(&details.item.id), px(44.));
-        body.push(self.heading(face, details.item.title.clone(), details.item.summary.clone(), None, cx));
+        let head = self.subject(face.into_any_element(), details.item.title.clone(), details.item.summary.clone(), None);
         body.push(div().flex().flex_col().gap(space::S1).child(self.label(labels.name.clone().unwrap_or_default(), cx)).child(self.input("market-field-name".into(), &name, false, cx)).into_any_element());
         // Runs on: the setup's computers, those away shown but not picked.
         let computers = details.computers.clone();
@@ -2860,8 +2847,7 @@ impl MarketplaceView {
         let ready = options.is_ok() && blocked.is_none() && self.sheet_model_set();
         let add = details.item.actions.first().map(|action| action.title.clone()).unwrap_or_default();
         buttons.push(Button::new("market-add-agent", add).primary().loading(self.working).disabled(!ready || self.working).on_click(cx.listener(|this, _, window, cx| this.add_agent(window, cx))).into_any_element());
-        let title = details.item.actions.first().map(|action| action.title.clone()).unwrap_or_else(|| details.item.title.clone());
-        Some(self.frame("market-agent-sheet", 600., title, body, buttons, blocked, cx))
+        Some(self.frame("market-agent-sheet", 600., head, body, buttons, blocked, cx))
     }
 
     fn sheet_model_set(&self) -> bool {
@@ -2943,27 +2929,27 @@ impl MarketplaceView {
         }, sheet.file);
         let mut body = Vec::new();
         let mut buttons = vec![self.cancel(cx)];
-        let title = match preview {
+        let head = match preview {
             Ok(preview) => {
                 let name = preview.skill.name.clone().unwrap_or_else(|| preview.skill.id.clone());
                 let source = preview.skill.source.as_ref().map(|source| format!("{} · {}", source.repository, source.commit.chars().take(7).collect::<String>()));
                 let item = MarketItem { id: preview.skill.id.clone(), origin: Some(if source.is_some() { "github".into() } else { "folder".into() }), ..MarketItem::default() };
                 let tile = self.tile(Section::Skills, &item, 44., cx);
-                body.push(self.heading(tile, name.clone(), preview.skill.description.clone().unwrap_or_default(), source, cx));
+                let head = self.subject(tile, name.clone(), preview.skill.description.clone().unwrap_or_default(), source);
                 body.push(self.files(&preview.files, file, cx));
                 buttons.push(Button::new("market-install-skill", preview.action.title.clone()).primary().loading(self.working).disabled(self.working).on_click(cx.listener(|this, _, window, cx| this.install_preview(window, cx))).into_any_element());
-                name
+                head
             }
             Err(Some(why)) => {
                 body.push(kuvo_ui::CouldntLoad::new("market-preview-failed", why).into_any_element());
-                String::new()
+                SheetHead::Title(String::new())
             }
             Err(None) => {
                 body.push(self.waiting("Reading the skill…", cx));
-                String::new()
+                SheetHead::Title(String::new())
             }
         };
-        Some(self.frame("market-preview-sheet", 600., title, body, buttons, None, cx))
+        Some(self.frame("market-preview-sheet", 600., head, body, buttons, None, cx))
     }
 
     fn skill_sheet(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2975,11 +2961,11 @@ impl MarketplaceView {
         }, sheet.file);
         let mut body = Vec::new();
         let mut buttons = vec![self.cancel(cx)];
-        let title = match details {
+        let head = match details {
             Ok(details) => {
                 let source = details.item.source.as_ref().and_then(|source| source.get("repository")).and_then(|repository| repository.as_str()).map(str::to_owned);
                 let tile = self.tile(Section::Skills, &details.item, 44., cx);
-                body.push(self.heading(tile, details.item.title.clone(), details.item.summary.clone(), source, cx));
+                let head = self.subject(tile, details.item.title.clone(), details.item.summary.clone(), source);
                 // (Which computer has which, where two have different skills by its name.)
                 if let Some(status) = &details.item.status {
                     let key = format!("market-skill-status-{}", details.item.id);
@@ -3002,18 +2988,18 @@ impl MarketplaceView {
                         }
                     })).into_any_element());
                 }
-                details.item.title.clone()
+                head
             }
             Err(Some(why)) => {
                 body.push(kuvo_ui::CouldntLoad::new("market-sheet-failed", why).into_any_element());
-                String::new()
+                SheetHead::Title(String::new())
             }
             Err(None) => {
                 body.push(self.waiting("Loading…", cx));
-                String::new()
+                SheetHead::Title(String::new())
             }
         };
-        Some(self.frame("market-skill-sheet", 600., title, body, buttons, None, cx))
+        Some(self.frame("market-skill-sheet", 600., head, body, buttons, None, cx))
     }
 
     /// Asks first, over the sheet, in the box's words.
@@ -3269,6 +3255,19 @@ fn picker(key: &'static str, leading: Option<AnyElement>, value: String, trailin
         .when_some(leading, |d, leading| d.leading(leading))
         .when_some(trailing, |d, trailing| d.detail(trailing))
         .into_any_element()
+}
+
+
+/// What a Marketplace sheet has for a title: words, or (a sheet about one thing) its head.
+pub(crate) enum SheetHead {
+    Title(String),
+    Subject { tile: AnyElement, name: SubjectName, words: String, detail: Option<String> },
+}
+
+/// A head's name: its words, or drawn by the sheet (with a field to rename it, say).
+pub(crate) enum SubjectName {
+    Words(String),
+    Drawn(AnyElement),
 }
 
 #[cfg(test)]

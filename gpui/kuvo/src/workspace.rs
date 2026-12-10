@@ -5888,7 +5888,7 @@ impl Render for Workspace {
                         .child(card_corner(c.background)),
                 ),
             )
-            .children(self.render_quick_search(cx))
+            .children(self.render_quick_search(window, cx))
             .children(self.create_project.as_ref().map(|(sheet, _)| sheet.clone()))
             .children(self.add_key.as_ref().map(|(sheet, _)| sheet.clone()))
             .children(self.render_remove_project(cx))

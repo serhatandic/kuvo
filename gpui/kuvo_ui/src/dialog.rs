@@ -4,6 +4,8 @@
 //!   and the words under it, what it holds, and its buttons along the foot;
 //! - [`ConfirmDialog`]: a question before something goes ahead, as a box words it (its title, what
 //!   it comes to, the button that goes ahead), with Cancel and Escape.
+//! - [`InlineConfirm`]: the same question asked in place, in a panel's foot, where a dialog over
+//!   the window would take it away from the list it's about.
 //!
 //! These draw the card. The app puts it over the window, on its dimmed backdrop, and closes it.
 //!
@@ -14,6 +16,11 @@
 //! - with bars ([`Modal::bars`]): a title bar with × to close it, what it holds scrolling under
 //!   it, and a footer bar over a line with a note at its start and its buttons at its end. For a
 //!   form or a sheet that can grow taller than the window.
+//!
+//! Its title can have a small mark before it ([`Modal::title_mark`]: the service it signs in to),
+//! and the plain form an × too ([`Modal::close`]). A sheet about one thing (an app, a skill, an
+//! agent) has the title bar's large form, its head ([`Modal::head`]): the thing's tile, its name,
+//! what it is and a fainter detail beside it, once, in place of a title over a repeat of it.
 //!
 //! (A dialog's parts follow the usual header, body and footer, with Kuvo's own spacing: 24 px in
 //! from the card's edge, the title at the body's size, the footer's line only over the buttons,
@@ -31,7 +38,7 @@ use crate::{
     popover::Raised as _,
     button::{Button, ButtonSize},
     icon::IconName,
-    theme::{ActiveTheme, StyledType, TypeSize, space},
+    theme::{ActiveTheme, StyledType, TextRole, TypeSize, space},
 };
 
 /// How wide a dialog is.
@@ -66,16 +73,22 @@ pub struct Modal {
     id: SharedString,
     base: Stateful<Div>,
     title: Option<AnyElement>,
+    title_text: Option<SharedString>,
     description: Option<AnyElement>,
     children: Vec<AnyElement>,
     footer: Vec<AnyElement>,
     footer_start: Option<AnyElement>,
     bars: bool,
     close: Option<(SharedString, OnClick)>,
+    close_off: bool,
     header_end: Vec<AnyElement>,
     under_title: Vec<AnyElement>,
     footer_top: Vec<AnyElement>,
     body_scroll: Option<ScrollHandle>,
+    title_mark: Option<AnyElement>,
+    head: Option<AnyElement>,
+    title_detail: Option<SharedString>,
+    title_selector: Option<SharedString>,
 }
 
 impl Modal {
@@ -88,16 +101,22 @@ impl Modal {
             id,
             base,
             title: None,
+            title_text: None,
             description: None,
             children: Vec::new(),
             footer: Vec::new(),
             footer_start: None,
             bars: false,
             close: None,
+            close_off: false,
             header_end: Vec::new(),
             under_title: Vec::new(),
             footer_top: Vec::new(),
             body_scroll: None,
+            title_mark: None,
+            head: None,
+            title_detail: None,
+            title_selector: None,
         }
     }
 
@@ -108,10 +127,17 @@ impl Modal {
         self
     }
 
-    /// × at the title bar's end, found by tests as `id`, and what it does (Escape is the asker's).
+    /// × at the title's end (the title bar's, with bars), found by tests as `id`, and what it does
+    /// (Escape is the asker's).
     pub fn close(mut self, id: impl Into<SharedString>, close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         let close: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> = Rc::new(close);
         self.close = Some((id.into(), close));
+        self
+    }
+
+    /// Its × can't close it now (what it holds is being saved).
+    pub fn close_off(mut self, off: bool) -> Self {
+        self.close_off = off;
         self
     }
 
@@ -146,13 +172,43 @@ impl Modal {
 
     /// Its title, at the top.
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
-        self.title = Some(div().text_ui(TypeSize::Body).medium().child(title.into()).into_any_element());
+        self.title_text = Some(title.into());
+        self.title = None;
         self
     }
 
     /// A title drawn by the asker (with a mark beside it, say).
     pub fn title_element(mut self, title: impl IntoElement) -> Self {
         self.title = Some(title.into_any_element());
+        self.title_text = None;
+        self
+    }
+
+    /// A small mark before its title: the service it's about.
+    pub fn title_mark(mut self, mark: impl IntoElement) -> Self {
+        self.title_mark = Some(mark.into_any_element());
+        self
+    }
+
+    /// The title's large form, for a sheet about one thing (or one outcome): its tile at the start
+    /// (sized by the caller: 44 px with bars, 36 px plain), and beside it the title, the words
+    /// under it ([`Modal::description`]) and a fainter detail ([`Modal::title_detail`]). It takes
+    /// the place of a [`Modal::title_mark`].
+    pub fn head(mut self, tile: impl IntoElement) -> Self {
+        self.head = Some(tile.into_any_element());
+        self
+    }
+
+    /// In the head, under its words, faintest: where it's from, the computer it's on.
+    pub fn title_detail(mut self, detail: impl Into<SharedString>) -> Self {
+        let detail: SharedString = detail.into();
+        self.title_detail = (!detail.is_empty()).then_some(detail);
+        self
+    }
+
+    /// The debug selector of its title, for a test that reads it.
+    pub fn title_selector(mut self, selector: impl Into<SharedString>) -> Self {
+        self.title_selector = Some(selector.into());
         self
     }
 
@@ -206,19 +262,34 @@ impl RenderOnce for Modal {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = cx.theme().colors.clone();
         let has_footer = !self.footer.is_empty() || self.footer_start.is_some();
+        let close_off = self.close_off;
+        let close = self.close.map(|(id, close)| {
+            Button::icon_only(ElementId::Name(id), IconName::Close, "Close").ghost().size(ButtonSize::Small).disabled(close_off).on_click(move |event, window, cx| close(event, window, cx))
+        });
+        // (A head's title a step over a plain one's, as a sidebar's heading is over its rows.)
+        let headed = self.head.is_some();
+        let title = self.title_text.map(|text| if headed { div().text_role(TextRole::PaneTitle).child(text) } else { div().text_ui(TypeSize::Body).medium().child(text) }.into_any_element()).or(self.title);
+        let title = title.map(|title| match self.title_selector {
+            Some(selector) => div().debug_selector(move || selector.to_string()).child(title).into_any_element(),
+            None => title,
+        });
         if self.bars {
-            let close = self.close.map(|(id, close)| {
-                Button::icon_only(ElementId::Name(id), IconName::Close, "Close").ghost().size(ButtonSize::Small).on_click(move |event, window, cx| close(event, window, cx))
-            });
             let has_footer = has_footer || !self.footer_top.is_empty();
-            return self
-                .base
-                .max_w_full()
-                .flex()
-                .flex_col()
-                .dialog_surface(cx)
-                .text_color(c.text)
-                .child(
+            // The head: the tile, and beside it its title, its words and a fainter detail.
+            let (title_bar, description) = match self.head {
+                Some(tile) => {
+                    let words = div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .children(title)
+                        .children(self.description.map(|d| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(d)))
+                        .children(self.title_detail.map(|detail| div().truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(detail)));
+                    (div().flex().flex_none().items_center().gap(space::S3).px(space::S6).pt(space::S6).pb(space::S4).child(div().flex_none().child(tile)).child(words), None)
+                }
+                None => (
                     div()
                         .flex()
                         .flex_none()
@@ -227,12 +298,21 @@ impl RenderOnce for Modal {
                         .px(space::S6)
                         .pt(space::S6)
                         .pb(space::S3)
-                        .child(div().flex_1().min_w_0().truncate().children(self.title))
-                        .children(self.header_end)
-                        .children(close),
-                )
+                        .children(self.title_mark.map(|mark| div().flex_none().flex().items_center().child(mark)))
+                        .child(div().flex_1().min_w_0().truncate().children(title)),
+                    self.description,
+                ),
+            };
+            return self
+                .base
+                .max_w_full()
+                .flex()
+                .flex_col()
+                .dialog_surface(cx)
+                .text_color(c.text)
+                .child(title_bar.children(self.header_end).children(close))
                 // (Its words sit close under the title, as one heading.)
-                .children(self.description.map(|d| div().flex_none().px(space::S6).mt(px(-6.)).pb(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(d)))
+                .children(description.map(|d| div().flex_none().px(space::S6).mt(px(-6.)).pb(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(d)))
                 .children(self.under_title.into_iter().map(|under| div().flex_none().px(space::S6).pb(space::S2).child(under)))
                 .child(
                     div()
@@ -270,6 +350,38 @@ impl RenderOnce for Modal {
                     )
                 });
         }
+        // (The head: the tile, and its title and words beside it.)
+        let (title, description) = match self.head {
+            Some(tile) => {
+                let words = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S1)
+                    .children(title)
+                    .children(self.description.map(|d| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(d)))
+                    .children(self.title_detail.map(|detail| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(detail)));
+                (Some(div().flex().items_start().gap(space::S3).child(div().flex_none().child(tile)).child(words).into_any_element()), None)
+            }
+            None => (title, self.description),
+        };
+        // (A mark, an × or a button beside it: the title in a row of its own.)
+        let title = if self.title_mark.is_some() || close.is_some() || !self.header_end.is_empty() {
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .children(self.title_mark.map(|mark| div().flex_none().flex().items_center().child(mark)))
+                    .child(div().flex_1().min_w_0().children(title))
+                    .children(self.header_end)
+                    .children(close)
+                    .into_any_element(),
+            )
+        } else {
+            title
+        };
         self.base
             .max_w_full()
             .flex()
@@ -278,8 +390,8 @@ impl RenderOnce for Modal {
             .p(space::S6)
             .dialog_surface(cx)
             .text_color(c.text)
-            .children(self.title)
-            .children(self.description.map(|d| div().text_color(c.text_muted).child(d)))
+            .children(title)
+            .children(description.map(|d| div().text_color(c.text_muted).child(d)))
             .children(self.children)
             .when(has_footer, |d| {
                 d.child(
@@ -423,5 +535,106 @@ impl RenderOnce for ConfirmDialog {
                     go(window, cx);
                 }
             }))
+    }
+}
+
+/// A question asked in place, in the foot of a narrow panel (a file's discard in Changes): a
+/// warning mark and its title, what it comes to, then Cancel and the button that goes ahead, red
+/// unless [`InlineConfirm::calm`]. It sits on the raised surface over a line, in the place of what
+/// the foot had; Escape is its owner's, as the panel has the keyboard.
+#[derive(IntoElement)]
+pub struct InlineConfirm {
+    id: SharedString,
+    cancel_id: SharedString,
+    go_id: SharedString,
+    title: SharedString,
+    message: Option<SharedString>,
+    label: SharedString,
+    calm: bool,
+    on_cancel: Option<OnAnswer>,
+    on_confirm: Option<OnAnswer>,
+}
+
+impl InlineConfirm {
+    /// A confirm found by tests as `id`, its buttons as `confirm-cancel` and `confirm-go` unless
+    /// [`InlineConfirm::button_ids`] says otherwise.
+    pub fn new(id: impl Into<SharedString>, title: impl Into<SharedString>, confirm: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), cancel_id: "confirm-cancel".into(), go_id: "confirm-go".into(), title: title.into(), message: None, label: confirm.into(), calm: false, on_cancel: None, on_confirm: None }
+    }
+
+    /// What it comes to, under the question.
+    pub fn message(mut self, words: impl Into<SharedString>) -> Self {
+        let words: SharedString = words.into();
+        self.message = (!words.is_empty()).then_some(words);
+        self
+    }
+
+    /// What goes ahead can be undone: its button is the primary one, not red.
+    pub fn calm(mut self, calm: bool) -> Self {
+        self.calm = calm;
+        self
+    }
+
+    pub fn button_ids(mut self, cancel: impl Into<SharedString>, go: impl Into<SharedString>) -> Self {
+        self.cancel_id = cancel.into();
+        self.go_id = go.into();
+        self
+    }
+
+    pub fn on_cancel(mut self, cancel: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_cancel = Some(Rc::new(cancel));
+        self
+    }
+
+    pub fn on_confirm(mut self, go: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_confirm = Some(Rc::new(go));
+        self
+    }
+}
+
+impl RenderOnce for InlineConfirm {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = cx.theme().colors.clone();
+        let (cancel, go) = (self.on_cancel, self.on_confirm);
+        let go_button = Button::new(ElementId::Name(self.go_id), self.label).size(ButtonSize::Small);
+        let go_button = if self.calm { go_button.primary() } else { go_button.destructive() };
+        let selector = self.id.clone();
+        div()
+            .id(ElementId::Name(self.id))
+            .debug_selector(move || selector.to_string())
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(space::S2)
+            .p(space::S4)
+            .border_t_1()
+            .border_color(c.border)
+            .bg(c.elevated)
+            .text_color(c.text)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .child(crate::icon::Icon::new(IconName::Warning).size(crate::icon::IconSize::Nav).color(c.warning))
+                    .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).medium().child(self.title)),
+            )
+            .children(self.message.map(|words| div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(words)))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(space::S2)
+                    .child(Button::new(ElementId::Name(self.cancel_id), "Cancel").size(ButtonSize::Small).on_click(move |_: &ClickEvent, window, cx| {
+                        if let Some(cancel) = &cancel {
+                            cancel(window, cx);
+                        }
+                    }))
+                    .child(go_button.on_click(move |_: &ClickEvent, window, cx| {
+                        if let Some(go) = &go {
+                            go(window, cx);
+                        }
+                    })),
+            )
     }
 }

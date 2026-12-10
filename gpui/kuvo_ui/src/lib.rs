@@ -38,7 +38,7 @@ pub mod theme;
 #[cfg(test)]
 mod titles;
 
-pub use dialog::{ConfirmDialog, Modal, ModalWidth};
+pub use dialog::{ConfirmDialog, InlineConfirm, Modal, ModalWidth};
 pub use dropdown::{Dropdown, DropdownStyle};
 pub use picker::{PickerItem, PickerList};
 pub use popover::{Inset, PopoverCard, Raised};

@@ -2,7 +2,6 @@
 //! filters as chips to take off, and a line saying what narrows it), its items as rows in raised cards under each status, an item's page with its
 //! chips, and the sheets over them (a new item, an item rewritten, a label made, changed, removed).
 
-use kuvo_ui::Raised as _;
 use kuvo_ui::anchor::{Placement, Popover};
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{
@@ -792,7 +791,7 @@ impl QueueView {
 
     /// New Item and Edit Item, as a composer: a title line, a description under it, a new item's
     /// chips, and what's done with it at the foot (⌘↩).
-    fn item_sheet(&mut self, new: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn item_sheet(&mut self, new: bool, window: &Window, cx: &mut Context<Self>) -> kuvo_ui::Modal {
         let c = cx.theme().colors.clone();
         let saving = self.saving;
         let breadcrumb = "New item";
@@ -802,60 +801,51 @@ impl QueueView {
         let attaching = self.body_composer.read(cx).item_attaching();
         let suggestions = self.suggestions(window, cx);
         let extras = self.decorate_editor(new, !suggestions.is_empty(), false, cx);
-        div()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S1)
-                    .px(space::S4)
-                    .pt(space::S4)
-                    .pb(space::S5)
-                    .child(div().debug_selector(|| "sheet-title".into()).flex_1().text_ui(TypeSize::Small).text_color(c.text).child(breadcrumb))
-                    .child(Button::icon_only("sheet-size", if enlarged { IconName::CollapseEditor } else { IconName::ExpandEditor }, if enlarged { "Shrink editor" } else { "Enlarge editor" })
-                        .ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.act(Act::ToggleEditorSize, cx))))
-                    .child(Button::icon_only("sheet-close", IconName::Close, "Close").ghost().size(ButtonSize::Small).disabled(saving).on_click(cx.listener(|this, _, _, cx| this.close_sheet(cx)))),
-            )
-            .child(div().debug_selector(|| "sheet-title-field".into()).px(space::S5).pb(space::S2).child(self.title.clone()))
-            .child(div().debug_selector(|| "sheet-body-field".into()).px(space::S5).pt(space::S1).pb(space::S3).child(self.body_composer.clone()))
+        kuvo_ui::Modal::new(SharedString::from(format!("queue-sheet-{:?}", Sheet::New)))
+            .bars()
+            // (Its title is where the item goes, small: the item's own title is the field under it.)
+            .title_element(div().debug_selector(|| "sheet-title".into()).text_ui(TypeSize::Small).text_color(c.text).child(breadcrumb))
+            .header_end(Button::icon_only("sheet-size", if enlarged { IconName::CollapseEditor } else { IconName::ExpandEditor }, if enlarged { "Shrink editor" } else { "Enlarge editor" })
+                .ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.act(Act::ToggleEditorSize, cx))))
+            .close("sheet-close", cx.listener(|this, _, _, cx| this.close_sheet(cx)))
+            .close_off(saving)
+            .child(div().debug_selector(|| "sheet-title-field".into()).child(self.title.clone()))
+            .child(div().debug_selector(|| "sheet-body-field".into()).child(self.body_composer.clone()))
             .when(!suggestions.is_empty(), |d| d.child(self.suggestions_menu(suggestions, cx)))
-            .when(!extras.is_empty(), |d| d.child(div().id("edit-kept-files").mx(space::S5).mb(space::S3)
+            .when(!extras.is_empty(), |d| d.child(div().id("edit-kept-files")
                 .max_h(px(84.)).overflow_y_scroll().flex().flex_wrap().gap(space::S2).children(extras)))
-            .child(div().px(space::S4).pb(space::S3).child(chips))
+            .child(chips)
             // Why the box turned it down, in its words.
-            .children(self.sheet_error.clone().map(|error| div().px(space::S5).pb(space::S2).child(kuvo_ui::Notice::said("sheet-error", kuvo_ui::Tone::Error, error))))
-            .child(
+            .children(self.sheet_error.clone().map(|error| kuvo_ui::Notice::said("sheet-error", kuvo_ui::Tone::Error, error)))
+            .footer_start(
                 div()
                     .flex()
+                    .flex_1()
+                    .min_w_0()
                     .items_center()
                     .gap(space::S4)
-                    .px(space::S5)
-                    .py(space::S3)
                     .when(attaching, |d| d.child(Button::icon_only("sheet-attach", IconName::Paperclip, "Attach files")
                         .style(kuvo_ui::button::ButtonStyle::Secondary).pill().size(ButtonSize::Medium).disabled(saving)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.body_composer.update(cx, |composer, cx| composer.pick_files(cx));
                         }))))
                     // What it last made, while it stays open for the next.
-                    .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).children(self.created.clone().filter(|_| new).map(|made| div().debug_selector(|| "sheet-created".into()).child(made))))
-                    .when(new, |d| {
-                        d.child(Switch::new("create-more", create_more).label("Create more").on_change({
-                            let this = cx.entity().downgrade();
-                            move |on, _, cx| {
-                                this.update(cx, |this, cx| this.act(Act::CreateMore(on), cx)).ok();
-                            }
-                        }))
-                    })
-                    .child(div().debug_selector(|| "sheet-save".into()).child(Button::new("sheet-save", if new { "Create" } else { "Save" }).primary().pill().shortcut("⌘↵").loading(saving).on_click(cx.listener(|this, _, _, cx| this.save_sheet(cx))))),
+                    .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).children(self.created.clone().filter(|_| new).map(|made| div().debug_selector(|| "sheet-created".into()).child(made)))),
             )
-            .into_any_element()
+            .when(new, |d| {
+                d.button(Switch::new("create-more", create_more).label("Create more").on_change({
+                    let this = cx.entity().downgrade();
+                    move |on, _, cx| {
+                        this.update(cx, |this, cx| this.act(Act::CreateMore(on), cx)).ok();
+                    }
+                }))
+            })
+            .button(div().debug_selector(|| "sheet-save".into()).child(Button::new("sheet-save", if new { "Create" } else { "Save" }).primary().pill().shortcut("⌘↵").loading(saving).on_click(cx.listener(|this, _, _, cx| this.save_sheet(cx)))))
     }
 
     /// A label's sheet: its name and its colour (one of the view's `colors`; a new one's is the box's choice
     /// until one's picked), or, to remove it, what that does, asked first.
-    fn label_sheet(&mut self, sheet: &Sheet, cx: &mut Context<Self>) -> AnyElement {
+    fn label_sheet(&mut self, sheet: &Sheet, cx: &mut Context<Self>) -> kuvo_ui::Modal {
         let c = cx.theme().colors.clone();
         let saving = self.saving;
         let name_of = |id: &String| self.label(id).map(|label| label.name.clone()).unwrap_or_default();
@@ -920,38 +910,31 @@ impl QueueView {
                 .into_any_element()
         };
         let go = Button::new("sheet-save", save).loading(saving).on_click(cx.listener(|this, _, _, cx| this.save_sheet(cx)));
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::S3)
-            .p(space::S6)
-            .child(div().debug_selector(|| "sheet-title".into()).text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
+        kuvo_ui::Modal::new(SharedString::from(format!("queue-sheet-{sheet:?}")))
+            .title(title)
+            .title_selector("sheet-title")
             .child(body)
             // Why the box turned it down, in its words.
             .children(self.sheet_error.clone().map(|error| kuvo_ui::Notice::said("sheet-error", kuvo_ui::Tone::Error, error)))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(space::S2)
-                    .pt(space::S2)
-                    .child(Button::new("sheet-cancel", "Cancel").disabled(saving).on_click(cx.listener(|this, _, _, cx| this.close_sheet(cx))))
-                    .child(div().debug_selector(|| "sheet-save".into()).child(if danger { go.destructive() } else { go.primary() })),
-            )
-            .into_any_element()
+            .button(Button::new("sheet-cancel", "Cancel").disabled(saving).on_click(cx.listener(|this, _, _, cx| this.close_sheet(cx))))
+            .button(div().debug_selector(|| "sheet-save".into()).child(if danger { go.destructive() } else { go.primary() }))
     }
 
     fn sheet_content(&mut self, sheet: Sheet, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let editing = sheet == Sheet::New;
         let editor_width = if self.enlarged { f32::from(self.viewport.width) } else { 748. };
-        let (width, body) = match &sheet {
-            Sheet::New => (editor_width, self.item_sheet(true, window, cx)),
+        let (width, card) = match &sheet {
+            // (Never taller than its room, which is under the title bar compact and all but the
+            // margins enlarged; what it holds scrolls in it.)
+            Sheet::New => {
+                let room = if self.enlarged { px(80.) } else { px(crate::title_bar::HEIGHT + 44.) + space::S6 };
+                (editor_width, self.item_sheet(true, window, cx).max_h(self.viewport.height - room))
+            }
             Sheet::NewLabel | Sheet::EditLabel(_) | Sheet::RemoveLabel(_) | Sheet::DeleteNote { .. } => (400., self.label_sheet(&sheet, cx)),
         };
         // Return confirms a label's sheet from anywhere in it (a colour just picked, a removal asked).
         let enter_saves = matches!(sheet, Sheet::NewLabel | Sheet::EditLabel(_) | Sheet::RemoveLabel(_) | Sheet::DeleteNote { .. });
-        div()
-            .id(gpui::SharedString::from(format!("queue-sheet-{sheet:?}")))
+        let card = card
             .debug_selector(|| "queue-sheet".into())
             .occlude()
             .track_focus(&self.sheet_focus)
@@ -985,12 +968,8 @@ impl QueueView {
                 "enter" if event.keystroke.modifiers.secondary(cx) || enter_saves => this.save_sheet(cx),
                 _ => {}
             }))
-            .w(px(width))
-            .max_w_full()
-            .dialog_surface(cx)
-            .child(body)
-            .animate_in(Direction::FromTop, true)
-            .into_any_element()
+            .w_full();
+        div().id(gpui::SharedString::from(format!("queue-sheet-motion-{sheet:?}"))).w(px(width)).max_w_full().child(card).animate_in(Direction::FromTop, true).into_any_element()
     }
 }
 

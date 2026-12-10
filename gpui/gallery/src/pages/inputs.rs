@@ -27,6 +27,7 @@ pub struct Fields {
     pub search_bare: Entity<TextField>,
     pub search_dense: Entity<TextField>,
     pub picker: Entity<TextField>,
+    pub picker_inline: Entity<TextField>,
     pub modal_name: Entity<TextField>,
 }
 
@@ -67,6 +68,7 @@ impl Fields {
             search_bare: field(cx, "Search models…", "opus", |_, _| {}),
             search_dense: field(cx, "Filter files…", "", |_, _| {}),
             picker: field(cx, "", "bu", |_, _| {}),
+            picker_inline: field(cx, "Find an item", "", |_, _| {}),
             modal_name: field(cx, "Name", "Morning brief", |_, _| {}),
         }
     }
@@ -83,6 +85,7 @@ pub fn page(fields: &Fields, _window: &mut Window, cx: &mut Context<Gallery>) ->
             section("Segmented control: default, small, icons, counts, full width, one off, all off", segmented(cx), cx),
             section("Option cards: a radio, picked, picked and destructive, off with why, checks, compact, and rows in a list", options(cx), cx),
             section("Picker list: choices with a highlight, a heading, a check and numbers; nothing matching; reading; couldn’t read", pickers(fields, cx), cx),
+            section("Picker list: a line under a choice and a control at its end; in a dialog (inline)", more_pickers(fields, cx), cx),
             section("Modal with bars: title bar with close, a body that scrolls, a footer bar", modal(fields, cx), cx),
         ],
         cx,
@@ -263,6 +266,36 @@ fn pickers(f: &Fields, cx: &App) -> impl IntoElement {
             labelled("Reading", picker(PickerList::new("in-picker-loading").loading("Reading labels…")), cx),
             labelled("Couldn’t read", picker(PickerList::new("in-picker-failed").failed("Couldn’t read the labels: the Mini is offline.")), cx),
         ]))
+}
+
+fn more_pickers(f: &Fields, cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let star = |on: bool| Button::icon_only(if on { "in-pick-star-on" } else { "in-pick-star" }, if on { IconName::StarFilled } else { IconName::Star }, "Favourite").ghost().size(ButtonSize::Small);
+    let lines = vec![
+        PickerItem::new("in-pick-session", "Fix the sign-up form").leading_icon(IconName::Message).detail("Session").line("…the email was taken when the invitation…").on_click(|_, _, _| {}),
+        PickerItem::new("in-pick-opus", "Claude Opus 5.5").leading_icon(IconName::Sparkle).checked(true).trailing(star(true)).on_click(|_, _, _| {}),
+        PickerItem::new("in-pick-sonnet", "Claude Sonnet 5.5").leading_icon(IconName::Sparkle).trailing(star(false)).on_click(|_, _, _| {}),
+        PickerItem::new("in-pick-account", "Work account").leading_icon(IconName::Globe).line("sam@example.com").trailing(kuvo_ui::Icon::new(IconName::ChevronRight).color(c.text_muted)).on_click(|_, _, _| {}),
+    ];
+    let inline = vec![
+        PickerItem::new("in-pick-231", "#231 Dark mode for the settings page").on_click(|_, _, _| {}),
+        PickerItem::new("in-pick-234", "#234 Sign-up form wipes on a taken email").on_click(|_, _, _| {}),
+        PickerItem::new("in-pick-243", "#243 Wake-ups list the computer they run on").on_click(|_, _, _| {}),
+    ];
+    row(vec![
+        labelled("A line under, a control at the end", own(PickerList::new("in-picker-lines").w(px(320.)).items(lines).highlighted(Some(1))), cx),
+        labelled(
+            "Inline, in a dialog",
+            own(
+                Modal::new("in-picker-dialog")
+                    .w(px(420.))
+                    .title("Link Item")
+                    .close("in-picker-dialog-x", |_, _, _| {})
+                    .child(PickerList::new("in-picker-inline").inline().max_height(px(200.)).search(SearchField::new("in-picker-inline-search", &f.picker_inline)).items(inline)),
+            ),
+            cx,
+        ),
+    ])
 }
 
 fn modal(f: &Fields, cx: &App) -> impl IntoElement {

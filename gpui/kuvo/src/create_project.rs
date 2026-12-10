@@ -6,7 +6,6 @@
 //! its box's folder listing (`kuvo/folders`). Create asks that computer's box to keep it
 //! (`PUT kuvo/projects`): the first folder its `directory`, the others its `folders`.
 
-use kuvo_ui::Raised as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
@@ -479,9 +478,8 @@ impl Render for CreateProject {
                     .into_any_element()
             }
         };
-        let card = div()
-            .id("create-project")
-            .debug_selector(|| "create-project".into())
+        let card = kuvo_ui::Modal::new("create-project")
+            .bars()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
@@ -489,20 +487,9 @@ impl Render for CreateProject {
                 }
             }))
             .w(px(520.))
-            .max_w_full()
-            .p(space::S6)
-            .flex()
-            .flex_col()
-            .gap(space::S4)
-            .dialog_surface(cx)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().text_ui(TypeSize::Title).medium().text_color(c.text).child("Create project"))
-                    .child(Button::icon_only("create-project-close", IconName::Close, "Close").ghost().size(ButtonSize::Small).on_click(cx.listener(|_, _, _, cx| cx.emit(CreateProjectEvent::Cancelled)))),
-            )
+            .max_h(window.viewport_size().height - px(96.))
+            .title("Create Project")
+            .close("create-project-close", cx.listener(|_, _, _, cx| cx.emit(CreateProjectEvent::Cancelled)))
             .child(kuvo_ui::TextInput::new(&self.name).selector("create-project-name").icon(IconName::Folder, cx))
             .child(
                 div()
@@ -513,18 +500,11 @@ impl Render for CreateProject {
                     .child(div().debug_selector(|| "create-project-folders".into()).rounded(radius::NAV).border_1().border_color(c.border).bg(c.surface).overflow_hidden().child(source)),
             )
             .children(self.refused.clone().map(|refused| kuvo_ui::Notice::said("create-project-refused", kuvo_ui::Tone::Error, refused)))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(space::S2)
-                    .pt(space::S2)
-                    .child(Button::new("create-project-cancel", "Cancel").ghost().on_click(cx.listener(|_, _, _, cx| cx.emit(CreateProjectEvent::Cancelled))))
-                    .child(
-                        div().debug_selector(|| "create-project-create".into()).child(
-                            Button::new("create-project-create", "Create project").primary().disabled(!ready).loading(self.creating).on_click(cx.listener(|this, _, _, cx| this.create(cx))),
-                        ),
-                    ),
+            .button(Button::new("create-project-cancel", "Cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(CreateProjectEvent::Cancelled))))
+            .button(
+                div().debug_selector(|| "create-project-create".into()).child(
+                    Button::new("create-project-create", "Create Project").primary().disabled(!ready).loading(self.creating).on_click(cx.listener(|this, _, _, cx| this.create(cx))),
+                ),
             );
         crate::overlay::sheet("create-project-backdrop", div().id("create-project-motion").occlude().child(card).animate_in(Direction::FromTop, true), crate::overlay::closing(cx, |_: &mut Self, _, cx| cx.emit(CreateProjectEvent::Cancelled)), cx)
     }

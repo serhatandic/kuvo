@@ -8,7 +8,6 @@
 //! Vault checks. Adding a key opens an inline modal sheet over the page and returns to
 //! the same place; pressing Open goes straight to the bot's chat.
 
-use kuvo_ui::Raised as _;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -365,8 +364,8 @@ impl Render for AddKeySheet {
             desc = desc.child("will be able to read it.");
         }
 
-        let card = div()
-            .id("add-key-card")
+        let title = format!("Add {}", self.key_name);
+        let card = kuvo_ui::Modal::new("add-key-card")
             .debug_selector(|| "add-key-modal".into())
             .occlude()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -383,25 +382,10 @@ impl Render for AddKeySheet {
                     _ => {}
                 }
             }))
-            .w(px(440.))
-            .max_w_full()
-            .p(space::S6)
-            .dialog_surface(cx)
-            .flex()
-            .flex_col()
-            .gap(px(14.))
-            .child(
-                div()
-                    .debug_selector({
-                        let name = self.key_name.clone();
-                        move || format!("add-key-title-{name}")
-                    })
-                    .text_ui(TypeSize::Body)
-                    .medium()
-                    .text_color(c.text)
-                    .child(format!("Add {}", self.key_name)),
-            )
-            .child(desc)
+            .width(kuvo_ui::ModalWidth::Medium)
+            .title(title)
+            .title_selector(format!("add-key-title-{}", self.key_name))
+            .description_element(desc)
             .child(
                 div()
                     .flex()
@@ -418,24 +402,8 @@ impl Render for AddKeySheet {
                     ),
             )
             .children(self.problem.clone().map(|why| kuvo_ui::Notice::said("add-key-problem", kuvo_ui::Tone::Error, why)))
-            .child(
-                div()
-                    .pt(space::S1_5)
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(space::S2)
-                    .child(
-                        div()
-                            .debug_selector(|| "add-key-cancel".into())
-                            .child(Button::new("add-key-cancel", "Cancel").disabled(self.saving).on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "add-key-save".into())
-                            .child(Button::new("add-key-save", "Save Key").primary().disabled(empty || self.saving).loading(self.saving).on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
-                    ),
-            );
+            .button(div().debug_selector(|| "add-key-cancel".into()).child(Button::new("add-key-cancel", "Cancel").disabled(self.saving).on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))))
+            .button(div().debug_selector(|| "add-key-save".into()).child(Button::new("add-key-save", "Save Key").primary().disabled(empty || self.saving).loading(self.saving).on_click(cx.listener(|this, _, _, cx| this.save(cx)))));
 
         crate::overlay::sheet(
             "add-key-scrim",

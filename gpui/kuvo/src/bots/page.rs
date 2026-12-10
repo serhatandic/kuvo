@@ -1,6 +1,5 @@
 //! Draw the bot profile, its settings and sessions, New Bot, and the pickers and confirmation sheets.
 
-use kuvo_ui::Raised as _;
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Focusable as _, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
@@ -569,7 +568,7 @@ impl BotsView {
         let (subject_id, name) = self.subject().map(|(id, name, _)| (id, name)).unwrap_or_default();
         let (title, width, body, save, danger) = match &sheet {
             Sheet::Personality(_) => (
-                "Edit personality".into(),
+                "Edit Personality".into(),
                 480.,
                 div().flex().flex_col().gap(space::S2)
                     .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Name"))
@@ -581,7 +580,7 @@ impl BotsView {
                 Some("Save"),
                 false,
             ),
-            Sheet::Look { look } => (format!("{name}’s avatar"), 440., self.look_picker(look, cx), Some("Save"), false),
+            Sheet::Look { look } => (format!("{name}’s Avatar"), 440., self.look_picker(look, cx), Some("Save"), false),
             Sheet::Delete => (
                 format!("Delete {name}?"),
                 440.,
@@ -615,8 +614,7 @@ impl BotsView {
             if danger { button.destructive() } else { button.primary() }
         });
         let enter_saves = matches!(sheet, Sheet::Look { .. });
-        div()
-            .id(SharedString::from(format!("bot-sheet-{:?}-{subject_id}", std::mem::discriminant(&sheet))))
+        let card = kuvo_ui::Modal::new(SharedString::from(format!("bot-sheet-card-{:?}-{subject_id}", std::mem::discriminant(&sheet))))
             .debug_selector(|| "bot-sheet".into())
             .occlude()
             .track_focus(&self.sheet_focus)
@@ -634,25 +632,21 @@ impl BotsView {
                 _ => {}
             }))
             .w_full()
+            .max_h_full()
+            .title(title)
+            .title_selector("sheet-title")
+            .child(body)
+            .children(self.edit_error.clone().map(|error| kuvo_ui::Notice::said("sheet-error", kuvo_ui::Tone::Error, error)))
+            .button(Button::new("sheet-cancel", "Cancel").disabled(saving).on_click(cx.listener(|this, _, _, cx| this.close_editor(cx))))
+            .when_some(go, |d, go| d.button(go));
+        div()
+            .id(SharedString::from(format!("bot-sheet-{:?}-{subject_id}", std::mem::discriminant(&sheet))))
+            .w_full()
             .max_w(px(width))
             .max_h_full()
             .flex()
             .flex_col()
-            .gap(space::S3)
-            .p(space::S6)
-            .dialog_surface(cx)
-            .child(div().debug_selector(|| "sheet-title".into()).text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
-            .child(body)
-            .children(self.edit_error.clone().map(|error| kuvo_ui::Notice::said("sheet-error", kuvo_ui::Tone::Error, error)))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(space::S2)
-                    .pt(space::S2)
-                    .child(Button::new("sheet-cancel", "Cancel").disabled(saving).on_click(cx.listener(|this, _, _, cx| this.close_editor(cx))))
-                    .children(go),
-            )
+            .child(card)
             .animate_in(Direction::FromTop, true)
             .into_any_element()
     }

@@ -411,14 +411,16 @@ impl ComputersView {
             window.focus(&self.sheet_focus, cx);
         }
         let card = match &sheet {
-            Sheet::Lead { picked } => self.lead_sheet(picked.clone(), cx),
-            Sheet::Remove { key, wipe } => self.remove_sheet(key, *wipe, cx),
-            Sheet::RemoveLast { key } => self.remove_last_sheet(key, cx),
-            Sheet::RemoveKuvo { view, .. } => div().child(view.clone()).id("computers-sheet-card"),
-            Sheet::UnlinkAway { key } => self.unlink_away_sheet(key, cx),
+            Sheet::Lead { picked } => self.lead_sheet(picked.clone(), cx).into_any_element(),
+            Sheet::Remove { key, wipe } => self.remove_sheet(key, *wipe, cx).into_any_element(),
+            Sheet::RemoveLast { key } => self.remove_last_sheet(key, cx).into_any_element(),
+            Sheet::RemoveKuvo { view, .. } => view.clone().into_any_element(),
+            Sheet::UnlinkAway { key } => self.unlink_away_sheet(key, cx).into_any_element(),
         };
-        let card = card
+        let card = div()
             .id("computers-sheet")
+            .max_w_full()
+            .child(card)
             .debug_selector(|| "computers-sheet".into())
             .track_focus(&self.sheet_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
@@ -440,8 +442,9 @@ impl ComputersView {
         self.sheet_busy.is_none() && !matches!(&self.sheet, Some(Sheet::RemoveKuvo { view, .. }) if view.read(cx).at_work())
     }
 
-    fn sheet_frame(&self, width: f32, cx: &Context<Self>) -> gpui::Div {
-        sheet_parts::frame(width, cx)
+    /// A sheet's dialog: its title (and the words under it), what it holds, its buttons.
+    fn sheet_frame(&self, width: f32, title: String, words: String) -> kuvo_ui::Modal {
+        sheet_parts::frame(width).title(title).title_selector("sheet-title").description(words)
     }
 
     /// What the box refused in a sheet, in its words.
@@ -450,27 +453,17 @@ impl ComputersView {
     }
 
     /// Cancel, and the sheet's button.
-    fn sheet_foot(&self, label: String, danger: bool, ready: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn sheet_foot(&self, modal: kuvo_ui::Modal, label: String, danger: bool, ready: bool, cx: &mut Context<Self>) -> kuvo_ui::Modal {
         let busy = self.sheet_busy.is_some();
         let go = Button::new("computers-sheet-go", label).disabled(!ready || busy).loading(busy).on_click(cx.listener(|this, _, _, cx| this.go(cx)));
         let go = if danger { go.destructive() } else { go.primary() };
-        div()
-            .pt(space::S1)
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(space::S2)
-            .child(div().debug_selector(|| "computers-sheet-cancel".into()).child(Button::new("computers-sheet-cancel", "Cancel").disabled(busy).on_click(cx.listener(|this, _, _, cx| this.close_sheet(cx)))))
-            .child(div().debug_selector(|| "computers-sheet-go".into()).child(go))
-            .into_any_element()
-    }
-
-    fn heading(title: String, words: String, cx: &Context<Self>) -> AnyElement {
-        sheet_parts::heading(title, words, cx)
+        modal
+            .button(div().debug_selector(|| "computers-sheet-cancel".into()).child(Button::new("computers-sheet-cancel", "Cancel").disabled(busy).on_click(cx.listener(|this, _, _, cx| this.close_sheet(cx)))))
+            .button(div().debug_selector(|| "computers-sheet-go".into()).child(go))
     }
 
     /// Change Main Computer: your computers that can be, one picked.
-    fn lead_sheet(&self, picked: Option<String>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn lead_sheet(&self, picked: Option<String>, cx: &mut Context<Self>) -> kuvo_ui::Modal {
         let main = self.led().and_then(|setup| setup.primary_key().map(str::to_owned)).map(|key| self.setup_name(&key)).unwrap_or_default();
         let candidates = self.candidates();
         let count = candidates.len();
@@ -489,17 +482,15 @@ impl ComputersView {
                 }))
         });
         let words = format!("Hand over device approvals, membership, and release coordination from {main} to another connected computer.");
-        self.sheet_frame(500., cx)
-            .child(Self::heading("Change main computer".into(), words, cx))
+        let sheet = self.sheet_frame(500., "Change Main Computer".into(), words)
             .child(kuvo_ui::option_list(cx).children(rows))
-            .children(self.sheet_problem_view(cx))
-            .child(self.sheet_foot("Hand Over Main Computer".into(), false, picked.is_some(), cx))
-            .id("computers-sheet-card")
+            .children(self.sheet_problem_view(cx));
+        self.sheet_foot(sheet, "Hand Over Main Computer".into(), false, picked.is_some(), cx)
     }
 
     /// Remove another computer whose Kuvo doesn't describe its removal: unlink it, or unlink and
     /// wipe it (one that's away has its own sheet: it's unlinked, never wiped later).
-    fn remove_sheet(&self, key: &str, wipe: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn remove_sheet(&self, key: &str, wipe: bool, cx: &mut Context<Self>) -> kuvo_ui::Modal {
         let c = cx.theme().colors.clone();
         let computer = self.listed(key);
         let name = computer.as_ref().map(|computer| computer.name.clone()).unwrap_or_default();
@@ -534,46 +525,28 @@ impl ComputersView {
         let unlink = removals.unlinks().then(|| option("remove-unlink", !wipe, false, "Unlink", format!("{name} leaves your setup. Its sessions and bots stay on it as its own standalone setup."), false, cx));
         let wiping = removals.wipes().then(|| option("remove-wipe", wipe, true, "Unlink + wipe", format!("Removes {name} from your setup now, then erases Kuvo there."), true, cx));
         let label = if wipe { "Unlink & Wipe" } else { "Unlink" };
-        self.sheet_frame(540., cx)
-            .child(Self::heading(format!("Remove {name}"), String::new(), cx))
+        let sheet = self.sheet_frame(540., format!("Remove {name}"), String::new())
             .children(hand_over)
             .child(div().flex().flex_col().gap(space::S2).children(unlink).children(wiping))
-            .children(self.sheet_problem_view(cx))
-            .child(self.sheet_foot(label.into(), true, true, cx))
-            .id("computers-sheet-card")
+            .children(self.sheet_problem_view(cx));
+        self.sheet_foot(sheet, label.into(), true, true, cx)
     }
 
     /// Remove the last computer: it's wiped, and your setup ends.
-    fn remove_last_sheet(&self, key: &str, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn remove_last_sheet(&self, key: &str, cx: &mut Context<Self>) -> kuvo_ui::Modal {
         let c = cx.theme().colors.clone();
         let name = self.setup_name(key);
-        self.sheet_frame(520., cx)
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(space::S3)
-                    .child(div().size(px(36.)).flex_none().rounded(radius::NAV).bg(c.danger.opacity(0.12)).flex().items_center().justify_center().child(Icon::new(IconName::Warning).size(IconSize::Medium).color(c.danger)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(space::S1)
-                            .child(div().debug_selector(|| "sheet-title".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child("Remove your last computer?"))
-                            .child(div().text_ui(TypeSize::Body).text_color(c.text_muted).child(format!("{name} is the only computer in your setup. Removing the last computer wipes Kuvo on this computer and ends your setup — Unlink alone isn’t available."))),
-                    ),
-            )
+        let sheet = self
+            .sheet_frame(520., "Remove your last computer?".into(), format!("{name} is the only computer in your setup. Removing the last computer wipes Kuvo on this computer and ends your setup — Unlink alone isn’t available."))
+            .head(sheet_parts::tile(IconName::Warning, c.danger))
             .child(div().text_ui(TypeSize::Small).text_color(c.text_faint).child("After wiping, Kuvo will offer to reinstall cleanly on this computer."))
-            .children(self.sheet_problem_view(cx))
-            .child(self.sheet_foot("Wipe This Computer".into(), true, true, cx))
-            .id("computers-sheet-card")
+            .children(self.sheet_problem_view(cx));
+        self.sheet_foot(sheet, "Wipe This Computer".into(), true, true, cx)
     }
 
     /// A computer that's away: unlinked from your setup now, its trust revoked, its files left
     /// alone; it's never left a wipe to do later. In its lister's words (an older one gave none).
-    fn unlink_away_sheet(&self, key: &str, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn unlink_away_sheet(&self, key: &str, cx: &mut Context<Self>) -> kuvo_ui::Modal {
         let c = cx.theme().colors.clone();
         let name = self.setup_name(key);
         let words = self.removals(key).and_then(|removals| removals.away).unwrap_or_else(|| kuvo_box::areas::AwayRemoval {
@@ -582,13 +555,11 @@ impl ComputersView {
             note: format!("Once {name} is back online, remove Kuvo from it here to delete its files."),
             button: format!("Unlink {name} Now"),
         });
-        self.sheet_frame(560., cx)
-            .child(Self::heading(words.title.clone(), String::new(), cx))
+        let sheet = self.sheet_frame(560., words.title.clone(), String::new())
             .child(sheet_parts::callout("unlink-away-now", IconName::Info, c.text_muted, div().child(words.line.clone()).into_any_element(), cx))
             .child(div().debug_selector(|| "unlink-away-files".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(words.note.clone()))
-            .children(self.sheet_problem_view(cx))
-            .child(self.sheet_foot(words.button.clone(), true, true, cx))
-            .id("computers-sheet-card")
+            .children(self.sheet_problem_view(cx));
+        self.sheet_foot(sheet, words.button.clone(), true, true, cx)
     }
 
     // MARK: Drawing on the page
