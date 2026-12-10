@@ -113,7 +113,7 @@ pub fn whats_new(help: &Help, focus: &FocusHandle, cx: &mut Context<Workspace>) 
                                         .items_center()
                                         .gap(space::S2)
                                         .child(div().text_role(TextRole::PaneTitle).text_color(c.text).child("What’s New"))
-                                        .child(version_pill(&help.news.version, cx)),
+                                        .child(version_pill(&help.news.version)),
                                 )
                                 .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child("Highlights in this release")),
                         ),
@@ -205,18 +205,6 @@ fn tile(content: gpui::Div, cx: &App) -> gpui::Div {
         .justify_center()
 }
 
-fn version_pill(version: &str, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    div()
-        .px(space::S2)
-        .py(space::S0_5)
-        .rounded(radius::PILL)
-        .bg(c.sunken)
-        .border_1()
-        .border_color(c.border)
-        .text_ui(TypeSize::Caption)
-        .medium()
-        .text_color(c.text_muted)
-        .child(SharedString::from(version.to_owned()))
-        .into_any_element()
+fn version_pill(version: &str) -> AnyElement {
+    kuvo_ui::Chip::new("help-version", version.to_owned()).pill().quiet().strong().into_any_element()
 }

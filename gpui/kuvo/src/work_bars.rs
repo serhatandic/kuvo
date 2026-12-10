@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
     Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, WeakEntity,
-    Window, div, prelude::FluentBuilder as _, px, relative,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::areas::Look;
 use kuvo_box::artifacts::{Artifact, Outputs, Version};
@@ -1922,9 +1922,7 @@ impl ActivityCard {
             .child(
                 div().absolute().top_0().bottom_0().right(px(4.)).flex().items_center()
                     .invisible().group_hover(group, |d| d.visible()).when(collapsed, |d| d.visible()).child(
-                    Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
-                        .size(IconSize::XSmall)
-                        .color(c.text_faint),
+                    kuvo_ui::Disclosure::new(!collapsed),
                 ),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1960,7 +1958,7 @@ impl ActivityCard {
         let c = cx.theme().colors.clone();
         let selector = format!("activity-output-{}", artifact.id);
         let clicked = artifact.clone();
-        let mut row = TextRow::truncated(selector.clone(), middle_trim(&artifact.name, 34))
+        let mut row = TextRow::truncated(selector.clone(), kuvo_ui::middle_cut(&artifact.name, 34))
             .debug_selector(selector)
             .leading(slot(Icon::new(output_icon(artifact)).size(IconSize::Nav).color(c.icon)))
             .trailing(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(ext_tag(&artifact.name)));
@@ -2881,24 +2879,14 @@ fn context_bar(context: &ContextSize, cx: &App) -> Option<AnyElement> {
     // (From 0: nothing used yet draws no sliver.)
     let fill = if context.used == 0 { 0. } else { (context.used as f32 / window).clamp(0.015, 1.) };
     let tick = context.summarize_at.map(|at| at as f32 / window).filter(|tick| *tick > 0. && *tick < 1.);
-    Some(div()
-        .debug_selector(|| "activity-context-bar".into())
-        .relative()
-        .w_full()
-        .h(px(3.))
-        .rounded(radius::PILL)
-        .bg(c.text.opacity(0.1))
-        .child(div().h_full().w(relative(fill)).rounded(radius::PILL).bg(if near { c.warning } else { c.text_muted }))
-        .children(tick.map(|tick| div()
-            .debug_selector(|| "activity-context-tick".into())
-            .absolute()
-            .top(px(-3.))
-            .left(relative(tick))
-            .w(px(1.))
-            .h(px(9.))
-            .rounded(px(1.))
-            .bg(if near { c.warning } else { c.border_strong })))
-        .into_any_element())
+    Some(
+        kuvo_ui::Meter::new(fill)
+            .selector("activity-context-bar")
+            .thin()
+            .color(if near { c.warning } else { c.text_muted })
+            .tick(tick, if near { c.warning } else { c.border_strong })
+            .into_any_element(),
+    )
 }
 
 /// A row's icon in a slot as wide as an agent's mark with its ring, so every row's name starts
@@ -3085,19 +3073,6 @@ fn ext_tag(name: &str) -> String {
         .unwrap_or_else(|| "FILE".into())
 }
 
-/// Middle-truncates long filenames so distinguishing suffixes stay visible.
-fn middle_trim(name: &str, max_chars: usize) -> String {
-    let chars: Vec<char> = name.chars().collect();
-    if chars.len() <= max_chars || max_chars < 10 {
-        return name.to_owned();
-    }
-    let tail = (max_chars / 3).clamp(4, 11);
-    let head = max_chars.saturating_sub(tail + 1);
-    let start: String = chars[..head].iter().collect();
-    let end: String = chars[chars.len() - tail..].iter().collect();
-    format!("{start}…{end}")
-}
-
 const CAPTION_LIMIT: usize = 15;
 
 fn is_caption_sep(ch: char) -> bool {
@@ -3216,7 +3191,7 @@ fn compact_stem(stem: &str, limit: usize) -> String {
     let tokens: Vec<&str> = stem.split(|c| matches!(c, '-' | '_' | ' ')).filter(|t| !t.is_empty()).collect();
     match tokens.as_slice() {
         [first, .., last] if tokens.len() >= 2 => join_pair(first, last, limit),
-        _ => middle_trim(stem, limit),
+        _ => kuvo_ui::middle_cut(stem, limit),
     }
 }
 
@@ -3278,7 +3253,7 @@ fn strip_captions(names: &[&str]) -> Vec<String> {
                         if diff.chars().count() <= CAPTION_LIMIT {
                             diff.to_owned()
                         } else {
-                            middle_trim(diff, CAPTION_LIMIT)
+                            kuvo_ui::middle_cut(diff, CAPTION_LIMIT)
                         }
                     }
                     _ => String::new(),
@@ -3299,7 +3274,7 @@ fn strip_captions(names: &[&str]) -> Vec<String> {
                 captions[idx] = if name.chars().count() <= CAPTION_LIMIT {
                     name.to_owned()
                 } else {
-                    middle_trim(name, CAPTION_LIMIT)
+                    kuvo_ui::middle_cut(name, CAPTION_LIMIT)
                 };
             }
         }

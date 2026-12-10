@@ -694,7 +694,7 @@ impl VaultSheet {
         let muted = |words: String| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words).into_any_element();
         match &self.step {
             Step::Choose { problem } => {
-                let chips = WORKS_WITH.iter().map(|app| div().px(space::S2).py(px(3.)).rounded(radius::PILL).border_1().border_color(c.border).bg(c.card).text_ui(TypeSize::Small).text_color(c.text_muted).child(*app));
+                let chips = WORKS_WITH.iter().map(|app| kuvo_ui::Chip::new(SharedString::from(format!("vault-works-with-{app}")), *app).pill().quiet());
                 let drop = div()
                     .id("vault-import-drop")
                     .debug_selector(|| "vault-import-drop".into())
@@ -820,7 +820,7 @@ impl VaultSheet {
                         .debug_selector(|| "vault-import-failed".into())
                         .flex().items_center().gap(space::S1).cursor_pointer()
                         .text_ui(TypeSize::Body).text_color(c.warning_text)
-                        .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Indicator).color(c.warning_text))
+                        .child(kuvo_ui::Disclosure::new(open).color(c.warning_text))
                         .child(format!("{} couldn’t be added", plural(failed.len() as u64, "item", "items")))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Step::Imported(imported) = &mut this.step { imported.open = !imported.open; }

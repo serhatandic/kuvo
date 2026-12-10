@@ -1,0 +1,174 @@
+//! Path lines: a folder or a file's place on one line, cut in its middle where it's long, and the
+//! one rule every cut name and path in the app follows.
+
+use gpui::{App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled, Window, div};
+
+use crate::theme::{ActiveTheme, StyledType, TypeSize};
+
+/// `text` in at most `most` characters, cut in its middle with … where it's longer.
+///
+/// A path (with `/`, or `\` on Windows) is cut at its folders' edges: its first folders and its
+/// last ones, with … between, and its own name always whole. A name keeps its start and its end:
+/// the end keeps the extension and the three characters before it, and at least a third of what's
+/// shown, so names that differ only near their end stay apart ("Pasted….46.png").
+pub fn middle_cut(text: &str, most: usize) -> String {
+    let path = text.contains('/') || text.contains('\\');
+    if path { cut_path(text, most) } else { cut_name(text, most) }
+}
+
+fn cut_name(name: &str, most: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    // (Under ten characters there's no room for both ends to say anything.)
+    if chars.len() <= most || most < 10 {
+        return name.to_owned();
+    }
+    let extension = name.rfind('.').filter(|at| *at > 0).map(|at| name[at..].chars().count()).filter(|len| *len <= 6).unwrap_or(0);
+    let tail = (most / 3).clamp(4, 11).max(if extension > 0 { extension + 3 } else { 0 }).min(most - 4);
+    let head = most - tail - 1;
+    let start: String = chars[..head].iter().collect();
+    let end: String = chars[chars.len() - tail..].iter().collect();
+    format!("{start}…{end}")
+}
+
+fn cut_path(path: &str, most: usize) -> String {
+    // (A Windows computer's folders are parted by `\`.)
+    let sep = if path.contains('\\') && !path.contains('/') { "\\" } else { "/" };
+    let parts: Vec<&str> = path.split(sep).collect();
+    if path.chars().count() <= most || parts.len() < 3 {
+        return path.to_owned();
+    }
+    let shown = |head: usize, tail: usize| format!("{}{sep}…{sep}{}", parts[..head].join(sep), parts[parts.len() - tail..].join(sep));
+    let (mut head, mut tail) = (1, 1);
+    // (An absolute path's first part is empty: its first folder comes with it.)
+    if parts[0].is_empty() && parts.len() > 3 && shown(2, 1).chars().count() <= most {
+        head = 2;
+    }
+    let mut grow_tail = true;
+    loop {
+        let (next_head, next_tail) = if grow_tail { (head, tail + 1) } else { (head + 1, tail) };
+        let fits = next_head + next_tail < parts.len() && shown(next_head, next_tail).chars().count() <= most;
+        if fits {
+            (head, tail) = (next_head, next_tail);
+        } else {
+            let (other_head, other_tail) = if grow_tail { (head + 1, tail) } else { (head, tail + 1) };
+            if other_head + other_tail >= parts.len() || shown(other_head, other_tail).chars().count() > most {
+                break;
+            }
+            (head, tail) = (other_head, other_tail);
+        }
+        grow_tail = !grow_tail;
+    }
+    let cut = shown(head, tail);
+    if cut.chars().count() < path.chars().count() { cut } else { path.to_owned() }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Look {
+    /// A quiet caption under or beside a name.
+    #[default]
+    Quiet,
+    /// Fainter still, beside a file's name in a list.
+    Faint,
+    /// The place itself as a heading (a folder picker's current folder).
+    Strong,
+}
+
+/// A path on one line: cut in its middle by [`middle_cut`] to `most` characters (48 unless said),
+/// and truncated at its end should it still not fit its room.
+#[derive(IntoElement)]
+pub struct PathLine {
+    path: SharedString,
+    most: usize,
+    look: Look,
+    color: Option<Hsla>,
+    hover: Option<(SharedString, Hsla)>,
+    selector: Option<SharedString>,
+}
+
+impl PathLine {
+    pub fn new(path: impl Into<SharedString>) -> Self {
+        Self { path: path.into(), most: 48, look: Look::Quiet, color: None, hover: None, selector: None }
+    }
+
+    /// The most characters shown.
+    pub fn most(mut self, most: usize) -> Self {
+        self.most = most;
+        self
+    }
+
+    pub fn faint(mut self) -> Self {
+        self.look = Look::Faint;
+        self
+    }
+
+    pub fn strong(mut self) -> Self {
+        self.look = Look::Strong;
+        self
+    }
+
+    /// Words in a colour the screen picks from the theme (a card's own text colour).
+    pub fn color(mut self, color: Hsla) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    /// Its words in `color` while the pointer is over the row `group` names.
+    pub fn group_hover(mut self, group: impl Into<SharedString>, color: Hsla) -> Self {
+        self.hover = Some((group.into(), color));
+        self
+    }
+
+    pub fn selector(mut self, selector: impl Into<SharedString>) -> Self {
+        self.selector = Some(selector.into());
+        self
+    }
+}
+
+impl RenderOnce for PathLine {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = &cx.theme().colors;
+        let (size, color) = match self.look {
+            Look::Quiet => (TypeSize::Caption, c.text_muted),
+            Look::Faint => (TypeSize::Caption, c.text_faint),
+            Look::Strong => (TypeSize::Small, c.text),
+        };
+        let mut line = div().min_w_0().truncate().text_ui(size).text_color(self.color.unwrap_or(color));
+        if self.look == Look::Strong {
+            line = line.medium();
+        }
+        if let Some((group, color)) = self.hover {
+            line = line.group_hover(group, move |s| s.text_color(color));
+        }
+        if let Some(selector) = self.selector {
+            line = line.debug_selector(move || selector.to_string());
+        }
+        line.child(middle_cut(&self.path, self.most))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::middle_cut;
+
+    #[test]
+    fn a_long_folder_is_cut_in_its_middle_at_its_folders_edges() {
+        let folder = "/private/var/folders/x7/k2m9q4h81n_5d0rlw3c6tj8g0000gn/T/run.kuvo.code/agents/mc4-work";
+        assert_eq!(middle_cut(folder, 48), "/private/var/…/T/run.kuvo.code/agents/mc4-work");
+        assert_eq!(middle_cut("/Users/sam/Projects/website", 48), "/Users/sam/Projects/website");
+        assert_eq!(middle_cut("/a/very-long-folder-name-that-is-its-own-name-and-more", 20), "/a/very-long-folder-name-that-is-its-own-name-and-more");
+        assert_eq!(middle_cut(r"C:\Users\sam\AppData\Local\Temp\run.kuvo.code\agents\mc4-work", 40), r"C:\Users\…\run.kuvo.code\agents\mc4-work");
+    }
+
+    #[test]
+    fn a_long_name_keeps_its_start_and_its_ending() {
+        // (A tile's name: its extension and the characters before it stay.)
+        assert_eq!(middle_cut("Pasted Image 2026-11-30 at 15.02.46.png", 14), "Pasted….46.png");
+        assert_eq!(middle_cut("crash-1130.log", 14), "crash-1130.log");
+        assert_eq!(middle_cut("short.png", 14), "short.png");
+        // (A work bar's file: a third of what's shown, up to eleven, is its end.)
+        assert_eq!(middle_cut("quarterly-report-final-draft-version-7.md", 34), "quarterly-report-final…ersion-7.md");
+        assert_eq!(middle_cut("build-output-summary", 15), "build-out…mmary");
+        // (Too little room to say both ends: whole.)
+        assert_eq!(middle_cut("a-very-long-name", 8), "a-very-long-name");
+    }
+}

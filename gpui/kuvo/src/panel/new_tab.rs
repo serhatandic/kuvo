@@ -136,7 +136,7 @@ fn found(panel: &SidePanel, cx: &mut Context<SidePanel>) -> Option<AnyElement> {
                     .on_click(cx.listener(move |this, _, _, cx| this.replace_active(Kind::File(path.clone()), cx)))
                     .child(Icon::new(IconName::File).size(IconSize::Nav).color(c.text_faint))
                     .child(div().flex_none().max_w(px(220.)).truncate().text_ui(TypeSize::Small).child(file.name.clone()))
-                    .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(file.folder.clone()))
+                    .child(div().flex_1().min_w_0().child(kuvo_ui::PathLine::new(file.folder.clone()).faint()))
             }))
             .into_any_element(),
     })

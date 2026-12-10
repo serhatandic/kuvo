@@ -341,7 +341,7 @@ impl FilesView {
                     .when(selected, |d| d.bg(pill).medium())
                     .when(!selected, |d| d.hover(move |s| s.bg(c.hover)))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggled, cx)))
-                    .child(Icon::new(if *open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::XSmall).color(c.text_faint))
+                    .child(kuvo_ui::Disclosure::new(*open))
                     .child(div().min_w_0().truncate().child(name.clone()))
                     .into_any_element()
             }
@@ -439,16 +439,11 @@ impl FilesView {
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenFile(opened.clone()))))
                         .child(Icon::new(IconName::File).size(IconSize::XSmall).color(faint_color))
                         .child(div().flex_none().max_w(px(160.)).truncate().child(file.name.clone()))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_ui(TypeSize::Caption)
-                                .text_color(faint_color)
-                                .when(!selected && hover_faint != faint_color, |d| d.group_hover(row_group, move |s| s.text_color(hover_faint)))
-                                .child(file.folder.clone()),
-                        )
+                        .child(div().flex_1().min_w_0().child(
+                            kuvo_ui::PathLine::new(file.folder.clone())
+                                .color(faint_color)
+                                .when(!selected && hover_faint != faint_color, |line| line.group_hover(row_group, hover_faint)),
+                        ))
                 }))
                 .into_any_element(),
         }

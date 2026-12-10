@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, App, EntityId, Global, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Task, Window, canvas, div, px};
 use kuvo_box::areas::{Bot, BotNow, BotState, Look};
-use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, StyledType, TextRole, menu::Tooltip, theme::{APCA_FAINT, APCA_MARK, Colors, ensure_minimum_contrast, radius}};
+use kuvo_ui::{ActiveTheme, DotSize, Icon, IconName, IconSize, StatusDot, StyledType, TextRole, menu::Tooltip, theme::{APCA_FAINT, APCA_MARK, Colors, ensure_minimum_contrast}};
 use kuvo_ui::bot::{Motion, Shape, State, paint_bot, seed_of};
 use crate::dots::Dot;
 
@@ -76,28 +76,6 @@ fn terse_wake(due_ms: f64, now_ms: f64) -> Option<String> {
     }
 }
 
-fn hollow_dot(size: Pixels, color: Hsla) -> AnyElement {
-    div()
-        .flex_none()
-        .size(size)
-        .rounded(radius::PILL)
-        .border_1()
-        .border_color(color)
-        .into_any_element()
-}
-
-fn halo_dot(color: Hsla, inner: Pixels, outer: Pixels) -> AnyElement {
-    div()
-        .flex_none()
-        .size(outer)
-        .rounded(radius::PILL)
-        .bg(color.opacity(0.18))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(div().size(inner).rounded(radius::PILL).bg(color))
-        .into_any_element()
-}
 
 impl SidebarMark {
     pub(crate) fn of(bot: &Bot, reached: bool, now: f64) -> Option<Self> {
@@ -198,7 +176,7 @@ impl SidebarMark {
                 .items_center()
                 .justify_center()
                 .w(px(16.))
-                .child(halo_dot(on_row(colors.success, APCA_MARK), px(7.), px(14.)))
+                .child(StatusDot::new(on_row(colors.success, APCA_MARK)).halo())
                 .into_any_element(),
             Self::Wake { short, .. } => div()
                 .debug_selector(|| "bot-avatar-wake".into())
@@ -227,7 +205,7 @@ impl SidebarMark {
                 .items_center()
                 .justify_center()
                 .w(px(16.))
-                .child(hollow_dot(px(8.), on_row(colors.text_faint, APCA_MARK)))
+                .child(StatusDot::new(on_row(colors.text_faint, APCA_MARK)).size(DotSize::Large).hollow())
                 .into_any_element(),
             Self::ChangeWaiting(_) => div()
                 .debug_selector(|| "bot-avatar-change-waiting".into())
@@ -266,7 +244,7 @@ impl SidebarMark {
             Self::AtWork => div()
                 .debug_selector(|| "bot-avatar-at-work".into())
                 .flex_none()
-                .child(halo_dot(colors.success, px(5.), px(10.)))
+                .child(StatusDot::new(colors.success).size(DotSize::XSmall).halo())
                 .into_any_element(),
             Self::Wake { .. } => div()
                 .debug_selector(|| "bot-avatar-wake".into())
@@ -287,7 +265,7 @@ impl SidebarMark {
             Self::Offline => div()
                 .debug_selector(|| "bot-avatar-offline".into())
                 .flex_none()
-                .child(hollow_dot(px(6.), colors.text_faint))
+                .child(StatusDot::new(colors.text_faint).size(DotSize::Small).hollow())
                 .into_any_element(),
             Self::ChangeWaiting(_) => div()
                 .debug_selector(|| "bot-avatar-change-waiting".into())

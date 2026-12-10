@@ -3,9 +3,9 @@
 //! box names (a status's or a priority's id, a label's colour, a bot's look); one this doesn't know
 //! gets a plain mark, never none.
 
-use gpui::{AnyElement, App, InteractiveElement, IntoElement, ParentElement, Pixels, Styled, div, px};
+use gpui::{AnyElement, App, IntoElement, ParentElement, Pixels, Styled, div, px};
 use kuvo_box::areas::Look;
-use kuvo_ui::{ActiveTheme, Icon, IconName, StyledType, TypeSize, theme::radius, theme::space};
+use kuvo_ui::{ActiveTheme, Icon, IconName, theme::radius};
 
 use crate::areas::{bot_face, look_tint};
 
@@ -62,34 +62,18 @@ pub(crate) fn no_priority_mark(cx: &App) -> AnyElement {
 
 /// A label's dot, in its colour.
 pub(crate) fn label_dot(color: &str) -> AnyElement {
-    div().size(px(8.)).flex_none().rounded(radius::PILL).bg(look_tint(color)).into_any_element()
+    kuvo_ui::StatusDot::new(look_tint(color)).size(kuvo_ui::DotSize::Large).into_any_element()
 }
 
 /// No label's: the dot's ring, empty, as faint as the other marks of what isn't set.
 pub(crate) fn no_label_dot(cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    div().size(px(8.)).flex_none().rounded(radius::PILL).border_1().border_color(c.text_muted).into_any_element()
+    kuvo_ui::StatusDot::new(c.text_muted).size(kuvo_ui::DotSize::Large).hollow().into_any_element()
 }
 
 /// A label as an item wears it: its dot and its name.
-pub(crate) fn label_chip(name: &str, color: &str, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(space::S1_5)
-        .h(px(22.))
-        .max_w(px(140.))
-        .px(space::S2)
-        .rounded(radius::PILL)
-        .border_1()
-        .border_color(c.border)
-        .text_ui(TypeSize::Caption)
-        .text_color(c.text_muted)
-        .child(label_dot(color))
-        .child(div().truncate().child(name.to_owned()))
-        .into_any_element()
+pub(crate) fn label_chip(name: &str, color: &str) -> AnyElement {
+    kuvo_ui::Chip::new(gpui::SharedString::from(format!("label-{name}")), name.to_owned()).pill().quiet().max_w(px(140.)).leading(label_dot(color)).into_any_element()
 }
 
 /// The mark Kuvo has for a coding agent, by the id the box names it by (`claude-code`, `codex-cli`,
@@ -101,37 +85,10 @@ fn agent_mark(id: &str) -> Option<(kuvo_ui::icon::Mark, String)> {
 
 /// Who an item is for: a bot's still face where the box gave its look; a coding agent's own mark;
 /// else an initial.
-pub(crate) fn who_mark(look: Option<&Look>, id: &str, name: &str, size: Pixels, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
+pub(crate) fn who_mark(look: Option<&Look>, id: &str, name: &str, size: Pixels) -> AnyElement {
     match (look, agent_mark(id)) {
         (Some(look), _) => bot_face(id, look, size),
-        (None, Some(drawn)) => div()
-            .debug_selector({
-                let selector = format!("agent-mark-{}", drawn.1);
-                move || selector
-            })
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(size)
-            .child(drawn.0.in_tile(size))
-            .into_any_element(),
-        (None, None) => div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(size)
-            .rounded(radius::PILL)
-            .bg(c.sunken)
-            .border_1()
-            .border_color(c.border)
-            .text_size(size * 0.56)
-            .line_height(size)
-            .medium()
-            .text_color(c.text_muted)
-            .child(name.chars().next().map(|first| first.to_uppercase().to_string()).unwrap_or_default())
-            .into_any_element(),
+        (None, Some(drawn)) => kuvo_ui::AvatarFrame::new(size).selector(format!("agent-mark-{}", drawn.1)).child(drawn.0.in_tile(size)).into_any_element(),
+        (None, None) => kuvo_ui::Avatar::new(name.to_owned()).size(size).edge().into_any_element(),
     }
 }

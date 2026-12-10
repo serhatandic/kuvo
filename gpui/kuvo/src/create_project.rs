@@ -336,7 +336,7 @@ impl CreateProject {
                     .flex()
                     .flex_col()
                     .child(div().truncate().text_ui(TypeSize::Body).text_color(c.text).child(own))
-                    .child(div().truncate().text_ui(TypeSize::Caption).text_color(c.text_muted).child(path.to_owned())),
+                    .child(kuvo_ui::PathLine::new(path.to_owned())),
             )
             .child(div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(self.computer_name_for_row()))
             .child(
@@ -415,7 +415,7 @@ impl CreateProject {
                     .gap(space::S2)
                     .child(up_button)
                     .child(Icon::new(IconName::Folder).size(IconSize::Nav).color(c.icon))
-                    .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(browsing.path.clone())),
+                    .child(div().flex_1().min_w_0().child(kuvo_ui::PathLine::new(browsing.path.clone()).strong())),
             )
             .child(div().rounded(radius::NAV).border_1().border_color(c.border).bg(c.card).overflow_hidden().child(list))
             .child(

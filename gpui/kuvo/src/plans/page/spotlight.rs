@@ -187,7 +187,7 @@ impl PlansView {
                 .when(picked, |d| d.bg(c.card).text_color(c.text).medium().shadow(shadow.clone()))
                 .when(!picked, |d| d.text_color(c.text_muted).cursor_pointer().hover(|d| d.text_color(c.text)))
                 .child(label)
-                .children(badge.map(|badge| div().px(space::S1_5).h(px(18.)).flex().items_center().rounded(radius::PILL).bg(tint(c.success, 0.14)).text_ui(TypeSize::Caption).medium().text_color(c.success).child(badge)))
+                .children(badge.map(|badge| kuvo_ui::Chip::new(SharedString::from(format!("{id}-saving")), badge).small().pill().strong().tone(kuvo_ui::ChipTone::Success)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_billing(billing, cx)))
         };
         div()
@@ -273,7 +273,7 @@ impl PlansView {
                 let mut running = vec![plan.price.name.clone()];
                 running.extend(plan.cpus.map(|cpus| format!("{cpus} CPUs")));
                 running.push(format!("{agents} {} running", if agents == 1 { "agent" } else { "agents" }));
-                let live = div().size(px(14.)).flex().items_center().justify_center().rounded(radius::PILL).bg(tint(c.success, 0.22)).child(div().size(px(8.)).rounded(radius::PILL).bg(c.success));
+                let live = kuvo_ui::StatusDot::new(c.success).size(kuvo_ui::DotSize::Medium).halo();
                 pill()
                     .bg(c.card)
                     .border_color(tint(c.success, 0.45))

@@ -1584,7 +1584,7 @@ impl ModelPicker {
                         .child(div().min_w_0().truncate().text_ui(TypeSize::Caption).medium().text_color(switch_text).child(account.name.clone()))
                         .children(account.plan.clone().map(|plan| div().flex().flex_none().gap(space::S1_5).text_ui(TypeSize::Caption).child(div().text_color(switch_faint).child("·")).child(div().text_color(switch_muted).child(plan))))
                         .child(div().flex_1())
-                        .child(Icon::new(if open { IconName::ChevronUp } else { IconName::ChevronDown }).size(IconSize::XSmall).color(switch_icon)),
+                        .child(kuvo_ui::Disclosure::new(open).vertical().color(switch_icon)),
                 )
                 .into_any_element(),
         )
@@ -1790,8 +1790,8 @@ impl ModelPicker {
                 .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(tip.clone()).build(cx))
                 .child(Icon::new(approval_icon(&shown.approval)).size(IconSize::Nav).color(c.icon))
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(title))
-                .when(!fixed, |d| d.child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronUp }).size(IconSize::XSmall).color(c.text_faint)))
-                .children(holding.then(|| div().absolute().top(px(4.)).left(px(18.)).size(px(6.)).rounded_full().bg(c.warning)))
+                .when(!fixed, |d| d.child(kuvo_ui::Disclosure::new(open).opens_up()))
+                .children(holding.then(|| div().absolute().top(px(4.)).left(px(18.)).child(kuvo_ui::StatusDot::new(c.warning).size(kuvo_ui::DotSize::Small))))
                 .into_any_element(),
         )
     }
@@ -2093,7 +2093,7 @@ fn chip_trigger(words: &ChipWords, mode: ChipMode, c: &kuvo_ui::theme::Colors, _
             let selector = format!("model-chip-effort-{effort}");
             move || selector
         }).min_w_0().flex_shrink(0.001).truncate().text_color(c.text_muted).child(effort)))
-        .children(words.holding.is_some().then(|| div().absolute().top(px(3.)).right(px(3.)).size(px(6.)).rounded_full().bg(c.warning)))
+        .children(words.holding.is_some().then(|| div().absolute().top(px(3.)).right(px(3.)).child(kuvo_ui::StatusDot::new(c.warning).size(kuvo_ui::DotSize::Small))))
 }
 
 /// A setting's model, as a settings row draws a choice (Settings › Models, a bot's): what's chosen,

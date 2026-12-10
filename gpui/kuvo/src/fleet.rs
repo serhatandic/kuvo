@@ -165,7 +165,7 @@ pub fn checklist_mark(id: &str, line: &Line, cx: &App) -> AnyElement {
 
 /// An empty ring: off.
 pub fn ring(color: Hsla) -> AnyElement {
-    div().size(px(7.)).flex_none().rounded(kuvo_ui::theme::radius::PILL).border_1().border_color(color).into_any_element()
+    kuvo_ui::StatusDot::new(color).hollow().into_any_element()
 }
 
 pub fn header_shown(summary: Option<&FleetUpdateSummary>) -> bool {

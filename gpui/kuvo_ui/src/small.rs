@@ -1,4 +1,5 @@
-//! Small pieces: a switch, a checkbox, chips, avatars, count badges, status dots and a spinner.
+//! Small pieces: a switch, a checkbox, chips, count badges and a spinner. (Status dots and
+//! avatars are in [`crate::marks`], and said here too.)
 //!
 //! Switches and checkboxes hold no state: the view that draws them owns the value and changes
 //! it in `on_change`, so what's shown is always what the box says.
@@ -15,6 +16,8 @@ use crate::{
     icon::{Icon, IconName, IconSize},
     theme::{ActiveTheme, StyledType, TypeSize, radius, space},
 };
+
+pub use crate::marks::{Avatar, StatusDot, status_dot};
 
 type ChangeHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type RemoveHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -198,25 +201,61 @@ pub enum ChipTone {
     Accent,
 }
 
-/// A chip: a short tag (a filter, a status, a file in the composer's context).
+/// A chip: a short tag (a filter, a status, a label, a file in the composer's context).
+///
+/// Two shapes: a tag with small corners (the default), and a [`Self::pill`] for a mark that sits
+/// among a row's words (a label, a version, a count of sub-items). Both are 22 px high, or 18 px
+/// [`Self::small`] beside small words. A tone colours a mark that means something; a neutral one
+/// stays quiet. It can be clicked ([`Self::on_click`]) where it opens what it names.
 #[derive(IntoElement)]
 pub struct Chip {
     id: ElementId,
     label: SharedString,
     icon: Option<IconName>,
+    leading: Option<gpui::AnyElement>,
     dot: bool,
     tone: ChipTone,
     selected: bool,
+    pill: bool,
+    small: bool,
+    quiet: bool,
+    strong: bool,
+    max_w: Option<Pixels>,
+    tooltip: Option<SharedString>,
+    on_click: Option<ClickHandler>,
     on_remove: Option<RemoveHandler>,
 }
 
 impl Chip {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), label: label.into(), icon: None, dot: false, tone: ChipTone::Neutral, selected: false, on_remove: None }
+        Self {
+            id: id.into(),
+            label: label.into(),
+            icon: None,
+            leading: None,
+            dot: false,
+            tone: ChipTone::Neutral,
+            selected: false,
+            pill: false,
+            small: false,
+            quiet: false,
+            strong: false,
+            max_w: None,
+            tooltip: None,
+            on_click: None,
+            on_remove: None,
+        }
     }
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// A mark of the screen's before the label, in the icon's place (a label's own colour dot, a
+    /// small meter, a face).
+    pub fn leading(mut self, leading: impl IntoElement) -> Self {
+        self.leading = Some(leading.into_any_element());
         self
     }
 
@@ -233,6 +272,48 @@ impl Chip {
 
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// Round ends, for a mark among a row's words.
+    pub fn pill(mut self) -> Self {
+        self.pill = true;
+        self
+    }
+
+    /// 18 px high, beside small words (a message's author, a plan's name).
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
+    /// A neutral chip's words in the muted colour: a fact beside a name rather than a tag.
+    pub fn quiet(mut self) -> Self {
+        self.quiet = true;
+        self
+    }
+
+    /// Its words a little heavier, where it names something (a version, a saving).
+    pub fn strong(mut self) -> Self {
+        self.strong = true;
+        self
+    }
+
+    /// The widest it gets; its label truncates past it.
+    pub fn max_w(mut self, max_w: Pixels) -> Self {
+        self.max_w = Some(max_w);
+        self
+    }
+
+    /// Words shown when the pointer rests on it.
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    /// What a click does: it opens what it names (a hover shows it can be clicked).
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
         self
     }
 
@@ -257,13 +338,15 @@ impl RenderOnce for Chip {
         let (bg, border, text) = if self.selected {
             (c.accent.opacity(0.12), c.accent.opacity(0.35), c.accent_text)
         } else if self.tone == ChipTone::Neutral {
-            (c.element, c.border, c.text)
+            (c.element, c.border, if self.quiet { c.text_muted } else { c.text })
         } else {
             (tone.0.opacity(0.10), tone.0.opacity(0.25), tone.1)
         };
         let hover = c.pressed;
+        let row_hover = c.hover;
         let selector = self.id.to_string();
         let remove_selector = format!("{selector}-remove");
+        let tooltip = self.tooltip;
         div()
             .debug_selector(move || selector)
             .id(self.id)
@@ -271,17 +354,24 @@ impl RenderOnce for Chip {
             .flex_none()
             .items_center()
             .gap(space::S1)
-            .h(crate::theme::scaled(px(22.)))
-            .px(space::S2)
-            .rounded(radius::SMALL)
+            .h(crate::theme::scaled(px(if self.small { 18. } else { 22. })))
+            .px(if self.small { space::S1_5 } else { space::S2 })
+            .rounded(if self.pill { radius::PILL } else { radius::SMALL })
             .bg(bg)
             .border_1()
             .border_color(border)
             .text_ui(TypeSize::Caption)
             .text_color(text)
-            .when(self.dot, |d| d.child(status_dot(tone.0)))
+            .when(self.strong, |d| d.medium())
+            .when_some(self.max_w, |d, max_w| d.max_w(max_w).min_w_0())
+            .when(self.dot, |d| d.child(StatusDot::new(tone.0)))
             .children(self.icon.map(|i| Icon::new(i).size(IconSize::Nav).color(text)))
-            .child(self.label)
+            .children(self.leading)
+            .child(div().min_w_0().truncate().child(self.label))
+            .when_some(tooltip, |d, tip| d.tooltip(move |_, cx| crate::menu::Tooltip::new(tip.clone()).build(cx)))
+            .when_some(self.on_click, |d, click| {
+                d.cursor_pointer().hover(move |s| s.bg(row_hover)).on_click(move |event, window, cx| click(event, window, cx))
+            })
             .children(self.on_remove.map(|remove| {
                 div()
                     .debug_selector(move || remove_selector)
@@ -372,11 +462,6 @@ impl RenderOnce for FilterChip {
     }
 }
 
-/// A small round status light.
-pub fn status_dot(color: Hsla) -> impl IntoElement {
-    div().size(px(7.)).flex_none().rounded(radius::PILL).bg(color)
-}
-
 /// A count in a pill: unread messages, sessions waiting for you. Shows "99+" past 99.
 pub fn count_badge(count: usize, cx: &App) -> impl IntoElement {
     let c = &cx.theme().colors;
@@ -395,81 +480,6 @@ pub fn count_badge(count: usize, cx: &App) -> impl IntoElement {
         .medium()
         .text_color(c.text_on_accent)
         .child(text)
-}
-
-/// An avatar: a picture, or initials on a fill picked by name.
-#[derive(IntoElement)]
-pub struct Avatar {
-    name: SharedString,
-    size: Pixels,
-    status: Option<Hsla>,
-}
-
-impl Avatar {
-    pub fn new(name: impl Into<SharedString>) -> Self {
-        Self { name: name.into(), size: px(24.), status: None }
-    }
-
-    pub fn size(mut self, size: Pixels) -> Self {
-        self.size = size;
-        self
-    }
-
-    /// A status dot at the bottom right (online, busy).
-    pub fn status(mut self, color: Hsla) -> Self {
-        self.status = Some(color);
-        self
-    }
-
-    /// The letters shown: the first letter of the first two words.
-    pub fn initials(name: &str) -> String {
-        name.split_whitespace()
-            .filter_map(|word| word.chars().next())
-            .take(2)
-            .flat_map(char::to_uppercase)
-            .collect()
-    }
-}
-
-impl RenderOnce for Avatar {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let c = &cx.theme().colors;
-        let hash = self.name.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
-        let fill = c.avatars[hash as usize % c.avatars.len()];
-        // Initials in one of the type sizes, by how big the avatar is.
-        let type_size = if self.size < px(28.) {
-            TypeSize::Caption
-        } else if self.size < px(36.) {
-            TypeSize::Small
-        } else {
-            TypeSize::Body
-        };
-        let ring = c.surface;
-        div()
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(self.size)
-            .rounded(radius::PILL)
-            .bg(fill)
-            .text_ui(type_size)
-            .medium()
-            .text_color(c.text)
-            .child(Self::initials(&self.name))
-            .children(self.status.map(|status| {
-                div()
-                    .absolute()
-                    .bottom(px(-1.))
-                    .right(px(-1.))
-                    .size(px(9.))
-                    .rounded(radius::PILL)
-                    .border_2()
-                    .border_color(ring)
-                    .bg(status)
-            }))
-    }
 }
 
 /// A line of status where only what waits on you is coloured: `words` in the caller's colour (the
@@ -723,13 +733,5 @@ mod tests {
         assert!(!loading_is_visible(Duration::from_millis(199)));
         assert!(loading_is_visible(Duration::from_millis(200)));
         assert!(loading_is_visible(Duration::from_secs(2)));
-    }
-
-    #[test]
-    fn initials_take_the_first_two_words() {
-        assert_eq!(Avatar::initials("Mira"), "M");
-        assert_eq!(Avatar::initials("sam rivera"), "SR");
-        assert_eq!(Avatar::initials("Kuvo Foreman Bot"), "KF");
-        assert_eq!(Avatar::initials("  "), "");
     }
 }

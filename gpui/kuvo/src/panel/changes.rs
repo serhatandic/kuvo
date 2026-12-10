@@ -491,7 +491,7 @@ impl ChangesView {
                 window.focus(&this.focus, cx);
                 this.toggle(toggled.clone(), cx);
             }))
-            .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::XSmall).color(c.text_faint))
+            .child(kuvo_ui::Disclosure::new(open))
             .children(mark.map(|(letter, color)| div().w(px(12.)).flex_none().text_center().text_mono(TypeSize::Caption).text_color(color).child(letter)))
             .child(
                 div()

@@ -115,21 +115,6 @@ fn label(item: &Item, width: f32, faint: Hsla, hover_faint: Hsla, row_group: Sha
         .into_any_element()
 }
 
-/// A thin bar: how far, 0 to 1.
-fn bar(value: f64, width: Option<f32>, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    let share = value.clamp(0., 1.) as f32;
-    div()
-        .flex_none()
-        .when_some(width, |d, width| d.w(px(width)))
-        .when(width.is_none(), |d| d.w_full())
-        .h(px(4.))
-        .rounded(radius::PILL)
-        .bg(c.sunken)
-        .child(div().h_full().w(gpui::relative(share)).rounded(radius::PILL).bg(c.accent))
-        .into_any_element()
-}
-
 impl QueueView {
     /// How wide the widest number among the rows is drawn (its link mark too), in the numbers' type.
     fn widest_number(&self, window: &Window, cx: &App) -> f32 {
@@ -236,7 +221,7 @@ impl QueueView {
             .cursor_pointer()
             .hover(|s| s.bg(c.hover))
             .on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx)))
-            .child(Icon::new(if folded { IconName::ChevronRight } else { IconName::ChevronDown }).color(c.icon))
+            .child(kuvo_ui::Disclosure::new(!folded).nav().strong())
             .child(if key == DELETED { Icon::new(IconName::Trash).color(c.icon).into_any_element() } else { status_mark(&key, cx) })
             .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(name))
             .children(count.map(|count| {
@@ -301,31 +286,33 @@ impl QueueView {
         let fits = if narrow { 1 } else { 2 };
         let mut chips: Vec<AnyElement> = labels.iter().take(fits).map(|label| {
             let selector = format!("item-{id}-label-{}", label.id);
-            div().debug_selector(move || selector).flex_none().child(label_chip(&label.name, &label.color, cx)).into_any_element()
+            div().debug_selector(move || selector).flex_none().child(label_chip(&label.name, &label.color)).into_any_element()
         }).collect();
         if labels.len() > fits {
             let selector = format!("item-{id}-more-labels");
-            chips.push(div().debug_selector(move || selector).flex().flex_none().items_center().h(px(22.)).px(space::S1_5).rounded(radius::PILL)
-                .border_1().border_color(c.border).text_ui(TypeSize::Caption).text_color(c.text_muted).child(format!("+{}", labels.len() - fits)).into_any_element());
+            chips.push(kuvo_ui::Chip::new(SharedString::from(selector), format!("+{}", labels.len() - fits)).pill().quiet().into_any_element());
         }
         // How many of its sub-items are done, as a small pill: first among its labels. Where its
         // sub-items are listed under it, the pill folds them (and opens them again).
         if let Some(subs) = item.sub_items.filter(|subs| subs.all > 0) {
             let selector = format!("item-{id}-sub-items-{}-of-{}", subs.done, subs.all);
-            let pill = div().id(SharedString::from(format!("item-{id}-sub-items"))).debug_selector(move || selector).flex().flex_none().items_center().gap(space::S1).h(px(22.)).px(space::S2).rounded(radius::PILL)
-                .border_1().border_color(c.border).text_ui(TypeSize::Caption).text_color(c.text_muted)
-                .when_some(tree.subs, |d, folded| {
-                    let (fold, fold_selector) = (Act::FoldSubItems(id.clone()), format!("item-{id}-sub-items-{}", if folded { "folded" } else { "open" }));
-                    d.cursor_pointer().hover(|s| s.bg(c.hover))
-                        .tooltip(move |_, cx| Tooltip::new(if folded { "Show Sub-items" } else { "Hide Sub-items" }).build(cx))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.act(fold.clone(), cx);
-                        }))
-                        .child(div().debug_selector(move || fold_selector).child(Icon::new(if folded { IconName::ChevronRight } else { IconName::ChevronDown }).size(IconSize::XSmall).color(c.icon)))
-                })
-                .child(bar(subs.done as f64 / subs.all as f64, Some(14.), cx)).child(format!("{}/{}", subs.done, subs.all));
+            let fold = tree.subs.map(|folded| (folded, Act::FoldSubItems(id.clone()), format!("item-{id}-sub-items-{}", if folded { "folded" } else { "open" })));
+            let meter = kuvo_ui::Meter::new(subs.done as f32 / subs.all as f32).width(px(14.));
+            let leading = div().flex().items_center().gap(space::S1)
+                .children(fold.as_ref().map(|(folded, _, fold_selector)| {
+                    let fold_selector = fold_selector.clone();
+                    div().debug_selector(move || fold_selector).child(kuvo_ui::Disclosure::new(!folded).strong())
+                }))
+                .child(meter);
+            let mut chip = kuvo_ui::Chip::new(SharedString::from(selector), format!("{}/{}", subs.done, subs.all)).pill().quiet().leading(leading);
+            if let Some((folded, fold, _)) = fold {
+                chip = chip.tooltip(if folded { "Show Sub-items" } else { "Hide Sub-items" }).on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.act(fold.clone(), cx);
+                }));
+            }
+            // (Its presses are its own: the row under it doesn't start a drag or open.)
+            let pill = div().flex_none().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(chip);
             chips.insert(0, pill.into_any_element());
         }
         let who = item.assignee.as_ref().map(|assignee| {
@@ -334,7 +321,7 @@ impl QueueView {
             let words = format!("For {}", assignee.name);
             div().id(SharedString::from(selector.clone())).debug_selector(move || selector)
                 .tooltip(move |_, cx| Tooltip::new(words.clone()).build(cx))
-                .child(who_mark(look.as_ref(), &assignee.id, &assignee.name, px(18.), cx))
+                .child(who_mark(look.as_ref(), &assignee.id, &assignee.name, px(18.)))
         });
         let due = item.due.as_ref().map(|due| {
             let selector = format!("item-{id}-due");
@@ -551,7 +538,7 @@ impl QueueView {
         }
         if facts.assignee.is_some() || facts.assign {
             let (mark, words) = match &facts.assignee {
-                Some((_, id, name)) => (who_mark(facts.look.as_ref(), id, name, px(16.), cx), name.clone()),
+                Some((_, id, name)) => (who_mark(facts.look.as_ref(), id, name, px(16.)), name.clone()),
                 None => (quiet(IconName::User), "Assignee".to_owned()),
             };
             chips.push(self.chip(&target, Field::Assignee, mark, words, facts.assignee.is_some(), facts.assign, false, facts.why.as_ref(), in_sheet, cx));
@@ -569,7 +556,7 @@ impl QueueView {
         if in_sheet && (!labels.is_empty() || facts.set) {
             let dots = div().flex().flex_none().items_center().gap(px(3.)).children(labels.iter().take(4).map(|label| label_dot(&label.color)));
             let (mark, words) = match labels.as_slice() {
-                [] => (div().flex().flex_none().items_center().justify_center().size(px(16.)).child(div().size(px(8.)).rounded(radius::PILL).border_1().border_color(c.text_faint)).into_any_element(), "Labels".to_owned()),
+                [] => (div().flex().flex_none().items_center().justify_center().size(px(16.)).child(kuvo_ui::StatusDot::new(c.text_faint).size(kuvo_ui::DotSize::Large).hollow()).into_any_element(), "Labels".to_owned()),
                 [one] => (dots.into_any_element(), one.name.clone()),
                 many => (dots.into_any_element(), format!("{} labels", many.len())),
             };

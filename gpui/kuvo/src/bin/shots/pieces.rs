@@ -538,7 +538,7 @@ fn storage(layout: Layout, cx: &App) -> Vec<AnyElement> {
             .flex()
             .flex_col()
             .gap(space::S0_5)
-            .child(div().flex().items_center().gap(space::S1_5).text_ui(TypeSize::Small).text_color(c.text_muted).child(div().size(px(8.)).rounded(radius::PILL).bg(color(ix))).child(title.to_string()))
+            .child(div().flex().items_center().gap(space::S1_5).text_ui(TypeSize::Small).text_color(c.text_muted).child(kuvo_ui::StatusDot::new(color(ix)).size(kuvo_ui::DotSize::Large)).child(title.to_string()))
             .child(div().pl(px(14.)).text_ui(TypeSize::Small).text_color(c.text).child(words.to_string()))
     }));
     let used = div().py(space::S4).flex().flex_col().gap(space::S3).child(
@@ -622,7 +622,7 @@ fn sidebar(cx: &App) -> AnyElement {
         ("Updates", IconName::Download),
     ];
     let computers = [("This Mac", IconName::Computer, true, false), ("mini-local", IconName::Computer, true, true), ("hetzner", IconName::Server, false, false)];
-    let dot = |on: bool| div().size(px(7.)).rounded(radius::PILL).bg(if on { c.success } else { c.text_faint });
+    let dot = |on: bool| kuvo_ui::StatusDot::new(if on { c.success } else { c.text_faint });
     div()
         .w(px(272.))
         .h_full()

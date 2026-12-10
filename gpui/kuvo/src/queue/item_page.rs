@@ -998,7 +998,7 @@ impl QueueView {
                 Entry::Happened { at, words } => {
                     let selector = format!("activity-{ix}");
                     run.push(div().debug_selector(move || selector).flex().items_center().gap(space::S2).pl(space::S1).text_ui(TypeSize::Small).text_color(c.text_muted)
-                        .child(div().size(px(6.)).flex_none().rounded(radius::PILL).bg(c.border_strong))
+                        .child(kuvo_ui::StatusDot::new(c.border_strong).size(kuvo_ui::DotSize::Small))
                         .child(div().flex_1().min_w_0().child(format!("{words} · {}", super::ago(at, now)))).into_any_element());
                 }
                 Entry::Comment { ix, note, replies } => {
@@ -1184,7 +1184,7 @@ impl QueueView {
         let can_set = item.can.set;
         let label_rows = labels.iter().map(|label| {
             let selector = format!("item-label-{}", label.id);
-            div().debug_selector(move || selector).child(label_chip(&label.name, &label.color, cx)).into_any_element()
+            div().debug_selector(move || selector).child(label_chip(&label.name, &label.color)).into_any_element()
         }).collect::<Vec<_>>();
         let add_label = can_set.then(|| {
             let act = Act::Pick { target: target.clone(), field: Field::Labels };

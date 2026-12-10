@@ -672,7 +672,7 @@ impl Launch {
             .flex()
             .flex_col()
             .child(row)
-            .child(div().debug_selector(|| "launch-steps".into()).mx(space::S4).mb(space::S3).h(px(3.)).rounded(px(2.)).bg(c.border).child(div().h_full().w(gpui::relative(done)).rounded(px(2.)).bg(c.text_muted)))
+            .child(div().mx(space::S4).mb(space::S3).child(kuvo_ui::Meter::new(done).selector("launch-steps").thin().color(c.text_muted)))
             .into_any_element()
     }
 
@@ -712,7 +712,7 @@ impl Launch {
             StepState::Done => Icon::new(IconName::Check).color(c.success).into_any_element(),
             StepState::Now => spinner(("launch-step", place as usize), IconSize::Nav, c.text_muted).into_any_element(),
             StepState::Stopped => Icon::new(IconName::Warning).color(c.danger).into_any_element(),
-            StepState::Ahead => div().size(px(5.)).rounded(radius::PILL).bg(c.border_strong).into_any_element(),
+            StepState::Ahead => kuvo_ui::StatusDot::new(c.border_strong).size(kuvo_ui::DotSize::XSmall).into_any_element(),
         };
         let selector = format!("launch-step-{place}-{}", match state { StepState::Done => "done", StepState::Now => "now", StepState::Stopped => "stopped", StepState::Ahead => "ahead" });
         div()

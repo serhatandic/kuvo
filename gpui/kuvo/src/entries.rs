@@ -1086,7 +1086,7 @@ fn user_message(ix: usize, key: &str, parts: &Parts, open: &HashSet<Fold>, toggl
                     .when(!whole, |d| d.max_h(line * output::FOLDED as f32).overflow_hidden())
                     .children(blocks)
                     .when(!whole, |d| {
-                        d.child(div().absolute().left_0().right_0().bottom_0().h(line * 2.).bg(gpui::linear_gradient(180., gpui::linear_color_stop(c.sunken.opacity(0.), 0.), gpui::linear_color_stop(c.sunken, 1.))))
+                        d.child(kuvo_ui::ScrollFade::bottom(c.sunken).size(line * 2.))
                     })
                     .into_any_element(),
                 div()
@@ -1213,7 +1213,7 @@ fn pasted_box(ix: usize, part: usize, text: String, lines: usize, whole: bool, u
                         ),
                 )
                 // (Lines that go on past its edge fade into it.)
-                .child(div().absolute().top_0().bottom_0().right_0().w(px(24.)).bg(gpui::linear_gradient(90., gpui::linear_color_stop(c.card.opacity(0.), 0.), gpui::linear_color_stop(c.card, 1.)))),
+                .child(kuvo_ui::ScrollFade::right(c.card)),
         )
         .when(folded, |d| d.child(div().h(space::S2)))
         .children(foot)
@@ -1353,7 +1353,7 @@ fn made_pictures(step: &Step, n: usize, looks: &Looks, cx: &App) -> Option<AnyEl
 #[allow(clippy::too_many_arguments)]
 fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, waits: bool, now: f64, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> Vec<AnyElement> {
     let c = &cx.theme().colors;
-    let chevron = |opened: bool| Icon::new(if opened { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Nav).color(c.text_faint);
+    let chevron = |opened: bool| kuvo_ui::Disclosure::new(opened).nav();
     let key = format!("{}:{n}", step.id);
     let mut blocks: Vec<AnyElement> = Vec::new();
     match &step.content[n] {
@@ -1724,7 +1724,7 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
         row = row.extra(format!("· {}", lowered(&rest)), Some(c.text_faint));
     }
     let line = row
-        .trailing(Icon::new(if opened { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Nav).color(c.text_faint))
+        .trailing(kuvo_ui::Disclosure::new(opened).nav())
         .into_div(cx)
         .cursor_pointer()
         .hover(|s| s.opacity(0.8))
@@ -1781,7 +1781,7 @@ fn failed_run(run: &kuvo_box::messages::FailedRun, members: &[usize], items: &[(
     let opened = open.contains(&fold);
     let toggle_run = toggle.clone();
     let line = step_row(SharedString::from(format!("failed-{}", run.key)), IconName::Warning, SharedString::from(format!("{} · failed", run.line)), None, false, false, true, cx)
-        .trailing(Icon::new(if opened { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Nav).color(c.text_faint))
+        .trailing(kuvo_ui::Disclosure::new(opened).nav())
         .into_div(cx)
         .cursor_pointer()
         .hover(|s| s.opacity(0.8))
@@ -2583,7 +2583,7 @@ fn limit_row(id: &str, title: &str, account: Option<&str>, detail: Option<&str>,
                 .children(account.map(|account| div().min_w_0().truncate().text_color(c.text_faint).child(format!("· {account}"))))
                 .children(detail.map(|detail| div().flex_none().text_color(c.text_faint).child(format!("· {detail}")))),
         )
-        .children(words.map(|_| div().flex_none().child(Icon::new(if opened { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Nav).color(c.text_faint))))
+        .children(words.map(|_| div().flex_none().child(kuvo_ui::Disclosure::new(opened).nav())))
         .when(words.is_some(), |line| {
             let toggle_fold = fold.clone();
             line.cursor_pointer().hover(|s| s.opacity(0.8)).on_click(move |_, _, cx| toggle(toggle_fold.clone(), cx))

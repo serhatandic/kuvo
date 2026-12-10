@@ -1849,7 +1849,7 @@ impl ComputersView {
                     .cursor_pointer()
                     .hover(|d| d.bg(c.hover))
                     .child(div().flex_1().min_w_0().text_ui(TypeSize::Body).text_color(c.text).child("Details"))
-                    .child(Icon::new(if open { IconName::ChevronUp } else { IconName::ChevronDown }).color(c.icon))
+                    .child(kuvo_ui::Disclosure::new(open).vertical().nav().strong())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.details = !this.details;
                         this.rebuild(cx);
@@ -2033,7 +2033,7 @@ impl ComputersView {
                 "done" => Icon::new(IconName::Check).color(c.text_muted).into_any_element(),
                 "now" => spinner(SharedString::from(format!("add-step-spin-{}-{}", tried.id, step.id)), IconSize::Nav, c.text_muted).into_any_element(),
                 "failed" => Icon::new(IconName::Warning).color(c.warning).into_any_element(),
-                _ => div().size(px(6.)).rounded_full().bg(c.border).into_any_element(),
+                _ => kuvo_ui::StatusDot::new(c.border).size(kuvo_ui::DotSize::Small).into_any_element(),
             };
             // What the step says beside it (how far a copy has got, in the box's words).
             let detail = step.detail.clone();
@@ -2244,15 +2244,7 @@ fn capital(word: &str) -> String {
 
 /// How far something has got, as a thin bar `width` wide.
 fn progress_bar(fraction: f32, width: gpui::Pixels, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    div()
-        .w(width)
-        .h(px(4.))
-        .rounded_full()
-        // (Its empty part as the context ring's track: seen on light and dark alike.)
-        .bg(c.text.opacity(0.12))
-        .child(div().h_full().rounded_full().bg(c.text_muted).w(width * fraction.clamp(0., 1.)))
-        .into_any_element()
+    kuvo_ui::Meter::new(fraction).width(width).color(cx.theme().colors.text_muted).into_any_element()
 }
 
 /// A row of a page's card.
@@ -2318,10 +2310,15 @@ pub fn reach_color(computer: &Computer, cx: &App) -> Option<Hsla> {
     })
 }
 
+/// The dot on a computer's tile, by the tile's size: a small one on a tile of 32 px and up.
+fn tile_dot(size: gpui::Pixels) -> kuvo_ui::DotSize {
+    if size >= px(32.) { kuvo_ui::DotSize::Small } else { kuvo_ui::DotSize::XSmall }
+}
+
 /// A machine's tile with a calm neutral dot (no alarm colours), while it's still joining.
 pub fn quiet_tile(computer: &Computer, size: gpui::Pixels, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    let dot = (size * 0.32).min(px(12.));
+    let dot = tile_dot(size);
     div()
         .relative()
         .flex()
@@ -2334,7 +2331,7 @@ pub fn quiet_tile(computer: &Computer, size: gpui::Pixels, cx: &App) -> AnyEleme
         .border_1()
         .border_color(c.border)
         .child(Icon::new(system_icon(computer)).size(if size > px(40.) { IconSize::Card } else { IconSize::Nav }).color(c.icon))
-        .child(div().absolute().bottom(px(-2.)).right(px(-2.)).size(dot).rounded(radius::PILL).border_2().border_color(c.surface).bg(c.border_strong))
+        .child(div().absolute().bottom(px(-2.)).right(px(-2.)).child(kuvo_ui::StatusDot::new(c.border_strong).size(dot).cut(c.surface, px(2.))))
         .into_any_element()
 }
 
@@ -2344,7 +2341,7 @@ pub fn tile(computer: &Computer, size: gpui::Pixels, cx: &App) -> AnyElement {
     let id = if computer.here { "this".to_owned() } else { computer.key.clone() };
     let dot_selector = format!("computer-dot-{id}");
     let shot_name = dot_selector.clone();
-    let dot = (size * 0.32).min(px(12.));
+    let dot = tile_dot(size);
     // (Reached, its update says more where it's behind or failed: amber, red.)
     let reached = computer.here || computer.reach == "connected";
     let standing = reached.then(|| crate::fleet::standing(computer)).flatten();
@@ -2374,11 +2371,7 @@ pub fn tile(computer: &Computer, size: gpui::Pixels, cx: &App) -> AnyElement {
                 .absolute()
                 .bottom(px(-2.))
                 .right(px(-2.))
-                .size(dot)
-                .rounded(radius::PILL)
-                .border_2()
-                .border_color(c.surface)
-                .bg(color)
+                .child(kuvo_ui::StatusDot::new(color).size(dot).cut(c.surface, px(2.)))
                 .when(!words.is_empty(), |dot| dot.tooltip(move |_, cx| Tooltip::new(words.clone()).build(cx)))
         }));
     crate::shot_points::capture(shot_name, tile).into_any_element()

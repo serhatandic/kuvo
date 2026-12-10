@@ -266,14 +266,14 @@ impl MarketplaceView {
                 .map(|dot| {
                     let label: SharedString = dot.label.clone().into();
                     let key = format!("market-dot-{id}-{}-{}", dot.computer, dot.state);
-                    let mark = div().size(px(8.)).flex_none().rounded(radius::PILL);
+                    let dot_of = |color| kuvo_ui::StatusDot::new(color).size(kuvo_ui::DotSize::Large).into_any_element();
                     let mark = match dot.state.as_str() {
-                        "signed-in" => mark.bg(c.success),
-                        "refused" => mark.bg(c.danger),
-                        "problem" => mark.bg(c.warning),
+                        "signed-in" => dot_of(c.success),
+                        "refused" => dot_of(c.danger),
+                        "problem" => dot_of(c.warning),
                         // (Not yet: an open ring, clearly there; away: a small faint dot, clearly less.)
-                        "not-yet" => mark.border(px(1.5)).border_color(c.text_muted),
-                        _ => mark.size(px(6.)).m(px(1.)).bg(c.border_strong),
+                        "not-yet" => kuvo_ui::StatusDot::new(c.text_muted).size(kuvo_ui::DotSize::Large).hollow().into_any_element(),
+                        _ => div().p(px(1.)).child(kuvo_ui::StatusDot::new(c.border_strong).size(kuvo_ui::DotSize::Small)).into_any_element(),
                     };
                     div()
                         .id(SharedString::from(key.clone()))
@@ -1180,7 +1180,7 @@ impl MarketplaceView {
                 .flex()
                 .items_center()
                 .gap(space::S1_5)
-                .child(div().size(px(6.)).rounded(radius::PILL).bg(c.danger))
+                .child(kuvo_ui::StatusDot::new(c.danger).size(kuvo_ui::DotSize::Small))
                 .child(div().text_ui(TypeSize::Caption).text_color(c.danger).child(failed.words.clone()))
                 .into_any_element()
         } else if row.state == "signing-in" {
@@ -1204,7 +1204,7 @@ impl MarketplaceView {
                 .child(div().text_ui(TypeSize::Caption).text_color(c.text).child(row.words.clone()))
                 .into_any_element()
         } else {
-            div().flex().items_center().gap(space::S1_5).child(div().size(px(6.)).rounded(radius::PILL).bg(dot)).child(div().text_ui(TypeSize::Caption).text_color(words_color).child(row.words.clone())).into_any_element()
+            div().flex().items_center().gap(space::S1_5).child(kuvo_ui::StatusDot::new(dot).size(kuvo_ui::DotSize::Small)).child(div().text_ui(TypeSize::Caption).text_color(words_color).child(row.words.clone())).into_any_element()
         };
         let busy = self.working || running || page_open;
         let unsaved = failed.as_ref().filter(|_| row.state != "signed-in" && !saving);

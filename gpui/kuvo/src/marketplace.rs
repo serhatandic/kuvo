@@ -1941,7 +1941,7 @@ impl MarketplaceView {
             .flex()
             .items_center()
             .gap(space::S1_5)
-            .child(div().size(px(6.)).rounded(radius::PILL).bg(dot))
+            .child(kuvo_ui::StatusDot::new(dot).size(kuvo_ui::DotSize::Small))
             .child(div().text_ui(TypeSize::Caption).text_color(words).child(status.words.clone()))
             .into_any_element()
     }
@@ -2500,7 +2500,7 @@ impl MarketplaceView {
                     cx.notify();
                 }
             }))
-            .child(Icon::new(if advanced { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::XSmall).color(c.text_faint))
+            .child(kuvo_ui::Disclosure::new(advanced))
             .child("Advanced");
         let mut folded = div().flex().flex_col().gap(space::S3).child(toggle);
         if advanced {
@@ -2903,7 +2903,7 @@ impl MarketplaceView {
                         cx.notify();
                     }))
                     .child(Icon::new(IconName::File).size(IconSize::XSmall).color(icon_color))
-                    .child(div().text_ui(TypeSize::Caption).text_color(text_color).child(file.path.clone()))
+                    .child(kuvo_ui::PathLine::new(file.path.clone()).color(text_color))
                     .into_any_element()
             })
             .collect();

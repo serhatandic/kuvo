@@ -1159,23 +1159,18 @@ impl Focusable for FirstRun {
 // MARK: Drawing
 
 /// An account's mark: the box's `service`, else its name's first letter.
-fn mark(service: Option<&str>, name: &str, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    let size = px(32.);
-    let tile = div().flex().flex_none().items_center().justify_center().size(size).rounded(radius::PILL).bg(c.sunken).border_1().border_color(c.border);
+fn mark(service: Option<&str>, name: &str) -> AnyElement {
+    let size = kuvo_ui::AvatarSize::XLarge;
     match service.and_then(kuvo_ui::icon::Mark::of_service) {
-        Some(mark) => tile.child(mark.in_tile(size)).into_any_element(),
-        None => {
-            let letter = name.chars().next().map(|first| first.to_uppercase().to_string()).unwrap_or_default();
-            tile.text_ui(TypeSize::Small).medium().text_color(c.text_muted).child(letter).into_any_element()
-        }
+        Some(mark) => kuvo_ui::AvatarFrame::new(size).edge().child(mark.in_tile(size.pixels())).into_any_element(),
+        None => kuvo_ui::Avatar::new(name.to_owned()).size(size).edge().into_any_element(),
     }
 }
 
 /// A round tile with an icon, where a row has no mark of its own.
 pub(crate) fn icon_tile(icon: IconName, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    div().flex().flex_none().items_center().justify_center().size(px(32.)).rounded(radius::PILL).bg(c.sunken).border_1().border_color(c.border).child(Icon::new(icon).color(c.icon)).into_any_element()
+    kuvo_ui::AvatarFrame::new(kuvo_ui::AvatarSize::XLarge).edge().child(Icon::new(icon).color(c.icon)).into_any_element()
 }
 
 /// Rows in a list, divided by hairlines.
@@ -1484,7 +1479,7 @@ impl FirstRun {
         let signed_in: Vec<&AccountEntry> = self.plans().into_iter().chain(self.keys()).filter(|entry| entry.state == State::SignedIn).collect();
         if self.ready() && !signed_in.is_empty() {
             let names = signed_in.iter().map(|entry| entry.integration.name.clone()).collect::<Vec<_>>().join(", ");
-            let first = signed_in.first().map(|entry| mark(entry.service.as_deref(), &entry.integration.name, cx));
+            let first = signed_in.first().map(|entry| mark(entry.service.as_deref(), &entry.integration.name));
             body.push(list(vec![
                 div()
                     .debug_selector(|| "first-run-signed-in".into())
@@ -1637,7 +1632,7 @@ impl FirstRun {
                     .gap(space::S3)
                     .px(space::S4)
                     .py(space::S3)
-                    .child(mark(entry.service.as_deref(), &entry.integration.name, cx))
+                    .child(mark(entry.service.as_deref(), &entry.integration.name))
                     .child(two_lines(entry.integration.name.clone(), entry.line.clone(), line_color, cx))
                     .child(self.row_end(entry, cx)),
             )

@@ -197,24 +197,12 @@ pub fn strip<V: 'static>(
             tile(face, Some(open), Some(Box::new(remove)), cx)
         })
         .collect();
-    let c = cx.theme().colors.clone();
     let count = (attached.len() > COUNTED).then(|| {
         div()
-            .debug_selector(|| "attachments-count".into())
             .absolute()
             .top(px(PREVIEW / 2. - 11.))
             .right(px(0.))
-            .h(px(22.))
-            .px(space::S2)
-            .flex()
-            .items_center()
-            .rounded(radius::PILL)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .text_ui(TypeSize::Caption)
-            .text_color(c.text_muted)
-            .child(format!("{} files", attached.len()))
+            .child(kuvo_ui::Chip::new("attachments-count", format!("{} files", attached.len())).pill().quiet())
     });
     Some(
         div()
@@ -248,15 +236,9 @@ fn open_pictures(gallery: &[PathBuf], at: usize, client: &BoxClient, return_focu
     crate::image_viewer::open(crate::image_viewer::OpenRequest { items, active: at, return_focus: Some(return_focus.clone()), on_change: None }, window, cx);
 }
 
-/// A name cut in its middle to fit a tile ("Pasted…46.png"); whole where it fits.
+/// A name cut in its middle to fit a tile ("Pasted….46.png"); whole where it fits.
 pub fn short_name(name: &str) -> String {
-    let chars: Vec<char> = name.chars().collect();
-    if chars.len() <= 14 {
-        return name.to_owned();
-    }
-    let head: String = chars[..6].iter().collect();
-    let tail: String = chars[chars.len() - 7..].iter().collect();
-    format!("{head}…{tail}")
+    kuvo_ui::middle_cut(name, 14)
 }
 
 /// What a tile draws: its place among the tiles around it (`at`, the number its parts' selectors
