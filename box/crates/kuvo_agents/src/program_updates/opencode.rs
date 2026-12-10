@@ -121,10 +121,16 @@ pub(super) async fn compatibility(
 /// Check the v2 HTTP surface on an isolated disposable account before the
 /// selected executable gets access to a native database. No credentials or
 /// project settings are inherited, and no mutation routes are called.
-pub(super) async fn probe_api(executable: &Path, folder: &Path) -> io::Result<()> {
+pub(super) async fn probe_api(executable: &Path, version: &str, home: &Path) -> io::Result<()> {
+    use crate::opencode::server::{Record, loopback_serve_args, retire_auxiliary_record};
     use std::net::{TcpListener, Ipv4Addr};
-    files::private_folder(folder)?;
-    let scratch = tempfile::tempdir_in(folder)?;
+    let folder = home.join("run/agents/opencode-probe");
+    files::private_folder(&folder)?;
+    let lock_file = folder.join("service.lock");
+    let _lock = tokio::task::spawn_blocking(move || kuvo_store::locks::file_lock(&lock_file)).await??;
+    let record_file = folder.join("server.json");
+    retire_auxiliary_record(home, &record_file, None).await?;
+    let scratch = tempfile::tempdir_in(&folder)?;
     let mut env = crate::login_path::environment();
     env.retain(|name, _| ["PATH", "PATHEXT", "SystemRoot", "WINDIR", "COMSPEC"].iter()
         .any(|key| name.eq_ignore_ascii_case(std::ffi::OsStr::new(key))));
@@ -148,11 +154,12 @@ pub(super) async fn probe_api(executable: &Path, folder: &Path) -> io::Result<()
     env.insert("OPENCODE_CONFIG_CONTENT".into(), r#"{"permission":{"*":"deny"}}"#.into());
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?.port();
     let mut spawn = Spawn::new(executable, env);
-    spawn.args = ["serve", "--hostname", "127.0.0.1", "--port", &port.to_string()]
-        .map(OsString::from).into();
+    spawn.args = loopback_serve_args(port);
     spawn.cwd = Some(scratch.path().to_owned());
     spawn.priority = kuvo_os::process::Priority::Background;
-    let mut child = spawn.spawn()?;
+    let mut child = spawn.spawn_recoverable(&format!("kuvo-opencode-{password}"))?;
+    let record = Record::probe(child.identity(), port, password.clone(), version.to_owned(), executable.to_owned());
+    files::write_atomic(&record_file, &serde_json::to_vec(&record)?)?;
     let result = async {
         let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(10)).build().map_err(io::Error::other)?;
@@ -186,7 +193,8 @@ pub(super) async fn probe_api(executable: &Path, folder: &Path) -> io::Result<()
         }
         Ok(())
     }.await;
-    let _ = tokio::task::spawn_blocking(move || child.stop(Duration::ZERO, |_| {})).await;
+    tokio::task::spawn_blocking(move || child.stop(Duration::ZERO, |_| {})).await??;
+    files::remove_file_synced(&record_file)?;
     result
 }
 

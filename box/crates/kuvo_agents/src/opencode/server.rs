@@ -67,6 +67,23 @@ impl Record {
         )
     }
 
+    pub(crate) fn probe(
+        identity: &ProcessIdentity, port: u16, password: String, version: String, executable: PathBuf,
+    ) -> Self {
+        Self {
+            pid: identity.pid,
+            start_identity: identity.start_identity.clone(),
+            port,
+            password,
+            version,
+            agents: None,
+            ssh_registration: None,
+            skills: None,
+            native_executable: Some(executable),
+            database: None,
+        }
+    }
+
     pub fn identity(&self) -> ProcessIdentity {
         ProcessIdentity { pid: self.pid, start_identity: self.start_identity.clone() }
     }
@@ -582,6 +599,32 @@ impl Server {
         self.0.events.subscribe()
     }
 
+    /// Recover the previous resident's server and interrupted auxiliary services.
+    pub async fn recover(&self) {
+        // A conversation server can have held turns across an update; adopt
+        // it and let the existing idle policy retire it, rather than kill work.
+        self.running().await;
+        // Sign-in and migration servers cannot resume their interrupted
+        // operations. The service locks also protect a newly started service
+        // from this startup task if it is already in use.
+        for name in [
+            "opencode-sign-ins",
+            "opencode-probe",
+            "opencode-migration-private",
+            "opencode-migration-native",
+        ] {
+            let folder = self.0.root.join("run/agents").join(name);
+            let file = folder.join("server.json");
+            if !file.is_file() { continue; }
+            let Ok(_lock) = kuvo_store::locks::try_file_lock(&folder.join("service.lock")) else {
+                continue;
+            };
+            if let Err(error) = retire_auxiliary_record(&self.0.root, &file, None).await {
+                eprintln!("Kuvo could not retire an interrupted OpenCode service: {error}");
+            }
+        }
+    }
+
     /// Where it runs now, if it does (one a box before this one started included): never
     /// starting it.
     pub async fn running(&self) -> Option<Record> {
@@ -983,15 +1026,7 @@ impl Inner {
         let workspace = self.root.join("workspace");
         fs::create_dir_all(&workspace)?;
         spawn.cwd = Some(workspace);
-        spawn.args = [
-            "serve",
-            "--port",
-            &port.to_string(),
-            "--hostname",
-            "127.0.0.1",
-        ]
-        .map(OsString::from)
-        .into();
+        spawn.args = loopback_serve_args(port);
         if self.native_sign_ins.is_none() {
             let log = self.folder.join("server.log");
             kuvo_store::files::write_atomic(&log, b"")?;
@@ -1078,31 +1113,11 @@ impl Inner {
     /// Recover only the identity in our separate private record, never a
     /// terminal server or a PID guessed from a port. Refuse uncertain cleanup.
     async fn retire_native_record(&self) -> io::Result<()> {
-        let file = self.record_file();
-        let bytes = match fs::read(&file) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error),
-        };
-        let record: Record = serde_json::from_slice(&bytes)?;
-        let executable = record.native_executable.as_ref().filter(|path| {
-            path.starts_with(crate::program_updates::store::program_root(&self.root, "opencode"))
-                || (self.legacy_private && (*path == &self.program.executable
-                    || path.starts_with(self.root.join("engine"))))
-        }).ok_or_else(|| io::Error::other("The previous OpenCode sign-in process couldn't be verified."))?;
-        if record.identity().state() != ProcessState::Stale {
-            let process = AdoptedProcess::open(
-                record.pid, Some(&record.start_identity),
-                |actual| actual == executable || same_file(actual, executable),
-                Some(&record.recovery_name()),
-            )?;
-            if let Some(mut process) = process {
-                tokio::task::spawn_blocking(move || process.stop(Duration::from_secs(5))).await??;
-            } else if record.identity().state() != ProcessState::Stale {
-                return Err(io::Error::other("The previous OpenCode sign-in process couldn't be verified."));
-            }
-        }
-        kuvo_store::files::remove_file_synced(&file)
+        retire_auxiliary_record(
+            &self.root,
+            &self.record_file(),
+            self.legacy_private.then_some(self.program.executable.as_path()),
+        ).await
     }
 
     /// Its settings for the box's conversations: it asks before the tools Ask First is about (the
@@ -1414,6 +1429,47 @@ fn parse(frame: &[u8]) -> Option<Event> {
         name,
         data,
     })
+}
+
+/// Both the conversation service and the disposable compatibility check
+/// must launch their own standalone server, never the terminal's service.
+pub(crate) fn loopback_serve_args(port: u16) -> Vec<OsString> {
+    ["serve", "--port", &port.to_string(), "--hostname", "127.0.0.1"]
+        .map(OsString::from).into()
+}
+
+/// The caller holds this auxiliary service's lock. Never infer ownership
+/// from a port, a process name, or a PID without its original start identity.
+pub(crate) async fn retire_auxiliary_record(
+    root: &Path,
+    file: &Path,
+    legacy_executable: Option<&Path>,
+) -> io::Result<()> {
+    let bytes = match fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let record: Record = serde_json::from_slice(&bytes)?;
+    if record.identity().state() != ProcessState::Stale {
+        let unverified = || io::Error::other("The previous OpenCode service couldn't be verified.");
+        let executable = record.native_executable.as_ref().filter(|path| {
+            path.starts_with(crate::program_updates::store::program_root(root, "opencode"))
+                || path.starts_with(root.join("engine"))
+                || legacy_executable.is_some_and(|expected| *path == expected)
+        }).ok_or_else(unverified)?;
+        let process = AdoptedProcess::open(
+            record.pid, Some(&record.start_identity),
+            |actual| actual == executable || same_file(actual, executable),
+            Some(&record.recovery_name()),
+        )?;
+        if let Some(mut process) = process {
+            tokio::task::spawn_blocking(move || process.stop(Duration::from_secs(5))).await??;
+        } else if record.identity().state() != ProcessState::Stale {
+            return Err(unverified());
+        }
+    }
+    kuvo_store::files::remove_file_synced(file)
 }
 
 fn same_file(found: &Path, expected: &Path) -> bool {
