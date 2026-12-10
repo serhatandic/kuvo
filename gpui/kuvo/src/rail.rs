@@ -1012,7 +1012,7 @@ fn account_card(account: &Account, now: f64, updating: Option<String>, cx: &App)
             )
             .child(
                 // (What's left, as the ring has it; one that reset since it was read, all of it.)
-                div().h(px(4.)).w_full().rounded(radius::PILL).bg(c.border).child(div().h_full().w(gpui::relative(left)).rounded(radius::PILL).bg(color)),
+                kuvo_ui::Meter::new(left).color(color),
             )
             .children(resets.map(|resets| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(resets)))
     });
@@ -1346,14 +1346,7 @@ fn window_columns(account: &Account, line: &CardLine, prefix: &str, now: f64, cx
         _ => (c.text, "calm"),
     };
     let percent_selector = format!("{prefix}-percent-{how}");
-    let bar = div()
-        .debug_selector(move || bar_selector)
-        .w(sized(BAR_WIDTH))
-        .flex_none()
-        .h(px(3.))
-        .rounded(radius::PILL)
-        .bg(if used_up { c.danger.opacity(0.24) } else { c.border })
-        .when(!used_up && left > 0.005, |d| d.child(div().h_full().w(gpui::relative(left)).rounded(radius::PILL).bg(fill)));
+    let bar = kuvo_ui::Meter::new(left).selector(bar_selector).width(sized(BAR_WIDTH)).thin().used_up(used_up).color(fill);
     let percent = div().debug_selector(move || percent_selector).w(sized(PERCENT_WIDTH)).flex_none().truncate().text_right().text_color(percent_color).child(format!("{}%", (left * 100.).round() as u32));
     let when_selector = format!("{prefix}-when");
     // (Named for tests with its words too: "…-when-2h 10m".)
@@ -1432,7 +1425,7 @@ fn account_row(account: &Account, card: &Card, line: Option<&str>, open: bool, n
     let computers = account.boxes.iter().map(|each| each.name.as_str()).filter(|name| !name.is_empty()).collect::<Vec<_>>().join(", ");
     // (Where the box offers Sign In, the row offers only that: nothing to open.)
     let offers = card.action.is_some();
-    let chevron = Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::XSmall).color(if open { c.text_muted } else { c.text_faint });
+    let chevron = kuvo_ui::Disclosure::new(open).color(if open { c.text_muted } else { c.text_faint });
     let name = div()
         .debug_selector(move || state)
         .flex_1()

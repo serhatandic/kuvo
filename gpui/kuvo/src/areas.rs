@@ -1228,7 +1228,7 @@ impl AreaView {
                 let dot = row_bg.map_or(c.accent, |bg| ensure_minimum_contrast(c.accent, bg, APCA_MARK));
                 div().flex().items_center().gap(space::S1).text_role(TextRole::RowDetail)
                     .text_color(muted)
-                    .child(div().size(px(5.)).flex_none().rounded(radius::PILL).bg(dot))
+                    .child(kuvo_ui::StatusDot::new(dot).size(kuvo_ui::DotSize::XSmall))
                     .child("Waking up…")
             } else {
                 // What it's doing as the box last said, while the box can't be heard (restarting,
@@ -1390,7 +1390,7 @@ impl AreaView {
                 let unread = group.unread.then(|| {
                     let dot = if selected {
                         let color = ensure_minimum_contrast(c.accent, row_bg, APCA_MARK);
-                        div().flex_none().size(px(6.)).rounded(radius::PILL).bg(color).into_any_element()
+                        kuvo_ui::StatusDot::new(color).size(kuvo_ui::DotSize::Small).into_any_element()
                     } else {
                         crate::dots::Dot::New.row(cx)
                     };

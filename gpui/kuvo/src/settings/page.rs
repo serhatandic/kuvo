@@ -789,7 +789,7 @@ fn parts_drawn(key: &str, parts: &[Part], open: bool, expand: Act, cx: &mut Cont
             .flex()
             .flex_col()
             .gap(space::S0_5)
-            .child(div().flex().items_center().gap(space::S1_5).text_ui(TypeSize::Small).text_color(c.text_muted).child(div().size(px(8.)).rounded(radius::PILL).bg(part_color(ix, count, cx))).child(part.title.clone()))
+            .child(div().flex().items_center().gap(space::S1_5).text_ui(TypeSize::Small).text_color(c.text_muted).child(kuvo_ui::StatusDot::new(part_color(ix, count, cx)).size(kuvo_ui::DotSize::Large)).child(part.title.clone()))
             .child(div().pl(px(14.)).text_ui(TypeSize::Small).text_color(c.text).child(part.words.clone()))
     }));
     let made_of: Vec<&Part> = parts.iter().filter(|part| !part.parts.is_empty()).collect();
@@ -804,7 +804,7 @@ fn parts_drawn(key: &str, parts: &[Part], open: bool, expand: Act, cx: &mut Cont
             .text_ui(TypeSize::Small)
             .text_color(c.text_muted)
             .hover(|d| d.text_color(c.text))
-            .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Nav).color(c.icon))
+            .child(kuvo_ui::Disclosure::new(open).nav().strong())
             .child("Breakdown")
             .on_click(cx.listener(move |this, _, _, cx| this.act(expand.clone(), cx)));
         let list = open.then(|| {
@@ -916,7 +916,7 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
                         .child(div().min_w_0().truncate().text_color(c.text).child(meter.title.clone()))
                         .child(div().flex_none().text_color(if calm { c.text_muted } else { words }).child(meter.said.clone())),
                 )
-                .child(div().h(px(4.)).w_full().rounded(radius::PILL).bg(c.border).child(div().h_full().w(gpui::relative(meter.share)).rounded(radius::PILL).bg(color)))
+                .child(kuvo_ui::Meter::new(meter.share).color(color))
                 .children(resets.map(|resets| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(resets)))
         }))
         .into_any_element()

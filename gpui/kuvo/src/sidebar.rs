@@ -536,7 +536,7 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
         // (Chats fold as a project does: its header opens and closes them.)
         Line::Header("Chats") if !workspace.archived_filter() => {
             let collapsed = workspace.is_collapsed(CHATS);
-            let fold = Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown }).size(IconSize::Nav).color(c.icon);
+            let fold = kuvo_ui::Disclosure::new(!collapsed).nav().strong();
             // New Chat: a session in no project, as a project's + starts one in it.
             let add = Button::icon_only("new-chat", IconName::Plus, "New Chat")
                 .ghost()

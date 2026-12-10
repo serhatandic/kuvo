@@ -341,7 +341,7 @@ impl FilesView {
                     .when(selected, |d| d.bg(pill).medium())
                     .when(!selected, |d| d.hover(move |s| s.bg(c.hover)))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggled, cx)))
-                    .child(Icon::new(if *open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::XSmall).color(c.text_faint))
+                    .child(kuvo_ui::Disclosure::new(*open))
                     .child(div().min_w_0().truncate().child(name.clone()))
                     .into_any_element()
             }

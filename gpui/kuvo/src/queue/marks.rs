@@ -62,13 +62,13 @@ pub(crate) fn no_priority_mark(cx: &App) -> AnyElement {
 
 /// A label's dot, in its colour.
 pub(crate) fn label_dot(color: &str) -> AnyElement {
-    div().size(px(8.)).flex_none().rounded(radius::PILL).bg(look_tint(color)).into_any_element()
+    kuvo_ui::StatusDot::new(look_tint(color)).size(kuvo_ui::DotSize::Large).into_any_element()
 }
 
 /// No label's: the dot's ring, empty, as faint as the other marks of what isn't set.
 pub(crate) fn no_label_dot(cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    div().size(px(8.)).flex_none().rounded(radius::PILL).border_1().border_color(c.text_muted).into_any_element()
+    kuvo_ui::StatusDot::new(c.text_muted).size(kuvo_ui::DotSize::Large).hollow().into_any_element()
 }
 
 /// A label as an item wears it: its dot and its name.

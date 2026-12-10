@@ -789,7 +789,7 @@ impl SignIn {
                     .cursor_pointer()
                     .text_ui(TypeSize::Small)
                     .text_color(c.text_muted)
-                    .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Nav))
+                    .child(kuvo_ui::Disclosure::new(open).nav().strong())
                     .child("Other ways to sign in")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.others = !this.others;

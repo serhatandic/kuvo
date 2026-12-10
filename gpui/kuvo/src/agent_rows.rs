@@ -15,7 +15,7 @@ use std::rc::Rc;
 use gpui::{AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px};
 use kuvo_box::setup::{AgentAction, AgentRow, AgentState, Welcome};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Button, ButtonSize, IconSize, StyledType, TypeSize,
     small::spinner,
     theme::{radius, space},
 };
@@ -118,7 +118,7 @@ fn mark(row: &AgentRow, cx: &App) -> AnyElement {
 
 /// A small round dot of `color`, before a row's words.
 fn dot(color: gpui::Hsla) -> AnyElement {
-    div().flex_none().size(px(6.)).rounded(radius::PILL).bg(color).into_any_element()
+    kuvo_ui::StatusDot::new(color).size(kuvo_ui::DotSize::Small).into_any_element()
 }
 
 /// What a row ends in: its busy words with a spinner while its action goes (with Cancel while its
@@ -208,7 +208,7 @@ fn disclosure(words: &str, open: bool, on: &OnPress, cx: &App) -> AnyElement {
                 .cursor_pointer()
                 .hover(|s| s.text_color(c.text))
                 .child(words.to_owned())
-                .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::XSmall).color(c.text_faint))
+                .child(kuvo_ui::Disclosure::new(open))
                 .on_click(move |_, window, cx| on(Pressed::InstallFold, window, cx)),
         )
         .into_any_element()

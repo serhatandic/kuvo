@@ -712,7 +712,7 @@ impl InsightsView {
                     cx.notify();
                 }))
                 .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(if open { "Hide sessions" } else { "Show sessions" }).build(cx))
-                .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::XSmall).color(c.icon))
+                .child(kuvo_ui::Disclosure::new(open).strong())
                 .into_any_element()
         } else if nested {
             // (In line with the rows that open.)
@@ -730,9 +730,7 @@ impl InsightsView {
                 .child(row_icon(row, &c))
                 .child(div().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(row.name.clone()))
                 .children(row.note.clone().map(|note| div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(note))))
-            .when(wide, |d| d.child(div().w(px(52.)).h(px(3.)).flex_none().rounded(radius::PILL)
-                .bg(c.element).overflow_hidden()
-                .child(div().h_full().w(relative(share)).rounded(radius::PILL).bg(c.art.chart_bar))))
+            .when(wide, |d| d.child(kuvo_ui::Meter::new(share).width(px(52.)).thin().color(c.art.chart_bar)))
             .child(figures(&row.measures, TypeSize::Small, true, &c))
             .into_any_element()
     }

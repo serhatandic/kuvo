@@ -1091,7 +1091,7 @@ impl BotImport {
             .text_color(c.text_muted)
             .hover(move |s| s.text_color(c.text))
             .child("Details")
-            .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Indicator).color(c.text_faint))
+            .child(kuvo_ui::Disclosure::new(open))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_details(&key_owned, cx)))
             .into_any_element()
     }
@@ -1266,7 +1266,7 @@ impl BotImport {
                     .text_ui(TypeSize::Small)
                     .text_color(c.text_muted)
                     .hover(move |s| s.text_color(c.text))
-                    .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::XSmall).color(c.icon))
+                    .child(kuvo_ui::Disclosure::new(open).strong())
                     .child(label)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_folded(cx))),
             )

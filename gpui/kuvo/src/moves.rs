@@ -5,7 +5,6 @@ use std::{cell::RefCell, collections::HashMap, rc::{Rc, Weak}, time::Duration};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
     InteractiveElement, IntoElement, ParentElement, Render, Styled, Task, Window, div, px,
-    relative,
 };
 use kuvo_box::moves::{Moves, Moving, Place, Places, Receipt, Target};
 use kuvo_box::{
@@ -17,7 +16,7 @@ use kuvo_box::{
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize,
     menu::{Menu, MenuEntry, MenuItem, PopoverMenu, PopoverMenuHandle},
-    theme::{radius, space},
+    theme::space,
 };
 
 use crate::settings::page::sheet;
@@ -746,18 +745,7 @@ fn progress(moving: &Moving, cx: &App) -> AnyElement {
                 .child(moving.progress.clone().unwrap_or_else(|| "Moving…".into())),
         )
         .children(moving.fraction().map(|fraction| {
-            div()
-                .h(px(3.))
-                .w_full()
-                .rounded(radius::PILL)
-                .bg(c.sunken)
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(fraction))
-                        .rounded(radius::PILL)
-                        .bg(c.accent),
-                )
+            kuvo_ui::Meter::new(fraction).thin()
         }))
         .into_any_element()
 }

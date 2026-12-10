@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
     Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, WeakEntity,
-    Window, div, prelude::FluentBuilder as _, px, relative,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::areas::Look;
 use kuvo_box::artifacts::{Artifact, Outputs, Version};
@@ -1922,9 +1922,7 @@ impl ActivityCard {
             .child(
                 div().absolute().top_0().bottom_0().right(px(4.)).flex().items_center()
                     .invisible().group_hover(group, |d| d.visible()).when(collapsed, |d| d.visible()).child(
-                    Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
-                        .size(IconSize::XSmall)
-                        .color(c.text_faint),
+                    kuvo_ui::Disclosure::new(!collapsed),
                 ),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2881,24 +2879,14 @@ fn context_bar(context: &ContextSize, cx: &App) -> Option<AnyElement> {
     // (From 0: nothing used yet draws no sliver.)
     let fill = if context.used == 0 { 0. } else { (context.used as f32 / window).clamp(0.015, 1.) };
     let tick = context.summarize_at.map(|at| at as f32 / window).filter(|tick| *tick > 0. && *tick < 1.);
-    Some(div()
-        .debug_selector(|| "activity-context-bar".into())
-        .relative()
-        .w_full()
-        .h(px(3.))
-        .rounded(radius::PILL)
-        .bg(c.text.opacity(0.1))
-        .child(div().h_full().w(relative(fill)).rounded(radius::PILL).bg(if near { c.warning } else { c.text_muted }))
-        .children(tick.map(|tick| div()
-            .debug_selector(|| "activity-context-tick".into())
-            .absolute()
-            .top(px(-3.))
-            .left(relative(tick))
-            .w(px(1.))
-            .h(px(9.))
-            .rounded(px(1.))
-            .bg(if near { c.warning } else { c.border_strong })))
-        .into_any_element())
+    Some(
+        kuvo_ui::Meter::new(fill)
+            .selector("activity-context-bar")
+            .thin()
+            .color(if near { c.warning } else { c.text_muted })
+            .tick(tick, if near { c.warning } else { c.border_strong })
+            .into_any_element(),
+    )
 }
 
 /// A row's icon in a slot as wide as an agent's mark with its ring, so every row's name starts

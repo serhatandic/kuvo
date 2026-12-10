@@ -115,21 +115,6 @@ fn label(item: &Item, width: f32, faint: Hsla, hover_faint: Hsla, row_group: Sha
         .into_any_element()
 }
 
-/// A thin bar: how far, 0 to 1.
-fn bar(value: f64, width: Option<f32>, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    let share = value.clamp(0., 1.) as f32;
-    div()
-        .flex_none()
-        .when_some(width, |d, width| d.w(px(width)))
-        .when(width.is_none(), |d| d.w_full())
-        .h(px(4.))
-        .rounded(radius::PILL)
-        .bg(c.sunken)
-        .child(div().h_full().w(gpui::relative(share)).rounded(radius::PILL).bg(c.accent))
-        .into_any_element()
-}
-
 impl QueueView {
     /// How wide the widest number among the rows is drawn (its link mark too), in the numbers' type.
     fn widest_number(&self, window: &Window, cx: &App) -> f32 {
@@ -236,7 +221,7 @@ impl QueueView {
             .cursor_pointer()
             .hover(|s| s.bg(c.hover))
             .on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx)))
-            .child(Icon::new(if folded { IconName::ChevronRight } else { IconName::ChevronDown }).color(c.icon))
+            .child(kuvo_ui::Disclosure::new(!folded).nav().strong())
             .child(if key == DELETED { Icon::new(IconName::Trash).color(c.icon).into_any_element() } else { status_mark(&key, cx) })
             .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(name))
             .children(count.map(|count| {
@@ -323,9 +308,9 @@ impl QueueView {
                             cx.stop_propagation();
                             this.act(fold.clone(), cx);
                         }))
-                        .child(div().debug_selector(move || fold_selector).child(Icon::new(if folded { IconName::ChevronRight } else { IconName::ChevronDown }).size(IconSize::XSmall).color(c.icon)))
+                        .child(div().debug_selector(move || fold_selector).child(kuvo_ui::Disclosure::new(!folded).strong()))
                 })
-                .child(bar(subs.done as f64 / subs.all as f64, Some(14.), cx)).child(format!("{}/{}", subs.done, subs.all));
+                .child(kuvo_ui::Meter::new(subs.done as f32 / subs.all as f32).width(px(14.))).child(format!("{}/{}", subs.done, subs.all));
             chips.insert(0, pill.into_any_element());
         }
         let who = item.assignee.as_ref().map(|assignee| {
@@ -569,7 +554,7 @@ impl QueueView {
         if in_sheet && (!labels.is_empty() || facts.set) {
             let dots = div().flex().flex_none().items_center().gap(px(3.)).children(labels.iter().take(4).map(|label| label_dot(&label.color)));
             let (mark, words) = match labels.as_slice() {
-                [] => (div().flex().flex_none().items_center().justify_center().size(px(16.)).child(div().size(px(8.)).rounded(radius::PILL).border_1().border_color(c.text_faint)).into_any_element(), "Labels".to_owned()),
+                [] => (div().flex().flex_none().items_center().justify_center().size(px(16.)).child(kuvo_ui::StatusDot::new(c.text_faint).size(kuvo_ui::DotSize::Large).hollow()).into_any_element(), "Labels".to_owned()),
                 [one] => (dots.into_any_element(), one.name.clone()),
                 many => (dots.into_any_element(), format!("{} labels", many.len())),
             };

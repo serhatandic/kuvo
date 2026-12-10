@@ -820,7 +820,7 @@ impl VaultSheet {
                         .debug_selector(|| "vault-import-failed".into())
                         .flex().items_center().gap(space::S1).cursor_pointer()
                         .text_ui(TypeSize::Body).text_color(c.warning_text)
-                        .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Indicator).color(c.warning_text))
+                        .child(kuvo_ui::Disclosure::new(open).color(c.warning_text))
                         .child(format!("{} couldn’t be added", plural(failed.len() as u64, "item", "items")))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Step::Imported(imported) = &mut this.step { imported.open = !imported.open; }

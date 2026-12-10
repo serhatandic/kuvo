@@ -3,12 +3,11 @@
 //! count. What each one means is the box's to say; this only draws them.
 
 use gpui::{AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Styled, div, px};
-use kuvo_ui::{ActiveTheme, theme::{APCA_MARK, ensure_minimum_contrast, radius}};
+use kuvo_ui::{ActiveTheme, DotSize, StatusDot, theme::{APCA_MARK, ensure_minimum_contrast}};
 
 /// A dot in a row: beside a session, a bot, a group chat or a project.
-const ROW: Pixels = px(6.);
-/// A dot on a rail icon, and the ring cut around it in what's behind it.
-const ICON: Pixels = px(7.);
+const ROW: DotSize = DotSize::Small;
+/// The ring cut around a rail icon's dot in what's behind it.
 const CUT: Pixels = px(2.);
 /// How far the dot sits past the icon's top-right corner, so it rests on the glyph's shoulder.
 const OVER: Pixels = px(-2.);
@@ -41,14 +40,13 @@ impl Dot {
 
     /// A row's dot.
     pub fn row(self, cx: &App) -> AnyElement {
-        let color = self.color(cx);
-        div().flex_none().size(ROW).rounded(radius::PILL).bg(color).into_any_element()
+        StatusDot::new(self.color(cx)).size(ROW).into_any_element()
     }
 
     /// A row's dot over a varying background (selected or hovered), nudged to the mark floor.
     pub(crate) fn row_on(self, behind: Hsla, cx: &App) -> AnyElement {
         let color = ensure_minimum_contrast(self.color(cx), behind, APCA_MARK);
-        div().flex_none().size(ROW).rounded(radius::PILL).bg(color).into_any_element()
+        StatusDot::new(color).size(ROW).into_any_element()
     }
 
     /// The dot on a rail icon, at the icon's own top-right corner whether the icon is selected or
@@ -63,14 +61,7 @@ impl Dot {
             .absolute()
             .top(OVER)
             .right(OVER)
-            .size(ICON + CUT * 2.)
-            .rounded(radius::PILL)
-            .bg(behind)
-            .group_hover(group, move |s| s.bg(hovered))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(div().size(ICON).rounded(radius::PILL).bg(color))
+            .child(StatusDot::new(color).cut(behind, CUT).cut_hover(group, hovered))
             .into_any_element()
     }
 }

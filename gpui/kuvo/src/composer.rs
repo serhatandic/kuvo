@@ -3826,7 +3826,7 @@ impl Composer {
             .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(tip.clone()).build(cx))
             .child(div().flex_none().child(Icon::new(approval_icon(&shown.approval)).size(IconSize::Nav).color(c.icon)))
             .child(div().debug_selector(move || selector).min_w_0().truncate().child(title))
-            .children(holding.is_some().then(|| div().debug_selector(|| "mode-chip-holding".into()).absolute().top(px(3.)).left(px(16.)).size(px(6.)).rounded_full().bg(c.warning)));
+            .children(holding.is_some().then(|| div().debug_selector(|| "mode-chip-holding".into()).absolute().top(px(3.)).left(px(16.)).child(kuvo_ui::StatusDot::new(c.warning).size(kuvo_ui::DotSize::Small))));
         if held {
             return Some(trigger.into_any_element());
         }

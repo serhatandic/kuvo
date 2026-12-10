@@ -273,7 +273,7 @@ impl PlansView {
                 let mut running = vec![plan.price.name.clone()];
                 running.extend(plan.cpus.map(|cpus| format!("{cpus} CPUs")));
                 running.push(format!("{agents} {} running", if agents == 1 { "agent" } else { "agents" }));
-                let live = div().size(px(14.)).flex().items_center().justify_center().rounded(radius::PILL).bg(tint(c.success, 0.22)).child(div().size(px(8.)).rounded(radius::PILL).bg(c.success));
+                let live = kuvo_ui::StatusDot::new(c.success).size(kuvo_ui::DotSize::Medium).halo();
                 pill()
                     .bg(c.card)
                     .border_color(tint(c.success, 0.45))
