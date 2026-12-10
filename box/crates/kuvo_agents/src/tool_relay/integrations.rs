@@ -86,11 +86,6 @@ fn prefix(server: &ComputerServer) -> String {
 /// rules. The generic call has the same action whenever its arguments are
 /// available; the relay also checks the original action against Blocks.
 pub(crate) fn permission_action(name: &str, args: &Value) -> Option<String> {
-    // So is a call through call_tool: it's asked about, and blocked, as the tool it runs.
-    if let Some((tool, _)) = kuvo_store::own_tools::called(name, args) {
-        let tool = kuvo_store::own_tools::tool(&tool)?;
-        return Some(kuvo_store::own_tools::named(tool));
-    }
     let named = kuvo_store::own_tools::tool(name)?;
     if named == CALL {
         let integration = args["integration"].as_str()?;
@@ -474,14 +469,12 @@ mod tests {
     use super::permission_action;
     use serde_json::json;
 
-    /// A call through call_tool is asked about, and blocked, as the tool it runs; an
-    /// integration's generic call as the integration's tool.
+    /// An integration's generic call is weighed as the integration's tool. (call_tool stays itself:
+    /// the box weighs the tool it runs.)
     #[test]
     fn a_generic_call_is_weighed_as_the_tool_it_runs() {
         let through = json!({"name":"stop_session","arguments":{"session":"ses_x"}});
-        assert_eq!(permission_action("kuvo_call_tool", &through).as_deref(), Some("kuvo_stop_session"));
-        assert_eq!(permission_action("mcp__kuvo__call_tool", &through).as_deref(), Some("kuvo_stop_session"));
-        assert_eq!(permission_action("kuvo_call_tool", &json!({})), None);
+        assert_eq!(permission_action("kuvo_call_tool", &through), None);
         let integration = json!({"integration":"docs","tool":"read","arguments":{}});
         assert_eq!(permission_action("kuvo_integration_call", &integration).as_deref(), Some("marketplace-docs_read"));
         assert_eq!(permission_action("kuvo_queue_show", &json!({})), None);

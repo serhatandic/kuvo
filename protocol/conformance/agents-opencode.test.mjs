@@ -345,6 +345,42 @@ describe("OpenCode conversations", { skip }, () => {
     console.log("OpenCode, a call to a tool it wasn't given:", refused.slice(0, 300));
   });
 
+  test("OpenCode weighs call_tool as the tool it runs in Ask First", { timeout: 90000 }, async () => {
+    const id = await begin({ approval: "askFirst" });
+    const header = path.join(home, "agents/sessions", id, "session.json");
+    const saved = JSON.parse(fs.readFileSync(header, "utf8"));
+    saved.permissions = [...saved.permissions ?? [],
+      { action: "kuvo_kuvo_help", resource: "*", effect: "deny" },
+      { action: "kuvo_call_tool", resource: "*", effect: "ask" },
+      { action: "kuvo_list_projects", resource: "*", effect: "ask" },
+      { action: "kuvo_list_models", resource: "*", effect: "ask" }];
+    write(header, JSON.stringify(saved));
+    const through = (name, args = {}) => ({ tools: [{ name: "kuvo_call_tool", args: { name, arguments: args } }] });
+    script.push(through("kuvo_help", { question: "What is a bot?" }), through("list_projects"),
+      through("list_models"), through("list_projects"), { text: "Weighed them." });
+    await send(id, "Weigh these tools.");
+    const permission = async () => {
+      const answer = await call("GET", `kuvo/agents/api/session/${id}/permission`);
+      assert.equal(answer.status, 200, answer.text);
+      return answer.json.data;
+    };
+    const first = await until(async () => (await permission())[0], async () => "No ask for list_projects: " + JSON.stringify(await messages(id)) + "\n" + box.log(), 30000);
+    assert.equal(first.action, "kuvo_list_projects", JSON.stringify(first));
+    const blocked = tools(await messages(id)).find(part => part.name === "kuvo_kuvo_help");
+    assert.match(JSON.stringify(blocked?.state), /permissions don't allow kuvo_help/);
+    const reply = async (ask, decision) => {
+      const answer = await call("POST", `kuvo/agents/api/session/${id}/permission/${ask.id}/reply`, { decision });
+      assert.equal(answer.status, 200, answer.text);
+    };
+    await reply(first, "always");
+    const second = await until(async () => (await permission()).find(card => card.id !== first.id), "No separate ask for list_models", 30000);
+    assert.equal(second.action, "kuvo_list_models", JSON.stringify(second));
+    await reply(second, "once");
+    const rows = await answered(id, "Weighed them.");
+    assert.equal(tools(rows).filter(part => part.name === "kuvo_list_projects" && part.state?.status === "completed").length, 2);
+    assert.deepEqual(await permission(), []);
+  });
+
   test("a command it asks to run waits on the app's asks; Allow Once runs it", { timeout: 90000 }, async () => {
     script.push({ tools: [{ name: "shell", args: { command: "echo made > made.txt", description: "Make a file" } }] }, { text: "Made it." });
     const id = await begin({ approval: "askFirst" });

@@ -854,6 +854,7 @@ pub async fn run(
     let _vault_news = work.follow_vault_asks(vault.session_waiting());
     if let Some(native) = browser_tools.as_ref() {
         native.set_bots(Arc::new(work.clone()));
+        native.set_approval(Arc::new(work.clone()));
     }
     // (What it tells, read again for the clients that follow it.)
     let told_peers = peers.clone();

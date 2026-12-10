@@ -675,6 +675,44 @@ impl Work {
     }
 }
 
+/// A tool of Kuvo's run through call_tool is the conversation's own running call (its step is
+/// saved as that tool, with its arguments), and is weighed by that conversation's permissions as
+/// a direct call to it is: its Blocks, rules, mode and remembered answers, asking there if needed.
+impl kuvo_services::browser::tools::ToolApproval for Work {
+    fn approve<'a>(
+        &'a self,
+        session: &'a str,
+        session_bound: bool,
+        name: &'a str,
+        arguments: &'a Value,
+        operation: Option<&'a str>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            let engine = self.list.engine();
+            let origin = kuvo_engine::QueueToolOrigin { session: session.to_owned(), session_bound };
+            let empty = serde_json::json!({});
+            let arguments = if arguments.is_object() { arguments } else { &empty };
+            let Some(caller) = engine.queue_active_tool(session, name, arguments, Some(&origin), &cancel).await else {
+                return Err(format!("Only a conversation's own tool call can run {name}, and this one isn't running in it."));
+            };
+            match engine.approve_own_tool(&caller, name, operation, cancel.clone()).await {
+                Ok(true) if !cancel.is_cancelled() => {
+                    if engine.queue_active_tool_now(session, name, arguments, Some(&origin)).await
+                        .is_some_and(|current| current.session == caller.session && current.root == caller.root && current.call == caller.call)
+                    {
+                        Ok(())
+                    } else {
+                        Err(format!("Only a conversation's own tool call can run {name}, and this one isn't running in it."))
+                    }
+                },
+                Ok(_) => Err(format!("The conversation's permissions don't allow {name}.")),
+                Err(error) => Err(format!("Kuvo couldn't ask about {name}: {error}")),
+            }
+        })
+    }
+}
+
 impl kuvo_services::browser::tools::BotSessions for Work {
     fn is_bot<'a>(&'a self, session: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
         Box::pin(self.is_bot_session(session))

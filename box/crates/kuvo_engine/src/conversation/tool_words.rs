@@ -649,6 +649,19 @@ mod tests {
     tool_words!(task_output, "taskoutput", "Read a background task's output");
     tool_words!(monitor, "monitor", "Watched a background command");
     tool_words!(tool_search, "toolsearch", "Looked up tools");
+    tool_words!(find_tools_alone, "kuvo_find_tools", "Looked up Kuvo's tools");
+    tool_words!(call_tool_unnamed, "kuvo_call_tool", "Used Kuvo's tools");
+
+    /// Kuvo's find_tools is worded as a lookup; a tool run through call_tool as a direct call to it.
+    #[test]
+    fn a_tool_found_and_run_through_kuvos_pair_is_worded_as_itself() {
+        let servers = Servers::new(&json!({}));
+        let said = |name: &str, input: Value| servers.words(name, &input, &Value::Null).unwrap().0.into_owned();
+        assert_eq!(said("kuvo_find_tools", json!({"query":"label"})), "Looked up Kuvo's tools · label");
+        let added = json!({"name":"queue_add","arguments":{"title":"Check the build"}});
+        assert_eq!(said("kuvo_call_tool", added.clone()), said("kuvo_queue_add", json!({"title":"Check the build"})));
+        assert_eq!(said("mcp__kuvo__call_tool", added), "Added “Check the build” to the Work Queue");
+    }
     tool_words!(workflow, "workflow", "Ran a workflow");
     tool_words!(send_message, "sendmessage", "Sent a message");
     tool_words!(list_agents, "listagents", "Listed the agents");

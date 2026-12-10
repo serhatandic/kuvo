@@ -31,6 +31,8 @@ pub struct ActiveTool {
     /// The transcript row and tool block that made this call.
     pub call: Option<(String, String)>,
     pub root: String,
+    /// The actual conversation containing the matching call (possibly a native child).
+    pub session: String,
     pub name: Option<String>,
     pub group: Option<String>,
     pub seat: bool,
@@ -186,8 +188,28 @@ impl Engine {
         };
         // A forwarder retries the same operation after a resident update.
         // Its pending permission must retain the same identity too.
+        let call = caller.call.as_ref().filter(|_| caller.root == caller.session).map(|(_, block)| block.as_str());
         source
-            .approve_queue_tool(&caller.root, name, writing, operation, cancel)
+            .approve_queue_tool(&caller.root, &caller.session, name, writing, call, operation, cancel)
+            .await
+    }
+
+    /// One of Kuvo's tools run through call_tool by the step `caller`: asked about in
+    /// the root conversation as a direct call to it would be, and shown on that step when it's
+    /// the root's own.
+    pub async fn approve_own_tool(
+        &self,
+        caller: &ActiveTool,
+        name: &str,
+        operation: Option<&str>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> io::Result<bool> {
+        let Some(source) = self.agent_source() else {
+            return Ok(false);
+        };
+        let call = caller.call.as_ref().filter(|_| caller.root == caller.session).map(|(_, block)| block.as_str());
+        source
+            .approve_own_tool(&caller.root, &caller.session, name, call, operation, cancel)
             .await
     }
 
@@ -243,6 +265,7 @@ impl Engine {
         Some(ActiveTool {
             call,
             root,
+            session: session.to_owned(),
             name,
             group,
             seat: seat.is_some(),

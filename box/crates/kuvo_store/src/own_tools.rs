@@ -74,6 +74,15 @@ pub fn called(name: &str, input: &serde_json::Value) -> Option<(String, serde_js
     Some((format!("{server}{inner}"), arguments))
 }
 
+/// The tool a [`CALL`] names while its input is still being written (`{"name":"queue_labels",…`),
+/// once its name is whole: as which its step is shown from then on.
+pub fn streamed(text: &str) -> Option<&str> {
+    let rest = text.trim_start().strip_prefix('{')?.trim_start().strip_prefix("\"name\"")?;
+    let rest = rest.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    let name = &rest[..rest.find('"')?];
+    (!name.is_empty()).then_some(name)
+}
+
 /// The tool an MCP `tools/call`'s params run: the one it names, or for [`CALL`] the one it runs.
 pub fn runs(params: &serde_json::Value) -> Option<&str> {
     let name = params["name"].as_str()?;
@@ -139,6 +148,11 @@ mod tests {
         }
         let prefixed = serde_json::json!({"name":"mcp__kuvo__list_projects"});
         assert_eq!(called("kuvo_call_tool", &prefixed), Some(("kuvo_list_projects".into(), serde_json::json!({}))));
+        // (Named while its input is still written, before its arguments are.)
+        assert_eq!(streamed("{\"name\": \"queue_labels\", \"argu"), Some("queue_labels"));
+        for partial in ["", "{\"na", "{\"name\":\"queue_lab", "{\"arguments\":{},\"name\":\"x\"}"] {
+            assert_eq!(streamed(partial), None, "{partial}");
+        }
         for name in ["kuvo_help", "kuvo_kuvo_help", "mcp__kuvo__kuvo_help"] {
             let help = serde_json::json!({"name":name});
             assert_eq!(called("kuvo_call_tool", &help), Some(("kuvo_kuvo_help".into(), serde_json::json!({}))), "{name}");

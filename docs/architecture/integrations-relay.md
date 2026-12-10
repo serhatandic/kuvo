@@ -74,10 +74,12 @@ Each tool listed is sent with every step of an agent that doesn't defer definiti
 Claude Code), so `tools/list` holds only what agents call in many conversations
 (`own_tools::LISTED`, and `LISTED_BOT` for a bot) and the pair `find_tools` (a name or words:
 the matching definitions; nothing: every name) and `call_tool` (a name and its arguments). A call
-through `call_tool` is the tool's own call: the same checks, the same answer, asked about and
-blocked as that tool (where the agent's ask carries its arguments: not Codex's), and its step
-is saved as that tool with its arguments, so a Work Queue or Vault call still matches the
-conversation's running step. Every agent gets the same, but for a bot on OpenCode: its one
+through `call_tool` is the tool's own call: the same checks and answer, and its step is saved
+as that tool with its arguments. The native tool server checks the conversation's live policy
+for that inner tool before dispatching (the Work Queue's route already does this). This is
+independent of whether the agent's approval request includes arguments, including on Codex.
+Only the inner tool can be approved and remembered; the conversation's Blocks and native
+child role rules still apply. A stopped or unverified call cannot run. Every agent gets the same, but for a bot on OpenCode: its one
 connection for every conversation lists only the bots' own tools of a bot's list (as before,
 each conversation that isn't a bot's leaves them out; a box gone back to an older release knows
 only those), so such a bot reaches start_session, show_file, answer_ask and cancel_wake_up

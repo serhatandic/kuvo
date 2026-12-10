@@ -369,8 +369,24 @@ pub trait AgentSessionSource: Send + Sync {
     fn approve_queue_tool<'a>(
         &'a self,
         _session: &'a str,
+        _caller: &'a str,
         _name: &'a str,
         _writing: bool,
+        _call: Option<&'a str>,
+        _ask: Option<&'a str>,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> AgentCall<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
+    /// Ask about one of Kuvo's tools run through call_tool, as a direct call to it is asked:
+    /// the root conversation's live policy for `kuvo_<name>`, shown on its step `call`.
+    fn approve_own_tool<'a>(
+        &'a self,
+        _session: &'a str,
+        _caller: &'a str,
+        _name: &'a str,
+        _call: Option<&'a str>,
         _ask: Option<&'a str>,
         _cancel: tokio_util::sync::CancellationToken,
     ) -> AgentCall<'a, bool> {

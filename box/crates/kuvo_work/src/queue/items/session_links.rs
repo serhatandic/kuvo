@@ -343,6 +343,7 @@ impl StartLink {
         for (id, status) in items {
             let caller = kuvo_engine::ActiveTool {
                 root: session.to_owned(),
+                session: session.to_owned(),
                 name: Some(name.to_owned()),
                 seat: false,
                 group: None,

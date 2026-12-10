@@ -348,6 +348,9 @@ pub(super) const BRIDGE: &[(&str, &str, &str)] = &[
 ];
 
 pub(super) const OWN: &[(&str, &str, &str)] = &[
+    ("find_tools", "Looked up Kuvo's tools", "Looking up Kuvo's tools"),
+    // (Only until its input names the tool it runs, as which it's then worded.)
+    ("call_tool", "Used Kuvo's tools", "Using Kuvo's tools"),
     ("browser_navigate", "Opened a page", "Opening a page"),
     ("browser_snapshot", "Read the page", "Reading the page"),
     (
@@ -566,6 +569,13 @@ pub(super) fn target(name: &str) -> Option<Target> {
             "Added {} to the Work Queue",
             "Adding {} to the Work Queue",
             true,
+        ),
+        // (A lookup, worded as the agents' own tool searches are.)
+        "find_tools" => (
+            "query",
+            "Looked up Kuvo's tools · {}",
+            "Looking up Kuvo's tools · {}",
+            false,
         ),
         _ => return None,
     };

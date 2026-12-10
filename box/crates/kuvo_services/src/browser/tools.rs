@@ -36,6 +36,21 @@ pub trait BotSessions: Send + Sync {
     fn is_bot<'a>(&'a self, session: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 }
 
+/// How the box weighs one of its tools run through call_tool: as a direct call to it is, in the
+/// conversation (`session`) whose running step it is, by that conversation's own permissions.
+pub trait ToolApproval: Send + Sync {
+    /// Whether it may run; why not, in words for the agent.
+    fn approve<'a>(
+        &'a self,
+        session: &'a str,
+        session_bound: bool,
+        name: &'a str,
+        arguments: &'a Value,
+        operation: Option<&'a str>,
+        cancel: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
+}
+
 pub struct ToolServer {
     definitions: Definitions,
     dispatcher: OnceLock<WeakDispatcher>,
@@ -43,6 +58,7 @@ pub struct ToolServer {
     skill_editor: OnceLock<Arc<crate::marketplace::routes::skill_editor::Editor>>,
     marketplace: OnceLock<std::sync::Weak<crate::marketplace::routes::MarketplaceService>>,
     bots: OnceLock<Arc<dyn BotSessions>>,
+    approval: OnceLock<Arc<dyn ToolApproval>>,
     home: PathBuf,
     mac: bool,
     version: String,
@@ -77,6 +93,7 @@ impl ToolServer {
             skill_editor: OnceLock::new(),
             marketplace: OnceLock::new(),
             bots: OnceLock::new(),
+            approval: OnceLock::new(),
             home,
             mac,
             version,
@@ -91,6 +108,10 @@ impl ToolServer {
     }
     pub fn set_marketplace(&self, marketplace: &std::sync::Arc<crate::marketplace::routes::MarketplaceService>) {
         let _ = self.marketplace.set(std::sync::Arc::downgrade(marketplace));
+    }
+    /// The resident conversation policy used for indirect calls.
+    pub fn set_approval(&self, approval: Arc<dyn ToolApproval>) {
+        let _ = self.approval.set(approval);
     }
     /// How to tell a bot's conversation, to offer bot-only tools to bots alone. Until it's set,
     /// every conversation is offered every tool.
@@ -418,7 +439,8 @@ impl ToolServer {
         progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
     ) -> Value {
         let through;
-        let params = if params["name"] == own_tools::CALL && !self.exclusive(session) {
+        let via = params["name"] == own_tools::CALL;
+        let params = if via && !self.exclusive(session) {
             through = match self.through(session, params, cancel.clone()).await {
                 Ok(inner) => inner,
                 Err(why) => return text(why, true),
@@ -450,6 +472,21 @@ impl ToolServer {
             Ok(warning) => warning,
             Err(why) => return text(why, true),
         };
+        // Run through call_tool, it's weighed on the box as a direct call to it is, whatever its
+        // agent asked about call_tool itself. (The Work Queue's own route already does so.)
+        if via && !name.starts_with("queue_") {
+            let refused = match (session, self.approval.get()) {
+                (Some(session), Some(approval)) => {
+                    let operation = params["_meta"]["kuvo.operation"].as_str();
+                    approval.approve(session, session_bound, name, &params["arguments"], operation, cancel.clone()).await.err()
+                }
+                (None, _) => Some(format!("Kuvo couldn't tell which conversation runs {name}.")),
+                (_, None) => Some(format!("{name} can't be run through call_tool here.")),
+            };
+            if let Some(why) = refused {
+                return text(why, true);
+            }
+        }
         let mut answer = self.dispatch_call(session, session_bound, params, cancel, progress).await;
         if let Some(warning) = warning
             && let Some(content) = answer["content"].as_array_mut()

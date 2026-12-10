@@ -1359,7 +1359,15 @@ fn as_run(name: String, state: ToolState) -> (String, ToolState) {
         ToolState::Running { input }
         | ToolState::Completed { input, .. }
         | ToolState::Failed { input, .. } => input,
-        ToolState::Streaming(_) => return (name, state),
+        // (Shown as the tool it runs as soon as its input names it.)
+        ToolState::Streaming(text) => {
+            let named = kuvo_store::own_tools::streamed(text)
+                .and_then(|inner| kuvo_store::own_tools::called(&name, &serde_json::json!({"name": inner})));
+            return match named {
+                Some((name, _)) => (name, ToolState::Streaming(String::new())),
+                None => (name, state),
+            };
+        }
     };
     let Some((name, arguments)) = kuvo_store::own_tools::called(&name, input) else {
         return (name, state);
@@ -1640,6 +1648,9 @@ mod tests {
         };
         let streaming = projection.rows(&TurnEvent::Tool { id: "c1".into(), name: "kuvo_call_tool".into(), state: ToolState::Streaming("{\"name\":".into()), metadata: Map::new() });
         assert_eq!(part(&streaming)["name"], "kuvo_call_tool");
+        // (As the tool it runs once its input names it, before its arguments come.)
+        let named = projection.rows(&TurnEvent::Tool { id: "c1".into(), name: "kuvo_call_tool".into(), state: ToolState::Streaming("{\"name\":\"show_in_panel\",\"argu".into()), metadata: Map::new() });
+        assert_eq!(part(&named)["name"], "kuvo_show_in_panel");
         projection.rows(&TurnEvent::Tool { id: "c1".into(), name: "kuvo_call_tool".into(), state: ToolState::Running { input: through.clone() }, metadata: Map::new() });
         let done = projection.rows(&TurnEvent::Tool {
             id: "c1".into(),

@@ -95,12 +95,15 @@ async fn a_plain_session_is_offered_no_bot_only_tools_and_a_bot_is_offered_them_
 }
 
 // An agent is listed a few tools; find_tools describes the others and call_tool runs one as if it
-// were called directly, with the same checks.
+// were called directly, with the same checks. Without the resident policy nothing runs.
 #[tokio::test]
 async fn a_tool_that_isnt_listed_is_found_and_called_by_its_name() {
     let home = tempfile::tempdir().unwrap();
     let server = ToolServer::new(home.path().to_owned(), false).unwrap();
     server.set_bots(std::sync::Arc::new(Bots(&["ses_bot"])));
+    // (Before the box can weigh it, nothing runs through call_tool.)
+    let unweighed = server.request(Some("ses_plain"), true, json!({"id":1,"method":"tools/call","params":{"name":"call_tool","arguments":{"name":"kuvo_help","arguments":{"question":"?"}}}}), CancellationToken::new(), None).await;
+    assert_eq!(unweighed["result"]["isError"], true, "{unweighed}");
     let call = async |session: &str, name: &str, arguments: serde_json::Value| {
         let call = json!({"id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}});
         let answer = server.request(Some(session), true, call, CancellationToken::new(), None).await;
@@ -113,12 +116,11 @@ async fn a_tool_that_isnt_listed_is_found_and_called_by_its_name() {
     assert!(described[0]["inputSchema"]["properties"].is_object(), "{found}");
     let (words, _) = call("ses_plain", "find_tools", json!({"query":"wake"})).await;
     assert!(words.contains("list_wake_ups") && !words.contains("\"schedule_wake_up\""), "{words}");
-    // Run through call_tool, a tool answers as it does when called directly.
-    let direct = call("ses_plain", "kuvo_help", json!({"question":"What is a bot?"})).await;
-    let through = call("ses_plain", "call_tool", json!({"name":"kuvo_help","arguments":{"question":"What is a bot?"}})).await;
-    assert_eq!(through, direct);
-    let prefixed = call("ses_plain", "call_tool", json!({"name":"mcp__kuvo__kuvo_help","arguments":{"question":"What is a bot?"}})).await;
-    assert_eq!(prefixed, direct);
+    // The dispatcher has no live conversation policy here; a valid indirect call must fail closed.
+    for name in ["kuvo_help", "mcp__kuvo__kuvo_help"] {
+        let refused = call("ses_plain", "call_tool", json!({"name":name,"arguments":{"question":"What is a bot?"}})).await;
+        assert_eq!(refused, ("kuvo_help can't be run through call_tool here.".into(), true));
+    }
     // Its checks hold: a bot's tool for a bot alone, fields the tool has, only tools Kuvo has.
     let refused = call("ses_plain", "call_tool", json!({"name":"notify_user","arguments":{}})).await;
     assert_eq!(refused, ("notify_user is a bot's tool, and this conversation isn't a bot's.".into(), true));

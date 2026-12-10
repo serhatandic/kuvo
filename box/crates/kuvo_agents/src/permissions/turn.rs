@@ -182,8 +182,10 @@ impl TurnPolicy for TurnRules {
 
     fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
         Box::pin(async move {
+            let through = through_call_tool(&ask);
             Ok(match self.resolve(ask, native_plan, false).await? {
                 Some(Verdict::Deny) => Preflight::Deny,
+                _ if through => Preflight::NoOverride,
                 Some(Verdict::Ask) => Preflight::Ask,
                 None => Preflight::NoOverride,
             })
@@ -194,14 +196,23 @@ impl TurnPolicy for TurnRules {
         let ask = ask.clone();
         Box::pin(async move {
             let weighed = ask.already_weighed;
+            let through = through_call_tool(&ask);
             Ok(match self.resolve(ask, false, true).await? {
                 Some(Verdict::Deny) => Some(Decision::Reject),
+                _ if through => Some(Decision::Once),
                 Some(Verdict::Ask) => None,
                 None if weighed => None,
                 None => Some(Decision::Once),
             })
         })
     }
+}
+
+/// An agent's own ask about Kuvo's call_tool isn't put to the person: the box weighs the tool it
+/// runs, by this conversation's permissions, as it would a direct call to it (so no "Always" given
+/// here can cover every tool behind it). Only a Block or rule denying call_tool itself holds here.
+fn through_call_tool(ask: &PermissionAsk) -> bool {
+    kuvo_store::own_tools::is(&ask.action, kuvo_store::own_tools::CALL)
 }
 
 pub(crate) fn project_layers(folder: &Path) -> Vec<PathBuf> {

@@ -12,7 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, isolatedEnv, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
-import { claudeEnvironment, headers, result, seedSession, stopFixtureHolders, streams, toolCalls, toolResult, transcript } from "./claude.mjs";
+import { askFirst, canUse, claudeEnvironment, headers, result, seedSession, stopFixtureHolders, streams, toolCalls, toolResult, transcript } from "./claude.mjs";
 import { seedCodexSession, standInCodex } from "./codex.mjs";
 import { scriptedCursor } from "./cursor.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
@@ -244,4 +244,223 @@ test("Antigravity: a tool that isn't listed is found and run through call_tool, 
   const tools = new Tools(server, acp.env);
   t.after(() => tools.close());
   await listsAndFinds(tools);
+});
+
+// A tool run through call_tool is weighed on the box as a direct call to it is, whatever the agent
+// asked about call_tool itself: a Block on it holds, an ask names it and shows its step, and an
+// Always answered for one tool covers only that one. Codex in Ask First, whose own ask names only
+// call_tool (12-09: one Always there would have let every tool behind it run).
+const rules = [...askFirst,
+  { action: "kuvo_kuvo_help", resource: "*", effect: "deny" },
+  { action: "kuvo_call_tool", resource: "*", effect: "ask" },
+  ...["kuvo_list_projects", "kuvo_list_models"].map(action => ({ action, resource: "*", effect: "ask" })),
+];
+const callsToWeigh = [
+  ["help", "kuvo_help", { question: "What is a bot?" }],
+  ["projects", "list_projects", {}],
+  ["models", "list_models", {}],
+  ["again", "list_projects", {}],
+];
+test("Codex in Ask First: a tool run through call_tool is weighed as that tool, a Block holds and an Always covers only it", { timeout: 150000 }, async t => {
+  const codexEnvironment = (binary, home, root) => {
+    const base = isolatedEnv(root);
+    const bin = standInCodex(base.HOME);
+    return { ...base, CODEX_HOME: path.join(base.HOME, ".codex"), KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_PATH_ONLY: "1", KUVO_SANDBOX: "off", KUVO_CODEX_ROOT: base.HOME, PATH: [bin, "/usr/bin:/bin"].join(path.delimiter) };
+  };
+  // The person's rules: kuvo_help blocked on this computer; listing projects and models asked about.
+  const box = await onBox(t, codexEnvironment, (home, id, directory) => {
+    seedCodexSession(home, id, { directory, permissions: rules.filter(rule => rule.effect !== "deny") });
+    write(path.join(home, "box", "kuvo-settings-v1.json"), JSON.stringify({ policies: [{ action: "tool.use", resource: "kuvo_kuvo_help", effect: "deny" }] }));
+  });
+  const { env, listener, route } = box;
+  const through = (id, name, args) => {
+    const item = { type: "mcpToolCall", id, server: "kuvo", tool: "call_tool", arguments: { name, arguments: args }, status: "inProgress" };
+    return [["item/started", { item }], { until: `go-${id}` }, ["item/completed", { item: { ...item, status: "completed", result: { content: [] } } }]];
+  };
+  const asked = { ask: ["mcpServer/elicitation/request", { itemId: "own", serverName: "kuvo", message: 'Allow the kuvo MCP server to run tool "call_tool"?', mode: "form", requestedSchema: { type: "object", properties: {} }, _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "call_tool" } }] };
+  write(path.join(env.HOME, "codex-script.json"), JSON.stringify({
+    "weigh tools": [asked, ...callsToWeigh.flatMap(args => through(...args))],
+  }));
+  const sent = await request(listener, "POST", route + "/prompt", { id: "msg_finder_weigh", text: "weigh tools" }, headers, 45000);
+  assert.equal(sent.status, 200, sent.text);
+  const codexHeard = () => heard(path.join(env.HOME, "codex-heard.jsonl"));
+  const given = await until(() => codexHeard().filter(line => ["thread/start", "thread/resume"].includes(line.message?.method))
+    .map(line => line.message.params.config?.["mcp_servers.kuvo"]).filter(Boolean).at(-1), "Codex was never given Kuvo's tools.", 30000);
+  const tools = new Tools(given, env);
+  t.after(() => tools.close());
+  await tools.open();
+  // Codex's own ask names only call_tool: it isn't put to the person.
+  const own = await until(() => {
+    const ask = codexHeard().find(line => line.asked?.params.itemId === "own")?.asked;
+    return ask && codexHeard().find(line => line.message?.id === ask.id && line.message.method === undefined)?.message;
+  }, "Codex's ask about call_tool was never answered.", 30000);
+  assert.equal(own.result?.action, "accept", JSON.stringify(own));
+  await checkWeighedTools(box, tools);
+});
+
+async function checkWeighedTools({ env, listener, route, go = name => write(path.join(env.HOME, name), "") }, tools) {
+  const cards = async () => {
+    const answer = await request(listener, "GET", route + "/permission", undefined, headers);
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json.data ?? answer.json;
+  };
+  const reply = async (card, decision) => {
+    const answer = await request(listener, "POST", `${route}/permission/${card.id}/reply`, { decision }, headers);
+    assert.ok(answer.status < 300, answer.text);
+  };
+  const running = async name => until(async () => toolCalls(await transcript(listener, route)).find(call => call.name === `kuvo_${name}` && call.state?.status === "running"),
+    async () => `${name} never ran: ${JSON.stringify(toolCalls(await transcript(listener, route)))}`, 30000);
+  assert.deepEqual(await cards(), [], "The person was asked about call_tool itself.");
+  // A Block on the tool holds through call_tool.
+  await running("kuvo_help");
+  const blocked = await tools.call("call_tool", { name: "kuvo_help", arguments: { question: "What is a bot?" } });
+  assert.equal(blocked.isError, true, blocked.text);
+  assert.match(blocked.text, /permissions don't allow kuvo_help/);
+  go("go-help");
+  // An ask names the tool it runs, on its step; Always covers that tool only.
+  const projects = await running("list_projects");
+  const listing = tools.call("call_tool", { name: "list_projects", arguments: {} });
+  const first = await until(async () => (await cards())[0], "Nothing asked about list_projects.", 30000);
+  assert.equal(first.action, "kuvo_list_projects", JSON.stringify(first));
+  assert.equal(first.source?.id, projects.id, JSON.stringify(first));
+  await reply(first, "always");
+  assert.equal((await listing).isError, false, (await listing).text);
+  go("go-projects");
+  await running("list_models");
+  const models = tools.call("call_tool", { name: "list_models", arguments: {} });
+  const second = await until(async () => (await cards())[0], "Always for list_projects let list_models run without asking.", 30000);
+  assert.equal(second.action, "kuvo_list_models", JSON.stringify(second));
+  await reply(second, "once");
+  assert.equal((await models).isError, false, (await models).text);
+  go("go-models");
+  // The tool answered Always for runs again without asking.
+  await until(async () => toolCalls(await transcript(listener, route)).filter(call => call.name === "kuvo_list_projects" && call.state?.status === "running").length === 1
+    && toolCalls(await transcript(listener, route)).filter(call => call.name === "kuvo_list_projects").length === 2, "list_projects never ran again.", 30000);
+  const again = await tools.call("call_tool", { name: "list_projects", arguments: {} });
+  assert.equal(again.isError, false, again.text);
+  assert.deepEqual(await cards(), []);
+  go("go-again");
+  let rows;
+  await until(async () => (rows = await transcript(listener, route)).some(row => row.type === "idle"), "The turn never ended.", 30000);
+}
+
+
+test("Claude Code in Ask First weighs an indirect tool by its own name", { timeout: 150000 }, async t => {
+  const box = await onBox(t,
+    (binary, home, root) => ({ ...claudeEnvironment(binary, home, isolatedEnv(root), { turns: true }), KUVO_SANDBOX: "off" }),
+    (home, id, directory) => seedSession(home, id, { directory, model: "default", permissions: rules }));
+  write(path.join(box.env.HOME, "claude-script.json"), JSON.stringify({
+    "weigh tools": [...callsToWeigh.flatMap(([id, name, args]) => [
+      ...streams("$UUID", [{ type: "tool_use", id: "toolu_" + id, name: "mcp__kuvo__call_tool", input: { name, arguments: args } }]),
+      canUse("ask-" + id, "mcp__kuvo__call_tool", { name, arguments: args }, "toolu_" + id), { reply: "ask-" + id },
+      { until: "go-" + id }, toolResult("toolu_" + id, "Tool result."),
+    ]), result(["$UUID"])],
+  }));
+  const sent = await request(box.listener, "POST", box.route + "/prompt", { id: "msg_finder_weigh", text: "weigh tools" }, headers, 45000);
+  assert.equal(sent.status, 200, sent.text);
+  const given = await until(() => [...heard(path.join(box.env.HOME, "claude-heard.jsonl"))].reverse().find(line => line.request?.subtype === "mcp_set_servers" && line.request.servers?.kuvo)?.request.servers.kuvo,
+    "Claude Code was never given Kuvo's tools.", 30000);
+  const tools = new Tools(given, box.env);
+  t.after(() => tools.close());
+  await tools.open();
+  await checkWeighedTools(box, tools);
+});
+
+for (const agent of ["agy", "grok"]) {
+  test(`${agent} in Ask First weighs an indirect tool by its own name`, { timeout: 150000 }, async t => {
+    const acp = await scriptedAcp({ names: [agent], grok: agent === "grok" });
+    t.after(() => acp.close());
+    const id = "ses_finder";
+    acp.seed(id, providers[agent], { directory: acp.home, permissions: rules });
+    await acp.start();
+    acp.script("weigh tools", [
+      ...callsToWeigh.flatMap(([call, name, args]) => [
+        { update: { sessionUpdate: "tool_call", toolCallId: call, status: "in_progress",
+          name: "call_mcp_tool", kind: "execute", title: "MCP Tool call_tool",
+          rawInput: { Arguments: { name, arguments: args }, ServerName: "kuvo", ToolName: "call_tool" } } },
+        { ask: ["session/request_permission", { toolCall: { toolCallId: call }, options: [{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "no", kind: "reject_once", name: "No" }] }] },
+        { until: "go-" + call },
+        { update: { sessionUpdate: "tool_call_update", toolCallId: call, status: "completed" } },
+      ]),
+      { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } } },
+    ]);
+    await acp.prompt(id, "weigh tools");
+    const given = await until(() => acp.sent("session/new").at(-1)?.params.mcpServers.find(each => each.name === "kuvo"),
+      "ACP was never given Kuvo's tools.", 30000);
+    const tools = new Tools(given, acp.env);
+    t.after(() => tools.close());
+    await tools.open();
+    await checkWeighedTools({ env: acp.env, listener: acp.listener, route: acp.route(id) }, tools);
+  });
+}
+
+test("Cursor in Ask First weighs an indirect tool by its own name", { timeout: 150000 }, async t => {
+  const cur = await scriptedCursor();
+  t.after(() => cur.close());
+  await cur.start();
+  const id = "ses_finder";
+  cur.seed(id, { directory: cur.home, permissions: rules });
+  cur.script("weigh tools", {
+    steps: [...callsToWeigh.flatMap(([callId, name, args]) => {
+      const toolCall = { type: "mcp", args: { providerIdentifier: "kuvo", toolName: "call_tool", args: { name, arguments: args } } };
+      return [
+        { type: "tool-call-started", callId, toolCall },
+        { until: "go-" + callId },
+        { type: "tool-call-completed", callId, toolCall: { ...toolCall, result: { status: "success", value: { content: [{ text: { text: "Tool result." } }] } } } },
+      ];
+    }), { type: "text-delta", text: "Done." }, { type: "turn-ended", usage: { inputTokens: 10, outputTokens: 2, reasoningTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } }],
+    result: { status: "finished" },
+  });
+  const route = cur.route(id);
+  const sent = await request(cur.listener, "POST", route + "/prompt", { id: "msg_finder_weigh", text: "weigh tools" }, headers, 45000);
+  assert.equal(sent.status, 200, sent.text);
+  const given = await until(() => {
+    const made = cur.heard().filter(line => ["create", "resume"].includes(line.op) && line.mcpServers).at(-1)?.mcpServers;
+    return Array.isArray(made) ? made.find(server => server.name === "kuvo") : made?.kuvo;
+  }, "Cursor was never given Kuvo's tools.", 30000);
+  const env = { HOME: cur.root };
+  const tools = new Tools(given, env);
+  t.after(() => tools.close());
+  await tools.open();
+  await checkWeighedTools({ env, listener: cur.listener, route, go: cur.go }, tools);
+});
+
+test("Claude Code's native child keeps its own role's permission on an indirect tool", { timeout: 120000 }, async t => {
+  const box = await onBox(t,
+    (binary, home, root) => ({ ...claudeEnvironment(binary, home, isolatedEnv(root), { turns: true }), KUVO_SANDBOX: "off" }),
+    (home, id, directory) => {
+      seedSession(home, id, { directory, model: "default", ...allowed });
+      write(path.join(home, "box", "kuvo-settings-v1.json"), JSON.stringify({
+        agents: { reviewer: { mode: "subagent", description: "Review", system: "Review.", permissions: [
+          { action: "kuvo_kuvo_help", resource: "*", effect: "deny" },
+        ] } },
+      }));
+    });
+  const parent = "toolu_review", child = "toolu_help";
+  const input = { name: "kuvo_help", arguments: { question: "What is a bot?" } };
+  write(path.join(box.env.HOME, "claude-script.json"), JSON.stringify({
+    "review": [
+      ...streams("$UUID", [{ type: "tool_use", id: parent, name: "Agent", input: { subagent_type: "reviewer", description: "Review", prompt: "Review." } }]),
+      ...streams("$UUID", [{ type: "tool_use", id: child, name: "mcp__kuvo__call_tool", input }]).map(frame => ({ ...frame, parent_tool_use_id: parent })),
+      { until: "go-child" },
+      { ...toolResult(child, "Refused."), parent_tool_use_id: parent },
+      toolResult(parent, "Done."), result(["$UUID"]),
+    ],
+  }));
+  const sent = await request(box.listener, "POST", box.route + "/prompt", { id: "msg_finder_child", text: "review" }, headers, 45000);
+  assert.equal(sent.status, 200, sent.text);
+  const given = await until(() => [...heard(path.join(box.env.HOME, "claude-heard.jsonl"))].reverse().find(line => line.request?.subtype === "mcp_set_servers" && line.request.servers?.kuvo)?.request.servers.kuvo,
+    "Claude Code was never given Kuvo's tools.", 30000);
+  const tools = new Tools(given, box.env);
+  t.after(() => tools.close());
+  await tools.open();
+  const childId = await until(async () => toolCalls(await transcript(box.listener, box.route)).find(call => call.name === "subagent")?.state?.metadata?.sessionID,
+    "No native child was recorded.", 30000);
+  await until(async () => toolCalls(await transcript(box.listener, `kuvo/agents/api/session/${childId}`)).some(call => call.name === "kuvo_kuvo_help" && call.state?.status === "running"),
+    "The child's indirect call did not run.", 30000);
+  const blocked = await tools.call("call_tool", input);
+  assert.equal(blocked.isError, true, blocked.text);
+  assert.match(blocked.text, /permissions don't allow kuvo_help/);
+  write(path.join(box.env.HOME, "go-child"), "");
+  await until(async () => (await transcript(box.listener, box.route)).some(row => row.type === "idle"), "The turn never ended.", 30000);
 });

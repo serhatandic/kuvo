@@ -82,7 +82,7 @@ impl Writer {
                     Some(_) if !approved => refused("The conversation's permissions don't allow this Work Queue call."),
                     Some(caller) if needs_approval(&caller)
                         && !engine.queue_active_tool_now(session, name, args, origin).await
-                            .is_some_and(|current| current.root == caller.root && current.call == caller.call) =>
+                            .is_some_and(|current| current.session == caller.session && current.root == caller.root && current.call == caller.call) =>
                         refused("Only a conversation's own tool call can use Work Queue tools, and this one isn't running in it."),
                     Some(_) if call.cancel.is_cancelled() => refused("The call was stopped."),
                     Some(caller) => match writer.run_tool(name, args.clone(), caller, operation.as_ref().map(|op| op.id.clone()), &engine, kuvo_store::queue_preferences::enabled(&home)).await {
