@@ -263,7 +263,7 @@ impl Render for SubagentsView {
         let body = match (&self.opened, &self.list) {
             (Some((session, transcript)), _) => self.detail(&session.clone(), &transcript.clone(), cx),
             (None, Load::Loading) => kuvo_ui::small::LoadingLabel::new("subagents-loading", "Reading…").fill().into_any_element(),
-            (None, Load::Failed(why)) => kuvo_ui::CouldntLoad::new("subagents-failed", "Couldn’t Read the Subagents").then(why.clone()).in_panel().into_any_element(),
+            (None, Load::Failed(why)) => kuvo_ui::CouldntLoad::new("subagents-failed", "Couldn’t Read the Subagents").then(why.clone()).quiet().into_any_element(),
             (None, Load::Ready(list)) => {
                 let list = list.clone();
                 self.listed(&list, cx)
@@ -371,8 +371,8 @@ impl Render for Transcript {
         let view = cx.entity();
         let body = match &self.read {
             Load::Loading => kuvo_ui::small::LoadingLabel::new("transcript-loading", "Reading…").fill().into_any_element(),
-            Load::Failed(why) => kuvo_ui::CouldntLoad::new("subagent-failed", "Couldn’t Read This Subagent").then(why.clone()).in_panel().into_any_element(),
-            Load::Ready(()) if self.entries.is_empty() => kuvo_ui::Empty::new("transcript-empty", "Nothing Here Yet").then("It hasn’t said anything yet.").in_panel().into_any_element(),
+            Load::Failed(why) => kuvo_ui::CouldntLoad::new("subagent-failed", "Couldn’t Read This Subagent").then(why.clone()).quiet().into_any_element(),
+            Load::Ready(()) if self.entries.is_empty() => kuvo_ui::Empty::new("transcript-empty", "Nothing Here Yet").then("It hasn’t said anything yet.").quiet().into_any_element(),
             // (The latest rows; what came before is in its conversation, a click on Open away.)
             Load::Ready(()) => {
                 let start = self.entries.len().saturating_sub(ROWS_MOST);

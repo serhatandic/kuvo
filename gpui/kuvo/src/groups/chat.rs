@@ -947,7 +947,7 @@ impl GroupChatView {
     /// Before anything's been said: who's here, and how it goes.
     fn intro(&self, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
-        let Some(group) = &self.group else { return centred("Nothing’s been said here yet.".into(), false, cx) };
+        let Some(group) = &self.group else { return kuvo_ui::Empty::new("group-empty", "Nothing’s been said here yet").quiet().into_any_element() };
         let names: Vec<String> = group.members.iter().map(|member| member.name.clone()).collect();
         let line = group.purpose.clone().filter(|purpose| !purpose.trim().is_empty()).unwrap_or_else(|| joined(&names));
         div()
@@ -1033,8 +1033,8 @@ impl Render for GroupChatView {
         let view = cx.entity();
         let body: AnyElement = if !self.read {
             match &self.problem {
-                Some(why) => centred(format!("This chat couldn’t be read: {why}").into(), false, cx),
-                None => centred("Loading the chat…".into(), true, cx),
+                Some(why) => kuvo_ui::CouldntLoad::new("group-failed", "This chat couldn’t be read").then(why.clone()).quiet().into_any_element(),
+                None => kuvo_ui::LoadingLabel::new("group-loading", "Loading the chat…").fill().into_any_element(),
             }
         } else if self.rows.is_empty() {
             self.intro(cx)
@@ -1089,22 +1089,6 @@ impl crate::composer::dock::Transcript for GroupChatView {
     fn menu(view: &Entity<Self>, window: &mut Window, cx: &mut App) -> Entity<Menu> {
         GroupChatView::transcript_menu(view, window, cx)
     }
-}
-
-/// Centred words in the chat's place (loading, or why it can't be read).
-fn centred(words: SharedString, busy: bool, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    div()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(space::S2)
-        .text_ui(TypeSize::Small)
-        .text_color(c.text_muted)
-        .children(busy.then(|| spinner("group-loading", IconSize::Nav, c.text_muted)))
-        .child(words)
-        .into_any_element()
 }
 
 #[cfg(test)]

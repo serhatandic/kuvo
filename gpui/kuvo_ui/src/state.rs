@@ -6,8 +6,8 @@
 //! - couldn't load, with Try Again: [`CouldntLoad`] (here);
 //! - nothing there: [`crate::group::Empty`].
 //!
-//! [`CouldntLoad`] takes [`Empty`]'s forms (a row, a card's row, a dashed box, filling a view or a
-//! side panel) so a list that failed sits where its rows or its empty state would, and adds two of
+//! [`CouldntLoad`] takes [`Empty`]'s forms (a row, a card's row, a dashed box, filling a view, or
+//! quietly) so a list that failed sits where its rows or its empty state would, and adds two of
 //! its own for data that's shown but couldn't be refreshed: [`CouldntLoad::bar`] under a page's title and
 //! [`CouldntLoad::note`] on one part of a page. Its Try Again is one cluster ([`retry`]): a ghost
 //! button where it sits beside words, a plain one where it stands alone under them; while it runs,
@@ -40,8 +40,8 @@ enum Form {
     Boxed,
     /// Filling a view, centred; `fill`: taking the rest of its column's height.
     Whole { fill: bool },
-    /// Filling a side panel, smaller.
-    Panel,
+    /// Filling its room quietly, smaller.
+    Quiet,
     /// One quiet line in a dense list.
     Dense,
     /// Under a page's title, over what's shown from before: a quiet surface.
@@ -162,9 +162,9 @@ impl CouldntLoad {
         self
     }
 
-    /// Filling a side panel, smaller, as [`Empty::in_panel`].
-    pub fn in_panel(mut self) -> Self {
-        self.form = Form::Panel;
+    /// Filling its room quietly, smaller, as [`Empty::quiet`].
+    pub fn quiet(mut self) -> Self {
+        self.form = Form::Quiet;
         self
     }
 
@@ -253,7 +253,7 @@ impl RenderOnce for CouldntLoad {
                 .children(retry)
                 .into_any_element();
         }
-        let stacked = matches!(self.form, Form::Whole { .. } | Form::Boxed | Form::Panel);
+        let stacked = matches!(self.form, Form::Whole { .. } | Form::Boxed | Form::Quiet);
         let mut empty = Empty::new(self.id, self.words).selector(selector.clone());
         if let Some(icon) = self.icon {
             empty = empty.icon(icon);
@@ -269,7 +269,7 @@ impl RenderOnce for CouldntLoad {
             Form::Boxed => empty.boxed(),
             Form::Whole { fill: false } => empty.whole(),
             Form::Whole { fill: true } => empty.fill(),
-            Form::Panel => empty.in_panel(),
+            Form::Quiet => empty.quiet(),
             Form::Dense => empty.dense(),
             _ => empty,
         }

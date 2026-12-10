@@ -8,7 +8,8 @@
 //!   what says something can't be done from here, with what can be done instead; never a
 //!   disabled button alone. In a list it's a row of its own (in a card or not); a list with nothing
 //!   in it at all is a dashed box of its own ([`Empty::boxed`]); filling a view, it's centred
-//!   ([`Empty::whole`]); filling a side panel, smaller, as its narrow room fits ([`Empty::in_panel`]).
+//!   ([`Empty::whole`]); filling its room quietly, smaller ([`Empty::quiet`]: a side panel, a new
+//!   conversation).
 //!   In a dense list (the sidebar, a menu) it's one quiet line at the rows' size ([`Empty::dense`]).
 //!   A read that failed is [`crate::state::CouldntLoad`], drawn in these same forms.
 
@@ -102,7 +103,7 @@ pub struct Empty {
     then: Option<SharedString>,
     actions: Vec<AnyElement>,
     whole: bool,
-    panel: bool,
+    quiet: bool,
     fill: bool,
     dense: bool,
     boxed: bool,
@@ -112,7 +113,7 @@ pub struct Empty {
 impl Empty {
     /// What's so ("No sessions older than 90 days.").
     pub fn new(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), selector: None, icon: None, words: words.into(), then: None, actions: Vec::new(), whole: false, panel: false, fill: false, dense: false, boxed: false, card: None }
+        Self { id: id.into(), selector: None, icon: None, words: words.into(), then: None, actions: Vec::new(), whole: false, quiet: false, fill: false, dense: false, boxed: false, card: None }
     }
 
     pub fn selector(mut self, selector: impl Into<String>) -> Self {
@@ -146,11 +147,12 @@ impl Empty {
         self
     }
 
-    /// Filling a side panel, centred: its words smaller and quieter, with no mark, as a narrow
-    /// room fits (a page's 24 px title would crowd it). Fills the panel's height.
-    pub fn in_panel(mut self) -> Self {
+    /// Filling its room quietly, centred: its words smaller, with no mark. For a side panel (a
+    /// page's 24 px title would crowd it) and a view where it's ordinary (a new conversation).
+    /// Fills its column's height.
+    pub fn quiet(mut self) -> Self {
         self.whole = true;
-        self.panel = true;
+        self.quiet = true;
         self.fill = true;
         self
     }
@@ -210,7 +212,7 @@ impl RenderOnce for Empty {
                 .when(!self.actions.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap(space::S2).children(self.actions)))
                 .into_any_element();
         }
-        if self.panel {
+        if self.quiet {
             return div()
                 .id(self.id)
                 .debug_selector(move || selector)

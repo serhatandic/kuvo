@@ -343,7 +343,7 @@ impl FileView {
             return kuvo_ui::small::LoadingLabel::new("file-loading", "Reading…").fill().into_any_element();
         };
         if let Load::Failed(why) = &preview.read {
-            return kuvo_ui::CouldntLoad::new("file-failed", "Couldn’t Read This File").then(why.clone()).on_retry(cx.listener(|this, _, _, cx| this.reload(cx))).in_panel().into_any_element();
+            return kuvo_ui::CouldntLoad::new("file-failed", "Couldn’t Read This File").then(why.clone()).on_retry(cx.listener(|this, _, _, cx| this.reload(cx))).quiet().into_any_element();
         }
         let source = self.source(cx);
         let capped = if source { preview.source_capped } else { preview.rendered_capped };
@@ -386,7 +386,7 @@ impl FileView {
                     Read::Failed { why, .. } => why,
                     _ => "Couldn’t load this image.",
                 };
-                kuvo_ui::Empty::new("file-picture-failed", "Couldn’t Show This Image").then(why.to_owned()).in_panel().when_some(self.finder(), |e, finder| e.action(finder)).into_any_element()
+                kuvo_ui::Empty::new("file-picture-failed", "Couldn’t Show This Image").then(why.to_owned()).quiet().when_some(self.finder(), |e, finder| e.action(finder)).into_any_element()
             }
             Drawing::Pdf(picture) => div().flex().flex_col().items_center().gap(space::S3).p(space::S4)
                 .children(picture.as_ref().map(|picture| img(picture.clone()).w_full().h(px(360.)).object_fit(ObjectFit::Contain)))
@@ -394,7 +394,7 @@ impl FileView {
                     .on_click(cx.listener(|this, _, _, cx| this.pdf_open(cx))))
                 .children(self.open_error.clone().map(|why| div().text_color(c.text_muted).child(why))).into_any_element(),
             Drawing::Unknown => div().id("file-unknown").debug_selector(|| "file-unknown".into()).flex().flex_1()
-                .child(kuvo_ui::Empty::new("file-unknown-words", if capped { "Too Big to Show Here" } else { "Can’t show this kind of file" }).in_panel().when_some(self.finder(), |e, finder| e.action(finder))).into_any_element(),
+                .child(kuvo_ui::Empty::new("file-unknown-words", if capped { "Too Big to Show Here" } else { "Can’t show this kind of file" }).quiet().when_some(self.finder(), |e, finder| e.action(finder))).into_any_element(),
             _ => {
                 let language = match &self.kind {
                     Kind::Text(language) => language.as_str(),

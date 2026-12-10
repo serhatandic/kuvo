@@ -8,7 +8,7 @@ use gpui::{
 use kuvo_box::areas::{Bot, Look};
 use kuvo_box::bots::{WorkSession, WorkState};
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Empty, Icon, IconName, IconSize, StyledType, TypeSize,
     button::{Button, ButtonSize},
     menu::{Menu, MenuEntry, PopoverMenu, Tooltip},
     row::{CardCorners as _, card_hairline, card_piece},
@@ -566,21 +566,9 @@ impl BotsView {
 
     /// Nothing picked: what the area is for, and the way to a new bot.
     fn empty(&mut self, none: bool, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
         let words = if none { format!("There are no bots on {} yet. A bot keeps a job going by itself, and tells you when it needs you.", self.this_box) } else { "Pick a bot to see what it’s doing, or make a new one.".to_owned() };
-        div()
-            .debug_selector(|| "bots-empty".into())
-            .h(px(480.))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(space::S3)
-            .child(div().flex().items_center().justify_center().size(px(48.)).rounded(radius::PILL).bg(c.sunken).child(Icon::new(IconName::Bots).size(IconSize::Card).color(c.icon)))
-            .child(div().text_ui(TypeSize::Title).medium().text_color(c.text).child("Bots"))
-            .child(div().max_w(px(420.)).text_center().text_ui(TypeSize::Body).text_color(c.text_muted).child(words))
-            .child(div().pt(space::S2).child(Button::new("bots-empty-new", "New Bot").disabled(self.client.gate().is_held()).icon(IconName::Plus).on_click(cx.listener(|this, _, _, cx| this.act(Act::New, cx)))))
-            .into_any_element()
+        let new_bot = Button::new("bots-empty-new", "New Bot").disabled(self.client.gate().is_held()).icon(IconName::Plus).on_click(cx.listener(|this, _, _, cx| this.act(Act::New, cx)));
+        div().h(px(480.)).flex().items_center().child(Empty::new("bots-empty", "Bots").icon(IconName::Bots).then(words).action(new_bot).whole()).into_any_element()
     }
 
     // MARK: Sheets

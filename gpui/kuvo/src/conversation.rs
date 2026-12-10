@@ -24,7 +24,6 @@ use kuvo_ui::{
     chat_list::{ChatListState, chat_list},
     menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu},
     selection::{self, SelectionState},
-    small::spinner,
     theme::{radius, space},
 };
 
@@ -2714,17 +2713,17 @@ impl Render for ConversationView {
         let view = cx.entity();
         let body: AnyElement = if !self.read {
             match &self.problem {
-                Some(Problem::Gone(why)) => centred(SharedString::from(why.clone()), false, cx),
+                Some(Problem::Gone(why)) => kuvo_ui::Empty::new("conversation-gone", why.clone()).quiet().into_any_element(),
                 // (Not read yet, as its computer or this one restarts: it's read again, and why it
                 // couldn't be is said over the composer, never in the page's place.)
-                Some(Problem::Failed(..)) | None => centred("Loading the conversation…".into(), true, cx),
+                Some(Problem::Failed(..)) | None => kuvo_ui::LoadingLabel::new("loading", "Loading the conversation…").fill().into_any_element(),
             }
         } else if self.entries.is_empty() && let Some(away) = &self.away {
             // (Its computer away, and no copy of it kept here yet.)
-            centred(format!("Its messages show here once {} answers.", away.computer.name).into(), false, cx)
+            kuvo_ui::CouldntLoad::new("conversation-away", format!("Its messages show here once {} answers.", away.computer.name)).quiet().into_any_element()
         } else if self.entries.is_empty() {
             let asking = self.asks.read(cx).is_asking() && !self.asks.read(cx).leaves_composer();
-            centred(if asking { "Nothing here yet.".into() } else { "Nothing here yet. Write below to start.".into() }, false, cx)
+            kuvo_ui::Empty::new("conversation-empty", "Nothing here yet").then(if asking { "" } else { "Write below to start." }).quiet().into_any_element()
         } else {
             let list_view = view.clone();
             let opener = view.clone();
@@ -3013,22 +3012,6 @@ impl crate::composer::dock::Transcript for ConversationView {
 /// Whether a read was refused for the box's coding agents' state (said once, over the composer).
 fn about_agents(error: &kuvo_box::Error) -> bool {
     error.refusal().is_some_and(kuvo_box::Refusal::about_agents)
-}
-
-/// Centred words in the conversation's place (loading, nothing yet, gone).
-fn centred(words: SharedString, busy: bool, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    div()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(space::S2)
-        .text_ui(TypeSize::Small)
-        .text_color(c.text_muted)
-        .children(busy.then(|| spinner("loading", IconSize::Nav, c.text_muted)))
-        .child(words)
-        .into_any_element()
 }
 
 /// A subagent that takes no messages: why, in its box's words, and the conversation that started

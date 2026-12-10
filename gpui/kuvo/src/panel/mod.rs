@@ -1261,7 +1261,7 @@ impl SidePanel {
 
 /// A conversation with no folder, on a tab that shows one's (nothing reaches it there today).
 fn no_folder() -> AnyElement {
-    kuvo_ui::Empty::new("panel-no-folder", "No Folder Here").then("This conversation doesn’t work in a folder, so it has no files or changes to show.").in_panel().into_any_element()
+    kuvo_ui::Empty::new("panel-no-folder", "No Folder Here").then("This conversation doesn’t work in a folder, so it has no files or changes to show.").quiet().into_any_element()
 }
 
 impl Focusable for SidePanel {

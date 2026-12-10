@@ -521,7 +521,7 @@ impl Render for FilesView {
             (None, Some(Read::Unreadable(Unreadable { message, reason }))) => kuvo_ui::CouldntLoad::new("files-failed", "Couldn’t Read This Folder")
                 .then(reason.clone().unwrap_or_else(|| message.clone()))
                 .on_retry(cx.listener(move |this, _, _, cx| this.retry(&top, cx)))
-                .in_panel()
+                .quiet()
                 .into_any_element(),
             (None, _) => uniform_list("files-tree", self.rows.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
                 let rows = this.rows.clone();

@@ -571,8 +571,8 @@ impl Render for TerminalView {
         }
         match self.state.clone() {
             TerminalState::Starting => root.child(kuvo_ui::small::LoadingLabel::new("terminal-starting", "Starting…").fill()),
-            TerminalState::Unavailable(why) => root.child(kuvo_ui::CouldntLoad::new("terminal-unavailable", "No Terminal Here Yet").then(why).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).in_panel()),
-            TerminalState::Ended(why) if !self.started => root.child(kuvo_ui::CouldntLoad::new("terminal-failed", "The Terminal Couldn’t Start").then(why).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).in_panel()),
+            TerminalState::Unavailable(why) => root.child(kuvo_ui::CouldntLoad::new("terminal-unavailable", "No Terminal Here Yet").then(why).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).quiet()),
+            TerminalState::Ended(why) if !self.started => root.child(kuvo_ui::CouldntLoad::new("terminal-failed", "The Terminal Couldn’t Start").then(why).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).quiet()),
             state => {
                 let ended = match &state {
                     TerminalState::Ended(why) => Some(why.clone()),

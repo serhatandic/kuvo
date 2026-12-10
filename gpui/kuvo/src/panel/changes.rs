@@ -915,13 +915,13 @@ impl Render for ChangesView {
         let c = cx.theme().colors.clone();
         let content: AnyElement = match &self.files {
             Load::Loading => kuvo_ui::small::LoadingLabel::new("changes-loading", "Reading changes…").fill().into_any_element(),
-            Load::Failed(why) => kuvo_ui::CouldntLoad::new("changes-failed", "Couldn’t Read the Changes").then(why.clone()).on_retry(cx.listener(|this, _, _, cx| this.read_again(cx))).in_panel().into_any_element(),
-            Load::Ready(files) if !files.repository => kuvo_ui::Empty::new("changes-no-repository", "Not a Git Repository").then("This folder isn’t in one, so there are no changes to show.").in_panel().into_any_element(),
+            Load::Failed(why) => kuvo_ui::CouldntLoad::new("changes-failed", "Couldn’t Read the Changes").then(why.clone()).on_retry(cx.listener(|this, _, _, cx| this.read_again(cx))).quiet().into_any_element(),
+            Load::Ready(files) if !files.repository => kuvo_ui::Empty::new("changes-no-repository", "Not a Git Repository").then("This folder isn’t in one, so there are no changes to show.").quiet().into_any_element(),
             Load::Ready(files) => {
                 let files = files.clone();
                 let failed = self.failed.clone().or_else(|| self.stale.clone().map(|why| format!("The list couldn’t be read again: {why}")));
                 let body = if files.files.is_empty() {
-                    kuvo_ui::Empty::new("changes-none", "No Changes").then("Everything in this folder is committed.").in_panel().into_any_element()
+                    kuvo_ui::Empty::new("changes-none", "No Changes").then("Everything in this folder is committed.").quiet().into_any_element()
                 } else {
                     self.list(&files, cx)
                 };

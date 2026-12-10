@@ -1110,7 +1110,7 @@ impl BrowserView {
 
     /// The browser can't be shown: why, and Try Again (or Reconnect), found as `{selector}-retry`.
     fn state_page(&self, selector: &'static str, title: &'static str, detail: String, action: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
-        kuvo_ui::CouldntLoad::new(selector, title).then(detail).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).retry_label(action).in_panel()
+        kuvo_ui::CouldntLoad::new(selector, title).then(detail).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).retry_label(action).quiet()
     }
 }
 
@@ -1213,7 +1213,7 @@ impl Render for BrowserView {
                         .flex_col()
                         .flex_1()
                         .track_focus(&self.focus)
-                        .child(kuvo_ui::Empty::new("browser-no-pages", "No Pages Open").then("No page is open in this computer’s browser. Pages open here as agents browse.").in_panel())
+                        .child(kuvo_ui::Empty::new("browser-no-pages", "No Pages Open").then("No page is open in this computer’s browser. Pages open here as agents browse.").quiet())
                         .into_any_element()
                 } else {
                     div().relative().flex().flex_col().flex_1().min_h_0().child(self.page_area(cx)).children(self.prompt_bubble(cx)).into_any_element()

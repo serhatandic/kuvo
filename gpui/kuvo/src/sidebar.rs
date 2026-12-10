@@ -359,10 +359,10 @@ pub fn render(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
         return div().debug_selector(|| "held-sessions".into()).size_full().into_any_element();
     }
     let lists: Vec<AnyElement> = match workspace.lists() {
-        Lists::Loading => vec![quiet(Some("Loading sessions…"), true, cx)],
-        Lists::Waiting(why) => vec![quiet(Some(&format!("Loading sessions… {why}")), true, cx)],
+        Lists::Loading => vec![loading("Loading sessions…".into())],
+        Lists::Waiting(why) => vec![loading(format!("Loading sessions… {why}"))],
         Lists::Held => Vec::new(),
-        Lists::Failed(why) if !workspace.listing().is_read() => vec![quiet(Some(why), false, cx)],
+        Lists::Failed(why) if !workspace.listing().is_read() => vec![kuvo_ui::CouldntLoad::new("sessions-failed", why.clone()).dense().into_any_element()],
         _ => sessions(workspace, window, cx),
     };
     let archived = workspace.archived_filter();
@@ -462,11 +462,11 @@ fn sessions(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Wo
     let lines = lines(workspace, cx);
     if lines.is_empty() {
         let message = if workspace.archived_filter() { "No archived sessions." } else { "No sessions yet." };
-        return vec![quiet(Some(message), false, cx)];
+        return vec![kuvo_ui::Empty::new("sessions-none", message).dense().into_any_element()];
     }
     if lines == [Line::Header("Projects")] {
         // (Nothing yet but the Projects heading, with its +.)
-        return vec![line_row(workspace, &lines[0], false, cx), quiet(Some("No sessions yet."), false, cx)];
+        return vec![line_row(workspace, &lines[0], false, cx), kuvo_ui::Empty::new("sessions-none", "No sessions yet.").dense().into_any_element()];
     }
     let cursor = workspace.walked().map(str::to_owned);
     lines
@@ -593,23 +593,9 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
                 .child(SectionHeader::new(SharedString::from(format!("header-{title}")), *title))
                 .into_any_element()
         }
-        Line::Quiet(words) => div()
-            .px(space::S2)
-            .py(space::S1_5)
-            .text_ui(TypeSize::Small)
-            .text_color(c.text_muted)
-            .child(words.clone())
-            .into_any_element(),
+        Line::Quiet(words) => kuvo_ui::Empty::new("sessions-quiet", words.clone()).dense().into_any_element(),
         Line::Searching => kuvo_ui::small::LoadingLabel::new("session-search", "Searching conversations…").compact().into_any_element(),
-        Line::Empty(_) => div()
-            .h(px(26.))
-            .flex()
-            .items_center()
-            .pl(space::S2)
-            .text_ui(TypeSize::Caption)
-            .text_color(c.text_faint)
-            .child("No sessions yet")
-            .into_any_element(),
+        Line::Empty(directory) => kuvo_ui::Empty::new(SharedString::from(format!("project-empty-{directory}")), "No sessions yet").dense().into_any_element(),
         Line::ArchivedProject { title, .. } => {
             let name = title.clone();
             let selector = format!("archived-project-{name}");
@@ -733,14 +719,7 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
                 .on_click(cx.listener(move |this, _, _, cx| this.show_fewer(&fewer, cx)));
             div().debug_selector(move || selector).child(row).into_any_element()
         }
-        Line::PageFailed { directory, why } => div()
-            .debug_selector({ let selector = format!("page-failed-{directory}"); move || selector })
-            .px(space::S2)
-            .py(space::S1)
-            .text_ui(TypeSize::Caption)
-            .text_color(c.text_muted)
-            .child(format!("Couldn’t show more: {why}"))
-            .into_any_element(),
+        Line::PageFailed { directory, why } => kuvo_ui::CouldntLoad::new(SharedString::from(format!("page-failed-{directory}")), format!("Couldn’t show more: {why}")).dense().into_any_element(),
         Line::More(directory) => {
             let sidebar = workspace.listing().sidebar();
             let count = if directory == CHATS { sidebar.chats.len() } else { sidebar.projects.iter().find(|group| &group.directory == directory).map_or(0, |group| group.sessions.len()) };
@@ -1160,22 +1139,9 @@ fn found_row(workspace: &mut Workspace, id: &str, snippet: &str, cursor: bool, c
         .into_any_element()
 }
 
-/// Quiet words in the sidebar's place: loading, nothing yet, or what's wrong.
-fn quiet(words: Option<&str>, busy: bool, cx: &App) -> AnyElement {
-    if busy { return div().px(space::S2).text_center().child(kuvo_ui::small::LoadingLabel::new("sessions-loading", words.unwrap_or("Loading sessions…").to_owned()).compact()).into_any_element(); }
-    let c = &cx.theme().colors;
-    div()
-        .w_full()
-        .flex()
-        .items_start()
-        .gap(space::S2)
-        .px(space::S2)
-        .pt(space::S3)
-        .text_ui(TypeSize::Small)
-        .text_color(c.text_muted)
-        .children(busy.then(|| div().pt(px(3.)).child(spinner("lists-loading", IconSize::Nav, c.text_muted))))
-        .children(words.map(|words| div().flex_1().min_w_0().child(words.to_owned())))
-        .into_any_element()
+/// The sessions still on their way: the loading line, at the rows' inset.
+fn loading(words: String) -> AnyElement {
+    div().px(space::S2).child(kuvo_ui::LoadingLabel::new("sessions-loading", words).compact()).into_any_element()
 }
 
 /// Whether `session` shows in "Needs you".

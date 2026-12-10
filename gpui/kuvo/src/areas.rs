@@ -19,7 +19,7 @@ use kuvo_ui::bot::State;
 use kuvo_box::work_queue::QueueSaid;
 use kuvo_box::bots::{BotsSaid, Elsewhere, Held, Refused};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconSize, StyledType, TextRole, TypeSize,
+    ActiveTheme, Button, ButtonSize, CouldntLoad, Empty, Icon, LoadingLabel, IconSize, StyledType, TextRole,
     row::{NavRow, SectionHeader},
     menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu, Tooltip},
     small::{spinner, status_words},
@@ -1207,13 +1207,13 @@ impl AreaView {
             .child(Button::icon_only("new-bot", kuvo_ui::IconName::Plus, "New Bot").ghost().size(ButtonSize::Small).icon_size(kuvo_ui::IconSize::Medium).selected(self.is_selected("new")).tooltip("New Bot").disabled(self.client.gate().is_held()).on_click(self.row_click("new".into(), cx)))
             .into_any_element();
         let bots = match &self.bots {
-            Reading::NotYet => return vec![header, quiet("Loading bots…", true, cx)],
-            Reading::Failed(why) => return vec![header, quiet(&format!("Bots couldn’t be read: {why}"), false, cx)],
+            Reading::NotYet => return vec![header, loading("bots-loading", "Loading bots…")],
+            Reading::Failed(why) => return vec![header, CouldntLoad::new("bots-failed", "Bots couldn’t be read").then(why.clone()).dense().into_any_element()],
             Reading::Ready(bots) => bots,
         };
         let mut rows = vec![header];
         if bots.bots.is_empty() {
-            rows.push(quiet("No bots on this computer yet.", false, cx));
+            rows.push(Empty::new("bots-none", "No bots on this computer yet.").dense().into_any_element());
         }
         for bot in &bots.bots {
             let key = format!("bot:{}", bot.id);
@@ -1366,7 +1366,7 @@ impl AreaView {
         let new_group = Button::icon_only("new-group", kuvo_ui::IconName::Plus, "New Group").ghost().size(ButtonSize::Small).icon_size(kuvo_ui::IconSize::Medium).tooltip("New Group").selected(self.is_selected("new-group")).disabled(self.client.gate().is_held()).on_click(self.row_click("new-group".into(), cx));
         rows.push(SectionHeader::new("groups", "Group Chats").action(div().debug_selector(|| "new-group".into()).child(new_group)).into_any_element());
         if let (true, Some(why)) = (bots.groups.is_empty(), &bots.groups_failed) {
-            rows.push(div().debug_selector(|| "groups-failed".into()).child(quiet(&format!("Group chats couldn’t be read: {why}"), false, cx)).into_any_element());
+            rows.push(CouldntLoad::new("groups-failed", "Group chats couldn’t be read").then(why.clone()).dense().into_any_element());
         }
         let now = self.now();
         for group in &bots.groups {
@@ -1413,8 +1413,8 @@ impl AreaView {
     fn queue_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
         let queue = match &self.queue {
-            Reading::NotYet => return vec![quiet("Loading the Work Queue…", true, cx)],
-            Reading::Failed(why) => return vec![quiet(&format!("The Work Queue couldn’t be read: {why}"), false, cx)],
+            Reading::NotYet => return vec![loading("queue-loading", "Loading the Work Queue…")],
+            Reading::Failed(why) => return vec![CouldntLoad::new("queue-failed", "The Work Queue couldn’t be read").then(why.clone()).dense().into_any_element()],
             Reading::Ready(queue) => queue,
         };
         // The counts are the box's (`counts`, across your computers): none is counted here. Each says
@@ -1449,7 +1449,7 @@ impl AreaView {
         });
         rows.push(SectionHeader::new("labels", "Labels").action(div().debug_selector(|| "new-label".into()).child(new_label)).into_any_element());
         if queue.labels.is_empty() {
-            rows.push(div().debug_selector(|| "labels-none".into()).child(quiet("No labels yet. Make one with +, to say what kind of work an item is.", false, cx)).into_any_element());
+            rows.push(Empty::new("labels-none", "No labels yet").then("Make one with +, to say what kind of work an item is.").dense().into_any_element());
         }
         for label in &queue.labels {
             let key = format!("label:{}", label.id);
@@ -1537,13 +1537,13 @@ impl AreaView {
             // (The computer this window shows is known without the list: its row stays.)
             Reading::NotYet => {
                 rows.push(self.this_row(cx));
-                rows.push(quiet("Loading your computers…", true, cx));
+                rows.push(loading("computers-loading", "Loading your computers…"));
                 rows.push(add_row(self, cx));
                 return rows;
             }
             Reading::Failed(why) => {
                 rows.push(self.this_row(cx));
-                rows.push(quiet(&format!("Your other computers couldn’t be read: {why}"), false, cx));
+                rows.push(CouldntLoad::new("computers-failed", "Your other computers couldn’t be read").then(why.clone()).dense().into_any_element());
                 rows.push(add_row(self, cx));
                 return rows;
             }
@@ -1738,59 +1738,14 @@ pub fn bot_face(id: &str, look: &Look, size: Pixels) -> AnyElement {
     crate::bot_face::bot_face(id, look, size)
 }
 
-/// Quiet words in a sidebar's place: loading, nothing yet, or what's wrong.
-pub fn quiet(words: &str, busy: bool, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    if busy {
-        return div().w_full().h(px(28.)).px(space::S2).flex().items_center()
-            .child(div().w(px(96.)).h(px(6.)).rounded(px(3.)).bg(c.text_faint).opacity(0.2))
-            .into_any_element();
-    }
-    div()
-        .w_full()
-        .flex()
-        .items_start()
-        .gap(space::S2)
-        .px(space::S2)
-        .pt(space::S3)
-        .text_ui(TypeSize::Small)
-        .text_color(c.text_muted)
-        .child(div().flex_1().min_w_0().child(words.to_owned()))
-        .into_any_element()
+/// A sidebar's list still on its way: the loading line, at its rows' inset.
+fn loading(id: &'static str, words: &'static str) -> AnyElement {
+    div().px(space::S2).child(LoadingLabel::new(id, words).compact()).into_any_element()
 }
 
 /// The main view of an area whose pages aren't in the app yet: what was picked, and that.
-pub fn placeholder(area: Area, title: SharedString, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    div()
-        .debug_selector(|| "placeholder".into())
-        .size_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(space::S3)
-        .px(space::S8)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(48.))
-                .rounded(radius::PILL)
-                .bg(c.sunken)
-                .child(Icon::new(area.icon()).size(IconSize::Card).color(c.icon)),
-        )
-        .child(div().text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
-        .child(
-            div()
-                .max_w(px(420.))
-                .text_center()
-                .text_ui(TypeSize::Body)
-                .text_color(c.text_muted)
-                .child("Coming to the desktop app."),
-        )
-        .into_any_element()
+pub fn placeholder(area: Area, title: SharedString) -> AnyElement {
+    Empty::new("placeholder", title).icon(area.icon()).then("Coming to the desktop app.").fill().into_any_element()
 }
 
 /// A new view for each area past Sessions.
