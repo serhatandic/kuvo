@@ -2519,7 +2519,7 @@ test('accepted pace and the emptiest of three named accounts determine cards and
     const response=await request(listener,'GET','kuvo/agents/api/kuvo/limits');assert.equal(response.status,200,response.text);
     const data=response.json.data;const [fast,slow,empty]=['codex-cli','codex-cli@a1','codex-cli@a2'].map(id=>data.rows.find(r=>r.provider===id));
     assert.ok(fast&&slow&&empty);
-    assert.equal(fast.card.dot,'warning');assert.equal(fast.card.title,'Codex · Fast');
+    assert.equal(fast.card.dot,'warning');assert.equal(fast.card.title,'Codex · Fast · Terminal account');
     assert.deepEqual(fast.card.lines[0].words,[{text:'40% left'},{text:' · ',tone:'faint'},{text:'runs out ~',at:latest+40*60000,as:'time',tone:'warning',strong:true},{text:', resets ',at:reset,as:'time',tone:'muted'}]);
     assert.equal(slow.card.tone,'calm');assert.equal(slow.card.lines[0].words.at(-1).text,'lasts until reset');
     assert.equal(empty.card.dot,'danger');assert.deepEqual(empty.card.lines[0].words,[{text:'Back at ',at:reset,as:'time',tone:'danger',strong:true}]);
@@ -4239,7 +4239,7 @@ test('an accepted quota expires on the open limits feed without starting another
   const reply=await request(listener,'POST',base+'/refresh',{});assert.equal(reply.status,200,reply.text);
   const get=async()=>{const r=await request(listener,'GET',base);assert.equal(r.status,200,r.text);return r.json.data.rows.find(r=>r.provider==='claude-code');};
   const before=await until(async()=>{const r=await get();return r?.rings?.short?.used===.95&&r;},'The first short window did not arrive');
-  assert.equal(before.bar,'short');assert.equal(before.title,'Claude');
+  assert.equal(before.bar,'short');assert.equal(before.title,'Claude Code · Pro · Terminal account');
   assert.notEqual(before.extras,null,'An absent extra must not turn into a null array');
   const known=await request(listener,'POST','kuvo/agent-tools',{name:'plan_limits',arguments:{},session:id});assert.equal(known.status,200,known.text);assert.match(known.json.text,/5-hour window: 95% used/);
   const line=await openLine(listener,'',base+'/events',{},12000);t.after(()=>line.close());
@@ -5222,7 +5222,7 @@ test('OpenUsage-shaped Go rolling windows omit only the untouched full-period re
 
 test('Cursor displays unified plan usage and keeps different failure reasons in the card and Ledger',async t=>{
   const http=await import('node:http'),{computer}=await bench(t);
-  const at=Date.now(),calls=[];let mode='unified';
+  const at=Date.now(),calls=[];let mode='unified',planName='Ultra';
   const access=['e30',Buffer.from(JSON.stringify({sub:'auth0|fixture-user',exp:Math.floor(at/1000)+3600})).toString('base64url'),'fixture'].join('.');
   const maker=http.createServer((req,res)=>{
     calls.push(req.url);
@@ -5237,7 +5237,7 @@ test('Cursor displays unified plan usage and keeps different failure reasons in 
       if(mode==='changed'){send(200,{unexpected:true});return;}
       send(200,{enabled:true,billingCycleStart:String(at-60000),billingCycleEnd:String(at+7*86400000-60000),planUsage:{totalPercentUsed:23,autoPercentUsed:23}});return;
     }
-    if(req.url==='/cursor/GetPlanInfo'){send(200,{isMerged:true,planInfo:{planName:'Ultra'}});return;}
+    if(req.url==='/cursor/GetPlanInfo'){send(200,{isMerged:true,planInfo:{planName}});return;}
     if(req.url==='/cursor/GetComplatCreditBalance'){send(200,{usdRemainingCents:2345});return;}
     if(req.url==='/cursor/dashboard/v2/usage-status?scope=user'){send(200,{availability:'available',monthlyUsage:{usedCents:25,limitCents:500,periodStart:new Date(at-86400000).toISOString(),resetsAt:new Date(at+29*86400000).toISOString()}});return;}
     send(404,{});
@@ -5254,7 +5254,9 @@ test('Cursor displays unified plan usage and keeps different failure reasons in 
   const row=await refresh();assert.deepEqual(row.windows.map(w=>w.id),['total','on_demand']);assert.equal(row.balance.left,23.45);
   assert.equal(row.windows[1].amount.limit,5);
   assert.ok(!calls.some(url=>url.includes('GetSandUsageStatus')||url.includes('GetCreditGrantsBalance')));
-  await refresh();assert.equal(calls.filter(url=>url==='/cursor/GetPlanInfo').length,1);
+  assert.equal(row.currentPlan,'Ultra');
+  planName='Pro';const changed=await refresh();assert.equal(changed.currentPlan,'Pro');
+  assert.match(changed.title,/Cursor · Pro/);assert.equal(calls.filter(url=>url==='/cursor/GetPlanInfo').length,2);
   for(const [kind,reason,words] of [
     ['connection','connection',"Couldn't reach Cursor's usage reader."],
     ['refused','request-refused','HTTP 503'],
@@ -5262,6 +5264,7 @@ test('Cursor displays unified plan usage and keeps different failure reasons in 
   ]){
     mode=kind;const result=await refresh();
     assert.equal(result.problem.reason,reason,JSON.stringify(result));
+    assert.equal(result.currentPlan,undefined);assert.match(result.title,/Plan not checked/);
     assert.ok(result.card.note.includes(words),JSON.stringify(result.card));
     assert.equal(result.usage.status.words,result.card.note);
     assert.equal(result.windows[0].used,.23);
@@ -5277,12 +5280,13 @@ test('Claude uses its OAuth organization plan and rejects usage for a different 
   const http=await import('node:http');
   const {scriptedClaude}=await import('./claude.mjs');
   const org='00000000-0000-4000-8000-000000000001',account='fixture-profile-account';
+  let tier='default_claude_max_5x';
   const maker=http.createServer((req,res)=>{
     const url=new URL(req.url,'http://127.0.0.1');
     const same=req.headers.authorization==='Bearer fixture-profile-first';
     res.writeHead(200,{'Content-Type':'application/json'});
     if(url.pathname==='/claude/oauth/profile'){
-      res.end(JSON.stringify({account:{uuid:same?account:'fixture-different-account'},organization:{uuid:org,organization_type:'claude_max',rate_limit_tier:'default_claude_max_5x'}}));
+      res.end(JSON.stringify({account:{uuid:same?account:'fixture-different-account'},organization:{uuid:org,organization_type:'claude_max',rate_limit_tier:tier}}));
     }else{
       res.end('{}');
     }
@@ -5292,7 +5296,7 @@ test('Claude uses its OAuth organization plan and rejects usage for a different 
   const claude=await scriptedClaude();t.after(()=>claude.close());
   claude.env.KUVO_TEST_USAGE_BASE='http://127.0.0.1:'+maker.address().port+'/';
   const own=claude.env.CLAUDE_CONFIG_DIR??=path.join(claude.env.HOME,'claude-config');
-  write(path.join(own,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:account,organizationUuid:org,organizationType:'claude_pro'}}));
+  write(path.join(own,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:account,organizationUuid:org,organizationType:'claude_pro',emailAddress:'profile@example.test'}}));
   const sign=token=>write(path.join(own,'.credentials.json'),JSON.stringify({claudeAiOauth:{accessToken:token,expiresAt:Date.now()+3600000}}));
   sign('fixture-profile-first');
   const reset=new Date(Date.now()+7200000).toISOString();
@@ -5303,19 +5307,34 @@ test('Claude uses its OAuth organization plan and rejects usage for a different 
   const refresh=async()=>{const r=await request(listener,'POST',base+'/refresh',{});assert.equal(r.status,200,r.text);return until(async()=>{const data=await read();return !data.refreshPending&&data.rows.find(r=>r.provider==='claude-code');},'Claude plan did not settle');};
   const first=await refresh();
   assert.equal(first.plan,'Max');assert.equal(first.windows.find(w=>w.id==='five_hour').used,.23);
+  // The same token, profile and running box; the maker upgraded its plan.
+  tier='default_claude_max_20x';
+  const upgraded=await refresh();
+  assert.equal(upgraded.plan,'Ultra');assert.equal(upgraded.currentPlan,'Ultra');
+  const name='Claude Code · Ultra · profile@example.test';
+  assert.equal(upgraded.title,name);assert.equal(upgraded.card.title,name);
+  const offered=await until(async()=>(await request(listener,'GET','kuvo/models/offered',undefined,{},45000)).json?.providers?.find(row=>row.id==='claude-code'&&row.account),'Claude was never offered after the plan changed');
+  assert.equal(offered.account.name,name);assert.equal(offered.account.plan,'Ultra');
+  const integrations=await request(listener,'GET','kuvo/agents/api/integration?deferVersions=1');
+  assert.equal(integrations.status,200,integrations.text);
+  const accountRow=integrations.json.data.find(row=>row.id==='claude-code');
+  assert.equal(accountRow.metadata.accountName,name);assert.equal(accountRow.metadata.plan,'Ultra');
+  tier='default_claude_max_5x';
+  const downgraded=await refresh();
+  assert.equal(downgraded.currentPlan,'Max');assert.match(downgraded.title,/Claude Code · Max/);
   // The native process itself must not report another organization's quota.
   const init=path.join(own,'claude-usage-account.json');
   write(init,JSON.stringify({accountUuid:account,organizationUuid:'fixture-different-org'}));
   usage(98);
   const wrongInit=await refresh();
-  assert.equal(wrongInit.plan,'Max');assert.equal(wrongInit.windows.find(w=>w.id==='five_hour').used,.23);
+  assert.equal(wrongInit.plan,undefined);assert.equal(wrongInit.currentPlan,undefined);assert.match(wrongInit.title,/Plan not checked/);assert.equal(wrongInit.windows.find(w=>w.id==='five_hour').used,.23);
   assert.equal(wrongInit.problem.kind,'failed');
   (await import('node:fs')).unlinkSync(init);
   // A token replacement can precede Claude Code's local OAuth profile update.
   // A different account's returned reading must not overwrite this one.
   sign('fixture-profile-other');usage(97);
   const refused=await refresh();
-  assert.equal(refused.plan,'Max');assert.equal(refused.windows.find(w=>w.id==='five_hour').used,.23);
+  assert.equal(refused.plan,undefined);assert.equal(refused.windows.find(w=>w.id==='five_hour').used,.23);
   assert.equal(refused.problem.kind,'failed');
 });
 

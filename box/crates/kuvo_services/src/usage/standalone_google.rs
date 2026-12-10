@@ -117,12 +117,12 @@ impl Readers {
                     .google_local_call(state, &client, &endpoint, "GetUserStatus", at)
                     .await
                 {
-                    Ok((status, body, _)) if (200..300).contains(&status) => (
-                        local_google_plan(&body),
-                        false,
-                        antigravity_pools(std::slice::from_ref(&summary), &body),
-                        local_google_identity(&body),
-                    ),
+                    Ok((status, body, _)) if (200..300).contains(&status) => {
+                        state.login = str_at(&body["userStatus"]["email"]).map(str::to_owned);
+                        (local_google_plan(&body), false,
+                            antigravity_pools(std::slice::from_ref(&summary), &body),
+                            local_google_identity(&body))
+                    },
                     Ok((429, _, _)) => (None, true, BTreeMap::new(), None),
                     _ => (None, false, BTreeMap::new(), None),
                 };
@@ -179,6 +179,7 @@ impl Readers {
                 );
             }
             if !windows.is_empty() {
+                state.login = str_at(&status["userStatus"]["email"]).map(str::to_owned);
                 return Ok(Some((
                     windows,
                     Facts {
@@ -209,6 +210,7 @@ impl Readers {
         let state = &mut *guard;
         if state.mark != account.sign_in {
             state.mark = account.sign_in.clone();
+            state.login = None;
             state.held.clear();
         }
         let id = account.account.as_deref().unwrap_or("default");

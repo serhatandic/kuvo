@@ -190,43 +190,9 @@ impl Readers {
         }
         let user = jwt_subject(&access).map(|s| s.split('|').nth(1).unwrap_or(&s).to_owned());
         let who = user.as_deref().map(|s| identity("cursor", s));
-        let cached_plan = state
-            .plan_info
-            .as_ref()
-            .and_then(|info| str_at(&info["planInfo"]["planName"]));
-        let usage_has_paid_allowance = [
-            "limit",
-            "totalPercentUsed",
-            "autoPercentUsed",
-            "apiPercentUsed",
-        ]
-        .into_iter()
-        .any(|key| positive(&usage["planUsage"][key]).is_some());
-        let explicit_zero =
-            number(&usage["planUsage"]["limit"]) == Some(0.0) && !usage_has_paid_allowance;
-        let plan_conflicts = usage_has_paid_allowance
-            && (cached_plan.is_none() || free_plan(cached_plan))
-            || explicit_zero && cached_plan.is_some_and(|name| !free_plan(Some(name)));
-        if explicit
-            && (state.plan_at == 0
-                || at.saturating_sub(state.plan_at) >= 60 * MINUTE
-                || plan_conflicts)
-        {
-            let info = self
-                .cursor_optional(&mut state, "GetPlanInfo", &access, at)
-                .await;
-            if info.is_object() && (info["planInfo"].is_object() || info["isMerged"].is_boolean()) {
-                state.plan_info = Some(info);
-            } else if plan_conflicts {
-                state.plan_info = None;
-            }
-            state.plan_at = at;
-        }
-        let info = if !explicit && plan_conflicts {
-            Value::Null
-        } else {
-            state.plan_info.clone().unwrap_or(Value::Null)
-        };
+        // A paid-to-paid plan change may leave usage and the credential unchanged.
+        // Read the name with the meter, honoring the reader's ordinary rate-limit hold.
+        let info = self.cursor_optional(&mut state, "GetPlanInfo", &access, at).await;
         let name = str_at(&info["planInfo"]["planName"]);
         // The dashboard can omit GetPlanInfo while still reporting percentage placeholders.
         // In that case use its membership answer before treating percentages as allowance.

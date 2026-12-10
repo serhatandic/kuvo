@@ -249,6 +249,37 @@ struct Entry {
     borrowed_until: Option<u64>,
 }
 impl Entry {
+    fn plan_at(&self) -> Option<u64> {
+        self.facts.plan_read.or_else(|| self.facts.problem.is_none().then_some(self.facts.checked).flatten())
+    }
+
+    fn plan_deadline(&self) -> Option<u64> {
+        let every = if self.account.service == Provider::Claude { 15 * 60_000 } else { super::readings::FRESH_WINDOW_MS };
+        Some(self.plan_at()?.saturating_add(every).saturating_add(1))
+    }
+
+    fn current_plan(&self, now: u64) -> Option<&str> {
+        let facts = &self.facts;
+        let at = self.plan_at()?;
+        (now < self.plan_deadline()? && facts.problem.is_none() && facts.checked == Some(at))
+            .then_some(facts.plan.as_deref()).flatten()
+    }
+
+    fn display_name_with_plan(&self, plan: Option<&str>) -> String {
+        let account = &self.account;
+        if let Some(slot) = account.account.as_deref() {
+            return kuvo_agents::accounts::display_account(
+                kuvo_agents::accounts::Provider::parse(&account.provider)
+                    .map(|p| p.kind.display_name()).unwrap_or(account.service.title(true)),
+                plan, account.login.as_deref(), account.label.as_deref(), slot);
+        }
+        account.title()
+    }
+
+    fn display_name(&self, now: u64) -> String {
+        self.display_name_with_plan(self.current_plan(now))
+    }
+
     /// The reset a reading proves for this stop. An already accepted, complete reading
     /// newer than the failure can prove room; a reading near the failure can name a reset
     /// the error omitted. An unrelated model's meter alone proves neither.
@@ -680,11 +711,25 @@ impl Service {
     pub fn plan_account(&self, provider: &str) -> Option<(String, bool)> {
         let state = self.state.lock().ok()?;
         let entry = state.entries.get(provider)?;
-        let mut title = entry.account.title();
-        if let Some(plan) = entry.facts.plan.as_deref().map(str::trim).filter(|plan| !plan.is_empty() && !title.contains(*plan)) {
-            title = format!("{title} · {plan}");
+        let pays = entry.facts.balance.is_some() || !entry.facts.extras.is_empty();
+        drop(state);
+        let title = self.account_display(provider, None).map(|(title, _)| title)?;
+        Some((title, pays))
+    }
+
+    /// The setup-wide reading for this computer's already admitted sign-in.
+    pub fn account_display(&self, provider: &str, mark: Option<&str>) -> Option<(String, Option<String>)> {
+        let state = self.state.lock().ok()?;
+        if mark.is_some_and(|mark| state.entries.get(provider).is_none_or(|e| e.account.sign_in != mark)) {
+            return None;
         }
-        Some((title, entry.facts.balance.is_some() || !entry.facts.extras.is_empty()))
+        let answer = self.publish(&state, now()).0;
+        let row = answer["data"]["rows"].as_array()?.iter().find(|r|
+            r["boxes"].as_array().is_some_and(|boxes| boxes.iter().any(|b|
+                b["here"] == true && b["provider"].as_str() == Some(provider))))
+            .or_else(|| answer["data"]["accounts"].as_array()?.iter().find(|r|
+                r["provider"].as_str() == Some(provider)))?;
+        Some((row["title"].as_str()?.to_owned(), row["currentPlan"].as_str().map(str::to_owned)))
     }
 
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {

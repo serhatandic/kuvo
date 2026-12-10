@@ -832,6 +832,11 @@ its older reading.
 
 ### Models
 
+- A coding agent's account name is the box's `account.name` (and Accounts'
+  `metadata.accountName`, Usage's `title` / `card.title`): current plan and login
+  or local label. Draw it whole. `agentName` is just the installed program's name.
+  The optional plan is absent when it could not be read anew; never restore an older plan
+  from a cached label. Older boxes may omit `metadata.accountName` or supply older titles.
 - A model `runs`, or has `missing`: `model` (pick one), `signIn`, `key`, `install`, or `gone` (its
   account is signed in but the model isn't listed any more). `gone` is said only when the list is
   known to be complete. A model the box can't speak for yet is left out, and a client neither

@@ -415,8 +415,10 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
         Standing::Unchecked => "Couldn’t check just now".into(),
         Standing::SignedIn => {
             let said = in_use.expect("signed in with one");
-            if agents && flag("unchecked") && said.who.is_empty() {
+            if agents && flag("unchecked") {
                 "Couldn’t check just now".into()
+            } else if agents && meta.contains_key("accountName") {
+                words_of("accountName")
             } else {
                 let first = match said.signed_in_as {
                     true => format!("Signed in {} {}", if said.what { "with" } else { "as" }, said.who),

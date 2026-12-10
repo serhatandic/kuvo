@@ -141,6 +141,9 @@ impl Service {
             if a.identity.is_none() && a.sign_in == entry.account.sign_in {
                 a.identity = entry.account.identity.clone();
             }
+            if a.login.is_none() && a.sign_in == entry.account.sign_in && a.identity == entry.account.identity {
+                a.login = entry.account.login.clone();
+            }
             if a.sign_in != entry.account.sign_in
                 && entry.facts.problem.as_ref().is_some_and(|p| {
                     matches!(

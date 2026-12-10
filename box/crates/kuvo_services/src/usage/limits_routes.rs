@@ -223,7 +223,7 @@ pub fn register_refresh<F, Fut, V, Checked>(
                             ]
                             .into_iter()
                             .flatten()
-                        })
+                        }).chain(entry.plan_deadline())
                     })
                     .chain(
                         book.peers

@@ -45,7 +45,8 @@ fn names(value: Value) -> HashMap<String, Account> {
                 .map(str::trim)
                 .filter(|label| !label.is_empty())
                 .map(str::to_owned);
-            let title = kuvo_services::account_names::work_title(&row.id, &name, label.as_deref());
+            let title = row.metadata["accountName"].as_str().map(str::to_owned)
+                .unwrap_or_else(|| kuvo_services::account_names::work_title(&row.id, &name, label.as_deref()));
             Some((row.id, Account { name, title, label }))
         })
         .collect()

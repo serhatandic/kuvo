@@ -28,6 +28,7 @@ struct Row {
     agent: Option<String>,
     label: Option<String>,
     plan: Option<String>,
+    title: Option<String>,
     #[serde(default)]
     boxes: Vec<Holder>,
     #[serde(default)]
@@ -147,13 +148,18 @@ pub fn describe(name: &str, given: &Value, now: u64, zone: Option<&str>) -> Stri
         "Plan limits of your accounts (signed in on {name} unless it says where; used is how much of the window is gone):"
     )];
     for row in rows {
-        let mut title = title(&row.service, row.agent.as_deref()).to_owned();
-        if let Some(label) = row.label.as_ref().filter(|s| !s.is_empty()) {
-            title.push_str(&format!(" ({label})"));
-        }
-        if let Some(plan) = row.plan.as_ref().filter(|s| !s.is_empty()) {
-            title.push_str(&format!(", {plan}"));
-        }
+        let mut title = if let Some(title) = row.title.as_ref().filter(|_| row.agent.is_some()) {
+            title.clone()
+        } else {
+            let mut title = title(&row.service, row.agent.as_deref()).to_owned();
+            if let Some(label) = row.label.as_ref().filter(|s| !s.is_empty()) {
+                title.push_str(&format!(" ({label})"));
+            }
+            if let Some(plan) = row.plan.as_ref().filter(|s| !s.is_empty()) {
+                title.push_str(&format!(", {plan}"));
+            }
+            title
+        };
         if row.boxes.iter().any(|b| b.here) || row.boxes.is_empty() {
             title.push_str(&format!(
                 ", provider {}",

@@ -588,11 +588,13 @@ pub(super) fn known_service_and_window_names_are_projected_by_the_resident() {
         m.entry.account.service = service;
         m.entry.account.account = native.then(|| "default".into());
         let (account, row) = super::super::project(&m.entry, "fixture", "Studio", NOW);
-        assert_eq!(account["title"], name);
-        assert_eq!(row["title"], name);
+        let title = if native { format!("{name} · Plan not checked · Terminal account") } else { name.to_owned() };
+        assert_eq!(account["title"], title);
+        assert_eq!(row["title"], title);
         assert_eq!(row["windows"][0]["title"], window_name);
         let card = card(&m.entry, &row, NOW, 1, 1);
-        assert_eq!(card["name"], format!("{name} 1"));
+        let card_name = if native { "Plan not checked · Terminal account".to_owned() } else { format!("{name} 1") };
+        assert_eq!(card["name"], card_name);
     }
 }
 #[test]
@@ -1195,4 +1197,19 @@ fn limit_names_that_share_a_lead_go_under_its_heading_and_keep_their_span() {
     let plain = line("plain");
     assert_eq!(plain["title"], "Monthly");
     assert!(plain.get("lead").is_none() && plain.get("span").is_none() && plain.get("grouped").is_none());
+}
+
+#[test]
+fn account_titles_follow_the_plan_and_distinguish_the_login() {
+    let mut m = member("Studio", vec![], Facts {
+        checked: Some(NOW), plan: Some("Max".into()), ..Default::default()
+    });
+    m.entry.account.login = Some("one@example.test".into());
+    let (_, row) = super::super::project(&m.entry, "studio", "Studio", NOW);
+    assert_eq!(row["title"], "Claude Code · Max · one@example.test");
+    m.entry.facts.plan = Some("Ultra".into());
+    let (_, row) = super::super::project(&m.entry, "studio", "Studio", NOW);
+    assert_eq!(row["title"], "Claude Code · Ultra · one@example.test");
+    let (_, row) = super::super::project(&m.entry, "studio", "Studio", NOW + 60 * MINUTE);
+    assert_eq!(row["title"], "Claude Code · Plan not checked · one@example.test");
 }

@@ -85,11 +85,8 @@ async fn names(rows: &[Value], roster: Option<&Roster>) -> Names {
     futures_util::future::join_all(providers.into_iter().filter_map(|provider| {
         let entry = roster.find(&Provider::of_model(provider)?)?;
         Some(async move {
-            let mut name = entry.account.kind.display_name().to_owned();
-            if entry.account.id != "default" {
-                name.push_str(" · ");
-                name.push_str(entry.account.label.as_deref().unwrap_or("Another account"));
-            }
+            let status = entry.known_status().await;
+            let name = entry.account.display_name(status.as_ref());
             let models = tokio::time::timeout(Duration::from_secs(3), entry.agent.models(false))
                 .await
                 .ok()

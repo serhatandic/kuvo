@@ -195,12 +195,12 @@ impl Claude {
 /// the organization's own plan is authoritative, not the CLI's older cached
 /// subscription_type. A non-Max tier may carry its own multiplier.
 fn plan_name(kind: &Value, tier: &Value) -> Option<String> {
-    let kind = kind.as_str()?.trim().to_ascii_lowercase();
+    let kind = kind.as_str().unwrap_or_default().trim().to_ascii_lowercase();
     let kind = kind.strip_prefix("claude_").unwrap_or(&kind);
-    if kind.is_empty() || kind == "api" {
+    let tier = tier.as_str().unwrap_or_default().to_ascii_lowercase();
+    if kind.is_empty() || kind == "api" || kind == "unknown" {
         return None;
     }
-    let tier = tier.as_str().unwrap_or_default().to_ascii_lowercase();
     if kind == "ultra" || kind == "max" && (tier.contains("ultra") || tier.contains("20x")) {
         return Some("Ultra".into());
     }

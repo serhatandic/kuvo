@@ -64,7 +64,6 @@ struct Status {
     auth_method: String,
     email: Option<String>,
     api_provider: Option<String>,
-    subscription_type: Option<String>,
     #[serde(skip)]
     local_oauth: bool,
 }
@@ -347,8 +346,17 @@ impl Program {
         if format!("anthropic:{uuid}|{organization}") != identity {
             return None;
         }
-        let tier = account.get("rateLimitTier").filter(|value| value.is_string()).unwrap_or(reported_tier);
-        super::plan_name(&account["organizationType"], tier)
+        // The CLI's rate tier in this reading outranks the saved one.
+        // Only override the saved organization type with a recognized current
+        // tier; a maker profile's own organization type remains authoritative.
+        let reported_kind = reported_tier.as_str().map(str::to_ascii_lowercase)
+            .and_then(|tier| tier.split("claude_").nth(1).and_then(|s| s.split('_').next())
+                .filter(|name| matches!(*name, "free" | "pro" | "max" | "ultra" | "team" | "enterprise"))
+                .map(str::to_owned))
+            .map(serde_json::Value::String);
+        let tier = reported_tier.as_str().filter(|tier| !tier.is_empty())
+            .map(|_| reported_tier).unwrap_or(&account["rateLimitTier"]);
+        super::plan_name(reported_kind.as_ref().unwrap_or(&account["organizationType"]), tier)
     }
 
     pub fn scratch(&self) -> PathBuf {
@@ -405,7 +413,6 @@ impl Program {
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                 .unwrap_or_default()
         };
-        let credentials = read(".credentials.json");
         let settings = read("settings.json");
         let configured = |name| {
             env_value(Platform::current(), env, name).is_some_and(|value| !value.is_empty())
@@ -438,10 +445,7 @@ impl Program {
             },
             email: account["emailAddress"].as_str().map(str::to_owned),
             api_provider: cloud,
-            subscription_type: credentials["claudeAiOauth"]["subscriptionType"]
-                .as_str()
-                .or_else(|| account["subscriptionType"].as_str())
-                .map(str::to_owned),
+
         }
     }
 
@@ -474,23 +478,11 @@ impl Program {
             .store(if key { KEY } else { PLAN }, Ordering::Relaxed);
         let legacy = self.token().is_some();
         if status.logged_in {
-            let mut label = status.email.clone().or_else(|| {
-                status
-                    .api_provider
-                    .filter(|provider| provider != "firstParty")
+            let label = status.email.clone().or_else(|| {
+                status.api_provider.filter(|provider| provider != "firstParty")
             });
-            if let Some(plan) = status.subscription_type.filter(|plan| !plan.is_empty()) {
-                let mut characters = plan.chars();
-                let title = characters
-                    .next()
-                    .expect("nonempty plan")
-                    .to_uppercase()
-                    .to_string()
-                    + characters.as_str();
-                let plan = format!("{title} plan");
-                label = Some(label.map_or_else(|| plan.clone(), |who| format!("{who} · {plan}")));
-            }
-            answer.label = Some(label.unwrap_or_else(|| "Claude Code".into()));
+            // Credentials are evidence of who signed in, not their current plan.
+            answer.label = label.or_else(|| key.then(|| "Anthropic API key".into()));
             answer.label_describes_method = status.email.is_none();
             answer.identity = status.email;
             if legacy {
@@ -670,4 +662,27 @@ pub(crate) fn config_home(directory: &Path, managed: Option<&Path>) -> Option<Pa
     let account = kuvo_os::platform::Account::current().ok()?;
     let personal = account.home_folder(platform, &env).ok()?;
     Some(personal.join(".claude"))
+}
+
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn a_new_usage_tier_renames_the_same_saved_claude_account() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(home.path().join(".claude.json"), serde_json::to_vec(&json!({
+            "oauthAccount": {"accountUuid":"test", "organizationUuid":"org",
+                "organizationType":"claude_max", "rateLimitTier":"default_claude_max_5x"}
+        })).unwrap()).unwrap();
+        let program = Program::new(Home::new(home.path().to_owned()).unwrap(),
+            home.path().join("unused"), "default".into(), Some(home.path().to_owned()));
+        let who = "anthropic:test|org";
+        assert_eq!(program.profile_plan(who, &json!("default_claude_max_5x")).await.as_deref(), Some("Max"));
+        assert_eq!(program.profile_plan(who, &json!("default_claude_max_20x")).await.as_deref(), Some("Ultra"));
+        assert_eq!(program.profile_plan(who, &json!("default_claude_max_5x")).await.as_deref(), Some("Max"));
+        assert_eq!(program.profile_plan(who, &json!("default_claude_pro")).await.as_deref(), Some("Pro"));
+    }
 }

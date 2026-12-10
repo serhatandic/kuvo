@@ -422,6 +422,38 @@ pub async fn run(
             events: Default::default(),
         };
         let rows = kuvo_agents::account_rows::AccountRows::new(home.to_owned(), accounts.clone());
+        rows.use_plan_names({
+            let limits = limits.clone();
+            move |provider, mark| limits.account_display(provider, Some(mark))
+        });
+        // Usage and account/model pickers follow the same names. Meter-only
+        // updates do not cause a catalog reload.
+        tokio::spawn({
+            let limits = limits.clone();
+            let feed = accounts.feed().clone();
+            async move {
+                let mut changed = limits.subscribe();
+                let names = || {
+                    limits.answer(kuvo_services::usage::limits::now())["data"]["accounts"]
+                        .as_array().into_iter().flatten()
+                        .filter_map(|a| Some((a["provider"].as_str()?.to_owned(), a["title"].clone())))
+                        .collect::<std::collections::BTreeMap<_, _>>()
+                };
+                let mut before = names();
+                while changed.changed().await.is_ok() {
+                    let after = names();
+                    for provider in before.keys().chain(after.keys()).collect::<std::collections::BTreeSet<_>>() {
+                        if before.get(provider) != after.get(provider) {
+                            feed.emit("integration.updated", serde_json::json!({"integrationID": provider}));
+                            if let Some(provider) = kuvo_agents::accounts::Provider::parse(provider) {
+                                feed.emit("model.updated", serde_json::json!({"program": provider.kind.name()}));
+                            }
+                        }
+                    }
+                    before = after;
+                }
+            }
+        });
         found::register(Some(rows.clone()), engine.clone(), &mut routes);
         agents::rows::register(home.to_owned(), rows, Some(runs.clone()), sessions.clone(), peers.reader(), &mut routes);
         agent_reads = Some(inventory.clone());

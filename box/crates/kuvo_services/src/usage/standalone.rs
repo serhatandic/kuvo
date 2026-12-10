@@ -105,12 +105,11 @@ struct CursorSignIn {
     until: u64,
     refused: bool,
     held: u64,
-    plan_info: Option<Value>,
-    plan_at: u64,
 }
 #[derive(Default)]
 struct GoogleSignIn {
     mark: String,
+    login: Option<String>,
     refusals: Refusals,
     held: BTreeMap<String, u64>,
 }
@@ -722,6 +721,33 @@ impl Readers {
                             facts.hold_until = Some(sign.held);
                             facts.partial = true;
                         }
+                    }
+                }
+                if source.account.service == Provider::Antigravity {
+                    let sign = self.antigravity.lock().await.get(&source.account.provider).cloned();
+                    if let Some(sign) = sign {
+                        let sign = sign.lock().await;
+                        if sign.mark == source.account.sign_in {
+                            source.account.login = sign.login.clone();
+                        }
+                    }
+                } else if source.account.service == Provider::Cursor {
+                    let sign = self.cursor.lock().await.get(&source.account.provider).cloned();
+                    if let Some(sign) = sign {
+                        let sign = sign.lock().await;
+                        if sign.mark == source.account.sign_in {
+                            source.account.login = claims(sign.access.as_deref())
+                                .and_then(|claims| str_at(&claims["email"]).map(str::to_owned));
+                        }
+                    }
+                    if source.account.login.is_none()
+                        && let Some(agents) = self.agents.get()
+                        && let Some(entry) = agents.roster().find(&source.record.provider()).cloned()
+                        && let Some(status) = entry.known_status().await
+                        && !status.label_describes_method
+                        && status.identity.as_deref() == Some(source.account.sign_in.as_str())
+                    {
+                        source.account.login = status.label;
                     }
                 }
                 let completed = now();
