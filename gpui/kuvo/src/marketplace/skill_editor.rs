@@ -7,7 +7,6 @@
 //!
 //! The Marketplace's list stays beside it: the page takes the Marketplace's place in the window.
 
-use kuvo_ui::Raised as _;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1205,18 +1204,16 @@ impl SkillEditorView {
         let title = if renaming { editor.word("renameFile") } else { editor.word("newFile") };
         let go = if renaming { editor.word("renameFile") } else { editor.word("addFile") }.trim_end_matches('…').to_owned();
         let empty = sheet.field.read(cx).text().trim().is_empty();
-        let card = div()
-            .debug_selector(|| "skill-editor-name-sheet".into())
-            .w(px(440.))
-            .max_w_full()
-            .dialog_surface(cx)
-            .flex()
-            .flex_col()
-            .child(div().px(space::S5).py(space::S4).border_b_1().border_color(c.border).text_ui(TypeSize::Body).medium().text_color(c.text).child(title.trim_end_matches('…').to_owned()))
+        let card = kuvo_ui::Modal::new("skill-editor-name-sheet")
+            .bars()
+            .width(kuvo_ui::ModalWidth::Medium)
+            .title(title.trim_end_matches('…').to_owned())
+            .close("skill-editor-name-x", cx.listener(|this, _, _, cx| {
+                this.name_sheet = None;
+                cx.notify();
+            }))
             .child(
                 div()
-                    .px(space::S5)
-                    .py(space::S4)
                     .flex()
                     .flex_col()
                     .gap(space::S1_5)
@@ -1224,21 +1221,11 @@ impl SkillEditorView {
                     .child(div().debug_selector(|| "skill-editor-file-name".into()).child(sheet.field.clone()))
                     .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(editor.word("fileLimit"))),
             )
-            .child(
-                div()
-                    .px(space::S5)
-                    .py(space::S3)
-                    .border_t_1()
-                    .border_color(c.border)
-                    .flex()
-                    .justify_end()
-                    .gap(space::S2)
-                    .child(Button::new("skill-editor-name-cancel", editor.word("cancel")).on_click(cx.listener(|this, _, _, cx| {
-                        this.name_sheet = None;
-                        cx.notify();
-                    })))
-                    .child(Button::new("skill-editor-name-go", go).primary().disabled(empty).on_click(cx.listener(|this, _, window, cx| this.name_sheet_done(window, cx)))),
-            )
+            .button(Button::new("skill-editor-name-cancel", editor.word("cancel")).on_click(cx.listener(|this, _, _, cx| {
+                this.name_sheet = None;
+                cx.notify();
+            })))
+            .button(Button::new("skill-editor-name-go", go).primary().disabled(empty).on_click(cx.listener(|this, _, window, cx| this.name_sheet_done(window, cx))))
             .into_any_element();
         let dismiss = crate::overlay::closing(cx, |this: &mut Self, _, cx| {
             this.name_sheet = None;

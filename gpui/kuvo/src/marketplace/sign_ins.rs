@@ -1449,24 +1449,11 @@ impl MarketplaceView {
                 .into_any_element(),
         };
         let head = div()
-            .flex_none()
-            .px(space::S5)
-            .pt(space::S5)
-            .pb(space::S4)
             .flex()
-            .items_start()
+            .items_center()
             .gap(space::S3)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .child(tile)
-                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(name).child(div().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(line))),
-            )
-            .child(Button::icon_only("market-sheet-close", IconName::Close, "Close").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.close_sheet(cx))))
+            .child(tile)
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(name).child(div().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(line)))
             .into_any_element();
         let mut body = Vec::new();
         let pick = item.pick.clone();

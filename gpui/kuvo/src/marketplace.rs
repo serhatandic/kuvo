@@ -7,7 +7,6 @@
 //! and the box's forms. An older box (without `marketplace.integrations`) is drawn as it was: its
 //! categories in the sidebar, grouped, and Apps › Your Servers.
 
-use kuvo_ui::Raised as _;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -2261,31 +2260,18 @@ impl MarketplaceView {
     /// The same, with buttons on the left of its foot too (what undoes: Disconnect, Remove).
     #[allow(clippy::too_many_arguments)]
     fn frame_with(&self, key: &'static str, width: f32, title: String, body: Vec<AnyElement>, left: Vec<AnyElement>, buttons: Vec<AnyElement>, note: Option<String>, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let head = div()
-            .flex_none()
-            .px(space::S5)
-            .py(space::S4)
-            .border_b_1()
-            .border_color(c.border)
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
-            .child(Button::icon_only("market-sheet-close", IconName::Close, "Close").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.close_sheet(cx))))
-            .into_any_element();
+        let head = div().text_ui(TypeSize::Body).medium().text_color(cx.theme().colors.text).child(title).into_any_element();
         self.frame_parts(key, width, head, body, left, buttons, note, cx)
     }
 
-    /// A sheet's card under a head of its own (the sheet that is its subject says its name there,
-    /// once, in place of a title over a repeat of it).
+    /// A sheet's card under a title of its own (the sheet that is its subject says its name there,
+    /// with its mark, once, in place of a title over a repeat of it).
     #[allow(clippy::too_many_arguments)]
     fn frame_parts(&self, key: &'static str, width: f32, head: AnyElement, body: Vec<AnyElement>, left: Vec<AnyElement>, buttons: Vec<AnyElement>, note: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let problem = self.sheet_problem.clone();
-        div()
-            .id(key)
-            .debug_selector(move || key.into())
+        let mut sheet = kuvo_ui::Modal::new(key)
+            .bars()
             .track_focus(&self.sheet_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
@@ -2293,23 +2279,17 @@ impl MarketplaceView {
                 }
             }))
             .w(px(width))
-            .max_w_full()
             .max_h(px(680.))
-            .dialog_surface(cx)
-            .flex()
-            .flex_col()
-            .child(head)
-            .child(div().id("market-sheet-body").debug_selector(|| "market-sheet-body".into()).flex_1().min_h_0().overflow_y_scroll().when(matches!(self.sheet, Some(Sheet::App(_))), |d| d.track_scroll(&self.sheet_scroll)).px(space::S5).py(space::S4).flex().flex_col().gap(space::S4).children(body))
-            .child(
+            .title_element(head)
+            .close("market-sheet-close", cx.listener(|this, _, _, cx| this.close_sheet(cx)))
+            .when(matches!(self.sheet, Some(Sheet::App(_))), |d| d.track_body_scroll(&self.sheet_scroll))
+            .children(body)
+            .footer_start(
                 div()
-                    .flex_none()
-                    .px(space::S5)
-                    .py(space::S3)
-                    .border_t_1()
-                    .border_color(c.border)
                     .flex()
+                    .flex_1()
+                    .min_w_0()
                     .items_center()
-                    .justify_between()
                     .gap(space::S3)
                     .children((!left.is_empty()).then(|| div().flex_none().flex().items_center().gap(space::S2).children(left)))
                     .child(
@@ -2320,10 +2300,12 @@ impl MarketplaceView {
                             .text_ui(TypeSize::Caption)
                             .text_color(if problem.is_some() { c.danger } else { c.text_muted })
                             .children(problem.or(note)),
-                    )
-                    .child(div().flex_none().flex().items_center().gap(space::S2).children(buttons)),
-            )
-            .into_any_element()
+                    ),
+            );
+        for button in buttons {
+            sheet = sheet.button(button);
+        }
+        sheet.into_any_element()
     }
 
     fn cancel(&self, cx: &mut Context<Self>) -> AnyElement {

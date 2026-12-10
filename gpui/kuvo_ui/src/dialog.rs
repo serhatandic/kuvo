@@ -7,20 +7,30 @@
 //!
 //! These draw the card. The app puts it over the window, on its dimmed backdrop, and closes it.
 //!
-//! (A dialog's parts follow the usual header, body and footer, with Kuvo's own spacing: the title
-//! sits in the card's padding rather than in a bar of its own, and the buttons stand at the foot's
-//! end with nothing under them, as Settings has them.)
+//! A modal has two forms:
+//!
+//! - plain: its title, words, what it holds and its buttons in the card's padding, for a question
+//!   or a short choice;
+//! - with bars ([`Modal::bars`]): a title bar with × to close it, what it holds scrolling under
+//!   it, and a footer bar over a line with a note at its start and its buttons at its end. For a
+//!   form or a sheet that can grow taller than the window.
+//!
+//! (A dialog's parts follow the usual header, body and footer, with Kuvo's own spacing: 24 px in
+//! from the card's edge, the title at the body's size, the footer's line only over the buttons,
+//! as Settings' forms have them. The plain form keeps its title in the card's padding rather than
+//! in a bar of its own, and its buttons at the foot's end with nothing under them.)
 
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, Interactivity, IntoElement, KeyDownEvent, ParentElement, Pixels,
-    RenderOnce, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    RenderOnce, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
     popover::Raised as _,
-    button::Button,
+    button::{Button, ButtonSize},
+    icon::IconName,
     theme::{ActiveTheme, StyledType, TypeSize, space},
 };
 
@@ -53,12 +63,19 @@ impl ModalWidth {
 /// it as on a `div`, and its width or padding too where one needs its own.
 #[derive(IntoElement)]
 pub struct Modal {
+    id: SharedString,
     base: Stateful<Div>,
     title: Option<AnyElement>,
     description: Option<AnyElement>,
     children: Vec<AnyElement>,
     footer: Vec<AnyElement>,
     footer_start: Option<AnyElement>,
+    bars: bool,
+    close: Option<(SharedString, OnClick)>,
+    header_end: Vec<AnyElement>,
+    under_title: Vec<AnyElement>,
+    footer_top: Vec<AnyElement>,
+    body_scroll: Option<ScrollHandle>,
 }
 
 impl Modal {
@@ -66,8 +83,60 @@ impl Modal {
     pub fn new(id: impl Into<SharedString>) -> Self {
         let id: SharedString = id.into();
         let selector = id.to_string();
-        let base = div().id(ElementId::Name(id)).debug_selector(move || selector).w(ModalWidth::Small.pixels());
-        Self { base, title: None, description: None, children: Vec::new(), footer: Vec::new(), footer_start: None }
+        let base = div().id(ElementId::Name(id.clone())).debug_selector(move || selector).w(ModalWidth::Small.pixels());
+        Self {
+            id,
+            base,
+            title: None,
+            description: None,
+            children: Vec::new(),
+            footer: Vec::new(),
+            footer_start: None,
+            bars: false,
+            close: None,
+            header_end: Vec::new(),
+            under_title: Vec::new(),
+            footer_top: Vec::new(),
+            body_scroll: None,
+        }
+    }
+
+    /// The form with bars: a title bar, what it holds scrolling under it (found by tests as
+    /// `{id}-body`), and a footer bar over a line. Give it a most height (`max_h`) so it scrolls.
+    pub fn bars(mut self) -> Self {
+        self.bars = true;
+        self
+    }
+
+    /// × at the title bar's end, found by tests as `id`, and what it does (Escape is the asker's).
+    pub fn close(mut self, id: impl Into<SharedString>, close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        let close: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> = Rc::new(close);
+        self.close = Some((id.into(), close));
+        self
+    }
+
+    /// In the title bar before its ×: another button (Expand), a mark.
+    pub fn header_end(mut self, end: impl IntoElement) -> Self {
+        self.header_end.push(end.into_any_element());
+        self
+    }
+
+    /// Under the title and its words, before what it holds (who asked for it).
+    pub fn under_title(mut self, under: impl IntoElement) -> Self {
+        self.under_title.push(under.into_any_element());
+        self
+    }
+
+    /// Where its scrolling body is, for an asker that brings a part of it into view.
+    pub fn track_body_scroll(mut self, handle: &ScrollHandle) -> Self {
+        self.body_scroll = Some(handle.clone());
+        self
+    }
+
+    /// In the footer bar, over its buttons (what was refused).
+    pub fn footer_top(mut self, top: impl IntoElement) -> Self {
+        self.footer_top.push(top.into_any_element());
+        self
     }
 
     pub fn width(mut self, width: ModalWidth) -> Self {
@@ -137,6 +206,69 @@ impl RenderOnce for Modal {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = cx.theme().colors.clone();
         let has_footer = !self.footer.is_empty() || self.footer_start.is_some();
+        if self.bars {
+            let close = self.close.map(|(id, close)| {
+                Button::icon_only(ElementId::Name(id), IconName::Close, "Close").ghost().size(ButtonSize::Small).on_click(move |event, window, cx| close(event, window, cx))
+            });
+            let has_footer = has_footer || !self.footer_top.is_empty();
+            return self
+                .base
+                .max_w_full()
+                .flex()
+                .flex_col()
+                .dialog_surface(cx)
+                .text_color(c.text)
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(space::S2)
+                        .px(space::S6)
+                        .pt(space::S6)
+                        .pb(space::S3)
+                        .child(div().flex_1().min_w_0().truncate().children(self.title))
+                        .children(self.header_end)
+                        .children(close),
+                )
+                // (Its words sit close under the title, as one heading.)
+                .children(self.description.map(|d| div().flex_none().px(space::S6).mt(px(-6.)).pb(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(d)))
+                .children(self.under_title.into_iter().map(|under| div().flex_none().px(space::S6).pb(space::S2).child(under)))
+                .child(
+                    div()
+                        .id(ElementId::Name(SharedString::from(format!("{}-body", self.id))))
+                        .debug_selector({
+                            let id = self.id.clone();
+                            move || format!("{id}-body")
+                        })
+                        .when_some(self.body_scroll, |d, handle| d.track_scroll(&handle))
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px(space::S6)
+                        .py(space::S2)
+                        .flex()
+                        .flex_col()
+                        .gap(space::S4)
+                        .children(self.children),
+                )
+                .when(has_footer, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .flex_col()
+                            .gap(space::S3)
+                            .px(space::S6)
+                            .pt(space::S3)
+                            .pb(space::S6)
+                            .border_t_1()
+                            .border_color(c.border)
+                            .children(self.footer_top)
+                            .child(div().flex().items_center().gap(space::S2).children(self.footer_start).child(div().flex_1()).children(self.footer)),
+                    )
+                });
+        }
         self.base
             .max_w_full()
             .flex()
@@ -164,7 +296,8 @@ impl RenderOnce for Modal {
     }
 }
 
-type OnClick = Rc<dyn Fn(&mut Window, &mut App)>;
+type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type OnAnswer = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// A question before something goes ahead: its title, what it comes to, sometimes a choice of its
 /// own (a checkbox the box offers), then Cancel and the button that goes ahead — red unless
@@ -181,8 +314,8 @@ pub struct ConfirmDialog {
     calm: bool,
     width: ModalWidth,
     focus: Option<FocusHandle>,
-    on_cancel: Option<OnClick>,
-    on_confirm: Option<OnClick>,
+    on_cancel: Option<OnAnswer>,
+    on_confirm: Option<OnAnswer>,
 }
 
 impl ConfirmDialog {

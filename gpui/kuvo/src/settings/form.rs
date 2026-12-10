@@ -5,7 +5,6 @@
 //! never with a secret: [`for_check`]), and its button. Nothing here knows what any form is for:
 //! what's checked, filled in, refused and done is the box's.
 
-use kuvo_ui::Raised as _;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
@@ -799,9 +798,44 @@ impl Render for FormSheet {
         let all_locked = self.all_locked();
         let footer_note = if all_locked { self.form.fields.first().and_then(why_of) } else { self.form.note.clone() };
         let footer_note = footer_note.filter(|note| !note.is_empty());
-        div()
-            .id("settings-form")
-            .debug_selector(|| "settings-form".into())
+        let from = self.form.from.clone().map(|from| {
+            div()
+                .debug_selector(|| "settings-form-from".into())
+                .flex()
+                .items_center()
+                .gap(space::S2)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::S1_5)
+                        .pl(space::S1)
+                        .pr(space::S2)
+                        .py(px(2.))
+                        .rounded(radius::PILL)
+                        .border_1()
+                        .border_color(c.border)
+                        .bg(c.sunken)
+                        .children(from.face.map(|face| crate::bot_face::bot_face(&face.bot, &face.look, px(18.))))
+                        .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(from.title)),
+                )
+                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(from.line))
+        });
+        let refused = self.refused.clone().map(|why| {
+            div()
+                .debug_selector(|| "settings-form-refused".into())
+                .flex()
+                .items_start()
+                .gap(space::S2)
+                .text_ui(TypeSize::Small)
+                .text_color(c.text)
+                .child(div().pt(px(2.)).child(Icon::new(IconName::Warning).size(IconSize::Nav).color(c.danger)))
+                .child(div().flex_1().min_w_0().child(why))
+        });
+        kuvo_ui::Modal::new("settings-form")
+            .bars()
+            .w(px(540.))
+            .max_h(px(640.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
@@ -809,84 +843,26 @@ impl Render for FormSheet {
                 }
                 tab_moves_focus(event, window, cx);
             }))
-            .w(px(540.))
-            .max_w_full()
-            .max_h(px(640.))
-            .flex()
-            .flex_col()
-            .dialog_surface(cx)
             .occlude()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .px(space::S6)
-                    .pt(space::S6)
-                    .pb(space::S3)
-                    .child(div().debug_selector(|| "settings-form-title".into()).flex_1().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(self.form.title.clone()))
-                    .child(Button::icon_only("settings-form-x", IconName::Close, "Close").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))),
-            )
+            .title_element(div().debug_selector(|| "settings-form-title".into()).truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(self.form.title.clone()))
+            .close("settings-form-x", cx.listener(|this, _, _, cx| this.cancel(cx)))
             // What it's for, and who asked for what it adds, under its title.
-            .children(self.form.line.clone().map(|line| div().debug_selector(|| "settings-form-line".into()).px(space::S6).mt(px(-6.)).pb(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(line)))
-            .children(self.form.from.clone().map(|from| {
+            .when_some(self.form.line.clone(), |d, line| d.description_element(div().debug_selector(|| "settings-form-line".into()).child(line)))
+            .when_some(from, |d, from| d.under_title(from))
+            .children(body)
+            .when_some(refused, |d, refused| d.footer_top(refused))
+            .footer_start(
                 div()
-                    .debug_selector(|| "settings-form-from".into())
-                    .px(space::S6)
-                    .pb(space::S2)
                     .flex()
+                    .flex_1()
+                    .min_w_0()
                     .items_center()
                     .gap(space::S2)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S1_5)
-                            .pl(space::S1)
-                            .pr(space::S2)
-                            .py(px(2.))
-                            .rounded(radius::PILL)
-                            .border_1()
-                            .border_color(c.border)
-                            .bg(c.sunken)
-                            .children(from.face.map(|face| crate::bot_face::bot_face(&face.bot, &face.look, px(18.))))
-                            .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(from.title)),
-                    )
-                    .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(from.line))
-            }))
-            .child(div().id("settings-form-fields").flex_1().min_h_0().overflow_y_scroll().px(space::S6).py(space::S2).flex().flex_col().gap(space::S4).children(body))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S3)
-                    .px(space::S6)
-                    .pt(space::S3)
-                    .pb(space::S6)
-                    .border_t_1()
-                    .border_color(c.border)
-                    .children(self.refused.clone().map(|why| {
-                        div()
-                            .debug_selector(|| "settings-form-refused".into())
-                            .flex()
-                            .items_start()
-                            .gap(space::S2)
-                            .text_ui(TypeSize::Small)
-                            .text_color(c.text)
-                            .child(div().pt(px(2.)).child(Icon::new(IconName::Warning).size(IconSize::Nav).color(c.danger)))
-                            .child(div().flex_1().min_w_0().child(why))
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S2)
-                            .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).children(footer_note))
-                            .when(self.sending, |d| d.child(spinner("settings-form-sending", IconSize::Nav, c.text_muted)))
-                            .child(Button::new("settings-form-cancel", if all_locked { "Close" } else { "Cancel" }).on_click(cx.listener(|this, _, _, cx| this.cancel(cx))))
-                            .when(!all_locked, |d| d.child(Button::new("settings-form-submit", self.form.submit.clone()).primary().disabled(!ready).on_click(cx.listener(|this, _, _, cx| this.submit(cx))))),
-                    ),
+                    .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).children(footer_note))
+                    .when(self.sending, |d| d.child(spinner("settings-form-sending", IconSize::Nav, c.text_muted))),
             )
+            .button(Button::new("settings-form-cancel", if all_locked { "Close" } else { "Cancel" }).on_click(cx.listener(|this, _, _, cx| this.cancel(cx))))
+            .when(!all_locked, |d| d.button(Button::new("settings-form-submit", self.form.submit.clone()).primary().disabled(!ready).on_click(cx.listener(|this, _, _, cx| this.submit(cx)))))
     }
 }
 
