@@ -7,10 +7,9 @@
 //! Whether it applies is the box's to say (`kuvo/box/at-work`'s `applies`: a Mac's own box, which
 //! Kuvo Helper draws in the menu bar); the app only remembers that you've seen it.
 
-use kuvo_ui::Raised as _;
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{AnyElement, App, InteractiveElement, KeyDownEvent, ParentElement, Styled, Window, div, px};
-use kuvo_ui::{ActiveTheme, Button, StyledType, TypeSize, theme::{radius, space}};
+use kuvo_ui::{ActiveTheme, Button, Modal, StyledType, TypeSize, theme::{radius, space}};
 
 /// Quit (⌘Q, its menu): through the window's [`crate::Home`] where it's open (which notes the
 /// first Quit first, where it's owed), else at once. Run after the key's dispatch (`cx.defer`):
@@ -79,34 +78,24 @@ pub fn card(focus: &gpui::FocusHandle, cancel: impl Fn(&mut Window, &mut App) + 
         )
         .child(div().w(px(46.)).h(px(6.)).rounded(radius::PILL).bg(c.border_strong))
         .child(div().w(px(30.)).h(px(6.)).rounded(radius::PILL).bg(c.border_strong));
+    // (The strip sits over the title: where Kuvo is, then what that means.)
+    let title = div().flex().flex_col().gap(space::S4).child(strip).child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child("Kuvo keeps working"));
     crate::overlay::sheet(
         "quit-note-backdrop",
-            div()
-                .id("quit-note")
-                .debug_selector(|| "quit-note".into())
-                .occlude()
-                .track_focus(focus)
-                .on_key_down(keys)
-                .w(px(380.))
-                .max_w_full()
-                .flex()
-                .flex_col()
-                .gap(space::S3)
-                .p(space::S6)
-                .dialog_surface(cx)
-                .child(strip)
-                .child(div().pt(space::S1).text_ui(TypeSize::Body).medium().text_color(c.text).child("Kuvo keeps working"))
-                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Your sessions, bots and wake-ups go on after you quit. Kuvo is in the menu bar: open it or stop it there."))
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(space::S2)
-                        .pt(space::S2)
-                        .child(Button::new("quit-note-cancel", "Cancel").on_click(move |_, window, cx| on_cancel(window, cx)))
-                        .child(Button::new("quit-note-quit", "Quit").primary().on_click(move |_, window, cx| on_quit(window, cx))),
-                )
-                .animate_in(Direction::FromTop, true),
+        div()
+            .id("quit-note-motion")
+            .occlude()
+            .child(
+                Modal::new("quit-note")
+                    .w(px(380.))
+                    .track_focus(focus)
+                    .on_key_down(keys)
+                    .title_element(title)
+                    .description("Your sessions, bots and wake-ups go on after you quit. Kuvo is in the menu bar: open it or stop it there.")
+                    .button(Button::new("quit-note-cancel", "Cancel").on_click(move |_, window, cx| on_cancel(window, cx)))
+                    .button(Button::new("quit-note-quit", "Quit").primary().on_click(move |_, window, cx| on_quit(window, cx))),
+            )
+            .animate_in(Direction::FromTop, true),
         on_backdrop,
         cx,
     )

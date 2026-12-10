@@ -7,7 +7,6 @@
 //!
 //! The steps are the Mac's (`ConnectView`): its words where it has them.
 
-use kuvo_ui::Raised as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -22,7 +21,7 @@ use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TextField, TextFieldEvent, TypeSize,
     button::{Button, ButtonSize},
     small::Switch,
-    theme::{radius, space},
+    theme::space,
 };
 use serde_json::{Map, Value};
 
@@ -125,7 +124,7 @@ impl SignIn {
     pub fn new(client: BoxClient, live: bool, side: Side, account: &str, name: &str, cx: &mut Context<Self>) -> SignIn {
         let key = cx.new(|cx| TextField::new(cx).masked().placeholder("Paste your key"));
         let code = cx.new(|cx| TextField::new(cx).placeholder("Paste the code"));
-        let search = cx.new(|cx| TextField::new(cx).placeholder("Search"));
+        let search = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Search"));
         // Return sends what's in a field; Escape closes the sheet, as anywhere in it.
         cx.subscribe(&key, |this: &mut SignIn, _, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Submit(_) => this.connect_key(cx),
@@ -735,26 +734,22 @@ impl Render for SignIn {
         if self.in_place {
             return sheet.w_full().flex().flex_col().gap(space::S3).children(body);
         }
-        sheet
-            .w(px(440.))
-            .max_w_full()
-            .flex()
-            .flex_col()
-            .gap(space::S4)
-            .p(space::S6)
-            .dialog_surface(cx)
-            .occlude()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .when(self.step == Step::Done, |d| d.child(Icon::new(IconName::Check).size(IconSize::Card).color(c.success)))
-                    .when(self.step != Step::Done, |d| d.children(self.mark.as_deref().and_then(kuvo_ui::icon::Mark::of_service).map(|mark| mark.size(px(16.)))))
-                    .child(div().flex_1().min_w_0().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
-                    .child(Button::icon_only("sign-in-x", IconName::Close, "Close").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
-            )
-            .children(body)
+        let mark: Option<AnyElement> = if self.step == Step::Done {
+            Some(Icon::new(IconName::Check).size(IconSize::Card).color(c.success).into_any_element())
+        } else {
+            self.mark.as_deref().and_then(kuvo_ui::icon::Mark::of_service).map(|mark| mark.size(px(16.)).into_any_element())
+        };
+        // (Each step's buttons close what it holds: the same steps are drawn in place, in first
+        // run, where there's no dialog to put them in.)
+        sheet.max_w_full().child(
+            kuvo_ui::Modal::new("sign-in-card")
+                .occlude()
+                .width(kuvo_ui::ModalWidth::Medium)
+                .when_some(mark, |d, mark| d.title_mark(mark))
+                .title(title)
+                .close("sign-in-x", cx.listener(|this, _, _, cx| this.close(cx)))
+                .children(body),
+        )
     }
 }
 
@@ -818,51 +813,35 @@ impl SignIn {
     fn choices(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
         let found = self.found(cx);
-        let (hover, pressed) = (c.hover, c.pressed);
-        let mut list = div().debug_selector(|| "sign-in-choices".into()).flex().flex_col().gap(px(2.));
-        for (ix, choice) in found.iter().take(CHOICES_SHOWN).enumerate() {
-            let chosen = choice.clone();
-            let mark = choice.service.as_deref().and_then(kuvo_ui::icon::Mark::of_service).map_or_else(
-                || div().size(px(16.)).flex().items_center().justify_center().text_ui(TypeSize::Caption).medium().text_color(c.text_muted).child(choice.name.chars().next().unwrap_or(' ').to_uppercase().to_string()).into_any_element(),
-                |mark| mark.size(px(16.)).into_any_element(),
-            );
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("sign-in-choice-{ix}")))
-                    .debug_selector(move || format!("sign-in-choice-{ix}"))
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .px(space::S2)
-                    .py(space::S1)
-                    .rounded(radius::NAV)
-                    .cursor_pointer()
-                    .hover(move |row| row.bg(hover))
-                    .active(move |row| row.bg(pressed))
-                    .child(mark)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).truncate().child(choice.name.clone()))
-                            .when(!choice.line.is_empty(), |text| text.child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).truncate().child(choice.line.clone()))),
-                    )
-                    .child(Icon::new(IconName::ChevronRight).size(IconSize::Nav).color(c.text_muted))
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose_account(chosen.clone(), cx))),
-            );
-        }
-        let mut out = vec![div().debug_selector(|| "sign-in-search".into()).child(self.search.clone()).into_any_element()];
-        if found.is_empty() {
-            out.push(kuvo_ui::Empty::new("sign-in-nothing-found", "Nothing found.").dense().into_any_element());
-        } else {
-            out.push(list.into_any_element());
-        }
-        if found.len() > CHOICES_SHOWN {
-            out.push(quiet(&format!("{} more. Type to find them.", found.len() - CHOICES_SHOWN), cx));
-        }
-        out
+        let items: Vec<kuvo_ui::PickerItem> = found
+            .iter()
+            .take(CHOICES_SHOWN)
+            .enumerate()
+            .map(|(ix, choice)| {
+                let chosen = choice.clone();
+                let mark = choice.service.as_deref().and_then(kuvo_ui::icon::Mark::of_service).map_or_else(
+                    || kuvo_ui::Avatar::new(choice.name.clone()).size(kuvo_ui::AvatarSize::Tiny.pixels()).into_any_element(),
+                    |mark| mark.size(px(16.)).into_any_element(),
+                );
+                kuvo_ui::PickerItem::new(SharedString::from(format!("sign-in-choice-{ix}")), choice.name.clone())
+                    .leading(mark)
+                    .line(choice.line.clone())
+                    .trailing(Icon::new(IconName::ChevronRight).size(IconSize::Nav).color(c.text_muted))
+                    .on_click(cx.listener(move |this, _, _, cx| this.choose_account(chosen.clone(), cx)))
+            })
+            .collect();
+        let more = found.len().saturating_sub(CHOICES_SHOWN);
+        vec![
+            kuvo_ui::PickerList::new("sign-in-choices")
+                .inline()
+                // (Every one shown has room: past them, typing finds the rest.)
+                .max_height(px(CHOICES_SHOWN as f32 * 44.))
+                .search(kuvo_ui::SearchField::new("sign-in-search", &self.search))
+                .items(items)
+                .empty("Nothing found.")
+                .when(more > 0, |d| d.footer(quiet(&format!("{more} more. Type to find them."), cx)))
+                .into_any_element(),
+        ]
     }
 
     fn fields(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {

@@ -1,29 +1,20 @@
 //! Search from the compact Bots sidebar without changing the sidebar's width or focus history.
 
-use kuvo_ui::Raised as _;
 use std::collections::HashMap;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px, relative,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, ScrollHandle,
+    Styled, Subscription, Task, Window, div, px, relative,
 };
 use kuvo_box::search::{Found, SEARCHED_FROM};
-use kuvo_ui::{
-    ActiveTheme, Icon, IconName, StyledType, TextField, TextFieldEvent, TextRole,
-    icon::Mark,
-    row::NavRow,
-    theme::{APCA_FAINT, ensure_minimum_contrast, radius, space},
-};
+use kuvo_ui::{ActiveTheme, Icon, IconName, PickerItem, PickerList, SearchField, TextField, TextFieldEvent, icon::Mark};
 
 use super::Workspace;
 use crate::{area::Area, areas::Reading, sidebar};
 
 const PROMPT: &str = "Search bots and sessions";
 const LEADING: gpui::Pixels = px(20.);
-// Results have the list's padding plus NavRow's border and padding.
-const SEARCH_INSET: gpui::Pixels = px(17.);
 
 fn leading_slot(selector: String, icon: impl IntoElement) -> gpui::Div {
     div()
@@ -355,155 +346,75 @@ impl Workspace {
         }
     }
 
-    pub(super) fn render_quick_search(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_quick_search(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let search = self.quick_search.as_ref()?;
         let theme = cx.theme().clone();
         let c = &theme.colors;
         let results = self.quick_matches(search, cx);
-        let empty = results.is_empty();
         let selected = search.selected.min(results.len().saturating_sub(1));
         let bots = self.area_view(Area::Bots);
-        let rows = results.into_iter().enumerate().map(|(index, result)| {
-            let (kind, key, icon) = match &result.target {
-                Target::Bot(key) => ("Bot", key, IconName::Bot),
-                Target::Session(id) => ("Session", id, IconName::Message),
-            };
-            let selector = format!("sidebar-search-result-{key}");
-            let leading = result.bot.as_deref().zip(bots);
-            let leading = if let Some((bot, view)) = leading {
-                let avatar = format!("{selector}-avatar");
-                div()
-                    .debug_selector(move || avatar)
-                    .child(view.read(cx).still_bot_avatar(bot, LEADING))
-                    .into_any_element()
-            } else if let Some((service, path, color)) = result
-                .provider
-                .as_deref()
-                .and_then(crate::work_bars::session_mark)
-            {
-                let mark = format!("{selector}-provider-{service}");
-                div()
-                    .debug_selector(move || mark)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(LEADING)
-                    .rounded(radius::PILL)
-                    .border_1()
-                    .border_color(c.border)
-                    .bg(c.sunken)
-                    .child(Mark::new(path).size(px(11.)).color(color.unwrap_or(c.text)))
-                    .into_any_element()
-            } else {
-                Icon::new(icon)
-                    .size(kuvo_ui::IconSize::Nav)
-                    .into_any_element()
-            };
-            let is_selected = index == selected;
-            let kind_color = if is_selected {
-                ensure_minimum_contrast(c.text_faint, c.elevated.blend(c.selected), APCA_FAINT)
-            } else {
-                c.text_faint
-            };
-            let hover_kind = ensure_minimum_contrast(c.text_faint, c.elevated.blend(c.hover), APCA_FAINT);
-            let row_group: SharedString = format!("quick-row-{index}").into();
-            let row = NavRow::new(selector.clone(), result.label)
-                .surface(c.elevated)
-                .leading(leading_slot(format!("{selector}-leading"), leading))
-                .trailing(
-                    div()
-                        .text_role(TextRole::Meta)
-                        .text_color(kind_color)
-                        .when(!is_selected && hover_kind != kind_color, |d| d.group_hover(row_group.clone(), move |s| s.text_color(hover_kind)))
-                        .child(kind),
-                )
-                .selected(is_selected)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_quick_target(result.target.clone(), window, cx)
-                }));
-            div()
-                .group(row_group)
-                .w_full()
-                .min_w_0()
-                .debug_selector(move || selector)
-                .child(row)
-                .children(result.snippet.map(|snippet| {
-                    div()
-                        .min_w_0()
-                        .pl(px(1.) + space::S2 + LEADING + space::S2)
-                        .pr(space::S2)
-                        .pb(space::S1)
-                        .truncate()
-                        .text_role(TextRole::RowDetail)
-                        .text_color(c.text_muted)
-                        .child(snippet.trim().to_owned())
-                }))
-        });
-        let said = |words: &str| SharedString::from(format!("sidebar-search-{words}"));
-        let message: Option<AnyElement> = match (search.finding, search.failed, empty) {
-            (true, _, _) => Some(kuvo_ui::LoadingLabel::new(said("Searching conversations…"), "Searching conversations…").compact().into_any_element()),
-            (_, true, _) => Some(kuvo_ui::CouldntLoad::new(said("Conversations couldn’t be searched."), "Conversations couldn’t be searched.").dense().into_any_element()),
-            (_, _, true) => Some(kuvo_ui::Empty::new(said("No matches."), "No matches.").dense().into_any_element()),
-            _ => None,
+        let items: Vec<PickerItem> = results
+            .into_iter()
+            .enumerate()
+            .map(|(index, result)| {
+                let (kind, key, icon) = match &result.target {
+                    Target::Bot(key) => ("Bot", key, IconName::Bot),
+                    Target::Session(id) => ("Session", id, IconName::Message),
+                };
+                let selector = format!("sidebar-search-result-{key}");
+                let leading = result.bot.as_deref().zip(bots);
+                let leading = if let Some((bot, view)) = leading {
+                    let avatar = format!("{selector}-avatar");
+                    div().debug_selector(move || avatar).child(view.read(cx).still_bot_avatar(bot, LEADING)).into_any_element()
+                } else if let Some((service, path, color)) = result.provider.as_deref().and_then(crate::work_bars::session_mark) {
+                    let mark = format!("{selector}-provider-{service}");
+                    kuvo_ui::AvatarFrame::new(LEADING)
+                        .disc()
+                        .edge()
+                        .selector(mark)
+                        .child(Mark::new(path).size(px(11.)).color(color.unwrap_or(c.text)))
+                        .into_any_element()
+                } else {
+                    Icon::new(icon).size(kuvo_ui::IconSize::Nav).into_any_element()
+                };
+                let target = result.target.clone();
+                let item = PickerItem::new(selector.clone(), result.label)
+                    .leading(leading_slot(format!("{selector}-leading"), leading))
+                    .detail(kind)
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered && let Some(search) = &mut this.quick_search && search.selected != index {
+                            search.selected = index;
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_quick_target(target.clone(), window, cx)));
+                match result.snippet {
+                    Some(snippet) => item.line(snippet.trim().to_owned()),
+                    None => item,
+                }
+            })
+            .collect();
+        let picker = PickerList::new("sidebar-quick-search")
+            .key_context(sidebar::QUICK_SEARCH)
+            .w(px(460.))
+            .max_w(relative(0.9))
+            // (Its list as tall as 70% of the window holds, under its search.)
+            .max_height(window.viewport_size().height * 0.7 - px(36.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_action(cx.listener(|this, _: &sidebar::WalkNext, _, cx| this.move_quick_search(1, cx)))
+            .on_action(cx.listener(|this, _: &sidebar::WalkPrevious, _, cx| this.move_quick_search(-1, cx)))
+            .on_action(cx.listener(|this, _: &sidebar::WalkOpen, window, cx| this.open_quick_match(window, cx)))
+            .on_action(cx.listener(|this, _: &sidebar::WalkLeave, window, cx| this.close_quick_search(window, cx)))
+            .search(div().debug_selector(|| "sidebar-search-input".into()).w_full().child(SearchField::new("sidebar-quick-search-field", &search.field).bare()))
+            .items(items)
+            .highlighted(Some(selected))
+            .track_scroll(&search.scroll);
+        let picker = match (search.finding, search.failed) {
+            (true, _) => picker.loading("Searching conversations…"),
+            (_, true) => picker.failed("Conversations couldn’t be searched."),
+            _ => picker.empty("No matches."),
         };
-        let popup =
-            div()
-                .id("sidebar-quick-search")
-                .debug_selector(|| "sidebar-quick-search".into())
-                .key_context(sidebar::QUICK_SEARCH)
-                .w(px(460.))
-                .max_w(relative(0.9))
-                .max_h(relative(0.7))
-                .flex()
-                .flex_col()
-                .popover_surface(cx)
-                .occlude()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_action(
-                    cx.listener(|this, _: &sidebar::WalkNext, _, cx| this.move_quick_search(1, cx)),
-                )
-                .on_action(cx.listener(|this, _: &sidebar::WalkPrevious, _, cx| {
-                    this.move_quick_search(-1, cx)
-                }))
-                .on_action(cx.listener(|this, _: &sidebar::WalkOpen, window, cx| {
-                    this.open_quick_match(window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &sidebar::WalkLeave, window, cx| {
-                    this.close_quick_search(window, cx)
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(space::S2)
-                        .px(SEARCH_INSET)
-                        .h(px(44.))
-                        .border_b_1()
-                        .border_color(c.border)
-                        .child(leading_slot(
-                            "sidebar-search-leading".into(),
-                            Icon::new(IconName::Search),
-                        ))
-                        .child(
-                            div()
-                                .debug_selector(|| "sidebar-search-input".into())
-                                .flex_1()
-                                .min_w_0()
-                                .child(search.field.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("sidebar-search-results")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&search.scroll)
-                        .p(space::S2)
-                        .children(rows)
-                        .children(message),
-                );
+        let popup = picker;
         Some(
             crate::overlay::over_window(
                 crate::overlay::backdrop("sidebar-search-overlay", crate::overlay::closing(cx, |this: &mut Self, window, cx| this.close_quick_search(window, cx)), cx)

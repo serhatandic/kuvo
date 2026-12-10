@@ -1008,14 +1008,14 @@ fn resizable_sidebar_search_opens_bots_and_sessions_without_expanding(cx: &mut T
     assert!(bounds(cx, "sidebar-search-result-bot:bot_inbox-avatar").is_some());
     assert!(bounds(cx, "sidebar-search-result-ses_signup-avatar").is_none());
     assert!(bounds(cx, "sidebar-search-result-ses_signup-provider-claude").is_some());
-    let leading = bounds(cx, "sidebar-search-leading").unwrap();
-    let input = bounds(cx, "sidebar-search-input").unwrap();
+    // (Every result's face or mark in one column, as wide as a face, at the picker's row inset:
+    // its 1 px edge, its list's S1 and its row's S2.)
+    let leading = bounds(cx, "sidebar-search-result-bot:bot_inbox-leading").unwrap();
+    let picker = bounds(cx, "sidebar-quick-search").unwrap();
     assert_eq!(leading.size.width, px(20.));
-    assert_eq!(input.left(), leading.right() + px(8.));
-    for selector in ["sidebar-search-result-bot:bot_inbox-leading", "sidebar-search-result-ses_signup-leading"] {
-        let row = bounds(cx, selector).unwrap();
-        assert_eq!((row.left(), row.size.width), (leading.left(), leading.size.width));
-    }
+    assert_eq!(leading.left(), picker.left() + px(13.));
+    let row = bounds(cx, "sidebar-search-result-ses_signup-leading").unwrap();
+    assert_eq!((row.left(), row.size.width), (leading.left(), leading.size.width));
     cx.simulate_keystrokes("escape");
     assert!(bounds(cx, "sidebar-quick-search").is_none());
     assert_eq!(area(&workspace, cx), Area::Bots);
@@ -1041,7 +1041,7 @@ fn resizable_sidebar_search_opens_bots_and_sessions_without_expanding(cx: &mut T
 
     click(cx, "bot-avatar-search");
     cx.simulate_input("zzzz");
-    assert!(bounds(cx, "sidebar-search-No matches.").is_some());
+    assert!(bounds(cx, "sidebar-quick-search-empty").is_some());
     cx.simulate_keystrokes("enter");
     assert!(bounds(cx, "sidebar-quick-search").is_some());
 }

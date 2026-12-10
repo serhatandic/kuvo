@@ -1444,17 +1444,11 @@ impl MarketplaceView {
                 .flex()
                 .items_center()
                 .gap(space::S1)
-                .child(div().debug_selector(|| "market-app-name".into()).min_w_0().truncate().text_ui(TypeSize::Title).medium().text_color(c.text).child(item.title.clone()))
+                .child(div().debug_selector(|| "market-app-name".into()).min_w_0().truncate().text_role(TextRole::PaneTitle).text_color(c.text).child(item.title.clone()))
                 .when(can_rename, |d| d.child(Button::icon_only("market-rename", IconName::Pencil, "Rename").ghost().size(ButtonSize::Small).icon_color(c.text_faint).on_click(cx.listener(|this, _, window, cx| this.start_rename(window, cx)))))
                 .into_any_element(),
         };
-        let head = div()
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .child(tile)
-            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(name).child(div().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(line)))
-            .into_any_element();
+        let head = SheetHead::Subject { tile, name: SubjectName::Drawn(name), words: line, detail: None };
         let mut body = Vec::new();
         let pick = item.pick.clone();
         if just_added {

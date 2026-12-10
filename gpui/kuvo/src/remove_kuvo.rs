@@ -3,7 +3,6 @@
 //! computer's page in Computers and Settings; and on Windows the window Installed apps opens to
 //! uninstall Kuvo (`crate::uninstall`). Everything decided here is the box's: this draws it.
 
-use kuvo_ui::Raised as _;
 use std::sync::Arc;
 
 use gpui::{AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px};
@@ -272,39 +271,30 @@ impl RemoveKuvo {
     }
 
     /// Cancel, and the button.
-    fn foot(&self, label: String, ready: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn foot(&self, label: String, ready: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let busy = self.busy.is_some();
         // (Reading what it does can be given up on; doing it can't.)
         let stays = busy && self.plan.is_some();
-        div()
-            .when(self.window, |foot| foot.mt_auto())
-            .pt(space::S1)
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(space::S2)
-            .child(div().debug_selector(|| "computers-sheet-cancel".into()).child(Button::new("computers-sheet-cancel", "Cancel").disabled(stays).on_click(cx.listener(|_, _, _, cx| cx.emit(RemoveKuvoEvent::Closed)))))
-            .child(div().debug_selector(|| "computers-sheet-go".into()).child(Button::new("computers-sheet-go", label).destructive().disabled(!ready || busy).loading(busy).on_click(cx.listener(|this, _, _, cx| this.go(cx)))))
-            .into_any_element()
+        vec![
+            div().debug_selector(|| "computers-sheet-cancel".into()).child(Button::new("computers-sheet-cancel", "Cancel").disabled(stays).on_click(cx.listener(|_, _, _, cx| cx.emit(RemoveKuvoEvent::Closed)))).into_any_element(),
+            div().debug_selector(|| "computers-sheet-go".into()).child(Button::new("computers-sheet-go", label).destructive().disabled(!ready || busy).loading(busy).on_click(cx.listener(|this, _, _, cx| this.go(cx)))).into_any_element(),
+        ]
     }
 
     /// Remove Kuvo from a computer (#5111): its box's words, two choices with neither picked, the
     /// uncommitted work All Data would delete (with the box to tick), and how it goes.
-    fn card(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn card(&self, cx: &mut Context<Self>) -> Card {
         let c = cx.theme().colors.clone();
         let name = &self.name;
-        let frame = if self.window { div().w_full().min_h_full().p(space::S5).flex().flex_col().gap(space::S4) } else { sheet_parts::frame(560., cx) };
         let (choice, discard, here) = (self.choice.as_deref(), self.discard, self.here);
         let plan = match &self.plan {
             None => {
-                return frame
-                    .child(sheet_parts::heading(format!("Remove Kuvo from {name}"), String::new(), cx))
+                return Card::new(format!("Remove Kuvo from {name}"), String::new())
                     .child(kuvo_ui::LoadingLabel::new("remove-kuvo-reading", format!("Asking {name} what removing Kuvo does…")).compact())
-                    .child(self.foot(format!("Remove Kuvo from {name}"), false, cx));
+                    .foot(self.foot(format!("Remove Kuvo from {name}"), false, cx));
             }
             Some(Err(problem)) => {
-                return frame
-                    .child(sheet_parts::heading(format!("Remove Kuvo from {name}"), String::new(), cx))
+                return Card::new(format!("Remove Kuvo from {name}"), String::new())
                     .child(
                         kuvo_ui::CouldntLoad::new("remove-kuvo-unread", format!("{name} couldn’t say what removing Kuvo does."))
                             .icon(IconName::Warning)
@@ -314,14 +304,13 @@ impl RemoveKuvo {
                                 this.read(cx);
                             })),
                     )
-                    .child(self.foot(format!("Remove Kuvo from {name}"), false, cx));
+                    .foot(self.foot(format!("Remove Kuvo from {name}"), false, cx));
             }
             Some(Ok(plan)) => plan,
         };
         match &self.stage {
             Stage::Removing(started) => {
-                return frame
-                    .child(sheet_parts::heading(started.title.clone(), started.line.clone(), cx))
+                return Card::new(started.title.clone(), started.line.clone())
                     .child(div().debug_selector(|| "remove-kuvo-removing".into()).flex().items_center().gap(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(kuvo_ui::small::spinner("remove-kuvo-spinner", IconSize::Nav, c.text_muted)).child("You can close this: Kuvo finishes removing itself on its own."));
             }
             Stage::Done => {
@@ -333,16 +322,9 @@ impl RemoveKuvo {
                         cx.emit(RemoveKuvoEvent::Finished);
                     }
                 }));
-                return frame
-                    .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap(space::S3)
-                            .child(div().size(px(36.)).flex_none().rounded(radius::NAV).bg(c.success.opacity(0.12)).flex().items_center().justify_center().child(Icon::new(IconName::Check).size(IconSize::Medium).color(c.success)))
-                            .child(div().flex_1().min_w_0().child(sheet_parts::heading(words.title.clone(), words.line.clone(), cx))),
-                    )
-                    .child(div().when(self.window, |foot| foot.mt_auto()).pt(space::S1).flex().justify_end().child(div().debug_selector(|| "computers-sheet-go".into()).child(close)));
+                let mut card = Card::new(words.title.clone(), words.line.clone()).foot(vec![div().debug_selector(|| "computers-sheet-go".into()).child(close).into_any_element()]);
+                card.tile = Some(sheet_parts::tile(IconName::Check, c.success));
+                return card;
             }
             Stage::Choosing => {}
         }
@@ -412,14 +394,44 @@ impl RemoveKuvo {
             sheet_parts::callout("remove-kuvo-uncommitted", IconName::Warning, c.warning, body, cx)
         });
         let ready = ready_to_remove(plan, choice, discard);
-        frame
-            .child(sheet_parts::heading(plan.title.clone(), plan.line.clone(), cx))
+        Card::new(plan.title.clone(), plan.line.clone())
             .children(main_moves)
             .children(blocked.map(|why| sheet_parts::callout("remove-kuvo-why", IconName::Warning, c.warning, div().child(why).into_any_element(), cx)))
             .child(div().flex().flex_col().gap(space::S2).children(options))
             .children(dirty)
             .children(sheet_parts::problem(self.problem.as_deref(), cx))
-            .child(self.foot(plan.button.clone(), ready, cx))
+            .foot(self.foot(plan.button.clone(), ready, cx))
+    }
+}
+
+/// What a stage of it shows: its heading (and a tile beside it, once it's done), what it holds and
+/// its buttons. Over Computers it's a dialog; in a window of its own, the window is its frame.
+struct Card {
+    title: String,
+    line: String,
+    tile: Option<AnyElement>,
+    body: Vec<AnyElement>,
+    foot: Vec<AnyElement>,
+}
+
+impl Card {
+    fn new(title: String, line: String) -> Self {
+        Self { title, line, tile: None, body: Vec::new(), foot: Vec::new() }
+    }
+
+    fn child(mut self, child: impl IntoElement) -> Self {
+        self.body.push(child.into_any_element());
+        self
+    }
+
+    fn children(mut self, children: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        self.body.extend(children.into_iter().map(IntoElement::into_any_element));
+        self
+    }
+
+    fn foot(mut self, buttons: Vec<AnyElement>) -> Self {
+        self.foot = buttons;
+        self
     }
 }
 
@@ -427,8 +439,31 @@ impl Render for RemoveKuvo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let card = self.card(cx);
         if !self.window {
-            return card.into_any_element();
+            let mut modal = sheet_parts::frame(560.).title(card.title).title_selector("sheet-title").description(card.line).children(card.body);
+            if let Some(tile) = card.tile {
+                modal = modal.head(tile);
+            }
+            for button in card.foot {
+                modal = modal.button(button);
+            }
+            return modal.into_any_element();
         }
+        // (Its own window is its frame: the heading, what it holds, and its buttons at the foot.)
+        let heading = sheet_parts::heading(card.title, card.line, cx);
+        let heading = match card.tile {
+            Some(tile) => div().flex().items_start().gap(space::S3).child(tile).child(div().flex_1().min_w_0().child(heading)).into_any_element(),
+            None => heading,
+        };
+        let card = div()
+            .w_full()
+            .min_h_full()
+            .p(space::S5)
+            .flex()
+            .flex_col()
+            .gap(space::S4)
+            .child(heading)
+            .children(card.body)
+            .child(div().mt_auto().pt(space::S1).flex().items_center().justify_end().gap(space::S2).children(card.foot));
         // (What was refused, or uncommitted work, makes it longer: its window grows to show it all, and
         // scrolls where the screen is too small for that.)
         let card = card.on_children_prepainted(|children, window, cx| {
@@ -468,8 +503,15 @@ fn ready_to_remove(plan: &RemovalSheet, choice: Option<&str>, discard: bool) -> 
 pub mod sheet_parts {
     use super::*;
 
-    pub fn frame(width: f32, cx: &App) -> gpui::Div {
-        div().w(px(width)).max_w_full().dialog_surface(cx).p(space::S5).flex().flex_col().gap(space::S4)
+    /// A sheet over Computers: a dialog this wide, found by tests as `computers-sheet-card`. Its
+    /// title is found as `sheet-title`.
+    pub fn frame(width: f32) -> kuvo_ui::Modal {
+        kuvo_ui::Modal::new("computers-sheet-card").w(px(width))
+    }
+
+    /// The tile beside a sheet's title where it tells how something ended (done, or the last).
+    pub fn tile(icon: IconName, tone: gpui::Hsla) -> AnyElement {
+        div().size(px(36.)).flex_none().rounded(radius::NAV).bg(tone.opacity(0.12)).flex().items_center().justify_center().child(Icon::new(icon).size(IconSize::Medium).color(tone)).into_any_element()
     }
 
     /// What the box refused, in its words.

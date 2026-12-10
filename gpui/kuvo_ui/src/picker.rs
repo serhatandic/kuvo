@@ -20,7 +20,7 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement, Interactivity, IntoElement, ParentElement as _, Pixels,
     RenderOnce, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _, px, relative,
 };
 
 use crate::{
@@ -29,16 +29,17 @@ use crate::{
     popover::Raised as _,
     small::LoadingLabel,
     state::CouldntLoad,
-    theme::{APCA_BODY, APCA_FAINT, ActiveTheme, StyledType, TypeSize, ensure_minimum_contrast, radius, space},
+    theme::{APCA_BODY, APCA_FAINT, ActiveTheme, StyledType, TypeSize, ensure_minimum_contrast, radius, scaled, space},
 };
 
 type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type OnHover = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
-/// The height of a choice's row.
+/// The height of a choice's row (at the text size picked: [`scaled`]).
 pub const PICKER_ROW: Pixels = px(30.);
 
-/// One choice in a [`PickerList`].
+/// One choice in a [`PickerList`], or a row of a list drawn as it scrolls.
+#[derive(IntoElement)]
 pub struct PickerItem {
     id: SharedString,
     label: SharedString,
@@ -48,6 +49,11 @@ pub struct PickerItem {
     checked: bool,
     checked_selector: Option<SharedString>,
     number: Option<usize>,
+    line: Option<SharedString>,
+    trailing: Vec<AnyElement>,
+    label_selector: Option<SharedString>,
+    detail_selector: Option<SharedString>,
+    highlighted: bool,
     on_click: Option<OnClick>,
     on_hover: Option<OnHover>,
 }
@@ -55,7 +61,23 @@ pub struct PickerItem {
 impl PickerItem {
     /// A choice found by tests as `id`.
     pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), label: label.into(), leading: None, detail: None, header: None, checked: false, checked_selector: None, number: None, on_click: None, on_hover: None }
+        Self {
+            id: id.into(),
+            label: label.into(),
+            leading: None,
+            detail: None,
+            header: None,
+            checked: false,
+            checked_selector: None,
+            number: None,
+            line: None,
+            trailing: Vec::new(),
+            label_selector: None,
+            detail_selector: None,
+            highlighted: false,
+            on_click: None,
+            on_hover: None,
+        }
     }
 
     /// Before its words: a mark, a face, an icon.
@@ -100,6 +122,40 @@ impl PickerItem {
         self
     }
 
+    /// A line under its words, quieter (what was found in it, the account it's for). The row
+    /// grows to hold it.
+    pub fn line(mut self, line: impl Into<SharedString>) -> Self {
+        let line: SharedString = line.into();
+        self.line = (!line.is_empty()).then_some(line);
+        self
+    }
+
+    /// At its very end: a control of its own (a star), a key that picks it, the mark that it
+    /// opens a next step.
+    pub fn trailing(mut self, trailing: impl IntoElement) -> Self {
+        self.trailing.push(trailing.into_any_element());
+        self
+    }
+
+    /// The debug selector of its words, for a test that reads or measures them.
+    pub fn label_selector(mut self, selector: impl Into<SharedString>) -> Self {
+        self.label_selector = Some(selector.into());
+        self
+    }
+
+    /// The debug selector of its detail.
+    pub fn detail_selector(mut self, selector: impl Into<SharedString>) -> Self {
+        self.detail_selector = Some(selector.into());
+        self
+    }
+
+    /// The keyboard is on it. A [`PickerList`] sets this from its own highlight; a list drawn as
+    /// it scrolls (too long to draw whole) sets it on each row it draws.
+    pub fn highlighted(mut self, highlighted: bool) -> Self {
+        self.highlighted = highlighted;
+        self
+    }
+
     pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Rc::new(handler));
         self
@@ -112,6 +168,73 @@ impl PickerItem {
     }
 }
 
+impl RenderOnce for PickerItem {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = cx.theme().colors.clone();
+        let item = self;
+        let on = item.highlighted;
+        // (Its words, marks and detail kept readable on the highlight.)
+        let row_bg = on.then(|| c.elevated.blend(c.hover));
+        let label_color = row_bg.map_or(c.text, |bg| ensure_minimum_contrast(c.text, bg, APCA_BODY));
+        let muted_color = row_bg.map_or(c.text_muted, |bg| ensure_minimum_contrast(c.text_muted, bg, APCA_FAINT));
+        let faint_color = row_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT));
+        let icon_color = row_bg.map_or(c.icon, |bg| ensure_minimum_contrast(c.icon, bg, APCA_FAINT));
+        let selector = item.id.clone();
+        // (Where its owner doesn't move the highlight with the pointer, the pointer gets the wash.)
+        let washes = item.on_hover.is_none() && item.on_click.is_some() && !on;
+        let two_lines = item.line.is_some();
+        let words = div()
+            .flex_1()
+            .min_w_0()
+            .child(div().truncate().when_some(item.label_selector, |d, selector| d.debug_selector(move || selector.to_string())).child(item.label));
+        let words = match item.line {
+            Some(line) => words.flex().flex_col().child(div().truncate().text_ui(TypeSize::Caption).text_color(muted_color).child(line)),
+            None => words,
+        };
+        let row = div()
+            .id(ElementId::Name(item.id))
+            .debug_selector(move || selector.to_string())
+            .flex()
+            .flex_none()
+            .w_full()
+            .items_center()
+            .gap(space::S2)
+            .map(|d| if two_lines { d.min_h(scaled(PICKER_ROW)).py(space::S1) } else { d.h(scaled(PICKER_ROW)) })
+            .px(space::S2)
+            .rounded(radius::NAV)
+            .overflow_hidden()
+            .text_ui(TypeSize::Small)
+            .text_color(label_color)
+            .when(on, |d| d.bg(c.hover))
+            .when(washes, |d| d.hover(|s| s.bg(c.hover)))
+            .when_some(item.on_hover, |d, hover| d.on_hover(move |hovered, window, cx| hover(hovered, window, cx)))
+            .when_some(item.on_click, |d, click| d.cursor_pointer().on_click(move |event, window, cx| click(event, window, cx)))
+            .children(item.leading.map(|leading| leading(icon_color)))
+            .child(words)
+            .children(item.detail.map(|detail| {
+                let selector = item.detail_selector.clone();
+                // (A long detail gives way before the label: it shrinks and is cut short.)
+                div().flex_shrink(1.).min_w_0().max_w(relative(0.5)).truncate().when_some(selector, |d, selector| d.debug_selector(move || selector.to_string())).text_ui(TypeSize::Caption).text_color(faint_color).child(detail)
+            }))
+            .when(item.checked, |d| {
+                let selector = item.checked_selector.clone();
+                d.child(div().when_some(selector, |d, selector| d.debug_selector(move || selector.to_string())).flex_none().child(Icon::new(IconName::Check).color(label_color)))
+            })
+            .children(item.number.map(|n| div().flex_none().w(px(10.)).text_right().text_ui(TypeSize::Caption).text_color(faint_color).child(n.to_string())))
+            .children(item.trailing.into_iter().map(|trailing| div().flex_none().flex().items_center().child(trailing)));
+        match item.header {
+            Some(header) => div().flex().flex_none().w_full().flex_col().child(div().px(space::S2).pt(space::S2).pb(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child(header)).child(row).into_any_element(),
+            None => row.into_any_element(),
+        }
+    }
+}
+
+/// Whether the row at `ix` is highlighted: by the list's own highlight where it has one, else as
+/// its owner set it on the row.
+fn row_highlighted(list: Option<usize>, ix: usize, own: bool) -> bool {
+    list.map_or(own, |at| at == ix)
+}
+
 enum Shown {
     Items,
     Empty(SharedString),
@@ -119,7 +242,8 @@ enum Shown {
     Failed(SharedString),
 }
 
-/// A search over a list of choices, in a popover's surface.
+/// A search over a list of choices, in a popover's surface (or, [`PickerList::inline`], in a
+/// dialog's).
 #[derive(IntoElement)]
 pub struct PickerList {
     id: SharedString,
@@ -131,6 +255,7 @@ pub struct PickerList {
     footer: Vec<AnyElement>,
     max_height: Pixels,
     scroll: Option<ScrollHandle>,
+    inline: bool,
 }
 
 impl PickerList {
@@ -139,7 +264,7 @@ impl PickerList {
         let id: SharedString = id.into();
         let selector = id.clone();
         let base = div().id(ElementId::Name(id.clone())).debug_selector(move || selector.to_string()).w(px(264.));
-        Self { id, base, search: None, items: Vec::new(), highlighted: None, shown: Shown::Items, footer: Vec::new(), max_height: px(308.), scroll: None }
+        Self { id, base, search: None, items: Vec::new(), highlighted: None, shown: Shown::Items, footer: Vec::new(), max_height: px(308.), scroll: None, inline: false }
     }
 
     /// Its search, at its top: a [`crate::SearchField`] in its bare look.
@@ -185,6 +310,15 @@ impl PickerList {
         self
     }
 
+    /// In a dialog rather than over the page: no surface of its own, as wide as its room, its rows
+    /// at the room's edges and its search apart from them. Give it a framed search
+    /// (a [`crate::SearchField`] on a field made `in_frame`).
+    pub fn inline(mut self) -> Self {
+        self.inline = true;
+        self.base = self.base.w_full();
+        self
+    }
+
     /// The tallest its list grows before it scrolls.
     pub fn max_height(mut self, height: Pixels) -> Self {
         self.max_height = height;
@@ -220,47 +354,10 @@ impl RenderOnce for PickerList {
         // (As it was last drawn: how far it scrolls, and how far it has.)
         let more_below = self.scroll.as_ref().is_some_and(|scroll| scroll.max_offset().y + scroll.offset().y > px(1.));
         let highlighted = self.highlighted;
-        let rows: Vec<AnyElement> = self
-            .items
-            .into_iter()
-            .enumerate()
-            .map(|(ix, item)| {
-                let on = highlighted == Some(ix);
-                // (Its words, marks and detail kept readable on the highlight.)
-                let row_bg = on.then(|| c.elevated.blend(c.hover));
-                let label_color = row_bg.map_or(c.text, |bg| ensure_minimum_contrast(c.text, bg, APCA_BODY));
-                let faint_color = row_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT));
-                let icon_color = row_bg.map_or(c.icon, |bg| ensure_minimum_contrast(c.icon, bg, APCA_FAINT));
-                let selector = item.id.clone();
-                let row = div()
-                    .id(ElementId::Name(item.id))
-                    .debug_selector(move || selector.to_string())
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(space::S2)
-                    .h(PICKER_ROW)
-                    .px(space::S2)
-                    .rounded(radius::NAV)
-                    .text_ui(TypeSize::Small)
-                    .text_color(label_color)
-                    .when(on, |d| d.bg(c.hover))
-                    .when_some(item.on_hover, |d, hover| d.on_hover(move |hovered, window, cx| hover(hovered, window, cx)))
-                    .when_some(item.on_click, |d, click| d.cursor_pointer().on_click(move |event, window, cx| click(event, window, cx)))
-                    .children(item.leading.map(|leading| leading(icon_color)))
-                    .child(div().flex_1().min_w_0().truncate().child(item.label))
-                    .children(item.detail.map(|detail| div().flex_none().text_ui(TypeSize::Caption).text_color(faint_color).child(detail)))
-                    .when(item.checked, |d| {
-                        let selector = item.checked_selector.clone();
-                        d.child(div().when_some(selector, |d, selector| d.debug_selector(move || selector.to_string())).flex_none().child(Icon::new(IconName::Check).color(label_color)))
-                    })
-                    .children(item.number.map(|n| div().flex_none().w(px(10.)).text_right().text_ui(TypeSize::Caption).text_color(faint_color).child(n.to_string())));
-                match item.header {
-                    Some(header) => div().flex().flex_none().flex_col().child(div().px(space::S2).pt(space::S2).pb(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child(header)).child(row).into_any_element(),
-                    None => row.into_any_element(),
-                }
-            })
-            .collect();
+        let rows: Vec<AnyElement> = self.items.into_iter().enumerate().map(|(ix, mut item)| {
+            item.highlighted = row_highlighted(highlighted, ix, item.highlighted);
+            item.into_any_element()
+        }).collect();
         let state: Option<AnyElement> = match self.shown {
             Shown::Items => None,
             Shown::Empty(words) => Some(Empty::new(SharedString::from(format!("{id}-empty")), words).dense().into_any_element()),
@@ -268,11 +365,12 @@ impl RenderOnce for PickerList {
             Shown::Failed(why) => Some(CouldntLoad::new(SharedString::from(format!("{id}-failed")), why).dense().into_any_element()),
         };
         let list_id = SharedString::from(format!("{id}-rows"));
+        let inline = self.inline;
         self.base
-            .occlude()
             .flex()
             .flex_col()
-            .popover_surface(cx)
+            .when(!inline, |d| d.occlude().popover_surface(cx))
+            .when(inline, |d| d.gap(space::S2))
             .children(self.search)
             .child(
                 div()
@@ -286,16 +384,30 @@ impl RenderOnce for PickerList {
                             .overflow_y_scroll()
                             .flex()
                             .flex_col()
-                            .p(space::S1)
+                            .when(!inline, |d| d.p(space::S1))
                             .children(rows)
                             .children(state),
                     )
                     // More rows than fit: the last ones fade, so it's seen that it scrolls.
                     .when(more_below, |d| {
                         let selector = format!("{id}-more");
-                        d.child(crate::marks::ScrollFade::bottom(c.elevated).size(px(28.)).corners(radius::POPOVER).selector(selector))
+                        let fade = crate::marks::ScrollFade::bottom(c.elevated).size(px(28.)).selector(selector);
+                        d.child(if inline { fade } else { fade.corners(radius::POPOVER) })
                     }),
             )
-            .children(self.footer.into_iter().map(|footer| div().px(space::S3).pb(space::S1).child(footer)))
+            .children(self.footer.into_iter().map(|footer| div().when(!inline, |d| d.px(space::S3).pb(space::S1)).child(footer)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::row_highlighted;
+
+    #[test]
+    fn a_row_keeps_its_own_highlight_when_the_list_has_none() {
+        assert!(row_highlighted(None, 2, true), "the owner's highlight on a row stays");
+        assert!(!row_highlighted(None, 2, false));
+        assert!(row_highlighted(Some(2), 2, false), "the list's highlight is shown");
+        assert!(!row_highlighted(Some(1), 2, true), "the list's highlight is the only one");
     }
 }

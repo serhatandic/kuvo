@@ -925,6 +925,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "queue-item-status-tooltip", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item) },
     Screen { slug: "queue-item-references", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item) },
     Screen { slug: "queue-item-links", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item) },
+    Screen { slug: "queue-link-item", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_link_item) },
     Screen { slug: "queue-collapsed-lanes", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_collapsed_lanes) },
     Screen { slug: "queue-new-status", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_new_status) },
     Screen { slug: "queue-new-priority", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_new_priority) },
@@ -2170,6 +2171,11 @@ fn queue_search(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
 }
 fn queue_item(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Queue, "item:wqi_231", window, cx);
+}
+/// Link Item over an item's page: the kinds, its search, the items to pick from.
+fn queue_link_item(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    queue_item(workspace, window, cx);
+    queue_page(workspace, cx).update(cx, |page, cx| page.open_link_item(cx));
 }
 /// Changing an item on its page: its status's menu, and its labels'.
 fn queue_item_status(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -7805,7 +7811,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 })?;
                 cx.run_until_parked();
             }
-            if restarts || slug.starts_with("fleet-header-") || slug.starts_with("fleet-phase-") || slug.starts_with("usage-note") {
+            if restarts || slug == "quit-note" || slug.starts_with("fleet-header-") || slug.starts_with("fleet-phase-") || slug.starts_with("usage-note") {
                 // (The notifier's card, its entry motion run to its end.)
                 cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
                 cx.run_until_parked();

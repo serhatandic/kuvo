@@ -3,7 +3,7 @@
 
 use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, ConfirmDialog, Dropdown, Icon, IconName, IconSize, Inset, Modal, ModalWidth, PopoverCard, Raised as _,
+    ActiveTheme, Button, ButtonSize, ConfirmDialog, Dropdown, Icon, IconName, IconSize, InlineConfirm, Inset, Modal, ModalWidth, PopoverCard, Raised as _,
     StyledType, TypeSize,
     menu::{Swatch, swatch_drawn},
     small::{Avatar, Checkbox},
@@ -21,7 +21,9 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
             section("Dropdown: a field, with something before it or beside it, nothing chosen yet, and off", fields(cx), cx),
             section("Dropdown: a chip and quiet words, as they are, open, the default, a warning, and off", small(cx), cx),
             section("Dialog: a title, the words under it, what it holds, and its buttons", dialogs(cx), cx),
+            section("Dialog: a mark and × by its title, and its head (a tile, its name and what it is), plain and with bars", heads(cx), cx),
             section("Confirm: destructive, calm, and with a choice of its own", confirms(cx), cx),
+            section("Confirm in place: a panel’s foot, destructive and calm", inline_confirms(cx), cx),
         ],
         cx,
     )
@@ -271,6 +273,78 @@ fn confirms(cx: &App) -> impl IntoElement {
                 .message("It leaves the sidebar. Its sessions stay on this Mac.")
                 .choice(Checkbox::new("ov-delete-folder", false).label("Also move its folder to the Trash"))
                 .button_ids("ov-c3", "ov-g3"),
+            cx,
+        ))
+}
+
+/// A tile for a head: what the sheet is about (an app's, an outcome's).
+fn tile(size: f32, icon: IconName, tone: gpui::Hsla) -> impl IntoElement {
+    div().size(px(size)).flex().flex_none().items_center().justify_center().rounded(kuvo_ui::theme::radius::NAV).bg(tone.opacity(0.12)).child(Icon::new(icon).size(IconSize::Medium).color(tone))
+}
+
+fn heads(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let line = |words: &'static str| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words);
+    div()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap(space::S6)
+        .child(labelled(
+            "A mark and ×: a sign-in",
+            Modal::new("ov-signin")
+                .width(ModalWidth::Medium)
+                .title_mark(Icon::new(IconName::Globe).size(IconSize::Nav).color(c.icon))
+                .title("Sign In to GitHub")
+                .close("ov-signin-x", |_, _, _| {})
+                .child(Button::new("ov-signin-browser", "Continue in the Browser").primary().full_width())
+                .child(Button::new("ov-signin-token", "Paste a Token").full_width()),
+            cx,
+        ))
+        .child(labelled(
+            "Head, plain: how it ended",
+            Modal::new("ov-done")
+                .width(ModalWidth::Wide)
+                .head(tile(36., IconName::Check, c.success))
+                .title("Kuvo Was Removed from Studio")
+                .description("Its sessions and bots are gone from this computer; your other computers keep theirs.")
+                .button(Button::new("ov-done-go", "Done").primary()),
+            cx,
+        ))
+        .child(labelled(
+            "Head with bars: a sheet about one app",
+            Modal::new("ov-app")
+                .bars()
+                .w(px(520.))
+                .head(tile(44., IconName::Link, c.accent))
+                .title("Linear")
+                .description("Issues, projects and cycles, for your agents to read and update.")
+                .title_detail("mcp.linear.app")
+                .close("ov-app-x", |_, _, _| {})
+                .child(line("Signed in on Studio and the Mini."))
+                .footer_start(Button::new("ov-app-remove", "Remove").ghost())
+                .button(Button::new("ov-app-cancel", "Cancel"))
+                .button(Button::new("ov-app-add", "Add").primary()),
+            cx,
+        ))
+}
+
+fn inline_confirms(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let panel = |confirm: InlineConfirm| div().w(px(320.)).rounded(kuvo_ui::theme::radius::NAV).border_1().border_color(c.border).bg(c.surface).overflow_hidden().child(div().h(px(48.))).child(confirm);
+    div()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap(space::S6)
+        .child(labelled(
+            "Destructive",
+            panel(InlineConfirm::new("ov-inline", "Discard the changes to main.rs?", "Discard").message("What isn’t staged is thrown away.").button_ids("ov-ic1", "ov-ig1")),
+            cx,
+        ))
+        .child(labelled(
+            "Calm: it can be undone",
+            panel(InlineConfirm::new("ov-inline-calm", "Move notes.md to the Trash?", "Move to Trash").message("It’s a new file, so git keeps nothing of it.").calm(true).button_ids("ov-ic2", "ov-ig2")),
             cx,
         ))
 }

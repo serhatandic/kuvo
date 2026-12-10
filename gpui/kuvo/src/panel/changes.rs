@@ -733,30 +733,20 @@ impl ChangesView {
 
     /// The discard's confirm, in the foot's place.
     fn confirm(&self, file: &ChangedFile, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
         let DiscardWords { title, detail, button, undoable } = discard_words(file);
         let file = file.clone();
-        div()
-            .id("discard-confirm")
-            .debug_selector(|| "discard-confirm".into())
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap(space::S2)
-            .p(space::S4)
-            .border_t_1()
-            .border_color(c.border)
-            .bg(c.elevated)
-            .child(div().flex().items_center().gap(space::S2).child(Icon::new(IconName::Warning).size(IconSize::Nav).color(c.warning)).child(div().medium().child(title)))
-            .when(!detail.is_empty(), |d| d.child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(detail)))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(space::S2)
-                    .child(Button::new("discard-cancel", "Cancel").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.cancel_discard(cx))))
-                    .child(Button::new("discard-confirmed", button).map(|button| if undoable { button.primary() } else { button.destructive() }).size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.act(Action::Discard, file.clone(), cx)))),
-            )
+        let view = cx.entity().downgrade();
+        let cancel = view.clone();
+        kuvo_ui::InlineConfirm::new("discard-confirm", title, button)
+            .message(detail)
+            .calm(undoable)
+            .button_ids("discard-cancel", "discard-confirmed")
+            .on_cancel(move |_, cx| {
+                cancel.update(cx, |this, cx| this.cancel_discard(cx)).ok();
+            })
+            .on_confirm(move |_, cx| {
+                view.update(cx, |this, cx| this.act(Action::Discard, file.clone(), cx)).ok();
+            })
             .into_any_element()
     }
 }

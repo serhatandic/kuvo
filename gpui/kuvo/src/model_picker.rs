@@ -34,11 +34,12 @@ use kuvo_box::{
     typed::ModelRef,
 };
 use kuvo_ui::{
+    Button, ButtonSize, PickerItem, PickerList,
     button::keycap,
     icon::{Icon, IconName, IconSize},
     text_field::{TextField, TextFieldEvent},
     theme::{
-        APCA_BODY, APCA_FAINT, APCA_MARK, APCA_MUTED, ActiveTheme, StyledType, TypeSize,
+        APCA_BODY, APCA_FAINT, APCA_MUTED, ActiveTheme, StyledType, TypeSize,
         ensure_minimum_contrast, radius, scaled, space,
     },
 };
@@ -78,8 +79,9 @@ const MIDDLE: f32 = 320.;
 const RIGHT: f32 = 188.;
 /// The picker's width without Reasoning (a setting that takes no effort).
 pub const WIDTH: f32 = RAIL + MIDDLE;
-/// A row's height: a model on one line, its provider's mark ahead of it.
-const ROW: f32 = 34.;
+/// A row's height: a model on one line, its provider's mark ahead of it (a picker's row,
+/// `kuvo_ui::picker::PICKER_ROW`).
+const ROW: f32 = 30.;
 /// How many rows show before the list scrolls.
 const MOST_ROWS: usize = 8;
 /// How many of a provider's models show before "Show more".
@@ -1346,6 +1348,22 @@ impl ModelPicker {
         }
     }
 
+    /// The pointer on a row moves the highlight there, as the keyboard does.
+    fn follow_pointer(row: usize, cx: &mut Context<Self>) -> impl Fn(&bool, &mut Window, &mut App) + 'static + use<> {
+        let view = cx.entity().downgrade();
+        move |hovered: &bool, _: &mut Window, cx: &mut App| {
+            if *hovered {
+                view.update(cx, |this, cx| {
+                    if this.selected != Some(row) {
+                        this.selected = Some(row);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        }
+    }
+
     fn rows_in(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
         let stars = self.starred.is_some();
@@ -1357,31 +1375,12 @@ impl ModelPicker {
             .filter_map(|row| {
                 let kind = *self.rows.get(row)?;
                 let selected = self.selected == Some(row);
-                let hover_bg = c.elevated.blend(c.hover);
-                let row_bg = selected.then_some(hover_bg);
-                let on_row = |fg: Hsla, min: f32| match row_bg {
-                    Some(bg) => ensure_minimum_contrast(fg, bg, min),
-                    None => fg,
-                };
                 if kind == Row::More {
-                    let hover_muted = ensure_minimum_contrast(c.text_muted, hover_bg, APCA_MUTED);
                     return Some(
-                        div()
-                            .id(("model-row", row))
-                            .debug_selector(|| "model-show-more".into())
-                            .flex()
-                            .items_center()
-                            .w_full()
-                            .h(scaled(px(ROW)))
-                            .px(space::S3)
-                            .rounded(radius::NAV)
-                            .cursor_pointer()
-                            .when(selected, |d| d.bg(c.hover))
-                            .hover(move |d| d.bg(c.hover).text_color(hover_muted))
-                            .text_ui(TypeSize::Body)
-                            .text_color(on_row(c.text_muted, APCA_MUTED))
+                        PickerItem::new(SharedString::from("model-show-more"), "Show more")
+                            .highlighted(selected)
+                            .on_hover(Self::follow_pointer(row, cx))
                             .on_click(cx.listener(|this, _, _, cx| this.show_more(cx)))
-                            .child("Show more")
                             .into_any_element(),
                     );
                 }
@@ -1406,79 +1405,55 @@ impl ModelPicker {
                     }
                     Row::More => unreachable!(),
                 };
-                let name_color = on_row(c.text, APCA_BODY);
-                let muted_color = on_row(c.text_muted, APCA_MUTED);
-                let faint_color = on_row(c.text_faint, APCA_FAINT);
-                let hover_name = ensure_minimum_contrast(c.text, hover_bg, APCA_BODY);
-                let hover_faint = ensure_minimum_contrast(c.text_faint, hover_bg, APCA_FAINT);
-                let row_group: SharedString = format!("model-row-{row}").into();
+                // (Its words and marks kept readable on the highlight.)
+                let row_bg = selected.then(|| c.elevated.blend(c.hover));
+                let on_row = |fg: Hsla, min: f32| row_bg.map_or(fg, |bg| ensure_minimum_contrast(fg, bg, min));
+                let (name_color, muted_color, faint_color) = (on_row(c.text, APCA_BODY), on_row(c.text_muted, APCA_MUTED), on_row(c.text_faint, APCA_FAINT));
                 let star_selector = selector.replacen("model-row-", "model-star-", 1);
                 // (The first row's parts, for tests: what it says, its mark, any line after it.)
                 let unset_row = selector == "model-row-unset";
                 let unset_mark = unset_row && mark.is_some();
-                let says = format!("model-unset-says-{name}");
                 let mark = match mark {
                     Some((Some(path), color)) => kuvo_ui::icon::Mark::new(path).icon_size(IconSize::Nav).color(color.unwrap_or(muted_color)).into_any_element(),
                     Some((None, _)) => Icon::new(IconName::Sparkle).size(IconSize::Nav).color(faint_color).into_any_element(),
                     None => div().size(px(16.)).into_any_element(),
                 };
-                Some(
-                    div()
-                        .id(("model-row", row))
-                        .group(row_group.clone())
-                        .debug_selector(move || selector)
-                        .flex()
-                        .items_center()
-                        .gap(space::S2)
-                        .w_full()
-                        .h(scaled(px(ROW)))
-                        .pl(space::S3)
-                        .pr(space::S1_5)
-                        .rounded(radius::NAV)
-                        .cursor_pointer()
-                        .when(selected, |d| d.bg(c.hover))
-                        .hover(|d| d.bg(c.hover))
-                        .on_click(cx.listener(move |this, _, window, cx| this.pick_row(row, window, cx)))
-                        .child(div().flex().flex_none().items_center().justify_center().size(px(16.)).when(unset_mark, |d| d.debug_selector(|| "model-unset-mark".into())).child(mark))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_1()
-                                .items_center()
-                                .gap(space::S1_5)
-                                .min_w_0()
-                                .child(div().min_w_0().truncate().when(unset_row, |d| d.debug_selector(move || says)).text_ui(TypeSize::Body).text_color(name_color).when(!selected && hover_name != name_color, |d| d.group_hover(row_group.clone(), move |s| s.text_color(hover_name))).child(name))
-                                .when(current, |d| d.child(div().flex_none().debug_selector(|| "model-current".into()).child(Icon::new(IconName::Check).size(IconSize::XSmall).color(muted_color))))
-                                .children(detail.map(|detail| div().min_w_0().truncate().when(unset_row, |d| d.debug_selector(|| "model-unset-line".into())).text_ui(TypeSize::Caption).text_color(faint_color).when(!selected && hover_faint != faint_color, |d| d.group_hover(row_group.clone(), move |s| s.text_color(hover_faint))).child(detail))),
-                        )
-                        // ☆ on the row under the pointer (or highlighted); ★ always where starred.
-                        .children(star.map(|(ix, on)| {
-                            div()
-                                .id(("model-star", ix))
-                                .debug_selector(move || star_selector)
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .justify_center()
-                                .size(px(24.))
-                                .rounded(radius::SMALL)
-                                .when(!on && !selected, |d| d.opacity(0.).group_hover(row_group.clone(), |s| s.opacity(1.)))
-                                .hover(|d| d.bg(c.pressed))
-                                .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(if on { "Remove from Favourites" } else { "Add to Favourites" }).build(cx))
+                let item = PickerItem::new(SharedString::from(selector), name.clone())
+                    .leading(div().flex().flex_none().items_center().justify_center().size(px(16.)).when(unset_mark, |d| d.debug_selector(|| "model-unset-mark".into())).child(mark))
+                    .highlighted(selected)
+                    .checked(current)
+                    .checked_selector("model-current")
+                    .on_hover(Self::follow_pointer(row, cx))
+                    .on_click(cx.listener(move |this, _, window, cx| this.pick_row(row, window, cx)));
+                let item = if unset_row { item.label_selector(format!("model-unset-says-{name}")) } else { item };
+                let item = match detail {
+                    Some(detail) => {
+                        let item = item.detail(detail);
+                        if unset_row { item.detail_selector("model-unset-line") } else { item }
+                    }
+                    None => item,
+                };
+                // ☆ on the row highlighted (the pointer's, or the keyboard's); ★ always where starred.
+                let item = match star {
+                    Some((ix, on)) => item.trailing(
+                        div().when(!on && !selected, |d| d.opacity(0.)).child(
+                            Button::icon_only(SharedString::from(star_selector), if on { IconName::StarFilled } else { IconName::Star }, if on { "Remove from Favourites" } else { "Add to Favourites" })
+                                .ghost()
+                                .size(ButtonSize::Small)
+                                .icon_color(if on { name_color } else { muted_color })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.toggle_star(ix, cx);
-                                }))
-                                .child(Icon::new(if on { IconName::StarFilled } else { IconName::Star }).size(IconSize::Nav).color(if on { name_color } else { muted_color }))
-                        }))
-                        .children(number.map(|keys| {
-                            div().flex_none().child(
-                                keycap(keys, c.border, faint_color)
-                                    .when(!selected && hover_faint != faint_color, |d| d.group_hover(row_group, move |s| s.text_color(hover_faint))),
-                            )
-                        }))
-                        .into_any_element(),
-                )
+                                })),
+                        ),
+                    ),
+                    None => item,
+                };
+                let item = match number {
+                    Some(keys) => item.trailing(keycap(keys, c.border, faint_color)),
+                    None => item,
+                };
+                Some(item.into_any_element())
             })
             .collect()
     }
@@ -1545,7 +1520,7 @@ impl ModelPicker {
     }
 
     /// The account switch over a provider's list with two or more accounts: the account shown, by
-    /// name and plan, and ▾ for the others. Its edges, corners and text line up with the rows'
+    /// name and plan, and ▾ for the others. Its edges and corners line up with the rows'
     /// highlight below it.
     fn account_switch(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let rail = self.switch_rail()?;
@@ -1594,8 +1569,6 @@ impl ModelPicker {
     /// shown checked, and a filter from `FILTERED` accounts up.
     fn account_list(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let rail = self.switch_rail().filter(|_| self.accounts_open)?;
-        let theme = cx.theme().clone();
-        let c = theme.colors.clone();
         let accounts = self.catalog.rails[rail].accounts.clone();
         let shown = self.account_shown(rail).map(|each| each.provider.clone());
         let listed = self.accounts_listed(rail);
@@ -1603,60 +1576,35 @@ impl ModelPicker {
         // (As many as fit over the list, up to `MOST_ACCOUNTS`.)
         let fit = ((self.height - 12. - if filter { 31. } else { 0. }) / ACCOUNT_ROW).floor().max(2.) as usize;
         let visible = listed.len().clamp(1, MOST_ACCOUNTS.min(fit));
-        let rows = listed.iter().map(|&at| {
+        let items = listed.iter().map(|&at| {
             let account = &accounts[at];
             let current = Some(&account.provider) == shown.as_ref();
-            let highlighted = at == self.account_highlight;
-            let hover_bg = c.elevated.blend(c.hover);
-            let row_bg = highlighted.then_some(hover_bg);
-            let name_color = row_bg.map_or(c.text, |bg| ensure_minimum_contrast(c.text, bg, APCA_BODY));
-            let plan_color = row_bg.map_or(c.text_muted, |bg| ensure_minimum_contrast(c.text_muted, bg, APCA_MUTED));
-            let check_color = row_bg.map_or(c.accent, |bg| ensure_minimum_contrast(c.accent, bg, APCA_MARK));
-            let hover_name = ensure_minimum_contrast(c.text, hover_bg, APCA_BODY);
-            let hover_plan = ensure_minimum_contrast(c.text_muted, hover_bg, APCA_MUTED);
-            let row_group: SharedString = format!("model-account-{at}").into();
-            let selector = format!("model-account-{}", account.provider);
-            div()
-                .id(("model-account", at))
-                .group(row_group.clone())
-                .debug_selector(move || selector)
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(space::S1_5)
-                .h(scaled(px(ACCOUNT_ROW)))
-                .pl(space::S2)
-                .pr(space::S2)
-                .rounded(radius::SMALL)
-                .cursor_pointer()
-                .when(highlighted, |d| d.bg(c.hover))
-                .hover(|d| d.bg(c.hover))
-                .on_click(cx.listener(move |this, _, window, cx| this.choose_account(rail, at, window, cx)))
-                .child(div().flex_none().w(px(14.)).when(current, |d| d.child(Icon::new(IconName::Check).size(IconSize::XSmall).color(check_color))))
-                .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(name_color).when(!highlighted && hover_name != name_color, |d| d.group_hover(row_group.clone(), move |s| s.text_color(hover_name))).child(account.name.clone()))
-                .children(account.plan.clone().map(|plan| div().flex_none().text_ui(TypeSize::Caption).text_color(plan_color).when(!highlighted && hover_plan != plan_color, |d| d.group_hover(row_group, move |s| s.text_color(hover_plan))).child(plan)))
-                .into_any_element()
+            let item = PickerItem::new(SharedString::from(format!("model-account-{}", account.provider)), account.name.clone())
+                .checked(current)
+                .highlighted(at == self.account_highlight)
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered && this.account_highlight != at {
+                        this.account_highlight = at;
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| this.choose_account(rail, at, window, cx)));
+            match account.plan.clone() {
+                Some(plan) => item.detail(plan),
+                None => item,
+            }
         });
-        let empty = listed.is_empty().then(|| div().h(scaled(px(ACCOUNT_ROW))).px(space::S2).flex().items_center().text_ui(TypeSize::Small).text_color(c.text_muted).child("No accounts match."));
-        Some(
-            div()
-                .id("model-account-list")
-                .debug_selector(|| "model-account-list".into())
-                .absolute()
-                .top(space::S1)
-                .left(space::S1)
-                .right(space::S1)
-                .flex()
-                .flex_col()
-                .p(space::S1)
-                .popover_surface(cx)
-                .occlude()
-                .when(filter, |d| {
-                    d.child(div().mb(px(3.)).child(kuvo_ui::SearchField::new("model-account-filter", &self.account_filter).bare().dense()))
-                })
-                .child(div().id("model-account-rows").flex().flex_col().max_h(scaled(px(ACCOUNT_ROW * visible as f32))).overflow_y_scroll().children(rows).children(empty))
-                .into_any_element(),
-        )
+        // (Over the models, under the switch: as tall as its accounts, up to `MOST_ACCOUNTS`.)
+        let picker = PickerList::new("model-account-list")
+            .absolute()
+            .top(space::S1)
+            .left(space::S1)
+            .right(space::S1)
+            .w_auto()
+            .max_height(scaled(px(ACCOUNT_ROW * visible as f32)) + space::S2)
+            .items(items)
+            .empty("No accounts match.");
+        Some(if filter { picker.search(kuvo_ui::SearchField::new("model-account-filter", &self.account_filter).bare().dense()) } else { picker }.into_any_element())
     }
 
     /// Reasoning, on the right: the current model's efforts (and "Default" where the choice can be
@@ -1668,23 +1616,9 @@ impl ModelPicker {
         let picked = self.current.as_ref().and_then(|current| current.variant.clone());
         let mut rows: Vec<AnyElement> = Vec::new();
         let level = |id: String, title: String, on: bool, choice: Option<String>, cx: &mut Context<Self>| {
-            let selector = format!("model-effort-{id}");
-            let hover_title = ensure_minimum_contrast(c.text, c.elevated.blend(c.hover), APCA_BODY);
-            let row_group: SharedString = selector.clone().into();
-            div()
-                .id(SharedString::from(selector.clone()))
-                .group(row_group.clone())
-                .debug_selector(move || selector)
-                .flex()
-                .items_center()
-                .h(scaled(px(ROW)))
-                .px(space::S2)
-                .rounded(radius::NAV)
-                .cursor_pointer()
-                .hover(|d| d.bg(c.hover))
+            PickerItem::new(SharedString::from(format!("model-effort-{id}")), title)
+                .checked(on)
                 .on_click(cx.listener(move |this, _, window, cx| this.pick_effort(choice.clone(), window, cx)))
-                .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).text_color(c.text).when(hover_title != c.text, |d| d.group_hover(row_group, move |s| s.text_color(hover_title))).child(title))
-                .when(on, |d| d.child(Icon::new(IconName::Check).size(IconSize::XSmall).color(c.text_muted)))
                 .into_any_element()
         };
         if let Some((levels, held)) = reasoning.given.clone() {
