@@ -294,16 +294,8 @@ impl LocalList {
             .project
             .as_deref()
             .or_else(|| (facts.kind == Kind::Project).then_some(facts.directory.as_str()))?;
-        self.projects
-            .get(directory)
-            .and_then(|project| project.name.as_deref())
-            .and_then(crate::directory::work_title)
-            .or_else(|| {
-                Path::new(directory)
-                    .file_name()?
-                    .to_str()
-                    .and_then(crate::directory::work_title)
-            })
+        let name = self.projects.get(directory).and_then(|project| project.name.as_deref());
+        kuvo_store::projects::project_name(name, directory).and_then(crate::directory::work_title)
     }
 
     /// The session's own bot, or the one that sent it to work. Use names, not bot ids.

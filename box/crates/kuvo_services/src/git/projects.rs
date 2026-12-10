@@ -436,13 +436,7 @@ impl ProjectNames {
         let name = named
             .and_then(|each| each.get("name"))
             .and_then(Value::as_str);
-        name.filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .or_else(|| {
-                Path::new(&project)
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-            })
+        kuvo_store::projects::project_name(name, &project).map(str::to_owned)
     }
 }
 

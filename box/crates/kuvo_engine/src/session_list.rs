@@ -364,13 +364,8 @@ impl LocalSessions {
                 let project = facts
                     .project()
                     .and_then(|folder| {
-                        snapshot
-                            .projects
-                            .get(folder)
-                            .and_then(|project| project["name"].as_str())
-                            .or_else(|| {
-                                Path::new(folder).file_name().and_then(|name| name.to_str())
-                            })
+                        let kept = snapshot.projects.get(folder).and_then(|project| project["name"].as_str());
+                        kuvo_store::projects::project_name(kept, folder)
                     })
                     .map(str::to_owned);
                 Some(Name {
@@ -2038,12 +2033,7 @@ impl Snapshot {
 }
 
 fn project_name<'a>(directory: &'a str, row: &'a Value) -> &'a str {
-    row["name"].as_str().unwrap_or_else(|| {
-        Path::new(directory)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(directory)
-    })
+    kuvo_store::projects::project_name(row["name"].as_str(), directory).unwrap_or(directory)
 }
 
 fn name_parts(mut name: &str) -> impl Iterator<Item = &str> {
@@ -2663,21 +2653,14 @@ fn archived_groups<'a>(
             let title = if kind == Kind::Chat {
                 "Chats"
             } else {
-                projects
-                    .get(directory)
-                    .and_then(|project| project["name"].as_str())
-                    .or_else(|| {
-                        saved
-                            .iter()
-                            .find(|project| project.directory == directory)
-                            .and_then(|project| project.name.as_deref())
-                    })
-                    .or_else(|| {
-                        Path::new(directory)
-                            .file_name()
-                            .and_then(|name| name.to_str())
-                    })
-                    .unwrap_or(directory)
+                // (The list's name for it, else the one saved.)
+                let listed = projects.get(directory).and_then(|project| project["name"].as_str());
+                let saved = saved
+                    .iter()
+                    .find(|project| project.directory == directory)
+                    .and_then(|project| project.name.as_deref());
+                let kept = listed.filter(|name| !name.is_empty()).or(saved);
+                kuvo_store::projects::project_name(kept, directory).unwrap_or(directory)
             };
             json!({ "directory": directory, "kind": kind, "sessions": sessions, "title": title })
         })
