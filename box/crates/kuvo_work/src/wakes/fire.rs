@@ -27,6 +27,10 @@ pub(crate) trait Reach: Sync {
     async fn session(&self, id: &str) -> Result<Option<Value>, Unreachable>;
     async fn stopped(&self, session: &str) -> bool;
     async fn waits_occurrence(&self, session: &str, occurrence: &str) -> Result<bool, Unreachable>;
+    async fn deliver_watch(&self, session: &str, occurrence: &str, note: &str, summary: Option<&str>, observation: Option<&WatchObservation>) -> Result<WakeDelivered, Unreachable> {
+        let _ = observation;
+        self.deliver(session, occurrence, note, summary).await
+    }
     async fn deliver(
         &self,
         session: &str,
@@ -37,6 +41,13 @@ pub(crate) trait Reach: Sync {
 }
 
 impl Reach for WakeEngine {
+    async fn deliver_watch(&self, session: &str, occurrence: &str, note: &str, summary: Option<&str>, observation: Option<&WatchObservation>) -> Result<WakeDelivered, Unreachable> {
+        if let Some(result) = observation {
+            self.deliver_watch_result(session, occurrence, note, summary, &result.check, &result.output, result.after).await
+        } else {
+            Reach::deliver(self, session, occurrence, note, summary).await
+        }
+    }
     async fn session(&self, id: &str) -> Result<Option<Value>, Unreachable> {
         WakeEngine::session(self, id).await
     }
@@ -53,7 +64,11 @@ impl Reach for WakeEngine {
         note: &str,
         summary: Option<&str>,
     ) -> Result<WakeDelivered, Unreachable> {
-        WakeEngine::deliver(self, session, occurrence, note, summary).await
+        if note.starts_with("Your watch (") && note.contains(" is paused:") {
+            WakeEngine::deliver(self, session, occurrence, note, summary).await
+        } else {
+            WakeEngine::deliver_routine(self, session, occurrence, note, summary).await
+        }
     }
 }
 
@@ -665,11 +680,12 @@ impl<R: Reach> Round<'_, R> {
                     kuvo_telemetry::origins::mark(&session, kuvo_telemetry::catalog::StartedBy::WakeUp);
                     let went = self
                         .reach
-                        .deliver(
+                        .deliver_watch(
                             recipient,
                             &format!("watch:{letters}:{}", pending.id),
                             pending.message.trim_end_matches('\n'),
                             (!summary.is_empty()).then_some(summary),
+                            pending.observation.as_ref(),
                         )
                         .await
                         .is_ok();
@@ -691,11 +707,20 @@ impl<R: Reach> Round<'_, R> {
 
 /// A confirmed change has one occurrence ID, reading, words and next check.
 #[derive(Deserialize, Serialize)]
+pub(crate) struct WatchObservation {
+    check: String,
+    output: String,
+    after: u64,
+}
+
+#[derive(Deserialize, Serialize)]
 struct WatchPending {
     id: String,
     sum: String,
     message: String,
     next: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observation: Option<WatchObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     delivery_session: Option<String>,
 }
@@ -718,6 +743,7 @@ fn pending_watch(watch: &Path) -> io::Result<Option<WatchPending>> {
                 sum: String::from_utf8(sum).map_err(io::Error::other)?,
                 message: String::from_utf8(message).map_err(io::Error::other)?,
                 next,
+                observation: None,
                 delivery_session: None,
             };
             files::write_atomic_through(&journal, &serde_json::to_vec(&pending)?, watch)?;
@@ -864,8 +890,8 @@ pub(crate) fn checks(
         } else {
             format!("now prints:\n{output}")
         };
-        let check_line = text(&watch.join("check"));
-        let check_line = check_line.split('\n').next().unwrap_or_default();
+        let command = text(&watch.join("check"));
+        let check_line = command.split('\n').next().unwrap_or_default();
         let (note, every) = (text(&watch.join("note")), text(&watch.join("every")));
         let (note, every) = (note.trim_end_matches('\n'), every.trim_end_matches('\n'));
         let message = if unsteady {
@@ -880,7 +906,10 @@ pub(crate) fn checks(
         };
         let mut token = [0u8; 16];
         if getrandom::fill(&mut token).is_err() { continue; }
-        let pending = WatchPending { id: hex::encode(token), sum, message, next, delivery_session: None };
+        let observation = (!unsteady).then(|| WatchObservation {
+            check: command, output, after: u64::try_from(seen.unwrap_or(now).saturating_sub(period)).unwrap_or(0).saturating_mul(1000),
+        });
+        let pending = WatchPending { id: hex::encode(token), sum, message, next, observation, delivery_session: None };
         let saved = serde_json::to_vec(&pending).map_err(io::Error::other)
             .and_then(|bytes| files::write_atomic_through(&watch.join("pending-v1.json"), &bytes, &watch));
         if saved.is_ok() {

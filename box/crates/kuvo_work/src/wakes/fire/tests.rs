@@ -422,7 +422,7 @@ async fn a_saved_watch_alert_is_replayed_before_its_future_check() {
         fs::write(watch.join(key), value).unwrap();
     }
     let pending = WatchPending {
-        id: "restored".into(), sum: check::sum("changed"), message: "A kept alert".into(), next: NOW + 300, delivery_session: None,
+        id: "restored".into(), sum: check::sum("changed"), message: "A kept alert".into(), next: NOW + 300, observation: None, delivery_session: None,
     };
     fs::write(watch.join("next"), pending.next.to_string()).unwrap();
     fs::write(watch.join("pending-v1.json"), serde_json::to_vec(&pending).unwrap()).unwrap();
@@ -433,4 +433,29 @@ async fn a_saved_watch_alert_is_replayed_before_its_future_check() {
     assert_eq!(text(&watch.join("last")), pending.sum);
     assert!(!watch.join("pending-v1.json").exists());
     assert_eq!(text(&watch.join("next")), pending.next.to_string());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_edit_without_a_changed_watch_result_does_not_wake_the_conversation() {
+    let home = home();
+    let folder = bot_folder(&home.roots, "bot_ada", "ses_ada");
+    let watch = folder.join("watches/Wt1");
+    fs::create_dir_all(&watch).unwrap();
+    for (key, value) in [("every", "5m"), ("check", "head -n 1 value"), ("note", "Watch result")] {
+        fs::write(watch.join(key), value).unwrap();
+    }
+    fs::write(folder.join("value"), "same result\nold file contents").unwrap();
+    let engine = engine_with(&[]);
+    let env = check::environment();
+    let round = |now| Round { roots: &home.roots, reach: &engine, now };
+    round(NOW).watches(&Fence::Off, &env).await;
+    fs::write(folder.join("value"), "same result\nnew file contents").unwrap();
+    round(NOW + 300).watches(&Fence::Off, &env).await;
+    assert!(engine.sent.lock().unwrap().is_empty());
+    fs::write(folder.join("value"), "new result\nnew file contents").unwrap();
+    round(NOW + 600).watches(&Fence::Off, &env).await;
+    round(NOW + 720).watches(&Fence::Off, &env).await;
+    assert_eq!(engine.sent.lock().unwrap().len(), 1);
+    assert!(engine.sent.lock().unwrap()[0].1.contains("new result"));
 }

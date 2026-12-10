@@ -60,6 +60,10 @@ struct Script {
     own_turns: Option<kuvo_agents::session::OwnTurns>,
     runs: Vec<String>,
     instructions: Vec<String>,
+    judgment: Option<String>,
+    judgment_wait: bool,
+    judgment_started: Arc<Notify>,
+    judged: Vec<(String, String)>,
     steered: Vec<String>,
     /// Steers asked for, answered or not yet.
     asked: usize,
@@ -82,6 +86,10 @@ fn script() -> Shared {
         own_turns: None,
         runs: Vec::new(),
         instructions: Vec::new(),
+        judgment: None,
+        judgment_wait: false,
+        judgment_started: Arc::new(Notify::new()),
+        judged: Vec::new(),
         steered: Vec::new(),
         asked: 0,
         stops: 0,
@@ -123,7 +131,22 @@ impl Agent for StandAgent {
     }
 
     fn models(&self, _: bool) -> AdapterCall<'_, Models> {
-        Box::pin(async { Ok(Models::default()) })
+        let models = self.0.lock().unwrap().judgment.is_some().then(|| kuvo_agents::catalog::Model {id: "stand-mini".into(), ..Default::default()}).into_iter().collect();
+        Box::pin(async move { Ok(Models { models, ..Default::default() }) })
+    }
+
+    fn can_generate(&self) -> bool { self.0.lock().unwrap().judgment.is_some() }
+
+    fn generate<'a>(&'a self, prompt: &'a str, model: Option<&'a kuvo_agents::session::ModelRef>) -> AdapterCall<'a, String> {
+        let mut script = self.0.lock().unwrap();
+        script.judged.push((prompt.into(), model.map(|model| model.id.clone()).unwrap_or_default()));
+        let result = script.judgment.clone();
+        let wait = script.judgment_wait;
+        script.judgment_started.notify_one();
+        Box::pin(async move {
+            if wait { std::future::pending::<()>().await; }
+            result.filter(|answer| answer != "ERROR").ok_or_else(|| std::io::Error::other("No answer"))
+        })
     }
 
     fn open_thread(&self, context: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {
@@ -301,11 +324,15 @@ struct Case {
 
 impl Case {
     async fn new() -> Self {
+        Self::new_on(AgentKind::Codex).await
+    }
+
+    async fn new_on(kind: AgentKind) -> Self {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().to_owned();
         let store = SessionStore::new(root.join("agents/sessions"));
         let script = script();
-        let runs = start(&root, &store, &script).await;
+        let runs = start_on(&root, &store, &script, kind).await;
         Self {
             _scratch: scratch,
             root,
@@ -406,9 +433,13 @@ impl Case {
 }
 
 async fn start(root: &Path, store: &SessionStore, script: &Shared) -> SessionRuns {
+    start_on(root, store, script, AgentKind::Codex).await
+}
+
+async fn start_on(root: &Path, store: &SessionStore, script: &Shared, kind: AgentKind) -> SessionRuns {
     let home = kuvo_store::home::Home::new(root.to_owned()).unwrap();
     let factories = HashMap::from([(
-        AgentKind::Codex,
+        kind,
         Arc::new(Stand(script.clone())) as Arc<dyn Factory>,
     )]);
     let (agents, _) = ResidentAgents::start(Runtime::for_home(&home), factories)
@@ -2172,4 +2203,210 @@ async fn an_idle_thread_opened_before_the_resident_can_offer_its_next_turn() {
     let began: Vec<_> = rows.iter().filter(|row| row["type"] == "synthetic").map(|row| &row["text"]).collect();
     assert_eq!(began, [""], "{rows:?}");
     assert!(rows.iter().any(|row| row["type"] == "assistant"), "{rows:?}");
+}
+
+
+/// A batch's constituent IDs stay acknowledged after its one turn.
+#[tokio::test]
+async fn routine_news_due_together_goes_in_one_turn_and_user_messages_do_not_wait() {
+    let mut case = Case::new().await;
+    let session = case.create("ses_routine");
+    let mut events = case.runs.events();
+    let at = kuvo_store::now_ms_u64() + 45_000;
+    let mut news = Vec::new();
+    for (id, words, metadata) in [
+        ("msg_routine1", "First result", json!({"kuvo":{"routineAt":at,"wake":{"occurrence":"scheduled"}}})),
+        ("msg_routine2", "Second result", json!({"kuvo":{"routineAt":at+20_000,"wake":{"occurrence":"watch:changed"}}})),
+        ("msg_routine3", "Third result", json!({"kuvo":{"routineAt":at+25_000,"note":{"sessions":["ses_worker"]}}})),
+    ] {
+        let mut input = Input::new(id.into(), words.into(), vec![], Delivery::Queue);
+        input.metadata = metadata.as_object().cloned();
+        case.runs.prompt(session.clone(), input.clone(), None).await.unwrap();
+        news.push(input);
+    }
+    assert_eq!(case.inbox(&session).await.len(), 3);
+    assert!(case.runs().is_empty());
+    case.send(&session, "User message", Delivery::Queue).await;
+    // The wall clock is real; pause only once all the durable admissions have completed.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(events.recv().await.unwrap(), InboxEvent::Idle { session: id } if id == session) { break; }
+        }
+    }).await.unwrap();
+    assert_eq!(case.runs(), ["User message"]);
+    let mut failure = Input::new("msg_urgent_failure".into(), "[Session failed] Worker failed".into(), vec![], Delivery::Queue);
+    failure.metadata = json!({"kuvo":{"note":{"sessions":["ses_worker"]}}}).as_object().cloned();
+    case.runs.prompt(session.clone(), failure, None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(events.recv().await.unwrap(), InboxEvent::Idle { session: id } if id == session) { break; }
+        }
+    }).await.unwrap();
+    assert_eq!(case.runs(), ["User message", "[Session failed] Worker failed"]);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(46)).await;
+    tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(events.recv().await.unwrap(), InboxEvent::Idle { session: id } if id == session) { break; }
+        }
+    }).await.unwrap();
+    assert_eq!(case.runs(), ["User message", "[Session failed] Worker failed", "First result\n\nSecond result\n\nThird result"]);
+    for input in news {
+        assert!(case.runs.confirm_prompt(session.clone(), input.id.clone()).await.unwrap());
+        case.runs.prompt(session.clone(), input, None).await.unwrap();
+    }
+    assert!(case.inbox(&session).await.is_empty());
+    assert_eq!(case.runs().len(), 3);
+}
+
+#[tokio::test]
+async fn known_watch_results_wait_without_a_turn_and_accompany_the_next_message() {
+    let mut case = Case::new().await;
+    let session = case.create("ses_known_watch");
+    let mut input = Input::new("msg_known_watch".into(), "Known watch result\nDon't use the Work Queue for this session.".into(), vec![], Delivery::Queue);
+    input.metadata = json!({"kuvo":{"routineAt":kuvo_store::now_ms_u64(),"routineDeferred":true,"wake":{"occurrence":"watch:known"}}}).as_object().cloned();
+    case.runs.prompt(session.clone(), input.clone(), None).await.unwrap();
+    assert!(case.runs().is_empty());
+    assert_eq!(case.inbox(&session).await.len(), 1);
+    case.restart().await;
+    let mut events = case.runs.events();
+    case.send(&session, "Continue", Delivery::Queue).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(events.recv().await.unwrap(), InboxEvent::Idle { session: id } if id == session) { break; }
+        }
+    }).await.unwrap();
+    assert_eq!(case.runs(), ["Continue\n\n[Routine news from Kuvo]\n\nKnown watch result\nDon't use the Work Queue for this session."]);
+    assert!(case.store.kuvo_instructions(&session).await.unwrap().unwrap().get(kuvo_store::queue_session::KEY).is_none(),
+        "box news must not be mistaken for the person's instruction");
+    assert!(case.runs.confirm_prompt(session.clone(), input.id.clone()).await.unwrap());
+    case.runs.prompt(session.clone(), input, None).await.unwrap();
+    assert!(case.inbox(&session).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_small_pass_can_defer_but_the_next_turn_still_sees_every_result() {
+    let mut case = Case::new().await;
+    let session = case.create("ses_deferred");
+    let bot = case.root.join("bots/bot_guardian");
+    std::fs::create_dir_all(&bot).unwrap();
+    std::fs::write(bot.join("session"), &session).unwrap();
+    std::fs::write(bot.join("bot.json"), json!({"offlineJob":{"line":"Watch deployments","details":"Report new deployment results"}}).to_string()).unwrap();
+    let header = case.root.join("agents/sessions").join(&session).join("session.json");
+    let mut fields: Value = serde_json::from_slice(&std::fs::read(&header).unwrap()).unwrap();
+    fields["metadata"] = json!({"kuvo":{"bot":"bot_guardian"}});
+    std::fs::write(header, fields.to_string()).unwrap();
+    case.with(|script| script.judgment = Some("DEFER".into()));
+    case.send(&session, "Previous job", Delivery::Queue).await;
+    case.settled(&session, 1).await;
+    let mut input = Input::new("msg_deferred".into(), "Routine result already known".into(), vec![], Delivery::Queue);
+    input.metadata = json!({"kuvo":{"routineAt":kuvo_store::now_ms_u64(),"wake":{"occurrence":"due"}}}).as_object().cloned();
+    case.runs.prompt(session.clone(), input.clone(), None).await.unwrap();
+    let mut changes = case.store.line_changes();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if case.inbox(&session).await.iter().any(|input| input.metadata.as_ref().is_some_and(|m| m["kuvo"]["routineDeferred"] == true)) { break; }
+            changes.changed().await.unwrap();
+        }
+    }).await.unwrap();
+    assert_eq!(case.runs(), ["Previous job"]);
+    let judged = case.with(|script| script.judged.clone());
+    assert_eq!(judged.len(), 1);
+    assert_eq!(judged[0].1, "stand-mini");
+    assert!(judged[0].0.contains("Routine result already known"));
+    assert!(judged[0].0.contains("Previous job"));
+    assert!(judged[0].0.contains("Report new deployment results"));
+    assert!(judged[0].0.len() <= 9000);
+    case.restart().await;
+    case.send(&session, "Next request", Delivery::Queue).await;
+    case.settled(&session, 2).await;
+    assert_eq!(case.runs(), ["Previous job", "Next request\n\n[Routine news from Kuvo]\n\nRoutine result already known"]);
+    assert!(case.runs.confirm_prompt(session.clone(), input.id.clone()).await.unwrap());
+    case.runs.prompt(session.clone(), input, None).await.unwrap();
+    assert!(case.inbox(&session).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_uncertain_or_failed_small_pass_wakes_the_agent_with_the_whole_result() {
+    for response in ["I am not sure", "ERROR"] {
+        let case = Case::new().await;
+        let session = case.create("ses_uncertain_result");
+        case.with(|script| script.judgment = Some(response.into()));
+        let mut input = Input::new("msg_uncertain_result".into(), "New result".into(), vec![], Delivery::Queue);
+        input.metadata = json!({"kuvo":{"routineAt":kuvo_store::now_ms_u64(),"wake":{"occurrence":"due"}}}).as_object().cloned();
+        case.runs.prompt(session.clone(), input, None).await.unwrap();
+        case.settled(&session, 1).await;
+        assert_eq!(case.runs(), ["New result"]);
+        assert_eq!(case.with(|script| script.judged.len()), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_small_pass_timeout_fails_open_and_user_messages_never_wait_for_it() {
+    let case = Case::new().await;
+    let session = case.create("ses_judgment_timeout");
+    let started = case.with(|script| {
+        script.judgment = Some("DEFER".into());
+        script.judgment_wait = true;
+        script.judgment_started.clone()
+    });
+    let mut events = case.runs.events();
+    let mut input = Input::new("msg_judgment_timeout".into(), "Result despite timeout".into(), vec![], Delivery::Queue);
+    input.metadata = json!({"kuvo":{"routineAt":kuvo_store::now_ms_u64(),"wake":{"occurrence":"timeout"}}}).as_object().cloned();
+    case.runs.prompt(session.clone(), input, None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), started.notified()).await.unwrap();
+    assert!(case.runs().is_empty());
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(events.recv().await.unwrap(), InboxEvent::Idle { session: id } if id == session) { break; }
+        }
+    }).await.unwrap();
+    assert_eq!(case.runs(), ["Result despite timeout"]);
+    assert!(case.inbox(&session).await.is_empty());
+
+    // The next decision is likewise waiting on its provider, but the person's prompt
+    // proceeds immediately with all the news; a late decision cannot take it back.
+    let mut case = Case::new().await;
+    let other = case.create("ses_judgment_user");
+    let started = case.with(|script| {
+        script.judgment = Some("DEFER".into());
+        script.judgment_wait = true;
+        script.judgment_started.clone()
+    });
+    let mut events = case.runs.events();
+    let mut input = Input::new("msg_judgment_user".into(), "News with user".into(), vec![], Delivery::Queue);
+    input.metadata = json!({"kuvo":{"routineAt":kuvo_store::now_ms_u64(),"wake":{"occurrence":"user"}}}).as_object().cloned();
+    case.runs.prompt(other.clone(), input, None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), started.notified()).await.unwrap();
+    case.send(&other, "User now", Delivery::Queue).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(events.recv().await.unwrap(), InboxEvent::Idle { session: id } if id == other) { break; }
+        }
+    }).await.unwrap();
+    assert_eq!(case.runs(), ["User now\n\n[Routine news from Kuvo]\n\nNews with user"]);
+    assert!(case.inbox(&other).await.is_empty());
+}
+
+// Only Claude Code and Codex have a stateless generation adapter; other makers take
+// the ordinary batch (the routine_news_due_together case covers that fallback).
+#[tokio::test]
+async fn claude_small_pass_uses_haiku_and_still_wakes_when_it_says_so() {
+    let case = Case::new_on(AgentKind::Claude).await;
+    let session = case.create("ses_haiku_result");
+    let header = case.root.join("agents/sessions").join(&session).join("session.json");
+    let mut fields: Value = serde_json::from_slice(&std::fs::read(&header).unwrap()).unwrap();
+    fields["model"] = json!({"providerID":"claude-code","id":"sonnet"});
+    std::fs::write(header, fields.to_string()).unwrap();
+    case.with(|script| script.judgment = Some("WAKE".into()));
+    let mut input = Input::new("msg_haiku_result".into(), "New result for Claude".into(), vec![], Delivery::Queue);
+    input.metadata = json!({"kuvo":{"routineAt":kuvo_store::now_ms_u64(),"wake":{"occurrence":"claude"}}}).as_object().cloned();
+    case.runs.prompt(session.clone(), input, None).await.unwrap();
+    case.settled(&session, 1).await;
+    assert_eq!(case.runs(), ["New result for Claude"]);
+    assert_eq!(case.with(|script| script.judged.iter().map(|(_, model)| model.clone()).collect::<Vec<_>>()), ["haiku"]);
 }

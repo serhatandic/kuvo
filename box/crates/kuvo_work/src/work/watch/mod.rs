@@ -473,10 +473,14 @@ impl Watcher {
                     }
                 }
                 let note = json!({ "from": SESSION_NEWS_FROM, "line": line, "sessions": sessions });
+                let mut metadata = json!({ "kuvo": { "note": note } });
+                if lines.iter().all(|line| line.starts_with("[Session finished]")) {
+                    metadata["kuvo"]["routineAt"] = json!(kuvo_engine::routine_at());
+                }
                 let message = BoxMessage {
                     id: id.clone(),
                     text: wake_text(&lines),
-                    metadata: Some(json!({ "kuvo": { "note": note } })),
+                    metadata: Some(metadata),
                     from: SESSION_NEWS_FROM,
                     words: &line,
                     steer: asks,
@@ -591,6 +595,7 @@ impl Watcher {
 
     /// A line for `starter`, kept until it's sent.
     fn tell(&self, starter: &str, line: String, asks: bool) {
+        let urgent = asks || !line.starts_with("[Session finished]");
         self.kept().change_waiting(|all| {
             let kept = all
                 .get(starter)
@@ -603,7 +608,12 @@ impl Watcher {
             kept.asks |= asks;
             all.insert(starter.to_owned(), json!(kept));
         });
-        self.soon(starter, GATHER);
+        if urgent {
+            let (watcher, starter) = (self.clone(), starter.to_owned());
+            tokio::spawn(async move { watcher.send(&starter).await; });
+        } else {
+            self.soon(starter, GATHER);
+        }
     }
 
     fn note_told(&self, session: &str, note: Note) {
@@ -811,7 +821,8 @@ impl Watcher {
             .kept()
             .tell_asks(session, starter, asks, caught.then_some(ENGINE))
         {
-            self.soon(starter, GATHER);
+            let (watcher, starter) = (self.clone(), starter.to_owned());
+            tokio::spawn(async move { watcher.send(&starter).await; });
         }
     }
 

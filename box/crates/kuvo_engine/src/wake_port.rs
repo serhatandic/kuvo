@@ -17,6 +17,18 @@ pub(crate) const WAKE_FROM: &str = "Wake-up";
 /// Who the news of a conversation's sessions is from, as its queue shows it.
 pub const SESSION_NEWS_FROM: &str = "Its sessions";
 
+/// A fixed window, not a debounce: continuous news cannot postpone a turn indefinitely.
+pub fn routine_at() -> u64 {
+    // A fixture clock for the process-level scenarios, whose waits predate gathering.
+    // The real resident always uses the same 45-second window.
+    let gather = if std::env::var_os("KUVO_TEST_VAULT_STORE").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        std::env::var("KUVO_TEST_ROUTINE_GATHER_MS").ok().and_then(|value| value.parse::<u64>().ok()).unwrap_or(45_000)
+    } else {
+        45_000
+    };
+    kuvo_store::now_ms_u64().saturating_add(gather)
+}
+
 /// Why a conversation couldn't be asked or written to now; a later round tries again.
 #[derive(Debug)]
 pub struct Unreachable(pub String);
@@ -101,7 +113,8 @@ impl WakeEngine {
             .is_ok_and(|queue| queue.is_paused())
     }
 
-    /// A previous occurrence of this same schedule still waits, durably.
+    /// A previous occurrence of this same schedule still waits for a turn, durably.
+    /// News deferred until a future prompt does not replace the next scheduled occurrence.
     pub async fn waits_occurrence(&self, session: &str, occurrence: &str) -> Result<bool, Unreachable> {
         let id = occurrence_id(session, occurrence);
         let queues = &self.engine.queues;
@@ -115,7 +128,7 @@ impl WakeEngine {
             return Ok(false);
         };
         let target = Target(source.as_ref());
-        if queue::inbox(&self.engine, target, session).await?.iter().any(|item| item.id == id) {
+        if queue::inbox(&self.engine, target, session).await?.iter().any(|item| item.acknowledges(&id) && !item.routine_deferred()) {
             return queue::reached(&self.engine, target, session, &id).await.map_err(Into::into);
         }
         Ok(false)
@@ -124,7 +137,7 @@ impl WakeEngine {
     /// Whether the wake-up `occurrence` sent to `session` still waits for its turn (`waits`),
     /// changing nothing.
     pub async fn wake_waits(&self, session: &str, occurrence: &str) -> bool {
-        self.waits(session, &occurrence_id(session, occurrence)).await
+        self.waits_occurrence(session, occurrence).await.unwrap_or(false)
     }
 
     /// Whether the box's message `id` still waits for its turn: in the line its coding agent keeps,
@@ -144,7 +157,7 @@ impl WakeEngine {
         };
         queue::inbox(&self.engine, Target(source.as_ref()), session)
             .await
-            .is_ok_and(|inbox| inbox.iter().any(|item| item.id == id))
+            .is_ok_and(|inbox| inbox.iter().any(|item| item.acknowledges(id)))
     }
 
     /// Every message still waiting (as `waits`), and whether it's queued for after the turn: one
@@ -155,7 +168,13 @@ impl WakeEngine {
         let mut waiting: HashMap<String, bool> = queue.kept_ids().map(|id| (id.to_owned(), true)).collect();
         if let Some(source) = self.theirs(session).await? {
             let line = queue::inbox(&self.engine, Target(source.as_ref()), session).await?;
-            waiting.extend(line.into_iter().map(|item| (item.id.clone(), item.is_queued())));
+            for item in line {
+                // An aggregate is indivisible: the report watcher must not withdraw
+                // it merely to replace one constituent report with a newer one.
+                let queued = item.is_queued() && item.routine_aliases().next().is_none();
+                waiting.insert(item.id.clone(), queued);
+                waiting.extend(item.routine_aliases().map(|id| (id.to_owned(), false)));
+            }
         }
         Ok(waiting)
     }
@@ -188,7 +207,33 @@ impl WakeEngine {
         note: &str,
         summary: Option<&str>,
     ) -> Result<Delivered, Unreachable> {
+        self.deliver_wake(session, occurrence, note, summary, false, false).await
+    }
+
+    /// A scheduled result waits briefly for other routine news, unlike Wake Up Now.
+    pub async fn deliver_routine(&self, session: &str, occurrence: &str, note: &str, summary: Option<&str>) -> Result<Delivered, Unreachable> {
+        self.deliver_wake(session, occurrence, note, summary, true, false).await
+    }
+
+    /// A check can prove that the agent already knows this exact result when it ran
+    /// that same command and saw the same output since the last reading. Never infer
+    /// authorship from a file timestamp or from the agent merely being at work.
+    pub async fn deliver_watch_result(&self, session: &str, occurrence: &str, note: &str, summary: Option<&str>, check: &str, output: &str, after: u64) -> Result<Delivered, Unreachable> {
+        let known = match self.theirs(session).await {
+            Ok(Some(source)) => source.recent(session, 32).await.ok().is_some_and(|rows| known_watch_result(&rows, check, output, after)),
+            _ => false,
+        };
+        self.deliver_wake(session, occurrence, note, summary, true, known).await
+    }
+
+    async fn deliver_wake(&self, session: &str, occurrence: &str, note: &str, summary: Option<&str>, routine: bool, deferred: bool) -> Result<Delivered, Unreachable> {
         let mut metadata = json!({ "kuvo": { "wake": { "occurrence": occurrence } } });
+        if routine {
+            metadata["kuvo"]["routineAt"] = json!(routine_at());
+        }
+        if deferred {
+            metadata["kuvo"]["routineDeferred"] = json!(true);
+        }
         if let Some(summary) = summary.filter(|summary| !summary.is_empty()) {
             metadata["kuvo"]["wake"]["summary"] = json!(summary);
         }
@@ -275,5 +320,40 @@ impl WakeEngine {
         } else {
             Delivered::Sent
         })
+    }
+}
+
+/// Rows are newest first. A newer execution with a different result invalidates older evidence.
+fn known_watch_result(rows: &[Value], check: &str, output: &str, after: u64) -> bool {
+    for row in rows {
+        let Some(parts) = row["content"].as_array() else { continue };
+        for part in parts.iter().rev() {
+            if part["type"] != "tool" || part["state"]["input"]["command"].as_str() != Some(check.trim_end()) {
+                continue;
+            }
+            let state = &part["state"];
+            if state["status"] != "completed" || part["time"]["completed"].as_u64().is_none_or(|at| at < after) {
+                return false;
+            }
+            let content = state["content"].as_array().filter(|parts| parts.len() == 1)
+                .and_then(|parts| parts[0]["text"].as_str());
+            return state["metadata"]["output"].as_str().or(content)
+                .is_some_and(|observed| observed.trim_end_matches('\n') == output);
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod watch_results {
+    use super::*;
+
+    #[test]
+    fn a_check_the_agent_itself_ran_with_the_same_result_is_already_known() {
+        let reading = json!({"type":"assistant","content":[{"type":"tool","state":{"status":"completed","input":{"command":"cat result"},"metadata":{"output":"done\n"}},"time":{"completed":120}}]});
+        assert!(known_watch_result(&[reading.clone()], "cat result", "done", 100));
+        assert!(!known_watch_result(&[reading.clone()], "cat result", "new", 100));
+        assert!(!known_watch_result(&[reading.clone()], "cat result", "done", 121));
+        assert!(!known_watch_result(&[reading], "cat other", "done", 100));
     }
 }

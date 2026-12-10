@@ -92,6 +92,9 @@ export function isolatedEnv(root) {
     ...(process.platform === "win32" ? { APPDATA: appdata, LOCALAPPDATA: localappdata } : {}),
     GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0",
     KUVO_TEST_NO_POWER_ASSERTIONS: "1", KUVO_TEST_VAULT_STORE: "1",
+    // The resident's inbox tests use its real 45-second window with a virtual clock.
+    // These process tests cover delivery/replay, not waiting for wall-clock time.
+    KUVO_TEST_ROUTINE_GATHER_MS: "100",
     GIT_AUTHOR_NAME: "Tests", GIT_AUTHOR_EMAIL: "tests@example.com",
     GIT_COMMITTER_NAME: "Tests", GIT_COMMITTER_EMAIL: "tests@example.com",
     ...(["usage", "engine-sessions"].includes(process.env.KUVO_CONFORMANCE_AREA) ? {
