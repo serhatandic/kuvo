@@ -2,8 +2,9 @@
 //! stays in the real service; these fixtures deliberately do not reproduce it.
 use serde_json::{Value, json};
 
+/// Its section as the box lists it.
 pub fn section() -> Value {
-    json!({"id":"skills","title":"Skills","group":"Agents & Tools","icon":"pencil","line":"Instructions and scripts agents load when a task calls for them.","keywords":["skills","instructions"]})
+    super::described("skills")
 }
 
 pub fn form() -> Value {

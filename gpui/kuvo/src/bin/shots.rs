@@ -6010,8 +6010,8 @@ fn main() -> anyhow::Result<()> {
                 stand_in.cloud(r5065_cloud(screen.slug));
             }
             if screen.slug.starts_with("settings-row-") {
-                // Git, Worktrees and Storage as the box describes them (settings-pages.ts), with
-                // made-up values.
+                // Git, Worktrees, Storage and Archived Sessions from the box's own definitions
+                // (`kuvo_protocol::settings_pages`), with made-up values.
                 for (section, page) in kuvo::stand_in::settings::described_pages(screen.slug == "settings-row-storage-measuring") {
                     stand_in.add_settings_section(section, page);
                 }

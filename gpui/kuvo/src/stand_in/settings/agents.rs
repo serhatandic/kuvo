@@ -59,10 +59,6 @@ fn changed(row: &mut Value) {
 }
 
 impl Agents {
-    pub fn section() -> Value {
-        fixture()["section"].clone()
-    }
-
     pub fn page(&self) -> Value {
         self.page.clone()
     }

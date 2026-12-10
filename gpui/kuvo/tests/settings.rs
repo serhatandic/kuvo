@@ -591,14 +591,7 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Permissions".to_owned()]);
     assert!(shown(cx, "search-no-answer-key_devbox"));
-    // One that doesn't search (the TypeScript box) is found by its sections' own words alone.
     devbox.settings_readable(true);
-    devbox.settings_searchable(false);
-    cx.simulate_keystrokes("cmd-a backspace");
-    cx.simulate_input("search engine");
-    cx.run_until_parked();
-    assert!(shown(cx, "found-key_devbox-browser-browser") && !shown(cx, "found-key_devbox-browser-search-engine"));
-    assert!(shown(cx, "found-here-browser-search-engine") && !shown(cx, "search-no-answer-key_devbox"));
     // Nothing anywhere says so.
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("zzzz");

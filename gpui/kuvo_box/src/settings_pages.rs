@@ -846,19 +846,13 @@ pub struct Found {
     pub group: Option<String>,
 }
 
-/// What a box answered a search (`kuvo/settings?q=`): its sections, and what it found; none where
-/// it doesn't search (an older box), whose sections alone are its to find by.
+/// What a box answered a search (`kuvo/settings?q=`): its sections, and what it found.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Searched {
     #[serde(default, deserialize_with = "crate::accounts::readable")]
     pub sections: Vec<Section>,
-    #[serde(default, deserialize_with = "some_readable")]
-    pub found: Option<Vec<Found>>,
-}
-
-/// A list a box may send, each of whose items it can read kept (one it can't, left out).
-fn some_readable<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<Vec<Found>>, D::Error> {
-    crate::accounts::readable(deserializer).map(Some)
+    #[serde(default, deserialize_with = "crate::accounts::readable")]
+    pub found: Vec<Found>,
 }
 
 fn page_route(section: &str) -> String {
