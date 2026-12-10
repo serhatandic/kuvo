@@ -15,8 +15,10 @@ mod places;
 mod servers;
 mod settings_servers;
 pub mod sign_ins;
+mod wiring;
 
 pub use places::ToolPlaces;
+pub use wiring::{Wired, Wiring, args_text, env_text};
 pub(crate) use places::TOOL_SERVER_NAME;
 pub use servers::{ComputerServer, ComputerServers, Launch, RelayedServer, ServerHost, ServerKind};
 pub use settings_servers::{EngineApi, SettingsServers};

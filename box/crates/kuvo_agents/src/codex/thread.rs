@@ -33,7 +33,7 @@ use crate::{
     },
     session_view::Compaction,
     told::instructions_note,
-    tool_relay::{AgentTools, Holder, ToolRelay},
+    tool_relay::{AgentTools, Holder, ToolRelay, Wiring, args_text, env_text},
 };
 
 use super::{
@@ -848,40 +848,20 @@ impl Actor {
         let mut tools_key = None;
         let mut servers_key = String::new();
         if let Some(relay) = &self.relay {
+            let wiring = Wiring { http_only: false, servers: true, brief: false };
+            let wired = relay.wire(&self.session, self.holder, &self.directory, wiring).await?;
+            tools_key = wired.tools_key().map(str::to_owned);
+            servers_key = wired.servers_key;
             // Kuvo Code's own tools, as the engine's models have them (for this thread alone).
-            if let Some(tools) = relay.agent_tools(&self.session, self.holder, false).await? {
+            if let Some(tools) = wired.tools {
                 let entry = match tools {
-                    AgentTools::Http {
-                        key,
-                        url,
-                        headers,
-                        timeout,
-                    } => {
-                        tools_key = Some(key);
+                    AgentTools::Http { url, headers, timeout, .. } => {
                         json!({ "url": url, "http_headers": headers.into_iter().map(|(name, value)| (name, json!(value))).collect::<Map<_, _>>(), "tool_timeout_sec": timeout.as_secs_f64().ceil() as u64 })
                     }
-                    AgentTools::Stdio {
-                        key,
-                        command,
-                        args,
-                        env,
-                        timeout,
-                    } => {
-                        tools_key = Some(key);
-                        let env: Map<String, Value> = env
-                            .into_iter()
-                            .map(|(name, value)| {
-                                (
-                                    name.to_string_lossy().into_owned(),
-                                    json!(value.to_string_lossy()),
-                                )
-                            })
-                            .collect();
-                        let args: Vec<String> = args
-                            .iter()
-                            .map(|arg| arg.to_string_lossy().into_owned())
-                            .collect();
-                        json!({ "command": command, "args": args, "env": env, "tool_timeout_sec": timeout.as_secs_f64().ceil() as u64 })
+                    AgentTools::Stdio { command, args, env, timeout, .. } => {
+                        let env: Map<String, Value> =
+                            env_text(env).into_iter().map(|(name, value)| (name, json!(value))).collect();
+                        json!({ "command": command, "args": args_text(&args), "env": env, "tool_timeout_sec": timeout.as_secs_f64().ceil() as u64 })
                     }
                 };
                 config.insert(
@@ -890,12 +870,7 @@ impl Actor {
                 );
             }
             // The computer's MCP servers, through the relay, which keeps their keys.
-            let found = relay.computer_servers(&self.directory).await;
-            servers_key = relay.servers_key(&self.session, &found).await;
-            for server in relay
-                .relayed_servers(&self.session, self.holder, &self.directory, &found, false)
-                .await?
-            {
+            for server in wired.servers {
                 config.insert(
                     format!("mcp_servers.{}", server.name),
                     json!({
