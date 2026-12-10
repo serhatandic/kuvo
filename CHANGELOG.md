@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Routine wake-ups and successful session reports that arrive close together go in one turn, rather than starting a turn each. Messages you send and failure notices do not wait for that gathering window.
+
 - Kuvo’s OpenCode servers listen only on the computer they run on. On startup Kuvo clears its interrupted OpenCode sign-in, transfer and compatibility-check servers, without touching OpenCode servers you started yourself.
 - Usage rings keep their colour through normal idle readings: each account is checked on its own 15-minute schedule, and a reading lasts up to 30 minutes unless its limit resets, its sign-in expires, its computer is away, or readings keep failing. A single timeout or rate-limit response no longer turns a current ring grey.
 

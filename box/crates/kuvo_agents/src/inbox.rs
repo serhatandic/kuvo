@@ -186,6 +186,33 @@ impl Input {
         self.other.get("compact").and_then(Value::as_bool) == Some(true)
     }
 
+    /// The box's routine delivery deadline. A selected or explicitly sent message no longer waits.
+    pub(crate) fn is_routine(&self) -> bool {
+        !self.send_now && self.start_state.is_none()
+            && self.metadata.as_ref().and_then(|m| m.get("kuvo"))
+                .is_some_and(|kuvo| kuvo["routineAt"].is_u64())
+    }
+
+    pub(crate) fn routine_deferred(&self) -> bool {
+        self.is_routine() && self.metadata.as_ref().and_then(|m| m.get("kuvo"))
+            .is_some_and(|kuvo| kuvo["routineDeferred"] == true)
+    }
+
+    pub(crate) fn routine_at(&self) -> Option<u64> {
+        if !self.is_routine() || self.routine_deferred() { return None; }
+        self.metadata.as_ref()?.get("kuvo")?.get("routineAt")?.as_u64()
+    }
+
+    pub(crate) fn routine_aliases(&self) -> impl Iterator<Item = &str> {
+        self.metadata.as_ref().and_then(|m| m.get("kuvo"))
+            .and_then(|m| m.get("routineAliases")).and_then(Value::as_array)
+            .into_iter().flatten().filter_map(Value::as_str)
+    }
+
+    pub(crate) fn acknowledges(&self, id: &str) -> bool {
+        self.id == id || self.routine_aliases().any(|alias| alias == id)
+    }
+
     /// Whether it's the box's news of sessions the conversation started (`kuvo.note.sessions`,
     /// those it's of): that waits behind every other message queued.
     pub fn is_session_news(&self) -> bool {

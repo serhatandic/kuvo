@@ -2173,3 +2173,72 @@ async fn an_idle_thread_opened_before_the_resident_can_offer_its_next_turn() {
     assert_eq!(began, [""], "{rows:?}");
     assert!(rows.iter().any(|row| row["type"] == "assistant"), "{rows:?}");
 }
+
+
+/// A batch's constituent IDs stay acknowledged after its one turn.
+#[tokio::test]
+async fn routine_news_due_together_goes_in_one_turn_and_user_messages_do_not_wait() {
+    let mut case = Case::new().await;
+    let session = case.create("ses_routine");
+    let mut events = case.runs.events();
+    let at = kuvo_store::now_ms_u64() + 45_000;
+    let mut news = Vec::new();
+    for (id, words, metadata) in [
+        ("msg_routine1", "First result", json!({"kuvo":{"routineAt":at,"wake":{"occurrence":"scheduled"}}})),
+        ("msg_routine2", "Second result", json!({"kuvo":{"routineAt":at+20_000,"wake":{"occurrence":"watch:changed"}}})),
+        ("msg_routine3", "Third result", json!({"kuvo":{"routineAt":at+25_000,"note":{"sessions":["ses_worker"]}}})),
+    ] {
+        let mut input = Input::new(id.into(), words.into(), vec![], Delivery::Queue);
+        input.metadata = metadata.as_object().cloned();
+        case.runs.prompt(session.clone(), input.clone(), None).await.unwrap();
+        news.push(input);
+    }
+    assert_eq!(case.inbox(&session).await.len(), 3);
+    assert!(case.runs().is_empty());
+    case.send(&session, "User message", Delivery::Queue).await;
+    // The wall clock is real; pause only once all the durable admissions have completed.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(events.recv().await.unwrap(), InboxEvent::Idle { session: id } if id == session) { break; }
+        }
+    }).await.unwrap();
+    assert_eq!(case.runs(), ["User message"]);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(46)).await;
+    tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(events.recv().await.unwrap(), InboxEvent::Idle { session: id } if id == session) { break; }
+        }
+    }).await.unwrap();
+    assert_eq!(case.runs(), ["User message", "First result\n\nSecond result\n\nThird result"]);
+    for input in news {
+        assert!(case.runs.confirm_prompt(session.clone(), input.id.clone()).await.unwrap());
+        case.runs.prompt(session.clone(), input, None).await.unwrap();
+    }
+    assert!(case.inbox(&session).await.is_empty());
+    assert_eq!(case.runs().len(), 2);
+}
+
+#[tokio::test]
+async fn known_watch_results_wait_without_a_turn_and_accompany_the_next_message() {
+    let mut case = Case::new().await;
+    let session = case.create("ses_known_watch");
+    let mut input = Input::new("msg_known_watch".into(), "Known watch result".into(), vec![], Delivery::Queue);
+    input.metadata = json!({"kuvo":{"routineAt":kuvo_store::now_ms_u64(),"routineDeferred":true,"wake":{"occurrence":"watch:known"}}}).as_object().cloned();
+    case.runs.prompt(session.clone(), input.clone(), None).await.unwrap();
+    assert!(case.runs().is_empty());
+    assert_eq!(case.inbox(&session).await.len(), 1);
+    case.restart().await;
+    let mut events = case.runs.events();
+    case.send(&session, "Continue", Delivery::Queue).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(events.recv().await.unwrap(), InboxEvent::Idle { session: id } if id == session) { break; }
+        }
+    }).await.unwrap();
+    assert_eq!(case.runs(), ["Continue\n\nKnown watch result"]);
+    assert!(case.runs.confirm_prompt(session.clone(), input.id.clone()).await.unwrap());
+    case.runs.prompt(session.clone(), input, None).await.unwrap();
+    assert!(case.inbox(&session).await.is_empty());
+}

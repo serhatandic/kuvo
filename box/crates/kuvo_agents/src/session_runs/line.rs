@@ -801,7 +801,7 @@ impl Service {
             Doing::Starting { id: starting, .. } => starting == &id,
             _ => false,
         };
-        if let Some(waiting) = line.iter().find(|waiting| waiting.id == id) {
+        if let Some(waiting) = line.iter().find(|waiting| waiting.acknowledges(&id)) {
             if input.card_answer.is_some()
                 && (waiting.text != input.text || waiting.card_answer != input.card_answer)
             {
@@ -829,11 +829,13 @@ impl Service {
         if state.closing {
             input.keep_for_next();
         }
+        let routine = input.is_routine();
         let conversation = state.conversation(session);
         let into = match &conversation.doing {
             Doing::Running(live)
                 if input.can_steer_now()
                     && !input.held
+                    && !routine
                     && input.delivery != Delivery::Queue
                     && live.turn.accepts_steers()
                     && live.turn.control().thread.takes_steers() =>
@@ -853,7 +855,7 @@ impl Service {
         input.delivery = if into.is_some()
             || input.held
             || (!nothing_runs && input.delivery == Delivery::Steer)
-            || (nothing_runs && (input.delivery != Delivery::Queue || line.is_empty()))
+            || (nothing_runs && (input.delivery != Delivery::Queue || line.iter().all(Input::is_routine)))
         {
             Delivery::Steer
         } else {
@@ -900,7 +902,11 @@ impl Service {
             session: session.to_owned(),
             input: Box::new(input.clone()),
         });
-        if input.send_now {
+        if routine {
+            if let Some(at) = input.routine_at() {
+                self.arm_routine(state, session, at);
+            }
+        } else if input.send_now {
             self.set_delivery(state, session, &id, Delivery::Steer, true, true, false).await?;
         } else if let Some(live) = into {
             self.steer_now(state, session, live, input);
@@ -1842,6 +1848,14 @@ impl Service {
         if state.closing {
             return Ok(());
         }
+        if input.is_routine() {
+            // The box releasing its queue is not a person's Send Now. A routine
+            // input still uses its own deadline (or rides a later prompt).
+            if let Some(at) = input.routine_at() {
+                self.arm_routine(state, session, at);
+            }
+            return Ok(());
+        }
         let conversation = state.conversation(session);
         if input.start_state.is_some() && !matches!(conversation.doing, Doing::Idle) {
             // A staged user row belongs to its own turn; never steer it into another
@@ -1977,7 +1991,7 @@ impl Service {
         let waiting = self
             .store
             .edit_line(session, move |line| {
-                let waiting = line.find(&wanted).is_some();
+                let waiting = line.inputs.iter().any(|input| input.acknowledges(&wanted));
                 // Written again (synced) before the box lets go of its copy.
                 (waiting, waiting)
             })
@@ -2033,6 +2047,7 @@ impl Service {
                     && !input.held
                     && input.steer_receipt.is_none()
                     && input.start_state.is_none()
+                    && !input.is_routine()
             }) {
                 if !state.conversation(session).handing.contains_key(&input.id) {
                     self.steer_now(state, session, live.clone(), input);
@@ -2248,6 +2263,22 @@ impl Service {
         }
     }
 
+    fn arm_routine(&self, state: &mut State, session: &str, at: u64) {
+        let conversation = state.conversation(session);
+        if conversation.routine_timer.is_some_and(|other| other <= at) { return; }
+        conversation.routine_timer = Some(at);
+        let commands = self.commands.clone();
+        let session = session.to_owned();
+        let delay = Duration::from_millis(at.saturating_sub(kuvo_store::now_ms_u64()));
+        let deadline = tokio::time::Instant::now() + delay;
+        tokio::spawn(async move {
+            tokio::time::sleep_until(deadline).await;
+            if let Some(commands) = commands.upgrade() {
+                let _ = commands.send(Command::RoutineDue { session, at }).await;
+            }
+        });
+    }
+
     /// Starts the first message you steered, now if nothing runs. (A turn
     /// under way decides at its end.)
     pub(super) async fn wake(&self, state: &mut State, session: &str) {
@@ -2294,6 +2325,11 @@ impl Service {
         // (One the box holds isn't started: it waits until it's steered.)
         let handing =
             |id: &str| conversation.handing.contains_key(id) || held.iter().any(|kept| kept == id);
+        let ready = conversation.routine_ready.max(kuvo_store::now_ms_u64());
+        let routine_due = line.iter().enumerate().filter(|(_, input)| !handing(&input.id)
+            && input.steer_receipt.is_none() && (!in_turn || input.delivery == Delivery::Steer)
+            && input.routine_at().is_some_and(|at| at <= ready))
+            .map(|(index, _)| index).next();
         let index = if conversation.continue_after_exit {
             // An uncertain handoff is settled before the next in line goes.
             if line
@@ -2304,21 +2340,31 @@ impl Service {
                 return;
             }
             conversation.continue_after_exit = false;
-            (!line.is_empty()).then_some(0)
+            line.iter().position(|input| !input.is_routine() && !handing(&input.id)).or(routine_due)
         } else {
             // (Where the box hands what's queued over in its order, only what's steered goes.)
-            next_in_line(&line, ended == Some(true), conversation.go, handing)
+            next_in_line(&line, ended == Some(true), conversation.go, |id| handing(id)
+                || line.iter().any(|input| input.id == id && input.is_routine()))
                 .filter(|at| !in_turn || line[*at].delivery == Delivery::Steer)
+                .or_else(|| (ended == Some(true) || conversation.go).then_some(routine_due).flatten())
         };
         // (With nothing to start but one being handed, Send Now waits for it.)
         if index.is_some() || conversation.handing.is_empty() {
             conversation.go = false;
         }
-        let Some(index) = index else { return };
-        let id = line[index].id.clone();
+        let Some(index) = index else {
+            if let Some(at) = line.iter().filter(|input| !handing(&input.id))
+                .filter_map(Input::routine_at).filter(|at| *at > ready).min()
+            {
+                self.arm_routine(state, session, at);
+            }
+            return;
+        };
+        let mut input = line[index].clone();
+        let id = input.id.clone();
         let Ok(sent) = self.store.has_message(session, &id).await else { return };
         if sent {
-            let staged = line[index].start_state == Some(StartState::Preparing);
+            let staged = input.start_state == Some(StartState::Preparing);
             let recorded = if staged {
                 match self.start_seen(session, &id).await {
                     Ok(seen) => seen,
@@ -2329,7 +2375,7 @@ impl Service {
             };
             if recorded {
                 // Already taken: retire its saved input without another send.
-                let row = line[index].row();
+                let row = input.row();
                 if matches!(self.leave_line(session, &id, row, None).await, Ok(true)) {
                     Box::pin(self.advance(state, session, ended)).await;
                 }
@@ -2353,17 +2399,53 @@ impl Service {
             }
             return;
         }
+        if !input.is_compaction() && input.card_answer.is_none() && input.synthetic.is_none() && input.start_state.is_none() {
+            // All currently admitted routine news shares the first one's window. News that
+            // carries a result already known to the agent instead rides its next prompt.
+            // The exact aggregate and its constituent IDs are committed before starting it.
+            let ids: Vec<String> = line.iter().filter(|other| other.id != input.id
+                && (other.routine_deferred() || input.is_routine() && other.is_routine())
+                && other.steer_receipt.is_none() && !handing(&other.id))
+                .map(|other| other.id.clone()).collect();
+            if !ids.is_empty() {
+                let selected = input.id.clone();
+                let merge_ids = ids.clone();
+                let merged = self.store.edit_line(session, move |line| {
+                    let Some(mut aggregate) = line.find(&selected).cloned() else { return (None, false) };
+                    let mut aliases = aggregate.routine_aliases().map(str::to_owned).collect::<Vec<_>>();
+                    for id in &merge_ids {
+                        if let Some(other) = line.take(id) {
+                            aggregate.text.push_str("\n\n");
+                            aggregate.text.push_str(&other.text);
+                            aliases.push(other.id.clone());
+                            aliases.extend(other.routine_aliases().map(str::to_owned));
+                        }
+                    }
+                    let metadata = aggregate.metadata.get_or_insert_with(Default::default);
+                    metadata.entry("kuvo".to_owned()).or_insert_with(|| serde_json::json!({}))
+                        ["routineAliases"] = serde_json::json!(aliases);
+                    aggregate.keep_for_next();
+                    aggregate.start_state = Some(StartState::Preparing);
+                    *line.find_mut(&selected).expect("selected input") = aggregate.clone();
+                    (Some(aggregate), true)
+                }).await;
+                let Ok(Some(Some(aggregate))) = merged else { return };
+                input = aggregate;
+                for id in ids {
+                    let _ = self.events.send(InboxEvent::Cancelled { session: session.to_owned(), id });
+                }
+            }
+        }
         // The preparation owns this input, but the saved line is its durable
         // handoff receipt until the writer records its message. An accepted
         // input selected here must also go on after a resident exits before
         // that row is written. Unselected (or explicitly held) inputs stay
         // waiting; compaction is not resumed across a resident exit.
-        let mut input = line[index].clone();
         let keep = !input.is_compaction() && input.keep_for_next();
         let durable_wake = input.metadata.as_ref().is_some_and(|metadata|
             metadata.get("kuvo").and_then(|kuvo| kuvo.pointer("/wake/occurrence")).is_some_and(Value::is_string)
         );
-        let prepare = (input.send_now || durable_wake) && input.start_state.is_none();
+        let prepare = (input.send_now || durable_wake || input.routine_at().is_some()) && input.start_state.is_none();
         if prepare {
             input.start_state = Some(StartState::Preparing);
         }
@@ -2614,7 +2696,10 @@ impl Service {
                     }
                 }
             }
-            if !line.iter().any(|input| input.held) {
+            if let Some(at) = line.iter().filter_map(Input::routine_at).min() {
+                self.arm_routine(state, &session, at);
+            }
+            if !line.iter().any(|input| input.held && !input.is_routine()) {
                 continue;
             }
             self.wake(state, &session).await;

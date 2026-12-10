@@ -232,6 +232,19 @@ impl Inbox {
         self.kind.as_deref() != Some("compaction")
     }
 
+    pub(crate) fn routine_deferred(&self) -> bool {
+        self.metadata().and_then(|m| m.pointer("/kuvo/routineDeferred")) == Some(&Value::Bool(true))
+    }
+
+    pub(crate) fn routine_aliases(&self) -> impl Iterator<Item = &str> {
+        self.metadata().and_then(|m| m.pointer("/kuvo/routineAliases"))
+            .and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str)
+    }
+
+    pub(crate) fn acknowledges(&self, id: &str) -> bool {
+        self.id == id || self.routine_aliases().any(|alias| alias == id)
+    }
+
     fn metadata(&self) -> Option<&Value> {
         self.payload.as_ref()?.metadata.as_ref()
     }
