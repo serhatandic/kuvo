@@ -97,6 +97,11 @@ fn labelled(words: &'static str, piece: impl IntoElement, cx: &App) -> AnyElemen
     div().flex().flex_col().flex_1().min_w_0().gap(space::S2).child(label(words, cx)).child(piece).into_any_element()
 }
 
+/// A piece at its own width, as in a row of a page (a column would stretch it).
+fn own(piece: impl IntoElement) -> AnyElement {
+    div().flex().child(piece).into_any_element()
+}
+
 fn row(children: Vec<AnyElement>) -> AnyElement {
     div().flex().items_start().gap(space::S5).children(children).into_any_element()
 }
@@ -163,14 +168,14 @@ fn segmented(cx: &App) -> impl IntoElement {
         .flex_col()
         .gap(space::S5)
         .child(row(vec![
-            labelled("Default", Segmented::new("in-seg-default").segments(words(1)), cx),
-            labelled("Small", Segmented::new("in-seg-small").small().segments(words(0)), cx),
+            labelled("Default", own(Segmented::new("in-seg-default").segments(words(1))), cx),
+            labelled("Small", own(Segmented::new("in-seg-small").small().segments(words(0))), cx),
             labelled(
                 "Icons only",
-                Segmented::new("in-seg-icons")
+                own(Segmented::new("in-seg-icons")
                     .small()
                     .segment(Segment::icon_only(IconName::Grid, "Grid").selected(true))
-                    .segment(Segment::icon_only(IconName::List, "List").on_click(|_, _, _| {})),
+                    .segment(Segment::icon_only(IconName::List, "List").on_click(|_, _, _| {}))),
                 cx,
             ),
         ]))
@@ -187,13 +192,13 @@ fn segmented(cx: &App) -> impl IntoElement {
             ),
             labelled(
                 "One off",
-                Segmented::new("in-seg-one-off")
+                own(Segmented::new("in-seg-one-off")
                     .segment(Segment::new("Ask").selected(true))
                     .segment(Segment::new("Auto").on_click(|_, _, _| {}))
-                    .segment(Segment::new("Full Access").disabled(true)),
+                    .segment(Segment::new("Full Access").disabled(true))),
                 cx,
             ),
-            labelled("All off", Segmented::new("in-seg-off").disabled(true).segments(words(2)), cx),
+            labelled("All off", own(Segmented::new("in-seg-off").disabled(true).segments(words(2))), cx),
         ]))
 }
 
@@ -245,14 +250,19 @@ fn pickers(f: &Fields, cx: &App) -> impl IntoElement {
         PickerItem::new("in-pick-build", "Build").leading_icon(IconName::Terminal).number(2).detail("4").on_click(|_, _, _| {}),
         PickerItem::new("in-pick-make", "Make “bu”").header("New").leading_icon(IconName::Plus).number(3).on_click(|_, _, _| {}),
     ];
+    let picker = |list: PickerList| own(list.w(px(300.)));
     div()
         .flex()
-        .items_start()
+        .flex_col()
         .gap(space::S5)
-        .child(labelled("Choices", PickerList::new("in-picker").search(SearchField::new("in-picker-search", &f.picker).bare()).items(items).highlighted(Some(1)), cx))
-        .child(labelled("Nothing matches", PickerList::new("in-picker-empty").items(Vec::new()).empty("Nothing matches."), cx))
-        .child(labelled("Reading", PickerList::new("in-picker-loading").loading("Reading labels…"), cx))
-        .child(labelled("Couldn’t read", PickerList::new("in-picker-failed").failed("Couldn’t read the labels: the Mini is offline."), cx))
+        .child(row(vec![
+            labelled("Choices", picker(PickerList::new("in-picker").search(SearchField::new("in-picker-search", &f.picker).bare()).items(items).highlighted(Some(1))), cx),
+            labelled("Nothing matches", picker(PickerList::new("in-picker-empty").items(Vec::new()).empty("Nothing matches.")), cx),
+        ]))
+        .child(row(vec![
+            labelled("Reading", picker(PickerList::new("in-picker-loading").loading("Reading labels…")), cx),
+            labelled("Couldn’t read", picker(PickerList::new("in-picker-failed").failed("Couldn’t read the labels: the Mini is offline.")), cx),
+        ]))
 }
 
 fn modal(f: &Fields, cx: &App) -> impl IntoElement {
