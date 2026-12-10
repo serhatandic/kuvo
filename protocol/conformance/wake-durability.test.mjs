@@ -54,6 +54,34 @@ test("an accepted occurrence whose old schedule returned after restart never fir
   assert.equal((await request(record, "GET", `kuvo/wakes/${session}`, undefined, headers)).json.wakes.length, 0);
 });
 
+test("routine wake-ups due together reach one turn and every occurrence survives replay", opts, async t => {
+  const {here, folder, heard} = await home(t, "wake-batch");
+  const due = Math.floor(Date.now() / 1000) - 5;
+  const first = path.join(folder, "wakes", due + "-First1");
+  const second = path.join(folder, "wakes", due + "-Second2");
+  write(first, "First batch result");
+  write(second, "Second batch result");
+  const child = here.start(undefined, { KUVO_TEST_ROUTINE_GATHER_MS: "1000" });
+  await child.ready();
+  await until(() => heard("First batch result") === 1 && heard("Second batch result") === 1
+    && !fs.existsSync(first) && !fs.existsSync(second), "The two accepted results did not arrive.", 20000);
+  const batch = here.agents.prompts().filter(prompt => prompt.includes("First batch result") || prompt.includes("Second batch result"));
+  assert.equal(batch.length, 1, `Both results should be in one turn: ${JSON.stringify(batch)}`);
+  await child.stop();
+
+  // The schedule receipts were not sealed at the moment the aggregate's turn arrived.
+  // Replaying either original ID must find the same accepted message, including the second ID.
+  for (const name of ["First1", "Second2"]) fs.rmSync(path.join(folder, ".occurrences", name), { force: true });
+  write(first, "First batch result");
+  write(second, "Second batch result");
+  write(path.join(folder, "wakes", (due + 1) + "-Next1"), "Next batch result");
+  await here.start(undefined, { KUVO_TEST_ROUTINE_GATHER_MS: "1000" }).ready();
+  await until(() => heard("Next batch result") === 1 && !fs.existsSync(first) && !fs.existsSync(second),
+    "The next result or replay receipts did not arrive.", 20000);
+  assert.equal(heard("First batch result"), 1);
+  assert.equal(heard("Second batch result"), 1);
+});
+
 test("an occurrence cancelled by its ID cannot be restored by a staged inbox replay", opts, async t => {
   const {here, session, folder, heard} = await home(t, "wake-cancel");
   const due = Math.floor(Date.now() / 1000) + 3600;

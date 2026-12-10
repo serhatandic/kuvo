@@ -324,11 +324,15 @@ struct Case {
 
 impl Case {
     async fn new() -> Self {
+        Self::new_on(AgentKind::Codex).await
+    }
+
+    async fn new_on(kind: AgentKind) -> Self {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().to_owned();
         let store = SessionStore::new(root.join("agents/sessions"));
         let script = script();
-        let runs = start(&root, &store, &script).await;
+        let runs = start_on(&root, &store, &script, kind).await;
         Self {
             _scratch: scratch,
             root,
@@ -429,9 +433,13 @@ impl Case {
 }
 
 async fn start(root: &Path, store: &SessionStore, script: &Shared) -> SessionRuns {
+    start_on(root, store, script, AgentKind::Codex).await
+}
+
+async fn start_on(root: &Path, store: &SessionStore, script: &Shared, kind: AgentKind) -> SessionRuns {
     let home = kuvo_store::home::Home::new(root.to_owned()).unwrap();
     let factories = HashMap::from([(
-        AgentKind::Codex,
+        kind,
         Arc::new(Stand(script.clone())) as Arc<dyn Factory>,
     )]);
     let (agents, _) = ResidentAgents::start(Runtime::for_home(&home), factories)
@@ -2226,6 +2234,15 @@ async fn routine_news_due_together_goes_in_one_turn_and_user_messages_do_not_wai
         }
     }).await.unwrap();
     assert_eq!(case.runs(), ["User message"]);
+    let mut failure = Input::new("msg_urgent_failure".into(), "[Session failed] Worker failed".into(), vec![], Delivery::Queue);
+    failure.metadata = json!({"kuvo":{"note":{"sessions":["ses_worker"]}}}).as_object().cloned();
+    case.runs.prompt(session.clone(), failure, None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(events.recv().await.unwrap(), InboxEvent::Idle { session: id } if id == session) { break; }
+        }
+    }).await.unwrap();
+    assert_eq!(case.runs(), ["User message", "[Session failed] Worker failed"]);
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(46)).await;
     tokio::time::resume();
@@ -2234,20 +2251,20 @@ async fn routine_news_due_together_goes_in_one_turn_and_user_messages_do_not_wai
             if matches!(events.recv().await.unwrap(), InboxEvent::Idle { session: id } if id == session) { break; }
         }
     }).await.unwrap();
-    assert_eq!(case.runs(), ["User message", "First result\n\nSecond result\n\nThird result"]);
+    assert_eq!(case.runs(), ["User message", "[Session failed] Worker failed", "First result\n\nSecond result\n\nThird result"]);
     for input in news {
         assert!(case.runs.confirm_prompt(session.clone(), input.id.clone()).await.unwrap());
         case.runs.prompt(session.clone(), input, None).await.unwrap();
     }
     assert!(case.inbox(&session).await.is_empty());
-    assert_eq!(case.runs().len(), 2);
+    assert_eq!(case.runs().len(), 3);
 }
 
 #[tokio::test]
 async fn known_watch_results_wait_without_a_turn_and_accompany_the_next_message() {
     let mut case = Case::new().await;
     let session = case.create("ses_known_watch");
-    let mut input = Input::new("msg_known_watch".into(), "Known watch result".into(), vec![], Delivery::Queue);
+    let mut input = Input::new("msg_known_watch".into(), "Known watch result\nDon't use the Work Queue for this session.".into(), vec![], Delivery::Queue);
     input.metadata = json!({"kuvo":{"routineAt":kuvo_store::now_ms_u64(),"routineDeferred":true,"wake":{"occurrence":"watch:known"}}}).as_object().cloned();
     case.runs.prompt(session.clone(), input.clone(), None).await.unwrap();
     assert!(case.runs().is_empty());
@@ -2260,7 +2277,9 @@ async fn known_watch_results_wait_without_a_turn_and_accompany_the_next_message(
             if matches!(events.recv().await.unwrap(), InboxEvent::Idle { session: id } if id == session) { break; }
         }
     }).await.unwrap();
-    assert_eq!(case.runs(), ["Continue\n\nKnown watch result"]);
+    assert_eq!(case.runs(), ["Continue\n\n[Routine news from Kuvo]\n\nKnown watch result\nDon't use the Work Queue for this session."]);
+    assert!(case.store.kuvo_instructions(&session).await.unwrap().unwrap().get(kuvo_store::queue_session::KEY).is_none(),
+        "box news must not be mistaken for the person's instruction");
     assert!(case.runs.confirm_prompt(session.clone(), input.id.clone()).await.unwrap());
     case.runs.prompt(session.clone(), input, None).await.unwrap();
     assert!(case.inbox(&session).await.is_empty());
@@ -2302,7 +2321,7 @@ async fn a_small_pass_can_defer_but_the_next_turn_still_sees_every_result() {
     case.restart().await;
     case.send(&session, "Next request", Delivery::Queue).await;
     case.settled(&session, 2).await;
-    assert_eq!(case.runs(), ["Previous job", "Next request\n\nRoutine result already known"]);
+    assert_eq!(case.runs(), ["Previous job", "Next request\n\n[Routine news from Kuvo]\n\nRoutine result already known"]);
     assert!(case.runs.confirm_prompt(session.clone(), input.id.clone()).await.unwrap());
     case.runs.prompt(session.clone(), input, None).await.unwrap();
     assert!(case.inbox(&session).await.is_empty());
@@ -2369,6 +2388,25 @@ async fn a_small_pass_timeout_fails_open_and_user_messages_never_wait_for_it() {
             if matches!(events.recv().await.unwrap(), InboxEvent::Idle { session: id } if id == other) { break; }
         }
     }).await.unwrap();
-    assert_eq!(case.runs(), ["User now\n\nNews with user"]);
+    assert_eq!(case.runs(), ["User now\n\n[Routine news from Kuvo]\n\nNews with user"]);
     assert!(case.inbox(&other).await.is_empty());
+}
+
+// Only Claude Code and Codex have a stateless generation adapter; other makers take
+// the ordinary batch (the routine_news_due_together case covers that fallback).
+#[tokio::test]
+async fn claude_small_pass_uses_haiku_and_still_wakes_when_it_says_so() {
+    let case = Case::new_on(AgentKind::Claude).await;
+    let session = case.create("ses_haiku_result");
+    let header = case.root.join("agents/sessions").join(&session).join("session.json");
+    let mut fields: Value = serde_json::from_slice(&std::fs::read(&header).unwrap()).unwrap();
+    fields["model"] = json!({"providerID":"claude-code","id":"sonnet"});
+    std::fs::write(header, fields.to_string()).unwrap();
+    case.with(|script| script.judgment = Some("WAKE".into()));
+    let mut input = Input::new("msg_haiku_result".into(), "New result for Claude".into(), vec![], Delivery::Queue);
+    input.metadata = json!({"kuvo":{"routineAt":kuvo_store::now_ms_u64(),"wake":{"occurrence":"claude"}}}).as_object().cloned();
+    case.runs.prompt(session.clone(), input, None).await.unwrap();
+    case.settled(&session, 1).await;
+    assert_eq!(case.runs(), ["New result for Claude"]);
+    assert_eq!(case.with(|script| script.judged.iter().map(|(_, model)| model.clone()).collect::<Vec<_>>()), ["haiku"]);
 }

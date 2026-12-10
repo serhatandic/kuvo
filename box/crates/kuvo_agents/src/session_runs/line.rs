@@ -27,6 +27,16 @@ const CHECK_STEERS: Duration = Duration::from_secs(1);
 /// native agent proves acceptance or refusal; only the latter may discard it.
 const STOPPED_ANSWER: &str = "askAnswerStopped";
 
+/// A person's Work Queue choice is read only from their own message, never from
+/// the routine news that accompanied it.
+const ROUTINE_NEWS: &str = "\n\n[Routine news from Kuvo]";
+
+fn before_routine_news(text: &str, original: Option<u64>) -> &str {
+    original.and_then(|len| usize::try_from(len).ok())
+        .filter(|&len| text.get(len..).is_some_and(|rest| rest.starts_with(ROUTINE_NEWS)))
+        .and_then(|len| text.get(..len)).unwrap_or(text)
+}
+
 fn stopped_answer(input: &Input) -> bool {
     input.card_answer.is_some() && input.other.get(STOPPED_ANSWER) == Some(&Value::Bool(true))
 }
@@ -1468,9 +1478,11 @@ impl Service {
     pub(super) async fn delivered(&self, session: &str, id: &str, mut row: Value) {
         if row["type"] == "user" {
             if row.pointer("/metadata/kuvo/note").is_none()
+                && row.pointer("/metadata/kuvo/wake").is_none()
                 && let Some(text) = row["text"].as_str()
             {
-                self.queue_choice(session, text).await;
+                let original = row.pointer("/metadata/kuvo/routineOriginalBytes").and_then(Value::as_u64);
+                self.queue_choice(session, before_routine_news(text, original)).await;
             }
             // (As a transcript read says it: the files it carries, each the box keeps with its
             // address, never kept in the row. One just sent keeps its parts.)
@@ -2269,7 +2281,9 @@ impl Service {
         conversation.routine_timer = Some(at);
         let commands = self.commands.clone();
         let session = session.to_owned();
-        let delay = Duration::from_millis(at.saturating_sub(kuvo_store::now_ms_u64()));
+        // A clock adjustment or an old/corrupt deadline must not hold work forever
+        // (or overflow Instant). Fail open after at most a minute.
+        let delay = Duration::from_millis(at.saturating_sub(kuvo_store::now_ms_u64()).min(60_000));
         let deadline = tokio::time::Instant::now() + delay;
         tokio::spawn(async move {
             tokio::time::sleep_until(deadline).await;
@@ -2399,7 +2413,8 @@ impl Service {
             }
             return;
         }
-        if input.is_routine() && !input.routine_approved() {
+        let routine_selected = input.is_routine();
+        if routine_selected && !input.routine_approved() {
             // Only idle, routine-only turns need the small pass. No conversation writer
             // or actor is held while the account answers; a user message can go immediately.
             if conversation.routine_judging.is_none() {
@@ -2424,6 +2439,10 @@ impl Service {
                 let merged = self.store.edit_line(session, move |line| {
                     let Some(mut aggregate) = line.find(&selected).cloned() else { return (None, false) };
                     let mut aliases = aggregate.routine_aliases().map(str::to_owned).collect::<Vec<_>>();
+                    let original = (!aggregate.is_routine()).then_some(aggregate.text.len());
+                    if original.is_some() {
+                        aggregate.text.push_str(ROUTINE_NEWS);
+                    }
                     for id in &merge_ids {
                         if let Some(other) = line.take(id) {
                             aggregate.text.push_str("\n\n");
@@ -2433,8 +2452,15 @@ impl Service {
                         }
                     }
                     let metadata = aggregate.metadata.get_or_insert_with(Default::default);
-                    metadata.entry("kuvo".to_owned()).or_insert_with(|| serde_json::json!({}))
-                        ["routineAliases"] = serde_json::json!(aliases);
+                    let kuvo = metadata.entry("kuvo".to_owned()).or_insert_with(|| serde_json::json!({}));
+                    if !kuvo.is_object() {
+                        let prior = std::mem::replace(kuvo, serde_json::json!({}));
+                        kuvo["routinePriorMetadata"] = prior;
+                    }
+                    kuvo["routineAliases"] = serde_json::json!(aliases);
+                    if let Some(original) = original {
+                        kuvo["routineOriginalBytes"] = serde_json::json!(original);
+                    }
                     aggregate.keep_for_next();
                     aggregate.start_state = Some(StartState::Preparing);
                     *line.find_mut(&selected).expect("selected input") = aggregate.clone();
@@ -2485,6 +2511,9 @@ impl Service {
                 }
             }
         }
+        if routine_selected {
+            state.conversation(session).routine_ready = 0;
+        }
         self.start_from_line(state, session, input).await;
     }
 
@@ -2505,10 +2534,10 @@ impl Service {
                 .start_compaction(state, session, folder, header.into_fields(), input)
                 .await;
         }
-        if input.synthetic.is_none()
-            && !input.metadata.as_ref().is_some_and(|metadata| metadata.get("kuvo").is_some_and(|kuvo| kuvo.get("note").is_some()))
-        {
-            self.queue_choice(session, &input.text).await;
+        let kuvo = input.metadata.as_ref().and_then(|metadata| metadata.get("kuvo"));
+        if input.synthetic.is_none() && !kuvo.is_some_and(|kuvo| kuvo.get("note").is_some() || kuvo.get("wake").is_some()) {
+            let original = kuvo.and_then(|kuvo| kuvo["routineOriginalBytes"].as_u64());
+            self.queue_choice(session, before_routine_news(&input.text, original)).await;
         }
         let note = input.row_details();
         let fields = header.into_fields();
