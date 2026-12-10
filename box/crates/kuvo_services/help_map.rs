@@ -1042,8 +1042,6 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         let by_area = self.source.ends_with("/area.rs") && self.function == "name";
         let by_market = self.source.ends_with("/marketplace.rs") && self.function == "label";
         let by_panel = self.source.ends_with("/panel/mod.rs") && self.function == "named";
-        let by_description =
-            self.source.ends_with("/settings/pages.rs") && self.function == "description";
         for arm in &node.arms {
             let previous = self.section.clone();
             if by_section {
@@ -1061,31 +1059,6 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
                     if !(by_market && name_of(&arm.pat).as_deref() == Some("Apps")) {
                         self.emit(label, "page", arm.body.span());
                     }
-                }
-            }
-            if by_description
-                && let Some(variant) = name_of(&arm.pat)
-                && let Some(id) = self.nav.section_id.get(&variant)
-                && let Expr::Tuple(tuple) = &*arm.body
-                && let Some(title) = tuple.elems.first().and_then(lit)
-            {
-                let path = self.nav.settings(id, false);
-                let keywords = tuple
-                    .elems
-                    .iter()
-                    .nth(4)
-                    .map(|a| array(a).into_iter().filter_map(lit).collect())
-                    .unwrap_or_default();
-                let platforms = self.platforms.clone();
-                if !self.nav.elsewhere.contains(id) {
-                    self.emit_at(
-                        path,
-                        title,
-                        "section",
-                        arm.body.span(),
-                        &platforms,
-                        keywords,
-                    );
                 }
             }
             self.with_attrs(&arm.attrs, |this| this.visit_expr(&arm.body));
@@ -1232,6 +1205,18 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         visit::visit_local(self, node);
     }
     fn visit_expr_struct(&mut self, node: &'ast syn::ExprStruct) {
+        // A section as the box lists it: its title, found by its words, where it's drawn.
+        if self.source == format!("{PAGES}/sections.rs") && node.path.is_ident("Described") {
+            let field = |name: &str| node.fields.iter().find(|f| matches!(&f.member, syn::Member::Named(n) if n == name)).map(|f| &f.expr);
+            if let (Some(id), Some(title)) = (field("id").and_then(lit), field("title").and_then(lit))
+                && !self.nav.elsewhere.contains(&id)
+            {
+                let keywords = field("keywords").map(|k| array(k).into_iter().filter_map(lit).collect()).unwrap_or_default();
+                let platforms = self.platforms.clone();
+                self.emit_at(self.nav.settings(&id, false), title, "section", node.span(), &platforms, keywords);
+            }
+            return;
+        }
         for field in &node.fields {
             if let syn::Member::Named(name) = &field.member
                 && (matches!(name.to_string().as_str(), "label" | "title")
