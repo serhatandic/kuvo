@@ -541,7 +541,7 @@ async fn changed(
     let page = ctx.read(section).await;
     let row = find_row(&page, &id).ok_or_else(|| missing("That isn't on this page now."))?;
     let action = action_id.as_deref().and_then(|id| find_action(row, id));
-    if revision(row, action) != &given["was"] {
+    if !still_as_read(row, action_id.as_deref(), &given["was"]) {
         return Err(stale(page));
     }
     let changed = if action_id.is_some() {
@@ -904,7 +904,7 @@ pub fn register(
                     .ok_or_else(|| missing("That has no form to check."))?;
                 if given
                     .get("was")
-                    .is_some_and(|was| was != revision(row, Some(action)))
+                    .is_some_and(|was| !still_as_read(row, action["id"].as_str(), was))
                 {
                     return Err(worded(&ctx, stale(page)).await);
                 }
