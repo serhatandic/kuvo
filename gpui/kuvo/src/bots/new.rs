@@ -179,25 +179,12 @@ impl BotsView {
     }
 
     fn new_name_field(&self, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
         div()
             .flex()
             .flex_col()
             .gap(space::S1_5)
             .child(label("Name", cx))
-            .child(
-                div()
-                    .debug_selector(|| "new-name-field".into())
-                    .min_h(px(38.))
-                    .px(space::S3)
-                    .flex()
-                    .items_center()
-                    .rounded(radius::NAV)
-                    .bg(c.surface)
-                    .border_1()
-                    .border_color(c.border_strong)
-                    .child(div().flex_1().min_w_0().child(self.new_name.clone())),
-            )
+            .child(kuvo_ui::TextInput::new(&self.new_name).selector("new-name-field"))
             .into_any_element()
     }
 
@@ -238,17 +225,7 @@ impl BotsView {
                             )
                     })),
             )
-            .child(
-                div()
-                    .debug_selector(|| "new-job-field".into())
-                    .px(space::S3)
-                    .py(space::S2)
-                    .rounded(radius::NAV)
-                    .bg(c.surface)
-                    .border_1()
-                    .border_color(c.border_strong)
-                    .child(self.new_job.clone()),
-            )
+            .child(kuvo_ui::TextInput::new(&self.new_job).selector("new-job-field").multi_line(3))
             .into_any_element()
     }
 

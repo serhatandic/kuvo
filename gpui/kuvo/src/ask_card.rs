@@ -161,7 +161,7 @@ impl Focusable for AskCard {
 
 impl AskCard {
     pub fn new(client: BoxClient, session: String, cx: &mut Context<Self>) -> AskCard {
-        let words = cx.new(|cx| TextField::new(cx).within("your answer").bare().submits_on_enter(true));
+        let words = cx.new(|cx| TextField::new(cx).within("your answer").in_frame().submits_on_enter(true));
         let subscription = cx.subscribe(&words, |this: &mut AskCard, _, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Submit(_) => this.submit_words(cx),
             TextFieldEvent::Cancel => {
@@ -657,19 +657,10 @@ impl AskCard {
                 let placeholder = choice.placeholder.clone().unwrap_or_default();
                 self.words.update(cx, |field, _| field.set_placeholder(placeholder));
                 choices.push(
-                    div()
-                        .debug_selector(|| "ask-instead".into())
-                        .flex()
-                        .items_center()
-                        .gap(space::S2)
-                        .px(space::S2)
-                        .py(space::S1_5)
-                        .rounded(radius::NAV)
-                        .border_1()
-                        .border_color(c.border_strong)
-                        .child(keycap((at + 1).to_string().into(), c.border_strong, c.text_muted))
-                        .child(div().flex_1().child(self.words.clone()))
-                        .child(Button::new("ask-instead-send", "Send").size(ButtonSize::Small).accent().disabled(self.words.read(cx).text().trim().is_empty()).on_click(cx.listener(|this, _, _, cx| this.submit_words(cx))))
+                    kuvo_ui::TextInput::new(&self.words)
+                        .selector("ask-instead")
+                        .leading(keycap((at + 1).to_string().into(), c.border_strong, c.text_muted))
+                        .trailing(Button::new("ask-instead-send", "Send").size(ButtonSize::Small).accent().disabled(self.words.read(cx).text().trim().is_empty()).on_click(cx.listener(|this, _, _, cx| this.submit_words(cx))))
                         .into_any_element(),
                 );
                 continue;
@@ -757,7 +748,7 @@ impl AskCard {
         if asked.custom {
             let placeholder = if asked.options.is_empty() { "Write your answer" } else { "Or write your own response" };
             self.words.update(cx, |field, _| field.set_placeholder(placeholder));
-            parts.push(div().debug_selector(|| "ask-words".into()).px(space::S2).py(space::S1_5).rounded(radius::NAV).border_1().border_color(c.border_strong).child(self.words.clone()).into_any_element());
+            parts.push(kuvo_ui::TextInput::new(&self.words).selector("ask-words").into_any_element());
         }
         let last = self.question + 1 >= question.questions.len();
         let can_go = self.can_go(cx);

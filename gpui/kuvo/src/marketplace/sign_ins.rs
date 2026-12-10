@@ -884,7 +884,7 @@ impl MarketplaceView {
         let Some(item) = self.sheet_item() else { return };
         let name = item.title.clone();
         let field = cx.new(|cx| {
-            let mut field = TextField::new(cx).bare().submits_on_enter(true);
+            let mut field = TextField::new(cx).in_frame().submits_on_enter(true);
             field.set_text(name, cx);
             field
         });

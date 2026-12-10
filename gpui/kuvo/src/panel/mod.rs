@@ -205,7 +205,7 @@ impl EventEmitter<PanelEvent> for SidePanel {}
 impl SidePanel {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> SidePanel {
         let words = if client.advertises(kuvo_box::browser_view::PANEL_TABS) { "Search the web or type an address" } else { "Search files" };
-        let search = cx.new(|cx| TextField::new(cx).bare().placeholder(words));
+        let search = cx.new(|cx| TextField::new(cx).in_frame().placeholder(words));
         let watch = cx.subscribe(&search, |this: &mut SidePanel, _, event, cx| this.searched(event, cx));
         let mut panel = SidePanel {
             client,

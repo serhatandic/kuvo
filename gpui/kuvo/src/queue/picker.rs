@@ -13,7 +13,6 @@ use kuvo_box::areas::Look;
 use kuvo_box::work_queue::ItemChange;
 use kuvo_ui::{
     ActiveTheme, Icon, IconName, StyledType, TextFieldEvent, TypeSize,
-    small::spinner,
     theme::{APCA_BODY, APCA_FAINT, ensure_minimum_contrast, radius, space},
 };
 
@@ -582,19 +581,7 @@ impl QueueView {
             .flex()
             .flex_col()
             .popover_surface(cx)
-            .child(
-                div()
-                    .debug_selector(|| "picker-line".into())
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .h(px(38.))
-                    .px(space::S3)
-                    .border_b_1()
-                    .border_color(c.border)
-                    .child(div().flex_1().min_w_0().child(self.picker_field.clone()))
-                    .children(picker.making.then(|| spinner("picker-making", kuvo_ui::IconSize::Nav, c.text_muted))),
-            )
+            .child(kuvo_ui::SearchField::new("picker-line", &self.picker_field).bare().busy(picker.making))
             .child(
                 div()
                     .relative()

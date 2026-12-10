@@ -306,7 +306,7 @@ pub struct MarketplaceView {
 
 impl MarketplaceView {
     pub fn new(client: BoxClient, live: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextField::new(cx).bare().submits_on_enter(true).placeholder("Search"));
+        let search = cx.new(|cx| TextField::new(cx).in_frame().submits_on_enter(true).placeholder("Search"));
         cx.subscribe_in(&search, window, |this, field, event: &TextFieldEvent, window, cx| match event {
             TextFieldEvent::Changed => {
                 let words = field.read(cx).text().to_owned();
@@ -802,7 +802,7 @@ impl MarketplaceView {
         let (min, max) = if field.mono { (6, 14) } else { (3, 5) };
         let value = field.value.clone().unwrap_or_default();
         cx.new(|cx| {
-            let mut text = TextField::new(cx).bare().placeholder(placeholder);
+            let mut text = TextField::new(cx).in_frame().placeholder(placeholder);
             if lines {
                 text = text.multi_line(min, max);
             }
@@ -849,8 +849,8 @@ impl MarketplaceView {
 
     /// Add Integration: one field for a link or a command.
     pub fn open_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| TextField::new(cx).bare().submits_on_enter(true).placeholder("https://… or npx …"));
-        let name = cx.new(|cx| TextField::new(cx).bare().submits_on_enter(true));
+        let input = cx.new(|cx| TextField::new(cx).in_frame().submits_on_enter(true).placeholder("https://… or npx …"));
+        let name = cx.new(|cx| TextField::new(cx).in_frame().submits_on_enter(true));
         let typed = cx.subscribe_in(&input, window, |this, _, event: &TextFieldEvent, window, cx| match event {
             TextFieldEvent::Changed => {
                 if let Some(Sheet::Add(sheet)) = &mut this.sheet {
@@ -1020,8 +1020,8 @@ impl MarketplaceView {
     fn add_pair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Sheet::Add(sheet)) = &self.sheet else { return };
         let (key, value) = if sheet.kind() == Some("local") { ("API_KEY", "{env:API_KEY}") } else { ("Authorization", "Bearer {env:API_KEY}") };
-        let key = cx.new(|cx| TextField::new(cx).bare().placeholder(key));
-        let value = cx.new(|cx| TextField::new(cx).bare().placeholder(value));
+        let key = cx.new(|cx| TextField::new(cx).in_frame().placeholder(key));
+        let value = cx.new(|cx| TextField::new(cx).in_frame().placeholder(value));
         if let Some(Sheet::Add(sheet)) = &mut self.sheet {
             sheet.pairs.push((key.clone(), value));
         }
@@ -1076,7 +1076,7 @@ impl MarketplaceView {
     }
 
     fn open_app_on(&mut self, id: &str, then: Option<Box<Sheet>>, focus: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let callback = cx.new(|cx| TextField::new(cx).bare().placeholder("http://localhost:…"));
+        let callback = cx.new(|cx| TextField::new(cx).in_frame().placeholder("http://localhost:…"));
         // (A new sheet starts at its top.)
         self.sheet_scroll.set_offset(gpui::point(px(0.), px(0.)));
         let checklist = sign_ins::Checklist { reveal: std::rc::Rc::new(std::cell::Cell::new(focus.is_some())), ..Default::default() };
@@ -1321,7 +1321,7 @@ impl MarketplaceView {
     // ---- Agents ----
 
     fn open_agent(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let name = cx.new(|cx| TextField::new(cx).bare());
+        let name = cx.new(|cx| TextField::new(cx).in_frame());
         self.sheet = Some(Sheet::Agent(AgentSheet {
             id: id.to_owned(),
             details: Reading::NotYet,
@@ -1813,23 +1813,8 @@ impl MarketplaceView {
             .collect()
     }
 
-    fn search_box(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let c = cx.theme().colors.clone();
-        div()
-            .debug_selector(|| "market-search".into())
-            .flex_1()
-            .min_w_0()
-            .h(px(34.))
-            .px(space::S3)
-            .rounded(radius::NAV)
-            .bg(c.element)
-            .border_1()
-            .border_color(c.border)
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .child(Icon::new(IconName::Search).size(IconSize::Nav).color(c.text_faint))
-            .child(div().flex_1().min_w_0().child(self.search.clone()))
+    fn search_box(&self, _cx: &mut Context<Self>) -> gpui::Div {
+        div().flex_1().min_w_0().child(kuvo_ui::SearchField::new("market-search", &self.search).filled())
     }
 
     /// The page's top where the box lists each area as one: its title and line with its buttons on
@@ -2349,21 +2334,9 @@ impl MarketplaceView {
         div().text_ui(TypeSize::Caption).medium().text_color(cx.theme().colors.text_muted).child(words).into_any_element()
     }
 
-    fn input(&self, key: String, field: &Entity<TextField>, mono: bool, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        div()
-            .debug_selector(move || key.clone())
-            .min_h(px(34.))
-            .px(space::S3)
-            .py(px(7.))
-            .rounded(radius::NAV)
-            .bg(c.surface)
-            .border_1()
-            .border_color(c.border_strong)
-            .text_ui(TypeSize::Small)
-            .when(mono, |d| d.font_family(MONO_FONT))
-            .child(field.clone())
-            .into_any_element()
+    fn input(&self, key: String, field: &Entity<TextField>, mono: bool, _cx: &mut Context<Self>) -> AnyElement {
+        let input = kuvo_ui::TextInput::new(field).selector(key);
+        if mono { input.mono() } else { input }.into_any_element()
     }
 
     fn form_field(&self, field: &FormField, text: &Entity<TextField>, cx: &mut Context<Self>) -> AnyElement {

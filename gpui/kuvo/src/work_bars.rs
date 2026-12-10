@@ -1074,7 +1074,7 @@ impl ActivityCard {
         let wake_source = source.clone();
         let wakes::Source { client, session, live, .. } = source;
         let sections = cx.new(|cx| Sections::new(nearest, live, cx));
-        let finished_search = cx.new(|cx| TextField::new(cx).bare().placeholder("Filter finished sessions…"));
+        let finished_search = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Filter finished sessions…"));
         let finished_search_sub = cx.subscribe(&finished_search, |this: &mut ActivityCard, _, event: &TextFieldEvent, cx| {
             if let TextFieldEvent::Changed = event {
                 this.finished_limit = FINISHED_PAGE_SIZE;
@@ -2246,21 +2246,7 @@ impl ActivityCard {
                     .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child("Finished sessions"))
                     .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(all_recent.len().to_string())),
             )
-            .child(
-                div()
-                    .debug_selector(|| "activity-finished-search".into())
-                    .h(px(30.))
-                    .px(space::S2)
-                    .rounded(radius::NAV)
-                    .bg(c.sunken)
-                    .border_1()
-                    .border_color(c.border)
-                    .flex()
-                    .items_center()
-                    .gap(space::S1_5)
-                    .child(Icon::new(IconName::Search).size(IconSize::XSmall).color(c.text_faint))
-                    .child(div().flex_1().min_w_0().child(self.finished_search.clone())),
-            )
+            .child(kuvo_ui::SearchField::new("activity-finished-search", &self.finished_search).filled().dense())
             .child(div().px(space::S1).child(filter))
             .child(
                 div()

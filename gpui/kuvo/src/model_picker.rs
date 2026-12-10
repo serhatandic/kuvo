@@ -557,14 +557,14 @@ impl ModelPicker {
     /// A picker of what `catalog` offers, `current` marked (and its provider's list shown first),
     /// your stars as the box said them (`None`: it keeps none), kept through `client`.
     pub fn new(catalog: Arc<Catalog>, starred: Option<Vec<Starred>>, current: Option<ModelRef>, client: Option<BoxClient>, on_pick: OnPick, window: &mut Window, cx: &mut Context<Self>) -> ModelPicker {
-        let field = cx.new(|cx| TextField::new(cx).bare().placeholder("Search models…"));
+        let field = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Search models…"));
         let subscription = cx.subscribe_in(&field, window, |this: &mut ModelPicker, field, event: &TextFieldEvent, window, cx| {
             if let TextFieldEvent::Changed = event {
                 let query = field.read(cx).text().to_owned();
                 this.search(query, window, cx);
             }
         });
-        let account_filter = cx.new(|cx| TextField::new(cx).bare().placeholder("Filter accounts…"));
+        let account_filter = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Filter accounts…"));
         let filter_subscription = cx.subscribe_in(&account_filter, window, |this: &mut ModelPicker, field, event: &TextFieldEvent, _, cx| {
             if let TextFieldEvent::Changed = event {
                 this.account_query = field.read(cx).text().to_owned();
@@ -1652,19 +1652,7 @@ impl ModelPicker {
                 .popover_surface(cx)
                 .occlude()
                 .when(filter, |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S1_5)
-                            .h(scaled(px(28.)))
-                            .px(space::S2)
-                            .mb(px(3.))
-                            .border_b_1()
-                            .border_color(c.border)
-                            .child(Icon::new(IconName::Search).size(IconSize::XSmall).color(c.text_faint))
-                            .child(div().flex_1().min_w_0().child(self.account_filter.clone())),
-                    )
+                    d.child(div().mb(px(3.)).child(kuvo_ui::SearchField::new("model-account-filter", &self.account_filter).bare().dense()))
                 })
                 .child(div().id("model-account-rows").flex().flex_col().max_h(scaled(px(ACCOUNT_ROW * visible as f32))).overflow_y_scroll().children(rows).children(empty))
                 .into_any_element(),
@@ -1950,17 +1938,8 @@ impl Render for ModelPicker {
                 .into_any_element()
         };
         let searching = !self.query.trim().is_empty();
-        let search = div()
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .h(px(44.))
-            .mx(space::S3)
-            .border_b_1()
-            // (Blue while it's searching every provider's, as the app's.)
-            .border_color(if searching { c.accent } else { c.border })
-            .child(Icon::new(IconName::Search).size(IconSize::Nav).color(c.text_faint))
-            .child(div().flex_1().min_w_0().child(self.field.clone()));
+        // (The line in the accent while it's searching every provider's.)
+        let search = kuvo_ui::SearchField::new("model-picker-search", &self.field).bare().accented(searching);
         let middle = div()
             .flex()
             .flex_col()

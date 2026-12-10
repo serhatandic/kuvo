@@ -21,7 +21,7 @@ use kuvo_ui::{
     button::{Button, ButtonSize},
     menu::{Menu, MenuEntry, PopoverMenu},
     small::{Switch, spinner},
-    theme::{MONO_FONT, radius, space},
+    theme::{radius, space},
 };
 use serde_json::{Map, Value, json};
 
@@ -244,7 +244,7 @@ impl FormSheet {
     #[allow(clippy::too_many_arguments)]
     fn text_field_set(&mut self, placeholder: String, multi: bool, masked: bool, mono: bool, text: String, disabled: bool, cx: &mut Context<Self>) -> Entity<TextField> {
         let entity = cx.new(|cx| {
-            let mut field = TextField::new(cx).bare().tab_stop().placeholder(placeholder);
+            let mut field = TextField::new(cx).in_frame().tab_stop().placeholder(placeholder);
             if mono {
                 field = field.mono();
             }
@@ -772,23 +772,10 @@ pub(crate) fn tab_moves_focus(event: &KeyDownEvent, window: &mut Window, cx: &mu
     true
 }
 
-fn framed(selector: String, field: Entity<TextField>, multi: bool, mono: bool, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    div()
-        .debug_selector(move || selector)
-        .w_full()
-        .min_h(px(if multi { 56. } else { 32. }))
-        .px(space::S3)
-        .when(multi, |d| d.py(space::S2))
-        .flex()
-        .when(!multi, |d| d.items_center())
-        .rounded(radius::NAV)
-        .border_1()
-        .border_color(c.border_strong)
-        .bg(c.card)
-        .when(mono, |d| d.font_family(MONO_FONT))
-        .child(div().flex_1().min_w_0().child(field))
-        .into_any_element()
+fn framed(selector: String, field: Entity<TextField>, multi: bool, mono: bool, _cx: &App) -> AnyElement {
+    let input = kuvo_ui::TextInput::new(&field).selector(selector);
+    let input = if multi { input.multi_line(2) } else { input };
+    if mono { input.mono() } else { input }.into_any_element()
 }
 
 impl Render for FormSheet {

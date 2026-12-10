@@ -43,22 +43,7 @@ pub(super) fn render(panel: &SidePanel, computer: &BoxClient, place: Option<&Pla
     let theme = cx.theme().clone();
     let c = &theme.colors;
     let (tile_fill, tile_hover, tile_edge) = (c.element, c.selected, c.border);
-    let search = div()
-        .id("new-tab-search")
-        .debug_selector(|| "new-tab-search".into())
-        .w_full()
-        .h(px(44.))
-        .px(space::S3)
-        .rounded(radius::POPOVER)
-        .bg(c.card)
-        .border_1()
-        .border_color(c.border_strong)
-        .shadow(theme.card_shadow())
-        .flex()
-        .items_center()
-        .gap(space::S2)
-        .child(Icon::new(IconName::Search).size(IconSize::Nav).color(c.text_faint))
-        .child(div().flex_1().min_w_0().child(panel.search.clone()));
+    let search = kuvo_ui::SearchField::new("new-tab-search", &panel.search);
 
     let tiles = tiles(panel, computer, place);
     // A true grid: two equal columns, the same gap across and down, and a lone tile on the last

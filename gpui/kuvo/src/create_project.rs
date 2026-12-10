@@ -69,7 +69,7 @@ impl Focusable for CreateProject {
 
 impl CreateProject {
     pub fn new(home: BoxClient, live: bool, computers: Vec<RunsOnComputer>, cx: &mut Context<Self>) -> Self {
-        let name = cx.new(|cx| TextField::new(cx).within("Create Project").placeholder("Project name").bare());
+        let name = cx.new(|cx| TextField::new(cx).within("Create Project").placeholder("Project name").in_frame());
         let name_events = cx.subscribe(&name, |this: &mut Self, _, event: &TextFieldEvent, cx| {
             match event {
                 TextFieldEvent::Submit(_) => this.create(cx),
@@ -503,19 +503,7 @@ impl Render for CreateProject {
                     .child(div().text_ui(TypeSize::Title).medium().text_color(c.text).child("Create project"))
                     .child(Button::icon_only("create-project-close", IconName::Close, "Close").ghost().size(ButtonSize::Small).on_click(cx.listener(|_, _, _, cx| cx.emit(CreateProjectEvent::Cancelled)))),
             )
-            .child(
-                div()
-                    .debug_selector(|| "create-project-name".into())
-                    .flex()
-                    .items_center()
-                    .h(px(40.))
-                    .rounded(radius::NAV)
-                    .border_1()
-                    .border_color(c.border_strong)
-                    .bg(c.surface)
-                    .child(div().flex().flex_none().items_center().justify_center().w(px(40.)).h_full().border_r_1().border_color(c.border).child(Icon::new(IconName::Folder).size(IconSize::Nav).color(c.icon)))
-                    .child(div().flex_1().min_w_0().px(space::S3).child(self.name.clone())),
-            )
+            .child(kuvo_ui::TextInput::new(&self.name).selector("create-project-name").icon(IconName::Folder, cx))
             .child(
                 div()
                     .flex()

@@ -31,7 +31,7 @@ use crate::{
     notice::{Notice, Tone},
     small::spinner,
     text_field::TextField,
-    theme::{ActiveTheme, MONO_FONT, StyledType, TypeSize, radius, space},
+    theme::{ActiveTheme, MONO_FONT, StyledType, TypeSize, radius, scaled, space},
 };
 
 /// What the frame shows of its field.
@@ -99,6 +99,7 @@ pub struct TextInput {
     tight_end: bool,
     error_shown: bool,
     leaves_on_press_outside: bool,
+    invalid: bool,
 }
 
 impl TextInput {
@@ -117,6 +118,7 @@ impl TextInput {
             tight_end: false,
             error_shown: true,
             leaves_on_press_outside: false,
+            invalid: false,
         }
     }
 
@@ -182,6 +184,12 @@ impl TextInput {
         self
     }
 
+    /// Its edge red, for something wrong its asker says elsewhere (two passwords that differ).
+    pub fn invalid(mut self, invalid: bool) -> Self {
+        self.invalid = invalid;
+        self
+    }
+
     /// A press anywhere outside it takes the focus away (a setting saved when it's left).
     pub fn leaves_on_press_outside(mut self) -> Self {
         self.leaves_on_press_outside = true;
@@ -198,15 +206,16 @@ impl TextInput {
 impl RenderOnce for TextInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = cx.theme().colors.clone();
-        let state = FrameState::of(&self.field, window, cx);
+        let mut state = FrameState::of(&self.field, window, cx);
+        state.error |= self.invalid;
         let error = self.field.read(cx).error().cloned().filter(|_| self.error_shown);
         let focus: FocusHandle = self.field.focus_handle(cx);
         let multi = self.multi_line;
         let line = TypeSize::Body.line_height();
         let min_height = self.min_height.unwrap_or(match multi {
-            // (Its lines, and 12 px above and below them: 56 px for two.)
-            Some(lines) => line * lines as f32 + space::S3 * 2.,
-            None => FIELD_HEIGHT,
+            // (Its lines, and 8 px above and below them: 56 px for two.)
+            Some(lines) => line * lines as f32 + space::S2 * 2.,
+            None => scaled(FIELD_HEIGHT),
         });
         let selector = self.selector;
         let framed = frame_look(div(), state, cx)
@@ -267,7 +276,7 @@ pub enum SearchStyle {
     Framed,
     /// No frame, a line under it: the top of a popover, a picker or a panel (36 px).
     Bare,
-    /// Filled with the element's tint, no edge: atop a sidebar's list (30 px).
+    /// Filled with the element's tint, a quiet edge: atop a sidebar's or a page's list (30 px).
     Filled,
 }
 
@@ -282,12 +291,14 @@ pub struct SearchField {
     trailing: Vec<AnyElement>,
     busy: bool,
     width: Option<Pixels>,
+    dense: bool,
+    accented: bool,
 }
 
 impl SearchField {
     /// A search found by tests as `id` (its clear button as `{id}-clear`).
     pub fn new(id: impl Into<SharedString>, field: &Entity<TextField>) -> Self {
-        Self { id: id.into(), field: field.clone(), style: SearchStyle::Framed, on_clear: None, trailing: Vec::new(), busy: false, width: None }
+        Self { id: id.into(), field: field.clone(), style: SearchStyle::Framed, on_clear: None, trailing: Vec::new(), busy: false, width: None, dense: false, accented: false }
     }
 
     /// At the top of a popover, a picker or a panel: no frame, a line under it.
@@ -296,7 +307,7 @@ impl SearchField {
         self
     }
 
-    /// Atop a sidebar's list: filled, no edge.
+    /// Atop a sidebar's or a page's list: filled, a quiet edge.
     pub fn filled(mut self) -> Self {
         self.style = SearchStyle::Filled;
         self
@@ -327,6 +338,19 @@ impl SearchField {
 
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// Smaller, in a small popover or a narrow panel: 28 px, its mark smaller.
+    pub fn dense(mut self) -> Self {
+        self.dense = true;
+        self
+    }
+
+    /// Bare: its line in the accent, for a search that now reaches further than what's shown
+    /// (every provider's models rather than one's).
+    pub fn accented(mut self, accented: bool) -> Self {
+        self.accented = accented;
         self
     }
 }
@@ -371,6 +395,7 @@ impl RenderOnce for SearchField {
                 let focus = self.field.focus_handle(cx);
                 let _ = window;
                 let bare = self.style == SearchStyle::Bare;
+                let dense = self.dense;
                 div()
                     .id(gpui::ElementId::Name(id.clone()))
                     .debug_selector(move || id.to_string())
@@ -381,11 +406,16 @@ impl RenderOnce for SearchField {
                         Some(width) => d.w(width),
                         None => d.w_full(),
                     })
-                    .when(bare, |d| d.gap(space::S2).h(px(36.)).pl(space::S3).pr(space::S2).border_b_1().border_color(c.border))
-                    .when(!bare, |d| d.gap(space::S1_5).h(px(30.)).pl(space::S2).pr(space::S1).rounded(radius::NAV).bg(c.element))
+                    .when(bare, |d| d.gap(space::S2).pl(if dense { space::S2 } else { space::S3 }).pr(space::S2).border_b_1().border_color(if self.accented { c.accent } else { c.border }))
+                    .when(!bare, |d| d.gap(space::S1_5).pl(space::S2).pr(space::S1).rounded(radius::NAV).bg(c.element).border_1().border_color(c.border))
+                    .h(scaled(px(match (bare, dense) {
+                        (_, true) => 28.,
+                        (true, false) => 36.,
+                        (false, false) => 30.,
+                    })))
                     .cursor_text()
                     .on_click(move |_, window, cx| window.focus(&focus, cx))
-                    .child(Icon::new(IconName::Search).size(IconSize::Nav).color(c.text_faint))
+                    .child(Icon::new(IconName::Search).size(if dense { IconSize::XSmall } else { IconSize::Nav }).color(c.text_faint))
                     .child(div().flex_1().min_w_0().child(self.field))
                     .children(end)
                     .children(self.trailing)

@@ -188,7 +188,7 @@ impl VaultSheet {
 
     fn field(&mut self, placeholder: &str, masked: bool, cx: &mut Context<Self>) -> Entity<TextField> {
         let entity = cx.new(|cx| {
-            let field = TextField::new(cx).bare().tab_stop().placeholder(placeholder.to_owned());
+            let field = TextField::new(cx).in_frame().tab_stop().placeholder(placeholder.to_owned());
             // (Its dots, and what's shown, as the key field's.)
             if masked { field.masked().mono() } else { field }
         });
@@ -681,21 +681,8 @@ impl VaultSheet {
             .into_any_element()
     }
 
-    fn password_frame(id: String, field: Entity<TextField>, warning: bool, cx: &App) -> AnyElement {
-        let c = &cx.theme().colors;
-        div()
-            .debug_selector(move || id)
-            .w_full()
-            .h(px(32.))
-            .px(space::S3)
-            .flex()
-            .items_center()
-            .rounded(radius::NAV)
-            .border_1()
-            .border_color(if warning { c.danger } else { c.border_strong })
-            .bg(c.card)
-            .child(div().flex_1().min_w_0().child(field))
-            .into_any_element()
+    fn password_frame(id: String, field: Entity<TextField>, warning: bool, _cx: &App) -> AnyElement {
+        kuvo_ui::TextInput::new(&field).selector(id).invalid(warning).into_any_element()
     }
 
     /// A password field with the eye beside it, as the key field has it.
@@ -804,7 +791,7 @@ impl VaultSheet {
                 });
                 let ask_first = picking.ask_first;
                 let mut body = vec![
-                    div().debug_selector(|| "vault-import-search".into()).h(px(32.)).px(space::S3).flex().items_center().gap(space::S2).rounded(radius::NAV).border_1().border_color(c.border_strong).bg(c.card).child(Icon::new(IconName::Search).size(IconSize::Nav).color(c.text_faint)).child(div().flex_1().min_w_0().child(picking.search.clone())).into_any_element(),
+                    kuvo_ui::SearchField::new("vault-import-search", &picking.search).into_any_element(),
                     div().rounded(radius::POPOVER).border_1().border_color(c.border).bg(c.card).overflow_hidden().child(rows).into_any_element(),
                     div().flex().items_center().gap(space::S2)
                         .child(div().text_ui(TypeSize::Body).text_color(c.text).child("Who can use them"))
