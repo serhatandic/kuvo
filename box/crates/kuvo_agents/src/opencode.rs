@@ -145,7 +145,7 @@ impl Server {
         // nothing here uses it.)
         let taken = server.clone();
         tokio::spawn(async move {
-            taken.running().await;
+            taken.recover().await;
             let weak = taken.downgrade();
             drop(taken);
             while let Some(server) = weak.upgrade() {

@@ -1128,7 +1128,7 @@ pub async fn prepare_computer_opencode(home: &Path) -> io::Result<(String, store
         store::prepare_checked(&root, "opencode", &found.executable, found.npm_package.as_deref(), &stamp)
     }).await??;
     if !probed {
-        if let Err(error) = opencode::probe_api(&staged.executable, &folder).await {
+        if let Err(error) = opencode::probe_api(&staged.executable, &version, home).await {
             files::write_atomic(&failed, &serde_json::to_vec(&api_stamp)?)?;
             return Err(error);
         }

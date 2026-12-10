@@ -433,7 +433,7 @@ fn opencode_record_holds(program_dir: &Path, version_dir: &Path) -> bool {
         start_identity: String,
         native_executable: Option<PathBuf>,
     }
-    ["opencode", "opencode-sign-ins", "opencode-migration-private", "opencode-migration-native"].iter().any(|folder| {
+    ["opencode", "opencode-sign-ins", "opencode-probe", "opencode-migration-private", "opencode-migration-native"].iter().any(|folder| {
         let Some(record) = fs::read(agents.join(folder).join("server.json")).ok()
             .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok()) else { return false; };
         record.native_executable.as_ref().is_some_and(|path| path.starts_with(version_dir))
