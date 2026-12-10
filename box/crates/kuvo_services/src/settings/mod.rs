@@ -9,6 +9,7 @@ mod computer;
 mod kit;
 mod mcp;
 mod mcp_sign_in;
+mod model_settings;
 mod new_sessions;
 mod pages;
 mod permissions;
@@ -18,6 +19,7 @@ mod search;
 mod sizes;
 mod skills;
 mod storage;
+mod tabs;
 mod vault;
 mod worktrees;
 
@@ -40,7 +42,7 @@ use kit::*;
 
 /// The resident serves the pages, the vault's forms. Your Servers'
 /// sign-ins are its flows (`settings.flows`, advertised with the box's routes).
-pub const FEATURES: &[&str] = &["settings", "settings.vault", "claude-code", "remove-kuvo"];
+pub const FEATURES: &[&str] = &["settings", "settings.tabs", "settings.vault", "claude-code", "remove-kuvo"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -61,10 +63,13 @@ enum Section {
     Mcp,
     Skills,
     Advanced,
+    Accounts,
+    Models,
+    Usage,
 }
 
 impl Section {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 20] = [
         Self::Clock,
         Self::Instructions,
         Self::Activity,
@@ -82,6 +87,9 @@ impl Section {
         Self::Mcp,
         Self::Skills,
         Self::Advanced,
+        Self::Accounts,
+        Self::Models,
+        Self::Usage,
     ];
 
     fn id(self) -> &'static str {
@@ -103,6 +111,9 @@ impl Section {
             Self::Mcp => "mcp",
             Self::Skills => "skills",
             Self::Advanced => "advanced",
+            Self::Accounts => "accounts",
+            Self::Models => "models",
+            Self::Usage => "usage",
         }
     }
 
@@ -111,7 +122,8 @@ impl Section {
     fn tab(self) -> Option<&'static str> {
         Some(match self {
             Self::Computer => "overview",
-            Self::NewSessions | Self::Conversations | Self::Agents => "agents",
+            Self::NewSessions | Self::Conversations | Self::Agents | Self::Models => "agents",
+            Self::Accounts | Self::Usage => "accounts",
             Self::Permissions => "permissions",
             Self::Git | Self::Worktrees => "projects",
             Self::Browser => "browser",
@@ -154,7 +166,7 @@ struct Settings {
     /// Removing Kuvo from this computer, where it was asked (`removal.rs`).
     removal: removal::Standing,
     /// Your computers' integration tokens as last heard, for the Vault (#5638).
-    integration_tokens: std::sync::Mutex<Option<Value>>,
+    integration_tokens: std::sync::Mutex<vault::IntegrationTokens>,
 }
 
 impl Settings {
@@ -168,7 +180,9 @@ impl Settings {
             Section::Activity => vec![],
             Section::Git => vec![],
             Section::Permissions => vec!["box/approval.json"],
-            Section::Advanced => vec![],
+            Section::Advanced | Section::Accounts => vec![],
+            Section::Models => vec![kuvo_store::new_sessions::FILE, "run/engine.json"],
+            Section::Usage => vec![],
             Section::NewSessions => vec![kuvo_store::new_sessions::FILE, "run/engine.json"],
             Section::Agents => vec!["run/engine.json", kuvo_store::subagents::FILE],
             Section::Browser => vec!["browser/settings.json", "browser/keeps-agent-tabs"],
@@ -215,6 +229,7 @@ impl Settings {
             Section::Git
                 | Section::Permissions
                 | Section::NewSessions
+                | Section::Models
                 | Section::Agents
                 | Section::Worktrees
                 | Section::Mcp
@@ -222,7 +237,7 @@ impl Settings {
         ) {
             files.push(self.config_file.clone());
         }
-        if section == Section::Activity {
+        if matches!(section, Section::Activity | Section::Usage) {
             // (The activity card's switches, kept here where this computer has no setup.)
             files.push(self.usage.file().to_owned());
         }
@@ -303,6 +318,9 @@ struct Context {
     /// Read for a search (`search.rs`): Storage starts no measuring and lists no sessions, and the
     /// Vault reads no activity.
     searching: bool,
+    /// Bound each independent read for a whole-tab answer.
+    tab_read: bool,
+    whole_tab: bool,
 }
 
 impl Context {
@@ -331,10 +349,23 @@ impl Context {
             vault_client: Default::default(),
             quiet: false,
             searching: false,
+            tab_read: false,
+            whole_tab: false,
         }
     }
 
     async fn ask(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        if self.tab_read && method == Method::GET {
+            let mut ctx = self.clone();
+            ctx.cancel = self.cancel.child_token();
+            let _cancel = ctx.cancel.clone().drop_guard();
+            return tokio::time::timeout(Duration::from_millis(1250), ctx.ask_inner(method,path,body)).await
+                .unwrap_or_else(|_| Err(refused(StatusCode::GATEWAY_TIMEOUT, "This part took too long to answer. Try again.")));
+        }
+        self.ask_inner(method,path,body).await
+    }
+
+    async fn ask_inner(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         let receipt = method == Method::PATCH && path == "kuvo/config";
         let request = DispatchRequest {
             method,
@@ -606,6 +637,15 @@ async fn changed(
         Some(page) => page,
         None => ctx.read(section).await,
     };
+    // Installation can lead into a sign-in, but only when the newly read row offers it.
+    if section == Section::Accounts && action_id.as_deref() == Some("install") {
+        let next = find_row(&page, &id).and_then(|row| row["actions"].as_array()).and_then(|actions| {
+            actions.iter().find(|action| action["id"] == "signIn" && action["accountAction"].is_object())
+        }).and_then(|action| action["id"].as_str()).map(str::to_owned);
+        if let Some(action) = next {
+            page["nextAction"] = json!({"row":id,"action":action});
+        }
+    }
     let receipts = ctx.receipts.lock().expect("receipts");
     if !receipts.is_empty() {
         page["configChanges"] = json!(*receipts);
@@ -751,6 +791,7 @@ pub fn register(
             }
         },
     );
+    tabs::register(routes, settings.clone());
     let state = settings.clone();
     routes.register::<get_kuvo_settings::Spec, _, _>(Access::Any, move |call| {
         let ctx = Context::new(state.clone(), &call);
@@ -764,6 +805,7 @@ pub fn register(
             Ok(typed(sections))
         }
     });
+    // COMPAT (2026-12-10): pre-tab clients read and follow individual sections.
     let state = settings.clone();
     routes.register::<get_kuvo_settings_section::Spec, _, _>(Access::Any, move |call| {
         let ctx = Context::new(state.clone(), &call);
@@ -772,7 +814,7 @@ pub fn register(
             // (Asked to look again, as a model choice opens: the lists are read anew first.)
             let query = call.request.path.split_once('?').map_or("", |(_, query)| query);
             let refresh = form_urlencoded::parse(query.as_bytes()).any(|(key, value)| key == "refresh-models" && value == "1");
-            if refresh && matches!(section, Section::Agents) {
+            if refresh && matches!(section, Section::Agents | Section::Models) {
                 ctx.settings.engine.refresh_settings_models(true).await;
             }
             Ok(typed(ctx.read(section).await))
@@ -786,10 +828,10 @@ pub fn register(
             let mut changed = ctx.settings.changed.subscribe();
             let mut files = FileSet::new(ctx.settings.watches.clone());
             let mut peer = matches!(section, Section::Archived | Section::Computer | Section::Vault).then(|| ctx.settings.peers.clone());
-            let mut setup = matches!(section, Section::Clock | Section::Instructions | Section::Activity | Section::Archived | Section::Computer | Section::Mcp).then(|| ctx.settings.setup.clone());
+            let mut setup = matches!(section, Section::Clock | Section::Instructions | Section::Activity | Section::Usage | Section::Archived | Section::Computer | Section::Mcp).then(|| ctx.settings.setup.clone());
             let mut sessions = matches!(section, Section::Archived | Section::Worktrees).then(|| ctx.settings.sessions.clone());
             let mut engine = matches!(section, Section::Agents | Section::Computer | Section::Worktrees | Section::Mcp).then(|| ctx.settings.engine.states());
-            let mut agent = matches!(section, Section::Agents | Section::NewSessions).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
+            let mut agent = matches!(section, Section::Accounts | Section::Models | Section::Agents | Section::NewSessions).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
             let mut vault = matches!(section, Section::Vault | Section::Mcp).then(|| ctx.settings.vault.changes());
             let mut asks = (section == Section::Vault).then(|| ctx.settings.vault.session_waiting());
             let mut sizes = (section == Section::Storage).then(|| ctx.settings.measurement.changes());

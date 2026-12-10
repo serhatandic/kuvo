@@ -6,8 +6,12 @@ use std::path::{Path, PathBuf};
 const TITLE: &str = "Worktrees";
 
 async fn read_inner(ctx: &Context) -> Result<Value, Refusal> {
-    let config = ctx.ask(Method::GET, "kuvo/config", None).await?;
-    let work = ctx.ask(Method::GET, "kuvo/work/settings", None).await?;
+    let (config, work, listed) = tokio::join!(
+        ctx.ask(Method::GET, "kuvo/config", None),
+        ctx.ask(Method::GET, "kuvo/work/settings", None),
+        ctx.ask(Method::GET, "kuvo/worktrees", None)
+    );
+    let (config, work, listed) = (config?, work?, listed?);
     for name in ["box/work.json", "box/worktrees.json", "box/projects.json"] {
         if let Some(problem) =
             crate::config::read_settings_file(&ctx.settings.home.join(name)).problem()
@@ -28,7 +32,7 @@ async fn read_inner(ctx: &Context) -> Result<Value, Refusal> {
     let where_ = ctx
         .ask(Method::GET, &format!("kuvo/worktrees/where{query}"), None)
         .await?;
-    let listed = ctx.ask(Method::GET, "kuvo/worktrees", None).await?;
+
     let default = where_["default"].as_str().unwrap_or_default();
     let folder = chosen.and_then(Value::as_str).unwrap_or_default();
     let mut rows = vec![

@@ -219,6 +219,7 @@ struct Inner {
     temporary: PathBuf,
     /// Each program's version and the newest, as last known, by program.
     maintained: Plain<HashMap<String, Maintenance>>,
+    deferred: Plain<HashMap<String, std::time::Instant>>,
     // Automatic attempts are at most once per observed version per day (including failures).
     automatic_attempts: Plain<HashMap<String, (String, std::time::Instant)>>,
     opencode_staged: Plain<Option<FileStamp>>,
@@ -279,6 +280,7 @@ impl AccountRows {
             updates,
             home,
             maintained: Plain::default(),
+            deferred: Plain::default(),
             automatic_attempts: Plain::default(),
             opencode_staged: Plain::default(),
             seen: Plain::default(),
@@ -525,7 +527,31 @@ impl AccountRows {
         // (A removed agent is one row, its own, to add back: accounts you added wait with it.)
         let removed = self.0.agents.removed();
         let listed = roster.all().iter().filter(|entry| entry.account.id == "default" || !removed.has(entry.account.kind));
-        futures_util::future::join_all(listed.map(|entry| self.row(entry, fresh))).await
+        futures_util::future::join_all(listed.map(|entry| self.row(entry, fresh, false))).await
+    }
+
+    /// Settings reads ordinary account facts while program maintenance fills in later.
+    pub async fn list_deferred(&self) -> Vec<Value> {
+        let roster = self.0.agents.roster();
+        let removed = self.0.agents.removed();
+        let listed = roster.all().iter().filter(|entry| entry.account.id == "default" || !removed.has(entry.account.kind));
+        futures_util::future::join_all(listed.map(|entry| self.row(entry, false, true))).await
+    }
+
+    fn maintained_later(&self, entry: &Entry) -> Option<Maintenance> {
+        if entry.account.kind != AgentKind::OpenCode { entry.agent.program()?; }
+        let program = entry.account.kind.name();
+        let mut pending = lock(&self.0.deferred);
+        if pending.get(program).is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
+            pending.insert(program.to_owned(), std::time::Instant::now());
+            let (rows, entry) = (self.clone(), entry.clone());
+            tokio::spawn(async move {
+                if rows.read_program(&entry, false, true).await.is_some_and(|(_, changed)| changed) {
+                    tell(rows.feed(), &rows.0.agents, entry.account.kind.name());
+                }
+            });
+        }
+        lock(&self.0.maintained).get(program).cloned()
     }
 
     /// Help reads only already-observed account state. No program version
@@ -570,14 +596,22 @@ impl AccountRows {
     pub async fn one(&self, provider: &Provider) -> Option<Value> {
         let roster = self.0.agents.roster();
         let entry = roster.find(provider)?;
-        Some(self.row(entry, true).await)
+        Some(self.row(entry, true, false).await)
     }
 
-    async fn row(&self, entry: &Entry, fresh: bool) -> Value {
+    async fn row(&self, entry: &Entry, fresh: bool, defer_versions: bool) -> Value {
         // (One removed here isn't read for its version or update.)
         let removed = self.0.agents.removed().has(entry.account.kind);
-        let (account, maintained) = tokio::join!(entry.status(fresh), async {
-            if removed { None } else { self.maintained_soon(entry, fresh).await }
+        let (account, maintained) = tokio::join!(async {
+            if !defer_versions { return entry.status(fresh).await; }
+            let entry = entry.clone();
+            let task = tokio::spawn(async move { entry.status(false).await });
+            match tokio::time::timeout(Duration::from_millis(850), task).await {
+                Ok(Ok(answer)) => answer,
+                _ => Err(CheckFailure::TimedOut),
+            }
+        }, async {
+            if removed { None } else if defer_versions { self.maintained_later(entry) } else { self.maintained_soon(entry, fresh).await }
         });
         let mut account = Account::from(account);
         let kind = entry.account.kind;
@@ -591,7 +625,7 @@ impl AccountRows {
             account.message = maintained.as_ref().and_then(|value| value.compatibility.clone())
                 .or_else(|| crate::opencode::retained_sign_ins(&self.0.home).then(||
                     "Some old OpenCode sign-ins were kept safely. Sign in again where needed.".into()));
-            account.unchecked = account.installed && maintained.is_none();
+            account.unchecked = account.installed && maintained.is_none() && !defer_versions;
         }
         // Who's signed in, as last said (one not said yet, or not now, is no other account).
         let label = {
@@ -614,7 +648,7 @@ impl AccountRows {
             .as_ref()
             .and_then(|value| value.command.as_ref())
             .is_some();
-        let lists_every_model = !facts.lists_when_listed || entry.lists_every_model().await;
+        let lists_every_model = !facts.lists_when_listed || if defer_versions { tokio::time::timeout(Duration::from_millis(50), entry.lists_every_model()).await.unwrap_or(false) } else { entry.lists_every_model().await };
         let connections = if account.signed_in && kind != AgentKind::OpenCode {
             let message = match (&label, account.unchecked) {
                 (Some(label), _) => format!("Signed in as {label}"),
@@ -655,6 +689,8 @@ impl AccountRows {
                 "signOutShared": facts.signs_out && facts.sign_out_shared,
                 "signOutStops": facts.signs_out && facts.sign_out_stops,
                 "version": maintained.as_ref().and_then(|value| value.installed.clone()),
+                "versionChecked": (defer_versions && facts.program).then_some(maintained.is_some()),
+                "settingsDeferred": defer_versions.then_some(true),
                 "latestVersion": own.then(|| maintained.as_ref().and_then(|value| value.latest.clone())).flatten(),
                 "outdated": outdated,
                 "compatibility": maintained.as_ref().and_then(|value| value.compatibility.clone()),
