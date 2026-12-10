@@ -229,7 +229,8 @@ fn earlier_messages_go_above_without_moving_what_youre_reading(cx: &mut TestAppC
     let after = bounds(cx, &format!("entry-{first}")).expect("still shows");
     // (GPUI's list keeps its place by an item, and the rows put above aren't measured yet, so what
     // was under the way back moves up by that row's height.)
-    let way_back = px(64.);
+    // (The way back is a compact loading line, 24 px, in its entry's padding.)
+    let way_back = px(72.);
     assert!(after.top() <= before.top() && after.top() >= before.top() - way_back, "{before:?} → {after:?}");
     let (entries, items) = view.read_with(cx, |view, _| (view.entries().to_vec(), view.list().item_count()));
     assert_eq!(entries.len(), items);

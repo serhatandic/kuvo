@@ -438,23 +438,8 @@ impl FilesView {
         let pill = cx.theme().colors.element;
         match found {
             Load::Loading => div().p(space::S3).child(kuvo_ui::small::LoadingLabel::new("files-finding", "Finding…").compact()).into_any_element(),
-            Load::Failed(why) => div()
-                .debug_selector(|| "files-find-failed".into())
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .p(space::S3)
-                .text_ui(TypeSize::Caption)
-                .child(div().flex_1().min_w_0().text_color(c.text_muted).child(format!("Couldn’t search: {why}")))
-                .child(Button::new("files-find-again", "Try Again").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.find(cx))))
-                .into_any_element(),
-            Load::Ready(found) if found.files.is_empty() => div()
-                .debug_selector(|| "files-found-none".into())
-                .p(space::S3)
-                .text_ui(TypeSize::Caption)
-                .text_color(c.text_faint)
-                .child(format!("No files match “{query}”."))
-                .into_any_element(),
+            Load::Failed(why) => div().p(space::S1).child(kuvo_ui::CouldntLoad::new("files-find-failed", format!("Couldn’t search: {why}")).on_retry(cx.listener(|this, _, _, cx| this.find(cx))).dense()).into_any_element(),
+            Load::Ready(found) if found.files.is_empty() => div().p(space::S1).child(kuvo_ui::Empty::new("files-found-none", format!("No files match “{query}”.")).dense()).into_any_element(),
             Load::Ready(found) => div()
                 .id("files-found")
                 .debug_selector(|| "files-found".into())

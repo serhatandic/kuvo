@@ -2400,35 +2400,17 @@ impl ConversationView {
     }
 
     /// The top row, while there are earlier messages: they're read as it comes into view.
-    fn earlier_row(&self, cx_view: &Entity<ConversationView>, cx: &App) -> AnyElement {
-        let c = &cx.theme().colors;
+    fn earlier_row(&self, cx_view: &Entity<ConversationView>, _cx: &App) -> AnyElement {
         if let Some(error) = &self.earlier_failed {
             let view = cx_view.clone();
-            return div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(space::S2)
-                .text_ui(TypeSize::Caption)
-                .text_color(c.text_muted)
-                .child(SharedString::from(format!("Earlier messages couldn’t be read. {error}")))
-                .child(Button::new("earlier-again", "Try Again").size(ButtonSize::Small).on_click(move |_, _, cx| {
-                    view.update(cx, |this, cx| this.try_earlier_again(cx));
-                }))
+            return kuvo_ui::CouldntLoad::new("earlier-failed", "Earlier messages couldn’t be read.")
+                .then(error.clone())
+                .on_retry(move |_, _, cx| view.update(cx, |this, cx| this.try_earlier_again(cx)))
                 .into_any_element();
         }
         // Asked once for each way back, as the row first shows.
         self.ask_earlier();
-        div()
-            .flex()
-            .justify_center()
-            .items_center()
-            .gap(space::S1_5)
-            .text_ui(TypeSize::Caption)
-            .text_color(c.text_faint)
-            .child(spinner("earlier", IconSize::Nav, c.text_faint))
-            .child("Loading earlier messages…")
-            .into_any_element()
+        kuvo_ui::LoadingLabel::new("earlier", "Loading earlier messages…").compact().into_any_element()
     }
 }
 

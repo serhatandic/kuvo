@@ -1739,6 +1739,7 @@ impl MarketplaceView {
             (Reading::Failed(why), _) => (self.section.label().to_owned(), why.clone(), true),
             _ => (self.section.label().to_owned(), "Loading…".to_owned(), false),
         };
+        let stale = failed || self.unanswered();
         let filters = self.area().map(|area| area.filters.clone()).unwrap_or_default();
         let actions = self.area().map(|area| area.actions.clone()).unwrap_or_default();
         let ready = self.area().is_some();
@@ -1754,7 +1755,9 @@ impl MarketplaceView {
                     .flex_col()
                     .gap(space::S1)
                     .child(div().debug_selector(|| "market-title".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
-                    .child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(line)),
+                    // (One that couldn't be read, or that the main computer didn't answer for,
+                    // says so in the bar under it, with Try Again.)
+                    .when(!stale, |d| d.child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(line.clone()))),
             )
             .when(!filters.is_empty(), |d| d.child(self.filters(filters, cx)));
         let search = self.search_box(cx);
@@ -1764,7 +1767,7 @@ impl MarketplaceView {
             .flex_col()
             .gap(space::S4)
             .child(top)
-            .when(failed || self.unanswered(), |d| d.child(div().flex().child(Button::new("market-try-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.read_now(cx))))))
+            .when(stale, |d| d.child(kuvo_ui::CouldntLoad::new("market-stale", line).on_retry(cx.listener(|this, _, _, cx| this.read_now(cx))).bar()))
             .when(ready, |d| d.child(div().flex().items_center().gap(space::S2).child(search).children(buttons)))
             .into_any_element()
     }
@@ -1837,6 +1840,7 @@ impl MarketplaceView {
             (Reading::Failed(why), _) => (self.section_label(self.section).to_owned(), why.clone(), true),
             _ => (self.section_label(self.section).to_owned(), "Loading…".to_owned(), false),
         };
+        let stale = failed || self.unanswered();
         let area = self.area().cloned();
         let buttons = area.as_ref().map(|area| self.action_buttons(area.actions.clone(), cx)).unwrap_or_default();
         let top = div()
@@ -1851,7 +1855,9 @@ impl MarketplaceView {
                     .flex_col()
                     .gap(space::S1)
                     .child(div().debug_selector(|| "market-title".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
-                    .child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(line)),
+                    // (One that couldn't be read, or that the main computer didn't answer for,
+                    // says so in the bar under it, with Try Again.)
+                    .when(!stale, |d| d.child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(line.clone()))),
             )
             .child(div().flex_none().flex().items_center().gap(space::S2).children(buttons));
         let search = self.search_box(cx);
@@ -1860,7 +1866,7 @@ impl MarketplaceView {
             .flex_col()
             .gap(space::S3)
             .child(top)
-            .when(failed || self.unanswered(), |d| d.child(div().flex().child(Button::new("market-try-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.read_now(cx))))))
+            .when(stale, |d| d.child(kuvo_ui::CouldntLoad::new("market-stale", line).on_retry(cx.listener(|this, _, _, cx| this.read_now(cx))).bar()))
             .when_some(area, |d, area| d.child(search).child(self.chips(&area, cx)))
             .into_any_element()
     }
@@ -2154,13 +2160,13 @@ impl MarketplaceView {
             // One list, narrowed by the chips over it: what's shown, and the way back to all.
             let line = (self.category.is_some() || self.added || self.missing).then(|| self.filtered_line(&area, cx));
             let list = if area.items.is_empty() {
-                div().debug_selector(|| "market-empty".into()).py(space::S6).text_ui(TypeSize::Small).text_color(c.text_muted).child(area.empty.clone()).into_any_element()
+                kuvo_ui::Empty::new("market-empty", area.empty.clone()).into_any_element()
             } else {
                 self.rows(section, &area.items, &switch_title, cx)
             };
             out.push(div().flex().flex_col().gap(space::S2).children(line).child(list).into_any_element());
         } else if area.items.is_empty() {
-            out.push(div().debug_selector(|| "market-empty".into()).py(space::S6).text_ui(TypeSize::Small).text_color(c.text_muted).child(area.empty.clone()).into_any_element());
+            out.push(kuvo_ui::Empty::new("market-empty", area.empty.clone()).into_any_element());
         } else if let Some(category) = self.category.clone() {
             let body = self.rows(section, &area.items, &switch_title, cx);
             out.push(self.group(category, None, false, body, cx));
@@ -2722,7 +2728,7 @@ impl MarketplaceView {
         let mut buttons = vec![self.cancel(cx)];
         let mut left = Vec::new();
         match (&details, &failed) {
-            (_, Some(why)) => body.push(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(why.clone()).into_any_element()),
+            (_, Some(why)) => body.push(kuvo_ui::CouldntLoad::new("market-sheet-failed", why.clone()).into_any_element()),
             (None, _) => body.push(self.waiting("Loading…", cx)),
             (Some(details), _) => {
                 if let Some(status) = &details.item.status {
@@ -2824,7 +2830,7 @@ impl MarketplaceView {
             Ok(details) => details,
             Err(why) => {
                 body.push(match why {
-                    Some(why) => div().text_ui(TypeSize::Small).text_color(c.text_muted).child(why).into_any_element(),
+                    Some(why) => kuvo_ui::CouldntLoad::new("market-sheet-failed", why).into_any_element(),
                     None => self.waiting("Loading…", cx),
                 });
                 return Some(self.frame("market-agent-sheet", 600., "Add Agent".into(), body, buttons, None, cx));
@@ -2858,7 +2864,7 @@ impl MarketplaceView {
         .fill();
         body.push(div().flex().flex_col().gap(space::S1).child(self.label(labels.computer.clone().unwrap_or_default(), cx)).child(computer_menu).into_any_element());
         match &options {
-            Err(Some(why)) => body.push(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(why.clone()).into_any_element()),
+            Err(Some(why)) => body.push(kuvo_ui::CouldntLoad::new("market-options-failed", why.clone()).into_any_element()),
             Err(None) => body.push(self.waiting("Loading…", cx)),
             Ok(options) => {
                 let offered = options.offered.clone();
@@ -3041,7 +3047,6 @@ impl MarketplaceView {
 
     fn preview_sheet(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Some(Sheet::Preview(sheet)) = &self.sheet else { return None };
-        let c = cx.theme().colors.clone();
         let (preview, file) = (match &sheet.preview {
             Reading::Ready(preview) => Ok(preview.clone()),
             Reading::Failed(why) => Err(Some(why.clone())),
@@ -3061,7 +3066,7 @@ impl MarketplaceView {
                 name
             }
             Err(Some(why)) => {
-                body.push(div().debug_selector(|| "market-preview-failed".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(why).into_any_element());
+                body.push(kuvo_ui::CouldntLoad::new("market-preview-failed", why).into_any_element());
                 String::new()
             }
             Err(None) => {
@@ -3074,7 +3079,6 @@ impl MarketplaceView {
 
     fn skill_sheet(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Some(Sheet::Skill(sheet)) = &self.sheet else { return None };
-        let c = cx.theme().colors.clone();
         let (details, file) = (match &sheet.details {
             Reading::Ready(details) => Ok(details.clone()),
             Reading::Failed(why) => Err(Some(why.clone())),
@@ -3112,7 +3116,7 @@ impl MarketplaceView {
                 details.item.title.clone()
             }
             Err(Some(why)) => {
-                body.push(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(why).into_any_element());
+                body.push(kuvo_ui::CouldntLoad::new("market-sheet-failed", why).into_any_element());
                 String::new()
             }
             Err(None) => {
