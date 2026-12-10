@@ -11,7 +11,7 @@ use crate::{
     turn_told::{self, Block, Compaction, Tell, Told},
 };
 use serde_json::{Map, Value, json};
-use std::{collections::BTreeMap, io, sync::Arc, time::SystemTime};
+use std::{collections::BTreeMap, io, sync::Arc};
 
 /// Where the plan limits a turn heard go: the limits ring (5.4). `account`:
 /// the agent account the turn runs on.
@@ -1461,14 +1461,7 @@ fn reason(error: &TurnError) -> Value {
     error.reason()
 }
 
-pub(crate) fn now() -> u64 {
-    SystemTime::UNIX_EPOCH
-        .elapsed()
-        .unwrap_or_default()
-        .as_millis()
-        .try_into()
-        .unwrap_or(u64::MAX)
-}
+pub(crate) use kuvo_store::now_ms_u64 as now;
 
 #[cfg(test)]
 mod tests {

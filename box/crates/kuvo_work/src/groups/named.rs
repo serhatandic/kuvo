@@ -74,14 +74,9 @@ pub fn directory(
                 && known.insert(session.clone())
             {
                 let project = row.facts.project.as_deref().and_then(|path| {
-                    (!group)
-                        .then(|| list.projects.get(path).and_then(|row| row.name.clone()))
-                        .flatten()
-                        .or_else(|| {
-                            std::path::Path::new(path)
-                                .file_name()
-                                .map(|name| name.to_string_lossy().into_owned())
-                        })
+                    // (A group names each by its folder.)
+                    let name = (!group).then(|| list.projects.get(path).and_then(|row| row.name.as_deref())).flatten();
+                    kuvo_store::projects::project_name(name, path).map(str::to_owned)
                 });
                 agents.push(Agent {
                     session: session.clone(),

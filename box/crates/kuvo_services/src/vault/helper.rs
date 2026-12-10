@@ -5,7 +5,7 @@ use std::{
     fs,
     io::{BufRead, Read},
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -406,9 +406,4 @@ fn version(response: Response) -> Result<Response> {
     Ok(response)
 }
 
-pub(super) fn millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
+pub(super) use kuvo_store::now_ms_u64 as millis;

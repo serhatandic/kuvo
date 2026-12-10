@@ -163,7 +163,7 @@ impl Engine {
         routes.register::<start::Spec, _, _>(Access::Any, move |_| {
             let engine = engine.clone();
             async move {
-                if engine.is_mac_box().await {
+                if kuvo_os::mac_box::mac_home(&engine.home) {
                     return Err(Refusal::json(StatusCode::NOT_FOUND, serde_json::json!({})));
                 }
                 engine

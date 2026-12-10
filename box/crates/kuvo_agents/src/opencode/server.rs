@@ -930,7 +930,7 @@ impl Inner {
         } else {
             tokio::task::spawn_blocking(move || {
                 let projected = if agents.is_some() || !root.join(kuvo_store::subagents::FILE).is_file() { agents } else {
-                    let location = if kuvo_store::settings::is_mac(&root) {
+                    let location = if kuvo_os::mac_box::mac_home(&root) {
                         crate::permissions::ConfigLocation::Desktop
                     } else { crate::permissions::ConfigLocation::Machine };
                     crate::custom_subagents::opencode_layer(&crate::custom_subagents::Source::new(root.clone(), location).settings()?).get("agents").cloned()
@@ -1122,7 +1122,7 @@ impl Inner {
         if (!self.legacy_private || skills != self.root.join("config/opencode/skills"))
             && kuvo_store::skills::plain_store_root(&self.root, &skills)
             && let Ok(settings) = kuvo_store::settings::value_async(
-                &self.root, kuvo_store::settings::is_mac(&self.root)
+                &self.root, kuvo_os::mac_box::mac_home(&self.root)
             ).await
         {
             let mut places = settings["skills"].as_array().cloned().unwrap_or_default();

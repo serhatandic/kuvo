@@ -259,7 +259,7 @@ fn make_home(
             Ok(path) => path,
             Err(error) => {
                 files::remove_tree_synced(&disk.path(STAGE)?)?;
-                if !disk.path("box/kind")?.is_file() {
+                if !disk.path(kuvo_os::mac_box::KIND_FILE)?.is_file() {
                     files::remove_file_synced(&marker)?;
                 }
                 return Err(error);
@@ -340,7 +340,7 @@ fn publish(
     if keeps_awake_off {
         files::write_new(&stage.join("box/work.json"), br#"{"keepsAwake":false}"#)?;
     }
-    files::write_new(&stage.join("box/kind"), b"mac\n")?;
+    files::write_new(&stage.join(kuvo_os::mac_box::KIND_FILE), b"mac\n")?;
     files::sync_tree(&stage, &disk.0)?;
     let set_aside = Destination::fresh(disk, began)?.take(disk, began, || {})?;
     for name in ["bin", "config"] {

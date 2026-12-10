@@ -459,17 +459,9 @@ impl Pairings for SavedPairings {
     }
 }
 
-pub fn is_mac_home(home: &Path) -> std::io::Result<bool> {
-    match std::fs::read_to_string(home.join("box/kind")) {
-        Ok(kind) => Ok(kind.trim() == "mac"),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
 /// Read the Mac's established setup without starting an actor or changing its home.
 pub async fn transient_ssh_pairings(home: &Path) -> Option<Arc<dyn Pairings>> {
-    if !is_mac_home(home).ok()? {
+    if !kuvo_os::mac_box::mac_home_checked(home).ok()? {
         return None;
     }
     let checked = kuvo_store::home::Home::new(home.to_owned()).ok()?;

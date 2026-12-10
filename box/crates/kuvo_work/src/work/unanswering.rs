@@ -201,9 +201,7 @@ pub struct Unanswerings {
     file: PathBuf,
 }
 
-fn now() -> u64 {
-    jiff::Timestamp::now().as_millisecond().max(0) as u64
-}
+use kuvo_store::now_ms_u64 as now;
 
 impl Unanswerings {
     pub fn new(run: &std::path::Path) -> Self {

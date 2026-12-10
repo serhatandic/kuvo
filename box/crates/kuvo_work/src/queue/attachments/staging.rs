@@ -474,7 +474,7 @@ impl AgentPlaces {
                     .filter_map(|root| root.canonicalize().ok()),
             )
             .collect();
-        let app = std::env::var_os("KUVO_BOX").is_some_and(|kind| kind == "mac");
+        let app = kuvo_os::mac_box::started_by_mac_app();
         let bots = std::env::var_os("KUVO_BOTS").map_or_else(|| home.join("bots"), PathBuf::from);
         let private = [
             Some(home.to_owned()),

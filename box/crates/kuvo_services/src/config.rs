@@ -21,7 +21,7 @@ pub(crate) const UNOWNED_SETTINGS: &str = "This machine's settings still come fr
 const BAD_CHANGES: &str = r#"Send {"changes": [{"path": [keys…], "value": …}]}."#;
 
 fn shared_agents(home: &Path, settings: &mut Map<String, Value>) -> io::Result<()> {
-    let agents = kuvo_store::subagents::initialize(home, kuvo_store::settings::is_mac(home), None)?;
+    let agents = kuvo_store::subagents::initialize(home, kuvo_os::mac_box::mac_home(home), None)?;
     settings.shift_remove("agents");
     if !agents.is_empty() { settings.insert("agents".into(), Value::Object(agents)); }
     settings.shift_remove("default_agent");
@@ -51,11 +51,19 @@ pub fn shown_root(home: &Path) -> String {
 }
 
 pub fn box_env(home: &Path, var: &str) -> Option<String> {
-    if let Ok(kh) = std::env::var("KUVO_HOME") && !kh.is_empty() {
-        let loc = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        if loc(Path::new(&kh)) != loc(home) { return None; }
-    }
-    std::env::var(var).ok().filter(|v| !v.is_empty())
+    env_is_for(home).then(|| std::env::var(var).ok()).flatten().filter(|v| !v.is_empty())
+}
+
+/// Whether this process's environment is `home`'s box's: none names another home (`KUVO_HOME`).
+fn env_is_for(home: &Path) -> bool {
+    let Ok(kh) = std::env::var("KUVO_HOME") else { return true };
+    let loc = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    kh.is_empty() || loc(Path::new(&kh)) == loc(home)
+}
+
+/// Whether `home`'s box is the one the Mac app started.
+pub fn started_by_mac_app(home: &Path) -> bool {
+    env_is_for(home) && kuvo_os::mac_box::started_by_mac_app()
 }
 
 pub(crate) fn app_key_files(home: &Path) -> Option<String> {
@@ -63,7 +71,7 @@ pub(crate) fn app_key_files(home: &Path) -> Option<String> {
 }
 
 pub fn is_own_home_mac(home: &Path, is_mac: bool) -> bool {
-    is_mac && box_env(home, "KUVO_BOX").as_deref() != Some("mac")
+    is_mac && !started_by_mac_app(home)
 }
 
 #[derive(Debug, Clone)]
@@ -130,7 +138,7 @@ pub(crate) fn problem_refusal(problem: &str) -> Refusal {
 pub fn read_settings_file(file: &Path) -> SettingsRead {
     if file.ends_with(kuvo_store::settings::FILE) {
         let home = file.parent().and_then(Path::parent).expect("settings path has a home");
-        return match kuvo_store::settings::load(home, kuvo_store::settings::is_mac(home)) {
+        return match kuvo_store::settings::load(home, kuvo_os::mac_box::mac_home(home)) {
             Ok(settings) => SettingsRead::Ok(settings.unwrap_or_default()),
             Err(error) => SettingsRead::Problem(error.to_string()),
         };

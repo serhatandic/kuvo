@@ -491,8 +491,7 @@ fn serve(home: &Home, helper: bool, supervised: bool) -> Outcome {
     let result = runtime.block_on(async {
         let _timer_report = timer_report(home, true)?;
         let (launch, helper_ended) = if helper
-            && std::fs::read_to_string(home.root().join("box/kind"))
-                .is_ok_and(|kind| kind.trim() == "mac")
+            && kuvo_os::mac_box::mac_home(home.root())
         {
             let (input, received) = tokio::sync::oneshot::channel();
             let (ended, helper_ended) = tokio::sync::oneshot::channel();

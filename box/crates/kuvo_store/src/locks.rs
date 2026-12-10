@@ -236,11 +236,47 @@ pub enum OnBusy {
     Refuse,
 }
 
-/// The stale directory protocol used by legacy best-effort readers/writers.
+/// A folder kept as a lock (`mkdir`), the protocol the TypeScript box and `kuvo-wake` share: one
+/// left by a holder killed outright is taken over once it's `stale`. Dropping the guard removes
+/// only the folder it made: one another process took over since (this one held past the stale
+/// limit) stays theirs.
 #[derive(Debug)]
 pub struct StaleLock {
     path: PathBuf,
-    identity: Option<u64>,
+    identity: Option<FolderIdentity>,
+}
+
+/// What tells one folder from another made at the same path later: its inode (which Linux may
+/// give the next one again), and when it was made where the system says.
+#[derive(Clone, Copy, Debug)]
+struct FolderIdentity {
+    id: u64,
+    made: Option<SystemTime>,
+}
+
+/// How far apart two reads of one folder's making may be and still be that folder: a network
+/// mount may give it at another precision, or not at all, from one read to the next. Another
+/// process makes its own only past a stale limit, seconds later.
+const SAME_MAKING: Duration = Duration::from_secs(1);
+
+/// How long a stale lock removed is left before it's made again, so another process that found
+/// it stale at the same moment removes the stale one, not the one made after it.
+const STALE_SETTLE: Duration = Duration::from_millis(10);
+
+impl FolderIdentity {
+    fn of(path: &Path) -> Option<Self> {
+        let id = platform::directory_id(path)?;
+        Some(Self { id, made: fs::metadata(path).and_then(|meta| meta.created()).ok() })
+    }
+
+    fn same(self, other: Self) -> bool {
+        let apart = |a: SystemTime, b: SystemTime| a.duration_since(b).unwrap_or_else(|early| early.duration());
+        self.id == other.id
+            && match (self.made, other.made) {
+                (Some(one), Some(other)) => apart(one, other) < SAME_MAKING,
+                _ => true,
+            }
+    }
 }
 
 impl StaleLock {
@@ -251,20 +287,24 @@ impl StaleLock {
         on_busy: OnBusy,
     ) -> io::Result<Option<Self>> {
         files::create_private_dirs(files::parent(path)?)?;
-        match with_deadline(wait, Duration::from_millis(10), || {
-            match fs::create_dir(path) {
-                Ok(()) => Ok(Some(Self {
-                    path: path.into(),
-                    identity: platform::directory_id(path),
-                })),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    if older_than(path, stale) {
-                        let _ = fs::remove_dir(path);
-                    }
-                    Ok(None)
-                }
-                Err(error) => Err(error),
+        let make = || match fs::create_dir(path) {
+            Ok(()) => Ok(Some(Self {
+                path: path.into(),
+                identity: FolderIdentity::of(path),
+            })),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+            Err(error) => Err(error),
+        };
+        match with_deadline(wait, STALE_SETTLE, || {
+            if let Some(guard) = make()? {
+                return Ok(Some(guard));
             }
+            // One left past the stale limit is removed, and made again on the next try, a moment
+            // on (`STALE_SETTLE`), not at once.
+            if older_than(path, stale) {
+                let _ = fs::remove_dir(path);
+            }
+            Ok(None)
         }) {
             Ok(guard) => Ok(Some(guard)),
             Err(error)
@@ -276,11 +316,26 @@ impl StaleLock {
             Err(error) => Err(files::at("claiming", path, error)),
         }
     }
+
+    /// The lock now if it's free (or stale), without waiting on a holder: none if it's held or
+    /// can't be made. A stale one is taken over after `STALE_SETTLE`.
+    pub fn take(path: &Path, stale: Duration) -> Option<Self> {
+        let once = || Self::acquire(path, stale, Duration::ZERO, OnBusy::Proceed).ok().flatten();
+        once().or_else(|| {
+            // (Gone now: a stale one this try removed, or its holder let go.)
+            if path.symlink_metadata().is_ok() {
+                return None;
+            }
+            thread::sleep(STALE_SETTLE);
+            once()
+        })
+    }
 }
 
 impl Drop for StaleLock {
     fn drop(&mut self) {
-        if self.identity.is_some() && self.identity == platform::directory_id(&self.path) {
+        let ours = self.identity.zip(FolderIdentity::of(&self.path));
+        if ours.is_some_and(|(made, now)| made.same(now)) {
             let _ = fs::remove_dir(&self.path);
         }
     }
@@ -747,5 +802,23 @@ mod line {
         }
         assert_eq!(*order.lock().unwrap(), [0, 1, 2, 3]);
         assert!(LineLock::acquire(&path, Duration::ZERO).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod folder_identity {
+    use super::*;
+
+    /// A read of the folder's making at another precision, or without it (a network mount), is
+    /// still the folder this holder made; one made after the stale limit, or another inode, isn't.
+    #[test]
+    fn a_lock_folder_is_its_holders_however_its_making_reads() {
+        let made = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let ours = FolderIdentity { id: 7, made: Some(made) };
+        let coarser = FolderIdentity { id: 7, made: Some(made + Duration::from_millis(999)) };
+        assert!(ours.same(coarser) && coarser.same(ours));
+        assert!(ours.same(FolderIdentity { id: 7, made: None }));
+        assert!(!ours.same(FolderIdentity { id: 7, made: Some(made + Duration::from_secs(10)) }));
+        assert!(!ours.same(FolderIdentity { id: 8, made: Some(made) }));
     }
 }

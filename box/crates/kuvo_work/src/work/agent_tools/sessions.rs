@@ -248,14 +248,9 @@ impl Work {
                     && each.get("removed") != Some(&Value::Bool(true))
             });
             if let Some(listed) = listed {
-                let base = place
-                    .file_name()
-                    .map(|base| base.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let called = listed
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map_or(base, str::to_owned);
+                let name = listed.get("name").and_then(Value::as_str);
+                let place = place.to_string_lossy();
+                let called = kuvo_store::projects::project_name(name, &place).unwrap_or_default();
                 return refused(format!(
                     "There's a project at {shown} already: {called}. Start sessions in it with start_session."
                 ));

@@ -3340,7 +3340,7 @@ fn chats_dir(home: &Path) -> PathBuf {
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            if std::env::var("KUVO_BOX").as_deref() == Ok("mac")
+            if kuvo_os::mac_box::started_by_mac_app()
                 && let Some(support) = home.parent()
             {
                 return support.join("Chats");

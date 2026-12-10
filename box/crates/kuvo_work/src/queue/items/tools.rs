@@ -291,8 +291,7 @@ impl Writer {
             .parent()
             .and_then(Path::parent)
             .expect("Work Queue under home");
-        let is_mac = std::env::var_os("KUVO_BOX").is_some_and(|kind| kind == "mac")
-            || fs::read_to_string(home.join("box/kind")).is_ok_and(|kind| kind.trim() == "mac");
+        let is_mac = kuvo_os::mac_box::is_mac(home);
         if is_mac {
             ("this Mac", "This Mac")
         } else {

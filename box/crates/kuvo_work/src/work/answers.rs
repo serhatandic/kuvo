@@ -23,9 +23,7 @@ const OVERNIGHT: &str =
 
 type Refused = (u16, String);
 
-fn now() -> i64 {
-    jiff::Timestamp::now().as_millisecond()
-}
+use kuvo_store::now_ms as now;
 
 fn since(at: &Value) -> i64 {
     now() - at.as_f64().map_or(0, |at| at as i64)

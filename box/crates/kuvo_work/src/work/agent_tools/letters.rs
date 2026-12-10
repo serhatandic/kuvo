@@ -108,27 +108,16 @@ impl Work {
             let folder = data["location"]["directory"]
                 .as_str()
                 .or(data["directory"].as_str());
-            let named = folder
-                .and_then(|folder| {
-                    projects
-                        .iter()
-                        .find(|each| each.get("directory").and_then(Value::as_str) == Some(folder))
-                })
-                .and_then(|project| {
-                    project
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                });
-            let project = named.or_else(|| {
-                let folder = std::path::Path::new(folder?);
-                if folder.starts_with(&chats) {
-                    Some("Chats".into())
-                } else {
-                    folder
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
+            let project = folder.and_then(|folder| {
+                let named = projects
+                    .iter()
+                    .find(|each| each.get("directory").and_then(Value::as_str) == Some(folder))
+                    .and_then(|project| project.get("name"))
+                    .and_then(Value::as_str);
+                if named.is_none() && std::path::Path::new(folder).starts_with(&chats) {
+                    return Some("Chats".to_owned());
                 }
+                kuvo_store::projects::project_name(named, folder).map(str::to_owned)
             });
             let title = data["title"]
                 .as_str()

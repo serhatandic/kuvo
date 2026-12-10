@@ -809,7 +809,7 @@ pub(crate) fn saved_machines(files: &Files) -> Result<Vec<Value>, crate::Error> 
 
 fn kept_hosts_files(files: &Files) -> Files {
     if kuvo_os::platform::ON_MAC
-        && std::env::var_os("KUVO_BOX").is_some_and(|kind| kind == "mac")
+        && kuvo_os::mac_box::started_by_mac_app()
         && let Some(parent) = files.root().parent()
     {
         Files::new(parent.to_owned())

@@ -7,7 +7,6 @@ use serde_json::{Map, Value};
 use sha1::{Digest, Sha1};
 use std::{
     path::Path,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const FILE: &str = "run/mcp-sign-ins.json";
@@ -24,9 +23,7 @@ pub fn signed_in_at(home: &Path, integration: &str, server: &str) -> Option<u64>
     crate::mcp_oauth::McpSignIns::for_home(home).signed_in_at(integration, server)
 }
 
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |at| at.as_millis() as u64)
-}
+use kuvo_store::now_ms_u64 as now;
 
 /// When each server last turned its sign-in down (ms), by its sign-in's name.
 pub fn turned_down(home: &Path) -> Map<String, Value> {

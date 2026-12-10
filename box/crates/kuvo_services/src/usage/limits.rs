@@ -831,6 +831,4 @@ impl Service {
         self.publish(&state, now).0
     }
 }
-pub fn now() -> u64 {
-    kuvo_store::now_ms().max(0) as u64
-}
+pub use kuvo_store::now_ms_u64 as now;

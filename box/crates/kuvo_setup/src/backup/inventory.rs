@@ -29,9 +29,7 @@ pub(super) struct Roots(BTreeMap<&'static str, PathBuf>);
 impl Roots {
     pub fn live(home: &Home, env: &kuvo_os::platform::Environment) -> Self {
         let root = home.root();
-        let app = (env
-            .get(std::ffi::OsStr::new("KUVO_BOX"))
-            .is_some_and(|kind| kind == "mac"))
+        let app = kuvo_os::mac_box::started_by_mac_app_in(env)
         .then(|| root.parent())
         .flatten();
         let override_path = |name, path| {

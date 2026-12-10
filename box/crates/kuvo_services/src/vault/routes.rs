@@ -363,10 +363,6 @@ impl Resident {
         self.with(|local| work(&mut local.vault))
     }
 
-    pub(crate) fn now_millis() -> u64 {
-        millis()
-    }
-
     pub(super) fn stopped() -> Error {
         Error::refused(503, "The vault's resident stopped.")
     }

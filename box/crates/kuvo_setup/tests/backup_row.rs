@@ -18,9 +18,7 @@ use serde_json::{Value, json};
 const DAY: i64 = 86_400_000;
 const HOUR: i64 = 3_600_000;
 
-fn now() -> i64 {
-    jiff::Timestamp::now().as_millisecond()
-}
+use kuvo_store::now_ms as now;
 
 fn configure(home: &Path, config: Value) {
     let path = home.join("backup/configuration.json");

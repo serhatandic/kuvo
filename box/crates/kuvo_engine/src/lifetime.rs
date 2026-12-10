@@ -224,9 +224,4 @@ impl Engine {
             .unwrap_or(false)
     }
 
-    pub(crate) async fn is_mac_box(&self) -> bool {
-        fs::read_to_string(self.home.join("box/kind"))
-            .await
-            .is_ok_and(|kind| kind.trim() == "mac")
-    }
 }

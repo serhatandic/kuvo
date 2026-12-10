@@ -87,7 +87,7 @@ pub async fn run(
     let engine = Engine::new(home.to_owned(), std::env::vars_os().collect())?
     .with_worktree_git(Arc::new(kuvo_services::git::WorktreeGit));
     steps.push(("engine", std::time::Instant::now()));
-    let kind = if kuvo_setup::is_mac_home(home)? {
+    let kind = if kuvo_os::mac_box::mac_home_checked(home)? {
         ComputerKind::Mac
     } else {
         ComputerKind::Machine

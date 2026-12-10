@@ -15,7 +15,7 @@ const SEED: ObjectFormat = ObjectFormat::additive("Box settings seed");
 
 pub fn run(home: &Home, verb: Settings<'_>) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mac =
-        files::text_of(&home.settings().join("kind")).is_some_and(|kind| kind.trim() == "mac");
+        kuvo_os::mac_box::mac_home(home.root());
     let config = ConfigPaths::for_home(home.root(), mac);
     let mut input = String::new();
     if verb != Settings::Read {

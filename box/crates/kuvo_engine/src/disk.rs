@@ -3,15 +3,9 @@
 use std::{
     io,
     path::Path,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
-pub(crate) fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
+pub(crate) use kuvo_store::now_ms_u64 as now;
 
 pub(crate) fn write(path: &Path, value: &impl serde::Serialize) -> io::Result<()> {
     kuvo_store::files::write_atomic(path, &serde_json::to_vec(value)?)

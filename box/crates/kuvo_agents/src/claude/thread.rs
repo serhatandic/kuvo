@@ -36,7 +36,7 @@ use crate::{
         TurnKind, TurnResult, TurnSink, VendorState,
     },
     told::instructions_note,
-    tool_relay::{AgentTools, Holder, ToolRelay},
+    tool_relay::{AgentTools, Holder, ToolRelay, Wiring, args_text, env_text},
 };
 
 use super::{
@@ -3741,53 +3741,24 @@ async fn tool_servers(
     directory: &Path,
 ) -> io::Result<(Value, String)> {
     let millis = |timeout: Duration| u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+    let wiring = Wiring { http_only: false, servers: true, brief: false };
+    let wired = relay.wire(session, holder, directory, wiring).await?;
+    let key = wired.key();
     let mut servers = serde_json::Map::new();
-    let mut key = String::new();
-    if let Some(tools) = relay.agent_tools(session, holder, false).await? {
+    if let Some(tools) = wired.tools {
         let entry = match tools {
-            AgentTools::Http {
-                key: tools,
-                url,
-                headers,
-                timeout,
-            } => {
-                key = tools;
+            AgentTools::Http { url, headers, timeout, .. } => {
                 let headers: BTreeMap<String, String> = headers.into_iter().collect();
                 json!({ "type":"http", "url":url, "headers":headers, "timeout":millis(timeout) })
             }
-            AgentTools::Stdio {
-                key: tools,
-                command,
-                args,
-                env,
-                timeout,
-            } => {
-                key = tools;
-                let args: Vec<String> = args
-                    .iter()
-                    .map(|arg| arg.to_string_lossy().into_owned())
-                    .collect();
-                let env: BTreeMap<String, String> = env
-                    .into_iter()
-                    .map(|(name, value)| {
-                        (
-                            name.to_string_lossy().into_owned(),
-                            value.to_string_lossy().into_owned(),
-                        )
-                    })
-                    .collect();
-                json!({ "type":"stdio", "command":command, "args":args, "env":env, "timeout":millis(timeout) })
+            AgentTools::Stdio { command, args, env, timeout, .. } => {
+                let env: BTreeMap<String, String> = env_text(env).into_iter().collect();
+                json!({ "type":"stdio", "command":command, "args":args_text(&args), "env":env, "timeout":millis(timeout) })
             }
         };
         servers.insert(crate::tool_relay::TOOL_SERVER_NAME.into(), entry);
     }
-    let found = relay.computer_servers(directory).await;
-    key.push('|');
-    key.push_str(&relay.servers_key(session, &found).await);
-    for server in relay
-        .relayed_servers(session, holder, directory, &found, false)
-        .await?
-    {
+    for server in wired.servers {
         servers.insert(
             server.name,
             json!({

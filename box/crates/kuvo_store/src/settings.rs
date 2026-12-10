@@ -149,10 +149,6 @@ pub(crate) fn desktop_file(home: &Path) -> PathBuf {
     home.join("config/opencode/opencode.json")
 }
 
-pub fn is_mac(home: &Path) -> bool {
-    fs::read_to_string(home.join("box/kind")).is_ok_and(|text| text.trim() == "mac")
-}
-
 pub fn legacy_exists(home: &Path) -> bool {
     [
         desktop_file(home),
@@ -316,7 +312,7 @@ pub async fn value_async(home: &Path, mac: bool) -> io::Result<Value> {
 /// The per-turn permission layer and Kuvo's own MCP tools are supplied by
 /// the server in addition to this file.
 pub fn project_opencode(home: &Path) -> io::Result<()> {
-    let settings = load(home, is_mac(home))?;
+    let settings = load(home, kuvo_os::mac_box::mac_home(home))?;
     let managed_agents = crate::subagents::read(home)?.is_some();
     if settings.is_none() && !managed_agents { return Ok(()); }
     let mut settings = settings.unwrap_or_default();

@@ -59,10 +59,7 @@ pub fn uninstall(home: &Home, check: bool) -> io::Result<Option<bool>> {
     let Some(agent) = LaunchAgent::for_account(&profile, real) else {
         return Ok(None);
     };
-    let mac = files::text_of(&home.root().join("box/kind"))
-        .as_deref()
-        .map(str::trim)
-        == Some("mac");
+    let mac = kuvo_os::mac_box::mac_home(home.root());
     agent.unregister(home, &profile, WATCH_LABEL, "watch-machine", check)?;
     let mode = if mac { "keep" } else { "keep-machine" };
     agent
@@ -161,10 +158,7 @@ impl LaunchAgent {
         let bundle = home.bin().join(HELPER);
         let program = bundle.join("Contents/MacOS/Kuvo Helper");
         if !program.is_file()
-            || files::text_of(&home.root().join("box/kind"))
-                .as_deref()
-                .map(str::trim)
-                != Some("mac")
+            || !kuvo_os::mac_box::mac_home(home.root())
         {
             return Err(io::Error::other(
                 "Kuvo Helper isn't in Kuvo's bin folder: its release brings it.",
@@ -438,10 +432,7 @@ pub fn command(home: &Home, args: &[std::ffi::OsString]) -> io::Result<u8> {
     let own = root
         .canonicalize()
         .is_ok_and(|root| home.root().canonicalize().is_ok_and(|home| home == root))
-        && files::text_of(&home.root().join("box/kind"))
-            .as_deref()
-            .map(str::trim)
-            == Some("mac");
+        && kuvo_os::mac_box::mac_home(home.root());
     let tools = own
         .then(|| LaunchAgent::for_account(&profile, real))
         .flatten();

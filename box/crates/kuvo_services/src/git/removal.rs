@@ -142,9 +142,8 @@ pub(super) async fn preview(
     // Deleting files still requires an active saved project.
     let name = selected(&projects, folder)
         .and_then(|project| project.get("name"))
-        .and_then(Value::as_str)
-        .or_else(|| Path::new(folder).file_name().and_then(|name| name.to_str()))
-        .unwrap_or(folder);
+        .and_then(Value::as_str);
+    let name = kuvo_store::projects::project_name(name, folder).unwrap_or(folder);
     let where_to = trash_name();
     let mut choice = json!({
         "directory": folder,

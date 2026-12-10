@@ -8,7 +8,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use base64::Engine as _;
@@ -26,7 +26,7 @@ use crate::{
         SessionContext, Thread, ToolState, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult,
         TurnSink, VendorState,
     },
-    tool_relay::{AgentTools, Holder, TOOL_SERVER_NAME, ToolRelay},
+    tool_relay::{AgentTools, Holder, TOOL_SERVER_NAME, ToolRelay, Wiring},
 };
 
 use super::{
@@ -36,6 +36,46 @@ use super::{
 };
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How Cursor's agent takes the relay: one process serves every conversation, so Kuvo Code's
+/// tools come over HTTP too.
+const WIRING: Wiring = Wiring { http_only: true, servers: true, brief: false };
+
+/// The servers Cursor's agent is given (Kuvo's tools and the computer's servers, over HTTP
+/// through the relay), and what tells one set of them from another: the relay's key, and each
+/// one's address.
+async fn mcp_servers(
+    relay: &ToolRelay,
+    session: &str,
+    holder: Holder,
+    directory: &Path,
+) -> io::Result<(Map<String, Value>, String)> {
+    let wired = relay.wire(session, holder, directory, WIRING).await?;
+    let key = wired.key();
+    let (mut mcp, mut entries) = (Map::new(), Vec::new());
+    for s in wired.servers {
+        entries.push((s.name.clone(), s.url.clone()));
+        mcp.insert(s.name, json!({ "type": "http", "url": s.url, "headers": { "Authorization": s.authorization } }));
+    }
+    if let Some(AgentTools::Http { url, headers, .. }) = wired.tools {
+        entries.push((TOOL_SERVER_NAME.into(), url.clone()));
+        let h: Map<String, Value> = headers
+            .into_iter()
+            .map(|(k, v)| (k, Value::String(v)))
+            .collect();
+        mcp.insert(
+            TOOL_SERVER_NAME.into(),
+            json!({ "type": "http", "url": url, "headers": h }),
+        );
+    }
+    entries.sort();
+    Ok((
+        mcp,
+        hex::encode(Sha256::digest(
+            serde_json::to_vec(&(key, entries)).unwrap_or_default(),
+        )),
+    ))
+}
 
 pub struct Recovery {
     controller: Controller,
@@ -784,48 +824,10 @@ impl Actor {
     }
 
     async fn build_mcp_servers(&self) -> io::Result<(Map<String, Value>, String)> {
-        let (mut mcp, mut entries) = (Map::new(), Vec::new());
         let Some(relay) = &self.shared.relay else {
-            return Ok((mcp, String::new()));
+            return Ok((Map::new(), String::new()));
         };
-        let found = relay.computer_servers(&self.directory).await;
-        let _ = relay.servers_key(&self.session_id, &found).await;
-        for s in relay
-            .relayed_servers(
-                &self.session_id,
-                self.holder_id,
-                &self.directory,
-                &found,
-                false,
-            )
-            .await?
-        {
-            entries.push((s.name.clone(), s.url.clone()));
-            mcp.insert(s.name, json!({ "type": "http", "url": s.url, "headers": { "Authorization": s.authorization } }));
-        }
-        let mut tool_key = String::new();
-        if let Some(AgentTools::Http {
-            key, url, headers, ..
-        }) = relay.http_tools(&self.session_id, self.holder_id).await?
-        {
-            tool_key = key;
-            entries.push((TOOL_SERVER_NAME.into(), url.clone()));
-            let h: Map<String, Value> = headers
-                .into_iter()
-                .map(|(k, v)| (k, Value::String(v)))
-                .collect();
-            mcp.insert(
-                TOOL_SERVER_NAME.into(),
-                json!({ "type": "http", "url": url, "headers": h }),
-            );
-        }
-        entries.sort();
-        Ok((
-            mcp,
-            hex::encode(Sha256::digest(
-                serde_json::to_vec(&(tool_key, entries)).unwrap_or_default(),
-            )),
-        ))
+        mcp_servers(relay, &self.session_id, self.holder_id, &self.directory).await
     }
 
     fn agent_options(
@@ -1212,9 +1214,48 @@ fn failure_to_value(failure: &Failure) -> (Value, bool) {
     }
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+use kuvo_store::now_ms_u64 as now_ms;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tool_relay::{ComputerServer, ComputerServers, ServerHost, ServerKind, Tools, ToolSource};
+    use futures_util::{FutureExt, future::BoxFuture};
+    use std::sync::Mutex;
+
+    struct NoTools;
+    impl ToolSource for NoTools {
+        fn tools(&self, _: &str) -> Option<Tools> { None }
+    }
+
+    /// The computer's servers as the host has them now.
+    struct Host(Mutex<ComputerServers>);
+    impl ServerHost for Host {
+        fn servers<'a>(&'a self, _: &'a Path, _: bool) -> BoxFuture<'a, ComputerServers> {
+            let found = self.0.lock().unwrap().clone();
+            async move { found }.boxed()
+        }
+    }
+
+    fn found(key: &str) -> ComputerServers {
+        let server = ComputerServer {
+            name: "notes".into(),
+            timeout: Duration::from_secs(10),
+            kind: ServerKind::Remote { url: "http://127.0.0.1:9/mcp".into(), headers: Vec::new(), expires: None },
+        };
+        ComputerServers { servers: vec![server], key: key.into() }
+    }
+
+    #[tokio::test]
+    async fn cursor_is_given_its_servers_again_when_the_relay_tells_them_apart() {
+        let host = Arc::new(Host(Mutex::new(found("notes first"))));
+        let relay = ToolRelay::with_host(None, Arc::new(NoTools), host.clone()).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let (_, before) = mcp_servers(&relay, "ses_one", 1, folder.path()).await.unwrap();
+        *host.0.lock().unwrap() = found("notes second");
+        let (servers, after) = mcp_servers(&relay, "ses_one", 1, folder.path()).await.unwrap();
+        assert!(servers.contains_key("notes"));
+        assert_ne!(before, after, "the servers' key changed, so Cursor's agent starts with them again");
+        relay.shutdown().await;
+    }
 }

@@ -18,9 +18,7 @@ pub struct Records {
     folder: PathBuf,
 }
 
-fn now() -> i64 {
-    jiff::Timestamp::now().as_millisecond()
-}
+use kuvo_store::now_ms as now;
 
 impl Records {
     pub fn new(run: &std::path::Path) -> Self {

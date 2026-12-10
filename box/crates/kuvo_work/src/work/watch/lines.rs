@@ -54,17 +54,8 @@ impl Work {
         let named = projects
             .iter()
             .find(|each| each.get("directory").and_then(Value::as_str) == Some(filed.as_str()));
-        let named = named
-            .and_then(|each| each.get("name"))
-            .and_then(Value::as_str)
-            .filter(|name| !name.is_empty());
-        let base = Path::new(&filed)
-            .file_name()
-            .map(|base| base.to_string_lossy().into_owned());
-        named
-            .map(str::to_owned)
-            .or(base)
-            .filter(|name| !name.is_empty())
+        let named = named.and_then(|each| each.get("name")).and_then(Value::as_str);
+        kuvo_store::projects::project_name(named, &filed).map(str::to_owned)
     }
 
     /// A session as a line to its lead names it: `"Title" in project (address ses_…)`.

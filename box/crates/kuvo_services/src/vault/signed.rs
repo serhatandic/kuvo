@@ -1,11 +1,14 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use kuvo_store::files;
+use kuvo_store::{
+    files,
+    locks::{OnBusy, StaleLock},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use subtle::ConstantTimeEq;
@@ -282,42 +285,20 @@ pub(super) fn stringify(data: &Value) -> String {
 }
 
 /// The directory lock used by TypeScript vault writers.
-pub(crate) struct Writer(PathBuf);
+pub(crate) struct Writer {
+    _lock: StaleLock,
+}
 
 impl Writer {
     pub(crate) fn acquire(home: &Path) -> Result<Self> {
-        use std::time::{Duration, Instant};
-        let run = home.join("run");
-        files::create_private_dirs(&run)
-            .map_err(|error| Error::disk("Couldn't prepare the vault's writer lock.", error))?;
-        let path = run.join(".vault.lock");
-        let deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            match fs::create_dir(&path) {
-                Ok(()) => return Ok(Self(path)),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-                Err(error) => {
-                    return Err(Error::disk("Couldn't lock the vault for writing.", error));
-                }
+        use std::time::Duration;
+        let path = home.join("run/.vault.lock");
+        match StaleLock::acquire(&path, Duration::from_secs(10), Duration::from_secs(3), OnBusy::Refuse) {
+            Ok(Some(lock)) => Ok(Self { _lock: lock }),
+            Err(error) if error.kind() != io::ErrorKind::WouldBlock => {
+                Err(Error::disk("Couldn't lock the vault for writing.", error))
             }
-            if fs::metadata(&path)
-                .and_then(|entry| entry.modified())
-                .ok()
-                .and_then(|stamp| stamp.elapsed().ok())
-                .is_some_and(|age| age > Duration::from_secs(10))
-            {
-                let _ = fs::remove_dir(&path);
-            }
-            if Instant::now() >= deadline {
-                return Err(Error::refused(503, "Couldn't lock the vault for writing."));
-            }
-            std::thread::sleep(Duration::from_millis(10));
+            _ => Err(Error::refused(503, "Couldn't lock the vault for writing.")),
         }
-    }
-}
-
-impl Drop for Writer {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.0);
     }
 }

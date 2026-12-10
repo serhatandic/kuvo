@@ -133,7 +133,7 @@ pub(crate) async fn allowed(
         .iter()
         .find(|row| row["id"] == ask)
         .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "It isn’t waiting any more."))?;
-    let saved = kuvo_store::settings::value_async(&engine.home, engine.is_mac_box().await).await
+    let saved = kuvo_store::settings::value_async(&engine.home, kuvo_os::mac_box::mac_home(&engine.home)).await
         .map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
     let Ok(rules) = serde_json::from_value::<Vec<Rule>>(saved["permissions"].clone()) else {
         return Ok(());

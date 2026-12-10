@@ -505,9 +505,7 @@ fn done(state: &Value) -> bool {
     )
 }
 
-fn now() -> i64 {
-    jiff::Timestamp::now().as_millisecond()
-}
+use kuvo_store::now_ms as now;
 
 fn value_at(answer: &command::Answered, index: usize, ask: &Request) -> Option<Option<Value>> {
     let alias = format!("p{index}");

@@ -52,9 +52,7 @@ pub(super) struct Target {
 
 impl Target {
     pub(super) fn for_box(home: &Path) -> io::Result<Option<Self>> {
-        if env::var_os("KUVO_BOX")
-            .as_deref()
-            .is_none_or(|kind| kind != "mac")
+        if !kuvo_os::mac_box::started_by_mac_app()
             || home.file_name().is_none_or(|name| name != "box")
         {
             return Ok(None);

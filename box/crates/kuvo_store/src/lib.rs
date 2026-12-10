@@ -23,11 +23,27 @@ pub mod your_instructions;
 pub mod own_tools;
 pub mod queue_preferences;
 
-/// Milliseconds since 1970 on this computer's clock.
-pub fn now_ms() -> i64 {
+/// The time since 1970 on this computer's clock (none before it): the one place the box reads
+/// the wall clock as a number. Each view below names its unit.
+pub fn since_epoch() -> std::time::Duration {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as i64)
+        .unwrap_or_default()
+}
+
+/// Milliseconds since 1970 on this computer's clock.
+pub fn now_ms() -> i64 {
+    i64::try_from(since_epoch().as_millis()).unwrap_or(i64::MAX)
+}
+
+/// Milliseconds since 1970 on this computer's clock, for what keeps them unsigned.
+pub fn now_ms_u64() -> u64 {
+    u64::try_from(since_epoch().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Seconds since 1970 on this computer's clock.
+pub fn now_secs() -> i64 {
+    i64::try_from(since_epoch().as_secs()).unwrap_or(i64::MAX)
 }
 
 pub mod settings;

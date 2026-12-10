@@ -83,10 +83,10 @@ pub(super) fn name_of<'a>(roster: &'a Roster, key: &str) -> Option<&'a str> {
 }
 
 pub(crate) fn is_mac(run: &Path) -> bool {
-    std::env::var("KUVO_BOX").as_deref() == Ok("mac")
-        || run.parent().is_some_and(|home| {
-            std::fs::read_to_string(home.join("box/kind")).is_ok_and(|kind| kind.trim() == "mac")
-        })
+    match run.parent() {
+        Some(home) => kuvo_os::mac_box::is_mac(home),
+        None => kuvo_os::mac_box::started_by_mac_app(),
+    }
 }
 
 pub(super) fn checkpointed(run: &Path) -> bool {

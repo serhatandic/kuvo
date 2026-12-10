@@ -137,9 +137,7 @@ fn lock<T>(plain: &Plain<T>) -> std::sync::MutexGuard<'_, T> {
     plain.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-fn now_ms() -> u64 {
-    crate::background::now()
-}
+use kuvo_store::now_ms_u64 as now_ms;
 
 /// What each program was found to be, and npm's newest, kept a while.
 #[derive(Default)]

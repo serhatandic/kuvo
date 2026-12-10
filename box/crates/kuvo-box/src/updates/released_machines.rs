@@ -142,9 +142,7 @@ enum Step {
     Waits(&'static str, String),
 }
 
-fn now() -> i64 {
-    jiff::Timestamp::now().as_millisecond()
-}
+use kuvo_store::now_ms as now;
 
 fn waiting(home: &Home) -> BTreeMap<String, Waiting> {
     files::read(&home.root().join(WAITING))

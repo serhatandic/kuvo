@@ -5,7 +5,7 @@ use kuvo_os::timer_fires::{self, Timer};
 use std::{
     collections::{BTreeMap, HashSet},
     fs, io::{self, Read}, path::{Path, PathBuf}, sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -503,7 +503,7 @@ fn seal_package(path: &Path) -> io::Result<()> {
     files::sync_parent(path)
 }
 
-pub fn now_secs() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) }
+pub use kuvo_store::now_secs;
 fn decode_param(raw: Option<&str>) -> Result<String, Refusal> {
     decode_uri_component(raw.unwrap_or("")).ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "That isn’t a path."))
 }

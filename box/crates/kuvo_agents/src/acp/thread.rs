@@ -33,7 +33,7 @@ use crate::{
         QuestionAsk, SessionContext, Steer, Thread, TurnError, TurnEvent, TurnInput, TurnKind,
         TurnResult, TurnSink, VendorState,
     },
-    tool_relay::{AgentTools, Holder, ToolRelay},
+    tool_relay::{AgentTools, Holder, ToolRelay, Wiring, args_text, env_text},
 };
 
 use super::{
@@ -453,9 +453,7 @@ fn failure(message: impl Into<String>) -> TurnError {
     }
 }
 
-fn now() -> u64 {
-    crate::background::now()
-}
+use kuvo_store::now_ms_u64 as now;
 
 impl Actor {
     async fn run(
@@ -644,51 +642,27 @@ impl Actor {
                 .map(|(name, value)| json!({"name": name, "value": value}))
                 .collect()
         };
+        // The computer's servers only for one that takes them over HTTP, and their starts brief:
+        // an ACP agent gives up its whole session when one doesn't start.
+        let wiring = Wiring { http_only: false, servers: http, brief: true };
+        let wired = relay.wire(&self.session, self.holder, &self.directory, wiring).await?;
+        let key = wired.key();
         let mut servers = Vec::new();
-        let mut key = String::new();
-        let tools = relay.agent_tools(&self.session, self.holder, false).await?;
-        if let Some(tools) = tools {
-            match tools {
-                AgentTools::Stdio {
-                    key: tools,
-                    command,
-                    args,
-                    env,
-                    ..
-                } => {
-                    key = tools;
-                    let env: Vec<Value> = env
-                        .into_iter()
-                        .map(|(name, value)| json!({"name": name.to_string_lossy(), "value": value.to_string_lossy()}))
-                        .collect();
-                    let args: Vec<String> = args
-                        .iter()
-                        .map(|arg| arg.to_string_lossy().into_owned())
-                        .collect();
-                    servers.push(json!({"name": crate::tool_relay::TOOL_SERVER_NAME, "command": command, "args": args, "env": env}));
-                }
-                AgentTools::Http {
-                    key: tools,
-                    url,
-                    headers: list,
-                    ..
-                } if http => {
-                    key = tools;
-                    servers.push(json!({"type": "http", "name": crate::tool_relay::TOOL_SERVER_NAME, "url": url, "headers": headers(list)}));
-                }
-                AgentTools::Http { .. } => {}
+        match wired.tools {
+            Some(AgentTools::Stdio { command, args, env, .. }) => {
+                let env: Vec<Value> = env_text(env)
+                    .into_iter()
+                    .map(|(name, value)| json!({"name": name, "value": value}))
+                    .collect();
+                servers.push(json!({"name": crate::tool_relay::TOOL_SERVER_NAME, "command": command, "args": args_text(&args), "env": env}));
             }
+            Some(AgentTools::Http { url, headers: list, .. }) if http => {
+                servers.push(json!({"type": "http", "name": crate::tool_relay::TOOL_SERVER_NAME, "url": url, "headers": headers(list)}));
+            }
+            Some(AgentTools::Http { .. }) | None => {}
         }
-        if http {
-            let found = relay.computer_servers(&self.directory).await;
-            key.push('|');
-            key.push_str(&relay.servers_key(&self.session, &found).await);
-            for server in relay
-                .relayed_servers(&self.session, self.holder, &self.directory, &found, true)
-                .await?
-            {
-                servers.push(json!({"type": "http", "name": server.name, "url": server.url, "headers": [{"name": "Authorization", "value": server.authorization}]}));
-            }
+        for server in wired.servers {
+            servers.push(json!({"type": "http", "name": server.name, "url": server.url, "headers": [{"name": "Authorization", "value": server.authorization}]}));
         }
         Ok((servers, key))
     }

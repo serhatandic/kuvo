@@ -39,7 +39,6 @@ pub use worker::{
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
-    fs,
     future::Future,
     io,
     path::PathBuf,
@@ -690,8 +689,7 @@ impl Installation {
 
     async fn pause(&self) -> io::Result<()> {
         if cfg!(unix)
-            && !fs::read_to_string(self.home.join("box/kind"))
-                .is_ok_and(|kind| kind.trim() == "mac")
+            && !kuvo_os::mac_box::mac_home(&self.home)
         {
             return Err(io::Error::other(
                 "Only a Mac's own box is stopped until it next starts.",

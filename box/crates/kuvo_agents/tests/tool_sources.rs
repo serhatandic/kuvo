@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime},
 };
 
 /// OpenCode's name for the `linear` server's sign-in (`mcp_` and the start of
@@ -47,7 +47,7 @@ impl EngineApi for Engine {
 }
 
 fn now_ms() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as f64
+    kuvo_store::now_ms() as f64
 }
 
 /// OpenCode's sign-in for `linear`, as it keeps it.

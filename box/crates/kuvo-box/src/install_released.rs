@@ -128,7 +128,7 @@ fn upgrade(source: &Path, identity: &OsStr, hold: bool) -> Result<Outcome, Box<d
     }
     regular(&home.run().join("link.json"), false)?;
     regular(&home.root().join(layout::FILE), false)?;
-    if files::text_of(&home.settings().join("kind")).is_some_and(|kind| kind.trim() == "mac")
+    if kuvo_os::mac_box::mac_home(home.root())
         || home.run().join("off").exists()
     {
         return Err(wrong().into());
