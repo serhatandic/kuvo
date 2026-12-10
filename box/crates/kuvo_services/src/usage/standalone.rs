@@ -98,6 +98,8 @@ pub struct Readers {
 }
 #[derive(Clone, Default)]
 struct CursorSignIn {
+    // Limit and history calls share the same maker-side pause and request lane.
+    read_gate: Arc<Mutex<()>>,
     mark: String,
     access: Option<String>,
     until: u64,
@@ -132,6 +134,7 @@ enum Credential {
     Grok {
         home: PathBuf,
         api_key: bool,
+        key: String,
     },
     Cursor {
         key: String,
@@ -355,8 +358,8 @@ impl Readers {
                     return Ok(None);
                 }
                 let mark = secret.credential();
-                let (who, login, api_key) = match secret {
-                    GrokSecret::ApiKey(_) => (None, None, true),
+                let (who, login, api_key, key) = match secret {
+                    GrokSecret::ApiKey(key) => (None, None, true, key),
                     GrokSecret::SignedIn { key, id_token } => (
                         jwt_subject(&key)
                             .or_else(|| id_token.as_deref().and_then(jwt_subject))
@@ -365,6 +368,7 @@ impl Readers {
                             .or_else(|| claims(Some(&key)))
                             .and_then(|v| str_at(&v["email"]).map(str::to_owned)),
                         false,
+                        key,
                     ),
                 };
                 let home = grok_native::folder(managed, &self.env, &self.personal);
@@ -373,7 +377,7 @@ impl Readers {
                     mark,
                     who,
                     login,
-                    Credential::Grok { home, api_key },
+                    Credential::Grok { home, api_key, key },
                 )
             }
             AgentKind::Cursor if !self.isolated || self.fixture.is_some() => {
@@ -589,7 +593,7 @@ impl Readers {
                 return true;
             }
         };
-        let mut failed = !unreadable.is_empty();
+        let failed = !unreadable.is_empty();
         self.prune_google(&service, &found, &unreadable).await;
         // Preserve held/unreadable rows, remove only ones known signed out.
         service.confirm_standalone_accounts(
@@ -598,168 +602,232 @@ impl Readers {
             at,
         );
         let with_google = self.reads_google(&service);
-        for mut source in found {
-            if selected.is_some_and(|id| id != source.account.provider) {
-                continue;
-            }
-            if service.held_cursor(&source.account, at)
-                || source.account.service == Provider::Antigravity
-                    && service.held(&source.account, at)
-            {
-                continue;
-            }
-            if !explicit
-                && selected.is_none()
-                && service.defer_passive(&source.account, at, super::readings::REFRESH_INTERVAL_MS)
-            {
-                continue;
-            }
-            let result = match &source.credential {
-                Credential::Grok { home, api_key } => {
-                    // Unlike the conversation-driven Codex reader, Grok's plan is
-                    // read here even before a first window exists. A paid plan can
-                    // appear on the same sign-in after an ended or free reading.
-                    // The shared demand schedule above already limits these reads.
-                    match grok_native::read(home.clone(), self.isolated, *api_key).await {
-                        Ok(grok_native::Answer::Billing(body)) => grok(&body, at),
-                        Ok(grok_native::Answer::Expired) => Err(problem(
-                            ProblemKind::Expired,
-                            "Grok isn't signed in here now. Sign in again.",
-                        )),
-                        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
-                            Err(Problem::failed(
-                                ProblemReason::Timeout,
-                                "Grok took too long to answer about its plan. Try again.",
-                            ))
+        let reads = found.into_iter().map(|mut source| {
+            let service = service.clone();
+            async move {
+                let at = now();
+                if selected.is_some_and(|id| id != source.account.provider) {
+                    return false;
+                }
+                if service.held(&source.account, at) {
+                    return false;
+                }
+                if !explicit
+                    && selected.is_none()
+                    && service.defer_passive(&source.account, at, super::readings::IDLE_READ_MS)
+                {
+                    return false;
+                }
+                let mut failed = false;
+                let result = match &source.credential {
+                    Credential::Grok { key, api_key, .. } if !explicit => {
+                        self.grok_direct(key, *api_key, at).await
+                    }
+                    Credential::Grok { home, api_key, .. } => {
+                        // Unlike the conversation-driven Codex reader, Grok's plan is
+                        // read here even before a first window exists. A paid plan can
+                        // appear on the same sign-in after an ended or free reading.
+                        // The shared demand schedule above already limits these reads.
+                        match grok_native::read(home.clone(), self.isolated, *api_key).await {
+                            Ok(grok_native::Answer::Billing(body)) => grok(&body, at),
+                            Ok(grok_native::Answer::Expired) => Err(problem(
+                                ProblemKind::Expired,
+                                "Grok isn't signed in here now. Sign in again.",
+                            )),
+                            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                                Err(Problem::failed(
+                                    ProblemReason::Timeout,
+                                    "Grok took too long to answer about its plan. Try again.",
+                                ))
+                            }
+                            _ => Err(Problem::failed(
+                                ProblemReason::RequestRefused,
+                                "Grok didn't answer about its plan. Try again.",
+                            )),
                         }
-                        _ => Err(Problem::failed(
-                            ProblemReason::RequestRefused,
-                            "Grok didn't answer about its plan. Try again.",
-                        )),
                     }
-                }
-                Credential::Cursor { key, expires_at } => {
-                    if expires_at.is_some_and(|end| end <= at) {
-                        Err(problem(
-                            ProblemKind::Expired,
-                            "Cursor's sign-in expired. Sign in again.",
-                        ))
-                    } else {
-                        self.cursor_read(&source.account, key, at).await
+                    Credential::Cursor { key, expires_at } => {
+                        if expires_at.is_some_and(|end| end <= at) {
+                            Err(problem(
+                                ProblemKind::Expired,
+                                "Cursor's sign-in expired. Sign in again.",
+                            ))
+                        } else {
+                            self.cursor_read(&source.account, key, at, explicit).await
+                        }
                     }
-                }
-                Credential::Antigravity { profile } if explicit => {
-                    self.google_read_opened(&source.record, &source.account, profile, at)
-                        .await
-                }
-                Credential::Antigravity { profile } => {
-                    self.google_read(&source.account, profile, at).await
-                }
-            };
-            let (windows, mut facts) = match result {
-                Ok((windows, facts, who)) => {
-                    if let Some(who) = who {
-                        source.account.identity = Some(who);
-                    }
-                    (windows, facts)
-                }
-                Err(problem) => {
-                    if source.account.service == Provider::Cursor {
-                        let sign = self
-                            .cursor
-                            .lock()
+                    Credential::Antigravity { profile } if explicit => {
+                        self.google_read_opened(&source.record, &source.account, profile, at)
                             .await
-                            .get(&source.account.provider)
-                            .cloned();
-                        if let Some(sign) = sign {
-                            let sign = sign.lock().await;
-                            if sign.mark == source.account.sign_in {
-                                source.account.identity =
-                                    sign.access.as_deref().and_then(jwt_subject).map(|subject| {
-                                        identity(
-                                            "cursor",
-                                            subject.split('|').nth(1).unwrap_or(&subject),
-                                        )
-                                    });
+                    }
+                    Credential::Antigravity { profile } => {
+                        self.google_read(&source.account, profile, at).await
+                    }
+                };
+                let (mut windows, mut facts) = match result {
+                    Ok((windows, facts, who)) => {
+                        if let Some(who) = who {
+                            source.account.identity = Some(who);
+                        }
+                        (windows, facts)
+                    }
+                    Err(problem) => {
+                        if source.account.service == Provider::Cursor {
+                            let sign = self
+                                .cursor
+                                .lock()
+                                .await
+                                .get(&source.account.provider)
+                                .cloned();
+                            if let Some(sign) = sign {
+                                let sign = sign.lock().await;
+                                if sign.mark == source.account.sign_in {
+                                    source.account.identity =
+                                        sign.access.as_deref().and_then(jwt_subject).map(
+                                            |subject| {
+                                                identity(
+                                                    "cursor",
+                                                    subject.split('|').nth(1).unwrap_or(&subject),
+                                                )
+                                            },
+                                        );
+                                }
                             }
                         }
+                        // (Nothing to ask, as Antigravity when it isn't running, isn't a failed read.)
+                        failed |= problem.kind == ProblemKind::Failed
+                            && problem.reason != Some(ProblemReason::NoSource);
+                        (
+                            vec![],
+                            Facts {
+                                problem: Some(problem),
+                                ..Default::default()
+                            },
+                        )
                     }
-                    // (Nothing to ask, as Antigravity when it isn't running, isn't a failed read.)
-                    failed |= problem.kind == ProblemKind::Failed
-                        && problem.reason != Some(ProblemReason::NoSource);
-                    (
-                        vec![],
-                        Facts {
-                            problem: Some(problem),
-                            ..Default::default()
-                        },
-                    )
+                };
+                if source.account.service == Provider::Cursor {
+                    let sign = self
+                        .cursor
+                        .lock()
+                        .await
+                        .get(&source.account.provider)
+                        .cloned();
+                    if let Some(sign) = sign {
+                        let sign = sign.lock().await;
+                        if sign.mark == source.account.sign_in
+                            && sign.held > at
+                            && facts.problem.is_none()
+                        {
+                            facts.hold_until = Some(sign.held);
+                            facts.partial = true;
+                        }
+                    }
                 }
-            };
-            if source.account.service == Provider::Cursor {
-                let sign = self
-                    .cursor
-                    .lock()
-                    .await
-                    .get(&source.account.provider)
-                    .cloned();
-                if let Some(sign) = sign {
-                    let sign = sign.lock().await;
-                    if sign.mark == source.account.sign_in
-                        && sign.held > at
-                        && facts.problem.is_none()
+                let completed = now();
+                for window in &mut windows {
+                    window.read = completed;
+                }
+                facts.checked = Some(completed);
+                facts.next = Some(
+                    facts
+                        .hold_until
+                        .or_else(|| facts.problem.as_ref().and_then(|p| p.until))
+                        .unwrap_or(at + super::readings::IDLE_READ_MS),
+                );
+                // Recheck the admitted sign-in after the maker answered; old responses
+                // must never become the new account's reading.
+                let admitted = self.accounts.all().await.ok().is_some_and(|list| {
+                    list.iter()
+                        .any(|r| r.provider() == source.record.provider())
+                });
+                if !admitted {
+                    return false;
+                }
+                let readers = self.clone();
+                let record = source.record.clone();
+                let live = tokio::task::spawn_blocking(move || {
+                    readers.candidate(record, with_google, now())
+                })
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
+                let Some(live) = live else {
+                    return false;
+                };
+                if live.account.sign_in != source.account.sign_in {
+                    if live.account.identity.is_none()
+                        || live.account.identity != source.account.identity
                     {
-                        facts.hold_until = Some(sign.held);
-                        facts.partial = true;
+                        return false;
                     }
+                    source.account.sign_in = live.account.sign_in;
                 }
-            }
-            facts.checked = Some(at);
-            facts.next = Some(
-                facts
-                    .hold_until
-                    .or_else(|| facts.problem.as_ref().and_then(|p| p.until))
-                    .unwrap_or(at + super::readings::REFRESH_INTERVAL_MS),
-            );
-            // Recheck the admitted sign-in after the maker answered; old responses
-            // must never become the new account's reading.
-            let admitted = self.accounts.all().await.ok().is_some_and(|list| {
-                list.iter()
-                    .any(|r| r.provider() == source.record.provider())
-            });
-            if !admitted {
-                continue;
-            }
-            let readers = self.clone();
-            let record = source.record.clone();
-            let live =
-                tokio::task::spawn_blocking(move || readers.candidate(record, with_google, now()))
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .flatten();
-            let Some(live) = live else {
-                continue;
-            };
-            if live.account.sign_in != source.account.sign_in {
-                if live.account.identity.is_none()
-                    || live.account.identity != source.account.identity
-                {
-                    continue;
+                let service = service.clone();
+                let kept = tokio::task::spawn_blocking(move || {
+                    service.observe_confirmed_facts(source.account, windows, facts, at, completed)
+                })
+                .await;
+                if !matches!(kept, Ok(Ok(()))) {
+                    failed = true;
+                    eprintln!("Couldn't keep standalone plan: {kept:?}");
                 }
-                source.account.sign_in = live.account.sign_in;
+                failed
             }
-            let service = service.clone();
-            let kept = tokio::task::spawn_blocking(move || {
-                service.observe_confirmed_facts(source.account, windows, facts, at, at)
-            })
-            .await;
-            if !matches!(kept, Ok(Ok(()))) {
-                failed = true;
-                eprintln!("Couldn't keep standalone plan: {kept:?}");
-            }
+        });
+        let results = futures_util::future::join_all(reads).await;
+        failed || results.into_iter().any(|failed| failed)
+    }
+    /// The same maker billing endpoint used by OpenCode's Grok plan reader.
+    /// Passive checks never launch the CLI to renew an expired token.
+    async fn grok_direct(&self, key: &str, api_key: bool, at: u64) -> Result<Plan, Problem> {
+        if self.isolated && self.fixture.is_none() {
+            return Err(Problem::failed(ProblemReason::NoSource, "No fixture billing endpoint."));
         }
-        failed
+        if !api_key
+            && claims(Some(key))
+                .and_then(|claims| number(&claims["exp"]))
+                .is_some_and(|expiry| expiry * 1000.0 <= at as f64)
+        {
+            return Err(problem(
+                ProblemKind::Expired,
+                "Grok's sign-in expired. Sign in again.",
+            ));
+        }
+        let (status, body, retry) = self
+            .send(
+                self.client
+                    .get(self.endpoint(
+                        "grok",
+                        "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+                    ))
+                    .bearer_auth(key)
+                    .header("X-XAI-Token-Auth", "xai-grok-cli"),
+                "Grok",
+                at,
+            )
+            .await?;
+        match status {
+            200..=299 => grok(&body, at),
+            401 | 403 if !api_key => Err(problem(
+                ProblemKind::Expired,
+                "Grok's sign-in expired. Sign in again.",
+            )),
+            412 if body["error"].as_str().is_some_and(|text| text.to_ascii_lowercase().contains("no personal team")) => Ok((
+                vec![],
+                Facts { no_allowance: Some(true), ..Default::default() },
+                None,
+            )),
+            429 => Err(Problem {
+                until: retry,
+                ..problem(
+                    ProblemKind::RateLimited,
+                    "Grok is turning reads away for now.",
+                )
+            }),
+            _ => Err(Problem::refused("Grok", status)),
+        }
     }
     fn endpoint(&self, fixture: &str, official: &str) -> String {
         self.fixture

@@ -96,7 +96,7 @@ pub(super) fn usage_names_percentage_meters_and_keeps_their_own_readings() {
         ]
     );
     assert_eq!(meters[0]["share"], 0.425);
-    assert_eq!(meters[0]["freshForMs"], 9 * MINUTE);
+    assert_eq!(meters[0]["freshForMs"], 10 * MINUTE);
     assert!(meters.iter().all(|m| m["readAt"] == NOW - MINUTE));
     assert_eq!(meters[0]["resetsAt"], NOW + 10 * MINUTE);
     assert!(meters[3].get("resetsAt").is_none());
@@ -182,7 +182,7 @@ pub(super) fn overdue_reset_never_displays_the_old_percentage_as_current() {
 
 #[test]
 pub(super) fn stale_away_or_failed_meter_uses_its_own_freshness() {
-    for minutes in [9, 10, 11] {
+    for minutes in [15, 29, 30, 31] {
         let m = member(
             "Studio",
             vec![window("five", 300, 0.425, NOW - minutes * MINUTE, None)],
@@ -193,7 +193,7 @@ pub(super) fn stale_away_or_failed_meter_uses_its_own_freshness() {
         );
         assert_eq!(
             usage(&m, NOW)["meters"][0]["freshForMs"],
-            if minutes == 9 { MINUTE } else { 0 }
+            30u64.saturating_sub(minutes) * MINUTE
         );
     }
     let mut m = member(
@@ -206,7 +206,15 @@ pub(super) fn stale_away_or_failed_meter_uses_its_own_freshness() {
     m.away = true;
     assert_eq!(usage(&m, NOW)["meters"][0]["freshForMs"], 0);
     m.away = false;
-    m.entry.facts.problem = Some(Problem::new(ProblemKind::Failed, "PRIVATE_ERROR"));
+    m.entry.facts.problem = Some(Problem::failed(ProblemReason::Timeout, "PRIVATE_ERROR"));
+    m.entry.refusals = 1;
+    assert_eq!(usage(&m, NOW)["meters"][0]["freshForMs"], MINUTE);
+    m.entry.refusals = 2;
+    assert_eq!(usage(&m, NOW)["meters"][0]["freshForMs"], 0);
+    m.entry.refusals = 1;
+    m.entry.facts.problem = Some(Problem::new(ProblemKind::RateLimited, "PRIVATE_ERROR"));
+    assert_eq!(usage(&m, NOW)["meters"][0]["freshForMs"], MINUTE);
+    m.entry.facts.problem = Some(Problem::new(ProblemKind::Expired, "PRIVATE_ERROR"));
     assert_eq!(usage(&m, NOW)["meters"][0]["freshForMs"], 0);
 }
 

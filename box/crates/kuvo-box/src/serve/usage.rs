@@ -7,7 +7,7 @@ use kuvo_agents::{
 };
 use kuvo_services::usage::{
     limits::{self, Account, Service},
-    readings::{Milestone, REFRESH_INTERVAL_MS, Source, Window},
+    readings::{IDLE_READ_MS, Milestone, Source, Window},
 };
 use kuvo_work::notices::{Notice, Notices};
 use serde_json::{Value, json};
@@ -123,78 +123,86 @@ pub async fn refresh(
     explicit: bool,
 ) -> bool {
     let roster = agents.roster();
-    let mut failed = false;
-    for entry in roster.all() {
-        let provider = entry.account.provider();
-        if selected
-            .as_ref()
-            .is_some_and(|id| id != &provider.to_string())
-        {
-            continue;
-        }
-        if !explicit
-            && selected.is_none()
-            && service.defer_passive_provider(
-                &provider.to_string(),
-                limits::now(),
-                if provider.kind == AgentKind::Claude {
-                    15 * 60_000
-                } else {
-                    REFRESH_INTERVAL_MS
-                },
-            )
-        {
-            continue;
-        }
-        let started = limits::now();
-        let read_now = explicit
-            || (provider.kind == AgentKind::Codex
-                || provider.kind == AgentKind::Claude && selected.is_none())
-                && service.needs_native_refresh(&provider.to_string(), started);
-        match entry.agent.read_plan_limits(read_now).await {
-            Ok(Some(reading)) => {
-                let Some(sign_in) = entry.agent.plan_sign_in().await else {
-                    continue;
-                };
-                if reading.reading.sign_in.as_deref() != Some(&sign_in.mark) {
-                    continue;
-                }
-                let account = account_of(entry, &provider, sign_in);
-                // Codex may have restarted for a replacement login during
-                // this round, ahead of the sign-in watcher. Admit that
-                // current login rather than dropping its first reading.
-                if provider.kind == AgentKind::Codex && !service.is_confirmed(&account) {
-                    confirm(&service, &agents).await;
-                }
-                let at = limits::now();
-                let facts = direct_facts(&reading, at, provider.kind);
-                let only_resets = reading.only_resets;
-                let windows = windows(reading.reading, at, Source::Usage);
-                let service = service.clone();
-                match tokio::task::spawn_blocking(move || {
-                    if only_resets {
-                        service.observe_reset_facts(account, facts, at)
-                    } else {
-                        service.observe_confirmed_facts(account, windows, facts, started, at)
+    let reads = roster.all().iter().map(|entry| {
+        let service = service.clone();
+        let agents = agents.clone();
+        let selected = selected.as_deref();
+        async move {
+            let provider = entry.account.provider();
+            // Standalone readers own Cursor, Grok and Antigravity. A native
+            // stub must never claim their idle slot.
+            if !matches!(provider.kind, AgentKind::Claude | AgentKind::Codex) {
+                return false;
+            }
+            if selected.is_some_and(|id| id != provider.to_string()) {
+                return false;
+            }
+            if !explicit
+                && selected.is_none()
+                && service.defer_passive_provider(
+                    &provider.to_string(),
+                    limits::now(),
+                    IDLE_READ_MS,
+                )
+            {
+                return false;
+            }
+            let started = limits::now();
+            if !explicit && service.held_provider(&provider.to_string(), started) {
+                return false;
+            }
+            // A passive check only uses an already-running native reader.
+            let read_now = explicit;
+            let mut failed = false;
+            match entry.agent.read_plan_limits(read_now).await {
+                Ok(Some(reading)) => {
+                    let Some(sign_in) = entry.agent.plan_sign_in().await else {
+                        return false;
+                    };
+                    if reading.reading.sign_in.as_deref() != Some(&sign_in.mark) {
+                        return false;
                     }
-                })
-                .await
-                {
-                    Ok(Ok(())) => {}
-                    error => {
-                        failed = true;
-                        eprintln!("Could not keep plan limits: {error:?}");
+                    let account = account_of(entry, &provider, sign_in);
+                    // Codex may have restarted for a replacement login during
+                    // this round, ahead of the sign-in watcher. Admit that
+                    // current login rather than dropping its first reading.
+                    if provider.kind == AgentKind::Codex && !service.is_confirmed(&account) {
+                        confirm(&service, &agents).await;
                     }
+                    let at = limits::now();
+                    let facts = direct_facts(&reading, at, provider.kind);
+                    let only_resets = reading.only_resets;
+                    let windows = windows(reading.reading, at, Source::Usage);
+                    let service = service.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        if only_resets {
+                            service.observe_reset_facts(account, facts, at)
+                        } else {
+                            service.observe_confirmed_facts(account, windows, facts, started, at)
+                        }
+                    })
+                    .await
+                    {
+                        Ok(Ok(())) => {}
+                        error => {
+                            failed = true;
+                            eprintln!("Could not keep plan limits: {error:?}");
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    failed = true;
+                    eprintln!("Could not refresh {} limits: {error}", provider);
                 }
             }
-            Ok(None) => {}
-            Err(error) => {
-                failed = true;
-                eprintln!("Could not refresh {} limits: {error}", provider);
-            }
+            failed
         }
-    }
-    failed
+    });
+    futures_util::future::join_all(reads)
+        .await
+        .into_iter()
+        .any(|failed| failed)
 }
 
 fn direct_facts(
@@ -206,13 +214,7 @@ fn direct_facts(
     let mut facts = Facts {
         plan: direct.plan.clone(),
         checked: Some(at),
-        next: Some(
-            at + if kind == AgentKind::Claude {
-                15 * 60_000
-            } else {
-                REFRESH_INTERVAL_MS
-            },
-        ),
+        next: Some(at + IDLE_READ_MS),
         ..Default::default()
     };
     use kuvo_agents::session::DirectPlanStatus;
@@ -353,7 +355,7 @@ pub(crate) async fn refresh_engine(
     {
         for account in accounts {
             if !held.contains(&account.provider)
-                && service.defer_passive(&account, at, REFRESH_INTERVAL_MS)
+                && service.defer_passive(&account, at, IDLE_READ_MS)
             {
                 held.insert(account.provider);
             }
@@ -442,6 +444,7 @@ pub(crate) fn follow_engine_turns(
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     turns.started.clear();
+                    turns.used.clear();
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             }
@@ -453,6 +456,7 @@ pub(crate) fn follow_engine_turns(
 struct EngineTurns {
     // At most one current model step per session.
     started: std::collections::BTreeMap<String, (String, Account)>,
+    used: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
 impl EngineTurns {
@@ -473,6 +477,7 @@ impl EngineTurns {
             )
         {
             self.started.clear();
+            self.used.clear();
             return;
         }
         let Some(session) = event.data["sessionID"].as_str() else {
@@ -511,6 +516,10 @@ impl EngineTurns {
                 {
                     return;
                 }
+                self.used
+                    .entry(session.to_owned())
+                    .or_default()
+                    .insert(account.provider.clone());
                 let service = service.clone();
                 match tokio::task::spawn_blocking(move || service.observe_engine_success(&account, at))
                     .await
@@ -520,8 +529,24 @@ impl EngineTurns {
                     Err(error) => eprintln!("Could not keep working provider sign-in: {error}"),
                 }
             }
-            Kind::StepFailed | Kind::Succeeded | Kind::Failed | Kind::Interrupted => {
-                self.started.remove(session);
+            Kind::StepFailed => {
+                if let Some((_, account)) = self.started.remove(session) {
+                    self.used
+                        .entry(session.to_owned())
+                        .or_default()
+                        .insert(account.provider);
+                }
+            }
+            Kind::Succeeded | Kind::Failed | Kind::Interrupted => {
+                if let Some((_, account)) = self.started.remove(session) {
+                    self.used
+                        .entry(session.to_owned())
+                        .or_default()
+                        .insert(account.provider);
+                }
+                for provider in self.used.remove(session).into_iter().flatten() {
+                    service.refresh_after_turn(&provider);
+                }
             }
             _ => {}
         }
@@ -543,6 +568,7 @@ async fn engine_turn_account(home: &std::path::Path, provider: &str) -> Option<A
 }
 
 pub struct Turns {
+    service: Service,
     queue: tokio::sync::mpsc::UnboundedSender<(String, PlanLimitReading, u64)>,
 }
 impl Turns {
@@ -570,6 +596,7 @@ impl Turns {
     pub fn start(service: Service, agents: ResidentAgents) -> Arc<Self> {
         let (queue, mut readings) =
             tokio::sync::mpsc::unbounded_channel::<(String, PlanLimitReading, u64)>();
+        let turn_service = service.clone();
         tokio::spawn(async move {
             while let Some((account, reading, at)) = readings.recv().await {
                 let Some(provider) = Provider::parse(&account) else {
@@ -600,10 +627,16 @@ impl Turns {
                 }
             }
         });
-        Arc::new(Self { queue })
+        Arc::new(Self {
+            queue,
+            service: turn_service,
+        })
     }
 }
 impl PlanLimits for Turns {
+    fn finished(&self, account: &str) {
+        self.service.refresh_after_turn(account);
+    }
     fn heard(&self, account: &str, reading: &PlanLimitReading) {
         let _ = self
             .queue

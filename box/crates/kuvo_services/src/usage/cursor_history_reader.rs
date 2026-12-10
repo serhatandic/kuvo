@@ -114,8 +114,13 @@ impl Readers {
         at: u64,
     ) -> Result<(), String> {
         let sign = self.cursor_sign_in_state(&source.account).await;
+        let gate = sign.lock().await.read_gate.clone();
+        let _reading = gate.lock().await;
         let access = {
             let mut state = sign.lock().await;
+            if state.mark != source.account.sign_in {
+                return Ok(());
+            }
             match self.cursor_access(&mut state, key, at, false).await {
                 Ok(token) => token,
                 Err(_) => return Ok(()),

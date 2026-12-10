@@ -1032,24 +1032,39 @@ pub async fn run(
                 refresh_home.clone(),
             );
             async move {
-                let agents_failed = if let Some(agents) = agents {
-                    usage::confirm(&limits, &agents).await;
-                    usage::refresh(limits.clone(), agents, selected.clone(), explicit).await
-                } else {
-                    false
-                };
-                let standalone_failed = if let Some(standalone) = standalone {
-                    standalone
-                        .refresh(limits.clone(), selected.as_deref(), explicit)
-                        .await
-                } else {
-                    false
-                };
-                let engine_failed = if let Some(reader) = reader {
-                    usage::refresh_engine(limits, reader, home, selected, explicit).await
-                } else {
-                    false
-                };
+                let (agents_failed, standalone_failed, engine_failed) = tokio::join!(
+                    async {
+                        if let Some(agents) = agents {
+                            usage::confirm(&limits, &agents).await;
+                            usage::refresh(limits.clone(), agents, selected.clone(), explicit).await
+                        } else {
+                            false
+                        }
+                    },
+                    async {
+                        if let Some(standalone) = standalone {
+                            standalone
+                                .refresh(limits.clone(), selected.as_deref(), explicit)
+                                .await
+                        } else {
+                            false
+                        }
+                    },
+                    async {
+                        if let Some(reader) = reader {
+                            usage::refresh_engine(
+                                limits.clone(),
+                                reader,
+                                home,
+                                selected.clone(),
+                                explicit,
+                            )
+                            .await
+                        } else {
+                            false
+                        }
+                    },
+                );
                 agents_failed || engine_failed || standalone_failed
             }
         },

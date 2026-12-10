@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Kuvo’s OpenCode servers listen only on the computer they run on. On startup Kuvo clears its interrupted OpenCode sign-in, transfer and compatibility-check servers, without touching OpenCode servers you started yourself.
+- Usage rings keep their colour through normal idle readings: each account is checked on its own 15-minute schedule, and a reading lasts up to 30 minutes unless its limit resets, its sign-in expires, its computer is away, or readings keep failing. A single timeout or rate-limit response no longer turns a current ring grey.
 
 - In the desktop app, loading, couldn’t-load and empty states look and act the same everywhere: one loading line, one **Try Again** (with a spinner while it runs and “Tried just now” after it fails again), and one empty state. The skill editor no longer opens on a blank page, and the Library says it’s loading instead of showing an empty state. Bots, Computers, the Work Queue, Settings, menus, first run, the picture viewer and picture tiles now use them too, and the titles of these states follow one capitals rule.
 - Menus and lists that couldn’t be read (Move to…, Bots, a bot’s sessions, Computers, the Work Queue and its search) have a **Try Again** that reads them again where they are, instead of asking you to reopen them.

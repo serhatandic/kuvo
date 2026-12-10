@@ -827,6 +827,7 @@ test('standalone Grok, Cursor and Antigravity read their own fixture accounts, t
   const requests=[];
   const bucket=(bucketId,remainingFraction,resetAt=end)=>({bucketId,remainingFraction,resetTime:new Date(resetAt).toISOString()});
   const replies={
+    '/grok':{config:{currentPeriod:{start:new Date(now).toISOString(),end:new Date(end).toISOString()},creditUsagePercent:62}},
     '/cursor/exchange':{accessToken:access},
     '/cursor/GetCurrentPeriodUsage':{enabled:true,billingCycleStart:now-10*86400000,billingCycleEnd:now+20*86400000,planUsage:{limit:10000,totalSpend:2000,totalPercentUsed:20,autoPercentUsed:12,apiPercentUsed:37},spendLimitUsage:{individualLimit:5000,individualUsed:1234}},
     '/cursor/GetPlanInfo':{planInfo:{planName:'pro'}},
@@ -899,6 +900,18 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   const heard=fs.readFileSync(path.join(box.env.GROK_HOME,'heard.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
   assert.deepEqual(heard.map(m=>m.method),['initialize','_x.ai/billing','authenticate','_x.ai/billing']);
   assert.equal(requests.find(r=>r.url==='/cursor/exchange').auth,'Bearer fixture-cursor');
+  // Waking/focusing the app reads both main endpoints without launching
+  // Grok's CLI or asking Cursor's optional endpoints again.
+  const callsBefore=requests.length;
+  const attention=await call('POST','kuvo/agents/api/kuvo/limits/attention',{});
+  assert.equal(attention.status,200,attention.text);
+  const current=await until(async()=>{
+    const data=(await call('GET','kuvo/agents/api/kuvo/limits')).json.data;
+    return !data.refreshPending&&data.accounts.find(a=>a.provider==='grok-cli')?.windows[0]?.used===.62&&data;
+  },'Passive attention read did not settle');
+  assert.equal(current.rows.find(r=>r.provider==='cursor').rings.long.state,'fresh');
+  assert.equal(fs.readFileSync(path.join(box.env.GROK_HOME,'heard.jsonl'),'utf8').trim().split('\n').length,heard.length);
+  assert.deepEqual(requests.slice(callsBefore).map(r=>r.url).sort(),['/cursor/GetCurrentPeriodUsage','/grok'].sort());
   // A changed external sign-in is admitted while the existing feed is open.
   const {openLine}=await import('./adapter.mjs');const listener=await resident.ready();
   const line=await openLine(listener,'','kuvo/agents/api/kuvo/limits/events',{},15000);t.after(()=>line.close());
@@ -5306,25 +5319,21 @@ test('Claude uses its OAuth organization plan and rejects usage for a different 
   assert.equal(refused.problem.kind,'failed');
 });
 
-test('opening the limits feed reads a complete Claude plan after a turn reported only one window',async t=>{
+test('a completed Claude turn reads its full plan without waiting for the limits feed',async t=>{
   const {scriptedClaude,result}=await import('./claude.mjs');
-  const {openLine}=await import('./adapter.mjs');
   const claude=await scriptedClaude({signedIn:true});t.after(()=>claude.close());
   const own=claude.env.CLAUDE_CONFIG_DIR??=path.join(claude.env.HOME,'claude-config');
   write(path.join(own,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:'fixture-turn-only',organizationUuid:'fixture-org',organizationType:'claude_max'}}));
   write(path.join(own,'.credentials.json'),JSON.stringify({claudeAiOauth:{accessToken:'fixture-turn-only',expiresAt:Date.now()+3600000}}));
   const id='ses_claude_complete_usage',base='kuvo/agents/api/kuvo/limits';claude.seed(id);
   const listener=await claude.start(),reset=Math.floor(Date.now()/1000)+7200;
+  write(path.join(own,'claude-usage.json'),JSON.stringify({subscription_type:'pro',rate_limits_available:true,rate_limits:{five_hour:{utilization:89,resets_at:reset},seven_day:{utilization:39,resets_at:reset+172800}}}));
   claude.script('warn',[{type:'rate_limit_event',rate_limit_info:{status:'allowed_warning',rateLimitType:'five_hour',utilization:.89,resetsAt:reset}},result(['$UUID'])]);
   await claude.prompt(id,'warn');await claude.idles(id);
   const get=async()=>{const r=await request(listener,'GET',base);assert.equal(r.status,200,r.text);return r.json.data.rows.find(r=>r.provider==='claude-code');};
-  const partial=await until(async()=>{const r=await get();return r?.windows.some(w=>w.id==='five_hour'&&w.used===.89)&&r;},'Claude turn window was not recorded');
-  assert.equal(partial.windows.length,1);
-  write(path.join(own,'claude-usage.json'),JSON.stringify({subscription_type:'pro',rate_limits_available:true,rate_limits:{five_hour:{utilization:24,resets_at:reset},seven_day:{utilization:39,resets_at:reset+172800}}}));
-  const line=await openLine(listener,'',base+'/events',{},15000);t.after(()=>line.close());
-  const complete=await until(async()=>{const r=await get();return r?.windows.some(w=>w.id==='seven_day')&&r;},'The open feed did not read the complete Claude plan');
+  const complete=await until(async()=>{const r=await get();return r?.windows.some(w=>w.id==='seven_day')&&r;},'Finishing the turn did not read the complete Claude plan');
   assert.equal(complete.plan,'Max');
-  assert.deepEqual(complete.windows.map(w=>[w.id,w.used,w.resetsAt]),[['five_hour',.24,reset*1000],['seven_day',.39,(reset+172800)*1000]]);
+  assert.deepEqual(complete.windows.map(w=>[w.id,w.used,w.resetsAt]),[['five_hour',.89,reset*1000],['seven_day',.39,(reset+172800)*1000]]);
 });
 
 test('each Claude account refreshes its own plan across two computers with one shared and one separate subscription', {timeout:90000}, async t=>{

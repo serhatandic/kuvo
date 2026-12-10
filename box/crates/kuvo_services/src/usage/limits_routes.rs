@@ -29,6 +29,22 @@ impl RouteSpec for Refresh {
 impl JsonStatus<200> for Refresh {
     type Body = Value;
 }
+/// A client that woke or regained focus. Separate from the manual route so
+/// an older computer cannot mistake an attention signal for a CLI refresh.
+pub(super) struct Attention;
+impl RouteSpec for Attention {
+    type Body = Value;
+    const ROUTE: &'static Route = &Route {
+        method: "POST",
+        path: "kuvo/agents/api/kuvo/limits/attention",
+        feature: "",
+        answers: &[(200, &Shape::Primitive(Primitive::Any))],
+        body: Some(&Shape::Primitive(Primitive::Any)),
+    };
+}
+impl JsonStatus<200> for Attention {
+    type Body = Value;
+}
 pub(super) struct Events;
 impl RouteSpec for Events {
     type Body = ();
@@ -56,6 +72,69 @@ pub fn register_refresh<F, Fut, V, Checked>(
 {
     let read = Arc::new(read);
     follow_local_refreshes(service.clone(), read.clone());
+    let mut passive = service.peer_passive_refresh.subscribe();
+    let peer_service = service.clone();
+    let peer_reader = read.clone();
+    tokio::spawn(async move {
+        while passive.changed().await.is_ok() {
+            let guard = peer_service.refreshing.clone().lock_owned().await;
+            // Only due accounts, not an explicit refresh, and never fan this
+            // request back out to peers.
+            passive.borrow_and_update();
+            launch_read(
+                &peer_service,
+                peer_reader.clone(),
+                true,
+                false,
+                None,
+                false,
+                guard,
+            );
+        }
+    });
+    let mut turns = service.turn_refresh.subscribe();
+    let turn_service = service.clone();
+    let turn_reader = read.clone();
+    tokio::spawn(async move {
+        loop {
+            use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+            let first = match turns.recv().await {
+                Ok(provider) => Some(provider),
+                Err(RecvError::Lagged(_)) => None,
+                Err(RecvError::Closed) => return,
+            };
+            let guard = turn_service.refreshing.clone().lock_owned().await;
+            let mut providers = first.map(|provider| BTreeSet::from([provider]));
+            loop {
+                match turns.try_recv() {
+                    Ok(provider) => {
+                        if let Some(ids) = &mut providers {
+                            ids.insert(provider);
+                        }
+                    }
+                    Err(TryRecvError::Lagged(_)) => providers = None,
+                    Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                }
+            }
+            if let Some(providers) = providers {
+                // Claude's complete read is a short-lived CLI; only a turn
+                // or a manual request may start it, never passive demand.
+                let reads = providers.into_iter().map(|provider| {
+                    let read = turn_reader.clone();
+                    async move {
+                        let native_claude = kuvo_agents::accounts::Provider::parse(&provider)
+                            .is_some_and(|p| p.kind == kuvo_agents::accounts::AgentKind::Claude);
+                        read(Some(provider), native_claude).await
+                    }
+                });
+                futures_util::future::join_all(reads).await;
+            } else {
+                turn_reader(None, false).await;
+            }
+            drop(guard);
+            turn_service.changes.send_modify(|n| *n = n.wrapping_add(1));
+        }
+    });
     let mut clients = routes.client_activity();
     let connected_service = service.clone();
     let connected_reader = read.clone();
@@ -180,6 +259,9 @@ pub fn register_refresh<F, Fut, V, Checked>(
                     result=changes.changed()=>{if result.is_err(){return;}},
                     _=timer_fires::sleep(Timer::UsageResetDeadline, std::time::Duration::from_millis(at.saturating_sub(now())))=>{
                         if let Some(provider) = provider {
+                            // A wall-clock reset has not happened merely because
+                            // its monotonic timer woke a little early.
+                            if now() < at { continue; }
                             if start_read(&deadlines,deadline_reader.clone(),true,false,Some(provider.clone()),false) {
                                 attempted.insert(provider, now().max(at));
                             } else if changes.changed().await.is_err(){return;}
@@ -202,6 +284,34 @@ pub fn register_refresh<F, Fut, V, Checked>(
     });
     let reader = read.clone();
     let manual = service.clone();
+    let attention = service.clone();
+    let attention_reader = read.clone();
+    let verify = Arc::new(verify);
+    let verify_attention = verify.clone();
+    routes.register::<Attention, _, _>(Access::Any, move |_| {
+        let (service, read) = (attention.clone(), attention_reader.clone());
+        let verify = verify_attention();
+        async move {
+            verify.await;
+            let queued = tokio::spawn({
+                let service = service.clone();
+                async move {
+                    let guard = service.refreshing.clone().lock_owned().await;
+                    let providers = sign_ins(&service);
+                    let reads = providers.into_keys().map(|provider| {
+                        let read = read.clone();
+                        async move { read(Some(provider), false).await }
+                    });
+                    futures_util::future::join_all(reads).await;
+                    drop(guard);
+                    service.changes.send_modify(|n| *n = n.wrapping_add(1));
+                    let _ = service.remote_refresh.send(false);
+                }
+            });
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), queued).await;
+            Ok(RouteReply::json::<200>(service.answer(now())))
+        }
+    });
     routes.register::<Refresh, _, _>(Access::Any, move |_| {
         let (service, read) = (manual.clone(), reader.clone());
         let verify = verify();
@@ -244,7 +354,7 @@ pub fn register_refresh<F, Fut, V, Checked>(
         async move {
             let mut changed=service.changes.subscribe();
             let mut heartbeat=timer_fires::interval(Timer::UsageLimitHeartbeat, std::time::Duration::from_secs(15));
-            let mut demand=timer_fires::interval(Timer::UsageDemand, std::time::Duration::from_secs(600));
+            let mut demand=timer_fires::interval(Timer::UsageDemand, std::time::Duration::from_secs(60));
             heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             demand.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let stream=async_stream::try_stream!{
@@ -336,14 +446,6 @@ where
     F: Fn(Option<String>, bool) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = bool> + Send + 'static,
 {
-    use std::sync::atomic::Ordering::Relaxed;
-    let at = now();
-    if !manual
-        && at.saturating_sub(service.last_refresh.load(Relaxed))
-            < super::super::readings::REFRESH_INTERVAL_MS
-    {
-        return false;
-    }
     if let Ok(guard) = service.refreshing.clone().try_lock_owned() {
         launch_read(service, read, manual, explicit, provider, fanout, guard);
         true
@@ -380,7 +482,6 @@ fn launch_read<F, Fut>(
     Fut: std::future::Future<Output = bool> + Send + 'static,
 {
     use std::sync::atomic::Ordering::Relaxed;
-    service.last_refresh.store(now(), Relaxed);
     if explicit && fanout {
         *service.explicit_sign_ins.lock().expect("manual sign-ins") = sign_ins(service);
         service.explicit_round.fetch_add(1, Relaxed);

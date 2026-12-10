@@ -180,6 +180,7 @@ pub async fn follow_limits(
                     if let Some(host)=view.roster.members.iter().find(|m|encode(&m.key)==id).and_then(|m|m.host()){
                         let mut snapshot=service.peer_snapshot(scope.clone(),now);
                         snapshot.refresh=rows;
+                        snapshot.passive_refresh=!manual;
                         send(&relay,host,snapshot).await;
                     }
                 }

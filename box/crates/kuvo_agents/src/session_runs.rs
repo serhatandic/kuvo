@@ -2130,6 +2130,16 @@ impl Service {
         }
         let conversation = state.conversation(session);
         let live = conversation.doing.live().cloned();
+        if let Some(live) = &live
+            && !live.compacting
+        {
+            let model = &live.turn.control().model.provider;
+            if crate::accounts::Provider::of_model(model)
+                .is_some_and(|provider| provider.kind != crate::accounts::AgentKind::OpenCode)
+            {
+                self.limits.finished(model);
+            }
+        }
         let stopped = matches!(conversation.doing, Doing::Stopping(_));
         let resuming = stopped && conversation.go;
         conversation.doing = Doing::Idle;

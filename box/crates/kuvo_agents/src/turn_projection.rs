@@ -17,6 +17,7 @@ use std::{collections::BTreeMap, io, sync::Arc};
 /// the agent account the turn runs on.
 pub trait PlanLimits: Send + Sync {
     fn heard(&self, _account: &str, _reading: &PlanLimitReading) {}
+    fn finished(&self, _account: &str) {}
 }
 
 /// No ring yet: what's heard goes nowhere.

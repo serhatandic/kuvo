@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MINUTE: u64 = 60_000;
 pub const REFRESH_INTERVAL_MS: u64 = 5 * MINUTE;
-pub(crate) const FRESH_WINDOW_MS: u64 = 2 * REFRESH_INTERVAL_MS;
+pub const IDLE_READ_MS: u64 = 15 * MINUTE;
+pub(crate) const FRESH_WINDOW_MS: u64 = 2 * IDLE_READ_MS;
 const JITTER: u64 = 5 * MINUTE;
 // Confidence in a raw early refill has a different purpose from the
 // display's age; it still needs corroboration inside this horizon.
@@ -845,7 +846,7 @@ impl Trail {
     }
     pub(crate) fn check_at(&self) -> Option<u64> {
         let reset = self.current.resets_at?;
-        let mut due = reset.saturating_add(MINUTE);
+        let mut due = reset;
         if let Some(candidate) = &self.candidate {
             due = due.min(candidate.read.saturating_add(MINUTE));
         }

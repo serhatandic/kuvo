@@ -246,7 +246,7 @@ impl Service {
                     partial_missing: BTreeSet::new(),
                     window_order: account.windows.iter().map(|w| w.id.clone()).collect(),
                     notices: account.notices.clone(),
-                    refusals: 0,
+                    refusals: account.facts.consecutive_failures.unwrap_or(0),
                     borrowed_until: None,
                 };
                 add(
@@ -805,6 +805,7 @@ pub(super) fn project(entry: &Entry, key: &str, name: &str, now: u64) -> (Value,
         facts.shift_remove("partial");
         facts.shift_remove("valuesRead");
         facts.shift_remove("goEntitlement");
+        facts.shift_remove("consecutiveFailures");
         local.as_object_mut().expect("account").extend(facts);
     }
     if acc.service == Provider::Opencode

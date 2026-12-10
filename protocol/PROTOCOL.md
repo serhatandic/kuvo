@@ -1299,7 +1299,10 @@ What a client must know that the routes don't say.
   where `asOf` says it instead. `rows[].card.stale: true` accompanies `asOf`
   when all shown window readings are more than 30 minutes old. `card.lines[].stale: true` marks
   an individual old reading, even on a card with another current window. The flags are absent
-  otherwise (and on older boxes). A reset is spent once, journalled first under the maker's request id.
+  otherwise (and on older boxes). On app wake or focus, send `POST …/limits/attention` with
+  `{}` for a passive read without starting coding agents; older computers do not have this
+  route. The ring uses the supplied `state` and `freshUntil` (including reset and failed
+  reads), not a client age threshold. A reset is spent once, journalled first under the maker's request id.
   Cursor's `grok_bot` window is a Cursor dashboard pool, independent of Grok's own `weekly`
   subscription window; neither is a reading for the other agent.
 - **Usage.** A client takes a service's totals from one box, never adding boxes together. The box

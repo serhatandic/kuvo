@@ -230,6 +230,7 @@ mod notice_and_peer_tests {
             }],
             ask: false,
             refresh: vec![],
+            passive_refresh: false,
             notice_setup: Some("set_fixture".into()),
         };
         let admitted = Reading::from(&incoming.wire(), now, Some("set_fixture")).unwrap();
@@ -473,6 +474,7 @@ mod notice_and_peer_tests {
             ],
             ask: false,
             refresh: vec![],
+            passive_refresh: false,
             notice_setup: None,
         };
         let shared = Reading::from(&shared.wire(), at, None).unwrap();
@@ -551,6 +553,7 @@ mod notice_and_peer_tests {
                 accounts,
                 ask: false,
                 refresh: vec![],
+                passive_refresh: false,
                 notice_setup: None,
             };
             service.take_peer(
@@ -738,6 +741,7 @@ mod notice_and_peer_tests {
             ],
             ask: false,
             refresh: vec![],
+            passive_refresh: false,
             notice_setup: None,
         };
         let shared = Reading::from(&shared.wire(), at, None).unwrap();
@@ -1236,6 +1240,7 @@ mod notice_and_peer_tests {
             ],
             ask: false,
             refresh: vec![],
+            passive_refresh: false,
             notice_setup: None,
         };
         let shared = Reading::from(&shared.wire(), at, None).unwrap();
@@ -1376,4 +1381,122 @@ async fn ended_engine_plans_are_rechecked_without_clients_or_windows() {
         let row = accounts.iter().find(|row| row["provider"] == provider).unwrap();
         assert!(row["problem"].is_null(), "Renewed account still reads as ended: {row}");
     }
+}
+
+/// Real limit service; maker answers are scripted at independent simulated
+/// times. Other reads must not move either account's idle schedule.
+#[tokio::test]
+async fn cursor_and_grok_keep_current_through_two_idle_rounds() {
+    use crate::usage::{
+        plan_facts::{Facts, Problem, ProblemReason},
+        readings::{IDLE_READ_MS, Source},
+    };
+    let home = tempfile::tempdir().unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+        .await
+        .unwrap()
+        .start(None)
+        .unwrap();
+    let service = Service::new(
+        home.path().to_owned(),
+        settings::Service::new(home.path().to_owned(), setup.handle()),
+        Default::default(),
+        "Fixture".into(),
+        "fixture-local".into(),
+    );
+    let at = 1_800_000_000_000;
+    let minute = 60_000;
+    let accounts = [
+        Provider::Cursor,
+        Provider::Grok,
+        Provider::Claude,
+        Provider::Codex,
+        Provider::Antigravity,
+        Provider::Opencode,
+    ]
+    .map(|maker| Account {
+        provider: maker.name().into(),
+        service: maker,
+        account: Some("default".into()),
+        label: None,
+        identity: None,
+        sign_in: "fixture".into(),
+        login: None,
+        notice_card: None,
+    });
+    let read = |account: &Account, started: u64, completed: u64, problem: Option<Problem>| {
+        let windows = if problem.is_some() {
+            vec![]
+        } else {
+            vec![Window {
+                id: "weekly".into(),
+                used: 0.5,
+                minutes: Some(10080),
+                resets_at: Some(at + 7 * 24 * 60 * minute),
+                model: None,
+                name: None,
+                amount: None,
+                read: completed,
+                source: Source::Usage,
+            }]
+        };
+        service
+            .observe_facts(
+                account.clone(),
+                windows,
+                Some(Facts {
+                    checked: Some(completed),
+                    next: Some(completed + IDLE_READ_MS),
+                    problem,
+                    ..Default::default()
+                }),
+                completed.max(started),
+            )
+            .unwrap();
+    };
+    let mut polls = vec![vec![]; accounts.len()];
+    for elapsed in 0..=30 {
+        let tick = at + elapsed * minute;
+        for (i, account) in accounts.iter().enumerate() {
+            // A slow Grok/other account finishes after this minute's poll,
+            // but it must still be due at 15 and 30, not 16 and 32.
+            if !service.defer_passive(account, tick, IDLE_READ_MS) {
+                polls[i].push(elapsed);
+                read(account, tick, tick + i as u64 * 1000, None);
+            }
+            // A manual read on just Cursor doesn't reset its idle clock.
+            if elapsed == 12 && account.service == Provider::Cursor {
+                read(account, tick, tick + 10, None);
+            }
+        }
+        let answer = service.answer(tick + 10_000);
+        for provider in [Provider::Cursor, Provider::Grok] {
+            let row = answer["data"]["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["service"] == provider.name())
+                .unwrap();
+            assert_eq!(row["usage"]["meters"][0]["state"], "fresh", "{row}");
+        }
+    }
+    assert_eq!(polls, vec![vec![0, 15, 30]; accounts.len()]);
+    let timeout = || Some(Problem::failed(ProblemReason::Timeout, "slow maker"));
+    let cursor = &accounts[0];
+    let first = at + 31 * minute;
+    read(cursor, first, first, timeout());
+    let meter = |at| {
+        service.answer(at)["data"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["service"] == "cursor")
+            .unwrap()["usage"]["meters"][0]["state"]
+            .clone()
+    };
+    assert_eq!(meter(first), "fresh");
+    let peer = Reading::from(&service.peer_snapshot(None, first).wire(), first, None).unwrap();
+    assert_eq!(peer.accounts.iter().find(|a| a.service == Provider::Cursor).unwrap().facts.consecutive_failures, Some(1));
+    read(cursor, first + 5 * minute, first + 5 * minute, timeout());
+    assert_eq!(meter(first + 5 * minute), "stale");
 }
