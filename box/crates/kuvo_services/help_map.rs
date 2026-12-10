@@ -21,6 +21,8 @@ use syn::{
 
 const APP: &str = "gpui/kuvo/src";
 const SETTINGS: &str = "box/crates/kuvo_services/src/settings";
+/// The settings pages whose words are the box's alone, shared with the app's stand-in.
+const PAGES: &str = "box/crates/kuvo_protocol/src/settings_pages";
 const SYSTEMS: &[&str] = &["mac", "linux", "windows"];
 const ACCOUNT_FACTS: &str = "box/crates/kuvo_work/src/queue/github/account_facts.rs";
 
@@ -210,28 +212,22 @@ impl Navigation {
                 nav.section_id.insert(variant, id);
             }
         }
-        for item in &sections.items {
-            if let Item::Impl(i) = item {
-                for member in &i.items {
-                    if let syn::ImplItem::Fn(f) = member
-                        && f.sig.ident == "tab"
-                        && let Some(syn::Stmt::Expr(Expr::Call(call), _)) = f.block.stmts.last()
-                        && let Some(Expr::Match(arms)) = call.args.first()
-                    {
-                        for arm in &arms.arms {
-                            let Some(tab) = lit(&arm.body) else { continue };
-                            let patterns: Vec<_> = if let Pat::Or(or) = &arm.pat {
-                                or.cases.iter().collect()
-                            } else {
-                                vec![&arm.pat]
-                            };
-                            for variant in patterns.into_iter().filter_map(name_of) {
-                                if let Some(id) = nav.section_id.get(&variant) {
-                                    nav.section_tab.insert(id.clone(), tab.clone());
-                                }
-                            }
-                        }
-                    }
+        // Each section's tab, as the box lists it (`kuvo_protocol::settings_pages::sections`).
+        let described = parse(root, &format!("{PAGES}/sections.rs"));
+        for item in &described.items {
+            let Item::Const(c) = item else { continue };
+            if c.ident != "SECTIONS" {
+                continue;
+            }
+            for each in array(&c.expr) {
+                let Expr::Struct(fields) = each else { continue };
+                let field = |name: &str| fields.fields.iter().find(|f| matches!(&f.member, syn::Member::Named(n) if n == name)).map(|f| &f.expr);
+                let tab = field("tab").and_then(|tab| match tab {
+                    Expr::Call(some) => some.args.first().and_then(lit),
+                    _ => None,
+                });
+                if let (Some(id), Some(tab)) = (field("id").and_then(lit), tab) {
+                    nav.section_tab.insert(id, tab);
                 }
             }
         }
@@ -408,6 +404,14 @@ impl Navigation {
                 path.push("{skill}".into());
             }
             return path;
+        }
+        if let Some(file) = source.strip_prefix(&format!("{PAGES}/")) {
+            // (Named for its section, as the box's own pages are; the sections' list draws nothing.)
+            let id = file.trim_end_matches(".rs");
+            if id == "sections" || self.elsewhere.contains(id) {
+                return Vec::new();
+            }
+            return self.settings(id, false);
         }
         if let Some(file) = source.strip_prefix(&format!("{SETTINGS}/")) {
             // A section the app draws elsewhere (`ELSEWHERE`) isn't drawn from the box's words with a
@@ -1261,6 +1265,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             );
         }
         let view = self.source.starts_with(SETTINGS)
+            || self.source.starts_with(PAGES)
             || self.source.ends_with("/marketplace/routes.rs")
                 && matches!(
                     self.function.as_str(),
@@ -1294,6 +1299,7 @@ pub fn generate(root: &Path, version: &str) -> Value {
     let mut paths = Vec::new();
     files(&root.join(APP), &mut paths);
     files(&root.join(SETTINGS), &mut paths);
+    files(&root.join(PAGES), &mut paths);
     paths.extend(
         [
             "box/crates/kuvo_services/src/marketplace/routes.rs",

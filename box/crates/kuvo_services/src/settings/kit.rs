@@ -251,6 +251,14 @@ pub fn page(id: &str, title: &str, groups: Vec<Value>) -> Value {
     json!({"id":id,"title":title,"groups":groups})
 }
 
+/// A page described without its rows' revisions (`kuvo_protocol::settings_pages`), with them.
+pub fn stamped(mut page: Value) -> Value {
+    for each in kuvo_protocol::settings_pages::rows_mut(&mut page) {
+        *each = row(std::mem::take(each));
+    }
+    page
+}
+
 pub fn unread(id: &str, title: &str, words: impl Into<String>) -> Value {
     json!({"id":id,"title":title,"groups":[],"notes":[{"words":words.into(),"tone":"warning"}]})
 }

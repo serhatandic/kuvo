@@ -1,7 +1,7 @@
 //! Local archived-session actions use the session menu and its confirmation revision.
 use super::pages::said;
 use super::*;
-const EMPTY: &str = "None yet. Archive a session from its menu to put it away.";
+use kuvo_protocol::settings_pages::archived;
 fn encoded(id: &str) -> String {
     percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC).to_string()
 }
@@ -20,91 +20,28 @@ pub(super) async fn read_here(ctx: &Context) -> Result<Value, Refusal> {
         .and_then(|(name, _)| jiff::tz::TimeZone::get(&name).ok())
         .unwrap_or_else(jiff::tz::TimeZone::system);
     let mut groups = Vec::new();
-    let mut states = Vec::new();
-    let mut held = None;
-    for group_value in list["archivedGroups"].as_array().into_iter().flatten() {
-        let mut items = Vec::new();
-        for id in group_value["sessions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
+    for group in list["archivedGroups"].as_array().into_iter().flatten() {
+        let mut sessions = Vec::new();
+        for id in group["sessions"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let facts = &list["sessions"][id];
-            let menu = ctx
-                .ask(
-                    Method::GET,
-                    &format!("kuvo/sessions/{}/actions", encoded(id)),
-                    None,
-                )
-                .await?;
-            if held.is_none() {
-                held = menu["held"].as_str().map(str::to_owned);
-            }
-            let mut was = json!({"updated":facts["updated"],"archived":true});
-            let mut actions = Vec::new();
-            for action in menu["actions"].as_array().into_iter().flatten() {
-                let mut item = json!({"id":action["id"],"title":action["label"]});
-                if action["destructive"] == true {
-                    item["style"] = json!("destructive");
-                }
-                if let Some(confirm) = action.get("confirm") {
-                    item["confirm"] = json!({"title":confirm["title"],"body":confirm["message"],"button":confirm["label"]});
-                    if action["id"] == "delete" {
-                        was["confirm"] = confirm.clone();
-                    }
-                }
-                if let Some(held) = menu["held"].as_str() {
-                    item["can"] = json!({"why":held});
-                }
-                actions.push(item);
-            }
-            states.push(json!({"id":id,"was":was}));
-            let timestamp = facts["updated"]
+            let menu = ctx.ask(Method::GET, &format!("kuvo/sessions/{}/actions", encoded(id)), None).await?;
+            let when = facts["updated"]
                 .as_i64()
                 .and_then(|at| jiff::Timestamp::from_millisecond(at).ok())
-                .map(|at| {
-                    at.to_zoned(zone.clone())
-                        .strftime("%b %-d, %Y at %-I:%M %p")
-                        .to_string()
-                })
+                .map(|at| at.to_zoned(zone.clone()).strftime(archived::WHEN).to_string())
                 .unwrap_or_default();
-            items.push(json!({"id":format!("session-{id}"),"title":facts["title"].as_str().filter(|s|!s.is_empty()).unwrap_or("New Session"),"line":timestamp,"kind":"actions","value":was,"actions":actions}));
+            sessions.push(archived::Session { id: id.to_owned(), title: facts["title"].as_str().map(str::to_owned), updated: facts["updated"].clone(), when, menu });
         }
-        let project = format!(
-            "{}:{}",
-            group_value["kind"].as_str().unwrap_or_default(),
-            group_value["directory"].as_str().unwrap_or_default()
-        );
-        let mut card = group(
-            &format!("project-{project}"),
-            vec![
-                json!({"id":format!("archived-{project}"),"title":group_value["title"],"kind":"list","items":items,"search":{"placeholder":"Search archived sessions","empty":"No archived session matches “{query}”."}}),
-            ],
-        );
-        card["title"] = group_value["title"].clone();
-        groups.push(card);
+        groups.push(archived::Group {
+            kind: group["kind"].as_str().unwrap_or_default().to_owned(),
+            directory: group["directory"].as_str().unwrap_or_default().to_owned(),
+            title: group["title"].clone(),
+            sessions,
+        });
     }
-    let mut action = json!({"id":"delete-all","title":"Delete All…","style":"destructive","can":if let Some(held)=held{json!({"why":held})}else if states.is_empty(){json!({"why":EMPTY})}else{json!(true)}});
-    if !states.is_empty() {
-        let all = ctx
-            .ask(
-                Method::POST,
-                "kuvo/sessions/deletes",
-                Some(json!({"sessions":states.iter().map(|s|&s["id"]).collect::<Vec<_>>()})),
-            )
-            .await?;
-        action["confirm"] =
-            json!({"title":all["title"],"body":all["message"],"button":all["label"]});
-    }
-    let mut controls = group("archive-controls",vec![json!({"id":"delete-all","title":"Archived Sessions","kind":"actions","value":states,"actions":[action]})]);
-    controls["title"] = json!("All Sessions");
-    groups.insert(0,controls);
-    let mut page = page("archived", "Archived Sessions", groups);
-    if states.is_empty() {
-        page["notes"] = json!([{"words":EMPTY,"tone":"quiet"}]);
-    }
-    Ok(page)
+    let ids: Vec<&str> = groups.iter().flat_map(|group| &group.sessions).map(|session| session.id.as_str()).collect();
+    let all = if ids.is_empty() { None } else { Some(ctx.ask(Method::POST, "kuvo/sessions/deletes", Some(json!({"sessions": ids}))).await?) };
+    Ok(stamped(archived::page(&groups, all.as_ref())))
 }
 pub async fn read(ctx: &Context) -> Value {
     let page = match read_here(ctx).await {

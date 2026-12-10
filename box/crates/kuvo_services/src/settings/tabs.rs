@@ -11,7 +11,8 @@ async fn parts<'a>(
         match tokio::time::timeout(WAIT, read).await {
             Ok(page) => page,
             Err(_) => {
-                let title = pages::description(section).0;
+                let title = kuvo_protocol::settings_pages::sections::described(section.id())
+                    .map_or(section.id(), |described| described.title);
                 let mut card = group(
                     "timed-out",
                     vec![json!({

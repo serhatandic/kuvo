@@ -117,23 +117,6 @@ impl Section {
         }
     }
 
-    /// The computer's tab a client draws it on; none for what's the setup's (drawn on a topic) or
-    /// what a client draws elsewhere (archived sessions; skills and servers, in Marketplace).
-    fn tab(self) -> Option<&'static str> {
-        Some(match self {
-            Self::Computer => "overview",
-            Self::NewSessions | Self::Conversations | Self::Agents | Self::Models => "agents",
-            Self::Accounts | Self::Usage => "accounts",
-            Self::Permissions => "permissions",
-            Self::Git | Self::Worktrees => "projects",
-            Self::Browser => "browser",
-            Self::Vault => "vault",
-            Self::Storage => "storage",
-            Self::Advanced => "advanced",
-            Self::Clock | Self::Instructions | Self::Activity | Self::Archived | Self::Skills | Self::Mcp => return None,
-        })
-    }
-
     fn parse(id: &str) -> Result<Self, Refusal> {
         Self::ALL.into_iter().find(|s| s.id() == id).ok_or_else(|| {
             refused(
