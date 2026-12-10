@@ -843,8 +843,10 @@ fn a_lock_taken_over_after_its_stale_limit_is_left_to_its_new_holder() {
     let temp = tempfile::tempdir().unwrap();
     let lock = temp.path().join(".firing");
     let ours = StaleLock::take(&lock, STALE).expect("free");
-    // Held past the stale limit, another process takes it over: its own folder in its place.
+    // Held past the stale limit, another process takes it over: its own folder in its place, made
+    // (as a takeover always is) well after this one, even should Linux give it the same inode.
     fs::remove_dir(&lock).unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
     fs::create_dir(&lock).unwrap();
     drop(ours);
     assert!(lock.is_dir(), "the other process's lock stays");
