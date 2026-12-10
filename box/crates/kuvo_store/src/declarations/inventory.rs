@@ -1283,6 +1283,9 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         conflict: Conflict::Fields,
         backup: Backup::Storage(&[
             Location::bytes("home/box/settings.json"),
+            Location::bytes("home/box/conversation-compaction.json"),
+            Location::bytes("home/box/conversation-compaction-bots.json"),
+            Location::bytes("home/box/conversation-compaction-sessions.json"),
             Location::bytes("home/box/settings-flows.json"),
             Location::bytes("home/box/work.json"),
             Location::bytes("home/box/auto.json"),

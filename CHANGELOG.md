@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Agents reading many Work Queue items in parallel no longer lose track of running tool calls as newer steps appear in the conversation. The same fix keeps a running browser sign-in recognizable to the Vault.
+- Bots and sessions can have different automatic summary limits in Settings, and a conversation can have its own limit. Enter a token count instead of picking from a list; a conversation’s own choice stays even when Settings change.
 
 - Kuvo’s OpenCode servers listen only on the computer they run on. On startup Kuvo clears its interrupted OpenCode sign-in, transfer and compatibility-check servers, without touching OpenCode servers you started yourself.
 - Usage rings keep their colour through normal idle readings: each account is checked on its own 15-minute schedule, and a reading lasts up to 30 minutes unless its limit resets, its sign-in expires, its computer is away, or readings keep failing. A single timeout or rate-limit response no longer turns a current ring grey.

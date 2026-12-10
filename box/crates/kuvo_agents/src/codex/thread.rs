@@ -803,7 +803,7 @@ impl Actor {
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join("\n\n");
-        let compaction = Compaction::read(self.shared.program.home.root());
+        let compaction = Compaction::for_session(self.shared.program.home.root(), &self.session, bot);
         let subagents = sink.custom_subagents().await?;
         let home = self.shared.program.home.root().to_owned();
         let subagents = tokio::task::spawn_blocking(move || subagents.codex(&home))
@@ -898,6 +898,20 @@ impl Actor {
             && !self.state.contains_key(super::rewind::KEY)
         {
             return Ok(server);
+        }
+        // An already-loaded thread can keep its previous native configuration on resume.
+        // Reload this thread alone, not its account's server or its other conversations.
+        if (self.loaded || self.loaded_with.is_some())
+            && self.loaded_with.as_ref().is_none_or(|old| old.compaction != loaded.compaction)
+            && let Some(native) = self.native.as_ref()
+        {
+            // Like a changed server setting, a thread with background work stays alive
+            // until it can be reloaded without stopping that work.
+            if self.terminals.keeps_working() || !self.children.is_empty() {
+                return Ok(server);
+            }
+            server.rpc.request("thread/unsubscribe", Some(json!({"threadId": native})), Some(STOP)).await?;
+            self.loaded = false;
         }
         if !loaded.disabled_skills.is_empty()
             || self.loaded_with.as_ref().is_some_and(|old| !old.disabled_skills.is_empty())

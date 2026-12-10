@@ -412,6 +412,15 @@ impl SessionStore {
         .await
     }
 
+    /// Save just the conversation's own summary limit, preserving all other fields.
+    pub async fn set_summary_limit(&self, id: &str, value: Option<crate::session_view::Compaction>) -> io::Result<bool> {
+        self.change_header(id, move |header| {
+            let key = crate::session_view::OVERRIDE;
+            if let Some(value) = value { header.insert(key.into(), value.id().into()); }
+            else { header.remove(key); }
+        }).await
+    }
+
     /// Keep how much a conversation's model holds, as its agent's list says, until a turn says:
     /// only while it has none and still runs on `model` (a turn or a model change since wins).
     pub async fn keep_listed_window(&self, id: &str, model: Value, window: u64) -> io::Result<()> {

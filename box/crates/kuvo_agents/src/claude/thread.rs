@@ -1453,7 +1453,7 @@ impl Actor {
         let compact_at = tokio::select! {
             biased;
             () = start_cancelled(&input.start_cancel, &mut stop) => return Err(stopped()),
-            compact_at = self.compact_at(&model.id) => compact_at?,
+            compact_at = self.compact_at(&model.id, input.bot) => compact_at?,
         };
         let instructions_changed = self
             .instructions
@@ -2067,18 +2067,12 @@ impl Actor {
         Ok(asks)
     }
 
-    async fn compact_at(&mut self, model: &str) -> io::Result<Option<u64>> {
-        let setting = self
-            .program
-            .home
-            .settings()
-            .join("conversation-compaction.json");
+    async fn compact_at(&mut self, model: &str, bot: bool) -> io::Result<Option<u64>> {
+        let home = self.program.home.root().to_owned();
+        let session = self.session.clone();
         let choice = tokio::task::spawn_blocking(move || {
-            fs::read(setting)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<String>(&bytes).ok())
-        })
-        .await?;
+            crate::session_view::Compaction::for_session(&home, &session, bot)
+        }).await?;
         // How much the model holds: as this conversation's turns said, or as the account's list does.
         let heard = self
             .state
@@ -2092,12 +2086,17 @@ impl Actor {
                 None => self.models.clone().window(model).await,
             },
         };
-        Ok(match choice.as_deref() {
-            Some("200000") => Some(200_000),
-            Some("600000") => Some(600_000),
-            Some("never") if window.is_some_and(|size| size >= 900_000) => None,
-            _ => Some(400_000),
-        })
+        let chosen = match choice {
+            crate::session_view::Compaction::At(tokens) => u64::from(tokens),
+            crate::session_view::Compaction::Never if window.is_some_and(|size| size >= 900_000) => return Ok(None),
+            // Exactly the legacy Never behavior on smaller models.
+            crate::session_view::Compaction::Never => return Ok(Some(400_000)),
+        };
+        // The flag supplies a compacting window (the launch adds Claude's 33k reserve).
+        // Once this conversation has said how much it actually holds, don't set a larger window.
+        // A probe of an alias can differ from the window its conversation is eventually given;
+        // until that turn's own reading, let Claude apply its native window instead.
+        Ok(Some(heard.map_or(chosen, |size| chosen.min(size.saturating_sub(33_000).max(1)))))
     }
 
     async fn launch(

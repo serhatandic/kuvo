@@ -1,7 +1,6 @@
 //! Section descriptions and settings kept by the computer.
 use super::*;
-use kuvo_agents::session_view::{CHOICES, Compaction};
-use kuvo_store::files;
+use kuvo_agents::session_view::Compaction;
 
 pub(super) fn description(
     section: Section,
@@ -303,15 +302,16 @@ pub(super) async fn said(error: Refusal, fallback: &str) -> String {
 }
 
 fn conversations(ctx: &Context) -> Value {
-    let mut card = group(
-        "context",
-        vec![json!({
-            "id":"compaction","title":"Summarize long conversations at","kind":"choice",
-            "line":"Smaller model windows summarize sooner. Never disables automatic summaries on large Claude Code models. Other agents may still summarize at their own limits.",
-            "value":Compaction::read(&ctx.settings.home).id(),"can":true,
-            "choices":CHOICES.into_iter().map(|c| json!({"id":c.id(),"title":match c { Compaction::Never => "Never (large windows)".into(), Compaction::At(n) => format!("{}k tokens",n/1000) }})).collect::<Vec<_>>(),
-        })],
-    );
+    let mut card = group("context", [(true, "compaction-bots"),
+        (false, "compaction-sessions")].into_iter().map(|(bot, id)| {
+        let choice = Compaction::global(&ctx.settings.home, bot);
+        json!({
+            "id":id,"title":if bot {"Bots' conversations"} else {"Sessions and chats"},"kind":"text","unit":"k",
+            "line":if choice == Compaction::Never { "Previous automatic summary setting is kept until you enter a number." } else { "Summarize at (k tokens). Smaller model windows summarize sooner." },
+            "placeholder":if choice == Compaction::Never {"Previous setting"} else {"400"},
+            "value":choice.field(),"can":true,
+        })
+    }).collect());
     card["title"] = json!("Context");
     page("conversations", "Conversations", vec![card])
 }
@@ -521,20 +521,15 @@ pub async fn change(
             activity::change(&ctx.settings.usage, at, value.as_bool().ok_or_else(|| bad("Give it as on or off."))?).await?;
         }
         Section::Conversations => {
-            let choice = CHOICES
-                .into_iter()
-                .find(|c| value == &c.id())
-                .ok_or_else(|| bad("Choose one of the listed thresholds."))?;
-            if choice != Compaction::read(&ctx.settings.home) {
-                files::write_secret(
-                    &ctx.settings.home.join("box/conversation-compaction.json"),
-                    &serde_json::to_vec(&choice.id()).expect("choice"),
-                )
-                .map_err(|e| {
-                    refused(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("It couldn't be saved: {e}"),
-                    )
+            let bot = match at["id"].as_str() {
+                Some("compaction-bots") => true,
+                Some("compaction-sessions") => false,
+                _ => return Err(bad("That isn't something to change.")),
+            };
+            let choice = Compaction::parse(value.as_str().ok_or_else(|| bad("Enter a number of tokens."))?).map_err(bad)?;
+            if choice != Compaction::global(&ctx.settings.home, bot) {
+                choice.write_global(&ctx.settings.home, bot).map_err(|e| {
+                    refused(StatusCode::INTERNAL_SERVER_ERROR, format!("It couldn't be saved: {e}"))
                 })?;
             }
         }

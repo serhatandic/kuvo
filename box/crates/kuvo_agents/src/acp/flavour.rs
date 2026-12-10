@@ -37,6 +37,7 @@ pub(crate) struct Mode {
     pub skills_key: String,
     /// A bot's: the agent's own memory off, where it has a switch (Kuvo gives it the bot's).
     pub bot: bool,
+    pub session: String,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

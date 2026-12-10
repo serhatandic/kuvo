@@ -6,9 +6,11 @@ use super::pages::computer_title;
 use super::*;
 
 /// What Reset to Defaults takes away: the choices these pages keep for this computer alone.
-const RESETS: [&str; 4] = [
+const RESETS: [&str; 6] = [
     kuvo_store::new_sessions::FILE,
     "box/conversation-compaction.json",
+    kuvo_agents::session_view::BOTS_FILE,
+    kuvo_agents::session_view::SESSIONS_FILE,
     "box/clean-up.json",
     "box/agents-update-themselves.json",
 ];

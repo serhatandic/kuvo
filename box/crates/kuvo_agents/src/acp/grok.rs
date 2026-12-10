@@ -182,12 +182,12 @@ impl Grok {
     }
 
     /// The share of the model's window Grok summarizes at, from "Summarize long conversations at".
-    fn threshold(&self, model: &str) -> Option<u64> {
-        let Compaction::At(tokens) = Compaction::read(self.home.root()) else {
+    fn threshold(&self, model: &str, mode: &Mode) -> Option<u64> {
+        let Compaction::At(tokens) = Compaction::for_session(self.home.root(), &mode.session, mode.bot) else {
             return None;
         };
-        let window = lock(&self.windows).get(model).copied()?;
-        Some((u64::from(tokens) * 100 / window).clamp(1, 85))
+        let window = lock(&self.windows).get(model).copied().filter(|w| *w > 0)?;
+        Some(crate::session_view::grok_percent(u64::from(tokens), window))
     }
 
     fn mode_args(mode: &Mode) -> (Vec<&'static str>, Vec<&'static str>) {
@@ -456,7 +456,7 @@ impl Flavour for Grok {
     }
 
     fn launch_key(&self, mode: &Mode, _directory: &Path, model: &str) -> io::Result<String> {
-        let mut key = json!({"mode": Self::mode_args(mode), "credential": self.credential(), "threshold": self.threshold(model)});
+        let mut key = json!({"mode": Self::mode_args(mode), "credential": self.credential(), "threshold": self.threshold(model, mode)});
         if !mode.custom.key.is_empty() {
             key["subagents"] = json!(mode.custom.key);
         }
@@ -477,7 +477,7 @@ impl Flavour for Grok {
                 format!("Install Grok's CLI first: {INSTALL}"),
             )
         })?;
-        if let Some(percent) = self.threshold(model) {
+        if let Some(percent) = self.threshold(model, mode) {
             env.insert(
                 "GROK_AUTO_COMPACT_THRESHOLD_PERCENT".into(),
                 percent.to_string().into(),

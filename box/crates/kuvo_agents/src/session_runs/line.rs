@@ -688,7 +688,8 @@ impl Service {
         let (Some(kind), Some(context)) = (kind, fields.get("context")) else {
             return;
         };
-        let choice = session_view::Compaction::read(&self.settings.home);
+        let bot = crate::bot_memory::bot_folder(&self.settings.home, session, &fields).is_some();
+        let choice = session_view::Compaction::for_header(&self.settings.home, &fields, bot);
         let at = session_view::summarize_at(kind, context["window"].as_u64(), choice);
         if at.is_some_and(|at| context["used"].as_u64().is_some_and(|used| used >= at))
             && let Err(error) = self.compact(state, session).await

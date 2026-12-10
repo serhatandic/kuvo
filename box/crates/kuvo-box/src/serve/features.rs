@@ -104,6 +104,7 @@ pub(super) fn advertised(
             "agents.updates.notices",
             "agents.undo.status",
             "agents.edit-resend",
+            "sessions.summary-limits",
             "branch",
         ]);
     }

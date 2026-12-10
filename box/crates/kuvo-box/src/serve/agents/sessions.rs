@@ -26,6 +26,7 @@ use kuvo_protocol::routes::{
     delete_kuvo_agents_api_shell_id as stop_command, get_kuvo_agents_api_session_active as active,
     get_kuvo_agents_api_session_id as read, get_kuvo_agents_api_session_id_message as transcript,
     post_kuvo_agents_api_session_id_model as select_model,
+    patch_kuvo_agents_api_session_id_summarize as summarize,
     types::GetKuvoAgentsApiSessionIdMessageStatus200Cursor as Cursor,
 };
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
@@ -1324,7 +1325,7 @@ fn feed_events(runs: &SessionRuns, store: SessionStore) -> AgentEventHub {
     hub
 }
 
-pub(crate) fn register_reads(inventory: Inventory, list: kuvo_engine::LocalSessions, routes: &mut Registry) {
+pub(crate) fn register_reads(inventory: Inventory, list: kuvo_engine::LocalSessions, engine: kuvo_engine::Engine, routes: &mut Registry) {
     let running = inventory.clone();
     routes.register::<active::Spec, _, _>(Access::Any, move |call| {
         let inventory = running.clone();
@@ -1398,6 +1399,34 @@ pub(crate) fn register_reads(inventory: Inventory, list: kuvo_engine::LocalSessi
         }
     });
 
+    let editing = inventory.clone();
+    routes.register::<summarize::Spec, _, _>(Access::DesktopOrPaired, move |call| {
+        let inventory = editing.clone();
+        let engine = engine.clone();
+        async move {
+            let given = call.param("id").unwrap_or_default();
+            let id = percent_decode_str(given).decode_utf8().map_err(|_| missing(given))?;
+            let text = call.body.value.as_str();
+            let limit = if text.trim().is_empty() { None } else {
+                Some(session_view::Compaction::parse(text).map_err(|why| Refusal::new(StatusCode::BAD_REQUEST, why))?)
+            };
+            let _admitted = engine.admit_agent_prompt(&id).await?;
+            let header = inventory.store.read(&id).await.map_err(super::refuse)?.ok_or_else(|| missing(&id))?;
+            let view = session_view::for_clients(header.into_fields(), &inventory.home);
+            if view.get("summarize").is_none() {
+                return Err(Refusal::new(StatusCode::BAD_REQUEST, "This coding agent decides when to summarize."));
+            }
+            if !inventory.store.set_summary_limit(&id, limit).await.map_err(super::refuse)? {
+                return Err(missing(&id));
+            }
+            let header = AgentSessionSource::session(&inventory, &id).await.map_err(super::refuse)?.ok_or_else(|| missing(&id))?;
+            if let Some(feed) = inventory.feed() {
+                feed.emit_from("session.metadata.updated", serde_json::json!({"sessionID":id}),
+                    header.get("location").and_then(|location| location["directory"].as_str()).map(str::to_owned));
+            }
+            Ok(RouteReply::json::<200>(summarize::Status200 { data: Value::Object(header) }))
+        }
+    });
     routes.register::<select_model::Spec, _, _>(Access::DesktopOrPaired, move |call| {
         let inventory = inventory.clone();
         async move {

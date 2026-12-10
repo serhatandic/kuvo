@@ -581,6 +581,53 @@ describe("summarizing on its own, as the conversation fills up", () => {
   });
 });
 
+test("a bot and a chat take their own summary limits, and following Settings again clears an override", async t => {
+  const claude = await scriptedClaude();
+  t.after(() => claude.close());
+  const bot = "ses_summaryBot", chat = "ses_summaryChat";
+  const directory = path.join(claude.home, "bots", "bot_mira");
+  write(path.join(directory, "session"), bot);
+  claude.seed(bot, { directory, model:"default", metadata:{kuvo:{bot:"bot_mira"}} });
+  claude.seed(chat, { model:"default" });
+  write(path.join(claude.home,"box","conversation-compaction.json"), '"600000"');
+  await claude.start();
+  const ask = (method, route, body) => request(claude.listener, method, route, body, headers, 20000);
+  const global = async (id, value) => {
+    const page = await ask("GET","kuvo/settings/conversations");
+    const row = page.json.groups.flatMap(group=>group.rows).find(row=>row.id===id);
+    assert.ok(row, "The box must offer the requested Settings row");
+    const changed = await ask("PATCH","kuvo/settings/conversations",{row:id,was:row.revision,value});
+    assert.equal(changed.status,200,changed.text);
+  };
+  const own = async (id, value) => {
+    const changed = await ask("PATCH",claude.route(id)+"/summarize",{value});
+    assert.equal(changed.status,200,changed.text);
+    return changed.json.data.summarize;
+  };
+  const turn = async (id, text, count, expected) => {
+    claude.script(text,[result(["$UUID"], "success", {modelUsage:{default:{contextWindow:1000000}}})]);
+    await claude.prompt(id,text);
+    await claude.idles(id,count);
+    const pid = claude.heard().filter(line => line.type === "user" && line.message.content.some(part => part.type === "text" && part.text.includes(text))).at(-1)?.pid;
+    assert.equal(claude.heard().find(line=>line.argv && line.pid===pid)?.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, String(expected+33000));
+  };
+  await global("compaction-bots","200");
+  await turn(bot,"Bot first",1,200000);
+  await turn(chat,"Chat first",1,600000);
+  assertMatch(await own(bot,"250.125k"),{value:"250.125",source:"This conversation",canFollow:true,effective:250125});
+  const invalid = await ask("PATCH",claude.route(bot)+"/summarize",{value:"not a number"});
+  assert.equal(invalid.status,400,invalid.text);
+  assert.equal((await claude.session(bot)).summarize.value,"250.125");
+  await global("compaction-bots","350");
+  await turn(bot,"Bot override",2,250125);
+  assertMatch((await claude.session(chat)).summarize,{source:"Sessions and chats",value:""});
+  assertMatch(await own(bot,""),{value:"",source:"Bots' conversations",canFollow:false,effective:350000});
+  await turn(bot,"Bot follows again",3,350000);
+  assertMatch(await own(chat,"2000"),{effective:null,line:"The coding agent summarizes at its own limit."});
+  await turn(chat,"Chat capped by window",2,967000);
+});
+
+
 describe("Claude Code's context window and its summaries", () => {
   const box = resident();
   /** What the Claude Code that took the session's message `text` was started with. */
