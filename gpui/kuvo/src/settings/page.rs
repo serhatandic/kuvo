@@ -3,7 +3,6 @@
 //! labels, a card of rows for each group, each row's name and line on the left and its control on
 //! the right), with what the box refused over it, a confirm, or the sign-in sheet.
 
-use kuvo_ui::Raised as _;
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Focusable as _, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
@@ -1075,23 +1074,16 @@ impl Render for SettingsView {
                 )
         });
         let confirm = self.confirm.clone().map(|confirm| {
-            let card = confirm_card(
-                ConfirmIds { card: "settings-confirm", cancel: "confirm-cancel", go: "confirm-go", calm: confirm.calm },
-                &self.confirm_focus,
-                (confirm.title, confirm.body, confirm.button),
-                cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+            let card = kuvo_ui::ConfirmDialog::new("settings-confirm", confirm.title, confirm.button)
+                .message(confirm.body)
+                .calm(confirm.calm)
+                .track_focus(&self.confirm_focus)
+                .on_cancel(crate::overlay::closing(cx, |this: &mut Self, _, cx| {
                     this.confirm = None;
                     cx.notify();
-                }),
-                cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
-                        this.confirm = None;
-                        cx.notify();
-                    }
-                }),
-                cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.confirmed(cx)),
-                cx,
-            );
+                }))
+                .on_confirm(crate::overlay::closing(cx, |this: &mut Self, _, cx| this.confirmed(cx)))
+                .into_any_element();
             sheet_keyed(card, "settings-confirm", crate::overlay::closing(cx, |this: &mut Self, _, cx| {
                 this.confirm = None;
                 cx.notify();
@@ -1195,9 +1187,8 @@ impl Render for SettingsView {
             let at = picker.at;
             let for_form = picker.for_form.clone();
             let path = picker.path.clone();
-            let card = div()
-                .id("settings-folder-picker")
-                .debug_selector(|| "settings-folder-picker".into())
+            let card = kuvo_ui::Modal::new("settings-folder-picker")
+                .width(kuvo_ui::ModalWidth::Large)
                 .track_focus(&self.confirm_focus)
                 .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" {
@@ -1206,14 +1197,8 @@ impl Render for SettingsView {
                         cx.notify();
                     }
                 }))
-                .w(px(480.))
-                .p(space::S6)
-                .flex()
-                .flex_col()
-                .gap(space::S3)
-                .dialog_surface(cx)
-                .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(picker.words.choose))
-                .when(!picker.words.message.is_empty(), |d| d.child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(picker.words.message)))
+                .title(picker.words.choose)
+                .description(picker.words.message)
                 .child(
                     div()
                         .flex()
@@ -1225,29 +1210,21 @@ impl Render for SettingsView {
                 )
                 .children(new_folder)
                 .child(body)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::S2)
-                        .pt(space::S2)
-                        .children(new_button)
-                        .child(div().flex_1())
-                        .child(Button::new("settings-folder-cancel", "Cancel").on_click(cx.listener(|this, _, _, cx| {
-                            this.folder_picker = None;
-                            cx.notify();
-                        })))
-                        .child(Button::new("settings-folder-choose", picker.words.prompt).primary().disabled(!ready).on_click(cx.listener(move |this, _, _, cx| {
-                            this.folder_picker = None;
-                            match (&for_form, this.form().cloned()) {
-                                (Some(field), Some(form)) => form.update(cx, |form, cx| form.chose_folder(field, &path, cx)),
-                                // (Its form closed meanwhile: nothing to put it in.)
-                                (Some(_), None) => {}
-                                (None, _) => this.act(Act::Change { at: at.clone(), value: serde_json::json!(path), asked: false }, cx),
-                            }
-                            cx.notify();
-                        }))),
-                )
+                .when_some(new_button, |d, new_button| d.footer_start(new_button))
+                .button(Button::new("settings-folder-cancel", "Cancel").on_click(cx.listener(|this, _, _, cx| {
+                    this.folder_picker = None;
+                    cx.notify();
+                })))
+                .button(Button::new("settings-folder-choose", picker.words.prompt).primary().disabled(!ready).on_click(cx.listener(move |this, _, _, cx| {
+                    this.folder_picker = None;
+                    match (&for_form, this.form().cloned()) {
+                        (Some(field), Some(form)) => form.update(cx, |form, cx| form.chose_folder(field, &path, cx)),
+                        // (Its form closed meanwhile: nothing to put it in.)
+                        (Some(_), None) => {}
+                        (None, _) => this.act(Act::Change { at: at.clone(), value: serde_json::json!(path), asked: false }, cx),
+                    }
+                    cx.notify();
+                })))
                 .into_any_element();
             sheet_keyed(card, "settings-folder-picker", crate::overlay::closing(cx, |this: &mut Self, _, cx| {
                 this.folder_picker = None;
@@ -1259,20 +1236,14 @@ impl Render for SettingsView {
                 window.focus(&rename.field.focus_handle(cx), cx);
             }
             let blank = rename.field.read(cx).text().trim().is_empty();
-            let card = div()
-                .debug_selector(|| "account-rename".into())
-                .w(px(400.)).max_w_full()
-                .flex().flex_col().gap(space::S4).p(space::S5)
-                .dialog_surface(cx)
-                .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(format!("Rename {}", rename.name)))
+            let card = kuvo_ui::Modal::new("account-rename")
+                .title(format!("Rename {}", rename.name))
                 .child(div().debug_selector(|| "account-rename-field".into()).child(rename.field.clone()))
-                .child(div().flex().justify_end().gap(space::S2)
-                    .child(Button::new("account-rename-cancel", "Cancel").on_click(cx.listener(|this, _, _, cx| {
-                        this.rename_account = None;
-                        cx.notify();
-                    })))
-                    .child(Button::new("account-rename-save", "Save").primary().disabled(blank)
-                        .on_click(cx.listener(|this, _, _, cx| this.save_account_name(cx)))))
+                .button(Button::new("account-rename-cancel", "Cancel").on_click(cx.listener(|this, _, _, cx| {
+                    this.rename_account = None;
+                    cx.notify();
+                })))
+                .button(Button::new("account-rename-save", "Save").primary().disabled(blank).on_click(cx.listener(|this, _, _, cx| this.save_account_name(cx))))
                 .into_any_element();
             sheet_keyed(card, "account-rename", crate::overlay::closing(cx, |this: &mut Self, _, cx| {
                 this.rename_account = None;
@@ -1313,26 +1284,18 @@ impl Render for SettingsView {
                     .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(skipped.why.clone()))
             });
             let count = said.skipped.len();
-            let card = div()
-                .id("settings-why-skipped")
-                .debug_selector(|| "settings-why-skipped".into())
+            let card = kuvo_ui::Modal::new("settings-why-skipped")
+                .width(kuvo_ui::ModalWidth::Large)
                 .track_focus(&self.confirm_focus)
                 .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" {
                         close(this, cx);
                     }
                 }))
-                .w(px(480.))
-                .max_w_full()
-                .p(space::S6)
-                .flex()
-                .flex_col()
-                .gap(space::S3)
-                .dialog_surface(cx)
-                .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(if count == 1 { "1 Sign-in Stayed in the Keychain".to_owned() } else { format!("{count} Sign-ins Stayed in the Keychain") }))
+                .title(if count == 1 { "1 Sign-in Stayed in the Keychain".to_owned() } else { format!("{count} Sign-ins Stayed in the Keychain") })
                 .child(div().id("settings-why-skipped-list").max_h(px(320.)).overflow_y_scroll().flex().flex_col().children(rows))
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Nothing was taken out of the Keychain for these. Add them by hand if you need them."))
-                .child(div().flex().justify_end().pt(space::S2).child(Button::new("settings-why-skipped-done", "Done").primary().on_click(cx.listener(move |this, _, _, cx| close(this, cx)))))
+                .button(Button::new("settings-why-skipped-done", "Done").primary().on_click(cx.listener(move |this, _, _, cx| close(this, cx))))
                 .into_any_element();
             sheet_keyed(card, "settings-why-skipped", crate::overlay::closing(cx, move |this: &mut Self, _, cx| close(this, cx)), cx)
         });
@@ -1352,86 +1315,6 @@ impl Render for SettingsView {
             .children(folder_picker)
             .children(why_skipped)
     }
-}
-
-/// The debug selectors of a confirm's card and its two buttons.
-pub(crate) struct ConfirmIds {
-    pub card: &'static str,
-    pub cancel: &'static str,
-    pub go: &'static str,
-    /// What goes ahead destroys nothing: its button is the primary one, not red.
-    pub calm: bool,
-}
-
-/// A confirm as a box words it (its question, what it comes to, the button that goes ahead), drawn
-/// alike wherever one is asked: Cancel, Escape, and the destructive button.
-pub(crate) fn confirm_card(
-    ids: ConfirmIds,
-    focus: &gpui::FocusHandle,
-    words: (String, String, String),
-    cancel: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-    escape: impl Fn(&gpui::KeyDownEvent, &mut Window, &mut App) + 'static,
-    go: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> AnyElement {
-    confirm_card_with(ids, focus, words, None, cancel, escape, go, cx)
-}
-
-/// A confirm (as [`confirm_card`]) with a choice of its own between what it comes to and its
-/// buttons (a checkbox the box offers, say).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn confirm_card_with(
-    ids: ConfirmIds,
-    focus: &gpui::FocusHandle,
-    (title, message, label): (String, String, String),
-    choice: Option<AnyElement>,
-    cancel: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-    escape: impl Fn(&gpui::KeyDownEvent, &mut Window, &mut App) + 'static,
-    go: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> AnyElement {
-    let message = div().text_ui(TypeSize::Small).text_color(cx.theme().colors.text_muted).child(message).into_any_element();
-    confirm_card_parts(ids, focus, (title, message, label), choice, cancel, escape, go, cx)
-}
-
-/// A confirm (as [`confirm_card_with`]) whose words under its question are drawn by the asker (a
-/// folder on a line of its own, say).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn confirm_card_parts(
-    ids: ConfirmIds,
-    focus: &gpui::FocusHandle,
-    (title, message, label): (String, AnyElement, String),
-    choice: Option<AnyElement>,
-    cancel: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-    escape: impl Fn(&gpui::KeyDownEvent, &mut Window, &mut App) + 'static,
-    go: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> AnyElement {
-    let c = &cx.theme().colors;
-    let card = ids.card;
-    div()
-        .id(card)
-        .debug_selector(move || card.into())
-        .track_focus(focus)
-        .on_key_down(escape)
-        .w(px(400.))
-        .flex()
-        .flex_col()
-        .gap(space::S3)
-        .p(space::S6)
-        .rounded(radius::CARD)
-        .bg(c.elevated)
-        .border_1()
-        .border_color(c.border)
-        .shadow(cx.theme().elevated_shadow())
-        .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
-        .child(message)
-        .children(choice)
-        .child(div().flex().justify_end().gap(space::S2).pt(space::S2).child(Button::new(ids.cancel, "Cancel").on_click(cancel)).child({
-            let go_button = Button::new(ids.go, label);
-            if ids.calm { go_button.primary() } else { go_button.destructive() }
-        }.on_click(go)))
-        .into_any_element()
 }
 
 /// A sheet over the window, on a dimmed backdrop that takes the clicks.

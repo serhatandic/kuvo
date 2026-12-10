@@ -1012,28 +1012,18 @@ impl MarketplaceView {
             })
             .collect();
         let choice = div().flex().flex_col().gap(px(2.)).children(radios).into_any_element();
-        let card = crate::settings::page::confirm_card_parts(
-            crate::settings::page::ConfirmIds { card: "market-confirm", cancel: "market-confirm-cancel", go: "market-confirm-go", calm: false },
-            &self.confirm_focus,
-            (title, div().into_any_element(), button),
-            Some(choice),
-            cx.listener(|this, _: &ClickEvent, _, cx| {
+        let card = kuvo_ui::ConfirmDialog::new("market-confirm", title, button)
+            .choice(choice)
+            .button_ids("market-confirm-cancel", "market-confirm-go")
+            .track_focus(&self.confirm_focus)
+            .on_cancel(crate::overlay::closing(cx, |this: &mut Self, _, cx| {
                 if let Some(state) = this.checklist_mut() {
                     state.removing = None;
                 }
                 cx.notify();
-            }),
-            cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    if let Some(state) = this.checklist_mut() {
-                        state.removing = None;
-                    }
-                    cx.notify();
-                }
-            }),
-            cx.listener(|this, _: &ClickEvent, window, cx| this.remove_scoped(window, cx)),
-            cx,
-        );
+            }))
+            .on_confirm(crate::overlay::closing(cx, |this: &mut Self, window, cx| this.remove_scoped(window, cx)))
+            .into_any_element();
         let dismiss = crate::overlay::closing(cx, |this: &mut Self, _, cx| {
             if let Some(state) = this.checklist_mut() {
                 state.removing = None;

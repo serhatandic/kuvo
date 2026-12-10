@@ -3147,23 +3147,16 @@ impl MarketplaceView {
             return Some(card);
         }
         if let Some(confirm) = self.confirming.as_ref().and_then(|action| action.confirm.clone()) {
-            let card = crate::settings::page::confirm_card(
-                crate::settings::page::ConfirmIds { card: "market-confirm", cancel: "market-confirm-cancel", go: "market-confirm-go", calm: false },
-                &self.confirm_focus,
-                (confirm.title, confirm.body, confirm.button),
-                cx.listener(|this, _: &ClickEvent, _, cx| {
+            let card = kuvo_ui::ConfirmDialog::new("market-confirm", confirm.title, confirm.button)
+                .message(confirm.body)
+                .button_ids("market-confirm-cancel", "market-confirm-go")
+                .track_focus(&self.confirm_focus)
+                .on_cancel(crate::overlay::closing(cx, |this: &mut Self, _, cx| {
                     this.confirming = None;
                     cx.notify();
-                }),
-                cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
-                        this.confirming = None;
-                        cx.notify();
-                    }
-                }),
-                cx.listener(|this, _: &ClickEvent, window, cx| this.confirmed(window, cx)),
-                cx,
-            );
+                }))
+                .on_confirm(crate::overlay::closing(cx, |this: &mut Self, window, cx| this.confirmed(window, cx)))
+                .into_any_element();
             let dismiss = crate::overlay::closing(cx, |this: &mut Self, _, cx| {
                 this.confirming = None;
                 cx.notify();

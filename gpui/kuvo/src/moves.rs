@@ -1,6 +1,5 @@
 //! Desktop controls for Move to Computer. A workspace asks the computer that owns the item.
 
-use kuvo_ui::Raised as _;
 use std::{collections::HashMap, time::Duration};
 
 use gpui::{
@@ -809,48 +808,20 @@ impl MovesView {
 
 impl Render for MovesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = cx.theme().colors.clone();
         let prompt = self
             .confirm
             .as_ref()
             .and_then(|choice| choice.place.confirm.clone())
             .map(|confirm| {
-                let card = div()
-                    .id("move-confirm")
-                    .debug_selector(|| "move-confirm".into())
+                // (Moving destroys nothing: its button is the primary one.)
+                let card = kuvo_ui::ConfirmDialog::new("move-confirm", confirm.title, confirm.label)
+                    .message(confirm.message)
+                    .calm(true)
+                    .width(kuvo_ui::ModalWidth::Medium)
+                    .button_ids("move-cancel", "move-go")
                     .track_focus(&self.focus)
-                    .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "escape" {
-                            cx.stop_propagation();
-                            view.close_confirm(window, cx);
-                        }
-                    }))
-                    .w(px(440.))
-                    .max_w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S3)
-                    .p(space::S6)
-                    .dialog_surface(cx)
-                    .child(div().text_ui(TypeSize::Body).medium().child(confirm.title))
-                    .child(
-                        div()
-                            .text_ui(TypeSize::Small)
-                            .text_color(c.text_muted)
-                            .child(confirm.message),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(space::S2)
-                            .child(Button::new("move-cancel", "Cancel").on_click(
-                                cx.listener(|view, _, window, cx| view.close_confirm(window, cx)),
-                            ))
-                            .child(Button::new("move-go", confirm.label).primary().on_click(
-                                cx.listener(|view, _, window, cx| view.submit(window, cx)),
-                            )),
-                    );
+                    .on_cancel(crate::overlay::closing(cx, |view: &mut Self, window, cx| view.close_confirm(window, cx)))
+                    .on_confirm(crate::overlay::closing(cx, |view: &mut Self, window, cx| view.submit(window, cx)));
                 sheet(card.into_any_element(), crate::overlay::closing(cx, |view: &mut Self, window, cx| view.close_confirm(window, cx)), cx)
             });
 

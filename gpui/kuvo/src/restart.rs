@@ -3,7 +3,7 @@
 //! (How the app goes and comes back: [`crate::reopen`].)
 
 use kuvo_ui::Raised as _;
-use gpui::{AnyElement, App, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, SharedString, Styled, Window, div, px};
+use gpui::{AnyElement, App, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
 use kuvo_ui::motion::{Direction, MotionExt as _};
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize, theme::space};
 
@@ -34,20 +34,13 @@ pub fn loses_words(mut lost: Vec<Option<SharedString>>) -> Option<String> {
 
 /// "Restart Kuvo?", over the window.
 pub fn question(focus: &FocusHandle, words: &str, answer: impl Fn(bool, &mut Window, &mut App) + Clone + 'static, cx: &App) -> AnyElement {
-    let (cancel, escape, go, outside) = (answer.clone(), answer.clone(), answer.clone(), answer);
-    let card = crate::settings::page::confirm_card(
-        crate::settings::page::ConfirmIds { card: "restart-question", cancel: "restart-cancel", go: "restart-go", calm: false },
-        focus,
-        ("Restart Kuvo?".into(), words.to_owned(), "Restart".into()),
-        move |_, window, cx| cancel(false, window, cx),
-        move |event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key == "escape" {
-                escape(false, window, cx);
-            }
-        },
-        move |_, window, cx| go(true, window, cx),
-        cx,
-    );
+    let (cancel, go, outside) = (answer.clone(), answer.clone(), answer);
+    let card = kuvo_ui::ConfirmDialog::new("restart-question", "Restart Kuvo?", "Restart")
+        .message(words.to_owned())
+        .button_ids("restart-cancel", "restart-go")
+        .track_focus(focus)
+        .on_cancel(move |window, cx| cancel(false, window, cx))
+        .on_confirm(move |window, cx| go(true, window, cx));
     crate::overlay::sheet("restart-backdrop", div().id("restart-sheet").occlude().child(card), move |window, cx| outside(false, window, cx), cx)
 }
 

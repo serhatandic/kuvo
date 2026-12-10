@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent, PathPromptOptions, Render, SharedString, Subscription,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, PathPromptOptions, Render, SharedString, Subscription,
     Task, Window, div, prelude::*, px,
 };
 use kuvo_box::BoxClient;
@@ -1223,26 +1223,19 @@ impl SkillEditorView {
         let c = cx.theme().colors.clone();
         if let Some(path) = self.deleting.clone() {
             let button = editor.word("deleteFile").trim_end_matches('…').to_owned();
-            let card = crate::settings::page::confirm_card(
-                crate::settings::page::ConfirmIds { card: "skill-editor-delete-file", cancel: "skill-editor-delete-cancel", go: "skill-editor-delete-go", calm: false },
-                &self.sheet_focus,
-                (editor.word("deleteFileConfirm"), path.clone(), button),
-                cx.listener(|this, _: &ClickEvent, _, cx| {
+            let card = kuvo_ui::ConfirmDialog::new("skill-editor-delete-file", editor.word("deleteFileConfirm"), button)
+                .message(path.clone())
+                .button_ids("skill-editor-delete-cancel", "skill-editor-delete-go")
+                .track_focus(&self.sheet_focus)
+                .on_cancel(crate::overlay::closing(cx, |this: &mut Self, _, cx| {
                     this.deleting = None;
                     cx.notify();
-                }),
-                cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
-                        this.deleting = None;
-                        cx.notify();
-                    }
-                }),
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                }))
+                .on_confirm(crate::overlay::closing(cx, move |this: &mut Self, _, cx| {
                     this.deleting = None;
                     this.act(EditorAct::DeleteFile { path: path.clone() }, After::Pick(SKILL_MD.into()), cx);
-                }),
-                cx,
-            );
+                }))
+                .into_any_element();
             let dismiss = crate::overlay::closing(cx, |this: &mut Self, _, cx| {
                 this.deleting = None;
                 cx.notify();

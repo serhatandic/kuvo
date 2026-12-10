@@ -7,6 +7,7 @@
 //! the open confirm. (A box of this computer from before `projects.remove` has no words or choice
 //! of its own: the confirm says what it does, as it always did.)
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
     div, px,
@@ -336,20 +337,13 @@ impl Workspace {
         let (title, label) = (Self::remove_title(&removing), Self::remove_label(&removing));
         let message = Self::render_remove_message(&removing, cx);
         let choice = Self::render_delete_folder(&removing, cx);
-        let card = crate::settings::page::confirm_card_parts(
-            crate::settings::page::ConfirmIds { card: "remove-project-confirm", cancel: "remove-project-cancel", go: "remove-project-go", calm: false },
-            &removing.focus,
-            (title, message, label),
-            choice,
-            cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.close_remove_project(cx)),
-            cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    this.close_remove_project(cx);
-                }
-            }),
-            cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.remove_project(cx)),
-            cx,
-        );
+        let card = kuvo_ui::ConfirmDialog::new("remove-project-confirm", title, label)
+            .message_element(message)
+            .when_some(choice, |d, choice| d.choice(choice))
+            .button_ids("remove-project-cancel", "remove-project-go")
+            .track_focus(&removing.focus)
+            .on_cancel(crate::overlay::closing(cx, |this: &mut Self, _, cx| this.close_remove_project(cx)))
+            .on_confirm(crate::overlay::closing(cx, |this: &mut Self, _, cx| this.remove_project(cx)));
         // (Its card takes its own presses, so only the dimming around it dismisses: #5475.)
         Some(crate::overlay::sheet("remove-project-sheet", gpui::div().id("remove-project-card").occlude().child(card), crate::overlay::closing(cx, |this: &mut Self, _, cx| this.close_remove_project(cx)), cx))
     }
