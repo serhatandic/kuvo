@@ -458,12 +458,27 @@ impl Settings {
                 match *action {
                     "delete" | "no" | "once" | "always" | "give" | "go-on" => self.vault.take_out(&row),
                     "edit" => {
-                        let name = body["values"]["name"].clone();
+                        let values = body["values"].clone();
                         rows_mut(&mut self.vault.page, &mut |each| {
-                            if each["id"] == json!(row) && name.is_string() {
-                                each["title"] = name.clone();
-                                changed(each);
+                            if each["id"] != json!(row) {
+                                return;
                             }
+                            if values["name"].is_string() {
+                                each["title"] = values["name"].clone();
+                            }
+                            // (Its sheet shows what was saved, as a box's does: a secret's never.)
+                            for edit in each["actions"].as_array_mut().into_iter().flatten().filter(|each| each["id"] == json!("edit")) {
+                                for field in edit["form"]["fields"].as_array_mut().into_iter().flatten() {
+                                    let id = field["id"].as_str().unwrap_or_default().to_owned();
+                                    if field["kind"] != json!("secret") && values[&id].is_string() {
+                                        field["value"] = values[&id].clone();
+                                    }
+                                }
+                                if let Some(revision) = edit["form"]["revision"].as_str().map(str::to_owned) {
+                                    edit["form"]["revision"] = json!(format!("{revision}~"));
+                                }
+                            }
+                            changed(each);
                         });
                     }
                     _ => {}

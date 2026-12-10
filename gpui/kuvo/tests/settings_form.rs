@@ -523,23 +523,193 @@ fn what_lets_it_be_used_more_asks_its_you_before_its_sent(cx: &mut TestAppContex
     assert!(sheet.read_with(cx, |sheet, _| sheet.refused().is_some_and(|said| said.contains("wasn’t confirmed"))));
 }
 
-/// A form that changed since it opened (another device changed the item meanwhile) isn't sent
-/// again from what it opened with, which would put back what changed: it says to open it again.
+/// A form whose row was removed while it was open (another computer deleted the item) says so and
+/// sends nothing, then or later.
 #[gpui::test]
-fn a_form_that_changed_since_it_opened_isnt_sent_again(cx: &mut TestAppContext) {
+fn a_form_whose_row_was_removed_says_so_and_sends_nothing(cx: &mut TestAppContext) {
     let (the_box, sheet, cx) = open(cx);
     the_box.stale.store(true, std::sync::atomic::Ordering::Relaxed);
     click(cx, "settings-form-submit");
     assert!(sheet.read_with(cx, |sheet, _| sheet.is_stale()));
-    assert!(sheet.read_with(cx, |sheet, _| sheet.refused().is_some_and(|said| said.contains("open it again"))));
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.refused().map(str::to_owned)).as_deref(), Some("This was removed while it was open, so there’s nothing to save it to."));
     assert!(!sheet.read_with(cx, |sheet, _| sheet.is_ready()));
-    click(cx, "settings-form-submit");
     the_box.stale.store(false, std::sync::atomic::Ordering::Relaxed);
     sheet.update(cx, |sheet, cx| sheet.submit(cx));
     cx.run_until_parked();
-    assert_eq!(the_box.bodies("POST", FORM).len(), 1, "sent once: never again from what it opened with");
+    assert_eq!(the_box.bodies("POST", FORM).len(), 1, "sent once: there's nothing to send it to");
     // Typing keeps saying so.
     click(cx, "settings-form-pin-field");
     cx.simulate_input("12345");
-    assert!(sheet.read_with(cx, |sheet, _| sheet.refused().is_some_and(|said| said.contains("open it again"))));
+    assert!(sheet.read_with(cx, |sheet, _| sheet.refused().is_some_and(|said| said.contains("nothing to save it to"))));
+}
+
+/// A stand-in Vault whose page changes while a sheet is open (another computer, a bot): each save
+/// and check is held to the revision its form is at now (the form's own, else its row's), and
+/// refused `409` with the page as it is, as a box does. Its add sheets have no revision of their
+/// own, as a box from before #5844 sent them, so they're held to the whole list's.
+#[derive(Clone)]
+struct MovingVault {
+    stand_in: StandIn,
+    page: Arc<Mutex<Value>>,
+    seen: Arc<Mutex<Vec<Request>>>,
+}
+
+const VAULT: &str = "kuvo/settings/vault/";
+
+impl MovingVault {
+    fn now(&self) -> Value {
+        self.page.lock().unwrap().clone()
+    }
+
+    fn becomes(&self, page: Value) {
+        *self.page.lock().unwrap() = page;
+    }
+
+    /// What was sent to save (not to check), in order.
+    fn saved(&self) -> Vec<Value> {
+        self.seen.lock().unwrap().iter().filter(|seen| seen.method == "POST" && seen.route().starts_with(VAULT) && !seen.route().ends_with("/check")).filter_map(|seen| seen.body.clone()).collect()
+    }
+}
+
+impl Transport for MovingVault {
+    fn send(&self, request: &Request) -> kuvo_box::Result<Response> {
+        self.seen.lock().unwrap().push(request.clone());
+        let Some(rest) = request.route().strip_prefix(VAULT).filter(|_| request.method == "POST").map(str::to_owned) else { return self.stand_in.send(request) };
+        let (rest, checking) = rest.strip_suffix("/check").map_or((rest.as_str(), false), |rest| (rest, true));
+        let (row, action) = rest.split_once('/').expect("a row and its action");
+        let now = self.now();
+        let page: kuvo_box::settings_pages::Page = serde_json::from_value(now.clone()).unwrap();
+        let revision = page.action(row, action).and_then(|(row, action)| Some(action.form.as_ref()?.revision.clone().unwrap_or_else(|| row.revision.clone())));
+        let was = request.body.as_ref().and_then(|body| body["was"].as_str()).map(str::to_owned);
+        if revision.is_none() || revision != was {
+            return answer(409, json!({ "message": "It changed since you read it.", "page": now }));
+        }
+        if checking { answer(200, json!({ "fields": [], "ready": true })) } else { answer(200, now) }
+    }
+
+    fn open(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> kuvo_box::Result<Stream> {
+        self.stand_in.open(request, hold)
+    }
+
+    fn streams(&self) -> bool {
+        false
+    }
+
+    fn describe(&self) -> String {
+        "this Mac".into()
+    }
+}
+
+/// A Vault page: its Items list at revision `list` (Add…'s API Key with no revision of its own),
+/// and GitHub's sign-in as `item` (its name and username), whose Edit… is at revision `edit`.
+fn vault_page(list: &str, item: Option<(&str, &str, &str)>, more: usize) -> Value {
+    let mut items: Vec<Value> = item.map(|(name, username, edit)| json!({ "id": "item-v_abcdefghij", "title": name, "kind": "actions", "revision": format!("row-{edit}"), "actions": [
+        { "id": "edit", "title": "Edit…", "form": { "title": name, "submit": "Save", "revision": edit, "note": "A value left empty stays as it is.", "fields": [
+            { "id": "name", "title": "Name", "kind": "text", "value": name },
+            { "id": "username", "title": "Username", "kind": "text", "value": username },
+            { "id": "password", "title": "Password", "kind": "secret", "placeholder": "Unchanged" }
+        ] } }
+    ] })).into_iter().collect();
+    items.extend((0..more).map(|n| json!({ "id": format!("item-v_more{n:05}"), "title": format!("TEST_KEY_{n}"), "kind": "actions", "revision": format!("more-{n}") })));
+    json!({ "id": "vault", "title": "Vault", "groups": [{ "id": "items", "title": "Items", "rows": [{
+        "id": "items", "title": "Items", "kind": "list", "revision": list, "items": items,
+        "add": { "id": "add", "title": "Add…", "menu": [{ "id": "add-key", "title": "API Key", "icon": "key", "form": { "title": "Add API Key", "submit": "Save", "fields": [
+            { "id": "name", "title": "Name", "kind": "text", "value": "", "placeholder": "OpenAI, or OPENAI_API_KEY" },
+            { "id": "value", "title": "Key", "kind": "secret", "placeholder": "Paste the key", "mono": true },
+            { "id": "who", "title": "Who can use it", "kind": "choice", "value": "bots", "choices": [{ "id": "bots", "title": "My Bots" }, { "id": "nobody", "title": "Nobody for Now" }] }
+        ] } }] }
+    }] }] })
+}
+
+/// A sheet over the Vault page `page`, opened from its row `row`'s `action`, as the app opens one.
+fn open_vault<'a>(cx: &'a mut TestAppContext, appearance: Appearance, page: Value, row: &str, action: &str) -> (MovingVault, Entity<FormSheet>, &'a mut VisualTestContext) {
+    cx.update(|cx| {
+        Theme::init(appearance, cx);
+        kuvo::bind_keys(cx);
+    });
+    let the_box = MovingVault { stand_in: StandIn::at(Replies::Never, NOW), page: Arc::new(Mutex::new(page.clone())), seen: Arc::default() };
+    let read: kuvo_box::settings_pages::Page = serde_json::from_value(page).unwrap();
+    let (at, found) = read.action(row, action).expect("the action");
+    let form = found.form.clone().expect("its form");
+    let target = Target { section: "vault".into(), row: row.into(), was: form.revision.clone().unwrap_or_else(|| at.revision.clone()), action: action.into() };
+    let client = BoxClient::new(the_box.clone());
+    let window = cx.add_window(move |_, cx| FormSheet::new(client, false, target, form, cx));
+    let sheet = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(800.), px(1000.)));
+    sheet.update(cx, |sheet, cx| sheet.start(cx));
+    cx.run_until_parked();
+    (the_box, sheet, cx)
+}
+
+fn type_in(sheet: &Entity<FormSheet>, cx: &mut VisualTestContext, field: &str, text: &str) {
+    sheet.update(cx, |sheet, cx| sheet.set_text(field, text, cx));
+    cx.run_until_parked();
+}
+
+/// #5844: an API key added while the Vault changes elsewhere (another computer, a bot) saves. The
+/// sheet reads its form again from the page the box answers with, quietly, keeping what was typed,
+/// as it's checked and as it's saved, and it's never left with Save off; what it adds goes on top
+/// of the Vault as it is.
+#[gpui::test]
+fn an_api_key_is_added_though_the_vault_changed_while_its_sheet_was_open(cx: &mut TestAppContext) {
+    let (vault, sheet, cx) = open_vault(cx, Appearance::Light, vault_page("l1", None, 0), "items", "add-key");
+    // Meanwhile a key is added on another computer: the list moves.
+    vault.becomes(vault_page("l2", None, 1));
+    type_in(&sheet, cx, "name", "OPENAI_API_KEY");
+    type_in(&sheet, cx, "value", "sk-test-only");
+    sheet.read_with(cx, |sheet, _| {
+        assert_eq!((sheet.refused(), sheet.reread(), sheet.was()), (None, None, "l2"), "read again, quietly");
+        assert!(sheet.is_ready(), "Save is on");
+    });
+    // And again, between the check and Save: it's sent again at once, from the Vault as it is.
+    vault.becomes(vault_page("l3", None, 2));
+    click(cx, "settings-form-submit");
+    let saved = vault.saved();
+    assert_eq!(saved.len(), 2, "refused once, then saved");
+    assert_eq!(saved[1]["was"], "l3");
+    assert_eq!((saved[1]["values"]["name"].as_str(), saved[1]["values"]["value"].as_str(), saved[1]["values"]["who"].as_str()), (Some("OPENAI_API_KEY"), Some("sk-test-only"), Some("bots")));
+    sheet.read_with(cx, |sheet, _| assert_eq!((sheet.refused(), sheet.reread()), (None, None)));
+}
+
+/// #5844: an edit of an item that changed elsewhere while its sheet was open isn't sent from what
+/// it opened with. It's read again: what changed there and not here shows as it is now, what was
+/// typed is kept, the line says which, and Save sends it from the item as it is, nothing retyped.
+#[gpui::test]
+fn an_edit_that_collides_is_read_again_and_saved_without_retyping(cx: &mut TestAppContext) {
+    let (vault, sheet, cx) = open_vault(cx, Appearance::Light, vault_page("l1", Some(("GitHub", "octo@example.com", "e1")), 0), "item-v_abcdefghij", "edit");
+    type_in(&sheet, cx, "username", "me@example.com");
+    type_in(&sheet, cx, "password", "new-test-pass");
+    // Meanwhile, on another computer: renamed, and its username changed.
+    vault.becomes(vault_page("l2", Some(("GitHub (work)", "hubot@example.com", "e2")), 0));
+    click(cx, "settings-form-submit");
+    sheet.read_with(cx, |sheet, cx| {
+        assert_eq!(sheet.reread(), Some("Changed while this was open: Name and Username. What you typed in Username is kept; the rest is shown as it is now."));
+        assert_eq!((sheet.refused(), sheet.was(), sheet.is_stale()), (None, "e2", false));
+        let values = sheet.values(cx);
+        assert_eq!((values["name"].as_str(), values["username"].as_str(), values["password"].as_str()), (Some("GitHub (work)"), Some("me@example.com"), Some("new-test-pass")));
+        assert!(sheet.is_ready(), "Save is on again");
+    });
+    assert!(shown(cx, "settings-form-reread") && !shown(cx, "settings-form-refused"));
+    assert_eq!(vault.saved().len(), 1, "not sent again by itself");
+    click(cx, "settings-form-submit");
+    let saved = vault.saved();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[1], json!({ "was": "e2", "values": { "name": "GitHub (work)", "username": "me@example.com", "password": "new-test-pass" } }));
+}
+
+/// The words when a form is read again: which fields changed, and what became of each.
+#[test]
+fn the_line_says_what_changed_and_what_became_of_what_was_typed() {
+    let words = |changed: &[&str], kept: &[&str], saving: bool, touched: bool| {
+        let names = |list: &[&str]| list.iter().map(|each| each.to_string()).collect::<Vec<_>>();
+        kuvo::settings::form::changed_words(&names(changed), &names(kept), saving, touched)
+    };
+    assert_eq!(words(&["Username"], &[], false, false).as_deref(), Some("Changed while this was open: Username. It’s shown as it is now."));
+    assert_eq!(words(&["Name", "Site"], &[], true, true).as_deref(), Some("Changed while this was open: Name and Site. They’re shown as they are now; your changes are kept."));
+    assert_eq!(words(&["Name"], &["Name"], true, true).as_deref(), Some("Changed while this was open: Name. Yours is kept and replaces it when you save."));
+    assert_eq!(words(&["Name", "Site", "Username"], &["Name", "Site", "Username"], true, true).as_deref(), Some("Changed while this was open: Name, Site and Username. Yours are kept and replace them when you save."));
+    assert_eq!(words(&[], &[], true, true).as_deref(), Some("This changed while it was open, so it wasn’t saved. Check it, then save again."));
+    assert_eq!(words(&["Username", "Name"], &["Name"], true, true).as_deref(), Some("Changed while this was open: Username and Name. What you typed in Name is kept; the rest is shown as it is now."), "in the form's order");
+    assert_eq!(words(&[], &[], false, true), None, "nothing shown changed, nothing saved: read again quietly");
 }

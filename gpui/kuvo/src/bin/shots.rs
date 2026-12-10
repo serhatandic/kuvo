@@ -1194,6 +1194,8 @@ const SCREENS: &[Screen] = &[
     // Item typed into; and the vault locked after a restart.
     Screen { slug: "settings-vault", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault-item", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_item) },
+    // GitHub edited while it changed on another computer: read again, what was typed kept (#5844).
+    Screen { slug: "settings-vault-edit-collided", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_edit_collided) },
     Screen { slug: "settings-vault-who", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_who) },
     Screen { slug: "settings-vault-add", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_add) },
     Screen { slug: "settings-vault-locked", width: 1280., height: 800., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
@@ -3057,6 +3059,25 @@ fn vault_sheet(w: &mut Workspace, title: &str, action: &str, window: &mut Window
     view.read(cx).form().cloned()
 }
 fn vault_item(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_sheet(w, "GitHub", "edit", window, cx); }
+/// GitHub's sheet, its username and password typed in, saved after GitHub was renamed and its
+/// username changed on another computer meanwhile: read again, what was typed kept, the line
+/// saying what changed, and Save on again (#5844).
+fn vault_edit_collided(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let Some(form) = vault_sheet(w, "GitHub", "edit", window, cx) else { return };
+    form.update(cx, |form, cx| {
+        form.set_text("username", "sam@acme.dev", cx);
+        form.set_text("password", "made-up-password", cx);
+    });
+    let client = w.client().clone();
+    if let Ok(page) = client.settings_page("vault")
+        && let Some((row, edit)) = page.rows().find(|row| row.title == "GitHub").and_then(|row| Some((row, row.find_action("edit")?)))
+    {
+        let was = edit.form.as_ref().and_then(|form| form.revision.clone()).unwrap_or_else(|| row.revision.clone());
+        let elsewhere = serde_json::json!({ "name": "GitHub (Work)", "username": "octo@acme.dev" });
+        let _ = client.setting_form_at("vault", &row.id, &was, "edit", elsewhere.as_object().expect("values"));
+    }
+    form.update(cx, |form, cx| form.submit(cx));
+}
 /// GitHub's sheet with its password's Show pressed, the system's check answering `answer` (a
 /// stand-in: no prompt here).
 fn vault2_show(w: &mut Workspace, answer: kuvo::confirm_you::Answer, window: &mut Window, cx: &mut Context<Workspace>) {

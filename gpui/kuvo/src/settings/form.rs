@@ -14,7 +14,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::BoxClient;
-use kuvo_box::settings_pages::{Changed, Checked, Choice, Field, FieldKind, FieldWords, Folder, Form, MOST_FILE_BYTES, Sent, WordsTone, file_value, for_check};
+use kuvo_box::settings_pages::{Changed, Check, Checked, Choice, Field, FieldKind, FieldWords, Folder, Form, MOST_FILE_BYTES, Sent, WordsTone, file_value, for_check};
 use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TextField, TextFieldEvent, TypeSize,
     button::{Button, ButtonSize},
@@ -39,8 +39,57 @@ const CANT_ASK: &str = "Couldn’t check that it’s you, so it isn’t shown.";
 /// Kuvo on this computer.
 const NOT_HERE: &str = "This value is shown from Kuvo on this computer, which this window doesn’t reach.";
 
-/// What's said when a form changed since it opened: sent again, it would put back what changed.
-const OPEN_AGAIN: &str = "It changed since you opened it. Close this and open it again to see it as it is now.";
+/// What's said when what a form changes was removed while it was open: there's nothing to save to.
+const REMOVED: &str = "This was removed while it was open, so there’s nothing to save it to.";
+
+/// What's said when Save found it changed, though nothing it shows did: read again, not sent.
+const NOT_SAVED: &str = "This changed while it was open, so it wasn’t saved. Check it, then save again.";
+
+/// What's said when it changed again each time it was read: it waits for Save.
+const KEEPS_CHANGING: &str = "This keeps changing while it’s open. Check it, then save again.";
+
+/// The line when a form was read again because what it shows changed while it was open: which
+/// fields changed (`changed`, in the form's order), and what became of each (those in `kept` keep
+/// what was typed, which takes the new value's place when it's saved; the rest show the new value).
+/// None where nothing shown changed and it wasn't being saved (read again quietly).
+pub fn changed_words(changed: &[String], kept: &[String], saving: bool, touched: bool) -> Option<String> {
+    let joined = |names: &[String]| match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    let what = match (changed.len() - kept.len(), kept.len()) {
+        (0, 0) => return saving.then(|| NOT_SAVED.to_owned()),
+        (1, 0) => format!("It’s shown as it is now{}", if touched { "; your changes are kept." } else { "." }),
+        (_, 0) => format!("They’re shown as they are now{}", if touched { "; your changes are kept." } else { "." }),
+        (0, 1) => "Yours is kept and replaces it when you save.".to_owned(),
+        (0, _) => "Yours are kept and replace them when you save.".to_owned(),
+        _ => format!("What you typed in {} is kept; the rest is shown as it is now.", joined(kept)),
+    };
+    Some(format!("Changed while this was open: {}. {what}", joined(changed)))
+}
+
+/// Where this app can make sure it's you, a form's `verified` fields are changed here, asked
+/// first: each one's value as it opened kept in `verified` (one already there stays as it was).
+fn asks_first(form: &mut Form, can_ask: bool, verified: &mut HashMap<String, Value>) {
+    if !can_ask {
+        return;
+    }
+    for field in form.fields.iter_mut().filter(|field| field.verified && field.why_not().is_none()) {
+        verified.entry(field.id.clone()).or_insert_with(|| field.value.clone().unwrap_or(Value::Null));
+        field.verified = false;
+    }
+}
+
+/// A field's value as the form holds it when it opens with the box's value (a secret's, empty).
+fn as_opened(field: &Field) -> Value {
+    match field.kind {
+        FieldKind::Text | FieldKind::Lines | FieldKind::Folder => Value::String(text_of(field.value.as_ref())),
+        FieldKind::Secret => Value::String(String::new()),
+        FieldKind::Pairs => Value::Array(pairs_of(field.value.as_ref()).into_iter().map(|(key, value)| json!({ "key": key, "value": value })).collect()),
+        _ => field.value.clone().unwrap_or(Value::Null),
+    }
+}
 
 /// How long after the last key the values are checked.
 const SETTLE: Duration = Duration::from_millis(300);
@@ -89,8 +138,20 @@ pub struct FormSheet {
     confirm: Option<crate::confirm_you::ConfirmYou>,
     /// The `verified` fields, by id, with the values they opened with: a change to one asks first.
     verified: HashMap<String, Value>,
-    /// What it shows changed since it opened: not sent again (it would put back what changed).
+    /// What it changes was removed while it was open: nothing's sent.
     stale: bool,
+    /// What it shows changed while it was open, and it was read again: which fields, and what
+    /// became of what was typed in them (a quiet line where the refusals go).
+    reread: Option<String>,
+    /// Each field's value as it was read last (as it opened, or read again): what's been typed
+    /// or picked since is what differs from it.
+    opened: Map<String, Value>,
+    /// Times read again in a row with no check answered between.
+    rereads: u8,
+    /// An add was sent again, once, after it was read again.
+    resent: bool,
+    /// Sent once the check that's under way says it's ready (an add read again as it was sent).
+    send_when_checked: bool,
     /// A secret's kept value being read (Show), or a file being chosen and read.
     showing: Option<Task<()>>,
     /// This computer's own box, where a shared value's copy is read (`shows.local`); none where
@@ -172,16 +233,16 @@ impl FormSheet {
         // Where this app can make sure it's you, a `verified` field is changed here, asked first.
         let confirm = crate::confirm_you::ConfirmYou::of(cx);
         let mut verified = HashMap::new();
-        if confirm.is_some() {
-            for field in form.fields.iter_mut().filter(|field| field.verified && field.why_not().is_none()) {
-                verified.insert(field.id.clone(), field.value.clone().unwrap_or(Value::Null));
-                field.verified = false;
-            }
-        }
+        asks_first(&mut form, confirm.is_some(), &mut verified);
         let mut sheet = FormSheet {
             confirm,
             verified,
             stale: false,
+            reread: None,
+            opened: Map::new(),
+            rereads: 0,
+            resent: false,
+            send_when_checked: false,
             client,
             live,
             target,
@@ -210,30 +271,99 @@ impl FormSheet {
             form: form.clone(),
         };
         for field in &form.fields {
-            match field.kind {
-                FieldKind::Text | FieldKind::Lines | FieldKind::Folder => {
-                    let multi = wraps(field);
-                    let entity = sheet.text_field_set(field.placeholder.clone().unwrap_or_default(), multi, false, field.mono, text_of(field.value.as_ref()), is_locked(field), cx);
-                    sheet.texts.insert(field.id.clone(), entity);
-                }
-                // Opens empty, its placeholder showing; hidden as it's typed (a note's lines aren't).
-                FieldKind::Secret => {
-                    let entity = sheet.text_field_set(field.placeholder.clone().unwrap_or_default(), field.multi, !field.multi, field.mono, String::new(), is_locked(field), cx);
-                    sheet.texts.insert(field.id.clone(), entity);
-                }
-                FieldKind::Pairs => {
-                    let made = pairs_of(field.value.as_ref()).into_iter().map(|(key, value)| sheet.pair(field, key, value, cx)).collect();
-                    sheet.pairs.insert(field.id.clone(), made);
-                }
-                _ => {
-                    sheet.values.insert(field.id.clone(), field.value.clone().unwrap_or(Value::Null));
-                }
+            sheet.set_up(field, cx);
+        }
+        sheet.opened = form.fields.iter().map(|field| (field.id.clone(), as_opened(field))).collect();
+        sheet
+    }
+
+    /// A field's control, as it opens with the box's value.
+    fn set_up(&mut self, field: &Field, cx: &mut Context<Self>) {
+        match field.kind {
+            FieldKind::Text | FieldKind::Lines | FieldKind::Folder => {
+                let multi = wraps(field);
+                let entity = self.text_field_set(field.placeholder.clone().unwrap_or_default(), multi, false, field.mono, text_of(field.value.as_ref()), is_locked(field), cx);
+                self.texts.insert(field.id.clone(), entity);
             }
-            if let Some(many) = &field.many {
-                sheet.values.insert(many.id.clone(), json!(many.value));
+            // Opens empty, its placeholder showing; hidden as it's typed (a note's lines aren't).
+            FieldKind::Secret => {
+                let entity = self.text_field_set(field.placeholder.clone().unwrap_or_default(), field.multi, !field.multi, field.mono, String::new(), is_locked(field), cx);
+                self.texts.insert(field.id.clone(), entity);
+            }
+            FieldKind::Pairs => {
+                let made = pairs_of(field.value.as_ref()).into_iter().map(|(key, value)| self.pair(field, key, value, cx)).collect();
+                self.pairs.insert(field.id.clone(), made);
+            }
+            _ => {
+                self.values.insert(field.id.clone(), field.value.clone().unwrap_or(Value::Null));
             }
         }
-        sheet
+        if let Some(many) = &field.many {
+            self.values.insert(many.id.clone(), json!(many.value));
+        }
+    }
+
+    /// What it shows changed since it was read (`page`, the page as it is now): its form read
+    /// again from there, at its new revision, keeping what was typed or picked in it. A field
+    /// changed there and not here shows its new value; one changed in both keeps what was typed
+    /// (sent, it takes the new one's place); the line says which. What it adds can't overwrite
+    /// anything, so it goes on quietly: sent again at once where Save was pressed (once). Gone
+    /// from the page, it says so, and nothing's sent.
+    fn read_again(&mut self, page: &kuvo_box::settings_pages::Page, saving: bool, cx: &mut Context<Self>) {
+        self.rereads += 1;
+        let found = page.action(&self.target.row, &self.target.action).and_then(|(row, action)| Some((row, action.form.clone()?)));
+        let Some((row, mut fresh)) = found else {
+            self.stale = true;
+            self.reread = None;
+            self.refused = Some(REMOVED.into());
+            return;
+        };
+        let adds = row.adds(&self.target.action);
+        self.target.was = fresh.revision.clone().unwrap_or_else(|| row.revision.clone());
+        asks_first(&mut fresh, self.confirm.is_some(), &mut self.verified);
+        let now = self.values(cx);
+        let (mut changed, mut kept, mut fill) = (Vec::new(), Vec::new(), Map::new());
+        for field in &fresh.fields {
+            let then = as_opened(field);
+            let Some(before) = self.opened.get(&field.id).cloned() else {
+                // (A field it didn't have: as the box has it.)
+                self.set_up(field, cx);
+                self.opened.insert(field.id.clone(), then);
+                continue;
+            };
+            // (A secret's or a file's kept value never comes: what's typed or chosen stays.)
+            if before == then || matches!(field.kind, FieldKind::Secret | FieldKind::File) {
+                continue;
+            }
+            changed.push(field.title.clone());
+            if now.get(&field.id).is_some_and(|mine| *mine != before) {
+                kept.push(field.title.clone());
+            } else {
+                fill.insert(field.id.clone(), then.clone());
+                if let Some(opened) = self.verified.get_mut(&field.id) {
+                    *opened = field.value.clone().unwrap_or(Value::Null);
+                }
+            }
+            self.opened.insert(field.id.clone(), then);
+        }
+        let ids = fresh.fields.iter().flat_map(|field| std::iter::once(field.id.clone()).chain(field.many.as_ref().map(|many| many.id.clone()))).collect::<HashSet<_>>();
+        self.texts.retain(|id, _| ids.contains(id));
+        self.pairs.retain(|id, _| ids.contains(id));
+        self.values.retain(|id, _| ids.contains(id));
+        self.opened.retain(|id, _| ids.contains(id));
+        self.form = fresh;
+        self.fill(fill, cx);
+        self.stale = false;
+        self.refused = None;
+        self.reread = if adds { None } else { changed_words(&changed, &kept, saving, self.touched) };
+        // (Read again twice in a row and changed again: it's changing as it's read. It says so, and
+        // waits for what's typed next, or Save, rather than reading on and on.)
+        if self.rereads > 2 {
+            self.reread = Some(KEEPS_CHANGING.into());
+            return;
+        }
+        self.send_when_checked = adds && saving && !std::mem::replace(&mut self.resent, true);
+        self.check_now(cx);
     }
 
     fn text_field(&mut self, placeholder: String, multi: bool, masked: bool, text: String, disabled: bool, cx: &mut Context<Self>) -> Entity<TextField> {
@@ -529,9 +659,19 @@ impl FormSheet {
         }));
     }
 
-    /// Whether what it shows changed since it opened: it's closed and opened again, not sent.
+    /// Whether what it changes was removed while it was open: nothing's sent.
     pub fn is_stale(&self) -> bool {
         self.stale
+    }
+
+    /// The line saying what changed while it was open, after it was read again.
+    pub fn reread(&self) -> Option<&str> {
+        self.reread.as_deref()
+    }
+
+    /// The revision it sends as `was` now (for tests).
+    pub fn was(&self) -> &str {
+        &self.target.was
     }
 
     /// Something typed: checked a moment after the last key (at once, where there's no waiting).
@@ -558,15 +698,26 @@ impl FormSheet {
         let values = for_check(&self.form.fields, &self.values(cx));
         let (client, target) = (self.client.clone(), self.target.clone());
         let work = move || client.check_setting_form(&target.section, &target.row, &target.was, &target.action, &values);
-        let then = |this: &mut FormSheet, done: kuvo_box::Result<Checked>, cx: &mut Context<FormSheet>| {
+        let then = |this: &mut FormSheet, done: kuvo_box::Result<Check>, cx: &mut Context<FormSheet>| {
             match done {
-                Ok(checked) => {
+                Ok(Check::Checked(checked)) => {
+                    this.rereads = 0;
                     if let Some(fill) = checked.values.clone() {
                         this.fill(fill, cx);
                     }
+                    let ready = checked.ready;
                     this.checked = Some(checked);
+                    if std::mem::take(&mut this.send_when_checked) && ready {
+                        this.submit(cx);
+                    }
                 }
-                // (One stale already says to open it again.)
+                // What it shows changed meanwhile: read again, what's typed kept.
+                Ok(Check::Stale(page)) => {
+                    let saving = std::mem::take(&mut this.send_when_checked);
+                    this.read_again(&page, saving, cx);
+                    cx.emit(FormEvent::Stale(page));
+                }
+                // (One that's gone already says so.)
                 Err(error) if !this.stale => this.refused = Some(said(&error)),
                 Err(_) => {}
             }
@@ -637,11 +788,11 @@ impl FormSheet {
             this.sending = false;
             match done {
                 Ok(Sent::Changed(Changed::Stale { message: _, page })) => {
-                    // Kept open with what was typed, and said; never sent again from what it
-                    // opened with, which would put back what changed meanwhile (the page under it
-                    // is the box's now: opened again, it shows that).
-                    this.stale = true;
-                    this.refused = Some(OPEN_AGAIN.into());
+                    // Never sent again from what it opened with, which would put back what changed
+                    // meanwhile: read again from the page as it is now, what was typed kept, and
+                    // Save offered again (an add, sent again at once). The page under it is the
+                    // box's now too.
+                    this.read_again(&page, true, cx);
                     cx.emit(FormEvent::Stale(page));
                 }
                 Ok(Sent::Changed(changed)) => cx.emit(FormEvent::Done(changed)),
@@ -812,16 +963,23 @@ impl Render for FormSheet {
                 )
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(from.line))
         });
-        let refused = self.refused.clone().map(|why| {
+        // One line above the buttons: why it was refused, or else what changed while it was open,
+        // quietly (Save is offered again).
+        let line = match (self.refused.clone(), self.reread.clone()) {
+            (Some(why), _) => Some(("settings-form-refused", IconName::Warning, c.danger, why)),
+            (None, Some(changed)) => Some(("settings-form-reread", IconName::Info, c.icon, changed)),
+            (None, None) => None,
+        };
+        let refused = line.map(|(selector, icon, tone, words)| {
             div()
-                .debug_selector(|| "settings-form-refused".into())
+                .debug_selector(move || selector.into())
                 .flex()
                 .items_start()
                 .gap(space::S2)
                 .text_ui(TypeSize::Small)
                 .text_color(c.text)
-                .child(div().pt(px(2.)).child(Icon::new(IconName::Warning).size(IconSize::Nav).color(c.danger)))
-                .child(div().flex_1().min_w_0().child(why))
+                .child(div().pt(px(2.)).child(Icon::new(icon).size(IconSize::Nav).color(tone)))
+                .child(div().flex_1().min_w_0().child(words))
         });
         kuvo_ui::Modal::new("settings-form")
             .bars()
