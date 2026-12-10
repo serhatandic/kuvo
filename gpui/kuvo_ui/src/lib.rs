@@ -23,6 +23,7 @@ pub mod option_card;
 #[cfg(test)]
 mod motion_tests;
 pub mod output;
+pub mod picker;
 pub mod popover;
 pub mod row;
 pub mod segmented;
@@ -36,6 +37,7 @@ mod titles;
 
 pub use dialog::{ConfirmDialog, Modal, ModalWidth};
 pub use dropdown::{Dropdown, DropdownStyle};
+pub use picker::{PickerItem, PickerList};
 pub use popover::{Inset, PopoverCard, Raised};
 pub use button::{Button, ButtonSize, ButtonStyle, Leads, ShownState};
 pub use group::{Empty, ListHeader};
