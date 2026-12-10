@@ -1989,6 +1989,25 @@ mod tests {
         assert!(still_as_read(&stripe_now, Some("edit"), &stripe_then), "Stripe didn't: its edit goes");
         // (A row's own change, a switch, is still held to the row's.)
         assert!(!still_as_read(&list_now, None, &list_then["revision"]));
+        // Add… with a form of its own (an older app's Add Sign-in here) is held to that form's.
+        let own = find_action(&list_now, "add").unwrap()["form"]["revision"].clone();
+        assert!(still_as_read(&list_now, Some("add"), &own) && !still_as_read(&list_now, Some("add"), &list_then["revision"]));
+    }
+
+    /// New Agent… is filled in with the permission defaults as they are: one changed while its
+    /// sheet was open (Run Commands now asks first) refuses it with the page as it is, never
+    /// saving the old default as a rule of its own (#5844's review).
+    #[test]
+    fn an_add_whose_form_is_filled_with_defaults_is_held_to_them() {
+        use super::super::kit::{find_action, find_row, group, page, still_as_read};
+        let agents = |bash: &str| page("agents", "Agents", vec![group("agents", vec![json!({"id":"agents","title":"Agents","kind":"list","items":[],
+            "add":{"id":"add","title":"New Agent…","form":{"title":"New Agent","submit":"Create Agent","fields":[
+                {"id":"name","title":"Name","kind":"text","value":""},
+                {"id":"may-bash","title":"Run commands","kind":"choice","value":bash,"choices":[{"id":"allow","title":"Allowed"},{"id":"ask","title":"Asks First"}]}]}}})])]);
+        let (then, now) = (agents("allow"), agents("ask"));
+        let was = find_action(find_row(&then, "agents").unwrap(), "add").unwrap()["form"]["revision"].clone();
+        assert!(!still_as_read(find_row(&now, "agents").unwrap(), Some("add"), &was));
+        assert!(still_as_read(find_row(&agents("allow"), "agents").unwrap(), Some("add"), &was));
     }
 
     /// Give… on a conversation's ask, or a bot's not listed, chooses nobody more and gives it to

@@ -236,24 +236,23 @@ pub(crate) fn why_not_its_menu<'a>(row: &'a Value, id: &str) -> Option<&'a str> 
         .find_map(why_not)
 }
 
-/// Whether the action `id` adds something new to a list: its Add… or one of Add…'s kinds (an empty
-/// list's first steps too), with a form. An add puts what's new on top of the list as it is when
-/// it's sent, and each list refuses a name that's taken, so it overwrites nothing: it isn't held to
-/// the revision its sheet was opened at, which anything else in the list moves (#5844).
-pub(crate) fn adds_to_list(row: &Value, id: &str) -> bool {
-    let menu = |action: &Value| std::iter::once(action.clone()).chain(action["menu"].as_array().into_iter().flatten().cloned()).collect::<Vec<_>>();
-    row.get("add")
-        .into_iter()
-        .flat_map(menu)
-        .chain(row["emptyActions"].as_array().into_iter().flatten().flat_map(menu))
-        .any(|action| action["id"] == id && action["form"].is_object())
+/// Whether `action` is one of the kinds in a list's Add… menu (or an empty list's first steps and
+/// their menus), with a form. Those are the sheets an app opened, before #5844, at the whole list's
+/// revision, which anything else in the list moves; what one adds goes on top of the list as it is
+/// when it's sent, and each list refuses a name that's taken, so it overwrites nothing, and it isn't
+/// held to a revision. (Add… with a form of its own, like New Agent…, is: its form's revision
+/// moves only with its own fields, such as the permission defaults it's filled in with.)
+pub(crate) fn adds_from_a_menu(row: &Value, action: &Value) -> bool {
+    let kinds = row.get("add").into_iter().flat_map(|add| add["menu"].as_array().into_iter().flatten())
+        .chain(row["emptyActions"].as_array().into_iter().flatten().flat_map(|step| std::iter::once(step).chain(step["menu"].as_array().into_iter().flatten())));
+    action["form"].is_object() && kinds.into_iter().any(|kind| std::ptr::eq(kind, action))
 }
 
 /// Whether `was`, the revision a change was read at, is still the row's (or its action's form's),
-/// or doesn't need to be: what's added to a list isn't held to one.
+/// or doesn't need to be: one of Add…'s kinds isn't held to one.
 pub(crate) fn still_as_read(row: &Value, action_id: Option<&str>, was: &Value) -> bool {
     let action = action_id.and_then(|id| find_action(row, id));
-    action_id.is_some_and(|id| adds_to_list(row, id)) || revision(row, action) == was
+    action.is_some_and(|action| adds_from_a_menu(row, action)) || revision(row, action) == was
 }
 
 pub fn revision<'a>(row: &'a Value, action: Option<&'a Value>) -> &'a Value {

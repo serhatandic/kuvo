@@ -877,9 +877,9 @@ mod keys_files_notes {
         assert!(key.for_commands() && kept.for_commands() && note.for_commands());
     }
 
-    /// #5844: two people adding at once, each from a vault of their own on the same folder (two
-    /// sheets, two computers' copies being kept): both items land with their values, and neither
-    /// takes the other's place.
+    /// #5844: two adds at once, each from a vault of its own on the same folder (two writers, as
+    /// two processes would be): both items land with their values, and neither takes the other's
+    /// place. (The shared vault's adds go through the main computer, one at a time.)
     #[test]
     fn two_adds_at_once_both_land() {
         let home = tempfile::tempdir().unwrap();

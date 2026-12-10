@@ -794,12 +794,15 @@ impl Row {
             .find(|action| action.id == id)
     }
 
-    /// Whether its action `id` adds something new to the list (Add…, one of its kinds, a first
-    /// step): what it adds can't overwrite anything there.
+    /// Whether its action `id` is one of the kinds in its list's Add… menu (or an empty list's first
+    /// steps): what it adds can't overwrite anything there, so the box doesn't hold it to a
+    /// revision. (Add… with a form of its own, like New Agent…, is held to its form's.)
     pub fn adds(&self, id: &str) -> bool {
-        self.add.iter().chain(&self.empty_actions)
-            .flat_map(|action| std::iter::once(action).chain(&action.menu))
-            .any(|action| action.id == id && action.form.is_some())
+        let Some(found) = self.find_action(id) else { return false };
+        found.form.is_some()
+            && self.add.iter().flat_map(|add| &add.menu)
+                .chain(self.empty_actions.iter().flat_map(|step| std::iter::once(step).chain(&step.menu)))
+                .any(|kind| std::ptr::eq(kind, found))
     }
 }
 
