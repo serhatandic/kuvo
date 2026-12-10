@@ -28,15 +28,13 @@ const PAGE_WIDTH: f32 = 560.;
 const ELSEWHERE_AVATAR_SIZE: f32 = 96.;
 const PROFILE_LABEL_GAP: gpui::Pixels = space::S1_5;
 const PROFILE_FIELD_GAP: gpui::Pixels = space::S4;
-const PROFILE_INPUT_PADDING: gpui::Pixels = space::S2;
-const PROFILE_INPUT_BORDER: gpui::Pixels = px(1.);
 
 fn name_input_top() -> gpui::Pixels {
     TypeSize::Small.line_height() + PROFILE_LABEL_GAP
 }
 
 fn profile_avatar_size() -> gpui::Pixels {
-    let input_height = TypeSize::Body.line_height() + (PROFILE_INPUT_PADDING + PROFILE_INPUT_BORDER) * 2.;
+    let input_height = kuvo_ui::theme::scaled(kuvo_ui::input::FIELD_HEIGHT);
     input_height * 2. + PROFILE_FIELD_GAP + name_input_top()
 }
 
@@ -170,13 +168,14 @@ impl BotsView {
 
     fn profile_fields(&self, avatar: AnyElement, has_job: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let field = |label, key: &'static str, input| {
+        let field = |label, key: &'static str, input: &gpui::Entity<kuvo_ui::TextField>, lines: Option<usize>| {
+            let input = kuvo_ui::TextInput::new(input).selector(key);
             div().flex().flex_col().gap(PROFILE_LABEL_GAP)
                 .child(div().debug_selector(move || format!("{key}-label")).text_ui(TypeSize::Small).text_color(c.text_muted).child(label))
-                .child(div().debug_selector(move || key.into())
-                    .rounded(radius::NAV).border_1().border_color(c.border_strong)
-                    .bg(c.surface).px(space::S3).py(PROFILE_INPUT_PADDING)
-                    .child(input))
+                .child(match lines {
+                    Some(lines) => input.multi_line(lines),
+                    None => input,
+                })
         };
         let errors = self.profile_errors().map(str::to_owned).collect::<Vec<_>>();
         div()
@@ -209,9 +208,9 @@ impl BotsView {
                 .when(!has_job, |d| d.gap(space::S4))
                 .child(div().flex_none().when(has_job, |d| d.pt(name_input_top())).child(avatar))
                 .child(div().flex_1().min_w_0().flex().flex_col().gap(PROFILE_FIELD_GAP)
-                    .child(field("Name", "bot-name-field", self.name.clone()))
-                    .when(has_job, |d| d.child(field("Job", "bot-job-line", self.line.clone())))))
-            .when(has_job, |d| d.child(field("Instructions", "bot-job-details", self.details.clone())))
+                    .child(field("Name", "bot-name-field", &self.name, None))
+                    .when(has_job, |d| d.child(field("Job", "bot-job-line", &self.line, None)))))
+            .when(has_job, |d| d.child(field("Instructions", "bot-job-details", &self.details, Some(2))))
             .when(!errors.is_empty() && self.sheet().is_none(), |d| {
                 d.child(div().debug_selector(|| "bot-edit-error".into())
                     .flex().flex_col()

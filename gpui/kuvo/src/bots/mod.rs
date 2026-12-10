@@ -300,11 +300,11 @@ impl BotsView {
     }
 
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> BotsView {
-        let name = cx.new(|cx| TextField::new(cx).bare().tab_stop().placeholder("Name"));
-        let line = cx.new(|cx| TextField::new(cx).bare().tab_stop().placeholder("Describe what your bot does"));
+        let name = cx.new(|cx| TextField::new(cx).in_frame().tab_stop().placeholder("Name"));
+        let line = cx.new(|cx| TextField::new(cx).in_frame().tab_stop().placeholder("Describe what your bot does"));
         let details = cx.new(|cx| {
             TextField::new(cx)
-                .bare()
+                .in_frame()
                 .tab_stop()
                 .multi_line(2, 10)
                 .submits_on_enter(false)
@@ -312,11 +312,11 @@ impl BotsView {
         });
         let personality_name = cx.new(|cx| TextField::new(cx).tab_stop().placeholder("Name"));
         let personality_description = cx.new(|cx| TextField::new(cx).tab_stop().multi_line(4, 10).placeholder("Description"));
-        let new_name = cx.new(|cx| TextField::new(cx).within("New Bot").bare().tab_stop().placeholder("Give your bot a name"));
+        let new_name = cx.new(|cx| TextField::new(cx).within("New Bot").in_frame().tab_stop().placeholder("Give your bot a name"));
         let new_job = cx.new(|cx| {
             TextField::new(cx)
                 .within("New Bot")
-                .bare()
+                .in_frame()
                 .tab_stop()
                 .multi_line(3, 6)
                 .submits_on_enter(false)

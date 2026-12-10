@@ -557,14 +557,14 @@ impl ModelPicker {
     /// A picker of what `catalog` offers, `current` marked (and its provider's list shown first),
     /// your stars as the box said them (`None`: it keeps none), kept through `client`.
     pub fn new(catalog: Arc<Catalog>, starred: Option<Vec<Starred>>, current: Option<ModelRef>, client: Option<BoxClient>, on_pick: OnPick, window: &mut Window, cx: &mut Context<Self>) -> ModelPicker {
-        let field = cx.new(|cx| TextField::new(cx).bare().placeholder("Search models…"));
+        let field = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Search models…"));
         let subscription = cx.subscribe_in(&field, window, |this: &mut ModelPicker, field, event: &TextFieldEvent, window, cx| {
             if let TextFieldEvent::Changed = event {
                 let query = field.read(cx).text().to_owned();
                 this.search(query, window, cx);
             }
         });
-        let account_filter = cx.new(|cx| TextField::new(cx).bare().placeholder("Filter accounts…"));
+        let account_filter = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Filter accounts…"));
         let filter_subscription = cx.subscribe_in(&account_filter, window, |this: &mut ModelPicker, field, event: &TextFieldEvent, _, cx| {
             if let TextFieldEvent::Changed = event {
                 this.account_query = field.read(cx).text().to_owned();
@@ -1652,19 +1652,7 @@ impl ModelPicker {
                 .popover_surface(cx)
                 .occlude()
                 .when(filter, |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S1_5)
-                            .h(scaled(px(28.)))
-                            .px(space::S2)
-                            .mb(px(3.))
-                            .border_b_1()
-                            .border_color(c.border)
-                            .child(Icon::new(IconName::Search).size(IconSize::XSmall).color(c.text_faint))
-                            .child(div().flex_1().min_w_0().child(self.account_filter.clone())),
-                    )
+                    d.child(div().mb(px(3.)).child(kuvo_ui::SearchField::new("model-account-filter", &self.account_filter).bare().dense()))
                 })
                 .child(div().id("model-account-rows").flex().flex_col().max_h(scaled(px(ACCOUNT_ROW * visible as f32))).overflow_y_scroll().children(rows).children(empty))
                 .into_any_element(),
@@ -1755,38 +1743,18 @@ impl ModelPicker {
         if entry.speeds.is_empty() {
             return None;
         }
-        let c = cx.theme().colors.clone();
         let picked = self.speed_of(&entry.provider);
         let choices = std::iter::once((None, "Standard".to_owned(), None)).chain(entry.speeds.iter().map(|speed| (Some(speed.id.clone()), speed.name.clone(), speed.description.clone())));
         Some(
-            div()
-                .debug_selector(|| "model-speed".into())
-                .flex()
-                .items_center()
-                .p(px(2.))
-                .rounded(radius::NAV)
-                .bg(c.element)
-                .children(choices.map(|(id, name, description)| {
+            kuvo_ui::Segmented::new("model-speed")
+                .segments(choices.map(|(id, name, description)| {
                     let on = picked == id;
                     let selector = format!("model-speed-{}", id.as_deref().unwrap_or("standard"));
                     let fast = id.is_some();
                     let tip: SharedString = description.unwrap_or_else(|| name.clone()).into();
-                    div()
-                        .id(SharedString::from(selector.clone()))
-                        .debug_selector(move || selector)
-                        .flex()
-                        .items_center()
-                        .gap(space::S1)
-                        .h(px(26.))
-                        .px(space::S2)
-                        .rounded(radius::SMALL)
-                        .cursor_pointer()
-                        .when(on, |d| d.bg(c.selected))
-                        .when(!on, |d| d.hover(|d| d.bg(c.hover)))
-                        .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(tip.clone()).build(cx))
-                        .on_click(cx.listener(move |this, _, _, cx| this.pick_speed(id.clone(), cx)))
-                        .when(fast, |d| d.child(Icon::new(IconName::Bolt).size(IconSize::XSmall).color(if on { c.text } else { c.text_muted })))
-                        .child(div().text_ui(TypeSize::Small).text_color(if on { c.text } else { c.text_muted }).child(name))
+                    let segment = kuvo_ui::Segment::new(name).id(selector).selected(on).tooltip(tip);
+                    let segment = if fast { segment.icon(IconName::Bolt) } else { segment };
+                    segment.on_click(cx.listener(move |this, _, _, cx| this.pick_speed(id.clone(), cx)))
                 }))
                 .into_any_element(),
         )
@@ -1854,32 +1822,23 @@ impl ModelPicker {
                 .popover_surface(cx)
                 .occlude()
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Permissions"))
-                .child(div().flex().items_center().p(px(2.)).rounded(radius::NAV).bg(c.element).children(modes.into_iter().map(|approval| {
+                .child(kuvo_ui::Segmented::new("model-permissions").full_width().segments(modes.into_iter().map(|approval| {
                     let on = approval == shown.approval;
                     let choice = shown.choice(&approval);
                     let refused = choice.and_then(|choice| choice.unavailable.as_ref()).filter(|why| why.reason != "fullAccessOff").map(|why| why.why.clone());
                     let title = shown.title_of(&approval).to_owned();
                     let tip: SharedString = match &refused {
                         Some(why) => format!("{title}: {why}").into(),
-                        None => title.into(),
+                        None => title.clone().into(),
                     };
                     let selector = format!("model-permission-{}", approval.name());
                     let icon = approval_icon(&approval);
-                    div()
-                        .id(SharedString::from(selector.clone()))
-                        .debug_selector(move || selector)
-                        .flex()
-                        .flex_1()
-                        .items_center()
-                        .justify_center()
-                        .h(px(28.))
-                        .rounded(radius::SMALL)
-                        .when(on, |d| d.bg(c.selected))
-                        .when(refused.is_none() && !on, |d| d.cursor_pointer().hover(|d| d.bg(c.hover)))
-                        .when(refused.is_some(), |d| d.opacity(0.4))
-                        .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(tip.clone()).build(cx))
+                    kuvo_ui::Segment::icon_only(icon, title)
+                        .id(selector)
+                        .tooltip(tip)
+                        .selected(on)
+                        .disabled(refused.is_some())
                         .on_click(cx.listener(move |this, _, window, cx| this.pick_approval(approval.clone(), window, cx)))
-                        .child(Icon::new(icon).size(IconSize::Nav).color(if on { c.text } else { c.icon }))
                 })))
                 .child(
                     div()
@@ -1979,17 +1938,8 @@ impl Render for ModelPicker {
                 .into_any_element()
         };
         let searching = !self.query.trim().is_empty();
-        let search = div()
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .h(px(44.))
-            .mx(space::S3)
-            .border_b_1()
-            // (Blue while it's searching every provider's, as the app's.)
-            .border_color(if searching { c.accent } else { c.border })
-            .child(Icon::new(IconName::Search).size(IconSize::Nav).color(c.text_faint))
-            .child(div().flex_1().min_w_0().child(self.field.clone()));
+        // (The line in the accent while it's searching every provider's.)
+        let search = kuvo_ui::SearchField::new("model-picker-search", &self.field).bare().accented(searching);
         let middle = div()
             .flex()
             .flex_col()

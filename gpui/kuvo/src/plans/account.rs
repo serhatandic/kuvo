@@ -3,7 +3,6 @@
 //! Creem's portal in the browser. Signed out, it says Kuvo is free for personal use, and that you
 //! sign in only when you buy. Every fact and refusal is the box's.
 
-use kuvo_ui::Raised as _;
 use gpui::{AnyElement, App, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px};
 use kuvo_box::accounts::said;
 use kuvo_ui::{
@@ -254,32 +253,17 @@ impl AccountView {
     }
 
     fn asking_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let c = cx.theme().colors.clone();
         let asking = self.asking.as_ref()?;
-        let card = div()
-            .id("account-asking")
-            .debug_selector(|| "account-asking".into())
+        let card = kuvo_ui::Modal::new("account-asking")
             .occlude()
-            .w(px(400.))
-            .flex()
-            .flex_col()
-            .gap(space::S4)
-            .p(space::S6)
-            .dialog_surface(cx)
-            .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(asking.title.clone()))
-            .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(asking.words.clone()))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .child(div().flex_1())
-                    .child(Button::new("account-asking-keep", "Keep It").ghost().on_click(cx.listener(|this, _, _, cx| {
-                        this.asking = None;
-                        cx.notify();
-                    })))
-                    .child(div().debug_selector(|| "account-asking-go".into()).child(Button::new("account-asking-go", asking.go.clone()).destructive().on_click(cx.listener(|this, _, _, cx| this.cancel(cx))))),
-            );
+            .width(kuvo_ui::ModalWidth::Small)
+            .title(asking.title.clone())
+            .description(asking.words.clone())
+            .button(Button::new("account-asking-keep", "Keep It").ghost().on_click(cx.listener(|this, _, _, cx| {
+                this.asking = None;
+                cx.notify();
+            })))
+            .button(div().debug_selector(|| "account-asking-go".into()).child(Button::new("account-asking-go", asking.go.clone()).destructive().on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))));
         Some(crate::overlay::sheet(
             "account-asking-sheet",
             card,

@@ -6,16 +6,11 @@
 //! A pick for a new item is kept until it's made; a pick for an item goes to the box at once
 //! (`PATCH kuvo/work-queue/items/<id>`), and what it answers is what's drawn.
 
-use kuvo_ui::Raised as _;
-use gpui::{AnyElement, Context, Focusable as _, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px};
+use gpui::{AnyElement, Context, Focusable as _, InteractiveElement, IntoElement, ParentElement, Styled, div, prelude::FluentBuilder as _, px};
 use kuvo_box::accounts::said;
 use kuvo_box::areas::Look;
 use kuvo_box::work_queue::ItemChange;
-use kuvo_ui::{
-    ActiveTheme, Icon, IconName, StyledType, TextFieldEvent, TypeSize,
-    small::spinner,
-    theme::{APCA_BODY, APCA_FAINT, ensure_minimum_contrast, radius, space},
-};
+use kuvo_ui::{IconName, TextFieldEvent};
 
 use super::marks::{label_dot, priority_mark, status_mark, who_mark};
 use super::{Act, QueueView, Sheet};
@@ -479,45 +474,20 @@ impl QueueView {
 
     /// The open menu, drawn: its line, its rows (a long list scrolls), and what's wrong.
     pub(super) fn picker_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
         let Some(picker) = self.picker.clone() else { return div().into_any_element() };
         let picks = self.picks(cx);
         let typed = !self.picker_field.read(cx).text().trim().is_empty();
         let slug = picker.field.slug();
-        // (As it was last drawn: how far it scrolls, and how far it has.)
-        let more_below = self.picker_scroll.max_offset().y + self.picker_scroll.offset().y > px(1.);
-        let rows: Vec<AnyElement> = picks
+        let items: Vec<kuvo_ui::PickerItem> = picks
             .iter()
             .enumerate()
             .map(|(ix, pick)| {
-                let selector = format!("pick-{}", pick.key);
-                let on = picker.at == ix;
-                let row_bg = on.then(|| c.elevated.blend(c.hover));
-                let label_color = row_bg.map_or(c.text, |bg| ensure_minimum_contrast(c.text, bg, APCA_BODY));
-                let faint_color = row_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT));
-                let icon_color = row_bg.map_or(c.icon, |bg| ensure_minimum_contrast(c.icon, bg, APCA_FAINT));
-                let mark: AnyElement = match &pick.mark {
-                    Mark::Status(id) => status_mark(id, cx),
-                    Mark::Priority(id) => priority_mark(id, cx),
-                    Mark::Who(look, id, name) => who_mark(look.as_ref(), id, name, px(16.), cx),
-                    Mark::Icon(icon) => div().flex().flex_none().items_center().justify_center().size(px(16.)).child(Icon::new(*icon).color(icon_color)).into_any_element(),
-                    Mark::Dot(color) => div().flex().flex_none().items_center().justify_center().size(px(16.)).child(label_dot(color)).into_any_element(),
-                };
                 let value = pick.value.clone();
-                let row = div()
-                    .id(SharedString::from(selector.clone()))
-                    .debug_selector(move || selector)
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(space::S2)
-                    .h(px(30.))
-                    .px(space::S2)
-                    .rounded(radius::NAV)
-                    .cursor_pointer()
-                    .text_ui(TypeSize::Small)
-                    .text_color(label_color)
-                    .when(on, |d| d.bg(c.hover))
+                let item = kuvo_ui::PickerItem::new(format!("pick-{}", pick.key), pick.label.clone())
+                    .checked(pick.checked)
+                    .checked_selector(format!("pick-{}-on", pick.key))
+                    // The number that picks it, beside each of the first nine.
+                    .number(ix + 1)
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         if let (true, Some(picker)) = (*hovered, &mut this.picker)
                             && picker.at != ix
@@ -526,32 +496,30 @@ impl QueueView {
                             cx.notify();
                         }
                     }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick(value.clone(), cx)))
-                    .child(mark)
-                    .child(div().flex_1().min_w_0().truncate().child(pick.label.clone()))
-                    .children(pick.detail.clone().map(|detail| div().flex_none().text_ui(TypeSize::Caption).text_color(faint_color).child(detail)))
-                    .when(pick.checked, |d| {
-                        let selector = format!("pick-{}-on", pick.key);
-                        d.child(div().debug_selector(move || selector).flex_none().child(Icon::new(IconName::Check).color(label_color)))
-                    })
-                    // The number that picks it, beside each of the first nine.
-                    .child(div().flex_none().w(px(10.)).text_right().text_ui(TypeSize::Caption).text_color(faint_color).children((ix < 9).then(|| (ix + 1).to_string())));
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick(value.clone(), cx)));
+                let item = match &pick.mark {
+                    Mark::Status(id) => item.leading(status_mark(id, cx)),
+                    Mark::Priority(id) => item.leading(priority_mark(id, cx)),
+                    Mark::Who(look, id, name) => item.leading(who_mark(look.as_ref(), id, name, px(16.), cx)),
+                    Mark::Icon(icon) => item.leading_icon(*icon),
+                    Mark::Dot(color) => item.leading(div().flex().flex_none().items_center().justify_center().size(px(16.)).child(label_dot(color))),
+                };
+                let item = match pick.detail.clone() {
+                    Some(detail) => item.detail(detail),
+                    None => item,
+                };
                 match pick.header {
-                    Some(header) => div().flex().flex_none().flex_col().child(div().px(space::S2).pt(space::S2).pb(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child(header)).child(row).into_any_element(),
-                    None => row.into_any_element(),
+                    Some(header) => item.header(header),
+                    None => item,
                 }
             })
             .collect();
         // Nothing to list: said plainly, with what to do about it.
-        let empty = picks.is_empty().then(|| {
-            let words = match picker.field {
-                Field::Labels if !typed => "No labels yet. Type a name to make the first one.",
-                _ => "Nothing matches.",
-            };
-            kuvo_ui::Empty::new("picker-empty", words).dense()
-        });
-        div()
-            .id("queue-picker")
+        let empty = match picker.field {
+            Field::Labels if !typed => "No labels yet. Type a name to make the first one.",
+            _ => "Nothing matches.",
+        };
+        kuvo_ui::PickerList::new("picker")
             .debug_selector(move || format!("picker-{slug}"))
             .track_focus(&self.picker_focus)
             // Up and Down walk the rows from the menu's line too.
@@ -577,35 +545,13 @@ impl QueueView {
                 }
                 cx.stop_propagation();
             }))
-            .occlude()
-            .w(px(264.))
-            .flex()
-            .flex_col()
-            .popover_surface(cx)
-            .child(
-                div()
-                    .debug_selector(|| "picker-line".into())
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .h(px(38.))
-                    .px(space::S3)
-                    .border_b_1()
-                    .border_color(c.border)
-                    .child(div().flex_1().min_w_0().child(self.picker_field.clone()))
-                    .children(picker.making.then(|| spinner("picker-making", kuvo_ui::IconSize::Nav, c.text_muted))),
-            )
-            .child(
-                div()
-                    .relative()
-                    .child(div().id("queue-picker-rows").track_scroll(&self.picker_scroll).max_h(px(308.)).overflow_y_scroll().flex().flex_col().p(space::S1).children(rows).children(empty))
-                    // More rows than fit: the last ones fade, so it's seen that it scrolls.
-                    .when(more_below, |d| {
-                        d.child(div().debug_selector(|| "picker-more".into()).absolute().left_0().right_0().bottom_0().h(px(28.)).rounded_b(radius::POPOVER).bg(gpui::linear_gradient(180., gpui::linear_color_stop(c.elevated.opacity(0.), 0.), gpui::linear_color_stop(c.elevated, 1.))))
-                    }),
-            )
+            .search(kuvo_ui::SearchField::new("picker-line", &self.picker_field).bare().busy(picker.making))
+            .items(items)
+            .highlighted(Some(picker.at))
+            .empty(empty)
+            .track_scroll(&self.picker_scroll)
             // Why the box wouldn't make the label, in its words.
-            .children(picker.error.clone().map(|error| div().px(space::S3).pb(space::S1).child(kuvo_ui::Notice::said("picker-error", kuvo_ui::Tone::Error, error))))
+            .when_some(picker.error.clone(), |d, error| d.footer(kuvo_ui::Notice::said("picker-error", kuvo_ui::Tone::Error, error)))
             .into_any_element()
     }
 }

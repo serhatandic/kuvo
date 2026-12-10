@@ -28,7 +28,7 @@ use unicode_segmentation::UnicodeSegmentation;
 /// How often a drag held past a field's edge scrolls it on: a frame at 60 a second.
 const EDGE_TICK: Duration = Duration::from_millis(16);
 
-use crate::theme::{ActiveTheme, StyledType, radius, space};
+use crate::theme::{ActiveTheme, StyledType, space};
 use layout::{FieldType, Layout, TextElement};
 
 actions!(
@@ -307,7 +307,11 @@ pub struct TextField {
     kind: FieldType,
     /// Drawn without its own border and fill (inside a composer card).
     bare: bool,
+    /// Inside a [`crate::TextInput`], which draws its frame and its error.
+    in_frame: bool,
     disabled: bool,
+    /// Its text can be selected and copied but not changed.
+    read_only: bool,
     /// What's wrong with the text, shown under the field with a red edge.
     error: Option<SharedString>,
     /// Drawn as dots and never copied (a key).
@@ -396,7 +400,9 @@ impl TextField {
             submits: true,
             kind: FieldType::default(),
             bare: false,
+            in_frame: false,
             disabled: false,
+            read_only: false,
             error: None,
             masked: false,
             takes_files: false,
@@ -615,6 +621,14 @@ impl TextField {
         self
     }
 
+    /// Drawn inside a [`crate::TextInput`] (or a [`crate::SearchField`]): without a frame of its
+    /// own, its error under the frame rather than under its text.
+    pub fn in_frame(mut self) -> Self {
+        self.bare = true;
+        self.in_frame = true;
+        self
+    }
+
     /// Include the field in the window’s Tab order.
     pub fn tab_stop(mut self) -> Self {
         self.focus = self.focus.tab_stop(true);
@@ -628,6 +642,20 @@ impl TextField {
             self.reset_blink(cx);
         }
         cx.notify();
+    }
+
+    pub fn is_disabled(&self) -> bool {
+        self.disabled
+    }
+
+    /// Its text can be selected and copied, but not changed (a value the box keeps, shown to copy).
+    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        self.read_only = read_only;
+        cx.notify();
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     /// Shows what's wrong with the text under the field, or clears it with `None`.
@@ -1024,7 +1052,7 @@ impl TextField {
     /// Replaces a range with text: every edit, typed, pasted or from an input method, comes
     /// through here so undo and the change event see it.
     fn edit(&mut self, range: Range<usize>, text: &str, kind: EditKind, cx: &mut Context<Self>) {
-        if self.disabled {
+        if self.disabled || self.read_only {
             return;
         }
         let mut range = range;
@@ -1141,7 +1169,7 @@ impl TextField {
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else { return };
-        if self.takes_files && !self.disabled
+        if self.takes_files && !self.disabled && !self.read_only
             && let Some(pasted) = Pasted::from_clipboard(&item)
         {
             cx.emit(pasted);
@@ -1168,6 +1196,9 @@ impl TextField {
     }
 
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled || self.read_only {
+            return;
+        }
         if let Some(snapshot) = self.undo.pop() {
             self.redo.push(Snapshot { content: self.content.clone(), selection: self.selection.clone(), pasted: self.pasted.clone() });
             self.restore(snapshot, cx);
@@ -1175,6 +1206,9 @@ impl TextField {
     }
 
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled || self.read_only {
+            return;
+        }
         if let Some(snapshot) = self.redo.pop() {
             self.undo.push(Snapshot { content: self.content.clone(), selection: self.selection.clone(), pasted: self.pasted.clone() });
             self.restore(snapshot, cx);
@@ -1432,7 +1466,7 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.disabled {
+        if self.disabled || self.read_only {
             return;
         }
         let range = range_utf16
@@ -1555,31 +1589,15 @@ impl Render for TextField {
             field = field.font_weight(weight);
         }
 
-        let edge = if self.error.is_some() {
-            c.danger
-        } else if focused {
-            c.accent
-        } else {
-            c.border_strong
-        };
         if !self.bare {
-            field = field
-                .px(space::S3)
-                .py(space::S1_5)
-                .rounded(radius::NAV)
-                .bg(if self.disabled { c.sunken } else { c.surface })
-                .border_1()
-                .border_color(if self.disabled { c.border } else { edge });
-            if focused {
-                let ring = if self.error.is_some() { c.danger.opacity(0.3) } else { c.focus_ring };
-                field = field.shadow(crate::button::focus_ring(ring));
-            }
+            let state = crate::input::FrameState { focused, error: self.error.is_some(), disabled: self.disabled, read_only: self.read_only };
+            field = crate::input::frame(field, state, self.lines.is_some(), cx);
         }
         if self.disabled {
             field = field.cursor_default();
         }
         let field = field.child(TextElement { field: cx.entity() });
-        match self.error.clone() {
+        match self.error.clone().filter(|_| !self.in_frame) {
             None => field.into_any_element(),
             Some(error) => div()
                 .flex()

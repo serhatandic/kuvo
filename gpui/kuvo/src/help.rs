@@ -1,14 +1,13 @@
 //! Help: the rail's Help menu and What's New, as this computer's release has them (`kuvo/help`):
 //! the links, the version and the highlights are the box's; this only draws them.
 
-use kuvo_ui::Raised as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::help::{Help, Highlight};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, ButtonStyle, IconName, StyledType, TextRole, TypeSize,
+    ActiveTheme, Button, ButtonStyle, IconName, StyledType, TextRole, TypeSize,
     anchor::{Placement, Popover},
     icon::kuvo_mark,
     menu::{Menu, MenuEntry, PopoverMenuHandle},
@@ -88,24 +87,15 @@ pub fn whats_new(help: &Help, focus: &FocusHandle, cx: &mut Context<Workspace>) 
             }
         }))
         .child(
-            div()
-                .id("whats-new")
+            kuvo_ui::Modal::new("whats-new-sheet")
+                .bars()
                 .occlude()
                 .w(px(SHEET_WIDTH))
-                .max_w_full()
                 .max_h_full()
-                .dialog_surface(cx)
-                .overflow_hidden()
-                .flex()
-                .flex_col()
                 // (A click on the sheet stays on it.)
                 .on_click(|_, _, cx| cx.stop_propagation())
-                .child(
+                .title_element(
                     div()
-                        .flex_none()
-                        .px(space::S6)
-                        .pt(space::S5)
-                        .pb(space::S4)
                         .flex()
                         .items_center()
                         .gap(space::S3)
@@ -126,48 +116,21 @@ pub fn whats_new(help: &Help, focus: &FocusHandle, cx: &mut Context<Workspace>) 
                                         .child(version_pill(&help.news.version, cx)),
                                 )
                                 .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child("Highlights in this release")),
-                        )
-                        .child(
-                            Button::icon_only("whats-new-close", IconName::Close, "Close")
-                                .size(ButtonSize::Small)
-                                .on_click(cx.listener(|this, _, _, cx| this.close_whats_new(cx))),
                         ),
                 )
-                .child(div().flex_none().h(px(1.)).w_full().bg(c.border_strong))
-                .child(
-                    div()
-                        .id("whats-new-highlights")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .px(space::S6)
-                        .py(space::S5)
-                        .flex()
-                        .flex_col()
-                        .gap(space::S3)
-                        .children(items),
+                .close("whats-new-close", cx.listener(|this, _, _, cx| this.close_whats_new(cx)))
+                .children(items)
+                .footer_start(
+                    Button::new("whats-new-changelog", "Full Changelog")
+                        .style(ButtonStyle::Ghost)
+                        .icon_after(IconName::External)
+                        .on_click(move |_, _, cx| kuvo_ui::links::open(&changelog, kuvo_ui::links::Place::WhatsNew, cx)),
                 )
-                .child(div().flex_none().h(px(1.)).w_full().bg(c.border_strong))
-                .child(
-                    div()
-                        .flex_none()
-                        .px(space::S6)
-                        .py(space::S4)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            Button::new("whats-new-changelog", "Full Changelog")
-                                .style(ButtonStyle::Ghost)
-                                .icon_after(IconName::External)
-                                .on_click(move |_, _, cx| kuvo_ui::links::open(&changelog, kuvo_ui::links::Place::WhatsNew, cx)),
-                        )
-                        .child(
-                            Button::new("whats-new-done", "Continue")
-                                .primary()
-                                .pill()
-                                .on_click(cx.listener(|this, _, _, cx| this.close_whats_new(cx))),
-                        ),
+                .button(
+                    Button::new("whats-new-done", "Continue")
+                        .primary()
+                        .pill()
+                        .on_click(cx.listener(|this, _, _, cx| this.close_whats_new(cx))),
                 ),
         );
     crate::overlay::over_window(scrim)

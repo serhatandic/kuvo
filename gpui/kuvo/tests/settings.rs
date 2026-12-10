@@ -2701,7 +2701,7 @@ fn the_sheet_opened_from_a_vault_row_scrolls_to_its_computer(cx: &mut TestAppCon
         workspace.show_area(Area::Marketplace, window, cx);
     });
     cx.run_until_parked();
-    let body = bounds(cx, "market-sheet-body").expect("Sentry's sheet");
+    let body = bounds(cx, "market-app-sheet-body").expect("Sentry's sheet");
     let first = bounds(cx, "market-signins-row-here-key").expect("this computer's row");
     let row = bounds(cx, "market-signins-row-air-key").expect("air's row");
     assert!(first.top() < body.top(), "the sheet is scrolled: its first row {first:?} is above its view {body:?}");

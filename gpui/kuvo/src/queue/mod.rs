@@ -359,13 +359,13 @@ impl Focusable for QueueView {
 
 impl QueueView {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> QueueView {
-        let search = cx.new(|cx| TextField::new(cx).bare().placeholder("Search items"));
+        let search = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Search items"));
         // (A long title wraps, on an item's page above all; Return still goes on to the description.)
         let title = cx.new(|cx| TextField::new(cx).bare().title().multi_line(1, 4).submits_on_enter(true).placeholder("Item title"));
         let body_composer = cx.new(|cx| crate::composer::Composer::item(client.clone(), cx));
         let body = body_composer.read(cx).field().clone();
         let name = cx.new(|cx| TextField::new(cx).placeholder("Name"));
-        let picker_field = cx.new(|cx| TextField::new(cx).bare());
+        let picker_field = cx.new(|cx| TextField::new(cx).in_frame());
         let subscriptions = vec![
             cx.observe(&body_composer, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |this: &mut QueueView, field, event: &TextFieldEvent, cx| match event {

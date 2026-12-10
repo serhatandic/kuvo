@@ -884,7 +884,7 @@ impl MarketplaceView {
         let Some(item) = self.sheet_item() else { return };
         let name = item.title.clone();
         let field = cx.new(|cx| {
-            let mut field = TextField::new(cx).bare().submits_on_enter(true);
+            let mut field = TextField::new(cx).in_frame().submits_on_enter(true);
             field.set_text(name, cx);
             field
         });
@@ -969,49 +969,21 @@ impl MarketplaceView {
         let item = self.sheet_item()?.clone();
         let action = item.checklist_action("remove")?.clone();
         let words = item.actions.iter().find(|each| each.id == "remove").and_then(|each| each.confirm.clone());
-        let c = cx.theme().colors.clone();
         let title = words.as_ref().map(|confirm| confirm.title.clone()).unwrap_or_else(|| action.title.clone());
         let button = words.map(|confirm| confirm.button).filter(|button| !button.is_empty()).unwrap_or_else(|| "Remove".into());
-        let radios: Vec<AnyElement> = action
-            .scopes
-            .iter()
-            .map(|choice| {
-                let on = choice.id == scope;
-                let picked = choice.id.clone();
-                div()
-                    .id(SharedString::from(format!("market-remove-scope-{}", choice.id)))
-                    .debug_selector({
-                        let id = choice.id.clone();
-                        move || format!("market-remove-scope-{id}")
-                    })
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .py(space::S1)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(state) = this.checklist_mut() {
-                            state.removing = Some(picked.clone());
-                        }
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .size(px(14.))
-                            .flex_none()
-                            .rounded(radius::PILL)
-                            .border_1()
-                            .border_color(if on { c.primary } else { c.border_strong })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(on, |d| d.bg(c.primary).child(div().size(px(6.)).rounded(radius::PILL).bg(c.text_on_primary))),
-                    )
-                    .child(div().text_ui(TypeSize::Small).text_color(c.text).child(choice.title.clone()))
-                    .into_any_element()
-            })
-            .collect();
-        let choice = div().flex().flex_col().gap(px(2.)).children(radios).into_any_element();
+        let count = action.scopes.len();
+        let radios = action.scopes.iter().enumerate().map(|(ix, choice)| {
+            let picked = choice.id.clone();
+            kuvo_ui::OptionCard::row(format!("market-remove-scope-{}", choice.id), choice.title.clone(), ix + 1 == count)
+                .selected(choice.id == scope)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(state) = this.checklist_mut() {
+                        state.removing = Some(picked.clone());
+                    }
+                    cx.notify();
+                }))
+        });
+        let choice = kuvo_ui::option_list(cx).children(radios).into_any_element();
         let card = kuvo_ui::ConfirmDialog::new("market-confirm", title, button)
             .choice(choice)
             .button_ids("market-confirm-cancel", "market-confirm-go")
@@ -1477,24 +1449,11 @@ impl MarketplaceView {
                 .into_any_element(),
         };
         let head = div()
-            .flex_none()
-            .px(space::S5)
-            .pt(space::S5)
-            .pb(space::S4)
             .flex()
-            .items_start()
+            .items_center()
             .gap(space::S3)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .child(tile)
-                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(name).child(div().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(line))),
-            )
-            .child(Button::icon_only("market-sheet-close", IconName::Close, "Close").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.close_sheet(cx))))
+            .child(tile)
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(name).child(div().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(line)))
             .into_any_element();
         let mut body = Vec::new();
         let pick = item.pick.clone();

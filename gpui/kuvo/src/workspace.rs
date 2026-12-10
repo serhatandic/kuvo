@@ -520,7 +520,7 @@ impl Workspace {
     pub fn new(client: BoxClient, live: bool, window: &mut Window, cx: &mut Context<Self>) -> Workspace {
         let landing = cx.new(|cx| Composer::new(client.clone(), Target::New(StartIn::Chat), live, cx));
         let subscription = cx.subscribe_in(&landing, window, |this, _, event: &ComposerEvent, window, cx| this.composer_event(event, window, cx));
-        let search = cx.new(|cx| TextField::new(cx).bare().placeholder("Search"));
+        let search = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Search"));
         let search_subscription = cx.subscribe(&search, |this: &mut Workspace, _, event: &TextFieldEvent, cx| {
             if matches!(event, TextFieldEvent::Changed) {
                 this.search_changed(cx);

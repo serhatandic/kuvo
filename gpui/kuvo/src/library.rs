@@ -177,7 +177,7 @@ pub struct LibraryView {
 
 impl LibraryView {
     pub fn new(client: BoxClient, live: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextField::new(cx).bare().placeholder("Search"));
+        let search = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Search"));
         let subscription = cx.subscribe_in(&search, window, |this, field, event: &TextFieldEvent, _, cx| {
             if matches!(event, TextFieldEvent::Changed) {
                 let words = field.read(cx).text().to_owned();
@@ -569,19 +569,7 @@ impl LibraryView {
     /// bot, Your sessions.
     pub fn sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let search = div()
-            .debug_selector(|| "library-search".into())
-            .h(px(30.))
-            .px(px(9.))
-            .rounded(radius::NAV)
-            .bg(c.element)
-            .border_1()
-            .border_color(c.border)
-            .flex()
-            .items_center()
-            .gap(space::S1_5)
-            .child(Icon::new(IconName::Search).size(IconSize::Nav).color(c.text_faint))
-            .child(div().flex_1().min_w_0().child(self.search.clone()));
+        let search = kuvo_ui::SearchField::new("library-search", &self.search).filled();
 
         let row = |this: &mut Self, id: SharedString, leading: AnyElement, label: String, source: Source, cx: &mut Context<Self>| {
             let selected = this.source == source;
@@ -679,39 +667,12 @@ impl LibraryView {
                 .child(tab.label())
         }));
         let toggle = |mode: Mode, icon: IconName, label: &'static str, cx: &mut Context<Self>| {
-            let active = self.mode == mode;
-            div()
-                .id(label)
-                .debug_selector(move || format!("library-{}", if mode == Mode::Grid { "grid" } else { "list" }))
-                .cursor_pointer()
-                .w(px(28.))
-                .h(px(24.))
-                .rounded(px(6.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(active, |d| {
-                    d.bg(c.element_raised)
-                        .border_1()
-                        .border_color(c.border)
-                        .shadow(cx.theme().card_shadow())
-                })
-                .when(!active, |d| d.hover(|s| s.bg(c.hover)))
-                .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(label).build(cx))
+            kuvo_ui::Segment::icon_only(icon, label)
+                .id(format!("library-{}", if mode == Mode::Grid { "grid" } else { "list" }))
+                .selected(self.mode == mode)
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_mode(mode, cx)))
-                .child(Icon::new(icon).size(IconSize::Nav).color(if active { c.text } else { c.icon }))
         };
-        let track = div()
-            .rounded(radius::NAV)
-            .bg(c.element)
-            .border_1()
-            .border_color(c.border)
-            .p(px(2.))
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .child(toggle(Mode::Grid, IconName::Grid, "Grid", cx))
-            .child(toggle(Mode::List, IconName::List, "List", cx));
+        let track = kuvo_ui::Segmented::new("library-mode").small().segment(toggle(Mode::Grid, IconName::Grid, "Grid", cx)).segment(toggle(Mode::List, IconName::List, "List", cx));
         div()
             .flex_none()
             .px(px(PAD_X))

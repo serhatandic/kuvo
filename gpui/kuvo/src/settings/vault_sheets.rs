@@ -4,7 +4,6 @@
 //! before in the same sheet; closing it at any step forgets what was read or opened. The files are
 //! read and written by the box on this computer; what's refused is said in the box's words.
 
-use kuvo_ui::Raised as _;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -188,7 +187,7 @@ impl VaultSheet {
 
     fn field(&mut self, placeholder: &str, masked: bool, cx: &mut Context<Self>) -> Entity<TextField> {
         let entity = cx.new(|cx| {
-            let field = TextField::new(cx).bare().tab_stop().placeholder(placeholder.to_owned());
+            let field = TextField::new(cx).in_frame().tab_stop().placeholder(placeholder.to_owned());
             // (Its dots, and what's shown, as the key field's.)
             if masked { field.masked().mono() } else { field }
         });
@@ -681,21 +680,8 @@ impl VaultSheet {
             .into_any_element()
     }
 
-    fn password_frame(id: String, field: Entity<TextField>, warning: bool, cx: &App) -> AnyElement {
-        let c = &cx.theme().colors;
-        div()
-            .debug_selector(move || id)
-            .w_full()
-            .h(px(32.))
-            .px(space::S3)
-            .flex()
-            .items_center()
-            .rounded(radius::NAV)
-            .border_1()
-            .border_color(if warning { c.danger } else { c.border_strong })
-            .bg(c.card)
-            .child(div().flex_1().min_w_0().child(field))
-            .into_any_element()
+    fn password_frame(id: String, field: Entity<TextField>, warning: bool, _cx: &App) -> AnyElement {
+        kuvo_ui::TextInput::new(&field).selector(id).invalid(warning).into_any_element()
     }
 
     /// A password field with the eye beside it, as the key field has it.
@@ -804,7 +790,7 @@ impl VaultSheet {
                 });
                 let ask_first = picking.ask_first;
                 let mut body = vec![
-                    div().debug_selector(|| "vault-import-search".into()).h(px(32.)).px(space::S3).flex().items_center().gap(space::S2).rounded(radius::NAV).border_1().border_color(c.border_strong).bg(c.card).child(Icon::new(IconName::Search).size(IconSize::Nav).color(c.text_faint)).child(div().flex_1().min_w_0().child(picking.search.clone())).into_any_element(),
+                    kuvo_ui::SearchField::new("vault-import-search", &picking.search).into_any_element(),
                     div().rounded(radius::POPOVER).border_1().border_color(c.border).bg(c.card).overflow_hidden().child(rows).into_any_element(),
                     div().flex().items_center().gap(space::S2)
                         .child(div().text_ui(TypeSize::Body).text_color(c.text).child("Who can use them"))
@@ -990,9 +976,12 @@ impl Render for VaultSheet {
         let foot = self.foot(cx);
         let busy = matches!(self.step, Step::Reading { .. });
         let _ = Value::Null;
-        div()
-            .id("vault-sheet")
-            .debug_selector(|| "vault-sheet".into())
+        let count = match &self.step {
+            Step::Pick(picking) => Some(format!("{} of {} selected", picking.picked.len(), picking.read.items.len())),
+            _ => None,
+        };
+        let mut sheet = kuvo_ui::Modal::new("vault-sheet")
+            .bars()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
@@ -1001,46 +990,32 @@ impl Render for VaultSheet {
                 super::form::tab_moves_focus(event, window, cx);
             }))
             .w(px(if wide { 640. } else { 540. }))
-            .max_w_full()
             .max_h(px(720.))
-            .flex()
-            .flex_col()
-            .dialog_surface(cx)
             .occlude()
-            .child(
+            .title_element(
                 div()
-                    .px(space::S6)
-                    .pt(space::S6)
-                    .pb(space::S3)
-                    .flex()
-                    .flex_col()
-                    .gap(space::S1)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S2)
-                            .children(mark)
-                            .child(div().debug_selector(|| "vault-sheet-title".into()).flex_1().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
-                            .child(Button::icon_only("vault-sheet-x", IconName::Close, "Close").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
-                    )
-                    .children(line.map(|line| div().debug_selector(|| "vault-sheet-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(line))),
-            )
-            .child(div().id("vault-sheet-body").flex_1().min_h_0().overflow_y_scroll().px(space::S6).py(space::S2).flex().flex_col().gap(space::S4).children(body))
-            .child(
-                div()
-                    .px(space::S6)
-                    .pt(space::S3)
-                    .pb(space::S6)
                     .flex()
                     .items_center()
                     .gap(space::S2)
-                    .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).children(match &self.step {
-                        Step::Pick(picking) => Some(format!("{} of {} selected", picking.picked.len(), picking.read.items.len())),
-                        _ => None,
-                    }))
-                    .when(busy, |d| d.child(spinner("vault-sheet-busy", IconSize::Nav, c.text_muted)))
-                    .children(foot),
+                    .children(mark)
+                    .child(div().debug_selector(|| "vault-sheet-title".into()).flex_1().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(title)),
             )
+            .close("vault-sheet-x", cx.listener(|this, _, _, cx| this.close(cx)))
+            .when_some(line, |d, line| d.description_element(div().debug_selector(|| "vault-sheet-line".into()).child(line)))
+            .children(body)
+            .footer_start(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(space::S2)
+                    .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).children(count))
+                    .when(busy, |d| d.child(spinner("vault-sheet-busy", IconSize::Nav, c.text_muted))),
+            );
+        for button in foot {
+            sheet = sheet.button(button);
+        }
+        sheet
     }
 }

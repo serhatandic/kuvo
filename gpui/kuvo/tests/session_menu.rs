@@ -162,12 +162,12 @@ fn archived_filter_chip_search_unarchive_and_engine_archived_work(cx: &mut TestA
     cx.simulate_input("risotto");
     cx.run_until_parked();
     assert!(bounds(cx, "found-ses_recipes").is_none(), "archived chat must stay hidden in active in-conversations search");
-    click(cx, "clear-search");
+    click(cx, "sidebar-search-clear");
     click(cx, "sidebar-search");
     cx.simulate_input("Dark mode");
     cx.run_until_parked();
     assert!(bounds(cx, "session-found-ses_dark").is_none(), "archived session must stay hidden in active named search");
-    click(cx, "clear-search");
+    click(cx, "sidebar-search-clear");
 
     // The Archived filter (no longer offered beside the search) shows the chip and placeholder
     // "Search archived".
@@ -196,12 +196,12 @@ fn archived_filter_chip_search_unarchive_and_engine_archived_work(cx: &mut TestA
     cx.simulate_input("risotto");
     cx.run_until_parked();
     assert!(bounds(cx, "found-ses_recipes").is_some(), "archived conversation hit shows when Archived is on");
-    click(cx, "clear-search");
+    click(cx, "sidebar-search-clear");
     click(cx, "sidebar-search");
     cx.simulate_input("Sign-up");
     cx.run_until_parked();
     assert!(bounds(cx, "session-found-ses_signup").is_none(), "active session hidden by Archived search filter");
-    click(cx, "clear-search");
+    click(cx, "sidebar-search-clear");
 
     // Engine-archived session omits Unarchive on hover (only Delete… from box actions), while direct unarchive 409 shows banner.
     let actions = client.session_actions("ses_recipes").unwrap();
@@ -577,7 +577,7 @@ fn keyboard_shortcuts_respect_textfield_walked_rows_and_popover_cleanup(cx: &mut
     cx.run_until_parked();
     assert!(bounds(cx, "rename-popover").is_none());
     assert!(bounds(cx, "confirm-delete-popover").is_none());
-    click(cx, "clear-search");
+    click(cx, "sidebar-search-clear");
 
     // Walk to ses_recipes while ses_dark is open in the background, then archive it via ⌘⌫:
     // archive_session clears walked & hovered_row, and while sidebar list focus stays with nothing walked,
@@ -704,7 +704,7 @@ fn active_popover_clears_when_anchor_leaves(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(workspace.read_with(cx, |w, _| w.session_menu().active_popover.is_none()));
-    click(cx, "clear-search");
+    click(cx, "sidebar-search-clear");
 
     // 5. toggle_all clears Row popover when collapsing "Show more" hides its row.
     // Create enough extra sessions in Website so there are > SHOWN sessions.

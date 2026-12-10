@@ -236,7 +236,7 @@ impl AddKeySheet {
         bots: Vec<SharedBot>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let field = cx.new(|cx| TextField::new(cx).bare().placeholder("Paste the key").mono().masked());
+        let field = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Paste the key").mono().masked());
         // (Why it wasn't saved goes as the key is changed, not as the field redraws.)
         let field_sub = cx.observe(&field, |this: &mut Self, field, cx| {
             let text = field.read(cx).text().to_owned();
@@ -355,7 +355,6 @@ impl Render for AddKeySheet {
         }
         let c = cx.theme().colors.clone();
         let empty = self.field.read(cx).text().trim().is_empty();
-        let focused = self.field.read(cx).focus_handle(cx).is_focused(window);
         let eye_icon = if self.revealed { IconName::EyeOff } else { IconName::Eye };
 
         let mut desc = div()
@@ -428,23 +427,12 @@ impl Render for AddKeySheet {
                     .gap(space::S1_5)
                     .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("API key"))
                     .child(
-                        div()
-                            .h(px(36.))
-                            .px(space::S3)
-                            .rounded(radius::NAV)
-                            .bg(c.surface)
-                            .border_1()
-                            .border_color(if focused { c.accent } else { c.border_strong })
-                            .flex()
-                            .items_center()
-                            .gap(space::S2)
-                            .child(div().flex_1().min_w_0().child(self.field.clone()))
-                            .child(
-                                Button::icon_only("add-key-reveal", eye_icon, if self.revealed { "Hide" } else { "Show" })
-                                    .ghost()
-                                    .size(ButtonSize::Small)
-                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_reveal(cx))),
-                            ),
+                        kuvo_ui::TextInput::new(&self.field).mono().trailing(
+                            Button::icon_only("add-key-reveal", eye_icon, if self.revealed { "Hide" } else { "Show" })
+                                .ghost()
+                                .size(ButtonSize::Small)
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_reveal(cx))),
+                        ),
                     ),
             )
             .children(self.problem.clone().map(|why| kuvo_ui::Notice::said("add-key-problem", kuvo_ui::Tone::Error, why)))

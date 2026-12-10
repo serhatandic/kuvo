@@ -7,7 +7,6 @@
 //!
 //! The Marketplace's list stays beside it: the page takes the Marketplace's place in the window.
 
-use kuvo_ui::Raised as _;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -122,7 +121,7 @@ impl SkillEditorView {
         let instructions = cx.new(|cx| TextField::new(cx).bare().multi_line(16, 4000).submits_on_enter(false));
         let file_text = cx.new(|cx| TextField::new(cx).bare().mono().multi_line(16, 4000).submits_on_enter(false));
         let request = cx.new(|cx| TextField::new(cx).multi_line(3, 6).submits_on_enter(false));
-        let change = cx.new(|cx| TextField::new(cx).bare().submits_on_enter(true));
+        let change = cx.new(|cx| TextField::new(cx).in_frame().submits_on_enter(true));
         let mut typed = Vec::new();
         for field in [&name, &description, &instructions] {
             let is_name = field == &name;
@@ -942,33 +941,13 @@ impl SkillEditorView {
     }
 
     fn segmented(&self, editor: &SkillEditor, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let shadow = cx.theme().card_shadow();
-        let seg = |key: &'static str, label: String, on: bool| {
-            div()
-                .id(key)
-                .debug_selector(move || key.into())
-                .px(space::S3)
-                .h(px(24.))
-                .rounded(radius::SMALL)
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .text_ui(TypeSize::Small)
-                .when(on, |d| d.bg(c.elevated).shadow(shadow.clone()).medium().text_color(c.text))
-                .when(!on, |d| d.text_color(c.text_muted))
-                .child(label)
-        };
-        div()
-            .p(px(2.))
-            .rounded(radius::NAV)
-            .bg(c.element)
-            .flex()
-            .child(seg("skill-editor-write", editor.word("write"), !self.preview).on_click(cx.listener(|this, _, _, cx| {
+        kuvo_ui::Segmented::new("skill-editor-mode")
+            .small()
+            .segment(kuvo_ui::Segment::new(editor.word("write")).id("skill-editor-write").selected(!self.preview).on_click(cx.listener(|this, _, _, cx| {
                 this.preview = false;
                 cx.notify();
             })))
-            .child(seg("skill-editor-preview", editor.word("preview"), self.preview).on_click(cx.listener(|this, _, _, cx| {
+            .segment(kuvo_ui::Segment::new(editor.word("preview")).id("skill-editor-preview").selected(self.preview).on_click(cx.listener(|this, _, _, cx| {
                 this.preview = true;
                 cx.notify();
             })))
@@ -1048,27 +1027,18 @@ impl SkillEditorView {
         };
 
         let ask_bar = self.ask_bar_shown(editor).then(|| {
-            div()
-                .debug_selector(|| "skill-editor-ask".into())
-                .mx(space::S4)
-                .mb(space::S4)
-                .h(px(40.))
-                .px(space::S3)
-                .rounded(radius::POPOVER)
-                .bg(c.surface)
-                .border_1()
-                .border_color(c.border_strong)
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .child(Icon::new(IconName::Sparkle).size(IconSize::XSmall).color(c.text_faint))
-                .child(div().flex_1().min_w_0().child(self.change.clone()))
-                .child(Button::icon_only("skill-editor-ask-send", IconName::Send, editor.word("draft")).ghost().size(ButtonSize::Small).disabled(self.change.read(cx).text().trim().is_empty() || self.sending).on_click(cx.listener(|this, _, window, cx| {
-                    let words = this.change.read(cx).text().trim().to_owned();
-                    if !words.is_empty() {
-                        this.ask_agent(words, window, cx);
-                    }
-                })))
+            div().mx(space::S4).mb(space::S4).child(
+                kuvo_ui::TextInput::new(&self.change)
+                    .selector("skill-editor-ask")
+                    .min_height(px(40.))
+                    .leading(Icon::new(IconName::Sparkle).size(IconSize::XSmall).color(c.text_faint))
+                    .trailing(Button::icon_only("skill-editor-ask-send", IconName::Send, editor.word("draft")).ghost().size(ButtonSize::Small).disabled(self.change.read(cx).text().trim().is_empty() || self.sending).on_click(cx.listener(|this, _, window, cx| {
+                        let words = this.change.read(cx).text().trim().to_owned();
+                        if !words.is_empty() {
+                            this.ask_agent(words, window, cx);
+                        }
+                    }))),
+            )
         });
 
         div()
@@ -1234,18 +1204,16 @@ impl SkillEditorView {
         let title = if renaming { editor.word("renameFile") } else { editor.word("newFile") };
         let go = if renaming { editor.word("renameFile") } else { editor.word("addFile") }.trim_end_matches('…').to_owned();
         let empty = sheet.field.read(cx).text().trim().is_empty();
-        let card = div()
-            .debug_selector(|| "skill-editor-name-sheet".into())
-            .w(px(440.))
-            .max_w_full()
-            .dialog_surface(cx)
-            .flex()
-            .flex_col()
-            .child(div().px(space::S5).py(space::S4).border_b_1().border_color(c.border).text_ui(TypeSize::Body).medium().text_color(c.text).child(title.trim_end_matches('…').to_owned()))
+        let card = kuvo_ui::Modal::new("skill-editor-name-sheet")
+            .bars()
+            .width(kuvo_ui::ModalWidth::Medium)
+            .title(title.trim_end_matches('…').to_owned())
+            .close("skill-editor-name-x", cx.listener(|this, _, _, cx| {
+                this.name_sheet = None;
+                cx.notify();
+            }))
             .child(
                 div()
-                    .px(space::S5)
-                    .py(space::S4)
                     .flex()
                     .flex_col()
                     .gap(space::S1_5)
@@ -1253,21 +1221,11 @@ impl SkillEditorView {
                     .child(div().debug_selector(|| "skill-editor-file-name".into()).child(sheet.field.clone()))
                     .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(editor.word("fileLimit"))),
             )
-            .child(
-                div()
-                    .px(space::S5)
-                    .py(space::S3)
-                    .border_t_1()
-                    .border_color(c.border)
-                    .flex()
-                    .justify_end()
-                    .gap(space::S2)
-                    .child(Button::new("skill-editor-name-cancel", editor.word("cancel")).on_click(cx.listener(|this, _, _, cx| {
-                        this.name_sheet = None;
-                        cx.notify();
-                    })))
-                    .child(Button::new("skill-editor-name-go", go).primary().disabled(empty).on_click(cx.listener(|this, _, window, cx| this.name_sheet_done(window, cx)))),
-            )
+            .button(Button::new("skill-editor-name-cancel", editor.word("cancel")).on_click(cx.listener(|this, _, _, cx| {
+                this.name_sheet = None;
+                cx.notify();
+            })))
+            .button(Button::new("skill-editor-name-go", go).primary().disabled(empty).on_click(cx.listener(|this, _, window, cx| this.name_sheet_done(window, cx))))
             .into_any_element();
         let dismiss = crate::overlay::closing(cx, |this: &mut Self, _, cx| {
             this.name_sheet = None;

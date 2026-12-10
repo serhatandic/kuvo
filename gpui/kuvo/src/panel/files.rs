@@ -82,7 +82,7 @@ impl EventEmitter<OpenFile> for FilesView {}
 
 impl FilesView {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> FilesView {
-        let filter = cx.new(|cx| TextField::new(cx).bare().placeholder("Filter files…"));
+        let filter = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Filter files…"));
         let watch = cx.subscribe(&filter, |this: &mut FilesView, _, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Changed => this.find(cx),
             TextFieldEvent::Submit(_) => {
@@ -397,31 +397,11 @@ impl FilesView {
     }
 
     /// "Filter files…", where the box finds files.
-    fn filter_box(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn filter_box(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.client.gate().has(FILES_FIND) {
             return None;
         }
-        let c = cx.theme().colors.clone();
-        Some(
-            div()
-                .debug_selector(|| "files-filter".into())
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(space::S1_5)
-                .h(px(30.))
-                .mx(space::S2)
-                .mt(space::S2)
-                .mb(space::S1)
-                .px(space::S2)
-                .rounded(radius::NAV)
-                .border_1()
-                .border_color(c.border)
-                .bg(c.card)
-                .child(Icon::new(IconName::Search).size(IconSize::XSmall).color(c.text_faint))
-                .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).child(self.filter.clone()))
-                .into_any_element(),
-        )
+        Some(div().flex_none().mx(space::S2).mt(space::S2).mb(space::S1).child(kuvo_ui::SearchField::new("files-filter", &self.filter).filled().dense()).into_any_element())
     }
 
     /// What the box found for the filter: each file with the folder it's in, best first.

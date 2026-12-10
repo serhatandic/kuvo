@@ -833,28 +833,15 @@ impl Render for InsightsView {
     }
 }
 
-type Pick = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static>;
-
-/// A row of choices on a glass track, the chosen one a lifted pill (the period, the trend's measure
-/// and the lists).
-pub(crate) fn segmented(choices: Vec<(SharedString, SharedString, bool, impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static)>, text: TypeSize, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    let shadow = cx.theme().card_shadow();
-    let tall = if text == TypeSize::Small { 26. } else { 24. };
-    div().p(px(2.)).flex().items_center().gap(px(2.)).rounded(radius::NAV)
-        .bg(c.element)
-        .border_1().border_color(c.border)
-        .children(choices.into_iter().map(|(id, label, on, pick)| {
-            let pick: Pick = Box::new(pick);
-            let selector = id.clone();
-            div().id(id).debug_selector(move || selector.to_string()).cursor_pointer().h(scaled(px(tall))).px(px(if text == TypeSize::Small { 11. } else { 10. }))
-                .rounded(px(6.)).flex().items_center().text_ui(text)
-                .when(on, |d| d.bg(c.element_raised).border_1().border_color(c.border).shadow(shadow.clone()).text_color(c.text).medium())
-                .when(!on, |d| d.text_color(c.text_muted).hover(|d| d.text_color(c.text)))
-                .on_click(move |event, window, cx| pick(event, window, cx))
-                // (Which is chosen, for tests: `insights-on-30d`.)
-                .child(div().when(on, |d| d.debug_selector({ let label = label.clone(); move || format!("insights-on-{label}") })).child(label))
-        }))
+/// A row of choices, the chosen one raised (the period, the trend's measure and the lists); the
+/// chosen one's words are found by tests as `insights-on-{label}`.
+pub(crate) fn segmented(choices: Vec<(SharedString, SharedString, bool, impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static)>, text: TypeSize, _cx: &App) -> AnyElement {
+    let size = if text == TypeSize::Small { kuvo_ui::SegmentedSize::Default } else { kuvo_ui::SegmentedSize::Small };
+    // (The chosen one's words are `insights-on-…`; the track is found as `insights-choices`.)
+    kuvo_ui::Segmented::new("insights")
+        .selector("insights-choices")
+        .size(size)
+        .segments(choices.into_iter().map(|(id, label, on, pick)| kuvo_ui::Segment::new(label).id(id).selected(on).on_click(pick)))
         .into_any_element()
 }
 

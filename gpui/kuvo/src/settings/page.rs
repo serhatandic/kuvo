@@ -105,20 +105,7 @@ impl SettingsView {
                 div().flex_none().px(space::S3).pt(space::S3).pb(space::S3).flex().flex_col().gap(space::S2)
                     .child(div().debug_selector(|| "settings-yours-title".into()).pl(space::S1).h(px(36.)).flex().items_center().text_role(TextRole::PaneTitle).text_color(c.text).child("Settings"))
                     .child(
-                        div()
-                            .debug_selector(|| "settings-search".into())
-                            .flex()
-                            .items_center()
-                            .gap(space::S2)
-                            .h(px(36.))
-                            .mx(space::S1)
-                            .px(space::S3)
-                            .rounded(radius::POPOVER)
-                            .bg(c.background)
-                            .border_1()
-                            .border_color(c.border)
-                            .child(Icon::new(IconName::Search).color(c.icon))
-                            .child(div().flex_1().min_w_0().child(self.search.clone())),
+                        div().mx(space::S1).child(kuvo_ui::SearchField::new("settings-search", &self.search).filled()),
                     ),
             )
             .child(div().id("settings-sections").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sections_scroll).px(space::S2).pb(space::S4).children(rows))
@@ -435,25 +422,17 @@ impl SettingsView {
                 };
                 let search = matches!(&control, Control::Field { save: Act::Filter, .. });
                 match field {
-                    Some(field) => div()
-                        .debug_selector({ let key = key.clone(); move || format!("{key}-field") })
-                        .when(search, |d| d.flex().items_center().gap(space::S2).child(Icon::new(IconName::Search).size(IconSize::Nav).color(c.text_faint)))
-                        .on_mouse_down_out({
-                            let leave = field.focus_handle(cx);
-                            move |_, window, cx| if leave.is_focused(window) { window.blur(cx) }
-                        })
-                        .relative()
-                        .w_full()
-                        .min_h(px(lines.map_or(if search { 36. } else { 32. }, |(min, _)| min as f32 * 22. + 24.)))
-                        .px(if search { space::S3 } else { space::S4 })
-                        .py(if search { space::S2 } else { space::S3 })
-                        .rounded(if search { radius::NAV } else { radius::POPOVER })
-                        .border_1()
-                        .border_color(c.border_strong)
-                        .bg(c.card)
-                        .child(div().flex_1().min_w_0().child(field))
-                        .children(busy.map(|_| div().absolute().top(space::S3).right(space::S3).child(spinner(SharedString::from(format!("{key}-busy")), IconSize::Nav, c.text_muted))))
-                        .into_any_element(),
+                    Some(field) if search => kuvo_ui::SearchField::new(format!("{key}-field"), &field).busy(busy.is_some()).into_any_element(),
+                    Some(field) => {
+                        let mut input = kuvo_ui::TextInput::new(&field).selector(format!("{key}-field")).leaves_on_press_outside();
+                        if let Some((min, _)) = lines {
+                            input = input.multi_line(min);
+                        }
+                        if busy.is_some() {
+                            input = input.busy(format!("{key}-busy"));
+                        }
+                        input.into_any_element()
+                    }
                     None => self.control(&key, control, cx),
                 }
             }
@@ -506,20 +485,7 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .gap(space::S2)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(30.))
-                            .px(space::S3)
-                            .flex()
-                            .items_center()
-                            .rounded(radius::NAV)
-                            .border_1()
-                            .border_color(c.border_strong)
-                            .bg(c.card)
-                            .child(div().flex_1().min_w_0().child(field)),
-                    )
+                    .child(div().flex_1().min_w_0().child(kuvo_ui::TextInput::new(&field)))
                     .child(Button::new(go, title).size(ButtonSize::Row).outlined().on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))))
             }))
             .when(!buttons.is_empty(), |d| d.child(div().flex().flex_wrap().gap(space::S2).children(buttons)))
@@ -632,13 +598,11 @@ impl SettingsView {
             Control::Buttons(buttons) => div().flex().flex_wrap().justify_end().gap(space::S2).children(self.buttons(key, buttons, cx)).into_any_element(),
             Control::Field { more, lines, unit, save, browse, picks, busy, .. } => {
                 let field = self.field(key).cloned();
-                let leave = field.as_ref().map(|field| field.focus_handle(cx));
                 let selector = format!("{key}-field");
                 let search = matches!(save, Act::Filter);
                 let stacked = lines.is_some();
                 // In the field, at its end: a change on its way, common values to pick, a folder to
                 // choose.
-                let busy = busy.map(|_| spinner(SharedString::from(format!("{key}-busy")), IconSize::Nav, c.text_muted).into_any_element());
                 let picks = (!picks.is_empty()).then(|| {
                     let choices = picks.into_iter().map(|push| (push.label, None, push.act, false)).collect();
                     self.picks_menu(&format!("{key}-picks"), choices, cx)
@@ -646,62 +610,43 @@ impl SettingsView {
                 let browse = browse.map(|act| {
                     Button::icon_only(SharedString::from(format!("{key}-browse")), IconName::Folder, "Choose a Folder…").ghost().size(ButtonSize::Small).tooltip("Choose a Folder…").on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))).into_any_element()
                 });
-                let input = div()
-                    .debug_selector(move || selector)
-                    // A press anywhere else leaves it (it's saved then), as on any page.
-                    .when_some(leave, |d, leave| d.on_mouse_down_out(move |_, window, cx| if leave.is_focused(window) { window.blur(cx) }))
-                    .when(search, |d| d.w_full())
-                    .when(!search, |d| d.w(px(if stacked || browse.is_some() { 320. } else if unit.is_some() { 150. } else { 260. })))
-                    .min_h(px(lines.map_or(32., |(min, _)| min as f32 * 22. + 12.)))
-                    .pl(space::S3)
-                    .pr(if browse.is_some() || picks.is_some() { space::S1 } else { space::S3 })
-                    .flex()
-                    .when(stacked, |d| d.py(space::S2).items_start())
-                    .when(!stacked, |d| d.items_center())
-                    .gap(space::S2)
-                    .rounded(radius::NAV)
-                    .border_1()
-                    .border_color(c.border_strong)
-                    .bg(c.card)
-                    .children(search.then(|| Icon::new(IconName::Search).size(IconSize::Nav).color(c.text_faint)))
-                    .children(field.map(|field| div().flex_1().min_w_0().child(field)))
-                    .children(unit.map(|unit| div().flex_none().text_ui(TypeSize::Small).text_color(c.text_muted).child(unit)))
-                    .children(busy)
-                    .children(picks)
-                    .children(browse);
+                let width = px(if stacked || browse.is_some() { 320. } else if unit.is_some() { 150. } else { 260. });
+                let input: AnyElement = match field {
+                    // (Its field is made as the row is first read; until then, its room.)
+                    None => div().w(width).h(kuvo_ui::input::FIELD_HEIGHT).into_any_element(),
+                    Some(field) if search => kuvo_ui::SearchField::new(selector, &field).busy(busy.is_some()).into_any_element(),
+                    Some(field) => {
+                        // A press anywhere else leaves it (it's saved then), as on any page.
+                        let mut input = kuvo_ui::TextInput::new(&field).selector(selector).width(width).leaves_on_press_outside();
+                        if let Some((min, _)) = lines {
+                            input = input.multi_line(min);
+                        }
+                        if let Some(unit) = unit {
+                            input = input.unit(unit);
+                        }
+                        if busy.is_some() {
+                            input = input.busy(format!("{key}-busy"));
+                        }
+                        for end in picks.into_iter().chain(browse) {
+                            input = input.trailing(end);
+                        }
+                        input.into_any_element()
+                    }
+                };
                 div().flex().items_center().when(search, |d| d.w_full()).gap(space::S2).child(input).children(self.buttons(key, more, cx)).into_any_element()
             }
             Control::Segments(choices) => {
                 let this = cx.entity().downgrade();
-                div()
-                    .debug_selector({ let key = key.to_owned(); move || format!("{key}-segments") })
-                    .flex()
-                    .items_center()
-                    .gap(space::S0_5)
-                    .p(px(2.))
-                    .rounded(radius::NAV)
-                    .bg(c.element)
-                    .children(choices.into_iter().enumerate().map(|(ix, (label, act, chosen))| {
-                        let selector = format!("{key}-segment-{ix}");
+                kuvo_ui::Segmented::new(format!("{key}-segments"))
+                    .segments(choices.into_iter().enumerate().map(|(ix, (label, act, chosen))| {
+                        let segment = kuvo_ui::Segment::new(label).id(format!("{key}-segment-{ix}")).selected(chosen);
                         let this = this.clone();
-                        div()
-                            .id(SharedString::from(selector.clone()))
-                            .debug_selector(move || selector)
-                            .px(space::S3)
-                            .h(px(26.))
-                            .flex()
-                            .items_center()
-                            .rounded(radius::SMALL)
-                            .text_ui(TypeSize::Small)
-                            .when(chosen, |d| d.bg(c.element_raised).text_color(c.text).medium().shadow(cx.theme().card_shadow()))
-                            .when(!chosen, |d| d.text_color(c.text_muted))
-                            .when(!chosen && act.is_some(), |d| d.cursor_pointer().hover(|d| d.text_color(c.text)))
-                            .child(label)
-                            .when_some(act.filter(|_| !chosen), |d, act| {
-                                d.on_click(move |_, _, cx| {
-                                    this.update(cx, |this, cx| this.act(act.clone(), cx)).ok();
-                                })
-                            })
+                        match act {
+                            Some(act) => segment.on_click(move |_, _, cx| {
+                                this.update(cx, |this, cx| this.act(act.clone(), cx)).ok();
+                            }),
+                            None => segment,
+                        }
                     }))
                     .into_any_element()
             }

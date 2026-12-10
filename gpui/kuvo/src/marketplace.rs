@@ -7,7 +7,6 @@
 //! and the box's forms. An older box (without `marketplace.integrations`) is drawn as it was: its
 //! categories in the sidebar, grouped, and Apps › Your Servers.
 
-use kuvo_ui::Raised as _;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -306,7 +305,7 @@ pub struct MarketplaceView {
 
 impl MarketplaceView {
     pub fn new(client: BoxClient, live: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextField::new(cx).bare().submits_on_enter(true).placeholder("Search"));
+        let search = cx.new(|cx| TextField::new(cx).in_frame().submits_on_enter(true).placeholder("Search"));
         cx.subscribe_in(&search, window, |this, field, event: &TextFieldEvent, window, cx| match event {
             TextFieldEvent::Changed => {
                 let words = field.read(cx).text().to_owned();
@@ -802,7 +801,7 @@ impl MarketplaceView {
         let (min, max) = if field.mono { (6, 14) } else { (3, 5) };
         let value = field.value.clone().unwrap_or_default();
         cx.new(|cx| {
-            let mut text = TextField::new(cx).bare().placeholder(placeholder);
+            let mut text = TextField::new(cx).in_frame().placeholder(placeholder);
             if lines {
                 text = text.multi_line(min, max);
             }
@@ -849,8 +848,8 @@ impl MarketplaceView {
 
     /// Add Integration: one field for a link or a command.
     pub fn open_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| TextField::new(cx).bare().submits_on_enter(true).placeholder("https://… or npx …"));
-        let name = cx.new(|cx| TextField::new(cx).bare().submits_on_enter(true));
+        let input = cx.new(|cx| TextField::new(cx).in_frame().submits_on_enter(true).placeholder("https://… or npx …"));
+        let name = cx.new(|cx| TextField::new(cx).in_frame().submits_on_enter(true));
         let typed = cx.subscribe_in(&input, window, |this, _, event: &TextFieldEvent, window, cx| match event {
             TextFieldEvent::Changed => {
                 if let Some(Sheet::Add(sheet)) = &mut this.sheet {
@@ -1020,8 +1019,8 @@ impl MarketplaceView {
     fn add_pair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Sheet::Add(sheet)) = &self.sheet else { return };
         let (key, value) = if sheet.kind() == Some("local") { ("API_KEY", "{env:API_KEY}") } else { ("Authorization", "Bearer {env:API_KEY}") };
-        let key = cx.new(|cx| TextField::new(cx).bare().placeholder(key));
-        let value = cx.new(|cx| TextField::new(cx).bare().placeholder(value));
+        let key = cx.new(|cx| TextField::new(cx).in_frame().placeholder(key));
+        let value = cx.new(|cx| TextField::new(cx).in_frame().placeholder(value));
         if let Some(Sheet::Add(sheet)) = &mut self.sheet {
             sheet.pairs.push((key.clone(), value));
         }
@@ -1076,7 +1075,7 @@ impl MarketplaceView {
     }
 
     fn open_app_on(&mut self, id: &str, then: Option<Box<Sheet>>, focus: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let callback = cx.new(|cx| TextField::new(cx).bare().placeholder("http://localhost:…"));
+        let callback = cx.new(|cx| TextField::new(cx).in_frame().placeholder("http://localhost:…"));
         // (A new sheet starts at its top.)
         self.sheet_scroll.set_offset(gpui::point(px(0.), px(0.)));
         let checklist = sign_ins::Checklist { reveal: std::rc::Rc::new(std::cell::Cell::new(focus.is_some())), ..Default::default() };
@@ -1321,7 +1320,7 @@ impl MarketplaceView {
     // ---- Agents ----
 
     fn open_agent(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let name = cx.new(|cx| TextField::new(cx).bare());
+        let name = cx.new(|cx| TextField::new(cx).in_frame());
         self.sheet = Some(Sheet::Agent(AgentSheet {
             id: id.to_owned(),
             details: Reading::NotYet,
@@ -1813,23 +1812,8 @@ impl MarketplaceView {
             .collect()
     }
 
-    fn search_box(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let c = cx.theme().colors.clone();
-        div()
-            .debug_selector(|| "market-search".into())
-            .flex_1()
-            .min_w_0()
-            .h(px(34.))
-            .px(space::S3)
-            .rounded(radius::NAV)
-            .bg(c.element)
-            .border_1()
-            .border_color(c.border)
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .child(Icon::new(IconName::Search).size(IconSize::Nav).color(c.text_faint))
-            .child(div().flex_1().min_w_0().child(self.search.clone()))
+    fn search_box(&self, _cx: &mut Context<Self>) -> gpui::Div {
+        div().flex_1().min_w_0().child(kuvo_ui::SearchField::new("market-search", &self.search).filled())
     }
 
     /// The page's top where the box lists each area as one: its title and line with its buttons on
@@ -1903,49 +1887,18 @@ impl MarketplaceView {
 
     /// All, then the box's own filters (Kuvo, Yours), as a flat segmented control.
     fn filters(&self, filters: Vec<MarketAction>, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
         let chip = |id: Option<String>, label: String, this: &Self, cx: &mut Context<Self>| {
-            let on = this.origin == id;
             let key = id.clone().unwrap_or_else(|| "all".into());
-            div()
-                .id(SharedString::from(format!("market-filter-{key}")))
-                .debug_selector(move || format!("market-filter-{key}"))
-                .h(px(24.))
-                .px(space::S2)
-                .rounded(radius::SMALL)
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .text_ui(TypeSize::Caption)
-                .when(on, |d| {
-                    d.medium()
-                        .text_color(c.text)
-                        .bg(c.element_raised)
-                        .border_1()
-                        .border_color(c.border)
-                        .shadow(cx.theme().card_shadow())
-                })
-                .when(!on, |d| d.text_color(c.text_muted).hover(|s| s.text_color(c.text)))
+            kuvo_ui::Segment::new(label)
+                .id(format!("market-filter-{key}"))
+                .selected(this.origin == id)
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_origin(id.clone(), cx)))
-                .child(label)
-                .into_any_element()
         };
         let mut chips = vec![chip(None, "All".into(), self, cx)];
         for filter in filters {
             chips.push(chip(Some(filter.id.clone()), filter.title.clone(), self, cx));
         }
-        div()
-            .flex_none()
-            .rounded(radius::NAV)
-            .bg(c.element)
-            .border_1()
-            .border_color(c.border)
-            .p(px(2.))
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .children(chips)
-            .into_any_element()
+        kuvo_ui::Segmented::new("market-filters").small().segments(chips).into_any_element()
     }
 
     fn tile(&mut self, section: Section, item: &MarketItem, size: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -2307,31 +2260,18 @@ impl MarketplaceView {
     /// The same, with buttons on the left of its foot too (what undoes: Disconnect, Remove).
     #[allow(clippy::too_many_arguments)]
     fn frame_with(&self, key: &'static str, width: f32, title: String, body: Vec<AnyElement>, left: Vec<AnyElement>, buttons: Vec<AnyElement>, note: Option<String>, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let head = div()
-            .flex_none()
-            .px(space::S5)
-            .py(space::S4)
-            .border_b_1()
-            .border_color(c.border)
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
-            .child(Button::icon_only("market-sheet-close", IconName::Close, "Close").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.close_sheet(cx))))
-            .into_any_element();
+        let head = div().text_ui(TypeSize::Body).medium().text_color(cx.theme().colors.text).child(title).into_any_element();
         self.frame_parts(key, width, head, body, left, buttons, note, cx)
     }
 
-    /// A sheet's card under a head of its own (the sheet that is its subject says its name there,
-    /// once, in place of a title over a repeat of it).
+    /// A sheet's card under a title of its own (the sheet that is its subject says its name there,
+    /// with its mark, once, in place of a title over a repeat of it).
     #[allow(clippy::too_many_arguments)]
     fn frame_parts(&self, key: &'static str, width: f32, head: AnyElement, body: Vec<AnyElement>, left: Vec<AnyElement>, buttons: Vec<AnyElement>, note: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let problem = self.sheet_problem.clone();
-        div()
-            .id(key)
-            .debug_selector(move || key.into())
+        let mut sheet = kuvo_ui::Modal::new(key)
+            .bars()
             .track_focus(&self.sheet_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
@@ -2339,23 +2279,17 @@ impl MarketplaceView {
                 }
             }))
             .w(px(width))
-            .max_w_full()
             .max_h(px(680.))
-            .dialog_surface(cx)
-            .flex()
-            .flex_col()
-            .child(head)
-            .child(div().id("market-sheet-body").debug_selector(|| "market-sheet-body".into()).flex_1().min_h_0().overflow_y_scroll().when(matches!(self.sheet, Some(Sheet::App(_))), |d| d.track_scroll(&self.sheet_scroll)).px(space::S5).py(space::S4).flex().flex_col().gap(space::S4).children(body))
-            .child(
+            .title_element(head)
+            .close("market-sheet-close", cx.listener(|this, _, _, cx| this.close_sheet(cx)))
+            .when(matches!(self.sheet, Some(Sheet::App(_))), |d| d.track_body_scroll(&self.sheet_scroll))
+            .children(body)
+            .footer_start(
                 div()
-                    .flex_none()
-                    .px(space::S5)
-                    .py(space::S3)
-                    .border_t_1()
-                    .border_color(c.border)
                     .flex()
+                    .flex_1()
+                    .min_w_0()
                     .items_center()
-                    .justify_between()
                     .gap(space::S3)
                     .children((!left.is_empty()).then(|| div().flex_none().flex().items_center().gap(space::S2).children(left)))
                     .child(
@@ -2366,10 +2300,12 @@ impl MarketplaceView {
                             .text_ui(TypeSize::Caption)
                             .text_color(if problem.is_some() { c.danger } else { c.text_muted })
                             .children(problem.or(note)),
-                    )
-                    .child(div().flex_none().flex().items_center().gap(space::S2).children(buttons)),
-            )
-            .into_any_element()
+                    ),
+            );
+        for button in buttons {
+            sheet = sheet.button(button);
+        }
+        sheet.into_any_element()
     }
 
     fn cancel(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2380,21 +2316,9 @@ impl MarketplaceView {
         div().text_ui(TypeSize::Caption).medium().text_color(cx.theme().colors.text_muted).child(words).into_any_element()
     }
 
-    fn input(&self, key: String, field: &Entity<TextField>, mono: bool, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        div()
-            .debug_selector(move || key.clone())
-            .min_h(px(34.))
-            .px(space::S3)
-            .py(px(7.))
-            .rounded(radius::NAV)
-            .bg(c.surface)
-            .border_1()
-            .border_color(c.border_strong)
-            .text_ui(TypeSize::Small)
-            .when(mono, |d| d.font_family(MONO_FONT))
-            .child(field.clone())
-            .into_any_element()
+    fn input(&self, key: String, field: &Entity<TextField>, mono: bool, _cx: &mut Context<Self>) -> AnyElement {
+        let input = kuvo_ui::TextInput::new(field).selector(key);
+        if mono { input.mono() } else { input }.into_any_element()
     }
 
     fn form_field(&self, field: &FormField, text: &Entity<TextField>, cx: &mut Context<Self>) -> AnyElement {
@@ -2437,7 +2361,6 @@ impl MarketplaceView {
 
     fn form_sheet(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Some(Sheet::Form(sheet)) = &self.sheet else { return None };
-        let c = cx.theme().colors.clone();
         let mut body = Vec::new();
         for field in &sheet.form.fields {
             if field.choices.is_empty() {
@@ -2447,35 +2370,21 @@ impl MarketplaceView {
                 continue;
             }
             let picked = sheet.picked.get(&field.id).cloned();
-            let choices: Vec<AnyElement> = field
+            let choices: Vec<kuvo_ui::Segment> = field
                 .choices
                 .iter()
                 .map(|choice| {
                     let on = picked.as_deref() == Some(choice.id.as_str());
                     let (field_id, choice_id) = (field.id.clone(), choice.id.clone());
-                    div()
-                        .id(SharedString::from(format!("market-choice-{}", choice.id)))
-                        .debug_selector({
-                            let id = choice.id.clone();
-                            move || format!("market-choice-{id}")
-                        })
-                        .h(px(28.))
-                        .px(space::S2)
-                        .rounded(radius::SMALL)
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .text_ui(TypeSize::Caption)
-                        .when(on, |d| d.medium().text_color(c.text).bg(c.element_raised).border_1().border_color(c.border))
-                        .when(!on, |d| d.text_color(c.text_muted))
+                    kuvo_ui::Segment::new(choice.title.clone())
+                        .id(format!("market-choice-{}", choice.id))
+                        .selected(on)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(Sheet::Form(sheet)) = &mut this.sheet {
                                 sheet.picked.insert(field_id.clone(), choice_id.clone());
                                 cx.notify();
                             }
                         }))
-                        .child(choice.title.clone())
-                        .into_any_element()
                 })
                 .collect();
             body.push(
@@ -2484,7 +2393,7 @@ impl MarketplaceView {
                     .flex_col()
                     .gap(space::S1)
                     .child(self.label(field.title.clone(), cx))
-                    .child(div().flex().flex_wrap().gap(px(2.)).p(px(2.)).rounded(radius::NAV).bg(c.element).children(choices))
+                    .child(kuvo_ui::Segmented::new(format!("market-choices-{}", field.id)).wraps().segments(choices))
                     .into_any_element(),
             );
         }

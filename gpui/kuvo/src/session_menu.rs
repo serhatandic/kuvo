@@ -20,7 +20,7 @@ use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, StyledType, TextField, TextFieldEvent, TypeSize,
     anchor::{Placement, Popover},
     menu::{Menu, MenuEntry, MenuItem, PopoverMenuHandle},
-    theme::{radius, space},
+    theme::space,
 };
 
 use crate::workspace::Workspace;
@@ -427,7 +427,7 @@ impl RenamePopover {
         cx: &mut Context<Self>,
     ) -> Self {
         let field = cx.new(|cx| {
-            let mut field = TextField::new(cx).bare();
+            let mut field = TextField::new(cx).in_frame();
             field.set_text(original.clone(), cx);
             field.select_range(0..original.len(), cx);
             field
@@ -586,19 +586,7 @@ impl Render for RenamePopover {
             .gap(space::S2)
             .p(space::S3)
             .popover_surface(cx)
-            .child(
-                div()
-                    .debug_selector(|| "rename-field-box".into())
-                    .h(px(32.))
-                    .flex()
-                    .items_center()
-                    .px(space::S2)
-                    .rounded(radius::NAV)
-                    .bg(c.surface)
-                    .border_1()
-                    .border_color(if has_error { c.danger } else { c.accent })
-                    .child(self.field.clone()),
-            )
+            .child(kuvo_ui::TextInput::new(&self.field).selector("rename-field-box").invalid(has_error))
             .children(self.error.as_ref().map(|error| kuvo_ui::Notice::said("rename-error", kuvo_ui::Tone::Error, error.clone())))
             .child(
                 div()

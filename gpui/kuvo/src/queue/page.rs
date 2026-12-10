@@ -746,23 +746,8 @@ impl QueueView {
     /// Over the list: the search, the filters and the ⋯ menu, New Item; then the status chips, and
     /// the line saying what narrows it. (Where you are is the sidebar's and the title's to say.)
     fn list_head(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
         let this = cx.entity().downgrade();
-        let search = div()
-            .debug_selector(|| "queue-search".into())
-            .flex_1()
-            .min_w_0()
-            .h(px(34.))
-            .px(space::S3)
-            .rounded(radius::NAV)
-            .bg(c.element)
-            .border_1()
-            .border_color(c.border)
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .child(Icon::new(IconName::Search).size(IconSize::Nav).color(c.text_faint))
-            .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).child(self.search.clone()));
+        let search = div().flex_1().min_w_0().child(kuvo_ui::SearchField::new("queue-search", &self.search).filled());
         // The filters the box's view offers; one that's on is checked, and picking it takes it off.
         let offered = self.offered_filters();
         let filter = (!offered.is_empty()).then(|| {

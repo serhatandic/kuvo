@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In the desktop app, text fields, searches, side-by-side choices, lists of options and the label picker look and work the same on every screen. A field shows a blue edge while you type in it and says what's wrong under it. Forms, the vault, Marketplace and What's New open in one kind of window with a close button and a footer.
+
 - Computers shows the main computer and **Change…**, with rename and removal actions from the box. Unlink retains local work. Unlink + wipe verifies any required backups and transfers. The last computer offers **Wipe This Computer** and can offer reinstall afterward.
 
 - The title-bar update notice shows preparation or a failure you can act on. Computers shows each box’s status and **Try Again** where available. Your computers keep working while a release stages and follow the main once it switches.

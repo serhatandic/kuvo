@@ -179,25 +179,12 @@ impl BotsView {
     }
 
     fn new_name_field(&self, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
         div()
             .flex()
             .flex_col()
             .gap(space::S1_5)
             .child(label("Name", cx))
-            .child(
-                div()
-                    .debug_selector(|| "new-name-field".into())
-                    .min_h(px(38.))
-                    .px(space::S3)
-                    .flex()
-                    .items_center()
-                    .rounded(radius::NAV)
-                    .bg(c.surface)
-                    .border_1()
-                    .border_color(c.border_strong)
-                    .child(div().flex_1().min_w_0().child(self.new_name.clone())),
-            )
+            .child(kuvo_ui::TextInput::new(&self.new_name).selector("new-name-field"))
             .into_any_element()
     }
 
@@ -238,17 +225,7 @@ impl BotsView {
                             )
                     })),
             )
-            .child(
-                div()
-                    .debug_selector(|| "new-job-field".into())
-                    .px(space::S3)
-                    .py(space::S2)
-                    .rounded(radius::NAV)
-                    .bg(c.surface)
-                    .border_1()
-                    .border_color(c.border_strong)
-                    .child(self.new_job.clone()),
-            )
+            .child(kuvo_ui::TextInput::new(&self.new_job).selector("new-job-field").multi_line(3))
             .into_any_element()
     }
 
@@ -406,48 +383,20 @@ impl BotsView {
     fn suggestion_card(&self, template: &Template, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let picked = self.form.template.as_ref() == Some(&template.id);
-        let selector = format!("new-suggestion-{}", template.id);
         let id = template.id.clone();
         let look = template.look.clone().or_else(|| self.form_look());
-        div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .flex_1()
-            .min_w_0()
-            .p(space::S3)
-            .flex()
-            .items_start()
-            .gap(space::S3)
-            .rounded(radius::POPOVER)
-            .bg(c.card)
-            .border_1()
-            .border_color(if picked { c.accent } else { c.border })
-            .shadow(cx.theme().card_shadow())
-            .tab_index(0)
-            .cursor_pointer()
-            .when(!picked, |d| d.hover(|s| s.border_color(c.border_strong)))
-            .focus_visible(|s| s.border_color(c.accent))
-            .on_click(cx.listener(move |this, _, _, cx| this.act(Act::PickTemplate(Some(id.clone())), cx)))
-            .children(look.map(|look| div().flex_none().pt(px(2.)).child(profile_face(&format!("new-suggestion-face-{}", template.id), &look, px(36.)))))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S0_5)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(space::S1)
-                            .child(div().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(template.name.clone()))
-                            .when(picked, |d| d.child(Icon::new(IconName::Check).size(IconSize::XSmall).color(c.accent_text))),
-                    )
-                    .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(template.job.clone())),
-            )
-            .into_any_element()
+        let card = kuvo_ui::OptionCard::new(format!("new-suggestion-{}", template.id), template.name.clone())
+            .mark(kuvo_ui::OptionMark::None)
+            .compact()
+            .description(template.job.clone())
+            .selected(picked)
+            .on_click(cx.listener(move |this, _, _, cx| this.act(Act::PickTemplate(Some(id.clone())), cx)));
+        let card = match look {
+            Some(look) => card.leading(profile_face(&format!("new-suggestion-face-{}", template.id), &look, px(36.))),
+            None => card,
+        };
+        let card = if picked { card.title_end(Icon::new(IconName::Check).size(IconSize::XSmall).color(c.accent_text)) } else { card };
+        div().flex_1().min_w_0().child(card).into_any_element()
     }
 }
 

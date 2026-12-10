@@ -429,7 +429,7 @@ impl Focusable for SettingsView {
 
 impl SettingsView {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> SettingsView {
-        let search = cx.new(|cx| TextField::new(cx).bare().placeholder("Search all settings…"));
+        let search = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Search all settings…"));
         let subscription = cx.subscribe(&search, |this: &mut SettingsView, field, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Changed => {
                 let query = field.read(cx).text().trim().to_lowercase();
@@ -1396,7 +1396,7 @@ impl SettingsView {
                 None => {
                     let (masked, placeholder, value, lines) = (*masked, placeholder.clone(), value.clone(), *lines);
                     let field = cx.new(|cx| {
-                        let mut field = TextField::new(cx).bare().placeholder(placeholder);
+                        let mut field = TextField::new(cx).in_frame().placeholder(placeholder);
                         if let Some((min, max)) = lines { field = field.multi_line(min, max).submits_on_enter(false); }
                         if masked {
                             field = field.masked();
@@ -1438,7 +1438,7 @@ impl SettingsView {
             let Some((placeholder, _, act)) = row.flow.as_ref().and_then(|flow| flow.code.clone()) else { continue };
             codes.push(row.key.clone());
             if !self.codes.contains_key(&row.key) {
-                let field = cx.new(|cx| TextField::new(cx).bare().placeholder(placeholder));
+                let field = cx.new(|cx| TextField::new(cx).in_frame().placeholder(placeholder));
                 let subscription = cx.subscribe(&field, move |this: &mut SettingsView, _, event: &TextFieldEvent, cx| {
                     if let TextFieldEvent::Submit(_) = event {
                         this.act(act.clone(), cx);
