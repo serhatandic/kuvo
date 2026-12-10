@@ -1,7 +1,7 @@
 //! What people type in and pick with: the text input's frame, the search field, the segmented
 //! control, option cards, the searchable picker list and the modal with bars, each in every state.
 
-use gpui::{AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui::{prelude::FluentBuilder as _, AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Styled, Window, div, px};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, IconName, Modal, ModalWidth, OptionCard, OptionMark, PickerItem, PickerList, SearchField, Segment,
     Segmented, StyledType, TextField, TextInput, TypeSize, option_list,
@@ -84,6 +84,7 @@ pub fn page(fields: &Fields, _window: &mut Window, cx: &mut Context<Gallery>) ->
             section("Search: framed (empty, typed with clear, searching), filled, bare (and accented), dense", searches(fields, cx), cx),
             section("Segmented control: default, small, icons, counts, full width, one off, all off", segmented(cx), cx),
             section("Option cards: a radio, picked, picked and destructive, off with why, checks, compact, and rows in a list", options(cx), cx),
+            section("A page’s one big switch (round ends, a mark after its words), and option cards raised on a page of choices", raised(cx), cx),
             section("Picker list: choices with a highlight, a heading, a check and numbers; nothing matching; reading; couldn’t read", pickers(fields, cx), cx),
             section("Picker list: a line under a choice and a control at its end; in a dialog (inline)", more_pickers(fields, cx), cx),
             section("Modal with bars: title bar with close, a body that scrolls, a footer bar", modal(fields, cx), cx),
@@ -203,6 +204,40 @@ fn segmented(cx: &App) -> impl IntoElement {
             ),
             labelled("All off", own(Segmented::new("in-seg-off").disabled(true).segments(words(2))), cx),
         ]))
+}
+
+fn raised(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let card = |id: &'static str, name: &'static str, price: &'static str, steps: u32, picked: bool, chip: Option<kuvo_ui::Chip>| {
+        div().flex_1().min_w_0().child(
+            OptionCard::new(id, name)
+                .mark(OptionMark::None)
+                .raised()
+                .selected(picked)
+                .when_some(chip, |card, chip| card.title_end(chip))
+                .description("For a few agents at a time.")
+                .below(div().flex().items_center().gap(space::S2).child(div().flex_1().text_ui(TypeSize::Title).medium().text_color(c.text).child(price)).child(kuvo_ui::Meter::steps(steps, 4)))
+                .on_click(|_, _, _| {}),
+        )
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::S5)
+        .child(own(
+            Segmented::new("in-seg-pill")
+                .pill()
+                .segment(Segment::new("Monthly").selected(true).on_click(|_, _, _| {}))
+                .segment(Segment::new("Yearly").trailing(kuvo_ui::Chip::new("in-seg-saving", "2 months free").small().pill().strong().tone(kuvo_ui::ChipTone::Success)).on_click(|_, _, _| {})),
+        ))
+        .child(
+            div()
+                .flex()
+                .gap(space::S5)
+                .child(card("in-raised-1", "Starter", "$19", 1, false, None))
+                .child(card("in-raised-2", "Pro", "$49", 2, true, Some(kuvo_ui::Chip::new("in-raised-rec", "Recommended").small().pill().strong().tone(kuvo_ui::ChipTone::Accent).solid())))
+                .child(card("in-raised-3", "Max", "$99", 4, false, Some(kuvo_ui::Chip::new("in-raised-sold", "Sold out").small().pill().strong().quiet()))),
+        )
 }
 
 fn options(cx: &App) -> impl IntoElement {

@@ -16,6 +16,7 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
         vec![
             section("A sidebar, and a card of accounts", body(cx), cx),
             section("Headed cards, dividers and callouts", cards(cx), cx),
+            section("A notice in each tone: stopped, needs you, news, done", tones(cx), cx),
         ],
         cx,
     )
@@ -223,4 +224,15 @@ fn cards(cx: &App) -> impl IntoElement {
 
 fn body(cx: &App) -> impl IntoElement {
     div().flex().gap(space::S8).items_start().child(sidebar(cx)).child(accounts(cx))
+}
+
+fn tones(_cx: &App) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::S2)
+        .child(Notice::said("t-error", Tone::Error, "Couldn’t send it: the computer is offline."))
+        .child(Notice::inline("t-warning", Tone::Warning, "Studio asks first for now").detail("Full Access is held until it’s updated."))
+        .child(Notice::inline("t-info", Tone::Info, "An update is ready"))
+        .child(Notice::inline("t-success", Tone::Success, "You’re on the list. We’ll email you."))
 }

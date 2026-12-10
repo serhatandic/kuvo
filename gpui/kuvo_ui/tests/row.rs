@@ -8,10 +8,9 @@ use gpui::{
 };
 use kuvo_ui::{
     Appearance, Theme,
-    button::keycap,
     icon::{Icon, IconName, IconSize},
     row::{ListRow, NavRow, SectionHeader, TextRow},
-    theme::{ActiveTheme as _, space},
+    theme::space,
 };
 
 const CONTAINER_W: f32 = 320.;
@@ -22,8 +21,7 @@ const LONG_COMMAND: &str = "cargo test -p kuvo_ui --test row -- --nocapture && c
 struct Host;
 
 impl Render for Host {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = cx.theme().colors.clone();
+    fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
             .p(space::S4)
@@ -72,12 +70,12 @@ impl Render for Host {
                     .child(
                         TextRow::wrapping("option-short", "Short option")
                             .debug_selector("option-short")
-                            .leading(keycap("1".into(), c.border_strong, c.text_muted)),
+                            .leading(kuvo_ui::KeyCap::new("1")),
                     )
                     .child(
                         TextRow::wrapping("option-wrap", LONG_OPTION)
                             .debug_selector("option-wrap")
-                            .leading(keycap("2".into(), c.border_strong, c.text_muted)),
+                            .leading(kuvo_ui::KeyCap::new("2")),
                     )
                     .child(
                         TextRow::wrapping("title-unclamped", LONG_SUMMARY)

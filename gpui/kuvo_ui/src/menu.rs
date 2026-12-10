@@ -18,7 +18,6 @@ use gpui::{
 use crate::{
     popover::Raised as _,
     anchor::{Placement, Popover, Side, choose_vertical_side},
-    button::keycap,
     icon::{Icon, IconName, IconSize},
     small::spinner,
     theme::{
@@ -1214,6 +1213,6 @@ pub fn tooltip_frame(text: SharedString, shortcut: Option<SharedString>, cx: &Ap
             .text_color(c.text)
             // (Keys in its words as this system writes them: "⌘⌫" is "Ctrl+Backspace" off a Mac.)
             .child(crate::button::keys_said(text))
-            .children(shortcut.map(|k| keycap(k, c.border_strong, c.text_muted))),
+            .children(shortcut.map(crate::keys::KeyCap::new)),
     )
 }

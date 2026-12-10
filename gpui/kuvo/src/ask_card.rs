@@ -17,7 +17,6 @@ use kuvo_box::BoxClient;
 use kuvo_box::asks::{Answer, Ask, Asks, Choice, Permission, Question, Vault};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextField, TextFieldEvent, TextRow, TypeSize,
-    button::keycap,
     menu::Tooltip,
     output::{DiffView, OutputWell, parse_patch},
     theme::{radius, space},
@@ -589,7 +588,7 @@ impl AskCard {
             .gap(space::S2)
             .text_size(TypeSize::Small)
             .text_color(if busy { c.text_faint } else { c.text })
-            .leading(keycap(number.to_string().into(), c.border_strong, c.text_muted));
+            .leading(kuvo_ui::KeyCap::new(number.to_string()));
         if let Some(checked) = checked {
             text_row = text_row.leading(
                 div()
@@ -659,7 +658,7 @@ impl AskCard {
                 choices.push(
                     kuvo_ui::TextInput::new(&self.words)
                         .selector("ask-instead")
-                        .leading(keycap((at + 1).to_string().into(), c.border_strong, c.text_muted))
+                        .leading(kuvo_ui::KeyCap::new((at + 1).to_string()))
                         .trailing(Button::new("ask-instead-send", "Send").size(ButtonSize::Small).accent().disabled(self.words.read(cx).text().trim().is_empty()).on_click(cx.listener(|this, _, _, cx| this.submit_words(cx))))
                         .into_any_element(),
                 );

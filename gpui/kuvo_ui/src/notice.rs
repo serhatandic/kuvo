@@ -1,6 +1,7 @@
 //! The one way a warning or an error is drawn: a plain row, as the Outputs popover's rows are.
 //!
-//! Severity shows only in the small icon's color (danger, warning, accent); a medium title says
+//! Severity shows only in the small icon's color (danger, warning, accent, or success for
+//! something asked for that's done); a medium title says
 //! what happened, one muted line says why or what next, and at most one quiet text action sits at
 //! its end. No tinted box, no card in a card, no pill, no close button: a notice goes when what it
 //! says is over, because whoever draws it stops drawing it.
@@ -36,6 +37,8 @@ pub enum Tone {
     Warning,
     /// News you may act on (an update ready).
     Info,
+    /// Something asked for is done (you're on the waiting list).
+    Success,
 }
 
 impl Tone {
@@ -45,6 +48,7 @@ impl Tone {
             Tone::Error => c.danger,
             Tone::Warning => c.warning,
             Tone::Info => c.accent,
+            Tone::Success => c.success,
         }
     }
 
@@ -53,6 +57,7 @@ impl Tone {
         match self {
             Tone::Error | Tone::Warning => IconName::Warning,
             Tone::Info => IconName::Info,
+            Tone::Success => IconName::Check,
         }
     }
 }
@@ -321,6 +326,7 @@ fn rank(tone: Tone) -> u8 {
         Tone::Error => 0,
         Tone::Warning => 1,
         Tone::Info => 2,
+        Tone::Success => 3,
     }
 }
 

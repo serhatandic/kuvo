@@ -35,7 +35,6 @@ use kuvo_box::{
 };
 use kuvo_ui::{
     Button, ButtonSize, PickerItem, PickerList,
-    button::keycap,
     icon::{Icon, IconName, IconSize},
     text_field::{TextField, TextFieldEvent},
     theme::{
@@ -1450,7 +1449,7 @@ impl ModelPicker {
                     None => item,
                 };
                 let item = match number {
-                    Some(keys) => item.trailing(keycap(keys, c.border, faint_color)),
+                    Some(keys) => item.trailing(kuvo_ui::KeyCap::new(keys)),
                     None => item,
                 };
                 Some(item.into_any_element())

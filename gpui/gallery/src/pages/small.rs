@@ -35,6 +35,7 @@ pub fn page(settings: &Settings, _window: &mut Window, cx: &mut Context<Gallery>
             section("Avatars and faces", avatars(cx), cx),
             section("Meters, chevrons and spinners", meters(cx), cx),
             section("Tabs, fades and path lines", tabs(cx), cx),
+            section("The opens mark and breadcrumbs, a solid chip, key caps, and steps", opens(cx), cx),
         ],
         cx,
     )
@@ -267,6 +268,43 @@ fn meters(cx: &App) -> impl IntoElement {
             .child(spinner("sp-nav", IconSize::Nav, c.text_muted))
             .child(spinner("sp-card", IconSize::Card, c.text_muted))
             .child(div().flex().items_center().gap(space::S2).child(spinner("sp-label", IconSize::Nav, c.accent)).child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Working on it…")))
+            .into_any_element(),
+    ])
+}
+
+fn opens(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let words = |w: &'static str, color| div().text_ui(TypeSize::Small).text_color(color).child(w);
+    lines([
+        line()
+            .child(label("Opens", cx))
+            .child(div().w(px(240.)).flex().items_center().gap(space::S3).px(space::S4).py(space::S2).rounded(radius::POPOVER).border_1().border_color(c.border).bg(c.card).child(div().flex_1().child(words("projects", c.text))).child(kuvo_ui::OpensMark::new()))
+            .child(div().flex().items_center().gap(space::S0_5).text_ui(TypeSize::Caption).text_color(c.text_muted).child("See all").child(kuvo_ui::OpensMark::new().small()))
+            .into_any_element(),
+        line()
+            .child(label("Breadcrumbs", cx))
+            .child(div().flex().items_center().gap(space::S2).child(words("Insights", c.text_muted)).child(kuvo_ui::OpensMark::new()).child(words("Claude Code", c.text_muted)).child(kuvo_ui::OpensMark::new()).child(words("This week", c.text)))
+            .into_any_element(),
+        line()
+            .child(label("Solid chips", cx))
+            .child(Chip::new("sc-rec", "Recommended").small().pill().strong().tone(ChipTone::Accent).solid())
+            .child(Chip::new("sc-now", "Current").small().pill().strong().quiet())
+            .child(Chip::new("sc-neutral", "New").small().pill().strong().solid())
+            .into_any_element(),
+        line()
+            .child(label("Key caps", cx))
+            .child(kuvo_ui::KeyCap::new("↩"))
+            .child(kuvo_ui::KeyCap::new("2"))
+            .child(kuvo_ui::KeyCap::new("⌘K").faint(true))
+            .child(kuvo_ui::Keystrokes::new("⌘⇧M"))
+            .child(kuvo_ui::Keystrokes::new("⌘K ⌘S"))
+            .child(kuvo_ui::KeyCap::key("Esc"))
+            .into_any_element(),
+        line()
+            .child(label("Steps", cx))
+            .child(Meter::steps(1, 4))
+            .child(Meter::steps(2, 4))
+            .child(Meter::steps(4, 4))
             .into_any_element(),
     ])
 }

@@ -44,18 +44,18 @@ pub(crate) fn shot_height(block: Block) -> f32 {
     match block {
         Block::Theme => 1640.,
         Block::Icons => 1690.,
-        Block::Buttons => 1100.,
+        Block::Buttons => 1400.,
         Block::TextField => 1000.,
-        Block::Inputs => 2900.,
+        Block::Inputs => 3450.,
         Block::ChatList => 840.,
         Block::Markdown => 900.,
         Block::Selection => 1000.,
         Block::CodeBlocks => 1250.,
         Block::Menus => 1180.,
         Block::Overlays => 3300.,
-        Block::Rows => 1420.,
-        Block::SmallPieces => 1900.,
-        Block::States => 4950.,
+        Block::Rows => 1560.,
+        Block::SmallPieces => 2150.,
+        Block::States => 6100.,
         Block::SidebarDrafts => 1000.,
     }
 }

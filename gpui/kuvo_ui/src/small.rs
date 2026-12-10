@@ -220,6 +220,7 @@ pub struct Chip {
     small: bool,
     quiet: bool,
     strong: bool,
+    solid: bool,
     max_w: Option<Pixels>,
     tooltip: Option<SharedString>,
     on_click: Option<ClickHandler>,
@@ -240,6 +241,7 @@ impl Chip {
             small: false,
             quiet: false,
             strong: false,
+            solid: false,
             max_w: None,
             tooltip: None,
             on_click: None,
@@ -299,6 +301,13 @@ impl Chip {
         self
     }
 
+    /// Filled with its tone, its words on it: the one mark among a few that stands out (a plan
+    /// that's recommended). Neutral, it's filled with the primary colour.
+    pub fn solid(mut self) -> Self {
+        self.solid = true;
+        self
+    }
+
     /// The widest it gets; its label truncates past it.
     pub fn max_w(mut self, max_w: Pixels) -> Self {
         self.max_w = Some(max_w);
@@ -335,7 +344,12 @@ impl RenderOnce for Chip {
             ChipTone::Accent => (c.accent, c.accent_text),
         };
         // (The wash and edge are the tone's mark colour; its words, the tone's colour for words.)
-        let (bg, border, text) = if self.selected {
+        let (bg, border, text) = if self.solid {
+            match self.tone {
+                ChipTone::Neutral => (c.primary, c.primary, c.text_on_primary),
+                _ => (tone.0, tone.0, c.text_on_accent),
+            }
+        } else if self.selected {
             (c.accent.opacity(0.12), c.accent.opacity(0.35), c.accent_text)
         } else if self.tone == ChipTone::Neutral {
             (c.element, c.border, if self.quiet { c.text_muted } else { c.text })
