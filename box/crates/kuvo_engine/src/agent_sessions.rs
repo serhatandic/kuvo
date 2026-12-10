@@ -12,6 +12,9 @@ pub struct PlanLimitContext {
     pub provider: String,
     pub model: String,
     pub ended_at: Option<u64>,
+    pub bot: Option<String>,
+    pub started_by: Option<String>,
+    pub cap_lead: Option<Value>,
 }
 
 impl PlanLimitContext {
@@ -21,6 +24,9 @@ impl PlanLimitContext {
             provider: model["providerID"].as_str()?.to_owned(),
             model: model["id"].as_str()?.to_owned(),
             ended_at: header.get("time").and_then(|time| time["idle"].as_u64()),
+            bot: header.get("metadata").and_then(|m| m.pointer("/kuvo/bot")).and_then(Value::as_str).map(str::to_owned),
+            started_by: header.get("metadata").and_then(|m| m.pointer("/kuvo/startedBy")).and_then(Value::as_str).map(str::to_owned),
+            cap_lead: header.get("metadata").and_then(|m| m.pointer("/kuvo/capLead")).filter(|v| v.is_object()).cloned(),
         })
     }
 }

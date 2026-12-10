@@ -223,6 +223,26 @@ impl AgentModelSource for Models {
         self.limits.as_ref()?.plan_limit_reset(provider, model, stopped_at, model_scoped)
     }
 
+    fn plan_identity(&self, provider: &str) -> Option<String> {
+        self.limits.as_ref()?.plan_identity(provider)
+    }
+
+    fn has_plan_caps(&self) -> bool {
+        self.limits.as_ref().is_some_and(|limits| limits.has_plan_caps())
+    }
+
+    fn plan_caps_enabled(&self, provider: &str, conversations: &[String]) -> bool {
+        self.limits.as_ref().is_some_and(|limits| limits.plan_caps_enabled(provider, conversations))
+    }
+
+    fn plan_cap(&self, provider: &str, model: &str, conversations: &[String]) -> Option<kuvo_engine::PlanCap> {
+        self.limits.as_ref()?.plan_cap(provider, model, conversations)
+    }
+
+    fn plan_cap_cleared(&self, provider: &str, _model: &str, conversations: &[String], held: &kuvo_engine::PlanCap) -> bool {
+        self.limits.as_ref().is_some_and(|limits| limits.plan_cap_cleared(provider, conversations, held))
+    }
+
     fn plan_limit_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         Some(self.limits.as_ref()?.subscribe())
     }

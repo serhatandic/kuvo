@@ -570,6 +570,9 @@ async fn create_as(
     if let Some(lead) = remote {
         notes["startedBy"] = json!(lead.session);
         notes["call"] = json!(lead.call);
+        if let Some(cap_lead) = &lead.cap_lead {
+            notes["capLead"] = cap_lead.clone();
+        }
         notes["lead"] = json!({ "box": lead.computer, "key": lead.key, "name": lead.name });
         if lead.line.len() > 1 {
             notes["line"] = json!(&lead.line[lead.line.len().saturating_sub(20)..]);
@@ -807,17 +810,19 @@ async fn create_as(
             Value::Object(notes) => Some(notes),
             _ => None,
         };
-        let sent = agents
-            .prompt(
-                id,
-                crate::AgentPrompt {
-                    id: message,
-                    text,
-                    metadata,
-                },
-            )
-            .await
-            .is_ok();
+        let prompt = crate::AgentPrompt { id: message, text, metadata };
+        let sent = match crate::queue::limit::keep_first(engine, agents.as_ref(), id, &prompt).await {
+            Ok(true) => {
+                answer["waits"] = json!(true);
+                answer["line"] = json!(engine.queues.get(id).await.ok().and_then(|q| q.limit_line(&engine.home)));
+                if let Some(steps) = steps {
+                    steps.making(&json!({"session":id,"prompt":{"id":prompt.id,"text":prompt.text},"started":answer}));
+                }
+                true
+            }
+            Ok(false) => agents.prompt(id, prompt).await.is_ok(),
+            Err(_) => false,
+        };
         if !sent {
             return Err(Refusal::json(
                 StatusCode::BAD_GATEWAY,
@@ -873,6 +878,7 @@ pub struct RemoteLead {
     pub depth: u64,
     pub line: Vec<String>,
     pub limits: Option<Value>,
+    pub cap_lead: Option<Value>,
 }
 
 /// What a start keeps of itself as it goes, so it can be finished from the step it got to: the

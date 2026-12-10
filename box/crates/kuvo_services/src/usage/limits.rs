@@ -698,6 +698,84 @@ impl Service {
             .reset_after(model, stopped_at, now(), model_scoped)
     }
 
+    pub fn plan_identity(&self, provider: &str) -> Option<String> {
+        Some(self.state.lock().ok()?.entries.get(provider)?.account.row(&self.key))
+    }
+
+    pub fn has_plan_caps(&self) -> bool {
+        self.settings.pause_caps().is_some_and(|caps| caps.enabled())
+    }
+
+    pub fn plan_caps_enabled(&self, provider: &str, conversations: &[String]) -> bool {
+        let Some(caps) = self.settings.pause_caps() else { return false; };
+        let Ok(state) = self.state.lock() else { return false; };
+        let account = state.entries.get(provider).map(|entry| entry.account.row(&self.key)).unwrap_or_default();
+        [300, 10080].into_iter().any(|minutes| caps.percent(&account, conversations, minutes).is_some())
+    }
+
+    /// Use the accepted window itself, never the UI's projected zero at reset.
+    pub fn plan_cap(&self, provider: &str, model: &str, conversations: &[String]) -> Option<kuvo_engine::PlanCap> {
+        self.plan_cap_at(provider, model, conversations, now())
+    }
+
+    fn plan_cap_at(&self, provider: &str, model: &str, conversations: &[String], now: u64) -> Option<kuvo_engine::PlanCap> {
+        let caps = self.settings.pause_caps()?;
+        let state = self.state.lock().ok()?;
+        let entry = state.entries.get(provider)?;
+        if entry.no_allowance() || entry.facts.problem.as_ref().is_some_and(|p| p.kind == super::plan_facts::ProblemKind::Ended) {
+            return None;
+        }
+        let account = entry.account.row(&self.key);
+        let book = self.peer_book.lock().ok()?;
+        let trails = book.groups.get(&account).unwrap_or(&entry.trails);
+        let model = model.to_ascii_lowercase();
+        let pool = |w: &Window| entry.facts.pool_models.get(&w.id).filter(|ids| !ids.is_empty());
+        let counts = |w: &Window| {
+            w.model.as_deref().is_some_and(|name| model.contains(&name.to_ascii_lowercase()))
+                || pool(w).is_some_and(|ids| ids.iter().any(|id| id.eq_ignore_ascii_case(&model)))
+        };
+        let default_model = matches!(model.as_str(), "default" | "auto");
+        let mut title = entry.account.title();
+        if let Some(plan) = entry.facts.plan.as_deref().map(str::trim).filter(|p| !p.is_empty() && !title.contains(*p)) {
+            title = format!("{title} · {plan}");
+        }
+        trails.values().filter_map(|trail| {
+            let w = &trail.current;
+            if !w.usable_at(now) || !default_model && (w.model.is_some() || pool(w).is_some()) && !counts(w) {
+                return None;
+            }
+            let percent = caps.percent(&account, conversations, w.minutes?)?;
+            (w.used * 100.0 + 1e-9 >= f64::from(percent)).then(|| kuvo_engine::PlanCap {
+                account: title.clone(), window: w.title(), percent, resets_at: w.resets_at,
+                window_key: w.limit_key(), account_key: account.clone(), minutes: w.minutes.unwrap_or_default(), read_at: w.read,
+            })
+        }).max_by_key(|cap| cap.resets_at.unwrap_or(u64::MAX))
+    }
+
+    /// A saved cap with no reset only clears on an accepted reading of that
+    /// window showing room, or on a confirmed setting change. A missing or
+    /// aged-out reading does not cause an automatic try.
+    pub fn plan_cap_cleared(&self, provider: &str, conversations: &[String], held: &kuvo_engine::PlanCap) -> bool {
+        self.plan_cap_cleared_at(provider, conversations, held, now())
+    }
+
+    fn plan_cap_cleared_at(&self, provider: &str, conversations: &[String], held: &kuvo_engine::PlanCap, now: u64) -> bool {
+        let Ok(caps) = self.settings.read_pause_caps() else { return false; };
+        if !caps.enabled() { return true; }
+        let Ok(state) = self.state.lock() else { return false; };
+        let Some(entry) = state.entries.get(provider) else { return false; };
+        let account = entry.account.row(&self.key);
+        if !held.account_key.is_empty() && held.account_key != account { return true; }
+        let Some(percent) = caps.percent(&account, conversations, held.minutes) else { return true; };
+        let Ok(book) = self.peer_book.lock() else { return false; };
+        let trails = book.groups.get(&account).unwrap_or(&entry.trails);
+        trails.values().map(|t| &t.current).any(|w| {
+            w.limit_key() == held.window_key && w.usable_at(now)
+                && (w.read > held.read_at || percent > held.percent)
+                && w.used * 100.0 + 1e-9 < f64::from(percent)
+        })
+    }
+
     /// Whether `provider`'s usage is read only while its agent runs (Antigravity, from agy's own
     /// server): what stopped at its limit is worth reading at once, while it still runs.
     pub fn read_while_running(&self, provider: &str) -> bool {

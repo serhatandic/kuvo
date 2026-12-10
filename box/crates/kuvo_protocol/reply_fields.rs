@@ -281,6 +281,6 @@ const SAID: &str = r#"{"object":{"title":"string","account?":"string","row":"str
 fn queue_limit(answer: &mut Shape, place: &[&str]) -> Result<(), Box<dyn Error>> {
     add(answer, place, "limit", r#"{"object":{"since?":"number","resetsAt?":"number","checkAt?":"number",
         "goesOn":{"oneOf":[{"literal":"reset"},{"literal":"check"},{"literal":"you"}]},
-        "scope":{"oneOf":[{"literal":"plan"},{"literal":"model"}]},"account?":"string","said?":SAID}}"#.replace("SAID", SAID).as_str())?;
+        "scope":{"oneOf":[{"literal":"plan"},{"literal":"model"}]},"account?":"string","cap?":{"object":{"account":"string","window":"string","percent":"number","resetsAt":{"oneOf":["number","null"]}}},"said?":SAID}}"#.replace("SAID", SAID).as_str())?;
     add(answer, place, "waitsForYou", r#"{"object":{"reason":{"oneOf":[{"literal":"folder"},{"literal":"old"}]},"since":"number","said?":SAID}}"#.replace("SAID", SAID).as_str())
 }

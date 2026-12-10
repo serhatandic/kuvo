@@ -285,7 +285,8 @@ fn notifications(data: &Value) -> Option<Value> {
     }
 }
 pub async fn usage(ctx: &Context) -> Value {
-    let (read, name) = tokio::join!(ctx.ask(Method::GET, USAGE, None), computer_title(ctx));
+    let (read, name, accounts) = tokio::join!(ctx.ask(Method::GET, USAGE, None), computer_title(ctx),
+        ctx.ask(Method::GET, "kuvo/agents/api/kuvo/limits", None));
     let answer = match read {
         Ok(v) => v,
         Err(e) => {
@@ -316,7 +317,50 @@ pub async fn usage(ctx: &Context) -> Value {
         "Sent by {}, to every app that connects to it.",
         super::pages::in_words(&name)
     ));
-    let mut result = page("usage", "Usage", vec![notices]);
+    let mut groups = vec![notices];
+    use crate::usage::caps::{Caps, Thresholds, rows as cap_rows};
+    let caps = serde_json::from_value::<Caps>(data["settings"]["pauseCaps"].clone()).ok()
+        .or_else(|| data["versions"]["pauseCaps"].is_null().then(Caps::default));
+    if let Some(caps) = caps {
+        let based = &data["versions"]["pauseCaps"];
+        let mut defaults = card("pause-caps", "Pause at a share of a plan",
+            cap_rows("cap-default-", &caps.default, false, &can, based));
+        defaults["note"] = json!("Applies to new turns, not work already under way. Each conversation can set its own cap; an account's cap is a ceiling for every conversation using it.");
+        groups.push(defaults);
+        match accounts {
+            Ok(answer) => {
+                if let Some(rows) = answer["data"]["rows"].as_array() {
+                    if answer["data"]["pendingComputers"].as_array().is_some_and(|pending| !pending.is_empty()) {
+                        groups.push(unavailable("cap-accounts-pending", "Account caps", "Waiting for limits from your other computers."));
+                    }
+                    for row in rows {
+                        let Some(id) = row["id"].as_str() else { continue; };
+                        let Some(title) = row["title"].as_str() else { continue; };
+                        let mut title = title.to_owned();
+                        if let Some(plan) = row["plan"].as_str().filter(|plan| !plan.is_empty() && !title.contains(*plan)) {
+                            title = format!("{title} · {plan}");
+                        }
+                        let computers = row["boxes"].as_array().into_iter().flatten().filter_map(|b| b["name"].as_str()).collect::<Vec<_>>();
+                        if !computers.is_empty() { title = format!("{title} — {}", computers.join(", ")); }
+                        if !row["windows"].as_array().is_some_and(|windows| windows.iter().any(|w| matches!(w["minutes"].as_u64(), Some(300 | 10080)))) { continue; }
+                        let empty = Thresholds::default();
+                        let threshold = caps.accounts.get(id).unwrap_or(&empty);
+                        let mut settings = cap_rows(&format!("cap-account-{id}:"), threshold, false, &can, based);
+                        settings.retain(|setting| row["windows"].as_array().is_some_and(|windows| windows.iter().any(|w| {
+                            w["minutes"] == if setting["id"].as_str().is_some_and(|s| s.ends_with(":session")) { 300 } else { 10080 }
+                        })));
+                        groups.push(card(&format!("cap-account-{id}"), &title, settings));
+                    }
+                } else {
+                    groups.push(unavailable("cap-accounts", "Account caps", "Account limits couldn’t be read."));
+                }
+            }
+            Err(error) => groups.push(unavailable("cap-accounts", "Account caps", &said(error, "Account limits couldn’t be read.").await)),
+        }
+    } else {
+        groups.push(unavailable("pause-caps", "Pause at a share of a plan", "Usage caps couldn’t be read."));
+    }
+    let mut result = page("usage", "Usage", groups);
     result["notes"] = json!(
         data["notificationAvailability"]
             .as_array()
@@ -330,6 +374,31 @@ pub async fn usage(ctx: &Context) -> Value {
 }
 pub async fn change_usage(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refusal> {
     let id = at["id"].as_str().ok_or_else(no_action)?;
+    if id.starts_with("cap-") {
+        let answer = ctx.ask(Method::GET, USAGE, None).await?;
+        let data = answer.get("data").unwrap_or(&answer);
+        let mut caps = serde_json::from_value::<crate::usage::caps::Caps>(data["settings"]["pauseCaps"].clone()).ok()
+            .or_else(|| data["versions"]["pauseCaps"].is_null().then(crate::usage::caps::Caps::default))
+            .ok_or_else(|| bad("Usage caps couldn’t be read."))?;
+        if data["versions"]["pauseCaps"] != at["based"] { return Err(stale(usage(ctx).await)); }
+        let percent = value.as_str().and_then(|v| v.parse::<u8>().ok()).filter(|p| *p <= 100)
+            .ok_or_else(|| bad("Choose a percentage from 0 to 100."))?;
+        let (threshold, field) = if let Some(field) = id.strip_prefix("cap-default-") {
+            (&mut caps.default, field)
+        } else if let Some((account, field)) = id.strip_prefix("cap-account-").and_then(|id| id.rsplit_once(':')) {
+            (caps.accounts.entry(account.to_owned()).or_default(), field)
+        } else { return Err(no_action()); };
+        match field {
+            "session" => threshold.session = Some(percent),
+            "weekly" => threshold.weekly = Some(percent),
+            _ => return Err(no_action()),
+        }
+        let answer = ctx.ask(Method::PUT, USAGE, Some(json!({"pauseCaps":caps,"based":{"pauseCaps":at["based"]}}))).await?;
+        if answer["data"]["stale"].as_array().is_some_and(|parts| parts.iter().any(|part|part == "pauseCaps")) {
+            return Err(stale(usage(ctx).await));
+        }
+        return Ok(());
+    }
     if !NOTICES.iter().any(|(key, _, _)| *key == id) {
         return Err(no_action());
     }

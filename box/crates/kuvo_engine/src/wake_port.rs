@@ -299,13 +299,15 @@ impl WakeEngine {
         if queue::reached(&self.engine, target, session, &prompt.id).await? {
             return Ok(Delivered::Sent);
         }
+        let force = queue::limit::admit(&self.engine, target, session).await.map_err(|error| Unreachable(error.to_string()))?;
         let held = queues
-            .keep(
+            .keep_for_turn(
                 session,
                 &prompt,
                 Some(words),
                 Some(from.to_owned()),
                 None,
+                force,
             )
             .await
             .map_err(|error| Unreachable(error.to_string()))?;

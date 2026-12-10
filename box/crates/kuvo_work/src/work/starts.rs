@@ -177,8 +177,16 @@ fn start_of(given: &Value, from: &str) -> Option<Value> {
             Some(((*name).to_owned(), json!(value)))
         })
         .collect();
+    let cap_lead = &given["capLead"];
+    let cap_lead = cap_lead["account"].as_str().filter(|id| !id.is_empty() && id.len() <= 200)
+        .and_then(|account| {
+            let ids = cap_lead["conversations"].as_array()?;
+            let ids: Vec<_> = ids.iter().take(20).filter_map(Value::as_str)
+                .filter(|id| session_id(id) || id.strip_prefix("bot_").is_some_and(|s| !s.is_empty() && s.len() <= 60 && s.bytes().all(|b|b.is_ascii_alphanumeric()))).collect();
+            (ids.first() == Some(&from)).then(|| json!({"account":account,"conversations":ids}))
+        });
     Some(json!({
-        "approval": approval, "held": held,
+        "approval": approval, "held": held, "capLead":cap_lead,
         "model": model, "own": given["own"] == true && works.is_some(),
         "works": works, "depth": depth, "line": line, "homes": homes,
         "limits": if limits.is_empty() { Value::Null } else { Value::Object(limits) },
@@ -238,8 +246,13 @@ pub fn started_words(started: &Value) -> String {
         .map(|warning| format!(" {warning}"))
         .unwrap_or_default();
     let session = text("session").unwrap_or_default();
+    let working = if started["waits"] == true {
+        format!(" Its task is waiting. {}", text("line").unwrap_or("Kuvo will send it when its limit resets."))
+    } else {
+        " It's on it now.".to_owned()
+    };
     format!(
-        "Started {name}{place} (address {session}){what}{model}{} It's on it now.{hears}{warned}",
+        "Started {name}{place} (address {session}){what}{model}{}{working}{hears}{warned}",
         got.unwrap_or_default()
     )
 }
@@ -388,6 +401,7 @@ impl Work {
             depth: start["depth"].as_u64().unwrap_or(1),
             line: strings(&start["line"]),
             limits: Some(start["limits"].clone()).filter(|limits| limits.is_object()),
+            cap_lead: Some(start["capLead"].clone()).filter(Value::is_object),
         };
         match engine.start_for_lead(&journal.given, &lead, kept).await {
             Ok(started) => Ok(Done {

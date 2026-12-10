@@ -395,7 +395,11 @@ impl BotEngine {
             text: text.to_owned(),
             metadata: parts.as_object().cloned(),
         };
-        source.prompt(session, prompt).await.is_ok()
+        match crate::queue::limit::keep_first(&self.engine, source.as_ref(), session, &prompt).await {
+            Ok(true) => true,
+            Ok(false) => source.prompt(session, prompt).await.is_ok(),
+            Err(_) => false,
+        }
     }
 
     /// A message from Kuvo Code into a coding agent's conversation.
@@ -404,6 +408,19 @@ impl BotEngine {
         let Some(source) = self.theirs(session).await else {
             return false;
         };
+        if self.engine.agent_models.as_ref().is_some_and(|models| models.has_plan_caps()) {
+            let Ok(message) = crate::send::new_id(&self.engine) else { return false; };
+            let meta = serde_json::json!({"kuvo":{"note":{"from":"Kuvo","line":description}}});
+            let prompt = crate::AgentLinePrompt {
+                id: message, text: text.to_owned(), files: vec![], queue: true, send_now: false,
+                metadata: meta.as_object().cloned(),
+            };
+            match self.engine.keep_agent_prompt_at_cap(session, prompt).await {
+                Ok(true) => return true,
+                Ok(false) => {},
+                Err(_) => return false,
+            }
+        }
         let description = Some(description.to_owned());
         source
             .synthetic(session, text.to_owned(), description)

@@ -467,9 +467,10 @@ async fn deliver(
             } else {
                 Vec::new()
             };
+            let force = !request.immediate && queue::limit::admit(engine, place.target(), session).await.map_err(disk_failure)?;
             admitted = engine
                 .queues
-                .keep(
+                .keep_for_turn(
                     session,
                     &request.prompt,
                     request.words.as_deref(),
@@ -478,6 +479,7 @@ async fn deliver(
                         .before
                         .as_deref()
                         .map(|anchor| (anchor, inbox.as_slice())),
+                    force,
                 )
                 .await
                 .map_err(|error| waiting_failure(request.form, error))?;
@@ -522,6 +524,9 @@ async fn deliver(
         answer["waits"] = json!(admitted);
     } else if admitted {
         answer = json!({ "waits": true });
+        if let Some(line) = engine.queues.get(session).await.map_err(disk_failure)?.limit_line(&engine.home) {
+            answer["line"] = json!(line);
+        }
     }
     let undo = receipt.request.undo;
     let id = receipt.request.prompt.id.clone();

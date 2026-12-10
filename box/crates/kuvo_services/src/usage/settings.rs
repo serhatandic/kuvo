@@ -19,6 +19,7 @@ const PARTS: &[&str] = &[
     "totalSpend",
     "codexFallback",
     "notifications",
+    "pauseCaps",
     kuvo_setup::activity_card::UNIT,
 ];
 const LAYOUT: &[&str] = &[
@@ -159,6 +160,10 @@ fn checked(name: &str, value: &Value) -> Option<Value> {
     if name == kuvo_setup::activity_card::UNIT {
         return kuvo_setup::activity_card::checked(value);
     }
+    if name == "pauseCaps" {
+        let caps: super::caps::Caps = serde_json::from_value(value.clone()).ok()?;
+        return caps.valid().then(|| serde_json::to_value(caps).expect("serializable caps"));
+    }
     if name == "codexFallback" {
         return (value.is_null() || value.as_str().is_some_and(|model| id(model, 200)))
             .then(|| value.clone());
@@ -219,6 +224,7 @@ fn checked(name: &str, value: &Value) -> Option<Value> {
 
 fn known_fields(name: &str, key: &str) -> bool {
     match name {
+        "pauseCaps" => ["default", "accounts", "conversations"].contains(&key),
         "layout" => LAYOUT.contains(&key) || key == "metricOrder",
         "providers" => ["enabled", "known"].contains(&key),
         "notifications" => {
@@ -367,6 +373,20 @@ impl Service {
                 .filter(|days| matches!(*days, 7 | 14 | 30 | 90)),
             settings.units.get(kuvo_setup::auto_archive::MERGED).is_some_and(|unit| unit.value == true),
         )
+    }
+
+    /// Only saved (or main-computer accepted) caps enforce a pause.
+    pub fn pause_caps(&self) -> Option<super::caps::Caps> {
+        self.read_pause_caps().ok()
+    }
+
+    /// Missing unit means the user hasn't set any caps; an unreadable settings file doesn't.
+    pub(super) fn read_pause_caps(&self) -> Result<super::caps::Caps, Refusal> {
+        let settings = self.read(self.shared().as_ref())?;
+        match settings.units.get("pauseCaps") {
+            Some(unit) => serde_json::from_value(unit.value.clone()).map_err(internal),
+            None => Ok(Default::default()),
+        }
     }
 
     pub fn codex_fallback(&self) -> (Option<String>, bool) {
@@ -673,25 +693,81 @@ spec!(
     Value,
     Some(&Shape::Primitive(Primitive::Any))
 );
+/// Optional conversation editor on the existing versioned settings route. A bot ID
+/// outlives the particular session that runs it. Clients send only the changed window.
+fn conversation_query(path: &str) -> Result<Option<String>, Refusal> {
+    let Some((_, query)) = path.split_once('?') else { return Ok(None); };
+    let Some((_, conversation)) = form_urlencoded::parse(query.as_bytes()).find(|(k,_)|k == "conversation") else {
+        return Ok(None);
+    };
+    if !id(&conversation, 200) || !conversation.starts_with("ses_") && !conversation.starts_with("bot_") {
+        return Err(bad("Name a bot or session."));
+    }
+    Ok(Some(conversation.into_owned()))
+}
+
+fn shown_conversation(service: &Service, answer: &mut Value, conversation: &str) {
+    let caps = serde_json::from_value::<super::caps::Caps>(answer["data"]["settings"]["pauseCaps"].clone()).unwrap_or_default();
+    let threshold = caps.conversations.get(conversation).cloned().unwrap_or_default();
+    let can = if service.shared().is_some_and(|s| !s.primary) {
+        json!({"why":"Change your setup’s usage settings on its main computer."})
+    } else { json!(true) };
+    let mut rows = super::caps::rows("cap-conversation-", &threshold, true, &can, &answer["data"]["versions"]["pauseCaps"]);
+    for (row, default) in rows.iter_mut().zip([caps.default.session, caps.default.weekly]) {
+        row["choices"][0]["title"] = json!(match default.filter(|p| *p > 0) {
+            Some(p) => format!("Use default ({p}%)"),
+            None => "Use default (Off)".into(),
+        });
+    }
+    answer["data"]["conversationCaps"] = json!({
+        "id":conversation, "rows":rows,
+        "note":"The account’s cap and any same-plan lead’s cap still apply."
+    });
+}
+
 pub fn register(routes: &mut Registry, service: Service) {
     let read = service.clone();
-    routes.register::<Get, _, _>(Access::Any, move |_| {
+    routes.register::<Get, _, _>(Access::Any, move |call| {
         let service = read.clone();
         async move {
-            service
-                .route(None, false)
-                .await
-                .map(RouteReply::json::<200>)
+            let mut answer = service.route(None, false).await?;
+            if let Some(conversation) = conversation_query(&call.request.path)? {
+                shown_conversation(&service, &mut answer, &conversation);
+            }
+            Ok(RouteReply::json::<200>(answer))
         }
     });
     let put = service.clone();
     routes.register::<Put, _, _>(Access::Any, move |call| {
         let service = put.clone();
         async move {
-            service
-                .route(Some(call.body), false)
-                .await
-                .map(RouteReply::json::<200>)
+            if let Some(conversation) = conversation_query(&call.request.path)? {
+                let read = service.route(None, false).await?;
+                let based = call.body.get("based").ok_or_else(|| bad("Send the cap’s version as read."))?;
+                if *based != read["data"]["versions"]["pauseCaps"] {
+                    return Err(Refusal::new(StatusCode::CONFLICT, "Usage caps changed. Read them again."));
+                }
+                let mut caps = serde_json::from_value::<super::caps::Caps>(read["data"]["settings"]["pauseCaps"].clone()).unwrap_or_default();
+                let value = match call.body["value"].as_str() {
+                    Some("inherit") => None,
+                    Some(value) => Some(value.parse::<u8>().ok().filter(|p| *p <= 100).ok_or_else(|| bad("Choose a percentage from 0 to 100."))?),
+                    None => return Err(bad("Choose a percentage or Use default.")),
+                };
+                let t = caps.conversations.entry(conversation.clone()).or_default();
+                match call.body["window"].as_str() {
+                    Some("session") => t.session = value,
+                    Some("weekly") => t.weekly = value,
+                    _ => return Err(bad("Choose the window to cap.")),
+                }
+                if t.session.is_none() && t.weekly.is_none() { caps.conversations.remove(&conversation); }
+                let mut answer = service.route(Some(json!({"pauseCaps":caps,"based":{"pauseCaps":based}})), false).await?;
+                if answer["data"]["stale"].as_array().is_some_and(|parts| parts.iter().any(|part| part == "pauseCaps")) {
+                    return Err(Refusal::new(StatusCode::CONFLICT, "Usage caps changed. Read them again."));
+                }
+                shown_conversation(&service, &mut answer, &conversation);
+                return Ok(RouteReply::json::<200>(answer));
+            }
+            service.route(Some(call.body), false).await.map(RouteReply::json::<200>)
         }
     });
     routes.register::<Import, _, _>(Access::Any, move |call| {
