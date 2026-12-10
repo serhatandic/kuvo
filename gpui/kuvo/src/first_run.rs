@@ -1753,13 +1753,20 @@ impl FirstRun {
         let line = if computer.here { computer.system.clone().unwrap_or_else(|| computer.name.clone()) } else { crate::areas::computer_line(computer) };
         let key = computer.key.clone();
         let id = if computer.here { "this".to_owned() } else { computer.key.clone() };
+        // The check sits after the name, as it always has here: a mark in
+        // front would leave an empty slot on every tile but the picked one.
+        let check = selected.then(|| Icon::new(IconName::Check).size(IconSize::XSmall).color(cx.theme().colors.accent_text));
+        let card = kuvo_ui::OptionCard::new(format!("first-run-computer-{id}"), name).mark(kuvo_ui::OptionMark::None);
+        let card = match check {
+            Some(check) => card.title_end(check),
+            None => card,
+        };
         div()
             // Two to a row, where there's more than one.
             .w(gpui::relative(0.5))
             .p(space::S1)
             .child(
-                kuvo_ui::OptionCard::new(format!("first-run-computer-{id}"), name)
-                    .mark(kuvo_ui::OptionMark::Check)
+                card
                     .leading(computers::tile(computer, px(32.), cx))
                     .description(line)
                     .selected(selected)

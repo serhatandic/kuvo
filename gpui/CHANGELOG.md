@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- In the desktop app, text fields, searches, segmented choices, option cards and the label picker look and behave the same on every screen. Every field now shows a blue edge while you type in it and says what's wrong under it. Forms, the vault, Marketplace and What's New share one sheet with a close button and a footer.
+- In the desktop app, text fields, searches, side-by-side choices, lists of options and the label picker look and work the same on every screen. A field shows a blue edge while you type in it and says what's wrong under it. Forms, the vault, Marketplace and What's New open in one kind of window with a close button and a footer.
 
 - Computers shows the main computer and **Change…**, with rename and removal actions from the box. Unlink retains local work. Unlink + wipe verifies any required backups and transfers. The last computer offers **Wipe This Computer** and can offer reinstall afterward.
 
