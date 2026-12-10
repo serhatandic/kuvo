@@ -424,12 +424,18 @@ async fn resolve_updater(definition: &Definition) -> Updater {
     {
         return native.unwrap_or_default();
     }
-    // Under someone else's node_modules (a project's, a version manager's): yours to update.
-    let shown = real.to_string_lossy().replace('\\', "/");
-    if shown.contains("/node_modules/") || shown.contains("/mise/") {
+    if someone_elses(&real) {
         return Updater::default();
     }
     native.unwrap_or_default()
+}
+
+/// Under someone else's node_modules (a project's) or a version manager's (mise): yours to
+/// update. Told by the path's folders, not its text.
+fn someone_elses(path: &Path) -> bool {
+    path.components().any(|part| {
+        matches!(part, std::path::Component::Normal(name) if name == "node_modules" || name == "mise")
+    })
 }
 
 /// A program's name as you'd type it: `codex`, also where Windows found `codex.CMD`.
