@@ -550,11 +550,11 @@ impl Render for PlansView {
         }
         let account = self.account.read(cx);
         let body: AnyElement = if !account.supported {
-            quiet_page("plans-unsupported", "Plans come with the next Kuvo update on your main computer.", cx)
+            kuvo_ui::Empty::new("plans-unsupported", "Plans come with the next Kuvo update on your main computer.").quiet().into_any_element()
         } else {
             match account.availability.clone() {
-                Reading::NotYet => div().size_full().flex().items_center().justify_center().child(kuvo_ui::small::LoadingLabel::new("plans-loading", "Loading plans…")).into_any_element(),
-                Reading::Failed(why) => quiet_page("plans-failed", &format!("Plans couldn’t be read: {why}"), cx),
+                Reading::NotYet => div().size_full().flex().flex_col().child(kuvo_ui::LoadingLabel::new("plans-loading", "Loading plans…").fill()).into_any_element(),
+                Reading::Failed(why) => kuvo_ui::CouldntLoad::new("plans-failed", "Plans couldn’t be read").then(why).quiet().into_any_element(),
                 Reading::Ready(availability) => {
                     let page = self.page(&availability, cx);
                     let bar = self.bar(&availability, cx);
@@ -577,6 +577,3 @@ impl Render for PlansView {
     }
 }
 
-fn quiet_page(selector: &'static str, words: &str, cx: &App) -> AnyElement {
-    div().debug_selector(move || selector.into()).size_full().flex().items_center().justify_center().px(space::S8).text_ui(TypeSize::Body).text_color(cx.theme().colors.text_muted).child(words.to_owned()).into_any_element()
-}
