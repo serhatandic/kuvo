@@ -1129,22 +1129,9 @@ impl SkillEditorView {
                     let (_, path) = kuvo_ui::icon::provider_mark(&each.provider_id)?;
                     Some(kuvo_ui::icon::Mark::new(path).icon_size(IconSize::XSmall).color(kuvo_ui::icon::provider_mark_color(&each.provider_id).unwrap_or(c.icon)).into_any_element())
                 });
-                let chip = div()
-                    .id("skill-editor-model")
-                    .debug_selector(|| "skill-editor-model".into())
-                    .h(px(28.))
-                    .px(space::S2)
-                    .rounded(radius::NAV)
-                    .border_1()
-                    .border_color(c.border_strong)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c.hover))
-                    .flex()
-                    .items_center()
-                    .gap(space::S1_5)
-                    .child(mark.unwrap_or_else(|| Icon::new(IconName::Bot).size(IconSize::XSmall).color(c.icon).into_any_element()))
-                    .child(div().text_ui(TypeSize::Small).text_color(c.text).child(name))
-                    .child(Icon::new(IconName::ChevronDown).size(IconSize::XSmall).color(c.text_faint));
+                let chip = kuvo_ui::Dropdown::new("skill-editor-model", name)
+                    .chip()
+                    .leading(mark.unwrap_or_else(|| Icon::new(IconName::Bot).size(IconSize::XSmall).color(c.icon).into_any_element()));
                 let view = cx.entity().downgrade();
                 PopoverMenu::view("skill-editor-model-menu", chip, move |window, cx| {
                     view.update(cx, |this, cx| this.model_picker(window, cx)).ok().flatten().expect("the models offered open their picker")

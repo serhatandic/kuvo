@@ -67,6 +67,8 @@ pub struct Dropdown {
     tint: Option<(Hsla, Hsla)>,
     text: Option<TypeSize>,
     tooltip: Option<SharedString>,
+    value_selector: Option<SharedString>,
+    tab_stop: bool,
 }
 
 impl Dropdown {
@@ -90,6 +92,8 @@ impl Dropdown {
             tint: None,
             text: None,
             tooltip: None,
+            value_selector: None,
+            tab_stop: false,
         }
     }
 
@@ -174,6 +178,18 @@ impl Dropdown {
         self.tooltip = Some(text.into());
         self
     }
+
+    /// The debug selector of its value's words, for a test that reads what's shown.
+    pub fn value_selector(mut self, selector: impl Into<SharedString>) -> Self {
+        self.value_selector = Some(selector.into());
+        self
+    }
+
+    /// A stop for Tab, its edge in the accent while it has the keyboard.
+    pub fn tab_stop(mut self) -> Self {
+        self.tab_stop = true;
+        self
+    }
 }
 
 impl RenderOnce for Dropdown {
@@ -245,11 +261,19 @@ impl RenderOnce for Dropdown {
                     .when(self.open, |d| d.bg(c.hover)),
             })
             .when(!off, |d| d.cursor_pointer())
+            .when(self.tab_stop && !off, |d| d.tab_index(0).focus_visible(|s| s.border_color(c.accent)))
             .when_some(self.tooltip, |d, text| d.tooltip(move |_, cx| Tooltip::new(text.clone()).build(cx)))
             .text_color(text_color)
             .when_some(size, |d, size| d.text_ui(size))
             .children(self.leading)
-            .child(div().when(style != DropdownStyle::Quiet, |d| d.flex_1()).min_w_0().truncate().child(value))
+            .child(
+                div()
+                    .when_some(self.value_selector, |d, selector| d.debug_selector(move || selector.to_string()))
+                    .when(style != DropdownStyle::Quiet, |d| d.flex_1())
+                    .min_w_0()
+                    .truncate()
+                    .child(value),
+            )
             .children(self.detail.map(|detail| div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(detail)))
             .child(chevron)
     }

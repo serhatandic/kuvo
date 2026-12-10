@@ -1043,22 +1043,7 @@ impl BrowserView {
         if count < 2 {
             return None;
         }
-        let c = cx.theme().colors.clone();
-        let trigger = div()
-            .id("browser-pages")
-            .debug_selector(|| "browser-pages".into())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(2.))
-            .h(px(20.))
-            .px(space::S1)
-            .rounded(radius::SMALL)
-            .cursor_pointer()
-            .hover(|s| s.bg(c.hover))
-            .tooltip(|_, cx| Tooltip::new("Pages").build(cx))
-            .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(count.to_string()))
-            .child(Icon::new(IconName::ChevronDown).size(IconSize::Indicator).color(c.text_faint));
+        let trigger = kuvo_ui::Dropdown::new("browser-pages", count.to_string()).quiet().muted(true).text_size(TypeSize::Caption).tooltip("Pages");
         let showing = self.page().map(|page| page.target_id.clone());
         let this = cx.entity().downgrade();
         Some(

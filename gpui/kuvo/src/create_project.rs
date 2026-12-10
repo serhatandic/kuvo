@@ -307,19 +307,7 @@ impl CreateProject {
         let picks = !self.computer_locked() && self.computers.len() > 1;
         let lead = if self.folders.is_empty() { "Add a folder on" } else { "More folders on" };
         let named: AnyElement = if picks {
-            let trigger = div()
-                .id("create-project-computer")
-                .debug_selector(|| "create-project-computer".into())
-                .flex()
-                .items_center()
-                .gap(space::S1)
-                .px(space::S1)
-                .rounded(radius::SMALL)
-                .cursor_pointer()
-                .hover(|s| s.bg(c.hover))
-                .text_color(c.text)
-                .child(name)
-                .child(Icon::new(IconName::ChevronDown).size(IconSize::XSmall).color(c.text_muted));
+            let trigger = kuvo_ui::Dropdown::new("create-project-computer", name).quiet().open(self.menu.is_open());
             PopoverMenu::new("create-project-computers", trigger, self.computers_menu(cx)).with_handle(self.menu.clone()).into_any_element()
         } else {
             div().debug_selector(|| "create-project-computer-locked".into()).text_color(c.text).child(name).into_any_element()

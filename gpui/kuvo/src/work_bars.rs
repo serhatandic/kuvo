@@ -1700,21 +1700,11 @@ impl ActivityCard {
         let open = self.summarize_menu.is_open();
         let current = summarize.current().map(|choice| choice.title.clone()).unwrap_or_else(|| summarize.value.clone());
         let selector = format!("activity-summarize-at-{current}");
-        let trigger = div()
-            .id("activity-summarize")
-            .debug_selector(move || selector)
-            .flex()
-            .items_center()
-            .gap(space::S0_5)
-            .px(space::S1_5)
-            .h(px(20.))
-            .rounded(px(5.))
-            .cursor_pointer()
-            .when(open, |d| d.bg(c.hover))
-            .hover(|d| d.bg(c.hover))
-            .text_color(if near { c.warning_text } else { c.text })
-            .child(current)
-            .child(Icon::new(IconName::ChevronDown).size(IconSize::XSmall).color(if near { c.warning } else { c.text_muted }));
+        let trigger = kuvo_ui::Dropdown::new("activity-summarize", current)
+            .selector(selector)
+            .quiet()
+            .open(open)
+            .when(near, |d| d.tint(c.warning_text, c.warning));
         let label = summarize.label.clone();
         let activity = self.activity.clone();
         let menu = PopoverMenu::new("activity-summarize-menu", trigger, move |_, cx| summarize_menu(summarize.clone(), activity.clone(), cx))

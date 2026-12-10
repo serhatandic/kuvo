@@ -194,7 +194,7 @@ impl MovesView {
         source: Option<RemoteSource>,
         cx: &App,
     ) -> AnyElement {
-        let trigger = crate::model_picker::setting_trigger(key, computer.clone(), cx);
+        let trigger = crate::model_picker::setting_trigger(key, computer.clone());
         let handle = view.read(cx).settings_menu.clone();
         let view = view.clone();
         PopoverMenu::new(

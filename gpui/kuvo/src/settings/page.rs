@@ -717,28 +717,7 @@ impl SettingsView {
                 // A menu of actions shows "…"; a setting's shows what's chosen (a dash for none).
                 let trigger: AnyElement = match shown {
                     None => Button::icon_only(id.clone(), IconName::More, "More").ghost().size(ButtonSize::Small).into_any_element(),
-                    Some(shown) => div()
-                        .id(id.clone())
-                        .debug_selector({
-                            let id = id.to_string();
-                            move || id
-                        })
-                        .flex()
-                        .items_center()
-                        .gap(space::S2)
-                        .min_w(px(160.))
-                        .h(px(32.))
-                        .px(space::S3)
-                        .rounded(radius::NAV)
-                        .border_1()
-                        .border_color(c.border_strong)
-                        .bg(c.card)
-                        .when(!off, |d| d.cursor_pointer())
-                        // (Off: its frame and chevrons quiet, its value as it is.)
-                        .when(off, |d| d.border_color(c.border).bg(gpui::transparent_black()))
-                        .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).text_color(c.text).child(if shown.is_empty() { "—".to_owned() } else { shown }))
-                        .child(div().flex().flex_none().flex_col().child(Icon::new(IconName::ChevronUp).size(IconSize::Indicator).color(if off { c.text_faint } else { c.icon })).child(Icon::new(IconName::ChevronDown).size(IconSize::Indicator).color(if off { c.text_faint } else { c.icon })))
-                        .into_any_element(),
+                    Some(shown) => kuvo_ui::Dropdown::new(id.clone(), shown).min_width(px(160.)).disabled(off).into_any_element(),
                 };
                 if off {
                     return trigger;
@@ -775,26 +754,9 @@ impl SettingsView {
                 let this = cx.entity().downgrade();
                 let id = SharedString::from(format!("{key}-menu"));
                 let picked = choices.iter().find(|(_, _, picked, _)| *picked).map(|(id, ..)| *id);
-                let trigger = div()
-                    .id(id.clone())
-                    .debug_selector({
-                        let id = id.to_string();
-                        move || id
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .min_w(px(200.))
-                    .h(px(32.))
-                    .px(space::S3)
-                    .rounded(radius::NAV)
-                    .border_1()
-                    .border_color(c.border_strong)
-                    .bg(c.card)
-                    .cursor_pointer()
-                    .children(picked.map(|id| kuvo_ui::menu::swatch_drawn(swatch(id))))
-                    .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).text_color(c.text).child(shown))
-                    .child(div().flex().flex_none().flex_col().child(Icon::new(IconName::ChevronUp).size(IconSize::Indicator).color(c.icon)).child(Icon::new(IconName::ChevronDown).size(IconSize::Indicator).color(c.icon)));
+                let trigger = kuvo_ui::Dropdown::new(id.clone(), shown)
+                    .min_width(px(200.))
+                    .when_some(picked, |d, id| d.leading(kuvo_ui::menu::swatch_drawn(swatch(id))));
                 PopoverMenu::new(SharedString::from(format!("{key}-popover")), trigger, move |_, cx| {
                     let (choices, this) = (choices.clone(), this.clone());
                     cx.new(|cx| {

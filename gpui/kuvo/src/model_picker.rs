@@ -2148,37 +2148,14 @@ fn chip_trigger(words: &ChipWords, mode: ChipMode, c: &kuvo_ui::theme::Colors, _
 
 /// A setting's model, as a settings row draws a choice (Settings › Models, a bot's): what's chosen,
 /// in a button found as `{key}-menu`, and the picker it opens (made only as it opens).
-pub fn setting_button(key: &str, shown: String, open: impl Fn(&mut Window, &mut App) -> Entity<ModelPicker> + 'static, cx: &App) -> AnyElement {
-    let shown = if shown.is_empty() { "—".to_owned() } else { shown };
-    let trigger = setting_trigger(key, shown, cx);
+pub fn setting_button(key: &str, shown: String, open: impl Fn(&mut Window, &mut App) -> Entity<ModelPicker> + 'static, _cx: &App) -> AnyElement {
+    let trigger = setting_trigger(key, shown);
     kuvo_ui::menu::PopoverMenu::view(SharedString::from(format!("{key}-popover")), trigger, open).align_right().into_any_element()
 }
 
 /// The shared trigger for a setting whose current value opens a picker.
-pub(crate) fn setting_trigger(key: &str, shown: String, cx: &App) -> AnyElement {
-    let c = cx.theme().colors.clone();
-    let id = SharedString::from(format!("{key}-menu"));
-    div()
-        .id(id.clone())
-        .debug_selector({
-            let id = id.to_string();
-            move || id
-        })
-        .flex()
-        .items_center()
-        .gap(space::S2)
-        .min_w(px(160.))
-        .max_w(px(280.))
-        .h(px(32.))
-        .px(space::S3)
-        .rounded(radius::NAV)
-        .border_1()
-        .border_color(c.border_strong)
-        .bg(c.card)
-        .cursor_pointer()
-        .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).text_color(c.text).child(shown))
-        .child(div().flex().flex_none().flex_col().child(Icon::new(IconName::ChevronUp).size(IconSize::Indicator).color(c.icon)).child(Icon::new(IconName::ChevronDown).size(IconSize::Indicator).color(c.icon)))
-        .into_any_element()
+pub(crate) fn setting_trigger(key: &str, shown: String) -> AnyElement {
+    kuvo_ui::Dropdown::new(format!("{key}-menu"), shown).min_width(px(160.)).max_width(px(280.)).into_any_element()
 }
 
 #[cfg(test)]

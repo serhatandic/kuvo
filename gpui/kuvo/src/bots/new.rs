@@ -266,7 +266,7 @@ impl BotsView {
         // (Its first row, the box's own: "Default · Opus", its provider's mark, nothing crowding it.)
         let unset = (starting.as_ref().map(|starting| format!("Default · {}", model_name(starting))).unwrap_or_else(|| "Picked for you".into()), String::new());
         let open = self.model_opener(self.form.model.clone(), Some(unset), cx);
-        let model = PopoverMenu::view("new-model-popover", pill("new-model", mark, shown, true, cx), open);
+        let model = PopoverMenu::view("new-model-popover", pill("new-model", mark, shown, true), open);
         let model = crate::shot_points::capture("new-model-menu".into(), div().child(model));
 
         // Personality: the default tone, or one of the box's, each with its whole description.
@@ -275,7 +275,7 @@ impl BotsView {
         let mut choices = vec![(DEFAULT_TONE.to_owned(), DEFAULT_TONE_LINE.to_owned(), Act::FormPersonality(None), personality.is_none())];
         choices.extend(templates.personalities.iter().map(|each| (each.name.clone(), each.description.clone(), Act::FormPersonality(Some(each.id.clone())), personality.as_ref() == Some(&each.id))));
         let shown = picked.map(|each| each.name.clone()).unwrap_or_else(|| DEFAULT_TONE.to_owned());
-        let trigger = pill("new-personality", icon(IconName::Sparkle, picked.is_some()), shown, picked.is_some(), cx);
+        let trigger = pill("new-personality", icon(IconName::Sparkle, picked.is_some()), shown, picked.is_some());
         let personality = self.menu_popover("new-personality-popover".into(), trigger, choices, true, cx);
 
         // Computer: where it lives and works (an away one listed, and can't be picked).
@@ -293,7 +293,7 @@ impl BotsView {
             vec![(self.runs_on_name(None), String::new(), Act::FormRunsOn(None), true)]
         };
         let elsewhere = self.form.on.is_some();
-        let trigger = pill("new-runs-on", icon(IconName::Computer, elsewhere), self.runs_on_name(self.form.on.as_deref()), elsewhere, cx);
+        let trigger = pill("new-runs-on", icon(IconName::Computer, elsewhere), self.runs_on_name(self.form.on.as_deref()), elsewhere);
         let computer = self.menu_popover("new-runs-on-popover".into(), trigger, computers, false, cx);
 
         div()
@@ -458,40 +458,12 @@ fn label(words: &'static str, cx: &App) -> gpui::Div {
 
 /// One of the picker row's: its icon, what's chosen (stronger once it's not the default) and a
 /// chevron. `key`-menu, for tests.
-fn pill(key: &str, icon: AnyElement, shown: String, chosen: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
-    let c = cx.theme().colors.clone();
-    let id = format!("{key}-menu");
-    let selector = id.clone();
-    div()
-        .id(SharedString::from(id))
-        .debug_selector(move || selector)
-        .h(px(30.))
-        .px(space::S2)
-        .flex()
-        .items_center()
-        .gap(space::S1_5)
-        .rounded(radius::NAV)
-        .bg(c.card)
-        .border_1()
-        .border_color(c.border)
-        .shadow(cx.theme().card_shadow())
-        .tab_index(0)
-        .cursor_pointer()
-        .hover(|s| s.border_color(c.border_strong))
-        .focus_visible(|s| s.border_color(c.accent))
-        .child(icon)
-        .child(
-            div()
-                .debug_selector({
-                    let said = format!("{key}-value-{shown}");
-                    move || said
-                })
-                .max_w(px(180.))
-                .truncate()
-                .text_ui(TypeSize::Caption)
-                .when(chosen, |d| d.medium().text_color(c.text))
-                .when(!chosen, |d| d.text_color(c.text_muted))
-                .child(shown),
-        )
-        .child(Icon::new(IconName::ChevronDown).size(IconSize::Indicator).color(c.text_faint))
+fn pill(key: &str, icon: AnyElement, shown: String, chosen: bool) -> kuvo_ui::Dropdown {
+    kuvo_ui::Dropdown::new(format!("{key}-menu"), shown.clone())
+        .chip()
+        .tab_stop()
+        .leading(icon)
+        .max_width(px(240.))
+        .muted(!chosen)
+        .value_selector(format!("{key}-value-{shown}"))
 }
