@@ -210,6 +210,7 @@ fn dialogs(cx: &App) -> impl IntoElement {
     };
     div()
         .flex()
+        .flex_col()
         .items_start()
         .gap(space::S6)
         .child(labelled(
