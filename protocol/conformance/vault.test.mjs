@@ -476,6 +476,43 @@ test("a closed gate still fills a pre-approved sign-in once for its running brow
   assert.ok(!proc.log().includes(secret) && !proc.log().includes(key), "resident log hides secret material");
 });
 
+// The same native transcript matcher protects a browser fill. A later step
+// must not hide the still-running sign-in, nor make it usable twice.
+test("a running native browser fill survives later transcript rows", {timeout:45000}, async t => {
+  const {scriptedClaude, streams, toolResult, result, toolCalls} = await import("./claude.mjs");
+  const agent = await scriptedClaude();
+  t.after(() => agent.close());
+  const session = "ses_VaultParallel";
+  agent.seed(session,{title:"Sign in",permissions:[],metadata:{kuvo:{applied:"fullAccess"}}});
+  agent.script("Sign in while working", [
+    ...streams("$UUID",[{type:"tool_use",id:"fill-call",name:"mcp__kuvo__browser_sign_in",input:{}}]),
+    ...Array.from({length:8},(_,i)=>streams("$UUID",[{type:"text",text:"Another step "+i}])).flat(),
+    {until:"vault-fill-done"},toolResult("fill-call","Signed in."),result(["$UUID"])
+  ]);
+  const listener = await agent.start();
+  const ask = (method,route,input,headers=header) => request(listener,method,route,input,headers);
+  const secret = value();
+  const added = await ask("POST",vault+"/items",{kind:"login",name:"Example login",sites:["example.test"],username:"tester",values:{password:secret}});
+  assert.equal(added.status,200,added.text);
+  const item = added.json.item.id;
+  assert.equal((await ask("POST",vault+"/grants",{item,who:{everyone:true},how:"own"})).status,200);
+  await agent.prompt(session,"Sign in while working");
+  await until(async()=>(await agent.rows(session)).filter(row=>row.type==="assistant").length>=9,"The later assistant steps did not appear.");
+  assert.ok(toolCalls(await agent.rows(session)).some(tool=>tool.name==="kuvo_browser_sign_in"&&tool.state?.status==="running"));
+  const input = {session,origin:"https://example.test",purpose:"sign-in",item};
+  const response = await ask("POST",vault+"/fill",input);
+  assert.equal(response.status,200,response.json?.message);
+  assert.ok(response.json?.values?.password===secret,"the live call received the fixture value");
+  const replay = await ask("POST",vault+"/fill",input);
+  assert.equal(replay.status,403);
+  assert.ok(!replay.text.includes(secret));
+  agent.go("vault-fill-done");
+  await agent.idles(session);
+  const idle = await ask("POST",vault+"/fill",input);
+  assert.equal(idle.status,403);
+  assert.ok(!idle.text.includes(secret));
+});
+
 test("a named sign-in is refused for a different site, even with a grant", async t => {
   const { computer } = await bench(t);
   const box = await computer("Vault");

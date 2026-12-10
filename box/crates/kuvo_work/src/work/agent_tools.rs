@@ -698,8 +698,7 @@ impl kuvo_services::browser::tools::ToolApproval for Work {
             };
             match engine.approve_own_tool(&caller, name, operation, cancel.clone()).await {
                 Ok(true) if !cancel.is_cancelled() => {
-                    if engine.queue_active_tool_now(session, name, arguments, Some(&origin)).await
-                        .is_some_and(|current| current.session == caller.session && current.root == caller.root && current.call == caller.call)
+                    if engine.queue_tool_still_active(session, name, arguments, Some(&origin), &caller).await
                     {
                         Ok(())
                     } else {

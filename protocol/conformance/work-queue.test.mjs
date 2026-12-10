@@ -5919,12 +5919,13 @@ test("an agent names the latest GitHub title when adding or editing work that al
 
 // Rust's relay gives a native child its parent's MCP key. Exercise that actual
 // boundary, not a route supplied with the child's already-known session ID.
+let nativeQueueRequest = 0;
 async function nativeQueueMcp(home, session, name, args, claim) {
   const relay = JSON.parse(readFileSync(path.join(home,"run/agents/relay.json"),"utf8"));
   assert.ok(relay.keys[session], "The agent did not get a relay key.");
   const response = await fetch(`http://127.0.0.1:${relay.port}/mcp`, {method:"POST",headers:{
     Authorization:"Bearer "+relay.keys[session],"Content-Type":"application/json",Accept:"application/json,text/event-stream"
-  },body:JSON.stringify({jsonrpc:"2.0",id:name,method:"tools/call",params:{name,arguments:args,_meta:{"ai.opencode/sessionID":claim}}})});
+  },body:JSON.stringify({jsonrpc:"2.0",id:++nativeQueueRequest,method:"tools/call",params:{name,arguments:args,_meta:{"ai.opencode/sessionID":claim}}})});
   assert.equal(response.status, 200);
   const words = await response.text();
   return JSON.parse(words.startsWith("{") ? words : words.split("\n").find(line=>line.startsWith("data:")).slice(5)).result;
@@ -6172,6 +6173,72 @@ for (const kind of ["Claude", "Codex", "Cursor"]) {
     await agent.idles(lead);
   });
 }
+
+
+// Keep calls in flight across multiple assistant steps, as native agents can
+// continue projecting other work while a parallel tool request is outstanding.
+test("twenty parallel Claude child queue reads survive later transcript rows", {timeout:65000}, async t => {
+  const {scriptedClaude, streams, toolResult, result, toolCalls} = await import("./claude.mjs");
+  const agent = await scriptedClaude();
+  t.after(() => agent.close());
+  const lead = "ses_ParallelQueueParent", call = "parallel-child";
+  const stamp = {at:1,by:{user:true}};
+  const items = Array.from({length:20}, (_,i) => ({
+    id:"wqi_parallelqueue"+String(i).padStart(7,"0"),owner:lead,title:"Parallel work "+i,
+    number:i+1,status:"todo",order:i+1,created:stamp,updated:stamp
+  }));
+  agent.seed(lead,{title:"Parent",permissions:[{action:"kuvo_queue_show",resource:"*",effect:"ask"}],metadata:{kuvo:{applied:"fullAccess"}}});
+  write(path.join(agent.home,"run/work-queue/queues",lead+".json"),JSON.stringify({formatVersion:1,owner:lead,items}));
+  const childFrames = frames => frames.map(frame => ({...frame,parent_tool_use_id:call}));
+  const tools = items.map((item,i) => childFrames(streams("$UUID",[
+    {type:"tool_use",id:"parallel-"+i,name:"mcp__kuvo__queue_show",input:{item:item.id}}
+  ])));
+  agent.script("Delegate parallel reads",[
+    ...streams("$UUID",[{type:"tool_use",id:call,name:"Agent",input:{description:"Queue work",prompt:"Read queue",subagent_type:"general-purpose"}}]),
+    ...tools[0],{until:"more-queue-blocks"},...tools.slice(1,19).flat(),{until:"last-queue-block"},...tools[19],
+    {until:"parallel-queue-done"},
+    ...childFrames(items.map((_,i)=>toolResult("parallel-"+i,"Read."))),
+    toolResult(call,"Done."),result(["$UUID"])
+  ]);
+  await agent.start();
+  await agent.prompt(lead,"Delegate parallel reads");
+  const child = await until(async()=>toolCalls(await agent.rows(lead)).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID,()=>agent.log());
+  const count = async () => toolCalls(await agent.rows(child)).filter(tool=>tool.name==="kuvo_queue_show"&&tool.state?.status==="running").length;
+  await until(async()=>await count()===1,()=>agent.log());
+  const settled = [];
+  const read = item => nativeQueueMcp(agent.home,lead,"queue_show",{item:item.id},child)
+    .then(answer => (settled[item.number-1]=answer));
+  const first = read(items[0]);
+  const permission = await until(async()=>(await agent.permissions(lead)).find(row=>row.action==="kuvo_queue_show"),"The first read did not ask.");
+  // That first call must still be confirmed after approval, even when it
+  // is no longer in the newest rows.
+  agent.go("more-queue-blocks");
+  await until(async()=>await count()===19,()=>agent.log());
+  const answers = [first,...items.slice(1).map(read)];
+  // The last request is initiated before the final transcript block exists.
+  assert.equal(toolCalls(await agent.rows(child)).some(tool=>tool.state?.input?.item===items[19].id),false);
+  agent.go("last-queue-block");
+  await until(async()=>await count()===20,()=>agent.log());
+  // Wait until all twenty calls have reached the approval gate, then let
+  // the parent's one remembered answer cover them. No sleeps or retries.
+  await until(async()=>{
+    for (const [i, answer] of settled.entries()) {
+      if (answer) assert.equal(answer.isError,false,JSON.stringify({i,answer}));
+    }
+    return (await agent.permissions(lead)).filter(row=>row.action==="kuvo_queue_show").length===20;
+  },"Not every running call reached approval.");
+  await agent.replyPermission(lead,permission.id,"always");
+  const shown = await Promise.all(answers);
+  for (const [i, answer] of shown.entries()) {
+    assert.equal(answer.isError,false,JSON.stringify({i,answer}));
+    assert.ok(answer.content[0].text.startsWith(`#${i+1} "${items[i].title}"`),JSON.stringify(answer));
+  }
+  const stranger = await nativeQueueMcp(agent.home,lead,"queue_show",{item:999},child);
+  assert.equal(stranger.isError,true,JSON.stringify(stranger));
+  assert.match(stranger.content[0].text,/Only a conversation/);
+  agent.go("parallel-queue-done");
+  await agent.idles(lead);
+});
 
 test("an unreadable waiting Work Queue change isn't silently forgotten while other work remains", { timeout: 45000 }, async t => {
   const { computer } = await bench(t);

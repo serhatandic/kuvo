@@ -66,7 +66,7 @@ impl Engine {
             return None;
         }
         let current = native_root(source.as_ref(), record).await?;
-        self.match_active_tool(source.as_ref(), session, current, name, input)
+        self.match_active_tool(source.as_ref(), session, current, name, input, None)
             .await
     }
 
@@ -81,15 +81,18 @@ impl Engine {
         origin: Option<&QueueToolOrigin>,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Option<ActiveTool> {
+        if !session_id(session) || origin.is_some_and(|origin| origin.session != session) {
+            return None;
+        }
         if origin.is_none() {
-            return self.queue_active_tool_now(session, name, input, origin).await;
+            return self.queue_active_tool_now(session, name, input, origin, None).await;
         }
         let source = self.agent_source()?;
         // Subscribe before reading, so neither a new child becoming active
         // nor its first tool block being saved can be missed.
         let changes = source.message_changes();
         let running = source.running_changes();
-        if let Some(caller) = self.queue_active_tool_now(session, name, input, origin).await {
+        if let Some(caller) = self.queue_active_tool_now(session, name, input, origin, None).await {
             return Some(caller);
         }
         let (Some(mut changes), Some(mut running)) = (changes, running) else {
@@ -98,14 +101,17 @@ impl Engine {
         // The MCP request can arrive before the native event. Give its
         // projection a short bounded chance to catch up, never accepting
         // solely because the request claims an identity.
-        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
                 tokio::select! {
                     () = cancel.cancelled() => return None,
                     changed = changes.changed() => changed.ok()?,
                     changed = running.changed() => changed.ok()?,
+                    // A transient read failure or a write by a recovering holder
+                    // need not produce another local watch notification.
+                    () = tokio::time::sleep(std::time::Duration::from_millis(250)) => {},
                 }
-                if let Some(caller) = self.queue_active_tool_now(session, name, input, origin).await {
+                if let Some(caller) = self.queue_active_tool_now(session, name, input, origin, None).await {
                     return Some(caller);
                 }
             }
@@ -114,12 +120,26 @@ impl Engine {
 
     /// Recheck the verified block after an approval without waiting for a
     /// different invocation to appear.
-    pub async fn queue_active_tool_now(
+    pub async fn queue_tool_still_active(
         &self,
         session: &str,
         name: &str,
         input: &Value,
         origin: Option<&QueueToolOrigin>,
+        caller: &ActiveTool,
+    ) -> bool {
+        self.queue_active_tool_now(session, name, input, origin, Some(caller)).await
+            .is_some_and(|current| current.root == caller.root
+                && current.session == caller.session && current.call == caller.call)
+    }
+
+    async fn queue_active_tool_now(
+        &self,
+        session: &str,
+        name: &str,
+        input: &Value,
+        origin: Option<&QueueToolOrigin>,
+        pinned: Option<&ActiveTool>,
     ) -> Option<ActiveTool> {
         if !session_id(session) || origin.is_some_and(|origin| origin.session != session) {
             return None;
@@ -137,21 +157,25 @@ impl Engine {
         }
         let root = native_root(source.as_ref(), record).await?;
         let root_id = root["id"].as_str()?.to_owned();
-        if !running.contains(&root_id) {
+        if !running.contains(&root_id) || pinned.is_some_and(|caller| caller.root != root_id) {
             return None;
         }
         // The shared engine key is not a per-conversation credential. Never
         // use it to search descendants of an id supplied in MCP metadata.
-        if let Some(caller) = self
-            .match_active_tool(source.as_ref(), session, root.clone(), name, Some(input))
-            .await
-        {
-            return Some(caller);
+        if pinned.is_none_or(|caller| caller.session == session) {
+            if let Some(caller) = self
+                .match_active_tool(source.as_ref(), session, root.clone(), name, Some(input), pinned)
+                .await
+            {
+                return Some(caller);
+            }
         }
         if !origin.is_some_and(|origin| origin.session_bound) || root_id != session {
             return None;
         }
-        for child in running.iter().filter(|id| id.as_str() != session) {
+        for child in running.iter().filter(|id| {
+            id.as_str() != session && pinned.is_none_or(|caller| caller.session == id.as_str())
+        }) {
             let Some(record) = source.session(child).await.ok().flatten() else {
                 continue;
             };
@@ -166,7 +190,7 @@ impl Engine {
                 continue;
             }
             if let Some(caller) = self
-                .match_active_tool(source.as_ref(), child, root.clone(), name, Some(input))
+                .match_active_tool(source.as_ref(), child, root.clone(), name, Some(input), pinned)
                 .await
             {
                 return Some(caller);
@@ -220,8 +244,8 @@ impl Engine {
         current: Value,
         name: &str,
         input: Option<&Value>,
+        pinned: Option<&ActiveTool>,
     ) -> Option<ActiveTool> {
-        let found = source.recent(session, 6).await.ok()?;
         let empty = serde_json::json!({});
         let expected = input.map(kuvo_wire::json::canonical);
         let matches = |block: &Value| {
@@ -239,17 +263,42 @@ impl Engine {
                 && expected.as_ref().is_none_or(|expected|
                     kuvo_wire::json::canonical(block["state"].get("input").unwrap_or(&empty)) == *expected)
         };
-        let mut matching = found.iter().flat_map(|row| {
-            row["content"].as_array().into_iter().flatten()
-                .filter(|block| matches(block)).map(move |block| (row, block))
-        });
-        let (row, block) = matching.next()?;
-        let call = if matching.next().is_none() {
-            row["id"].as_str().zip(block["id"].as_str())
-                .map(|(row, block)| (row.to_owned(), block.to_owned()))
-        } else {
-            None
-        };
+        // Parallel calls can remain running across arbitrarily many assistant
+        // steps. Read the current turn, not just the latest six rows. Stop at
+        // the last idle marker so stale calls from earlier turns cannot match.
+        const PAGE: u32 = 64;
+        let mut rows = source.recent(session, PAGE).await.ok()?;
+        let mut matched = false;
+        let mut call = None;
+        'pages: loop {
+            for row in &rows {
+                if row["type"] == "idle" {
+                    break 'pages;
+                }
+                for block in row["content"].as_array().into_iter().flatten().filter(|block| matches(block)) {
+                    let identity = row["id"].as_str().zip(block["id"].as_str())
+                        .map(|(row, block)| (row.to_owned(), block.to_owned()));
+                    // Recheck the original block, not whichever identical
+                    // invocation happens to be first after approval.
+                    if pinned.and_then(|caller| caller.call.as_ref()).is_some_and(|pinned| identity.as_ref() != Some(pinned)) {
+                        continue;
+                    }
+                    call = if matched { None } else { identity };
+                    matched = true;
+                    if pinned.is_some_and(|caller| caller.call.is_some()) {
+                        break 'pages;
+                    }
+                }
+            }
+            if rows.len() < PAGE as usize {
+                break;
+            }
+            let before = rows.last()?["id"].as_str()?.to_owned();
+            rows = source.before(session, &before, PAGE).await.ok()??;
+        }
+        if !matched || !source.running_changes()?.borrow().contains(session) {
+            return None;
+        }
         let seat = crate::old_seat::note(&current["metadata"]);
         let group = seat.and_then(crate::old_seat::group).map(str::to_owned);
         let root = current["id"]
