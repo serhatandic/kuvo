@@ -10,7 +10,7 @@ use std::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use futures_util::future::BoxFuture;
@@ -36,12 +36,7 @@ impl WorkOrder {
     }
 }
 
-/// Now, in ms since 1970.
-pub fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as u64)
-}
+pub use kuvo_store::now_ms_u64 as now;
 
 /// A command an agent runs, as the bar lists it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

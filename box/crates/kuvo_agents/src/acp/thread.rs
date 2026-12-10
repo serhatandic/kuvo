@@ -453,9 +453,7 @@ fn failure(message: impl Into<String>) -> TurnError {
     }
 }
 
-fn now() -> u64 {
-    crate::background::now()
-}
+use kuvo_store::now_ms_u64 as now;
 
 impl Actor {
     async fn run(

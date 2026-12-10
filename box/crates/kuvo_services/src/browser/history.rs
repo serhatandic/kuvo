@@ -103,9 +103,6 @@ fn image_type(bytes: &[u8]) -> Option<&'static str> {
         _ => return None,
     })
 }
-fn now() -> f64 {
-    kuvo_store::now_ms() as f64
-}
 fn trim_to(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
@@ -137,7 +134,7 @@ fn visit(history: &mut History, note: Visit, folder: &Path) {
         trim_to(title, 300)
     };
     let address = trim_to(&note.url, 2000);
-    let at = note.at.unwrap_or_else(now);
+    let at = note.at.unwrap_or_else(|| kuvo_store::now_ms() as f64);
     if let Some(site) = history.sites.iter_mut().find(|s| s.host == host) {
         site.visits += 1.0;
         site.last_visit = site.last_visit.max(at);
@@ -192,7 +189,7 @@ fn fold(folder: &Path) -> io::Result<History> {
     let taking = folder.join(format!(
         "visits.jsonl.folding-{}-{}",
         std::process::id(),
-        now() as i64
+        kuvo_store::now_ms()
     ));
     let _ = fs::rename(folder.join("visits.jsonl"), taking);
     let taken = journals(folder);
@@ -247,7 +244,7 @@ fn history(folder: &Path, action: Action) -> io::Result<Vec<Suggestion>> {
             files::remove_file_synced(&folder.join("icons").join(host))?;
         }
     }
-    let at = now();
+    let at = kuvo_store::now_ms() as f64;
     let score = |s: &Site| s.visits / (1.0 + (at - s.last_visit) / 86_400_000.0 / 14.0);
     history.sites.sort_by(|a, b| {
         score(b)

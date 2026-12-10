@@ -16,7 +16,7 @@ use std::{
     io::BufRead,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 /// OpenCode's API: never to be called for a sign-in.
@@ -86,9 +86,7 @@ impl Drop for StandIn {
     }
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64
-}
+use kuvo_store::now_ms_u64 as now_ms;
 
 /// A computer whose settings have the stand-in as `tracker`, and a project folder.
 fn computer(server: &StandIn) -> (tempfile::TempDir, PathBuf, String) {

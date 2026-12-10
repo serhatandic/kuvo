@@ -4,7 +4,6 @@ use kuvo_store::{files, format, home::Home};
 use serde_json::{Value, json};
 use std::{
     path::Path,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub(crate) const UNREADABLE_JOURNAL: &str = "Kuvo was stopped part way through moving your sessions and can't tell how far it got, so it's changing nothing more. Try again; if this stays, send ~/.kuvo-code/updates/rehome/run.log to Kuvo's support.";
@@ -256,9 +255,4 @@ fn legacy_role(pid: u32) -> Option<LegacyRole> {
     )
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
+use kuvo_store::now_ms_u64 as now_ms;

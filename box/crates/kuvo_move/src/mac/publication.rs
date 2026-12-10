@@ -15,7 +15,7 @@ use std::{
     io,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 mod credentials;
@@ -811,7 +811,7 @@ impl Publication {
         let mut identities = BTreeMap::new();
         let mut used = BTreeSet::new();
         files::create_private_dirs(&staged_disk.path("box")?)?;
-        files::remove_file_synced(&staged_disk.path("box/kind")?)?;
+        files::remove_file_synced(&staged_disk.path(kuvo_os::mac_box::KIND_FILE)?)?;
         for (index, item) in plan.placements.iter().enumerate() {
             let name = placement_name(item)?;
             let input = staged_disk.path(name)?;
@@ -1082,7 +1082,7 @@ impl Publication {
                 complete(CutoverStep::FirstPlacement);
             }
         }
-        let kind = disk.path("box/kind")?;
+        let kind = disk.path(kuvo_os::mac_box::KIND_FILE)?;
         if files::read(&kind)?.as_deref() != Some(b"mac\n") {
             files::write_atomic(&kind, b"mac\n")?;
         }
@@ -1108,7 +1108,7 @@ impl Publication {
             json!({"act":"rename","from":self.plan.to.join(STAGING).join("work").join(layout::FILE),
             "to":self.plan.to.join(layout::FILE),"formatVersion":1}),
         );
-        record(json!({"act":"made","path":self.plan.to.join("box/kind"),"formatVersion":1}));
+        record(json!({"act":"made","path":self.plan.to.join(kuvo_os::mac_box::KIND_FILE),"formatVersion":1}));
         for effect in self
             .repairs
             .actions()
@@ -1298,12 +1298,7 @@ fn note_failure(
     })
 }
 
-pub(super) fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
+pub(super) use kuvo_store::now_ms_u64 as now;
 
 fn stamp(time: u64) -> Result<String, Error> {
     Ok(jiff::Timestamp::from_millisecond(time as i64)

@@ -912,9 +912,7 @@ mod tests {
         store
     }
 
-    fn now() -> u64 {
-        crate::turn_projection::now()
-    }
+    use kuvo_store::now_ms_u64 as now;
     fn user(id: &str, text: &str) -> Value {
         json!({"type": "user", "id": id, "text": text, "time": {"created": now()}})
     }

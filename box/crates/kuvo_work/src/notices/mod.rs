@@ -68,9 +68,7 @@ const NEWS_KEPT: i64 = 10 * 60_000;
 const SENT_KEPT: i64 = 24 * 60 * 60_000;
 const MOST: usize = 300;
 
-pub fn now() -> i64 {
-    jiff::Timestamp::now().as_millisecond()
-}
+pub use kuvo_store::now_ms as now;
 
 fn kept_still(entry: &Told, now: i64) -> bool {
     let kept = if entry.by.as_deref() == Some("agent") {

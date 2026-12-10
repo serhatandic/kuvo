@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use kuvo_os::{
@@ -353,10 +353,7 @@ fn tools(home: &Home) -> io::Result<Option<(LaunchAgent, bool)>> {
     let root = home.root().canonicalize()?;
     let expected = profile.join(".kuvo-code").canonicalize()?;
     if root != expected
-        || files::text_of(&home.root().join("box/kind"))
-            .as_deref()
-            .map(str::trim)
-            != Some("mac")
+        || !kuvo_os::mac_box::mac_home(home.root())
     {
         return Ok(None);
     }
@@ -450,12 +447,7 @@ fn updating(home: &Home) -> bool {
         .is_some_and(|elapsed| elapsed < Duration::from_secs(60))
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
+use kuvo_store::now_ms_u64 as now;
 
 #[cfg(test)]
 mod tests {

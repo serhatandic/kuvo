@@ -368,9 +368,7 @@ fn app_bundle(account: &Path) -> Option<PathBuf> {
         .find(|app| app.is_dir())
 }
 
-fn now() -> i64 {
-    kuvo_store::now_ms()
-}
+use kuvo_store::now_ms as now;
 
 /// The same sheet where this computer's Kuvo isn't running to describe it: an uninstall still says
 /// what it does, and asks before uncommitted work goes (`kuvo-box uninstall-windows`).

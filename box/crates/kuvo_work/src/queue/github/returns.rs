@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, UNIX_EPOCH},
 };
 
 use super::providers::{Asker, Side};
@@ -49,9 +49,7 @@ struct Pending {
     until: u64,
 }
 
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |at| at.as_millis() as u64)
-}
+use kuvo_store::now_ms_u64 as now;
 
 impl Returns {
     pub(super) fn new(run: &Path) -> Self {

@@ -8,7 +8,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use base64::Engine as _;
@@ -1214,12 +1214,7 @@ fn failure_to_value(failure: &Failure) -> (Value, bool) {
     }
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
+use kuvo_store::now_ms_u64 as now_ms;
 
 #[cfg(test)]
 mod tests {

@@ -26,9 +26,7 @@ const WITHIN: i64 = 600_000;
 /// How long a bot's start is counted on its own, before its session shows where it works.
 const STARTING_FOR: i64 = 120_000;
 
-fn now() -> i64 {
-    jiff::Timestamp::now().as_millisecond()
-}
+use kuvo_store::now_ms as now;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 struct Start {

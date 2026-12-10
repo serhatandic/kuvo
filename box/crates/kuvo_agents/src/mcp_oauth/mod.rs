@@ -20,7 +20,7 @@ use std::{
     fmt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use oauth::Asker;
@@ -33,9 +33,7 @@ const BACK_OFF: Duration = Duration::from_secs(30);
 /// such clients were registered with.
 pub const SETTINGS_CLIENT_RETURN: &str = "http://127.0.0.1:19876/mcp/oauth/callback";
 
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |at| at.as_millis() as u64)
-}
+use kuvo_store::now_ms_u64 as now_ms;
 
 fn expires_at(seconds: Option<u64>) -> Option<u64> {
     seconds.map(|seconds| now_ms().saturating_add(seconds.saturating_mul(1000)))

@@ -174,9 +174,7 @@ fn drop_oldest(kept: &mut Map<String, Value>) {
     }
 }
 
-pub fn now() -> u64 {
-    jiff::Timestamp::now().as_millisecond().max(0) as u64
-}
+pub use kuvo_store::now_ms_u64 as now;
 
 fn read(file: &std::path::Path) -> Option<Value> {
     kuvo_store::files::text_of(file).and_then(|text| serde_json::from_str(&text).ok())

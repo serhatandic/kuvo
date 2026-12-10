@@ -144,7 +144,7 @@ fn browser_return(url: &Url, cb: &Url, state: &str) -> Result<BrowserReturn, Con
         _ => Err(invalid()),
     }
 }
-fn now_ms() -> u64 { kuvo_store::now_ms() as u64 }
+use kuvo_store::now_ms_u64 as now_ms;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RelayRecord { port: u16, key: String }
@@ -1418,7 +1418,7 @@ fn keep_in_vault(
         record.insert("installation".into(), id.clone());
     }
     let mut given = Map::from_iter([("kind".into(), json!("key")), ("name".into(), json!(name)), ("sites".into(), json!([host])), ("values".into(), json!(record))]);
-    let now = VaultResident::now_millis();
+    let now = now_ms();
     if expected_oauth.is_some() && installations.removed_here(app)
         || !installations.read().is_ok_and(|s| s.apps.iter().any(|a| connection_revision(a) == connection_revision(app))) {
         return Err(crate::vault::Error::refused(409, "The integration changed. Sign in again."));

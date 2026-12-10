@@ -303,9 +303,7 @@ struct KeptWork {
     finished: Option<String>,
 }
 
-fn now() -> i64 {
-    jiff::Timestamp::now().as_millisecond()
-}
+use kuvo_store::now_ms as now;
 fn wire_size(mail: &Mail) -> usize {
     serde_json::to_vec(mail).map_or(usize::MAX, |bytes| bytes.len())
 }
