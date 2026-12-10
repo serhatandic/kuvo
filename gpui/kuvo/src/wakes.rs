@@ -13,7 +13,7 @@ use kuvo_box::{
     wakes::{Cancel, Schedule},
 };
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize,
+    ActiveTheme, Button, ButtonSize, CouldntLoad, Empty, IconName, LoadingLabel, StyledType, TypeSize,
     theme::{radius, space},
 };
 
@@ -456,31 +456,24 @@ impl Render for WakeSchedule {
             watch_rows.truncate(EMBEDDED_ROWS);
         }
         let empty = !has_wakes && !has_watches;
-        let note = if self.failed {
-            Some(format!(
-                "Couldn’t read wake-ups from Kuvo on {}. Check the connection. We’ll retry.",
-                self.source.computer
-            ))
-        } else if self.cancel_failed {
-            Some("Couldn’t cancel this entry. Check the schedule and try again.".into())
-        } else if self.busy {
-            Some("Canceling…".into())
-        } else if empty {
+        // (What's so, under its heading: the shared states, as dense lines.)
+        let note: Option<AnyElement> = if self.failed {
             Some(
-                if self.schedule.is_some() {
-                    "No wake-ups or watches scheduled."
-                } else {
-                    "Loading wake-ups…"
-                }
-                .into(),
+                CouldntLoad::new("wake-schedule-error", format!("Couldn’t read wake-ups from Kuvo on {}.", self.source.computer))
+                    .then("Check the connection. We’ll retry.")
+                    .dense()
+                    .into_any_element(),
             )
+        } else if self.cancel_failed {
+            Some(CouldntLoad::new("wake-schedule-note", "Couldn’t cancel this entry.").then("Check the schedule and try again.").dense().into_any_element())
+        } else if self.busy {
+            Some(LoadingLabel::new("wake-schedule-note", "Canceling…").compact().into_any_element())
+        } else if empty && self.schedule.is_some() {
+            Some(Empty::new("wake-schedule-note", "No wake-ups or watches scheduled.").dense().into_any_element())
+        } else if empty {
+            Some(LoadingLabel::new("wake-schedule-note", "Loading wake-ups…").compact().into_any_element())
         } else {
             None
-        };
-        let note_selector = if self.failed {
-            "wake-schedule-error"
-        } else {
-            "wake-schedule-note"
         };
         let confirmation = self.confirm.as_ref().map(|(_, watch, summary)| {
             let (question, button) = if *watch {
@@ -554,15 +547,8 @@ impl Render for WakeSchedule {
                             .child("Wake-ups & Watches"),
                     )
             })
-            .children(note.map(|note| {
-                div()
-                    .debug_selector(move || note_selector.into())
-                    .px(pad_x)
-                    .py(space::S1)
-                    .text_ui(TypeSize::Caption)
-                    .text_color(c.text_muted)
-                    .child(note)
-            }))
+            // (A dense line keeps its own inset: only what's past it here.)
+            .children(note.map(|note| div().px(pad_x - space::S2).child(note)))
             .when(!empty, |d| {
                 d.child(
                     div()

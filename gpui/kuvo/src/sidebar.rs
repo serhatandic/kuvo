@@ -595,7 +595,7 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
         }
         Line::Quiet(words) => kuvo_ui::Empty::new("sessions-quiet", words.clone()).dense().into_any_element(),
         Line::Searching => kuvo_ui::small::LoadingLabel::new("session-search", "Searching conversations…").compact().into_any_element(),
-        Line::Empty(directory) => kuvo_ui::Empty::new(SharedString::from(format!("project-empty-{directory}")), "No sessions yet").dense().into_any_element(),
+        Line::Empty(directory) => kuvo_ui::Empty::new(SharedString::from(format!("project-empty-{directory}")), "No sessions yet.").dense().into_any_element(),
         Line::ArchivedProject { title, .. } => {
             let name = title.clone();
             let selector = format!("archived-project-{name}");

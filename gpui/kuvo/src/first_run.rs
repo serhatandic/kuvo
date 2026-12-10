@@ -1208,9 +1208,8 @@ fn label(text: impl Into<SharedString>, cx: &App) -> AnyElement {
 }
 
 /// A line saying what's being waited for.
-fn waiting(id: &'static str, words: &str, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    div().debug_selector(move || id.into()).flex().items_center().gap(space::S2).py(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(spinner(id, IconSize::Nav, c.text_muted)).child(words.to_owned()).into_any_element()
+fn waiting(id: &'static str, words: &str, _cx: &App) -> AnyElement {
+    kuvo_ui::LoadingLabel::new(id, words.to_owned()).compact().into_any_element()
 }
 
 /// A title over a detail, as every row here has them.
@@ -1228,13 +1227,7 @@ pub(crate) fn two_lines(title: impl Into<SharedString>, detail: impl Into<Shared
 impl FirstRun {
     /// Something that couldn't be read, in the box's words, with a way to ask again.
     fn failed(&self, id: &'static str, why: &str, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .debug_selector(move || id.into())
-            .py(space::S2)
-            .child(kuvo_ui::Notice::said(format!("{id}-notice"), kuvo_ui::Tone::Error, why.to_owned()).trailing(
-                div().debug_selector(move || format!("{id}-again")).child(Button::new(SharedString::from(format!("{id}-again")), "Try Again").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.read(cx)))),
-            ))
-            .into_any_element()
+        kuvo_ui::CouldntLoad::new(id, why.to_owned()).on_retry(cx.listener(|this, _, _, cx| this.read(cx))).into_any_element()
     }
 
     /// Back on the left, the step's way on at the right.
@@ -1520,14 +1513,13 @@ impl FirstRun {
                 div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(words),
                 spinner("first-run-starting", IconSize::Nav, c.text_muted).into_any_element(),
             ),
-            ComputerRow::Failed { title, why } => (
-                "first-run-computer-failed",
-                two_lines(title, why, c.danger, cx),
-                div()
-                    .debug_selector(|| "first-run-computer-again".into())
-                    .child(Button::new("first-run-computer-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(|_, _, _, cx| cx.emit(TryAgain))))
-                    .into_any_element(),
-            ),
+            // (Couldn't start: the shared state, in the box's words, its Try Again reaching it again.)
+            ComputerRow::Failed { title, why } => {
+                return div()
+                    .px(space::S4)
+                    .child(kuvo_ui::CouldntLoad::new("first-run-computer-failed", title).icon(IconName::Computer).then(why).on_retry(cx.listener(|_, _, _, cx| cx.emit(TryAgain))))
+                    .into_any_element();
+            }
             ComputerRow::Held(name) => ("first-run-computer-held", two_lines(name, "Needs an update", c.warning, cx), Icon::new(IconName::Warning).color(c.warning).into_any_element()),
         };
         div()
@@ -1884,7 +1876,7 @@ impl FirstRun {
                 rows.push(self.place_row(format!("first-run-folder-{ix}"), if folder.repository { IconName::Branch } else { IconName::Folder }, folder.name.clone(), detail, StartIn::Project(folder.path.clone()), cx));
             }
             if matches!(self.folders, Reading::Ready(_)) && rows.is_empty() {
-                body.push(div().debug_selector(|| "first-run-no-folders".into()).px(space::S1).text_ui(TypeSize::Small).text_color(c.text_muted).child("No projects found here yet. Choose a folder to work in, or start with no project.").into_any_element());
+                body.push(kuvo_ui::Empty::new("first-run-no-folders", "No projects found here yet.").then("Choose a folder to work in, or start with no project.").line().into_any_element());
             }
             rows.push(self.place_row("first-run-no-project".into(), IconName::Message, "No project".into(), "Just chat, in no folder".into(), StartIn::Chat, cx));
             body.push(list(rows, cx));

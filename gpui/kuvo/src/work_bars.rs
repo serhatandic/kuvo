@@ -874,7 +874,10 @@ enum Preview {
     Loading,
     Text(String),
     CurrentFile(String),
+    /// Nothing to preview here (a kind of file that has none).
     Message(String),
+    /// It couldn't be read, in the box's words.
+    Failed(String),
 }
 
 /// A conversation's Activity, drawn in its column beside the conversation.
@@ -1734,13 +1737,7 @@ impl ActivityCard {
         let has_next = self.outputs.as_ref().is_some_and(|page| page.next.is_some());
 
         if self.outputs_failed && artifacts.is_empty() {
-            let note = div()
-                .px(space::S2)
-                .py(space::S1)
-                .text_ui(TypeSize::Caption)
-                .text_color(c.text_muted)
-                .child("Couldn’t read outputs. They show again once its computer answers.")
-                .into_any_element();
+            let note = kuvo_ui::CouldntLoad::new("activity-outputs-failed", "Couldn’t read outputs.").then("They show again once its computer answers.").dense().into_any_element();
             return Some(self.section(bars, Section::Outputs, None, None, vec![note], cx));
         }
 
@@ -2044,7 +2041,7 @@ impl ActivityCard {
                 .flex_col()
                 .gap(space::S2)
                 .when(grid_items.is_empty(), |d| {
-                    d.child(div().px(space::S2).py(space::S3).text_ui(TypeSize::Caption).text_color(c.text_muted).child("No images yet."))
+                    d.child(kuvo_ui::Empty::new("activity-images-none", "No images yet.").dense())
                 })
                 .children(grid_items.chunks(3).map(|chunk| {
                     div()
@@ -2613,8 +2610,9 @@ impl ActivityCard {
                     Preview::CurrentFile(text) => div().flex().flex_col().gap(space::S2)
                         .child(div().debug_selector(|| "activity-current-file".into()).text_color(c.text_muted).child("Current file"))
                         .child(crate::panel::files::text_preview(name, text, text.lines().count(), cx)).into_any_element(),
-                    Preview::Loading => div().text_color(c.text_muted).child("Reading…").into_any_element(),
-                    Preview::Message(why) => div().text_color(c.text_muted).child(why.clone()).into_any_element(),
+                    Preview::Loading => kuvo_ui::LoadingLabel::new("activity-preview-reading", "Reading…").compact().into_any_element(),
+                    Preview::Message(why) => kuvo_ui::Empty::new("activity-preview-none", why.clone()).dense().into_any_element(),
+                    Preview::Failed(why) => kuvo_ui::CouldntLoad::new("activity-preview-failed", why.clone()).dense().into_any_element(),
                 }))
             .into_any_element()
     }
@@ -2686,24 +2684,11 @@ impl ActivityCard {
 
             // One calm note when there's nothing at all, never headings over nothing.
             let empty_note = sections.is_empty().then(|| {
-                div()
-                    .debug_selector(|| "activity-empty".into())
-                    .px(space::S2)
-                    .py(space::S3)
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(space::S1)
-                    .child(Icon::new(IconName::Activity).size(IconSize::Large).color(c.text_faint))
-                    .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child("Nothing here yet"))
-                    .child(
-                        div()
-                            .max_w(px(280.))
-                            .text_center()
-                            .text_ui(TypeSize::Caption)
-                            .text_color(c.text_muted)
-                            .child("What it makes, the sessions and subagents it starts and what it runs show here."),
-                    )
+                div().py(space::S3).child(
+                    kuvo_ui::Empty::new("activity-empty", "Nothing Here Yet")
+                        .then("What it makes, the sessions and subagents it starts and what it runs show here.")
+                        .quiet(),
+                )
             });
 
             let mut list = div().flex().flex_col()
@@ -3419,12 +3404,12 @@ fn read_preview(client: &BoxClient, artifact: &Artifact) -> Preview {
         return match client.read_text(&artifact.path) {
             Ok(file) if file.text => Preview::CurrentFile(file.content),
             Ok(_) => Preview::Message("A preview isn’t available for this file type.".into()),
-            Err(error) => Preview::Message(error.to_string()),
+            Err(error) => Preview::Failed(error.to_string()),
         };
     }
     let bytes = match client.artifact_bytes(artifact) {
         Ok(bytes) => bytes,
-        Err(error) => return Preview::Message(error.to_string()),
+        Err(error) => return Preview::Failed(error.to_string()),
     };
     let media_type = artifact.media_type.split(';').next().unwrap_or_default();
     if (media_type.starts_with("text/") || media_type == "application/json")

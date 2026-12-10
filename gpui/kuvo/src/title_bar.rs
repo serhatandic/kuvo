@@ -290,7 +290,7 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
                 Button::new("notifications-clear-all", "Clear All").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.clear_all(cx))),
             )
         });
-        let empty = rows.is_empty().then(|| div().px(space::S2).py(px(7.)).text_ui(TypeSize::Small).text_color(c.text_muted).child("Nothing needs you."));
+        let empty = rows.is_empty().then(|| kuvo_ui::Empty::new("notifications-none", "Nothing needs you.").dense());
         let card = div()
             .id("notifications-card")
             .debug_selector(|| "notifications-card".into())

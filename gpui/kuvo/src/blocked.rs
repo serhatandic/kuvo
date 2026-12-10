@@ -7,7 +7,7 @@
 
 use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Empty, Icon, IconName, IconSize, StyledType, TypeSize,
     button::Button,
     small::spinner,
     theme::{radius, space},
@@ -90,18 +90,35 @@ pub(crate) fn unreached_words(name: &str) -> (String, String) {
 pub fn quiet(blocked: &Blocked, title: SharedString, cx: &mut Context<Workspace>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let kind = blocked.kind;
-    let line = if blocked.detail.is_empty() {
-        blocked.title.clone()
+    let title_line = if blocked.title.ends_with(['.', '…']) { blocked.title.clone() } else { format!("{}.", blocked.title) };
+    let line = if blocked.detail.is_empty() { title_line.clone() } else { format!("{title_line} {}", blocked.detail) };
+    // Not reached: it couldn't be read, with Try Again (turning, with the box's words, while it
+    // reaches it again). Older: it can't be used from here, with what moves it on beside it.
+    let state: AnyElement = if kind == "unreached" {
+        let (label, words) = match &blocked.action {
+            Some((label, _)) => (label.clone(), line),
+            None => ("Try Again".to_owned(), title_line),
+        };
+        kuvo_ui::CouldntLoad::new("area-quiet-line", words)
+            .line()
+            .on_retry(cx.listener(|this, _, window, cx| this.reach_again(window, cx)))
+            .retry_label(label)
+            .retrying(blocked.busy)
+            .retrying_words(if blocked.busy { blocked.detail.clone() } else { String::new() })
+            .into_any_element()
     } else {
-        let title = if blocked.title.ends_with(['.', '…']) { blocked.title.clone() } else { format!("{}.", blocked.title) };
-        format!("{title} {}", blocked.detail)
+        let action = blocked.action.clone().filter(|_| !blocked.busy).map(|(label, does)| {
+            div().debug_selector(|| "blocked-action".into()).child(Button::new("blocked-action", label).ghost().size(kuvo_ui::ButtonSize::Small).on_click(cx.listener(move |this, _, window, cx| match does {
+                BlockedDo::Update => this.blocked_update(cx),
+                BlockedDo::TryAgain => this.reach_again(window, cx),
+            })))
+        });
+        let mut empty = Empty::new("area-quiet-line", line).line();
+        if let Some(action) = action {
+            empty = empty.action(action);
+        }
+        empty.into_any_element()
     };
-    let action = blocked.action.clone().filter(|_| !blocked.busy).map(|(label, does)| {
-        div().debug_selector(|| "blocked-action".into()).child(Button::new("blocked-action", label).ghost().size(kuvo_ui::ButtonSize::Small).on_click(cx.listener(move |this, _, window, cx| match does {
-            BlockedDo::Update => this.blocked_update(cx),
-            BlockedDo::TryAgain => this.reach_again(window, cx),
-        })))
-    });
     div()
         .debug_selector(move || format!("blocked-{kind}"))
         .size_full()
@@ -115,20 +132,8 @@ pub fn quiet(blocked: &Blocked, title: SharedString, cx: &mut Context<Workspace>
                 .max_w(px(crate::entries::COLUMN))
                 .flex()
                 .flex_col()
-                .gap(space::S2)
                 .child(div().debug_selector(|| "area-quiet-title".into()).pt(space::S8).text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
-                .child(
-                    div()
-                        .debug_selector(|| "area-quiet-line".into())
-                        .flex()
-                        .items_center()
-                        .gap(space::S2)
-                        .text_ui(TypeSize::Small)
-                        .text_color(c.text_muted)
-                        .when(blocked.busy, |d| d.child(spinner("blocked-spin", IconSize::Nav, c.text_muted)))
-                        .child(div().debug_selector(|| "blocked-title".into()).min_w_0().child(line))
-                        .children(action),
-                )
+                .child(state)
                 .children(blocked.error.clone().map(|error| div().pt(space::S2).child(kuvo_ui::Notice::said("blocked-error", kuvo_ui::Tone::Warning, error)))),
         )
         .into_any_element()

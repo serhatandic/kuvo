@@ -1976,14 +1976,7 @@ impl Render for ModelPicker {
             // (Its line says it: nothing more where the models would be.)
             div().h(height - scaled(px(ROW + 8.))).into_any_element()
         } else if rows == 0 {
-            div()
-                .debug_selector(|| "model-picker-empty".into())
-                .h(height)
-                .p(space::S4)
-                .text_ui(TypeSize::Small)
-                .text_color(c.text_muted)
-                .child(self.empty_words())
-                .into_any_element()
+            div().h(height).p(space::S2).child(kuvo_ui::Empty::new("model-picker-empty", self.empty_words()).dense()).into_any_element()
         } else {
             uniform_list("model-rows", rows, cx.processor(|this, range: Range<usize>, _, cx| this.rows_in(range, cx)))
                 .track_scroll(&self.scroll)

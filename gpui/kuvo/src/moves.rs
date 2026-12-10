@@ -285,24 +285,19 @@ impl MovesView {
             None => MenuItem::Header("Move to…".into()),
         };
         let menu = cx.new(|cx| Menu::new(cx).width(px(320.)));
-        let show_status = |message: String, cx: &mut App| {
-            menu.update(cx, |menu, cx| {
-                menu.set_items(vec![heading(), MenuItem::Header(message.into())], cx)
-            });
+        let show_status = |status: MenuItem, cx: &mut App| {
+            menu.update(cx, |menu, cx| menu.set_items(vec![heading(), status], cx));
         };
         if busy {
-            show_status(
-                busy_words.unwrap_or_else(|| "Starting the move…".into()),
-                cx,
-            );
+            show_status(MenuItem::Loading(busy_words.unwrap_or_else(|| "Starting the move…".into()).into()), cx);
             return menu;
         }
         let Some(client) = client else {
-            show_status(source_error, cx);
+            show_status(MenuItem::Failed(source_error.into()), cx);
             return menu;
         };
         if live {
-            show_status("Looking for your computers…".into(), cx);
+            show_status(MenuItem::Loading("Looking for your computers…".into()), cx);
         }
         let source_client = client.clone();
         let view = view.downgrade();
@@ -312,7 +307,7 @@ impl MovesView {
             let mut items = vec![heading()];
             match result {
                 Ok(list) if list.places.is_empty() => {
-                    items.push(MenuItem::Header("No other computers yet.".into()))
+                    items.push(MenuItem::Empty("No other computers yet.".into()))
                 }
                 Ok(list) => {
                     let why = |place: &Place| place.why.clone().unwrap_or_else(|| "This computer needs a newer Kuvo Code to move things from here. It updates by itself: try again once it has.".into());
@@ -350,7 +345,7 @@ impl MovesView {
                         }
                     }
                 }
-                Err(error) => items.push(MenuItem::Header(words(&error, &source_error).into())),
+                Err(error) => items.push(MenuItem::Failed(words(&error, &source_error).into())),
             }
             menu.set_items(items, cx);
         };

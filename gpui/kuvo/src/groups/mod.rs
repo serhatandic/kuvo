@@ -559,8 +559,9 @@ impl GroupsView {
         let offered = self.offered();
         let bots: AnyElement = match (&self.joinable, offered.is_empty()) {
             (Reading::NotYet, true) => kuvo_ui::small::LoadingLabel::new("joinable-loading", "Loading the bots…").compact().into_any_element(),
-            (Reading::Failed(why), true) => div().p(space::S5).child(kuvo_ui::Notice::inline("joinable-failed", kuvo_ui::Tone::Warning, "The bots couldn’t be read").detail(why.clone())).into_any_element(),
-            (_, true) => div().debug_selector(|| "joinable-none".into()).p(space::S5).text_ui(TypeSize::Small).text_color(c.text_muted).child("There are no bots here to bring together yet. Make one with the + beside Bots.").into_any_element(),
+            // (Where its card of bots would be: a card of its own, as Settings draws a group with none.)
+            (Reading::Failed(why), true) => kuvo_ui::CouldntLoad::new("joinable-failed", "The bots couldn’t be read.").then(why.clone()).in_card(true, true).into_any_element(),
+            (_, true) => kuvo_ui::Empty::new("joinable-none", "There are no bots here to bring together yet.").then("Make one with the + beside Bots.").in_card(true, true).into_any_element(),
             (_, false) => {
                 let count = offered.len();
                 card(
