@@ -296,6 +296,7 @@ usage.history
 usage.insights
 usage.insights.summary
 usage.notices
+usage.pause-caps
 usage.settings
 vault
 vault.activity-merged

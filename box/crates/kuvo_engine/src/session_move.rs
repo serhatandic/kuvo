@@ -525,6 +525,7 @@ impl Engine {
         kuvo_telemetry::origins::mark(session, kuvo_telemetry::catalog::StartedBy::Agent);
         let place = queue::command_target(self, session).await?;
         let target = place.target();
+        let force = queue::limit::admit(self, target, session).await.map_err(fence_failure)?;
         let queue = self.queues.get(session).await.map_err(fence_failure)?;
         let saved_here = queue.contains(&letter.id);
         let running = target
@@ -552,7 +553,7 @@ impl Engine {
                     .map_err(|error| LetterDeliveryError::Accepted(fence_failure(error)))?;
                 return Ok(if saved.contains(&letter.id) { LetterDelivery::Queued(saved.letter_wait_reason(&self.home)) } else { outcome() });
             }
-            if now && running && !queue.has_limit_stop() {
+            if now && running && !force && !queue.has_limit_stop() {
                 queue::advance(self, target, session, &letter.id, queue::Advance::Now)
                     .await
                     .map_err(LetterDeliveryError::Accepted)?;
@@ -591,6 +592,9 @@ impl Engine {
                 }
                 return Ok(outcome());
             }
+            if force {
+                return Ok(LetterDelivery::Queued(queue.letter_wait_reason(&self.home)));
+            }
             if now {
                 queue::advance(self, target, session, &letter.id, queue::Advance::Now)
                     .await
@@ -613,12 +617,13 @@ impl Engine {
         });
         let kept = self
             .queues
-            .keep(
+            .keep_for_turn(
                 session,
                 queued.as_ref().unwrap_or(&prompt),
                 Some(&letter.words),
                 Some(letter.from),
                 None,
+                force,
             )
             .await
             .map_err(|error| LetterDeliveryError::Uncertain(fence_failure(error)))?;
@@ -631,7 +636,7 @@ impl Engine {
                     .map_err(|error| LetterDeliveryError::Accepted(fence_failure(error)))?;
                 return Ok(if saved.contains(&prompt.id) { LetterDelivery::Queued(saved.letter_wait_reason(&self.home)) } else { outcome() });
             }
-            if now && running && !saved.has_limit_stop() {
+            if now && running && !force && !saved.has_limit_stop() {
                 queue::advance(self, target, session, &prompt.id, queue::Advance::Now)
                     .await
                     .map_err(LetterDeliveryError::Accepted)?;

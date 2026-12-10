@@ -272,9 +272,15 @@ pub(crate) fn register(
         let engine = engine.clone();
         async move {
             let id = session_id(call.param("id"))?;
-            let _admitted = engine.admit_agent_prompt(&id).await?;
             let input = read_input(&call.body)?;
             let handoff = call.body["handoffToken"].as_str().map(str::to_owned);
+            if handoff.is_none() && engine.keep_agent_prompt_at_cap(&id, kuvo_engine::AgentLinePrompt {
+                id: input.id.clone(), text: input.text.clone(), files: input.files.clone(),
+                queue: input.delivery == Delivery::Queue, send_now: false, metadata: input.metadata.clone(),
+            }).await.map_err(super::refuse)? {
+                return Ok(RouteReply::json::<200>(prompt::Status200 {}));
+            }
+            let _admitted = engine.admit_agent_prompt(&id).await?;
             runs.prompt(id, input, handoff)
                 .await
                 .map_err(super::refuse)?;

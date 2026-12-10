@@ -1500,3 +1500,94 @@ async fn cursor_and_grok_keep_current_through_two_idle_rounds() {
     read(cursor, first + 5 * minute, first + 5 * minute, timeout());
     assert_eq!(meter(first + 5 * minute), "stale");
 }
+
+/// The actual shared settings service and accepted readings. The clock for window
+/// expiry is explicit; no projected percentage is used to make the decision.
+#[tokio::test]
+async fn configured_plan_caps_are_saved_per_account_and_conversation_and_expire_with_the_window() {
+    use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Transport};
+    use http::{Method, HeaderMap};
+    use crate::usage::readings::Source;
+    let home = tempfile::tempdir().unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+        .await.unwrap().start(None).unwrap();
+    let prefs = settings::Service::new(home.path().to_owned(), setup.handle());
+    let service = Service::new(home.path().to_owned(), prefs.clone(), Default::default(), "Fixture".into(), "fixture-local".into());
+    let mut routes = Registry::new();
+    settings::register(&mut routes, prefs.clone());
+    let dispatcher = routes.build(LineTiming::default());
+    let put = |value: Value| {
+        let dispatcher = dispatcher.clone();
+        async move {
+            let answer = dispatcher.dispatch(DispatchRequest {
+                method: Method::PUT, path: "kuvo/agents/api/kuvo/usage/settings".into(), headers: HeaderMap::new(),
+                body: value.to_string().into(),
+                caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+            }, tokio_util::sync::CancellationToken::new()).await;
+            answer.status
+        }
+    };
+    let account = |id: &str| Account {
+        provider: id.into(), service: Provider::Claude, account: Some(id.into()), label: Some(id.into()),
+        identity: Some(Account::identity_of(id)), sign_in: id.into(), login: None, notice_card: None,
+    };
+    let max = account("claude-max");
+    let pro = account("claude-pro");
+    let at = now();
+    let reset = at + 3_600_000;
+    let weekly = Window { id: "seven_day".into(), used: 0.8, name: None, model: None, minutes: Some(10080),
+        resets_at: Some(reset), amount: None, read: at, source: Source::Usage };
+    for a in [&max, &pro] {
+        service.observe(a.clone(), vec![weekly.clone()], at).unwrap();
+    }
+    assert!(service.plan_cap_at(&max.provider, "opus", &[], at).is_none());
+    assert_eq!(put(json!({"pauseCaps":{"default":{"weekly":101}}})).await, StatusCode::BAD_REQUEST);
+    assert_eq!(put(json!({"pauseCaps":{"default":{"weekly":90},
+        "accounts":{(max.row("fixture-local")):{"weekly":80}},
+        "conversations":{"ses_lead":{"weekly":70},"ses_child":{"weekly":95}}}})).await, StatusCode::OK);
+    let cap = service.plan_cap_at(&max.provider, "opus", &[], at).unwrap();
+    assert_eq!((cap.percent, cap.resets_at), (80, Some(reset)));
+    assert!(service.plan_cap_at(&pro.provider, "opus", &[], at).is_none());
+    assert_eq!(service.plan_cap_at(&pro.provider, "opus", &["ses_lead".into()], at).unwrap().percent, 70);
+    assert_eq!(service.plan_cap_at(&pro.provider, "opus", &["ses_child".into(),"ses_lead".into()], at).unwrap().percent, 70);
+    assert!(service.plan_cap_at(&max.provider, "opus", &[], reset).is_none());
+    // A cap without a provider reset is not cleared just because the window's
+    // last reading has aged out. It needs a positive new reading or setting change.
+    let unknown = account("claude-unknown");
+    let mut no_reset = weekly.clone();
+    no_reset.resets_at = None;
+    no_reset.used = 0.95;
+    service.observe(unknown.clone(), vec![no_reset], at).unwrap();
+    let held = service.plan_cap_at(&unknown.provider, "opus", &[], at).unwrap();
+    assert_eq!(held.resets_at, None);
+    let aged = at + 10080 * 60_000;
+    assert!(service.plan_cap_at(&unknown.provider, "opus", &[], aged).is_none());
+    assert!(!service.plan_cap_cleared_at(&unknown.provider, &[], &held, aged));
+    assert_eq!(prefs.pause_caps().unwrap().default.weekly, Some(90));
+    let path = "kuvo/agents/api/kuvo/usage/settings?conversation=ses_child";
+    let request = |method: Method, body: Value| {
+        let dispatcher = dispatcher.clone();
+        async move {
+            let answer = dispatcher.dispatch(DispatchRequest { method: method.clone(), path: path.into(),
+                headers: HeaderMap::new(), body: body.to_string().into(),
+                caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+            }, tokio_util::sync::CancellationToken::new()).await;
+            let status = answer.status;
+            let bytes = answer.checked_body(method.as_str(), path).await;
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap_or_default())
+        }
+    };
+    let (status, shown) = request(Method::GET, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = shown["data"]["conversationCaps"]["rows"].as_array().unwrap();
+    assert_eq!(rows[1]["value"], "95");
+    assert_eq!(rows[0]["value"], "inherit");
+    let based = rows[1]["based"].clone();
+    let (status, _) = request(Method::PUT, json!({"window":"weekly","value":"65","based":based})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(service.plan_cap_at(&pro.provider, "opus", &["ses_child".into(),"ses_lead".into()], at).unwrap().percent, 65);
+    let (status, _) = request(Method::PUT, json!({"window":"weekly","value":"inherit","based":based})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let reopened = settings::Service::new(home.path().to_owned(), setup.handle());
+    assert_eq!(reopened.pause_caps().unwrap().default.weekly, Some(90));
+}

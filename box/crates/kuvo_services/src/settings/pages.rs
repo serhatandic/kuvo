@@ -14,7 +14,7 @@ pub(super) fn description(
     match section {
         Section::Accounts => ("Accounts", "Models", "user", "Coding agents, plans and providers.", &["sign in", "account", "api key"]),
         Section::Models => ("Models", "Models", "sparkle", "Models used by default.", &["model", "default", "title"]),
-        Section::Usage => ("Usage", "Models", "clock", "Notices about usage limits.", &["limits", "notices"]),
+        Section::Usage => ("Usage", "Models", "clock", "Notices and caps for usage limits.", &["limits", "notices", "caps"]),
         Section::Clock => (
             "Clock",
             "General",

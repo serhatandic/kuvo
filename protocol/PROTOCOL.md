@@ -1473,3 +1473,16 @@ The setup Outputs route and its events stream report `total` (all matching rows)
 `kind=picture` has equal totals. Follow `next` to retrieve more rows, without adding
 the counts across pages. Absent counts mean an exact total is not available (for
 example an away computer or an older computer with an incomplete page), not zero.
+
+
+### User-set usage caps (`usage.pause-caps`)
+
+Usage settings' versioned `pauseCaps` unit has `default`, `accounts` (keys from Usage's row IDs),
+and `conversations` (session or bot IDs), each with `session` and `weekly` percentages.
+Missing/null inherits; zero is off. Read/patch defaults and account rows through Settings › Usage.
+For a conversation, GET `kuvo/agents/api/kuvo/usage/settings?conversation=<id>` returns
+`data.conversationCaps.rows`; PUT the same URL with `{window,value,based}` (window
+`session` or `weekly`, a row choice ID, its version). A 409 requires rereading.
+The box decides each effective cap and uses accepted readings, not projected Usage meters.
+A queue's optional `limit.cap` distinguishes a user-set cap from provider rejection;
+draw `line` and `limit.said` as for other limits, and keep the existing Send Now action.

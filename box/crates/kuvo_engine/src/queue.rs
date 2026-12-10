@@ -99,6 +99,8 @@ pub(crate) struct Queue {
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 struct LimitStop {
     message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cap: Option<crate::PlanCap>,
     #[serde(rename = "resetsAt", skip_serializing_if = "Option::is_none")]
     resets_at: Option<u64>,
     #[serde(default, rename = "stoppedAt", skip_serializing_if = "Option::is_none")]
@@ -304,7 +306,7 @@ impl QueueStore {
     pub(crate) async fn active_limits(&self) -> io::Result<BTreeMap<String, Option<u64>>> {
         let now = disk::now();
         Ok(self.index().await?.into_iter().filter_map(|(id, queue)| {
-            queue.limit_stop.filter(|stop| queue.paused && !stop.due(now)).map(|stop| (id, stop.resets_at))
+            queue.limit_stop.filter(|stop| queue.paused && !stop.due(now)).map(|stop| (id, if stop.cap.is_some() { None } else { stop.resets_at }))
         }).collect())
     }
 
@@ -511,6 +513,18 @@ impl QueueStore {
         from: Option<String>,
         before: Option<(&str, &[Inbox])>,
     ) -> io::Result<bool> {
+        self.keep_for_turn(session, prompt, words, from, before, false).await
+    }
+
+    pub(crate) async fn keep_for_turn(
+        &self,
+        session: &str,
+        prompt: &Prompt,
+        words: Option<&str>,
+        from: Option<String>,
+        before: Option<(&str, &[Inbox])>,
+        force: bool,
+    ) -> io::Result<bool> {
         let current = self.get(session).await?;
         if current.contains(&prompt.id) {
             self.seal_waiting(session, &prompt.id).await?;
@@ -520,7 +534,7 @@ impl QueueStore {
         // At a limit, what's sent waits behind the rest, the person's too, unless sent now: a try
         // would only end at the limit again.
         let limited = current.holds_sends(disk::now()) && !prompt.send_now;
-        if !current.paused
+        if !force && !current.paused
             && !current
                 .limit_stop
                 .as_ref()
@@ -529,7 +543,7 @@ impl QueueStore {
         {
             return Ok(false);
         }
-        if prompt.delivery == Delivery::Steer
+        if !force && prompt.delivery == Delivery::Steer
             && !arriving
             && !limited
             && current.inbox_moved.is_empty()
@@ -546,7 +560,7 @@ impl QueueStore {
             prompt.send_now = false;
         }
         // (Held for the limit, it waits its turn over the composer, not for a step under way.)
-        if limited {
+        if limited || force {
             prompt.delivery = Delivery::Queue;
         }
         self.save_waiting(&prompt).await?;
@@ -1370,6 +1384,11 @@ pub(crate) async fn advance(
         .await
         .map_err(queue_failed)?;
     if how == Advance::AfterTurn && running {
+        return Ok(true);
+    }
+    if matches!(how, Advance::AfterTurn | Advance::Steer)
+        && limit::hold_at_cap(engine, target, session).await.map_err(save_failed)?
+    {
         return Ok(true);
     }
     // (A coding agent's line starts none the box holds: let go first, so it may start this one.)
@@ -2938,6 +2957,9 @@ async fn react(engine: &Engine, session: &str, operation: QueueEvent, at: u64) -
         engine
             .queues
             .put(session, |state| {
+                if state.limit_stop.as_ref().is_some_and(|stop| stop.cap.is_some()) {
+                    return;
+                }
                 if state.limit_stop.is_some() {
                     state.release();
                 } else {
@@ -3091,7 +3113,7 @@ pub(crate) async fn went_through(engine: &Engine, session: &str, at: u64) -> io:
     }
     let _turn = engine.turn(session).await;
     let saved = engine.queues.get(session).await?;
-    let over = saved.limit_stop.as_ref().is_some_and(|stop| !stop.releasing && stop.stopped_at.is_some_and(|stopped| stopped < at));
+    let over = saved.limit_stop.as_ref().is_some_and(|stop| !stop.releasing && stop.cap.is_none() && stop.stopped_at.is_some_and(|stopped| stopped < at));
     if saved.probes == 0 && !over {
         return Ok(());
     }
@@ -3099,7 +3121,7 @@ pub(crate) async fn went_through(engine: &Engine, session: &str, at: u64) -> io:
         .queues
         .put(session, |state| {
             state.probes = 0;
-            if state.limit_stop.as_ref().is_some_and(|stop| !stop.releasing && stop.stopped_at.is_some_and(|stopped| stopped < at)) {
+            if state.limit_stop.as_ref().is_some_and(|stop| !stop.releasing && stop.cap.is_none() && stop.stopped_at.is_some_and(|stopped| stopped < at)) {
                 state.limit_stop = None;
                 state.resumed_limit_at = Some(at);
                 if state.user_paused != Some(true) {
@@ -3146,6 +3168,9 @@ async fn drain(
                 }
             })
             .await?;
+        return Ok(true);
+    }
+    if limit::hold_at_cap(engine, target, session).await? {
         return Ok(true);
     }
     let order = queue.order(entries);

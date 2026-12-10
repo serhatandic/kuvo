@@ -311,3 +311,112 @@ async fn a_conversation_that_ran_again_after_its_limit_is_never_held_by_that_old
     went_through(&engine, SESSION, at + 5).await.unwrap();
     assert!(engine.queues.get(SESSION).await.unwrap().is_paused());
 }
+
+/// The external account reading changes while messages wait; the real queue keeps the
+/// letter, states why, and sends it once the account has room.
+#[tokio::test]
+async fn configured_plan_cap_holds_a_letter_and_releases_it_after_reset() {
+    use crate::{LetterDelivery, LetterPrompt, LetterText, LetterTiming};
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Accepts::default());
+    let plans = Arc::new(CapReading(std::sync::atomic::AtomicBool::new(true), crate::disk::now() + 3_600_000));
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(agents.clone()).with_agent_model_source(plans.clone());
+    let letter = |id: &str| LetterPrompt {
+        id: id.into(), immediate: LetterText { text: id.into(), metadata: None },
+        when_queued: None, from: "Lead".into(), words: id.into(), timing: LetterTiming::Now,
+    };
+    let held = engine.deliver_letter(SESSION, letter("msg_cap")).await.ok().unwrap();
+    assert!(matches!(held, LetterDelivery::Queued(ref words) if words.contains("80%")));
+    assert!(agents.0.lock().unwrap().is_empty());
+    let shown = engine.queues.get(SESSION).await.unwrap().shown(home.path());
+    assert_eq!(shown["limit"]["cap"]["percent"], 80);
+    assert_eq!(shown["limit"]["goesOn"], "reset");
+    let dispatcher = routes(&engine);
+    let (status, queue) = call(&dispatcher, Method::GET, &format!("kuvo/sessions/{SESSION}/queue"), Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{queue}");
+    assert_eq!(queue["limit"]["cap"]["percent"], 80);
+    assert_eq!(queue["limit"]["said"]["title"], "Your usage cap");
+    let (status, answer) = call(&dispatcher, Method::POST, &format!("kuvo/sessions/{SESSION}/send"),
+        json!({"id":"msg_usercap","words":"Hello","delivery":"queue"})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["waits"], true);
+    assert!(answer["line"].as_str().is_some_and(|line| line.contains("80%")), "{answer}");
+    // Send Now is the person's explicit override, not the agent's "now" letter.
+    let (status, answer) = call(&dispatcher, Method::POST, &format!("kuvo/sessions/{SESSION}/send"),
+        json!({"id":"msg_override","words":"Send now","delivery":"now"})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(*agents.0.lock().unwrap(), ["msg_override"]);
+    let held = engine.deliver_letter(SESSION, letter("msg_anotherCap")).await.ok().unwrap();
+    assert!(matches!(held, LetterDelivery::Queued(ref words) if words.contains("80%")));
+    plans.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    let watcher = super::watch_limits(engine.clone(), CancellationToken::new());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if !engine.queues.get(SESSION).await.unwrap().has_limit_stop() { break; }
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    watcher.abort();
+    super::react(&engine, SESSION, super::QueueEvent::Drain, crate::disk::now()).await.unwrap();
+    super::react(&engine, SESSION, super::QueueEvent::Drain, crate::disk::now()).await.unwrap();
+    assert_eq!(*agents.0.lock().unwrap(), ["msg_override", "msg_cap", "msg_usercap", "msg_anotherCap"]);
+}
+
+struct CapReading(std::sync::atomic::AtomicBool, u64);
+impl crate::AgentModelSource for CapReading {
+    fn catalog(&self, _: bool) -> crate::CatalogRead<'_, crate::AgentCatalog> {
+        Box::pin(async { Ok(crate::AgentCatalog { accounts: vec![], models: vec![], unavailable: vec![], generations: Default::default() }) })
+    }
+    fn session_folder<'a>(&'a self, _: &'a str) -> crate::CatalogRead<'a, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn has_plan_caps(&self) -> bool { true }
+    fn plan_cap_cleared(&self, _: &str, _: &str, _: &[String], _: &crate::PlanCap) -> bool {
+        !self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn plan_cap(&self, _: &str, _: &str, _: &[String]) -> Option<crate::PlanCap> {
+        self.0.load(std::sync::atomic::Ordering::SeqCst).then(|| crate::PlanCap {
+            account: "Max".into(), window: "Weekly".into(), percent: 80,
+            resets_at: Some(self.1), window_key: "weekly".into(), account_key: "max".into(), minutes: 10080, read_at: 1,
+        })
+    }
+}
+
+#[tokio::test]
+async fn configured_plan_cap_also_holds_a_normal_steer_while_manually_paused() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Accepts::default());
+    let plans = Arc::new(CapReading(std::sync::atomic::AtomicBool::new(true), crate::disk::now() + 3_600_000));
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(agents.clone()).with_agent_model_source(plans);
+    assert!(engine.pause_for_user(SESSION, false).await.is_ok());
+    let dispatcher = routes(&engine);
+    let (status, answer) = call(&dispatcher, Method::POST, &format!("kuvo/sessions/{SESSION}/send"),
+        json!({"id":"msg_ownsteer","words":"Hello","delivery":"steer"})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["waits"], true);
+    assert!(engine.queues.get(SESSION).await.unwrap().stopped_by_you());
+    assert!(agents.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn configured_plan_cap_holds_the_automatic_continuation_after_a_provider_reset() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Accepts::default());
+    let at = crate::disk::now();
+    let plans = Arc::new(CapReading(std::sync::atomic::AtomicBool::new(true), at + 3_600_000));
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(agents.clone()).with_agent_model_source(plans);
+    let stop = engine.queues.limits.classify(&json!({
+        "type":"limit","message":"Usage limit reached.","limit":{"scope":"provider","resetsAt":at-100}
+    }), at-200).unwrap();
+    super::react(&engine, SESSION, super::QueueEvent::Failed(Some(stop)), at-200).await.unwrap();
+    let _turn = engine.turn(SESSION).await;
+    let saved = engine.queues.get(SESSION).await.unwrap();
+    assert!(super::limit::release_ready(&engine, super::Target(agents.as_ref()), SESSION, &saved).await.unwrap());
+    let shown = engine.queues.get(SESSION).await.unwrap().shown(home.path());
+    assert_eq!(shown["limit"]["cap"]["percent"], 80);
+    assert_eq!(shown["waiting"].as_array().unwrap().len(), 1);
+    assert!(agents.0.lock().unwrap().is_empty());
+}

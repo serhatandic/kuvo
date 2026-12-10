@@ -398,8 +398,9 @@ impl Work {
                 limits_from(here.described.get("work")?.get("limits"))
             })
             .or(limits);
+        let cap_lead = self.list.engine().plan_cap_lead(&caller.session).await;
         let start = json!({
-            "approval": approval, "held": held, "model": model,
+            "approval": approval, "held": held, "model": model, "capLead":cap_lead,
             "works": bot, "own": caller.bot.is_some(), "depth": depth, "line": line, "limits": limits, "homes": homes,
         });
         let mut sent: Map<String, Value> = START_FIELDS

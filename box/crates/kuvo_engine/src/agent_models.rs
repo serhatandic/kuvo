@@ -13,6 +13,15 @@ pub trait AgentModelSource: Send + Sync {
     fn catalog(&self, refresh: bool) -> CatalogRead<'_, AgentCatalog>;
     /// A current plan reading that proves room, or names an exhausted window's reset.
     fn plan_limit_reset(&self, _provider: &str, _model: &str, _stopped_at: u64, _model_scoped: bool) -> Option<u64> { None }
+    /// A configured threshold crossed by an accepted reading, for the given conversation and
+    /// its same-plan lead (if any).
+    fn plan_identity(&self, _provider: &str) -> Option<String> { None }
+    fn has_plan_caps(&self) -> bool { false }
+    fn plan_caps_enabled(&self, _provider: &str, _conversations: &[String]) -> bool { self.has_plan_caps() }
+    fn plan_cap(&self, _provider: &str, _model: &str, _conversations: &[String]) -> Option<PlanCap> { None }
+    /// Positive evidence that an already held cap is over, where a reset wasn't named.
+    /// Absence of usage data is not evidence of room.
+    fn plan_cap_cleared(&self, _provider: &str, _model: &str, _conversations: &[String], _held: &PlanCap) -> bool { false }
     fn plan_limit_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> { None }
     /// A conversation on `provider` stopped at its limit with no reset said: read its account now
     /// where that's only possible while its agent runs (`plan_limit_changes` tells the reading).
@@ -32,6 +41,25 @@ pub trait AgentModelSource: Send + Sync {
 pub struct PlanAccount {
     pub title: String,
     pub pays: bool,
+}
+
+/// A user-set threshold, not a provider refusal.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanCap {
+    pub account: String,
+    pub window: String,
+    pub percent: u8,
+    pub resets_at: Option<u64>,
+    /// The accepted meter behind the words, used to check clearance without guessing.
+    #[serde(default)]
+    pub window_key: String,
+    #[serde(default)]
+    pub account_key: String,
+    #[serde(default)]
+    pub minutes: u32,
+    #[serde(default)]
+    pub read_at: u64,
 }
 
 pub struct AgentCatalog {
