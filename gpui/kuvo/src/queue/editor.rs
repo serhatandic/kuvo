@@ -1,5 +1,6 @@
 use std::{collections::HashSet, rc::Rc};
 
+use kuvo_ui::Raised as _;
 use gpui::{AnyElement, App, Context, Focusable as _, InteractiveElement, IntoElement, KeyBinding, ParentElement, StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{ActiveTheme, StyledType, TypeSize, text_field::InlineBlock, theme::{APCA_BODY, APCA_MUTED, ensure_minimum_contrast, radius, space}};
 
@@ -44,8 +45,7 @@ impl QueueView {
     pub(super) fn suggestions_menu(&self, suggestions: Vec<(u64, String)>, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let selected = self.suggestion_at.min(suggestions.len().saturating_sub(1));
-        div().mx(space::S5).mb(space::S2).p(space::S1).rounded(radius::NAV).bg(colors.elevated)
-            .border_1().border_color(colors.border).shadow(cx.theme().card_shadow())
+        div().mx(space::S5).mb(space::S2).popover_inset(kuvo_ui::Inset::Menu, cx)
             .children(suggestions.into_iter().enumerate().map(|(at, (number, title))| {
                 let on = at == selected;
                 let row_bg = on.then(|| colors.elevated.blend(colors.hover));

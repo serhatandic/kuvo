@@ -6,6 +6,7 @@
 //! In a new conversation (the landing view) Send starts it on the box, in the project picked, then
 //! sends the same way.
 
+use kuvo_ui::Raised as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyBinding, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
@@ -2945,11 +2946,7 @@ impl Composer {
             .right_0()
             .mb(space::S2)
             .p(space::S1)
-            .rounded(radius::POPOVER)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(theme.elevated_shadow())
+            .popover_surface(cx)
             .children(rows)
             .into_any_element()
     }

@@ -3,6 +3,7 @@
 //! password?" on a sign-in form, as a bubble under the address bar's right end. The box offers each
 //! on this view's own socket; this draws it and sends your answer. No password is in either.
 
+use kuvo_ui::Raised as _;
 use gpui::{App, Context, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder as _, px};
 use kuvo_box::browser_view::{Command, PasswordPrompt, PromptAsks};
 use kuvo_ui::small::Checkbox;
@@ -160,11 +161,7 @@ fn bubble(shown: &Shown, cx: &mut Context<BrowserView>) -> impl IntoElement {
         .flex_col()
         .gap(space::S3)
         .p(space::S4)
-        .rounded(radius::POPOVER)
-        .bg(c.elevated)
-        .border_1()
-        .border_color(c.border)
-        .shadow(theme.elevated_shadow());
+        .popover_surface(cx);
     // Refused: the box's words, and Close (the box takes an answer once).
     if let Some(why) = shown.refused.clone() {
         let title = if matches!(shown.prompt.asks, PromptAsks::Save { .. }) { "Save this password?" } else { "Use a saved password?" };

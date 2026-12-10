@@ -5,6 +5,7 @@
 //! The computer picks a pull request's one state and its words (`pull.display`); this draws them.
 //! It never works out which state a pull request is in, or what to say of it.
 
+use kuvo_ui::Raised as _;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -335,11 +336,7 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
         .flex()
         .flex_col()
         .gap(space::S2)
-        .rounded(px(10.))
-        .bg(c.elevated)
-        .border_1()
-        .border_color(c.border)
-        .shadow(theme.elevated_shadow())
+        .popover_surface(cx)
         .text_role(TextRole::RowLabel)
         .child(
             div()

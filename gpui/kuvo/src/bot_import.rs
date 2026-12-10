@@ -8,6 +8,7 @@
 //! Vault checks. Adding a key opens an inline modal sheet over the page and returns to
 //! the same place; pressing Open goes straight to the bot's chat.
 
+use kuvo_ui::Raised as _;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -404,11 +405,7 @@ impl Render for AddKeySheet {
             .w(px(440.))
             .max_w_full()
             .p(space::S6)
-            .rounded(radius::CARD)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(cx.theme().elevated_shadow())
+            .dialog_surface(cx)
             .flex()
             .flex_col()
             .gap(px(14.))

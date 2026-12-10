@@ -4,6 +4,7 @@
 //! before in the same sheet; closing it at any step forgets what was read or opened. The files are
 //! read and written by the box on this computer; what's refused is said in the box's words.
 
+use kuvo_ui::Raised as _;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -1004,11 +1005,7 @@ impl Render for VaultSheet {
             .max_h(px(720.))
             .flex()
             .flex_col()
-            .rounded(radius::CARD)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(cx.theme().elevated_shadow())
+            .dialog_surface(cx)
             .occlude()
             .child(
                 div()

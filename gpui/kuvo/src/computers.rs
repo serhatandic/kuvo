@@ -33,7 +33,7 @@ use kuvo_ui::{
 };
 
 use crate::areas::{Reading, reading};
-use crate::settings::page::{ConfirmIds, confirm_card, sheet};
+use crate::settings::page::sheet;
 use crate::workspace::{HeldUpdate, UpdateDoes, behind_words, held_words};
 
 #[path = "computers_joining.rs"]
@@ -1858,7 +1858,8 @@ impl ComputersView {
             }
             Item::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(gpui::SharedString::from(key), words).into_any_element(),
             Item::Note { key, words, .. } => kuvo_ui::Empty::new(gpui::SharedString::from(key), words).line().into_any_element(),
-            Item::Failed { key, words } => kuvo_ui::CouldntLoad::new(gpui::SharedString::from(key), words).line().into_any_element(),
+            // (Its area reads the list again.)
+            Item::Failed { key, words } => kuvo_ui::CouldntLoad::new(gpui::SharedString::from(key), words).line().on_retry(cx.listener(|_, _, _, cx| cx.emit(ComputersEvent::ReadAgain))).into_any_element(),
             Item::AddForm { .. } => self.add_form(cx),
             Item::Hosts(hosts) => div()
                 .debug_selector(|| "add-hosts".into())
@@ -2411,26 +2412,19 @@ impl Render for ComputersView {
         }
         // The box's confirm, as Settings draws one: its question, what it comes to, its button.
         let confirm = self.confirm.clone().map(|(confirm, act)| {
-            let card = confirm_card(
-                ConfirmIds { card: "computers-confirm", cancel: "computers-confirm-cancel", go: "computers-confirm-go", calm: false },
-                &self.confirm_focus,
-                (confirm.title, confirm.message, confirm.label),
-                cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+            let card = kuvo_ui::ConfirmDialog::new("computers-confirm", confirm.title, confirm.label)
+                .message(confirm.message)
+                .button_ids("computers-confirm-cancel", "computers-confirm-go")
+                .track_focus(&self.confirm_focus)
+                .on_cancel(crate::overlay::closing(cx, |this: &mut Self, _, cx| {
                     this.confirm = None;
                     cx.notify();
-                }),
-                cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
-                        this.confirm = None;
-                        cx.notify();
-                    }
-                }),
-                cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                }))
+                .on_confirm(crate::overlay::closing(cx, move |this: &mut Self, _, cx| {
                     this.confirm = None;
                     this.manage(Manage { confirm: None, ..act.clone() }, cx);
-                }),
-                cx,
-            );
+                }))
+                .into_any_element();
             sheet(card, crate::overlay::closing(cx, |this: &mut Self, _, cx| {
                 this.confirm = None;
                 cx.notify();

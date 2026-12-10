@@ -7,6 +7,7 @@
 //!
 //! The Marketplace's list stays beside it: the page takes the Marketplace's place in the window.
 
+use kuvo_ui::Raised as _;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent, PathPromptOptions, Render, SharedString, Subscription,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, PathPromptOptions, Render, SharedString, Subscription,
     Task, Window, div, prelude::*, px,
 };
 use kuvo_box::BoxClient;
@@ -1128,22 +1129,9 @@ impl SkillEditorView {
                     let (_, path) = kuvo_ui::icon::provider_mark(&each.provider_id)?;
                     Some(kuvo_ui::icon::Mark::new(path).icon_size(IconSize::XSmall).color(kuvo_ui::icon::provider_mark_color(&each.provider_id).unwrap_or(c.icon)).into_any_element())
                 });
-                let chip = div()
-                    .id("skill-editor-model")
-                    .debug_selector(|| "skill-editor-model".into())
-                    .h(px(28.))
-                    .px(space::S2)
-                    .rounded(radius::NAV)
-                    .border_1()
-                    .border_color(c.border_strong)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c.hover))
-                    .flex()
-                    .items_center()
-                    .gap(space::S1_5)
-                    .child(mark.unwrap_or_else(|| Icon::new(IconName::Bot).size(IconSize::XSmall).color(c.icon).into_any_element()))
-                    .child(div().text_ui(TypeSize::Small).text_color(c.text).child(name))
-                    .child(Icon::new(IconName::ChevronDown).size(IconSize::XSmall).color(c.text_faint));
+                let chip = kuvo_ui::Dropdown::new("skill-editor-model", name)
+                    .chip()
+                    .leading(mark.unwrap_or_else(|| Icon::new(IconName::Bot).size(IconSize::XSmall).color(c.icon).into_any_element()));
                 let view = cx.entity().downgrade();
                 PopoverMenu::view("skill-editor-model-menu", chip, move |window, cx| {
                     view.update(cx, |this, cx| this.model_picker(window, cx)).ok().flatten().expect("the models offered open their picker")
@@ -1222,26 +1210,19 @@ impl SkillEditorView {
         let c = cx.theme().colors.clone();
         if let Some(path) = self.deleting.clone() {
             let button = editor.word("deleteFile").trim_end_matches('…').to_owned();
-            let card = crate::settings::page::confirm_card(
-                crate::settings::page::ConfirmIds { card: "skill-editor-delete-file", cancel: "skill-editor-delete-cancel", go: "skill-editor-delete-go", calm: false },
-                &self.sheet_focus,
-                (editor.word("deleteFileConfirm"), path.clone(), button),
-                cx.listener(|this, _: &ClickEvent, _, cx| {
+            let card = kuvo_ui::ConfirmDialog::new("skill-editor-delete-file", editor.word("deleteFileConfirm"), button)
+                .message(path.clone())
+                .button_ids("skill-editor-delete-cancel", "skill-editor-delete-go")
+                .track_focus(&self.sheet_focus)
+                .on_cancel(crate::overlay::closing(cx, |this: &mut Self, _, cx| {
                     this.deleting = None;
                     cx.notify();
-                }),
-                cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
-                        this.deleting = None;
-                        cx.notify();
-                    }
-                }),
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                }))
+                .on_confirm(crate::overlay::closing(cx, move |this: &mut Self, _, cx| {
                     this.deleting = None;
                     this.act(EditorAct::DeleteFile { path: path.clone() }, After::Pick(SKILL_MD.into()), cx);
-                }),
-                cx,
-            );
+                }))
+                .into_any_element();
             let dismiss = crate::overlay::closing(cx, |this: &mut Self, _, cx| {
                 this.deleting = None;
                 cx.notify();
@@ -1257,11 +1238,7 @@ impl SkillEditorView {
             .debug_selector(|| "skill-editor-name-sheet".into())
             .w(px(440.))
             .max_w_full()
-            .rounded(radius::CARD)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(cx.theme().elevated_shadow())
+            .dialog_surface(cx)
             .flex()
             .flex_col()
             .child(div().px(space::S5).py(space::S4).border_b_1().border_color(c.border).text_ui(TypeSize::Body).medium().text_color(c.text).child(title.trim_end_matches('…').to_owned()))

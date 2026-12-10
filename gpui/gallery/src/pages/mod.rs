@@ -6,6 +6,7 @@ mod code_blocks;
 mod icons;
 mod markdown;
 mod menus;
+mod overlays;
 mod rows;
 mod selection;
 mod small;
@@ -48,6 +49,7 @@ pub(crate) fn shot_height(block: Block) -> f32 {
         Block::Selection => 1000.,
         Block::CodeBlocks => 1250.,
         Block::Menus => 1180.,
+        Block::Overlays => 2250.,
         Block::Rows => 760.,
         Block::SmallPieces => 900.,
         Block::States => 4950.,
@@ -71,6 +73,7 @@ pub(crate) fn render(
         Block::Selection => selection::page(&demos.selections, window, cx),
         Block::CodeBlocks => code_blocks::page(window, cx),
         Block::Menus => menus::page(&demos.menus, window, cx),
+        Block::Overlays => overlays::page(window, cx),
         Block::Rows => rows::page(window, cx),
         Block::SmallPieces => small::page(&demos.settings, window, cx),
         Block::States => states::page(window, cx),

@@ -5,6 +5,7 @@
 //! never with a secret: [`for_check`]), and its button. Nothing here knows what any form is for:
 //! what's checked, filled in, refused and done is the box's.
 
+use kuvo_ui::Raised as _;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
@@ -826,11 +827,7 @@ impl Render for FormSheet {
             .max_h(px(640.))
             .flex()
             .flex_col()
-            .rounded(radius::CARD)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(cx.theme().elevated_shadow())
+            .dialog_surface(cx)
             .occlude()
             .child(
                 div()
@@ -1020,24 +1017,8 @@ impl FormSheet {
                 let chosen = values.get(&id).and_then(Value::as_str).unwrap_or_default().to_owned();
                 let shown = field.choices.iter().find(|choice| choice.id == chosen).map(|choice| choice.title.clone()).unwrap_or_else(|| chosen.clone());
                 let trigger_id = SharedString::from(format!("settings-form-{id}-menu"));
-                let trigger = div()
-                    .id(trigger_id.clone())
-                    .debug_selector({
-                        let id = trigger_id.to_string();
-                        move || id
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .h(px(32.))
-                    .px(space::S3)
-                    .rounded(radius::NAV)
-                    .border_1()
-                    .border_color(c.border_strong)
-                    .bg(c.card)
-                    .when(!disabled, |d| d.cursor_pointer())
-                    .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).text_color(if disabled { c.text_muted } else { c.text }).child(if shown.is_empty() { "—".to_owned() } else { shown }))
-                    .child(div().flex().flex_none().flex_col().child(Icon::new(IconName::ChevronUp).size(IconSize::Indicator).color(c.icon)).child(Icon::new(IconName::ChevronDown).size(IconSize::Indicator).color(c.icon)));
+                // (Off: its value muted, as a disabled field's.)
+                let trigger = kuvo_ui::Dropdown::new(trigger_id.clone(), shown).muted(disabled);
                 if disabled {
                     trigger.into_any_element()
                 } else {

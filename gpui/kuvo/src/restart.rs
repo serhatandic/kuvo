@@ -2,9 +2,10 @@
 //! first, where something typed would be gone; and the card that says once that a new version didn't open.
 //! (How the app goes and comes back: [`crate::reopen`].)
 
-use gpui::{AnyElement, App, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, SharedString, Styled, Window, div, px};
+use kuvo_ui::Raised as _;
+use gpui::{AnyElement, App, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
 use kuvo_ui::motion::{Direction, MotionExt as _};
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize, theme::{radius, space}};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize, theme::space};
 
 use crate::updates::Updates;
 
@@ -33,20 +34,13 @@ pub fn loses_words(mut lost: Vec<Option<SharedString>>) -> Option<String> {
 
 /// "Restart Kuvo?", over the window.
 pub fn question(focus: &FocusHandle, words: &str, answer: impl Fn(bool, &mut Window, &mut App) + Clone + 'static, cx: &App) -> AnyElement {
-    let (cancel, escape, go, outside) = (answer.clone(), answer.clone(), answer.clone(), answer);
-    let card = crate::settings::page::confirm_card(
-        crate::settings::page::ConfirmIds { card: "restart-question", cancel: "restart-cancel", go: "restart-go", calm: false },
-        focus,
-        ("Restart Kuvo?".into(), words.to_owned(), "Restart".into()),
-        move |_, window, cx| cancel(false, window, cx),
-        move |event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key == "escape" {
-                escape(false, window, cx);
-            }
-        },
-        move |_, window, cx| go(true, window, cx),
-        cx,
-    );
+    let (cancel, go, outside) = (answer.clone(), answer.clone(), answer);
+    let card = kuvo_ui::ConfirmDialog::new("restart-question", "Restart Kuvo?", "Restart")
+        .message(words.to_owned())
+        .button_ids("restart-cancel", "restart-go")
+        .track_focus(focus)
+        .on_cancel(move |window, cx| cancel(false, window, cx))
+        .on_confirm(move |window, cx| go(true, window, cx));
     crate::overlay::sheet("restart-backdrop", div().id("restart-sheet").occlude().child(card), move |window, cx| outside(false, window, cx), cx)
 }
 
@@ -73,11 +67,7 @@ pub fn back_card(words: String, version: String, bar: Option<gpui::Pixels>, cx: 
         .pl(space::S4)
         .pr(space::S2)
         .py(space::S2)
-        .rounded(radius::CARD)
-        .bg(c.elevated)
-        .border_1()
-        .border_color(c.border)
-        .shadow(cx.theme().elevated_shadow())
+        .popover_surface(cx)
         .child(div().min_w_0().py(space::S1).text_ui(TypeSize::Small).text_color(c.text).child(words))
         .child(Button::icon_only("went-back-close", IconName::Close, "Close").size(ButtonSize::Small).on_click(close))
         .animate_in(if bar.is_some() { Direction::FromTop } else { Direction::FromBottom }, true);

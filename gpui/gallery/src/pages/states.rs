@@ -144,7 +144,7 @@ fn lines(cx: &App) -> impl IntoElement {
         cx,
         [
             ("Nothing there", Empty::new("g-line-empty", "It hasn’t started a session yet.").line().into_any_element()),
-            ("Couldn’t load", CouldntLoad::new("g-line-failed", "Couldn’t load its sessions. Reopen this page to try again.").line().into_any_element()),
+            ("Couldn’t load", CouldntLoad::new("g-line-failed", "Couldn’t load this bot’s sessions.").line().on_retry(|_, _, _| {}).into_any_element()),
         ],
     )
 }

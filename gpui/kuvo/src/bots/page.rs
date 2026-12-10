@@ -1,5 +1,6 @@
 //! Draw the bot profile, its settings and sessions, New Bot, and the pickers and confirmation sheets.
 
+use kuvo_ui::Raised as _;
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Focusable as _, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
@@ -141,7 +142,7 @@ impl BotsView {
                 .into_any_element(),
             Item::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(gpui::SharedString::from(key), words).into_any_element(),
             Item::Note { key, words, .. } => kuvo_ui::Empty::new(gpui::SharedString::from(key), words).line().into_any_element(),
-            Item::Failed { key, words } => kuvo_ui::CouldntLoad::new(gpui::SharedString::from(key), words).line().into_any_element(),
+            Item::Failed { key, words } => kuvo_ui::CouldntLoad::new(gpui::SharedString::from(key), words).line().on_retry(cx.listener(|this, _, _, cx| this.act(Act::TryAgain, cx))).into_any_element(),
             Item::Empty { none } => self.empty(none, cx),
             Item::End => div().h(space::S10).into_any_element(),
         };
@@ -240,7 +241,7 @@ impl BotsView {
             .child(avatar)
             .when(editable && !ready, |d| {
                 let words = match self.templates {
-                    crate::areas::Reading::Failed(_) => "Couldn’t load avatars. Reopen this page to try again.",
+                    crate::areas::Reading::Failed(_) => "Couldn’t load avatars.",
                     _ => "Loading avatars…",
                 };
                 d.tooltip(move |_, cx| Tooltip::new(words).build(cx))
@@ -640,11 +641,7 @@ impl BotsView {
             .flex_col()
             .gap(space::S3)
             .p(space::S6)
-            .rounded(radius::CARD)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(cx.theme().elevated_shadow())
+            .dialog_surface(cx)
             .child(div().debug_selector(|| "sheet-title".into()).text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
             .child(body)
             .children(self.edit_error.clone().map(|error| kuvo_ui::Notice::said("sheet-error", kuvo_ui::Tone::Error, error)))

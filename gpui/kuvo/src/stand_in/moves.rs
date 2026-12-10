@@ -16,6 +16,8 @@ pub enum Scenario {
     /// The bot has two side chats beside its conversation: they come along (#5645), and a
     /// computer too old to take them says so.
     SideChats,
+    /// Where it can go can't be read the first time; the next read finds them (as `Ready`).
+    PlacesFailOnce,
 }
 
 impl StandIn {
@@ -55,6 +57,10 @@ pub(super) fn answer(state: &mut State, request: &Request) -> Option<(u16, Value
             (200, json!({ "moves": [copy], "away": [] }))
         }
         ("GET", "kuvo/moves", _) => (200, json!({ "moves": [], "away": [] })),
+        ("GET", "kuvo/moves/places", Some(PlacesFailOnce)) => {
+            state.move_scenario = Some(Ready);
+            (503, json!({}))
+        }
         ("GET", "kuvo/moves/places", Some(Busy)) => {
             let why = "Mira has a command running. Wait for it to finish, or stop it, then move Mira.";
             (200, json!({ "places": [

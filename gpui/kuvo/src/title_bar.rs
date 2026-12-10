@@ -3,6 +3,7 @@
 //! after them; then the main view's title, and the side panel's button.
 //! Dragging it moves the window.
 
+use kuvo_ui::Raised as _;
 use kuvo_ui::motion::{MotionExt as _};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
@@ -301,11 +302,7 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
             .max_h(px(420.))
             .overflow_y_scroll()
             .p(space::S3)
-            .rounded(radius::POPOVER)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(theme.elevated_shadow())
+            .popover_surface(cx)
             .text_ui(TypeSize::Small)
             .text_color(c.text)
             .flex()
@@ -465,11 +462,7 @@ fn update_card(workspace: &Workspace, held: &crate::workspace::HeldUpdate, trigg
         .flex_col()
         .gap(space::S2)
         .p(space::S3)
-        .rounded(radius::POPOVER)
-        .bg(c.elevated)
-        .border_1()
-        .border_color(c.border)
-        .shadow(theme.elevated_shadow())
+        .popover_surface(cx)
         .child(
             div()
                 .flex()
@@ -630,11 +623,7 @@ fn fleet_card(workspace: &Workspace, summary: &kuvo_box::areas::FleetUpdateSumma
         .pt(px(14.))
         .px(px(6.))
         .pb(px(6.))
-        .rounded(radius::POPOVER)
-        .bg(c.elevated)
-        .border_1()
-        .border_color(c.border)
-        .shadow(theme.elevated_shadow())
+        .popover_surface(cx)
         .child(
             div()
                 .px(px(10.))

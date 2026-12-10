@@ -7,6 +7,7 @@
 //! and the box's forms. An older box (without `marketplace.integrations`) is drawn as it was: its
 //! categories in the sidebar, grouped, and Apps › Your Servers.
 
+use kuvo_ui::Raised as _;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -2340,11 +2341,7 @@ impl MarketplaceView {
             .w(px(width))
             .max_w_full()
             .max_h(px(680.))
-            .rounded(radius::CARD)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(cx.theme().elevated_shadow())
+            .dialog_surface(cx)
             .flex()
             .flex_col()
             .child(head)
@@ -2522,24 +2519,7 @@ impl MarketplaceView {
                 let computers = self.computers();
                 let shown = computers.iter().find(|each| Some(&each.key) == picked.as_ref()).map(|each| each.name.clone()).unwrap_or_default();
                 on_computer = Some(shown.clone());
-                let trigger = div()
-                    .id("market-add-computer")
-                    .debug_selector(|| "market-add-computer".into())
-                    .h(px(22.))
-                    .px(space::S1_5)
-                    .rounded(radius::SMALL)
-                    .bg(c.element)
-                    .border_1()
-                    .border_color(c.border)
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(space::S1)
-                    .text_ui(TypeSize::Caption)
-                    .text_color(c.text)
-                    .child(shown)
-                    .child(Icon::new(IconName::ChevronDown).size(IconSize::Indicator).color(c.text_faint))
-                    .into_any_element();
+                let trigger = kuvo_ui::Dropdown::new("market-add-computer", shown).chip().into_any_element();
                 let view = cx.entity().downgrade();
                 let menu = PopoverMenu::new("market-add-computer-menu", trigger, move |_, cx| {
                     let (view, computers) = (view.clone(), computers.clone());
@@ -2846,7 +2826,7 @@ impl MarketplaceView {
         let view = cx.entity().downgrade();
         let computer_menu = PopoverMenu::new(
             "market-computer-menu",
-            picker("market-computer", Some(Icon::new(IconName::Computer).size(IconSize::Nav).color(c.icon).into_any_element()), shown, (computers.len() > 1).then(|| format!("{} computers", computers.len())), cx),
+            picker("market-computer", Some(Icon::new(IconName::Computer).size(IconSize::Nav).color(c.icon).into_any_element()), shown, (computers.len() > 1).then(|| format!("{} computers", computers.len()))),
             move |_, cx| {
                 let (view, computers) = (view.clone(), computers.clone());
                 cx.new(|cx| {
@@ -2877,7 +2857,7 @@ impl MarketplaceView {
                 });
                 let leading = mark.unwrap_or_else(|| Icon::new(IconName::Sparkle).size(IconSize::Nav).color(c.icon).into_any_element());
                 let view = cx.entity().downgrade();
-                let model_menu = PopoverMenu::view("market-model-menu", picker("market-model", Some(leading), picked, None, cx), move |window, cx| {
+                let model_menu = PopoverMenu::view("market-model-menu", picker("market-model", Some(leading), picked, None), move |window, cx| {
                     view.update(cx, |this, cx| this.agent_model_picker(window, cx)).ok().flatten().expect("an agent's sheet with its models opens its picker")
                 })
                 .with_handle(self.model_menu.clone())
@@ -3150,23 +3130,16 @@ impl MarketplaceView {
             return Some(card);
         }
         if let Some(confirm) = self.confirming.as_ref().and_then(|action| action.confirm.clone()) {
-            let card = crate::settings::page::confirm_card(
-                crate::settings::page::ConfirmIds { card: "market-confirm", cancel: "market-confirm-cancel", go: "market-confirm-go", calm: false },
-                &self.confirm_focus,
-                (confirm.title, confirm.body, confirm.button),
-                cx.listener(|this, _: &ClickEvent, _, cx| {
+            let card = kuvo_ui::ConfirmDialog::new("market-confirm", confirm.title, confirm.button)
+                .message(confirm.body)
+                .button_ids("market-confirm-cancel", "market-confirm-go")
+                .track_focus(&self.confirm_focus)
+                .on_cancel(crate::overlay::closing(cx, |this: &mut Self, _, cx| {
                     this.confirming = None;
                     cx.notify();
-                }),
-                cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
-                        this.confirming = None;
-                        cx.notify();
-                    }
-                }),
-                cx.listener(|this, _: &ClickEvent, window, cx| this.confirmed(window, cx)),
-                cx,
-            );
+                }))
+                .on_confirm(crate::overlay::closing(cx, |this: &mut Self, window, cx| this.confirmed(window, cx)))
+                .into_any_element();
             let dismiss = crate::overlay::closing(cx, |this: &mut Self, _, cx| {
                 this.confirming = None;
                 cx.notify();
@@ -3381,26 +3354,11 @@ fn new_request() -> String {
 }
 
 /// A picker's face: what's picked, what's beside it, and the menu's chevron.
-fn picker(key: &'static str, leading: Option<AnyElement>, value: String, trailing: Option<String>, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    div()
-        .id(key)
-        .debug_selector(move || key.into())
-        .w_full()
-        .h(px(34.))
-        .px(space::S3)
-        .rounded(radius::NAV)
-        .bg(c.surface)
-        .border_1()
-        .border_color(c.border_strong)
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .gap(space::S2)
-        .children(leading)
-        .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text).child(value))
-        .children(trailing.map(|trailing| div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(trailing)))
-        .child(Icon::new(IconName::ChevronDown).size(IconSize::XSmall).color(c.text_faint))
+fn picker(key: &'static str, leading: Option<AnyElement>, value: String, trailing: Option<String>) -> AnyElement {
+    kuvo_ui::Dropdown::new(key, value)
+        .full_width()
+        .when_some(leading, |d, leading| d.leading(leading))
+        .when_some(trailing, |d, trailing| d.detail(trailing))
         .into_any_element()
 }
 

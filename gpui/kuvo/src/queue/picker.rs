@@ -6,6 +6,7 @@
 //! A pick for a new item is kept until it's made; a pick for an item goes to the box at once
 //! (`PATCH kuvo/work-queue/items/<id>`), and what it answers is what's drawn.
 
+use kuvo_ui::Raised as _;
 use gpui::{AnyElement, Context, Focusable as _, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px};
 use kuvo_box::accounts::said;
 use kuvo_box::areas::Look;
@@ -580,11 +581,7 @@ impl QueueView {
             .w(px(264.))
             .flex()
             .flex_col()
-            .rounded(radius::POPOVER)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(cx.theme().elevated_shadow())
+            .popover_surface(cx)
             .child(
                 div()
                     .debug_selector(|| "picker-line".into())

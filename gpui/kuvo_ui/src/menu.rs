@@ -16,6 +16,7 @@ use gpui::{
 };
 
 use crate::{
+    popover::Raised as _,
     anchor::{Placement, Popover, Side, choose_vertical_side},
     button::keycap,
     icon::{Icon, IconName, IconSize},
@@ -40,8 +41,6 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// The menu's padding: with 8 px rows inside, the 12 px `radius::POPOVER` corners nest.
-const MENU_PADDING: Pixels = px(4.);
 
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Told which entry is highlighted now (by its place among the menu's lines), or none.
@@ -69,9 +68,19 @@ pub enum MenuItem {
     /// It has nothing to list, or why there's nothing to do here ("No other computers yet."):
     /// [`crate::Empty::dense`].
     Empty(SharedString),
-    /// What it lists couldn't be read, and why: [`crate::CouldntLoad::dense`]. Reopening the menu
-    /// reads it again.
+    /// What it lists couldn't be read, and why: [`crate::CouldntLoad::dense`], with nothing to try
+    /// again (use [`MenuItem::retry`] where the menu can read it again).
     Failed(SharedString),
+    /// What it lists couldn't be read, and why, with Try Again: it reads it again in place, the menu
+    /// staying open (its caller shows Loading, then what it found).
+    Retry(SharedString, Handler),
+}
+
+impl MenuItem {
+    /// [`MenuItem::Retry`]: `words` and a Try Again that runs `again`.
+    pub fn retry(words: impl Into<SharedString>, again: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        MenuItem::Retry(words.into(), Rc::new(again))
+    }
 }
 
 pub struct MenuEntry {
@@ -265,6 +274,12 @@ impl Menu {
         self
     }
 
+    /// What it lists couldn't be read, and why, with a Try Again that reads it again.
+    pub fn failed_retry(mut self, words: impl Into<SharedString>, again: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.items.push(MenuItem::retry(words, again));
+        self
+    }
+
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = width;
         self
@@ -423,6 +438,14 @@ impl Render for Menu {
                 MenuItem::Loading(words) => crate::LoadingLabel::new(("menu-loading", ix), words.clone()).dense().into_any_element(),
                 MenuItem::Empty(words) => crate::Empty::new(("menu-empty", ix), words.clone()).selector(format!("menu-empty-{words}")).dense().into_any_element(),
                 MenuItem::Failed(words) => crate::CouldntLoad::new(("menu-failed", ix), words.clone()).selector(format!("menu-failed-{words}")).dense().into_any_element(),
+                MenuItem::Retry(words, again) => {
+                    let again = again.clone();
+                    crate::CouldntLoad::new(("menu-failed", ix), words.clone())
+                        .selector(format!("menu-failed-{words}"))
+                        .dense()
+                        .on_retry(move |_, window, cx| again(window, cx))
+                        .into_any_element()
+                }
                 MenuItem::Header(label) => div()
                     .debug_selector({ let selector = format!("menu-header-{label}"); move || selector })
                     .px(space::S2)
@@ -540,12 +563,7 @@ impl Render for Menu {
             .flex()
             .flex_col()
             .w(self.width)
-            .p(MENU_PADDING)
-            .rounded(radius::POPOVER)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(theme.elevated_shadow())
+            .popover_inset(crate::popover::Inset::Menu, cx)
             // A long one (every time zone) scrolls inside itself, never off the window.
             .max_h(px(MOST_HEIGHT))
             .overflow_y_scroll()
@@ -945,16 +963,7 @@ pub fn hover_card_frame(content: impl IntoElement, cx: &App) -> impl IntoElement
 /// A card over the window (a hover card, a ring's card), raised. What holds it takes the pointer's
 /// clicks (`occlude`), so what's under it isn't reached.
 pub fn card_frame(content: impl IntoElement, cx: &App) -> gpui::Div {
-    let theme = cx.theme();
-    div()
-        .w(px(280.))
-        .p(space::S4)
-        .rounded(radius::CARD)
-        .bg(theme.colors.elevated)
-        .border_1()
-        .border_color(theme.colors.border)
-        .shadow(theme.elevated_shadow())
-        .child(content)
+    crate::popover::card(cx).child(content)
 }
 
 type HoverViewBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
