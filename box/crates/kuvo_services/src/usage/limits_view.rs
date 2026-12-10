@@ -945,21 +945,16 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
     });
     let updated = (newest > 0 && as_of.is_none()).then(|| updated_words(newest));
     let base = base_title(row);
-    let name = [
-        entry.account.label.as_deref(),
-        entry.facts.plan.as_deref(),
-        entry.account.login.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .map(str::trim)
-    .find(|name| !name.is_empty())
-    .map(str::to_owned)
-    .unwrap_or_else(|| format!("{base} {number}"));
-    let title = if siblings > 1 {
-        format!("{base} · {name}")
+    let (title, name) = if entry.account.account.is_some() {
+        let title = row["title"].as_str().map(str::to_owned).unwrap_or_else(|| entry.display_name(now));
+        let name = title.split_once(" · ").map(|(_, name)| name).unwrap_or(&title).to_owned();
+        (title, name)
     } else {
-        entry.account.title()
+        let name = [entry.account.label.as_deref(), entry.facts.plan.as_deref(), entry.account.login.as_deref()]
+            .into_iter().flatten().map(str::trim).find(|name| !name.is_empty())
+            .map(str::to_owned).unwrap_or_else(|| format!("{base} {number}"));
+        let title = if siblings > 1 { format!("{base} · {name}") } else { entry.account.title() };
+        (title, name)
     };
     let problem = entry.facts.problem.as_ref();
     let note = if let Some(problem) = problem.filter(|p| p.unknown) {
@@ -1064,6 +1059,9 @@ pub(super) fn named(rows: &mut [Value]) {
     let mut names = rows
         .iter()
         .map(|row| {
+            if row["agent"].is_string() {
+                return row["title"].as_str().unwrap_or_default().to_owned();
+            }
             let base = base_title(row);
             row["label"]
                 .as_str()
@@ -1122,6 +1120,14 @@ pub(super) fn named(rows: &mut [Value]) {
                 .join(", ");
             if !other.is_empty() {
                 *name = format!("{name} · {other}");
+            }
+        }
+    }
+    let same = clashes(&names);
+    for (row, name) in rows.iter().zip(&mut names) {
+        if row["agent"].is_string() && same.contains(name) {
+            if let Some(id) = row["id"].as_str() {
+                *name = format!("{name} · {id}");
             }
         }
     }
@@ -1288,21 +1294,12 @@ pub(super) fn merged_facts(members: &[Member]) -> crate::usage::plan_facts::Fact
     order.sort_by_key(|m| std::cmp::Reverse(newest(m)));
     // A failed attempt updates checked, but did not read the plan.
     // Claude keeps its last confirmed observation independently.
-    let plan = if members.first().is_some_and(|m| m.entry.account.service == Provider::Claude) {
-        order.iter()
-            .filter(|m| m.entry.facts.plan.is_some())
-            .max_by_key(|m| {
-                let facts = &m.entry.facts;
-                (facts.plan_read.or(facts.values_read).or_else(|| facts.problem.is_none().then_some(facts.checked).flatten())
-                    .or(facts.window_set_read),
-                 facts.problem.is_none())
-            })
-            .and_then(|m| m.entry.facts.plan.clone())
-    } else {
-        order.iter().filter(|m| m.entry.facts.problem.is_none())
-            .find_map(|m| m.entry.facts.plan.clone())
-            .or_else(|| order.iter().find_map(|m| m.entry.facts.plan.clone()))
-    };
+    let plan_at = |facts: &Facts| facts.plan_read.or_else(||
+        facts.problem.is_none().then_some(facts.checked).flatten());
+    let plan_source = order.iter().filter(|m| m.entry.facts.plan.is_some())
+        .max_by_key(|m| plan_at(&m.entry.facts));
+    let plan = plan_source.and_then(|m| m.entry.facts.plan.clone());
+    let plan_read = plan_source.and_then(|m| plan_at(&m.entry.facts));
     let balance = order
         .iter()
         .filter(|m| m.entry.facts.balance.is_some())
@@ -1373,7 +1370,7 @@ pub(super) fn merged_facts(members: &[Member]) -> crate::usage::plan_facts::Fact
         });
     Facts {
         plan,
-        plan_read: members.iter().filter_map(|m| m.entry.facts.plan_read).max(),
+        plan_read,
         window_set_read: members.iter().filter_map(|m| m.entry.facts.window_set_read).max(),
         go_entitlement,
         no_allowance: order.iter().find_map(|m| m.entry.facts.no_allowance),

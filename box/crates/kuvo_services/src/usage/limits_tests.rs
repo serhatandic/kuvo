@@ -32,6 +32,47 @@ mod notice_and_peer_tests {
             notice_card: None,
         }
     }
+    #[tokio::test]
+    async fn two_logins_with_the_same_plan_keep_distinct_names_when_one_changes_plan() {
+        use crate::usage::plan_facts::Facts;
+        let home = tempfile::tempdir().unwrap();
+        let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+            .await.unwrap().start(None).unwrap();
+        let service = Service::new(home.path().to_owned(),
+            settings::Service::new(home.path().to_owned(), setup.handle()),
+            Default::default(), "Studio".into(), "studio".into());
+        let mut one = account();
+        one.login = Some("one@example.test".into());
+        let mut two = account();
+        two.provider = "claude-code@second".into();
+        two.account = Some("second".into());
+        two.identity = Some("0123456789abcdef".into());
+        two.login = Some("two@example.test".into());
+        let observe = |account: Account, plan: &str, at| service.observe_facts(
+            account, vec![Window { source: Source::Usage, ..weekly(at, 0.2) }],
+            Some(Facts { plan: Some(plan.into()), checked: Some(at), ..Default::default() }), at
+        ).unwrap();
+        let names = |at| service.answer(at)["data"]["rows"].as_array().unwrap().iter()
+            .map(|r| r["card"]["title"].as_str().unwrap().to_owned()).collect::<BTreeSet<_>>();
+        observe(one.clone(), "Max", START);
+        observe(two, "Max", START);
+        assert_eq!(names(START), BTreeSet::from([
+            "Claude Code · Max · one@example.test".into(), "Claude Code · Max · two@example.test".into()
+        ]));
+        observe(one.clone(), "Ultra", START + MIN);
+        assert_eq!(names(START + MIN), BTreeSet::from([
+            "Claude Code · Ultra · one@example.test".into(), "Claude Code · Max · two@example.test".into()
+        ]));
+        observe(one.clone(), "Pro", START + 2 * MIN);
+        assert!(names(START + 2 * MIN).contains("Claude Code · Pro · one@example.test"));
+        service.observe_facts(one, vec![], Some(Facts {
+            checked: Some(START + 3 * MIN),
+            problem: Some(crate::usage::plan_facts::Problem::changed("Claude")),
+            ..Default::default()
+        }), START + 3 * MIN).unwrap();
+        assert!(names(START + 3 * MIN).contains("Claude Code · Plan not checked · one@example.test"));
+    }
+
     #[test]
     fn limit_reset_needs_new_relevant_accepted_readings_or_an_exhausted_windows_reset() {
         let stopped = START + MIN;
@@ -482,8 +523,8 @@ mod notice_and_peer_tests {
         let answer = service.answer(at);
         let rows = answer["data"]["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 1, "{answer}");
-        assert_eq!(rows[0]["title"], "Codex", "{answer}");
-        assert_eq!(answer["data"]["rail"][0]["title"], "Codex", "{answer}");
+        assert_eq!(rows[0]["title"], "Codex · Plan not checked · Terminal account", "{answer}");
+        assert_eq!(answer["data"]["rail"][0]["title"], "Codex · Plan not checked · Terminal account", "{answer}");
     }
     #[test]
     fn a_newer_direct_snapshot_within_the_same_window_wins_even_when_usage_falls() {
@@ -685,7 +726,7 @@ mod notice_and_peer_tests {
         }), later).unwrap();
         let stale = a.answer(later);
         assert_eq!(stale["data"]["rows"][0]["windows"].as_array().unwrap().len(), 1);
-        assert_eq!(stale["data"]["rows"][0]["plan"], "Max 5x");
+        assert!(stale["data"]["rows"][0]["plan"].is_null());
     }
 
     /// Two Claude accounts: this computer's own, and one signed in only on mini-local.
@@ -760,7 +801,7 @@ mod notice_and_peer_tests {
             .iter()
             .map(|row| row["card"]["name"].as_str().unwrap())
             .collect::<BTreeSet<_>>();
-        assert_eq!(names, BTreeSet::from(["Claude 1", "Claude 2"]));
+        assert_eq!(names, BTreeSet::from(["Plan not checked · Terminal account", "Plan not checked · Terminal account · mini-local"]));
         let remote = rows
             .iter()
             .find(|row| row["provider"] == "claude-code@dc31da4f")

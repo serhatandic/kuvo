@@ -61,13 +61,9 @@ impl ModelAccount {
         self.installed && self.signed_in && !self.removed
     }
 
-    /// Its agent's name ("Claude Code"), as its own account names it.
-    fn agent_name<'a>(&'a self, catalog: &'a AgentCatalog) -> &'a str {
-        catalog
-            .accounts
-            .iter()
-            .find(|candidate| candidate.kind == self.kind && candidate.id == "default")
-            .map_or(self.name.as_str(), |own| own.name.as_str())
+    /// The installed agent's name, not its default account's plan or login.
+    fn agent_name(&self, _catalog: &AgentCatalog) -> &str {
+        self.name.split(" · ").next().unwrap_or(&self.name)
     }
 }
 
@@ -294,16 +290,8 @@ impl AgentCatalog {
         let Some(account) = self.account(id) else {
             return json!({"id": id, "name": id});
         };
-        let default = self
-            .accounts
-            .iter()
-            .find(|candidate| candidate.kind == account.kind && candidate.id == "default");
-        let agent_name = default.map_or(account.name.as_str(), |default| default.name.as_str());
-        let name = account
-            .label
-            .as_deref()
-            .or(account.signed_in_as.as_deref())
-            .unwrap_or(&account.name);
+        let agent_name = account.agent_name(self);
+        let name = account.name.as_str();
         let mut provider = json!({
             "id": id, "name": account.name,
             "account": OfferedAccount { agent: &account.kind, id: &account.id, agent_name, name, plan: account.plan.as_deref() },

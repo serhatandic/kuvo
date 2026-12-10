@@ -205,6 +205,8 @@ async fn agent_account_routes_keep_the_models_and_signup_on_their_own_account() 
     let signed_in = source.catalog(false).await.unwrap();
     assert_eq!(signed_in.accounts.len(), 2);
     assert_eq!(signed_in.accounts[1].label.as_deref(), Some("Office"));
+    assert_eq!(signed_in.accounts[0].name, "Codex · Plan not checked · Fixture");
+    assert_eq!(signed_in.accounts[1].name, "Codex · Plan not checked · Fixture · Office");
     assert_eq!(signed_in.models[0].provider, "codex-cli");
     assert_eq!(signed_in.models[1].provider, provider);
     assert_eq!(signed_in.models[1].aliases, ["latest"]);

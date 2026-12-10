@@ -161,6 +161,21 @@ impl std::fmt::Display for Provider {
     }
 }
 
+/// One name for a sign-in: maker, current plan (when confirmed), and who.
+pub fn display_account(base: &str, plan: Option<&str>, who: Option<&str>, label: Option<&str>, slot: &str) -> String {
+    let present = |s: Option<&str>| s.is_some_and(|s| !s.trim().is_empty());
+    let method = who.filter(|who| who.ends_with("API key"));
+    let mut parts = vec![base.to_owned(), plan.filter(|p| !p.trim().is_empty())
+        .or(method).unwrap_or("Plan not checked").to_owned()];
+    for part in [who, label].into_iter().flatten().map(str::trim).filter(|s| !s.is_empty()) {
+        if !parts.iter().any(|p| p == part) { parts.push(part.to_owned()); }
+    }
+    if (!present(who) || method.is_some()) && !present(label) {
+        parts.push(if slot == "default" { "Terminal account".into() } else { format!("Account {slot}") });
+    }
+    parts.join(" · ")
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct Account {
     pub kind: AgentKind,
@@ -177,6 +192,24 @@ pub struct Account {
 }
 
 impl Account {
+    pub fn display_name(&self, status: Option<&crate::account_check::AccountStatus>) -> String {
+        let base = self.kind.display_name();
+        if self.kind == AgentKind::OpenCode {
+            return base.into();
+        }
+        if status.is_some_and(|s| !s.signed_in && !s.unchecked) {
+            return if self.id == "default" { base.to_owned() } else {
+                format!("{base} · {}", self.label.as_deref().unwrap_or(&self.id))
+            };
+        }
+        let who = status.filter(|s| s.signed_in && !s.unchecked)
+            .and_then(|s| s.label.as_deref())
+            // Older adapter labels combine a login with its locally cached plan.
+            .map(|s| s.split(" · ").next().unwrap_or(s))
+            .filter(|s| !matches!(*s, "Claude plan" | "ChatGPT" | "Claude Code" | "Cursor account" | "Google account" | "grok.com") && !s.starts_with("ChatGPT "));
+        display_account(base, None, who, self.label.as_deref(), &self.id)
+    }
+
     pub fn provider(&self) -> Provider {
         Provider {
             kind: self.kind,

@@ -413,6 +413,20 @@ impl Service {
             let key = first["key"].as_str().unwrap_or_default();
             let name = first["name"].as_str().unwrap_or_default();
             let (_, mut row) = project(&group.entry, key, name, now);
+            // A peer's failed or incomplete check doesn't make its old
+            // plan fresh, nor invalidate a different holder's current answer.
+            let current_plan = group.members.iter()
+                .filter(|m| m.entry.plan_at() == group.entry.plan_at())
+                .find_map(|m| m.entry.current_plan(now));
+            if let Some(plan) = current_plan {
+                row["currentPlan"] = json!(plan);
+                row["plan"] = json!(plan);
+            } else {
+                let row = row.as_object_mut().expect("row");
+                row.shift_remove("currentPlan");
+                if group.entry.account.account.is_some() { row.shift_remove("plan"); }
+            }
+            row["title"] = json!(group.entry.display_name_with_plan(current_plan));
             row["boxes"] = json!(group.boxes);
             if group.boxes.iter().all(|b| b["away"] == true) {
                 row["away"] = json!(true);
@@ -502,6 +516,22 @@ impl Service {
             row_entries.push(group.entry);
         }
         view::named(&mut rows);
+        // Local account metadata uses the same merged plan as its setup-wide row.
+        for local in &mut accounts {
+            if let Some(row) = rows.iter().find(|row| row["boxes"].as_array().is_some_and(|boxes|
+                boxes.iter().any(|b| b["here"] == true && b["provider"] == local["provider"]))) {
+                local["title"] = row["title"].clone();
+                if let Some(plan) = row.get("currentPlan") {
+                    local["currentPlan"] = plan.clone();
+                    local["plan"] = plan.clone();
+                } else {
+                    let native = local["agent"].is_string();
+                    let local = local.as_object_mut().expect("account");
+                    local.shift_remove("currentPlan");
+                    if native { local.shift_remove("plan"); }
+                }
+            }
+        }
         let mut siblings = BTreeMap::<String, usize>::new();
         for row in &rows {
             // A second signed-in Codex account still makes the first one's
@@ -523,6 +553,10 @@ impl Service {
         for ((row, entry), number) in rows.iter_mut().zip(&row_entries).zip(numbers) {
             let count = siblings.get(view::rail_key(row)).copied().unwrap_or(1);
             row["card"] = view::card(entry, row, now, count, number);
+            row["usage"]["title"] = row["title"].clone();
+            for notice in notices.iter_mut().filter(|n| row["id"].as_str() == Some(&n.row)) {
+                notice.account_name = row["title"].as_str().unwrap_or_default().to_owned();
+            }
         }
         notices.retain(|notice| {
             rows.iter()
@@ -795,7 +829,7 @@ pub(super) fn ring_spans<'a>(
 }
 pub(super) fn project(entry: &Entry, key: &str, name: &str, now: u64) -> (Value, Value) {
     let acc = &entry.account;
-    let title = acc.title();
+    let title = entry.display_name(now);
     let ordered = ordered_trails(entry)
         .into_iter()
         .filter(|t| !entry.no_allowance() && !t.current.aged_out(now))
@@ -807,6 +841,11 @@ pub(super) fn project(entry: &Entry, key: &str, name: &str, now: u64) -> (Value,
         facts.shift_remove("goEntitlement");
         facts.shift_remove("consecutiveFailures");
         local.as_object_mut().expect("account").extend(facts);
+    }
+    if let Some(plan) = entry.current_plan(now) {
+        local["currentPlan"] = json!(plan);
+    } else if acc.account.is_some() {
+        local.as_object_mut().expect("account").shift_remove("plan");
     }
     if acc.service == Provider::Opencode
         && entry

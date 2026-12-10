@@ -281,6 +281,11 @@ impl Service {
         {
             account.identity = old.account.identity.clone();
         }
+        if account.login.is_none()
+            && let Some(old) = old.filter(|old| old.account.sign_in == account.sign_in && old.account.identity == account.identity)
+        {
+            account.login = old.account.login.clone();
+        }
         let sibling = state
             .entries
             .values()
@@ -494,14 +499,12 @@ impl Service {
                         facts.values_read = entry.facts.meter_read();
                     }
                 }
-                if entry.account.service == Provider::Claude {
-                    facts.plan_read = if facts.plan.is_some() {
-                        facts.checked
-                    } else {
-                        entry.facts.plan_read.or(entry.facts.meter_read())
-                    };
-                }
-                if facts.plan.is_none() && !entry.no_allowance() {
+                facts.plan_read = if facts.plan.is_some() {
+                    facts.checked
+                } else {
+                    entry.facts.plan_read.or(entry.facts.meter_read())
+                };
+                if facts.plan.is_none() && !entry.no_allowance() && facts.partial {
                     facts.plan = entry.facts.plan.clone();
                 }
                 // (Which models a group counts, as last said, where this reading couldn't say.)

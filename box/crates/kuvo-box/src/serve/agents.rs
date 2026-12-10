@@ -218,26 +218,6 @@ pub(super) struct Models {
     pub standalone: Option<kuvo_services::usage::standalone::Readers>,
 }
 
-impl Models {
-    /// Each coding agent's account's plan, by provider, as its usage was last read here.
-    fn plans(&self) -> HashMap<String, String> {
-        let Some(limits) = &self.limits else {
-            return HashMap::new();
-        };
-        let answer = limits.answer(kuvo_services::usage::limits::now());
-        answer["data"]["accounts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|account| {
-                let plan = account["plan"].as_str()?.trim();
-                let provider = account["provider"].as_str()?;
-                (!plan.is_empty()).then(|| (provider.to_owned(), plan.to_owned()))
-            })
-            .collect()
-    }
-}
-
 impl AgentModelSource for Models {
     fn plan_limit_reset(&self, provider: &str, model: &str, stopped_at: u64, model_scoped: bool) -> Option<u64> {
         self.limits.as_ref()?.plan_limit_reset(provider, model, stopped_at, model_scoped)
@@ -278,7 +258,6 @@ impl AgentModelSource for Models {
             // (OpenCode's models are the picker's as OpenCode lists them; it's an agent here only
             // where it never ran, with the one it picks itself.)
             let rows = roster.catalog(refresh).await.into_iter();
-            let mut plans = self.plans();
             let removed = self.agents.removed().clone();
             let listed = |row: &kuvo_agents::catalog::CatalogEntry| {
                 row.account.kind.in_accounts()
@@ -296,23 +275,21 @@ impl AgentModelSource for Models {
                 if row.unavailable || status.is_none() {
                     catalog.unavailable.push(provider.clone());
                 }
-                let program = row.account.kind.display_name();
-                let name = if row.account.id == "default" {
-                    program.to_owned()
-                } else {
-                    format!(
-                        "{program} · {}",
-                        row.account.label.as_deref().unwrap_or("Another account")
-                    )
-                };
+                let named = if let (Some(limits), Some(status), Some(entry)) =
+                    (&self.limits, status, roster.find(&row.account.provider()))
+                    && let Some(mark) = entry.display_mark(status).await
+                {
+                    limits.account_display(&provider, Some(&mark))
+                } else { None };
+                let (name, plan) = named.unwrap_or_else(|| (row.account.display_name(status), None));
                 catalog.accounts.push(ModelAccount {
                     provider: provider.clone(),
                     kind: row.account.kind.name().into(),
                     id: row.account.id,
-                    name,
+                    name: name.clone(),
                     label: row.account.label,
-                    signed_in_as: status.and_then(|status| status.label.clone()),
-                    plan: plans.remove(&provider),
+                    signed_in_as: status.filter(|status| status.signed_in && !status.unchecked).map(|_| name),
+                    plan,
                     installed: status.is_some_and(|status| status.installed),
                     signed_in: status.is_some_and(|status| status.signed_in),
                     complete: row.models.as_ref().is_some_and(|models| models.complete),
@@ -346,6 +323,15 @@ impl AgentModelSource for Models {
                                 .collect(),
                         }
                     }));
+            }
+            let mut counts = HashMap::new();
+            for account in &catalog.accounts {
+                *counts.entry(account.name.clone()).or_insert(0usize) += 1;
+            }
+            for account in &mut catalog.accounts {
+                if counts[&account.name] > 1 {
+                    account.name.push_str(&format!(" · {}", account.id));
+                }
             }
             Ok(catalog)
         })

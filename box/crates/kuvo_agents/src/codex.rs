@@ -381,7 +381,7 @@ impl Agent for Codex {
             let main = value["rateLimitsByLimitId"]
                 .get("codex")
                 .unwrap_or(&value["rateLimits"]);
-            direct.plan = main["planType"].as_str().map(account::plan_name);
+            direct.plan = main["planType"].as_str().filter(|p| !p.is_empty() && *p != "unknown").map(account::plan_name);
             if main["credits"]["hasCredits"] == true {
                 let balance = &main["credits"]["balance"];
                 direct.credits = balance

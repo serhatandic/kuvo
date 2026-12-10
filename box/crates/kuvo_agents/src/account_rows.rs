@@ -141,17 +141,10 @@ pub fn facts(kind: AgentKind, own: bool) -> Facts {
     }
 }
 
-/// An account's last label, when a later check has no label.
-#[derive(Clone, Default)]
-struct Seen {
-    label: Option<String>,
-}
-
 /// How a row's account read: as its agent said, or why it couldn't.
 struct Account {
     installed: bool,
     signed_in: bool,
-    label: Option<String>,
     what: bool,
     message: Option<String>,
     ended: bool,
@@ -164,7 +157,6 @@ impl From<Result<AccountStatus, CheckFailure>> for Account {
             Ok(status) => Self {
                 installed: status.installed,
                 signed_in: status.signed_in,
-                label: status.label,
                 what: status.label_describes_method,
                 message: status.message,
                 ended: status.ended,
@@ -174,7 +166,6 @@ impl From<Result<AccountStatus, CheckFailure>> for Account {
             Err(CheckFailure::Failed(message)) => Self {
                 installed: true,
                 signed_in: false,
-                label: None,
                 what: false,
                 message: Some(message),
                 ended: false,
@@ -183,7 +174,6 @@ impl From<Result<AccountStatus, CheckFailure>> for Account {
             Err(CheckFailure::TimedOut) => Self {
                 installed: true,
                 signed_in: false,
-                label: None,
                 what: false,
                 message: None,
                 ended: false,
@@ -207,6 +197,36 @@ fn without_nones(mut value: Value) -> Value {
     value
 }
 
+/// When two local slots hold the same account and have the same label,
+/// keep the sign-in slot distinguishable in the account list.
+fn distinguish_rows(mut rows: Vec<Value>) -> Vec<Value> {
+    let mut counts = HashMap::new();
+    for row in &rows {
+        if let Some(name) = row["metadata"]["accountName"].as_str() {
+            *counts.entry(name.to_owned()).or_insert(0usize) += 1;
+        }
+    }
+    for row in &mut rows {
+        let Some(name) = row["metadata"]["accountName"].as_str() else { continue };
+        if counts.get(name).copied().unwrap_or_default() < 2 { continue; }
+        let slot = row["metadata"]["accountID"].as_str().unwrap_or_default();
+        let name = format!("{name} · {slot}");
+        row["metadata"]["accountName"] = json!(name);
+        if row["metadata"]["account"].is_string() {
+            row["metadata"]["account"] = json!(name);
+        }
+        if let Some(connections) = row["connections"].as_array_mut() {
+            for connection in connections {
+                connection["label"] = json!(name);
+                if connection["status"]["message"] != "Couldn't check the sign-in just now" {
+                    connection["status"]["message"] = json!(name);
+                }
+            }
+        }
+    }
+    rows
+}
+
 fn lock<T>(plain: &Plain<T>) -> std::sync::MutexGuard<'_, T> {
     plain.lock().unwrap_or_else(|error| error.into_inner())
 }
@@ -223,7 +243,7 @@ struct Inner {
     // Automatic attempts are at most once per observed version per day (including failures).
     automatic_attempts: Plain<HashMap<String, (String, std::time::Instant)>>,
     opencode_staged: Plain<Option<FileStamp>>,
-    seen: Plain<HashMap<String, Seen>>,
+    plan_names: std::sync::OnceLock<Arc<dyn Fn(&str, &str) -> Option<(String, Option<String>)> + Send + Sync>>,
 }
 
 #[derive(Clone)]
@@ -283,7 +303,7 @@ impl AccountRows {
             deferred: Plain::default(),
             automatic_attempts: Plain::default(),
             opencode_staged: Plain::default(),
-            seen: Plain::default(),
+            plan_names: Default::default(),
         }));
         let _ = cell.set(Arc::downgrade(&rows.0));
         let migrated = rows.0.notices.computer_opencode();
@@ -292,6 +312,21 @@ impl AccountRows {
         }
         rows.check_programs();
         rows
+    }
+
+    pub fn use_plan_names(&self, names: impl Fn(&str, &str) -> Option<(String, Option<String>)> + Send + Sync + 'static) {
+        let _ = self.0.plan_names.set(Arc::new(names));
+    }
+
+    async fn account_name(&self, entry: &Entry, status: Option<&AccountStatus>) -> (String, Option<String>) {
+        if let Some(status) = status
+            && let Some(mark) = entry.display_mark(status).await
+            && let Some(names) = self.0.plan_names.get()
+            && let Some(name) = names(&entry.account.provider().to_string(), &mark)
+        {
+            return name;
+        }
+        (entry.account.display_name(status), None)
     }
 
     /// What the agents tell their clients.
@@ -527,7 +562,7 @@ impl AccountRows {
         // (A removed agent is one row, its own, to add back: accounts you added wait with it.)
         let removed = self.0.agents.removed();
         let listed = roster.all().iter().filter(|entry| entry.account.id == "default" || !removed.has(entry.account.kind));
-        futures_util::future::join_all(listed.map(|entry| self.row(entry, fresh, false))).await
+        distinguish_rows(futures_util::future::join_all(listed.map(|entry| self.row(entry, fresh, false))).await)
     }
 
     /// Settings reads ordinary account facts while program maintenance fills in later.
@@ -535,7 +570,7 @@ impl AccountRows {
         let roster = self.0.agents.roster();
         let removed = self.0.agents.removed();
         let listed = roster.all().iter().filter(|entry| entry.account.id == "default" || !removed.has(entry.account.kind));
-        futures_util::future::join_all(listed.map(|entry| self.row(entry, false, true))).await
+        distinguish_rows(futures_util::future::join_all(listed.map(|entry| self.row(entry, false, true))).await)
     }
 
     fn maintained_later(&self, entry: &Entry) -> Option<Maintenance> {
@@ -563,10 +598,11 @@ impl AccountRows {
             let kind = entry.account.kind;
             let status = entry.known_status().await;
             let facts = facts(kind, entry.account.id == "default");
+            let (name, plan) = self.account_name(entry, status.as_ref()).await;
             let connections = if kind != AgentKind::OpenCode
                 && status.as_ref().is_some_and(|status| status.signed_in)
             {
-                vec![json!({"type":"agent", "method":"oauth", "status":{"status":"connected","message":"Signed in"}})]
+                vec![json!({"type":"agent", "method":"oauth", "label":name, "status":{"status":"connected","message":name}})]
             } else {
                 Vec::new()
             };
@@ -578,6 +614,8 @@ impl AccountRows {
                 "metadata": without_nones(json!({
                     "source":"agent", "agent":kind.name(),
                     "accountID":entry.account.id,
+                    "accountName":name,
+                    "plan":plan,
                     "programOnly":kind == AgentKind::OpenCode,
                     "installed":if kind == AgentKind::OpenCode {
                         Some(entry.agent.program().is_some())
@@ -589,7 +627,7 @@ impl AccountRows {
                 }))
             }));
         }
-        rows
+        distinguish_rows(rows)
     }
 
     /// One account's row, asked anew.
@@ -613,6 +651,7 @@ impl AccountRows {
         }, async {
             if removed { None } else if defer_versions { self.maintained_later(entry) } else { self.maintained_soon(entry, fresh).await }
         });
+        let (name, plan) = self.account_name(entry, account.as_ref().ok()).await;
         let mut account = Account::from(account);
         let kind = entry.account.kind;
         let provider = entry.account.provider().to_string();
@@ -627,20 +666,7 @@ impl AccountRows {
                     "Some old OpenCode sign-ins were kept safely. Sign in again where needed.".into()));
             account.unchecked = account.installed && maintained.is_none() && !defer_versions;
         }
-        // Who's signed in, as last said (one not said yet, or not now, is no other account).
-        let label = {
-            let mut seen = lock(&self.0.seen);
-            let before = seen.get(&provider);
-            let label = account
-                .signed_in
-                .then(|| account.label.clone().or_else(|| before?.label.clone()))
-                .flatten();
-            let now = Seen {
-                label: label.clone(),
-            };
-            seen.insert(provider.clone(), now);
-            label
-        };
+        let label = account.signed_in.then(|| name.clone());
         let program = kind.name();
         let updates = own && facts.program;
         let outdated = own && maintained.as_ref().is_some_and(Maintenance::needs_update);
@@ -650,10 +676,10 @@ impl AccountRows {
             .is_some();
         let lists_every_model = !facts.lists_when_listed || if defer_versions { tokio::time::timeout(Duration::from_millis(50), entry.lists_every_model()).await.unwrap_or(false) } else { entry.lists_every_model().await };
         let connections = if account.signed_in && kind != AgentKind::OpenCode {
-            let message = match (&label, account.unchecked) {
-                (Some(label), _) => format!("Signed in as {label}"),
-                (None, true) => "Couldn't check the sign-in just now".into(),
-                (None, false) => "Signed in".into(),
+            let message = if account.unchecked {
+                "Couldn't check the sign-in just now".into()
+            } else {
+                name.clone()
             };
             let mut connection = json!({ "type": "agent", "label": label, "method": "oauth", "status": { "status": "connected", "message": message } });
             if account.what && label.is_some() {
@@ -679,6 +705,8 @@ impl AccountRows {
                 "programOnly": (kind == AgentKind::OpenCode).then_some(true),
                 "accountID": entry.account.id,
                 "accountLabel": entry.account.label,
+                "accountName": name,
+                "plan": plan,
                 "installed": account.installed,
                 "message": account.message,
                 "signInEnded": account.ended,

@@ -361,6 +361,15 @@ impl Entry {
             .await
     }
 
+    /// A local fingerprint matching the usage reader's admitted sign-in.
+    pub async fn display_mark(&self, status: &AccountStatus) -> Option<String> {
+        if !status.signed_in || status.unchecked { return None; }
+        match self.account.kind {
+            AgentKind::Claude | AgentKind::Codex => self.agent.plan_sign_in().await.map(|s| s.mark),
+            _ => status.identity.clone(),
+        }
+    }
+
     pub async fn known_status(&self) -> Option<AccountStatus> {
         self.known.current().await
     }
