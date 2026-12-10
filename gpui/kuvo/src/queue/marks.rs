@@ -5,7 +5,7 @@
 
 use gpui::{AnyElement, App, IntoElement, ParentElement, Pixels, Styled, div, px};
 use kuvo_box::areas::Look;
-use kuvo_ui::{ActiveTheme, Icon, IconName, StyledType, TypeSize, theme::radius, theme::space};
+use kuvo_ui::{ActiveTheme, Icon, IconName, theme::radius};
 
 use crate::areas::{bot_face, look_tint};
 
@@ -72,24 +72,8 @@ pub(crate) fn no_label_dot(cx: &App) -> AnyElement {
 }
 
 /// A label as an item wears it: its dot and its name.
-pub(crate) fn label_chip(name: &str, color: &str, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(space::S1_5)
-        .h(px(22.))
-        .max_w(px(140.))
-        .px(space::S2)
-        .rounded(radius::PILL)
-        .border_1()
-        .border_color(c.border)
-        .text_ui(TypeSize::Caption)
-        .text_color(c.text_muted)
-        .child(label_dot(color))
-        .child(div().truncate().child(name.to_owned()))
-        .into_any_element()
+pub(crate) fn label_chip(name: &str, color: &str) -> AnyElement {
+    kuvo_ui::Chip::new(gpui::SharedString::from(format!("label-{name}")), name.to_owned()).pill().quiet().max_w(px(140.)).leading(label_dot(color)).into_any_element()
 }
 
 /// The mark Kuvo has for a coding agent, by the id the box names it by (`claude-code`, `codex-cli`,

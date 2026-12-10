@@ -524,13 +524,23 @@ impl InsightsView {
                             .hover(|d| d.text_color(c.text)).on_click(cx.listener(move |this, _, _, cx| this.back_to(i + 1, cx)))
                             .child(narrow.name.clone()))))
                     .child(chevron())
-                    .child(div().id("insights-narrow-chip").debug_selector(|| "insights-narrow-chip".into())
-                        .flex().items_center().gap(space::S1_5).min_w_0().h(scaled(px(30.))).px(space::S2).rounded(radius::PILL)
-                        .bg(c.element_raised).border_1().border_color(c.border).shadow(cx.theme().card_shadow())
-                        .cursor_pointer().on_click(cx.listener(|this, _, _, cx| { let back = this.narrowing.len() - 1; this.back_to(back, cx) }))
-                        .children(narrow_icon(last, &c))
-                        .child(div().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(last.name.clone()))
-                        .child(div().pl(space::S0_5).flex().items_center().child(Icon::new(IconName::Close).size(IconSize::XSmall).color(c.text_muted))))
+                    .child({
+                        let view = cx.entity().downgrade();
+                        let back = move |cx: &mut App| {
+                            view.update(cx, |this, cx| {
+                                let back = this.narrowing.len() - 1;
+                                this.back_to(back, cx)
+                            }).ok();
+                        };
+                        let back_too = back.clone();
+                        kuvo_ui::Chip::new("insights-narrow-chip", last.name.clone())
+                            .pill()
+                            .strong()
+                            .max_w(px(240.))
+                            .when_some(narrow_icon(last, &c), |chip, icon| chip.leading(icon))
+                            .on_click(move |_, _, cx| back(cx))
+                            .on_remove(move |_, cx| back_too(cx))
+                    })
                     .into_any_element()
             }
         };
@@ -779,7 +789,7 @@ impl InsightsView {
                     .on_click(cx.listener(move |this, _, _, cx| this.narrow_to(narrow.clone(), cx)))
                     .child(div().flex_1().min_w_0().flex().items_center().gap(space::S2)
                         .child(div().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(standout.name.clone()))
-                        .child(reason(&standout.reason, cold, &c)))
+                        .child(reason(&standout.reason, cold)))
                     .child(figures(&measures, TypeSize::Small, true, &c))
             })))
             .into_any_element()
@@ -843,14 +853,9 @@ pub(crate) fn segmented(choices: Vec<(SharedString, SharedString, bool, impl Fn(
         .into_any_element()
 }
 
-fn reason(words: &str, warn: bool, c: &kuvo_ui::theme::Colors) -> AnyElement {
-    let (bg, border, text) = if warn {
-        (c.warning.opacity(0.12), c.warning.opacity(0.22), c.warning_text)
-    } else {
-        (c.element, c.border, c.text_muted)
-    };
-    div().flex_none().px(px(7.)).py(px(1.)).rounded(radius::PILL).bg(bg).border_1().border_color(border)
-        .text_ui(TypeSize::Caption).text_color(text).child(words.to_owned()).into_any_element()
+fn reason(words: &str, warn: bool) -> AnyElement {
+    let chip = kuvo_ui::Chip::new(SharedString::from(format!("insights-reason-{words}")), words.to_owned()).pill().small();
+    if warn { chip.tone(kuvo_ui::ChipTone::Warning) } else { chip.quiet() }.into_any_element()
 }
 
 fn cell(width: f32) -> gpui::Div {

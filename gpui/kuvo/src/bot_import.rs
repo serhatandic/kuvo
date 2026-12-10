@@ -324,26 +324,8 @@ impl AddKeySheet {
         cx.notify();
     }
 
-    fn bot_pill(bot: &SharedBot, cx: &App) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(5.))
-            .pl(px(4.))
-            .pr(px(7.))
-            .py(px(1.))
-            .rounded_full()
-            .bg(c.sunken)
-            .border_1()
-            .border_color(c.border)
-            .text_ui(TypeSize::Caption)
-            .medium()
-            .text_color(c.text)
-            .child(bot_face(&bot.name, bot.look.as_ref(), px(16.)))
-            .child(bot.name.clone())
-            .into_any_element()
+    fn bot_pill(bot: &SharedBot) -> AnyElement {
+        kuvo_ui::Chip::new(SharedString::from(format!("import-bot-{}", bot.name)), bot.name.clone()).pill().strong().leading(bot_face(&bot.name, bot.look.as_ref(), kuvo_ui::AvatarSize::Tiny.pixels())).into_any_element()
     }
 }
 
@@ -373,11 +355,11 @@ impl Render for AddKeySheet {
             let len = self.bots.len();
             for (ix, bot) in self.bots.iter().enumerate() {
                 if ix + 2 == len {
-                    desc = desc.child(Self::bot_pill(bot, cx)).child("and");
+                    desc = desc.child(Self::bot_pill(bot)).child("and");
                 } else if ix + 1 < len {
-                    desc = desc.child(div().flex().items_center().child(Self::bot_pill(bot, cx)).child(","));
+                    desc = desc.child(div().flex().items_center().child(Self::bot_pill(bot)).child(","));
                 } else {
-                    desc = desc.child(Self::bot_pill(bot, cx));
+                    desc = desc.child(Self::bot_pill(bot));
                 }
             }
             desc = desc.child("will be able to read it.");

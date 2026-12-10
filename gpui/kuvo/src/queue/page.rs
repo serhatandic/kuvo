@@ -286,31 +286,33 @@ impl QueueView {
         let fits = if narrow { 1 } else { 2 };
         let mut chips: Vec<AnyElement> = labels.iter().take(fits).map(|label| {
             let selector = format!("item-{id}-label-{}", label.id);
-            div().debug_selector(move || selector).flex_none().child(label_chip(&label.name, &label.color, cx)).into_any_element()
+            div().debug_selector(move || selector).flex_none().child(label_chip(&label.name, &label.color)).into_any_element()
         }).collect();
         if labels.len() > fits {
             let selector = format!("item-{id}-more-labels");
-            chips.push(div().debug_selector(move || selector).flex().flex_none().items_center().h(px(22.)).px(space::S1_5).rounded(radius::PILL)
-                .border_1().border_color(c.border).text_ui(TypeSize::Caption).text_color(c.text_muted).child(format!("+{}", labels.len() - fits)).into_any_element());
+            chips.push(kuvo_ui::Chip::new(SharedString::from(selector), format!("+{}", labels.len() - fits)).pill().quiet().into_any_element());
         }
         // How many of its sub-items are done, as a small pill: first among its labels. Where its
         // sub-items are listed under it, the pill folds them (and opens them again).
         if let Some(subs) = item.sub_items.filter(|subs| subs.all > 0) {
             let selector = format!("item-{id}-sub-items-{}-of-{}", subs.done, subs.all);
-            let pill = div().id(SharedString::from(format!("item-{id}-sub-items"))).debug_selector(move || selector).flex().flex_none().items_center().gap(space::S1).h(px(22.)).px(space::S2).rounded(radius::PILL)
-                .border_1().border_color(c.border).text_ui(TypeSize::Caption).text_color(c.text_muted)
-                .when_some(tree.subs, |d, folded| {
-                    let (fold, fold_selector) = (Act::FoldSubItems(id.clone()), format!("item-{id}-sub-items-{}", if folded { "folded" } else { "open" }));
-                    d.cursor_pointer().hover(|s| s.bg(c.hover))
-                        .tooltip(move |_, cx| Tooltip::new(if folded { "Show Sub-items" } else { "Hide Sub-items" }).build(cx))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.act(fold.clone(), cx);
-                        }))
-                        .child(div().debug_selector(move || fold_selector).child(kuvo_ui::Disclosure::new(!folded).strong()))
-                })
-                .child(kuvo_ui::Meter::new(subs.done as f32 / subs.all as f32).width(px(14.))).child(format!("{}/{}", subs.done, subs.all));
+            let fold = tree.subs.map(|folded| (folded, Act::FoldSubItems(id.clone()), format!("item-{id}-sub-items-{}", if folded { "folded" } else { "open" })));
+            let meter = kuvo_ui::Meter::new(subs.done as f32 / subs.all as f32).width(px(14.));
+            let leading = div().flex().items_center().gap(space::S1)
+                .children(fold.as_ref().map(|(folded, _, fold_selector)| {
+                    let fold_selector = fold_selector.clone();
+                    div().debug_selector(move || fold_selector).child(kuvo_ui::Disclosure::new(!folded).strong())
+                }))
+                .child(meter);
+            let mut chip = kuvo_ui::Chip::new(SharedString::from(selector), format!("{}/{}", subs.done, subs.all)).pill().quiet().leading(leading);
+            if let Some((folded, fold, _)) = fold {
+                chip = chip.tooltip(if folded { "Show Sub-items" } else { "Hide Sub-items" }).on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.act(fold.clone(), cx);
+                }));
+            }
+            // (Its presses are its own: the row under it doesn't start a drag or open.)
+            let pill = div().flex_none().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(chip);
             chips.insert(0, pill.into_any_element());
         }
         let who = item.assignee.as_ref().map(|assignee| {

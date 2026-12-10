@@ -1184,7 +1184,7 @@ impl QueueView {
         let can_set = item.can.set;
         let label_rows = labels.iter().map(|label| {
             let selector = format!("item-label-{}", label.id);
-            div().debug_selector(move || selector).child(label_chip(&label.name, &label.color, cx)).into_any_element()
+            div().debug_selector(move || selector).child(label_chip(&label.name, &label.color)).into_any_element()
         }).collect::<Vec<_>>();
         let add_label = can_set.then(|| {
             let act = Act::Pick { target: target.clone(), field: Field::Labels };

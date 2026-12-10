@@ -758,21 +758,7 @@ impl GroupChatView {
             .child(face)
             .child(div().debug_selector(move || name_selector).flex_none().text_ui(TypeSize::Small).medium().text_color(if matches!(author, Author::Gone) { c.text_muted } else { c.text }).child(name.clone()))
             .children(note.map(|note| div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(note)))
-            .children(kind.map(|(icon, label)| {
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(space::S1)
-                    .px(space::S1_5)
-                    .h(kuvo_ui::theme::scaled(px(18.)))
-                    .rounded(radius::PILL)
-                    .bg(c.element)
-                    .text_ui(TypeSize::Caption)
-                    .text_color(c.text_muted)
-                    .child(Icon::new(icon).size(IconSize::Nav).color(c.icon))
-                    .child(label)
-            }))
+            .children(kind.map(|(icon, label)| kuvo_ui::Chip::new(("said-kind", ix), label).small().pill().quiet().icon(icon)))
             .child(div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(sent_at(said.at_ms(), self.now.unwrap_or(now))));
         // Its face and name open its own conversation, where the box can open it from here.
         if let Some((id, session)) = opens {

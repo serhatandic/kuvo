@@ -197,24 +197,12 @@ pub fn strip<V: 'static>(
             tile(face, Some(open), Some(Box::new(remove)), cx)
         })
         .collect();
-    let c = cx.theme().colors.clone();
     let count = (attached.len() > COUNTED).then(|| {
         div()
-            .debug_selector(|| "attachments-count".into())
             .absolute()
             .top(px(PREVIEW / 2. - 11.))
             .right(px(0.))
-            .h(px(22.))
-            .px(space::S2)
-            .flex()
-            .items_center()
-            .rounded(radius::PILL)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .text_ui(TypeSize::Caption)
-            .text_color(c.text_muted)
-            .child(format!("{} files", attached.len()))
+            .child(kuvo_ui::Chip::new("attachments-count", format!("{} files", attached.len())).pill().quiet())
     });
     Some(
         div()

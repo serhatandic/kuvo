@@ -514,19 +514,7 @@ fn missing_row(file: &ViewModel, cx: &App) -> AnyElement {
                                 .child(subline),
                         ),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .px(space::S2)
-                        .py(px(2.))
-                        .rounded(radius::PILL)
-                        .bg(c.surface)
-                        .border_1()
-                        .border_color(c.border)
-                        .text_ui(TypeSize::Caption)
-                        .text_color(c.text_faint)
-                        .child("Missing"),
-                ),
+                .child(kuvo_ui::Chip::new("shown-file-missing", "Missing").pill().quiet()),
         )
         .when_some(file.caption.as_ref(), |d, caption| {
             d.child(

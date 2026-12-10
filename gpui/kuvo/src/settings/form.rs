@@ -805,19 +805,10 @@ impl Render for FormSheet {
                 .items_center()
                 .gap(space::S2)
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::S1_5)
-                        .pl(space::S1)
-                        .pr(space::S2)
-                        .py(px(2.))
-                        .rounded(radius::PILL)
-                        .border_1()
-                        .border_color(c.border)
-                        .bg(c.sunken)
-                        .children(from.face.map(|face| crate::bot_face::bot_face(&face.bot, &face.look, px(18.))))
-                        .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(from.title)),
+                    kuvo_ui::Chip::new("settings-form-from-who", from.title)
+                        .pill()
+                        .strong()
+                        .when_some(from.face, |chip, face| chip.leading(crate::bot_face::bot_face(&face.bot, &face.look, kuvo_ui::AvatarSize::Tiny.pixels()))),
                 )
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(from.line))
         });

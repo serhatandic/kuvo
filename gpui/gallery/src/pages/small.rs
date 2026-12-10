@@ -1,9 +1,11 @@
-use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Pixels, Styled, Window, canvas, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{
-    ActiveTheme, IconSize, StyledType, TypeSize,
+    ActiveTheme, Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, IconName, IconSize, Meter, PathLine, ScrollFade,
+    StatusDot, StyledType, Tab, TypeSize, UnderlineTabs,
+    bot::{Motion, Shape, State, paint_bot, seed_of},
     row::ListRow,
-    small::{Avatar, Checkbox, Chip, ChipTone, Switch, count_badge, spinner, status_dot},
-    theme::space,
+    small::{Checkbox, Chip, ChipTone, Switch, count_badge, spinner},
+    theme::{radius, space},
 };
 
 use crate::{row_card, Gallery, page as frame, section};
@@ -25,10 +27,14 @@ pub fn page(settings: &Settings, _window: &mut Window, cx: &mut Context<Gallery>
     let toggles = toggles(settings, cx).into_any_element();
     frame(
         "Small pieces",
-        "Switches for settings that apply at once, checkboxes for choices confirmed later, chips, avatars, badges, status lights and a spinner.",
+        "Switches for settings that apply at once, checkboxes for choices confirmed later, and the small marks: chips, status dots, avatars and the frames that hold faces, meters, the disclosure chevron, underline tabs, scroll fades and path lines.",
         vec![
             section("Switches and checkboxes", toggles, cx),
-            section("Chips, avatars, badges and status", pieces(cx), cx),
+            section("Chips and badges", chips(cx), cx),
+            section("Status dots", dots(cx), cx),
+            section("Avatars and faces", avatars(cx), cx),
+            section("Meters, chevrons and spinners", meters(cx), cx),
+            section("Tabs, fades and path lines", tabs(cx), cx),
         ],
         cx,
     )
@@ -95,61 +101,226 @@ fn toggles(settings: &Settings, cx: &mut Context<Gallery>) -> impl IntoElement +
         )
 }
 
-fn pieces(cx: &App) -> impl IntoElement {
+fn label(text: &'static str, cx: &App) -> gpui::Div {
+    div().w(px(120.)).flex_none().text_ui(TypeSize::Caption).text_color(cx.theme().colors.text_faint).child(text)
+}
+
+fn line() -> gpui::Div {
+    div().flex().flex_wrap().items_center().gap(space::S3)
+}
+
+fn lines(children: impl IntoIterator<Item = AnyElement>) -> impl IntoElement {
+    div().flex().flex_col().gap(space::S5).children(children)
+}
+
+fn chips(cx: &App) -> impl IntoElement {
     let c = &cx.theme().colors;
-    let label = |text: &'static str| div().w(px(96.)).flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(text);
-    let line = || div().flex().items_center().gap(space::S3);
-    div()
-        .flex()
-        .flex_col()
-        .gap(space::S5)
-        .child(
-            line()
-                .child(label("Chips"))
-                .child(Chip::new("c-all", "All"))
-                .child(Chip::new("c-mine", "Assigned to me").selected(true))
-                .child(Chip::new("c-det", "Detected").dot().tone(ChipTone::Success))
-                .child(Chip::new("c-wait", "Waiting on you").dot().tone(ChipTone::Warning))
-                .child(Chip::new("c-fail", "Failed").dot().tone(ChipTone::Danger))
-                .child(Chip::new("c-file", "Form.tsx").icon(kuvo_ui::IconName::File).on_remove(|_, _| {})),
-        )
-        .child(
-            line()
-                .child(label("Avatars"))
-                .child(Avatar::new("Mira").size(px(18.)))
-                .child(Avatar::new("Kuvo Foreman").size(px(24.)).status(c.success))
-                .child(Avatar::new("Sam Rivera").size(px(32.)))
-                .child(Avatar::new("Research Bot").size(px(40.)).status(c.warning))
-                .child(Avatar::new("Ops").size(px(40.))),
-        )
-        .child(
-            line()
-                .child(label("Badges"))
-                .child(count_badge(1, cx))
-                .child(count_badge(12, cx))
-                .child(count_badge(76, cx))
-                .child(count_badge(240, cx)),
-        )
-        .child(
-            line()
-                .child(label("Status"))
-                .child(div().flex().items_center().gap(space::S1_5).child(status_dot(c.success)).child(div().text_ui(TypeSize::Small).child("Running")))
-                .child(div().flex().items_center().gap(space::S1_5).child(status_dot(c.warning)).child(div().text_ui(TypeSize::Small).child("Needs you")))
-                .child(div().flex().items_center().gap(space::S1_5).child(status_dot(c.danger)).child(div().text_ui(TypeSize::Small).child("Failed")))
-                .child(div().flex().items_center().gap(space::S1_5).child(status_dot(c.text_faint)).child(div().text_ui(TypeSize::Small).child("Idle"))),
-        )
-        .child(
-            line()
-                .child(label("Spinners"))
-                .child(spinner("sp-nav", IconSize::Nav, c.text_muted))
-                .child(spinner("sp-card", IconSize::Card, c.text_muted))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::S2)
-                        .child(spinner("sp-label", IconSize::Nav, c.accent))
-                        .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Working on it…")),
+    lines([
+        line()
+            .child(label("Tags", cx))
+            .child(Chip::new("c-all", "All"))
+            .child(Chip::new("c-mine", "Assigned to me").selected(true))
+            .child(Chip::new("c-arch", "Archived").selected(true).on_remove(|_, _| {}))
+            .child(Chip::new("c-file", "Form.tsx").icon(IconName::File).on_remove(|_, _| {}))
+            .child(Chip::new("c-key", "release").icon(IconName::Sparkle).tone(ChipTone::Accent))
+            .into_any_element(),
+        line()
+            .child(label("Tones", cx))
+            .child(Chip::new("c-det", "Detected").dot().tone(ChipTone::Success))
+            .child(Chip::new("c-wait", "Waiting on you").dot().tone(ChipTone::Warning))
+            .child(Chip::new("c-fail", "Failed").dot().tone(ChipTone::Danger))
+            .child(Chip::new("c-acc", "New").tone(ChipTone::Accent))
+            .into_any_element(),
+        line()
+            .child(label("Pills", cx))
+            .child(Chip::new("p-label", "Design").pill().quiet().leading(StatusDot::new(c.accent).size(DotSize::Large)))
+            .child(Chip::new("p-more", "+3").pill().quiet())
+            .child(Chip::new("p-subs", "2/5").pill().quiet().leading(Meter::new(0.4).width(px(14.))).on_click(|_, _, _| {}).tooltip("Hide Sub-items"))
+            .child(Chip::new("p-version", "0.8.0-beta.63").pill().quiet().strong())
+            .child(Chip::new("p-limit", "Over the limit").pill().tone(ChipTone::Warning))
+            .child(Chip::new("p-long", "A label long enough to be cut").pill().quiet().max_w(px(140.)))
+            .into_any_element(),
+        line()
+            .child(label("Small", cx))
+            .child(Chip::new("s-kind", "Asked").small().pill().quiet().icon(IconName::Message))
+            .child(Chip::new("s-save", "Save 20%").small().pill().strong().tone(ChipTone::Success))
+            .child(Chip::new("s-new", "New").small())
+            .into_any_element(),
+        line()
+            .child(label("Count badges", cx))
+            .child(count_badge(1, cx))
+            .child(count_badge(12, cx))
+            .child(count_badge(76, cx))
+            .child(count_badge(240, cx))
+            .into_any_element(),
+    ])
+}
+
+fn dots(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let said = |dot: StatusDot, words: &'static str| div().flex().items_center().gap(space::S1_5).child(dot).child(div().text_ui(TypeSize::Small).child(words));
+    let tile = |dot: StatusDot| {
+        div()
+            .relative()
+            .size(px(28.))
+            .rounded(radius::NAV)
+            .bg(c.sunken)
+            .border_1()
+            .border_color(c.border)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(kuvo_ui::Icon::new(IconName::Computer).color(c.icon))
+            .child(div().absolute().top(px(-2.)).right(px(-2.)).child(dot.cut(c.surface, px(2.))))
+    };
+    lines([
+        line()
+            .child(label("Sizes", cx))
+            .child(StatusDot::new(c.accent).size(DotSize::XSmall))
+            .child(StatusDot::new(c.accent).size(DotSize::Small))
+            .child(StatusDot::new(c.accent).size(DotSize::Medium))
+            .child(StatusDot::new(c.accent).size(DotSize::Large))
+            .into_any_element(),
+        line()
+            .child(label("Status", cx))
+            .child(said(StatusDot::new(c.success), "Running"))
+            .child(said(StatusDot::new(c.warning), "Needs you"))
+            .child(said(StatusDot::new(c.danger), "Failed"))
+            .child(said(StatusDot::new(c.text_faint), "Idle"))
+            .into_any_element(),
+        line()
+            .child(label("Forms", cx))
+            .child(said(StatusDot::new(c.text_faint).hollow(), "Off"))
+            .child(said(StatusDot::new(c.success).halo(), "At work"))
+            .child(said(StatusDot::new(c.success).size(DotSize::XSmall).halo(), "At work, small"))
+            .child(tile(StatusDot::new(c.accent)))
+            .child(tile(StatusDot::new(c.warning).size(DotSize::Small)))
+            .into_any_element(),
+    ])
+}
+
+/// A bot's face at rest, as the app draws one: its creature is the app's; the frame is kuvo_ui's.
+fn face(id: &'static str, color: &'static str, shape: &'static str, size: Pixels) -> impl IntoElement {
+    let pose = Motion::settled_in(seed_of(id), "calm", State::Idle).pose(f32::from(size));
+    let shape = Shape::of(shape);
+    canvas(|_, _, _| (), move |bounds, _, window, cx| paint_bot(bounds, shape, color, &pose, &cx.theme().colors.art.bot, window)).size(size)
+}
+
+fn avatars(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let sizes = [AvatarSize::Tiny, AvatarSize::XSmall, AvatarSize::Small, AvatarSize::Title, AvatarSize::Medium, AvatarSize::Large, AvatarSize::XLarge, AvatarSize::Card];
+    lines([
+        line()
+            .child(label("Face sizes", cx))
+            .children(sizes.into_iter().map(|size| AvatarFrame::new(size).child(face("mira", "violet", "round", size.pixels()))))
+            .into_any_element(),
+        line()
+            .child(label("Frames", cx))
+            .child(AvatarFrame::blank(AvatarSize::Medium))
+            .child(AvatarFrame::new(AvatarSize::Large).disc().child(kuvo_ui::Icon::new(IconName::Bot).color(c.icon)))
+            .child(AvatarFrame::new(AvatarSize::XLarge).edge().child(kuvo_ui::Icon::new(IconName::Folder).color(c.icon)))
+            .child(div().flex().children(["mira", "ops", "sam"].into_iter().enumerate().map(|(ix, id)| {
+                div().when(ix > 0, |d| d.ml(px(-6.))).child(AvatarFrame::new(AvatarSize::Small).ring(c.surface).child(face(id, ["violet", "mint", "coral"][ix], ["round", "square", "drop"][ix], AvatarSize::Small.pixels())))
+            })))
+            .child(AvatarFrame::new(AvatarSize::XLarge).child(face("ops", "mint", "square", AvatarSize::XLarge.pixels())).status(c.success))
+            .into_any_element(),
+        line()
+            .child(label("Initials", cx))
+            .child(Avatar::new("Mira").size(AvatarSize::Small))
+            .child(Avatar::new("Kuvo Foreman").size(AvatarSize::Medium).edge())
+            .child(Avatar::new("Sam Rivera").size(AvatarSize::Large).status(c.success))
+            .child(Avatar::new("Research Bot").size(AvatarSize::XLarge).edge().status(c.warning))
+            .child(Avatar::new("Ops").size(AvatarSize::Card).colored())
+            .into_any_element(),
+    ])
+}
+
+fn meters(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let meter = |words: &'static str, meter: Meter| div().w(px(220.)).flex().flex_col().gap(space::S1).child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words)).child(meter);
+    lines([
+        line()
+            .child(label("Meters", cx))
+            .child(meter("Empty", Meter::new(0.)))
+            .child(meter("Calm, 42%", Meter::new(0.42).color(c.success)))
+            .child(meter("Near its end, 86%", Meter::new(0.86).color(c.warning)))
+            .into_any_element(),
+        line()
+            .child(label("", cx))
+            .child(meter("Used up", Meter::new(1.).used_up(true)))
+            .child(meter("Thin, with a tick", Meter::new(0.55).thin().color(c.text_muted).tick(Some(0.8), c.border_strong)))
+            .child(meter("Full", Meter::new(1.)))
+            .into_any_element(),
+        line()
+            .child(label("Chevrons", cx))
+            .child(Disclosure::new(false))
+            .child(Disclosure::new(true))
+            .child(Disclosure::new(false).nav().strong())
+            .child(Disclosure::new(true).nav().strong())
+            .child(Disclosure::new(false).vertical())
+            .child(Disclosure::new(true).vertical())
+            .child(Disclosure::new(false).opens_up())
+            .child(Disclosure::new(true).color(c.warning_text))
+            .into_any_element(),
+        line()
+            .child(label("Spinners", cx))
+            .child(spinner("sp-nav", IconSize::Nav, c.text_muted))
+            .child(spinner("sp-card", IconSize::Card, c.text_muted))
+            .child(div().flex().items_center().gap(space::S2).child(spinner("sp-label", IconSize::Nav, c.accent)).child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Working on it…")))
+            .into_any_element(),
+    ])
+}
+
+fn tabs(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let faded = |fade: ScrollFade, bg: gpui::Hsla, vertical: bool| {
+        div()
+            .relative()
+            .w(px(220.))
+            .h(px(72.))
+            .p(space::S2)
+            .rounded(radius::NAV)
+            .border_1()
+            .border_color(c.border)
+            .bg(bg)
+            .overflow_hidden()
+            .text_ui(TypeSize::Small)
+            .text_color(c.text)
+            .when(vertical, |d| d.flex().flex_col().child("A first line of output").child("A second line of output").child("A third, cut off").child("A fourth"))
+            .when(!vertical, |d| d.whitespace_nowrap().child("A pasted line that runs on past the edge of its card"))
+            .child(fade)
+    };
+    lines([
+        line()
+            .child(label("Underline tabs", cx))
+            .child(
+                div().w(px(420.)).child(
+                    UnderlineTabs::new("g-tabs")
+                        .tab(Tab::new("g-tab-general", "General").selected(true))
+                        .tab(Tab::new("g-tab-agents", "Agents"))
+                        .tab(Tab::new("g-tab-storage", "Storage"))
+                        .tab(Tab::new("g-tab-updates", "Updates")),
                 ),
-        )
+            )
+            .into_any_element(),
+        line()
+            .child(label("Scroll fades", cx))
+            .child(faded(ScrollFade::bottom(c.sunken), c.sunken, true))
+            .child(faded(ScrollFade::right(c.card), c.card, false))
+            .into_any_element(),
+        line()
+            .child(label("Path lines", cx))
+            .child(
+                div()
+                    .w(px(520.))
+                    .flex()
+                    .flex_col()
+                    .gap(space::S2)
+                    .child(PathLine::new("~/Projects/website"))
+                    .child(PathLine::new("/private/var/folders/x7/k2m9q4h81n_5d0rlw3c6tj8g0000gn/T/run.kuvo.code/agents/mc4-work"))
+                    .child(PathLine::new(r"C:\Users\sam\AppData\Local\Temp\run.kuvo.code\agents\mc4-work").most(40).faint())
+                    .child(PathLine::new("/Users/sam/Projects/kuvo/gpui/kuvo/src/settings").strong()),
+            )
+            .into_any_element(),
+    ])
 }
