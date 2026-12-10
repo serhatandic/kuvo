@@ -45,7 +45,7 @@ fn states_menus(cx: &mut App) -> [Entity<Menu>; 3] {
     [
         cx.new(|cx| Menu::new(cx).width(px(220.)).header("Move to…").loading("Loading your computers…")),
         cx.new(|cx| Menu::new(cx).width(px(220.)).header("Move to…").empty("No other computers yet.")),
-        cx.new(|cx| Menu::new(cx).width(px(220.)).header("Move to…").failed("Couldn’t load your computers. Reopen the menu to try again.")),
+        cx.new(|cx| Menu::new(cx).width(px(220.)).header("Move to…").failed_retry("Couldn’t load your computers.", |_, _| {})),
     ]
 }
 

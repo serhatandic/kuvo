@@ -7,6 +7,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - In the desktop app, loading, couldn’t-load and empty states look and act the same everywhere: one loading line, one **Try Again** (with a spinner while it runs and “Tried just now” after it fails again), and one empty state. The skill editor no longer opens on a blank page, and the Library says it’s loading instead of showing an empty state. Bots, Computers, the Work Queue, Settings, menus, first run, the picture viewer and picture tiles now use them too, and the titles of these states follow one capitals rule.
+- Menus and lists that couldn’t be read (Move to…, Bots, a bot’s sessions, Computers, the Work Queue and its search) have a **Try Again** that reads them again where they are, instead of asking you to reopen them.
+- Popovers, dropdowns and dialogs are drawn alike across the app: one raised card for whatever opens beside what you clicked, one look for a choice of one, and one frame for dialogs and confirms. Some corners and edges change slightly to match.
 
 - Settings' buttons are larger and easier to read, and say where they lead: › opens a page under this one, ↗ goes somewhere else. One that removes something is red, and one that can't be used fades only its words and outline. The labels are shorter where the row already names the thing ("Delete…", "Remove…", "Remove Kuvo…", "Copy"). Every card in Settings now sits under a heading, and an empty list says so in its own row.
 - In Settings › Vault, the integration tokens line is the last row of Items, and Pause Agents' Use is under its own heading, Agents' Access.

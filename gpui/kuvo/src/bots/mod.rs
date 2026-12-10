@@ -755,7 +755,7 @@ impl BotsView {
         items.extend(self.notices(id));
         // (What it can be couldn't be read: said once, with Try Again, and its rows left blank.)
         if matches!(self.templates, Reading::Failed(_)) || matches!(self.offered, Reading::Failed(_)) {
-            items.push(Item::Failed { key: "offers-failed".into(), words: "Couldn’t load its models, personalities and avatars.".into() });
+            items.push(Item::Failed { key: "offers-failed".into(), words: "Couldn’t load models, personalities and avatars.".into() });
         }
 
         items.push(Item::Group("Brain".into()));
@@ -772,7 +772,7 @@ impl BotsView {
         items.push(Item::Group("Recent sessions".into()));
         match &self.work {
             Reading::NotYet => items.push(Item::Note { key: "work-loading".into(), words: "Loading its sessions…".into(), busy: true }),
-            Reading::Failed(_) => items.push(Item::Failed { key: "work-failed".into(), words: "Couldn’t load its sessions.".into() }),
+            Reading::Failed(_) => items.push(Item::Failed { key: "work-failed".into(), words: "Couldn’t load this bot’s sessions.".into() }),
             Reading::Ready(work) if work.sessions.is_empty() => items.push(Item::Note { key: "work-none".into(), words: "It hasn’t started a session yet.".into(), busy: false }),
             Reading::Ready(work) => {
                 let count = work.sessions.len();
