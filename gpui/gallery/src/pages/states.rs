@@ -16,6 +16,7 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
             section("Couldn’t load: data from before, under a page title and on one part of a page", stale(cx), cx),
             section("Couldn’t load: a list with nothing read, and a whole view", failed_whole(cx), cx),
             section("Nothing there: a row, a card’s row, a dashed box, a whole view", empty(cx), cx),
+            section("Quiet, filling a side panel or a new conversation; dense, in the sidebar", quiet(cx), cx),
         ],
         cx,
     )
@@ -106,6 +107,30 @@ fn empty(cx: &App) -> impl IntoElement {
             ),
             ("A list with nothing in it", Empty::new("g-empty-boxed", "No skills yet.").then("Skills teach your agents how to do one thing well.").action(add()).boxed().into_any_element()),
             ("Filling a view", Empty::new("g-empty-whole", "No bots yet").icon(IconName::Bot).then("A bot leads work and hands it to sessions.").action(Button::new("g-empty-new-bot", "New Bot").size(ButtonSize::Small).primary()).whole().into_any_element()),
+        ],
+    )
+}
+
+fn quiet(cx: &App) -> impl IntoElement {
+    let noop = |_: &gpui::ClickEvent, _: &mut Window, _: &mut App| {};
+    let room = |piece: AnyElement| div().h(gpui::px(200.)).flex().flex_col().child(piece).into_any_element();
+    column(
+        cx,
+        [
+            ("Loading, filling its room", room(LoadingLabel::new("g-loading-fill", "Reading changes…").fill().into_any_element())),
+            ("Nothing there, quietly", room(Empty::new("g-quiet-empty", "No Changes").then("Everything in this folder is committed.").quiet().into_any_element())),
+            ("Couldn’t load, quietly", room(CouldntLoad::new("g-quiet-failed", "Couldn’t Read the Branches").then("git exited with status 128.").on_retry(noop).quiet().into_any_element())),
+            (
+                "Dense: one line in the sidebar",
+                div()
+                    .w(gpui::px(260.))
+                    .flex()
+                    .flex_col()
+                    .child(Empty::new("g-dense-empty", "No sessions yet").dense())
+                    .child(CouldntLoad::new("g-dense-failed", "Bots couldn’t be read").then("studio-mini didn’t answer.").dense())
+                    .child(CouldntLoad::new("g-dense-retry", "Couldn’t search").on_retry(noop).dense())
+                    .into_any_element(),
+            ),
         ],
     )
 }
