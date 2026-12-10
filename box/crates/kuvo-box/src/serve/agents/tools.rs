@@ -12,7 +12,7 @@ use kuvo_agents::{
 };
 use kuvo_engine::Engine;
 use serde_json::Value;
-use std::{future::Future, io, path::Path, pin::Pin, sync::{Arc, OnceLock}, time::Duration};
+use std::{ffi::OsString, future::Future, io, path::Path, pin::Pin, sync::{Arc, OnceLock}, time::Duration};
 
 pub(in crate::serve) struct EnginePort {
     legacy: Engine,
@@ -91,20 +91,94 @@ pub(in crate::serve) async fn relay(
     Ok((relay, native, engine_port))
 }
 
-/// Whether the engine's settings start Kuvo Code's released browser program: named as an
-/// argument, or inside the `sh -c` script the released settings start it with
-/// (`engine-config tools`). Only another, explicitly named program is kept as it is.
-fn released_browser(command: &Path, args: &[std::ffi::OsString]) -> bool {
-    std::iter::once(command.as_os_str())
-        .chain(args.iter().map(|arg| arg.as_os_str()))
-        .any(|part| {
-            Path::new(part)
-                .file_name()
-                .is_some_and(|name| name == "kuvo-browser.js")
-                || part
-                    .to_string_lossy()
-                    .contains("/kuvo-browser.js\"")
+/// Whether the engine's settings start Kuvo Code's released browser program for its tools: a
+/// runtime given `…/kuvo-browser.js mcp` (after its own options), directly or as the program the
+/// `sh -c` script the released settings start it with ends by `exec`ing (`engine-config tools`).
+/// The script is read as the shell would split it into words, never searched as text. Only
+/// another, explicitly named program is kept as it is.
+fn released_browser(command: &Path, args: &[OsString]) -> bool {
+    let shell = command
+        .file_name()
+        .is_some_and(|name| ["sh", "bash", "dash", "zsh"].iter().any(|shell| name == *shell));
+    match args {
+        [flag, script, ..] if shell && flag == "-c" => script
+            .to_str()
+            .and_then(exec_words)
+            .is_some_and(|words| runs_browser(&words.iter().map(OsString::from).collect::<Vec<_>>())),
+        _ => runs_browser(&std::iter::once(command.as_os_str().to_owned()).chain(args.iter().cloned()).collect::<Vec<_>>()),
+    }
+}
+
+/// `words` (a program and its arguments) run the browser program's tools: the program itself is
+/// `kuvo-browser.js`, or the first argument after the runtime's options is; then `mcp`.
+fn runs_browser(words: &[OsString]) -> bool {
+    let named = |word: &OsString| Path::new(word).file_name().is_some_and(|name| name == "kuvo-browser.js");
+    let Some((program, args)) = words.split_first() else {
+        return false;
+    };
+    let mut rest = args.iter().skip_while(|arg| arg.to_string_lossy().starts_with('-'));
+    let script = if named(program) { Some(program) } else { rest.next() };
+    script.is_some_and(named) && rest.next().is_some_and(|arg| arg == "mcp")
+}
+
+/// The words of the command a POSIX shell script ends by `exec`ing (quotes taken away, nothing
+/// expanded): `K=…; E=…; KUVO_HOME="$K" exec "$E" … mcp` gives `$E … mcp`. None when its last
+/// command isn't an `exec`, or its quoting is unfinished.
+fn exec_words(script: &str) -> Option<Vec<String>> {
+    let mut commands = vec![Vec::new()];
+    let mut word: Option<String> = None;
+    let mut chars = script.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                let text = word.get_or_insert_default();
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        c => text.push(c),
+                    }
+                }
+            }
+            '"' => {
+                let text = word.get_or_insert_default();
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '\\' => match chars.next()? {
+                            c @ ('"' | '\\' | '$' | '`') => text.push(c),
+                            '\n' => {}
+                            c => text.extend(['\\', c]),
+                        },
+                        c => text.push(c),
+                    }
+                }
+            }
+            '\\' => match chars.next()? {
+                '\n' => {}
+                c => word.get_or_insert_default().push(c),
+            },
+            ';' | '&' | '|' | '\n' | ' ' | '\t' => {
+                let command = commands.last_mut()?;
+                command.extend(word.take());
+                if c != ' ' && c != '\t' && !command.is_empty() {
+                    commands.push(Vec::new());
+                }
+            }
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    let mut last = commands.pop()?;
+    last.extend(word);
+    if last.is_empty() {
+        last = commands.pop()?;
+    }
+    let assignment = |word: &String| {
+        word.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
         })
+    };
+    let mut words = last.into_iter().skip_while(assignment);
+    (words.next()? == "exec").then(|| words.collect())
 }
 
 /// As the resident starts: the relay at once where it was, with the keys of
@@ -156,5 +230,31 @@ mod tests {
     fn another_program_named_in_the_settings_is_kept() {
         let args = [OsString::from("/fixtures/tools.js"), OsString::from("mcp")];
         assert!(!released_browser(Path::new("/usr/bin/node"), &args));
+    }
+
+    #[test]
+    fn a_script_that_only_mentions_kuvos_browser_program_is_another_program() {
+        // Its text has `/kuvo-browser.js"`, but what it starts is the fixture's own tools.
+        let script = r#"exec node /fixtures/tools.js mcp --log "/tmp/kuvo-browser.js""#;
+        let args = [OsString::from("-c"), OsString::from(script)];
+        assert!(!released_browser(Path::new("sh"), &args));
+        let script = r#"echo "$HOME/.kuvo-code/bin/kuvo-browser.js" mcp; exec node /fixtures/tools.js mcp"#;
+        let args = [OsString::from("-c"), OsString::from(script)];
+        assert!(!released_browser(Path::new("sh"), &args));
+        // Named as an argument, but not the program the runtime runs.
+        let args = ["/fixtures/tools.js", "--log", "/tmp/kuvo-browser.js", "mcp"].map(OsString::from);
+        assert!(!released_browser(Path::new("/usr/bin/node"), &args));
+    }
+
+    #[test]
+    fn the_released_program_is_known_however_the_script_quotes_it() {
+        for script in [
+            r#"K="$HOME/.kuvo-code"; exec "$K/engine/2.2.6/opencode" --config=/dev/null '/home/k/.kuvo-code/bin/kuvo-browser.js' mcp"#,
+            "K=$HOME/.kuvo-code\nexec $K/engine/2.2.6/opencode $K/bin/kuvo-browser.js mcp\n",
+            r#"cd "$HOME" && BUN_BE_BUN=1 exec opencode "/home/k/My Files/kuvo-browser.js" mcp"#,
+        ] {
+            let args = [OsString::from("-c"), OsString::from(script)];
+            assert!(released_browser(Path::new("/bin/sh"), &args), "{script}");
+        }
     }
 }
