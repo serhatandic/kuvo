@@ -211,14 +211,14 @@ impl RunningTurn {
             Err(error) => Err(error),
         };
         if result.is_err() {
-            // Cancellation can already be closing the very turn we selected.
-            // Wait for its existing completion, rather than refusing a Stop
-            // which has successfully interrupted a native start or attempt.
+            // Cancellation can already be closing the very turn we selected,
+            // or the agent can have ended on its own. Wait for its existing
+            // completion: any recorded outcome means this turn is no longer
+            // running, regardless of whether Stop was what ended it.
             let between = matches!(&*self.state.borrow(), State::Between(_));
             if between
                 || self.control().replay_from != number
-                || (self.is_finishing()
-                    && matches!(self.finished().await, Ok(Some(Outcome::Interrupted))))
+                || (self.is_finishing() && self.finished().await.is_ok())
             {
                 return Ok(());
             }

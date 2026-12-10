@@ -841,6 +841,86 @@ async fn a_message_sent_just_before_a_stop_waits_once_its_conversation_is_free()
     assert_eq!(line.iter().map(|input| input.text.as_str()).collect::<Vec<_>>(), ["next", "after"]);
 }
 
+// These races suspend the public Stop call after it has asked the resident to
+// select a turn, but before it acts on the returned handle. All agents share
+// this runtime; only the native agent is scripted.
+async fn turn_started(events: &mut tokio::sync::broadcast::Receiver<InboxEvent>, id: &str) {
+    let (mut started, mut step) = (false, false);
+    answered(async {
+        while !started || !step {
+            match events.recv().await.unwrap() {
+                InboxEvent::Started { session } if session == id => started = true,
+                InboxEvent::Told { session, told: kuvo_agents::turn_told::Told::StepStarted { .. } }
+                    if session == id => step = true,
+                _ => {}
+            }
+        }
+    }).await;
+}
+
+async fn turn_idle(events: &mut tokio::sync::broadcast::Receiver<InboxEvent>, id: &str) {
+    answered(async {
+        loop {
+            if matches!(events.recv().await.unwrap(), InboxEvent::Idle { session } if session == id) {
+                break;
+            }
+        }
+    }).await;
+}
+
+#[tokio::test]
+async fn stop_as_a_turn_ends_succeeds_and_holds_what_waits() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_stop_end");
+    let mut events = case.runs.events();
+    case.send(&id, "work", Delivery::Steer).await;
+    turn_started(&mut events, &id).await;
+    case.send(&id, "waiting", Delivery::Steer).await;
+
+    let stopping = under_way(Box::pin(case.runs.interrupt(id.clone()))).await;
+    // A later request answered by the same actor proves it has selected
+    // the old turn, without polling the suspended Stop again.
+    let runs = case.runs.clone();
+    runs.prompt(id.clone(), message("later", Delivery::Queue), None).await.unwrap();
+    case.release(Outcome::Succeeded);
+    turn_idle(&mut events, &id).await;
+
+    assert!(answered(stopping).await.unwrap(), "Stop succeeded");
+    assert_eq!(case.idles(&id).await[0]["outcome"], "succeeded");
+    assert_eq!(case.runs(), ["work"]);
+    let line = case.inbox(&id).await;
+    assert_eq!(line.iter().map(|input| input.text.as_str()).collect::<Vec<_>>(), ["waiting", "later"]);
+    assert!(line.iter().all(|input| !input.send_now));
+    assert_eq!(case.with(|script| script.stops), 0, "no native turn left to stop");
+}
+
+#[tokio::test]
+async fn a_stale_stop_does_not_touch_the_next_turn() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_stale_stop");
+    let mut events = case.runs.events();
+    case.send(&id, "first", Delivery::Steer).await;
+    turn_started(&mut events, &id).await;
+
+    let runs = case.runs.clone();
+    let stopping = under_way(Box::pin(runs.interrupt(id.clone()))).await;
+    let waiting = case.send(&id, "second", Delivery::Queue).await;
+    case.release(Outcome::Succeeded);
+    turn_idle(&mut events, &id).await;
+    case.runs.set_delivery(id.clone(), waiting, Delivery::Steer, false).await.unwrap();
+    turn_started(&mut events, &id).await;
+
+    assert!(answered(stopping).await.unwrap(), "the old turn already ended");
+    assert_eq!(case.with(|script| script.stops), 0, "the new native turn was not stopped");
+    assert!(case.runs.running().contains(&id));
+    case.release(Outcome::Succeeded);
+    turn_idle(&mut events, &id).await;
+    assert_eq!(case.runs(), ["first", "second"]);
+    assert_eq!(case.idles(&id).await.iter().map(|row| row["outcome"].as_str().unwrap()).collect::<Vec<_>>(), ["succeeded", "succeeded"]);
+}
+
 // "Stop holds what waits; steering it starts it"
 #[tokio::test]
 async fn stop_holds_what_waits_and_steering_it_starts_it() {
