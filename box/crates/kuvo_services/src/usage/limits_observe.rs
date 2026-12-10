@@ -373,7 +373,10 @@ impl Service {
                         facts.next = Some(wait);
                         problem.until = Some(wait);
                     } else if problem.kind == ProblemKind::Failed {
-                        entry.refusals = entry.refusals.saturating_add(1);
+                        if problem.reason != Some(super::super::plan_facts::ProblemReason::NoSource)
+                        {
+                            entry.refusals = entry.refusals.saturating_add(1);
+                        }
                         let delay = if matches!(
                             problem.reason,
                             Some(

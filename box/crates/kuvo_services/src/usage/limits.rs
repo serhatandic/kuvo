@@ -529,7 +529,7 @@ pub struct Service {
     /// Sign-ins known at the start of that round. A press after a switch
     /// must not join an earlier round that sampled another account.
     explicit_sign_ins: Arc<Mutex<BTreeMap<String, String>>>,
-    last_refresh: Arc<std::sync::atomic::AtomicU64>,
+    passive_due: Arc<Mutex<BTreeMap<String, (String, u64)>>>,
     engine_successes: Arc<Mutex<BTreeMap<String, (String, u64)>>>,
     ended_list_checks: Arc<Mutex<BTreeMap<String, (String, u64)>>>,
     last_turn_save: Arc<std::sync::atomic::AtomicU64>,
@@ -541,6 +541,8 @@ pub struct Service {
     peer_book: Arc<Mutex<Book>>,
     remote_refresh: tokio::sync::broadcast::Sender<bool>,
     local_refresh: tokio::sync::broadcast::Sender<Vec<String>>,
+    turn_refresh: tokio::sync::broadcast::Sender<String>,
+    peer_passive_refresh: tokio::sync::watch::Sender<u64>,
     /// Isolated scenarios opt in to Antigravity readings.
     antigravity: bool,
 }
@@ -623,7 +625,7 @@ impl Service {
             refreshing: Arc::default(),
             explicit_round: Arc::default(),
             explicit_sign_ins: Arc::default(),
-            last_refresh: Arc::default(),
+            passive_due: Arc::default(),
             engine_successes: Arc::default(),
             ended_list_checks: Arc::default(),
             last_turn_save: Arc::default(),
@@ -635,6 +637,8 @@ impl Service {
             peer_book: Arc::new(Mutex::new(peer_book)),
             remote_refresh: tokio::sync::broadcast::channel(8).0,
             local_refresh: tokio::sync::broadcast::channel(8).0,
+            turn_refresh: tokio::sync::broadcast::channel(128).0,
+            peer_passive_refresh: tokio::sync::watch::channel(0).0,
             antigravity: antigravity_plan_limits(),
         }
     }
@@ -701,6 +705,12 @@ impl Service {
     pub fn here(&self) -> Value {
         json!({"key":self.key,"name":self.name,"here":true})
     }
+    /// A completed turn demands a read of its own account, independently of
+    /// the passive clock. The refresh owner coalesces bursts of turns.
+    pub fn refresh_after_turn(&self, provider: &str) {
+        let _ = self.turn_refresh.send(provider.to_owned());
+    }
+
     pub fn row(&self, id: &str) -> Option<Value> {
         self.answer(now())["data"]["rows"]
             .as_array()?

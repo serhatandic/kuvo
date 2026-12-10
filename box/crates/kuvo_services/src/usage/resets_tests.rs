@@ -303,6 +303,7 @@ mod admission_tests {
             accounts: vec![held],
             ask: false,
             refresh: vec![],
+            passive_refresh: false,
             notice_setup: None,
         };
         let reading = Reading::from(&reading.wire(), at, None).unwrap();

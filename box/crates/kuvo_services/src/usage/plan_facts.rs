@@ -194,6 +194,12 @@ pub struct Facts {
     pub extras: Vec<Extra>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<Problem>,
+    #[serde(
+        default,
+        rename = "consecutiveFailures",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub consecutive_failures: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checked: Option<u64>,
     /// Last full Claude maker window inventory. A failed read or partial

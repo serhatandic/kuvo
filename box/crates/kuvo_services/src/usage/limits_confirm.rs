@@ -356,7 +356,9 @@ impl Service {
                     || entry.facts.problem.as_ref().is_some_and(|problem| {
                         use super::super::plan_facts::ProblemKind;
                         match problem.kind {
-                            ProblemKind::Expired => account.service != Provider::Antigravity,
+                            ProblemKind::Expired => {
+                                !matches!(account.service, Provider::Antigravity | Provider::Grok)
+                            }
                             ProblemKind::RateLimited => problem
                                 .until
                                 .or(entry.facts.next)
@@ -367,9 +369,20 @@ impl Service {
         })
     }
 
-    /// A connected client need not ask the same maker again while its own
-    /// reading is current or an admitted peer just read the same account.
-    /// A borrowed reading never becomes a local checked timestamp or notice.
+    pub fn held_provider(&self, provider: &str, now: u64) -> bool {
+        let account = self
+            .state
+            .lock()
+            .expect("limits lock")
+            .entries
+            .get(provider)
+            .map(|entry| entry.account.clone());
+        account.is_some_and(|account| self.held(&account, now))
+    }
+
+    /// Claim the account's own idle slot, unless the maker requested a
+    /// pause or an admitted peer already read it. A borrowed reading never
+    /// becomes a local checked timestamp or notice.
     pub fn defer_passive(&self, account: &Account, now: u64, every: u64) -> bool {
         let mut state = self.state.lock().expect("limits lock");
         let mut account = account.clone();
@@ -381,15 +394,10 @@ impl Service {
             if account.identity.is_none() && account.sign_in == entry.account.sign_in {
                 account.identity = entry.account.identity.clone();
             }
-            // The Grok CLI can renew its own cached token on a later billing
-            // request; unlike a direct maker request, an old refusal isn't
-            // a reason to keep it held until the credential changes.
+            // Grok owns renewal; an explicit native read can renew the
+            // token, but passive checks never start that program.
             let can_renew = account.service == Provider::Grok && account.account.is_some();
-            let only_claude_turns_or_grants = account.service == Provider::Claude
-                && entry.facts.problem.is_none()
-                && entry.facts.plan.is_none()
-                && entry.trails.values().all(|t| t.current.source == super::super::readings::Source::Turn);
-            if entry.facts.next.is_some_and(|at| at > now) && !only_claude_turns_or_grants
+            if entry.facts.problem.is_some() && entry.facts.next.is_some_and(|at| at > now)
                 || !can_renew
                     && entry.facts.problem.as_ref().is_some_and(|p| {
                         matches!(
@@ -408,7 +416,7 @@ impl Service {
                 .and_then(|peer| peer.facts.checked)
         };
         let Some(checked) = peer_checked else {
-            return false;
+            return !self.claim_passive(&account, now, every);
         };
         let Some(next) = peer_borrow_until(
             checked,
@@ -416,7 +424,7 @@ impl Service {
             every,
             old.and_then(|entry| entry.borrowed_until),
         ) else {
-            return false;
+            return !self.claim_passive(&account, now, every);
         };
         if old.is_some_and(|entry| entry.borrowed_until == Some(next) && entry.account == account) {
             return true;
@@ -445,6 +453,23 @@ impl Service {
         }
         self.publish(&state, now);
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
+        true
+    }
+    /// A passive round claims only the due slots of this sign-in. Other kinds
+    /// of read don't move this clock. Advance from the due time, not completion,
+    /// and skip missed slots on wake rather than making a burst of requests.
+    fn claim_passive(&self, account: &Account, now: u64, every: u64) -> bool {
+        let mut clocks = self.passive_due.lock().expect("passive read clocks");
+        let clock = clocks
+            .entry(account.provider.clone())
+            .or_insert_with(|| (account.sign_in.clone(), now));
+        if clock.0 != account.sign_in {
+            *clock = (account.sign_in.clone(), now);
+        }
+        if now < clock.1 {
+            return false;
+        }
+        clock.1 = now.saturating_add(every - (now - clock.1) % every);
         true
     }
     pub fn needs_native_refresh(&self, provider: &str, now: u64) -> bool {

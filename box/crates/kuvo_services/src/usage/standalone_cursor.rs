@@ -150,9 +150,15 @@ impl Readers {
         account: &Account,
         key: &str,
         at: u64,
+        explicit: bool,
     ) -> Result<Plan, Problem> {
         let sign = self.cursor_sign_in_state(account).await;
+        let gate = sign.lock().await.read_gate.clone();
+        let _reading = gate.lock().await;
         let mut state = sign.lock().await;
+        if state.mark != account.sign_in {
+            return Err(Problem::changed("Cursor's sign-in"));
+        }
         let mut access = self.cursor_access(&mut state, key, at, false).await?;
         let (mut status, mut usage, mut retry) = self
             .cursor_call("GetCurrentPeriodUsage", &access, at)
@@ -201,7 +207,11 @@ impl Readers {
         let plan_conflicts = usage_has_paid_allowance
             && (cached_plan.is_none() || free_plan(cached_plan))
             || explicit_zero && cached_plan.is_some_and(|name| !free_plan(Some(name)));
-        if state.plan_at == 0 || at.saturating_sub(state.plan_at) >= 60 * MINUTE || plan_conflicts {
+        if explicit
+            && (state.plan_at == 0
+                || at.saturating_sub(state.plan_at) >= 60 * MINUTE
+                || plan_conflicts)
+        {
             let info = self
                 .cursor_optional(&mut state, "GetPlanInfo", &access, at)
                 .await;
@@ -212,11 +222,15 @@ impl Readers {
             }
             state.plan_at = at;
         }
-        let info = state.plan_info.clone().unwrap_or(Value::Null);
+        let info = if !explicit && plan_conflicts {
+            Value::Null
+        } else {
+            state.plan_info.clone().unwrap_or(Value::Null)
+        };
         let name = str_at(&info["planInfo"]["planName"]);
         // The dashboard can omit GetPlanInfo while still reporting percentage placeholders.
         // In that case use its membership answer before treating percentages as allowance.
-        let summary = if name.is_none() && usage["enabled"] != false {
+        let summary = if explicit && name.is_none() && usage["enabled"] != false {
             if let Some(user) = user.as_deref() {
                 self.cursor_website(&mut state, "/api/usage-summary", user, &access, at, false)
                     .await
@@ -290,7 +304,7 @@ impl Readers {
         let request_based_team = team_by_shape && p.is_object() && limit.is_none() && !pools;
         if missing_usage || request_based_team {
             let unavailable = cursor_request_words(name, missing_usage);
-            if let Some(user) = user.as_deref() {
+            if explicit && let Some(user) = user.as_deref() {
                 let summary = if name.is_none() {
                     summary
                 } else {
@@ -337,6 +351,13 @@ impl Readers {
             if info["isMerged"] == true {
                 // Unified Cursor/X/Grok billing has one included allowance and
                 // separate prepaid credits. Do not display its legacy model pools.
+                if !explicit {
+                    facts.partial = true;
+                    if windows.is_empty() {
+                        return Err(Problem::changed("Cursor's usage reader"));
+                    }
+                    return Ok((windows, facts, who));
+                }
                 let credits = self
                     .cursor_optional(&mut state, "GetComplatCreditBalance", &access, at)
                     .await;
@@ -456,6 +477,13 @@ impl Readers {
                     resets_at: reset,
                 });
             }
+            if !explicit {
+                facts.partial = true;
+                if windows.is_empty() && facts.extras.is_empty() {
+                    return Err(Problem::changed("Cursor's usage reader"));
+                }
+                return Ok((windows, facts, who));
+            }
             let grants = self
                 .cursor_optional(&mut state, "GetCreditGrantsBalance", &access, at)
                 .await;
@@ -511,6 +539,13 @@ impl Readers {
         }
         // This is Cursor's own dashboard pool, not the Grok CLI's billing
         // reading. The latter belongs to the separate Grok account.
+        if !explicit {
+            facts.partial = true;
+            if windows.is_empty() && facts.extras.is_empty() {
+                return Err(Problem::changed("Cursor's usage reader"));
+            }
+            return Ok((windows, facts, who));
+        }
         let bot = self
             .cursor_optional(&mut state, "GetSandUsageStatus", &access, at)
             .await;

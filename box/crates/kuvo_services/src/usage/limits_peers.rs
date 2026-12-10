@@ -69,6 +69,8 @@ pub struct Reading {
     pub ask: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refresh: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub passive_refresh: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice_setup: Option<String>,
 }
@@ -261,6 +263,9 @@ fn account(value: &Value, offset: i128, now: u64, notices: bool) -> Option<Accou
         balance,
         extras,
         problem,
+        consecutive_failures: value["consecutiveFailures"]
+            .as_u64()
+            .map(|n| n.min(255) as u8),
         // (Which models a group counts is read where it ran: its own computer's reset lookup.)
         pool_models: Default::default(),
         hold_until: time(&value["holdUntil"])
@@ -375,6 +380,7 @@ impl Reading {
                 .take(200)
                 .filter_map(|id| words(id, 200))
                 .collect(),
+            passive_refresh: value["passiveRefresh"] == true,
             notice_setup,
         })
     }

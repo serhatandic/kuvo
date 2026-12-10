@@ -656,14 +656,13 @@ impl Reader {
     ) -> Option<ReadBatch> {
         let mut returned = vec![];
         let mut providers = vec![];
-        for (mut account, kind, sign_in) in admitted(&credentials)? {
+        let reads = admitted(&credentials)?.into_iter().map(|(mut account, kind, sign_in)| async move {
             if held.contains(&account.provider) || selected.is_some_and(|id| id != account.provider)
             {
-                providers.push(account.provider);
-                continue;
+                return (Some(account.provider), None);
             }
             let Some(secret) = sign_in.secret(kind).map(str::trim) else {
-                continue;
+                return (None, None);
             };
             let result = if kind != Integration::Copilot
                 && sign_in.oauth()
@@ -686,7 +685,7 @@ impl Reader {
                     facts.checked = Some(now);
                     (windows, facts)
                 }
-                Err(problem) if problem.kind == ProblemKind::None => continue,
+                Err(problem) if problem.kind == ProblemKind::None => return (None, None),
                 Err(mut problem) => {
                     if problem.kind == ProblemKind::Expired && !sign_in.oauth() {
                         problem = Problem::failed(
@@ -712,14 +711,13 @@ impl Reader {
                     .problem
                     .as_ref()
                     .and_then(|p| p.until)
-                    .unwrap_or(now + super::readings::REFRESH_INTERVAL_MS),
+                    .unwrap_or(now + super::readings::IDLE_READ_MS),
             );
-            providers.push(account.provider.clone());
-            returned.push(ReadPlan {
-                account,
-                windows,
-                facts,
-            });
+            (Some(account.provider.clone()), Some(ReadPlan { account, windows, facts }))
+        });
+        for (provider, plan) in futures_util::future::join_all(reads).await {
+            providers.extend(provider);
+            returned.extend(plan);
         }
         Some(ReadBatch {
             providers,

@@ -392,14 +392,24 @@ pub(super) struct Member {
     pub away: bool,
     pub away_at: Option<u64>,
 }
-/// Whether the reader's last answer leaves a reading taken at `read` current for its time: a failed
-/// read greys it, but not a reader with nothing to ask on this computer (Antigravity between its
-/// runs), nor a reader's failure beside a turn's own reading (only a refused sign-in does).
-fn reading_holds(problem: Option<&Problem>, checked: Option<u64>, read: u64, source: Source) -> bool {
+/// A transient first failure does not withdraw a still-current reading. A
+/// repeated failure or refused sign-in does; a reader with nothing to ask
+/// (Antigravity between runs) is not a failure.
+fn reading_holds(
+    problem: Option<&Problem>,
+    checked: Option<u64>,
+    read: u64,
+    source: Source,
+    failures: u8,
+) -> bool {
     problem.is_none_or(|p| {
         p.unknown && checked == Some(read)
-            || p.reason == Some(ProblemReason::NoSource)
-            || source == Source::Turn && p.kind != ProblemKind::Expired
+            || p.reason == Some(ProblemReason::NoSource) && failures < 2
+            || matches!(p.kind, ProblemKind::RateLimited | ProblemKind::Failed)
+                && failures == 1
+            || source == Source::Turn
+                && p.kind != ProblemKind::Expired
+                && (failures < 2 || checked.is_none_or(|at| read >= at))
     })
 }
 #[allow(clippy::too_many_arguments)]
@@ -423,6 +433,7 @@ fn meter(
                     m.entry.facts.checked,
                     read,
                     source,
+                    m.entry.refusals,
                 )
         })
         .map_or(0, |m| {
@@ -1372,6 +1383,7 @@ pub(super) fn merged_facts(members: &[Member]) -> crate::usage::plan_facts::Fact
         values_read: chosen.and_then(|m| m.entry.facts.meter_read()),
         next,
         problem,
+        consecutive_failures: None,
         partial: false,
         hold_until: None,
         pool_models: Default::default(),

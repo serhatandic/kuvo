@@ -27,6 +27,7 @@ impl Service {
                     identity: acc.identity.clone(),
                     label: acc.label.clone(),
                     facts: super::super::plan_facts::Facts {
+                        consecutive_failures: (entry.refusals > 0).then_some(entry.refusals),
                         no_allowance: if entry.no_allowance() {
                             Some(true)
                         } else {
@@ -76,6 +77,7 @@ impl Service {
             accounts,
             ask: false,
             refresh: vec![],
+            passive_refresh: false,
             notice_setup: scope,
         }
     }
@@ -125,6 +127,7 @@ impl Service {
     }
     pub fn take_peer(&self, key: &str, name: &str, reading: Reading, now: u64) {
         let refresh = reading.refresh.clone();
+        let passive = reading.passive_refresh;
         {
             let has_notices = reading
                 .accounts
@@ -147,7 +150,12 @@ impl Service {
         self.replay_notices(now);
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
         if !refresh.is_empty() {
-            let _ = self.local_refresh.send(refresh);
+            if passive {
+                self.peer_passive_refresh
+                    .send_modify(|n| *n = n.wrapping_add(1));
+            } else {
+                let _ = self.local_refresh.send(refresh);
+            }
         }
     }
     pub fn remote_refreshes(&self) -> tokio::sync::broadcast::Receiver<bool> {
@@ -175,7 +183,12 @@ impl Service {
                 let stale = agreed
                     .values()
                     .map(|t| &t.current)
-                    .filter(|w| !w.fresh(now))
+                    .filter(|w| {
+                        !w.fresh(now)
+                            || stale_only
+                                && now.saturating_sub(w.read)
+                                    >= super::super::readings::IDLE_READ_MS
+                    })
                     .collect::<Vec<_>>();
                 if stale.is_empty() {
                     return None;
