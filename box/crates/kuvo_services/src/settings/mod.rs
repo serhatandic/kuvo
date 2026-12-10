@@ -176,7 +176,7 @@ impl Settings {
         let paths = match section {
             Section::Clock => vec![],
             Section::Instructions => vec![kuvo_store::your_instructions::FILE],
-            Section::Conversations => vec!["box/conversation-compaction.json"],
+            Section::Conversations => vec!["box/conversation-compaction.json", kuvo_agents::session_view::BOTS_FILE, kuvo_agents::session_view::SESSIONS_FILE],
             Section::Activity => vec![],
             Section::Git => vec![],
             Section::Permissions => vec!["box/approval.json"],

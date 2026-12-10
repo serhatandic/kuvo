@@ -575,13 +575,15 @@ test("Advanced: the logs opened on the computer itself, diagnostics to copy, and
   // Reset: this computer's own choices go; what you confirmed stays.
   write(path.join(box.home, "box", "new-sessions.json"), JSON.stringify({ thinking: "high" }));
   write(path.join(box.home, "box", "conversation-compaction.json"), '"600000"');
+  write(path.join(box.home, "box", "conversation-compaction-bots.json"), '"200000"');
+  write(path.join(box.home, "box", "conversation-compaction-sessions.json"), '"250000"');
   assert.equal((await ask("PATCH", "kuvo/approval", { fullAccess: true })).status, 200);
   write(path.join(box.home, "box", "approval.json"), JSON.stringify({ ...JSON.parse(readFileSync(path.join(box.home, "box", "approval.json"), "utf8")), last: "acceptEdits" }));
   const reset = row(near, "reset");
   assert.equal(reset.actions[0].confirm.button, "Reset");
   const done = await ask("POST", `kuvo/settings/advanced/${reset.id}/reset`, { was: reset.revision }, app);
   assert.equal(done.status, 200, done.text);
-  assert.deepEqual(["new-sessions.json", "conversation-compaction.json"].map(file => existsSync(path.join(box.home, "box", file))), [false, false]);
+  assert.deepEqual(["new-sessions.json", "conversation-compaction.json", "conversation-compaction-bots.json", "conversation-compaction-sessions.json"].map(file => existsSync(path.join(box.home, "box", file))), [false, false, false, false]);
   const approval = JSON.parse(readFileSync(path.join(box.home, "box", "approval.json"), "utf8"));
   assert.deepEqual([approval.last, approval.fullAccess], [undefined, true]);
 });
@@ -635,23 +637,36 @@ test("settings lists sections and keeps the conversation threshold with its own 
   assert.deepEqual(index.json.sections.map(s => s.id),["clock","instructions","activity","conversations","permissions","browser","computer","git","worktrees","storage","archived","new-sessions","agents","vault","advanced","accounts","models","usage"]);
   // Each says the computer's tab it's drawn on; none for the setup's or what's drawn elsewhere.
   assert.deepEqual(Object.fromEntries(index.json.sections.map(s=>[s.id,s.tab??null])),{clock:null,instructions:null,activity:null,conversations:"agents",permissions:"permissions",browser:"browser",computer:"overview",git:"projects",worktrees:"projects",storage:"storage",archived:null,"new-sessions":"agents",agents:"agents",vault:"vault",advanced:"advanced",accounts:"accounts",models:"agents",usage:"accounts"});
+  write(path.join(box.home, "box", "conversation-compaction.json"), '"600000"');
   const shown = await ask("GET","kuvo/settings/conversations");
   assert.equal(shown.status,200,shown.text);
-  const at = row(shown.json,"compaction");
-  assert.equal(at.value,"400000");
-  assert.equal(at.revision,rev({can:true,choices:["200000","400000","600000","never"],kind:"choice",value:"400000"}));
-  const change = {row:at.id,was:at.revision,value:"600000"};
+  const at = row(shown.json,"compaction-bots");
+  assert.ok(at, "Settings must offer a separate row for bots' conversations");
+  assert.equal(at.kind,"text");
+  assert.equal(at.value,"600");
+  assert.equal(row(shown.json,"compaction-sessions").value,"600");
+  const change = {row:at.id,was:at.revision,value:"250k"};
   const saved = await ask("PATCH","kuvo/settings/conversations",change);
   assert.equal(saved.status,200,saved.text);
-  assert.equal(row(saved.json,at.id).value,"600000");
-  assert.equal(readFileSync(path.join(box.home,"box","conversation-compaction.json"),"utf8"),'"600000"');
-  const stale = await ask("PATCH","kuvo/settings/conversations",{...change,value:"never"});
+  assert.equal(row(saved.json,at.id).value,"250");
+  assert.equal(row(saved.json,"compaction-sessions").value,"600");
+  assert.equal(readFileSync(path.join(box.home,"box","conversation-compaction-bots.json"),"utf8"),'"250000"');
+  const stale = await ask("PATCH","kuvo/settings/conversations",{...change,value:"300"});
   assert.equal(stale.status,409,stale.text);
-  // (Asked as another computer's app would: it says where the page was updated from (e411885f6, #994).)
   assert.deepEqual(stale.json,{message:"Updated from Settings — check and try again",page:saved.json});
-  const invalid = await ask("PATCH","kuvo/settings/conversations",{row:at.id,was:row(saved.json,at.id).revision,value:"not a choice"});
+  const invalid = await ask("PATCH","kuvo/settings/conversations",{row:at.id,was:row(saved.json,at.id).revision,value:"not a number"});
   assert.equal(invalid.status,400,invalid.text);
-  assert.equal(invalid.json.message,"Pick one of its choices.");
+  assert.match(invalid.json.message,/number of tokens/);
+  const sessionRow = row(saved.json,"compaction-sessions");
+  const sessionSaved = await ask("PATCH","kuvo/settings/conversations",{row:sessionRow.id,was:sessionRow.revision,value:"575125"});
+  assert.equal(sessionSaved.status,200,sessionSaved.text);
+  assert.equal(row(sessionSaved.json,sessionRow.id).value,"575.125");
+  assert.equal(row(sessionSaved.json,at.id).value,"250");
+  const tab = await ask("GET","kuvo/settings/tabs/agents");
+  assert.equal(tab.status,200,tab.text);
+  const conversations = tab.json.sections.find(section=>section.id==="conversations");
+  assert.equal(row(conversations,at.id).value,"250");
+  assert.equal(row(conversations,sessionRow.id).value,"575.125");
   const absent = await ask("GET","kuvo/settings/unknown");
   assert.equal(absent.status,404,absent.text);
   assert.equal(absent.json.message,"This computer has no settings by that name.");
@@ -679,7 +694,7 @@ test("the activity card shows what's live and Outputs until you choose, and keep
   assert.equal(hidden.status,200,hidden.text);
   assert.equal(row(hidden.json,"activity-side-chats").value,true,"the other choice stays");
   // The summarize point is a conversation's, on a computer's own page.
-  assert.equal(row(hidden.json,"compaction"),undefined);
+  assert.equal(row(hidden.json,"compaction-bots"),undefined);
   const stale = await ask("PATCH","kuvo/settings/activity",{row:side.id,was:side.revision,value:false});
   assert.equal(stale.status,409,stale.text);
   const invalid = await ask("PATCH","kuvo/settings/activity",{row:outputs.id,was:row(hidden.json,outputs.id).revision,value:"off"});
@@ -2676,14 +2691,14 @@ test("a Settings change body is checked before anything is read or written", asy
   const {computer}=await bench(t);
   const box=await computer("Change Shape");
   const ask=box.connect(await box.start().ready());
-  const at=row((await ask("GET","kuvo/settings/conversations")).json,"compaction");
+  const at=row((await ask("GET","kuvo/settings/conversations")).json,"compaction-bots");
   const change={row:at.id,value:"600000",was:at.revision};
   for (const body of [{...change,confirmed:"true"},{...change,extra:true},{row:at.id,was:at.revision},{...change,was:1}]) {
     const answer=await ask("PATCH","kuvo/settings/conversations",body);
     assert.equal(answer.status,400,JSON.stringify(body)+" "+answer.text);
   }
-  assert.equal(existsSync(path.join(box.home,"box/conversation-compaction.json")),false);
-  for (const body of [{...change,confirmed:false},change]) assert.equal((await ask("PATCH","kuvo/settings/conversations",{...body,was:row((await ask("GET","kuvo/settings/conversations")).json,"compaction").revision})).status,200);
+  assert.equal(existsSync(path.join(box.home,"box/conversation-compaction-bots.json")),false);
+  for (const body of [{...change,confirmed:false},change]) assert.equal((await ask("PATCH","kuvo/settings/conversations",{...body,was:row((await ask("GET","kuvo/settings/conversations")).json,"compaction-bots").revision})).status,200);
 });
 
 test("Browser: a site said Never to is offered again by its row's Offer Again, and only that one", async t => {

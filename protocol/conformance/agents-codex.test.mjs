@@ -876,6 +876,37 @@ describe("Codex's cards, modes, context and summaries", () => {
     assertMatch(saved.tokens, { input: 4000, output: 1100, reasoning: 200 });
   });
 
+  test("Codex's loaded threads take separate limits on one app-server", {timeout:60000}, async () => {
+    const {id: first} = await box.begin([item("item/completed",{type:"agentMessage",id:"m1",text:"First."})]);
+    await box.codex.idles(first);
+    const {id: chat} = await box.begin([item("item/completed",{type:"agentMessage",id:"m1",text:"First."})]);
+    await box.codex.idles(chat);
+    const native = id => box.codex.agentState(id).codexThread;
+    const firstThread = native(first), chatThread = native(chat);
+    const launches = () => box.codex.heard().filter(line=>line.argv).length;
+    const before = launches();
+    const own = async (id,value) => {
+      const answer = await request(box.codex.listener,"PATCH",box.codex.route(id)+"/summarize",{value},headers);
+      assert.equal(answer.status,200,answer.text);
+    };
+    const again = async (id, count) => {
+      const text = "continue "+id+" "+count;
+      box.codex.script(text,[item("item/completed",{type:"agentMessage",id:"m"+count,text:"Next."})]);
+      await box.codex.prompt(id,text);
+      await box.codex.idles(id,count);
+    };
+    await own(first,"175k");
+    await own(chat,"225000");
+    await again(first,2);
+    await again(chat,2);
+    const resumed = new Map(box.codex.sent("thread/resume").map(message=>[message.params.threadId,message.params.config.model_auto_compact_token_limit]));
+    assert.equal(resumed.get(firstThread),175000);
+    assert.equal(resumed.get(chatThread),225000);
+    assert.equal(launches(),before,"Changing one thread's limit must not restart the shared app-server");
+    assert.ok(box.codex.sent("thread/unsubscribe").some(message=>message.params.threadId===firstThread));
+    assert.ok(box.codex.sent("thread/unsubscribe").some(message=>message.params.threadId===chatThread));
+  });
+
   test("changing the automatic summary setting loads the same Codex thread again with the new limit", { timeout: 60000 }, async () => {
     const { id } = await box.begin([item("item/completed", { type: "agentMessage", id: "m1", text: "First." })]);
     await box.codex.idles(id);
@@ -887,7 +918,13 @@ describe("Codex's cards, modes, context and summaries", () => {
       await box.codex.idles(id, 2);
       const loaded = [...box.codex.sent("thread/start"), ...box.codex.sent("thread/resume")]
         .filter((message) => message.params.threadId === thread || message.params.cwd === box.codex.saved(id).location.directory);
-      assert.deepEqual(loaded.map((message) => message.params.config.model_auto_compact_token_limit), [400000, 200000]);
+      assert.equal(loaded[0].params.config.model_auto_compact_token_limit, 400000);
+      assert.ok(loaded.length > 1);
+      // Codex can still be closing the old loaded thread when its resume is first requested.
+      for (const message of loaded.slice(1)) {
+        assert.equal(message.params.config.model_auto_compact_token_limit, 200000);
+        assert.equal(message.params.threadId, thread);
+      }
       assert.equal(box.codex.sent("thread/resume").at(-1).params.threadId, thread);
     } finally {
       fs.rmSync(path.join(box.codex.home, "box", "conversation-compaction.json"), { force: true });

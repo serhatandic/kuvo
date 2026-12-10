@@ -550,13 +550,28 @@
     ]
   },
   {
-    "question": "Where do I control when long conversations summarize?",
+    "question": "Where do I control when bots' conversations summarize?",
     "path": [
       "Sidebar",
       "Settings",
       "{computer}",
       "Agents",
-      "Summarize long conversations at"
+      "Bots' conversations"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where do I control when sessions and chats summarize?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "{computer}",
+      "Agents",
+      "Sessions and chats"
     ],
     "platforms": [
       "mac",

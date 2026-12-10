@@ -487,7 +487,7 @@ pub async fn run(
         kuvo_peers::routes::merged_project_page(&pages, project, shown, step)
     });
     if let Some(inventory) = agent_reads {
-        agents::sessions::register_reads(inventory, sessions.clone(), &mut routes);
+        agents::sessions::register_reads(inventory, sessions.clone(), engine.clone(), &mut routes);
     }
     let session_prs = tokio::spawn(session_prs::follow(sessions.clone(), peers.reader().view().roster.local().name));
     if let Some((runs, feed)) = agent_turns {

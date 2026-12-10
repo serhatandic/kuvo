@@ -1198,6 +1198,9 @@
       "area": "sessions",
       "description": "The coding-agent conversations with a run under way now (`release-switch`: and the turns that follow an engine model through this bridge)."
     },
+    "PATCH kuvo/agents/api/session/:id/summarize": {
+      "description": "Save a conversation's own automatic summary limit on its owning computer. value is text in thousands of tokens (250, 250k or 250000); empty follows its Settings row. Returns the refreshed conversation header, including summarize (text control with value, placeholder, suffix, source, line, can, canFollow, followTitle and effective tokens or null). Changes apply on the next turn."
+    },
     "GET kuvo/agents/api/session/:id": {
       "area": "sessions",
       "description": "A coding-agent conversation as clients read it: how full its context is, its model's window (`context=0`: as saved, without asking its agent) and where it's summarized."

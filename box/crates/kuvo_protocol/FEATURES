@@ -259,6 +259,7 @@ sessions.read.project
 sessions.side
 sessions.start
 sessions.start.empty
+sessions.summary-limits
 sessions.unread
 settings
 settings.flows

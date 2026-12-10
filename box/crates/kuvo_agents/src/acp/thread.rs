@@ -294,6 +294,7 @@ impl Active {
     /// `input`'s turn on `process`, nothing yet sent, told or answered.
     fn new(
         input: &TurnInput,
+        session: &str,
         sink: Arc<dyn TurnSink>,
         process: Arc<Process>,
         projection: Projection,
@@ -308,7 +309,7 @@ impl Active {
             process,
             model: input.model.id.clone(),
             variant: input.model.variant.clone(),
-            mode: Actor::mode(input),
+            mode: Actor::mode(input, session),
             compact: false,
             prompt: 0,
             prompt_id: None,
@@ -621,11 +622,12 @@ impl Actor {
 
     /// A conversation saved in plan mode goes on in the normal one: the plan setting stays saved,
     /// unread here.
-    fn mode(input: &TurnInput) -> Mode {
+    fn mode(input: &TurnInput, session: &str) -> Mode {
         Mode {
             approve_all: input.permissions == PermissionMode::ApproveAll,
             read_only: false,
             bot: input.bot,
+            session: session.to_owned(),
             ..Mode::default()
         }
     }
@@ -855,7 +857,7 @@ impl Actor {
             TurnKind::Prompt(_) | TurnKind::Compact => {}
         }
         self.own = None;
-        let mut mode = Self::mode(&input);
+        let mut mode = Self::mode(&input, &self.session);
         let custom = sink.custom_subagents().await?;
         let flavour = self.shared.flavour.clone();
         mode.custom = tokio::task::spawn_blocking(move || flavour.custom_subagents(&custom))
@@ -926,7 +928,7 @@ impl Actor {
             compact,
             instructed,
             mode,
-            ..Active::new(&input, sink, process, Projection::new(now(), compact))
+            ..Active::new(&input, &self.session, sink, process, Projection::new(now(), compact))
         });
         self.set_busy();
         self.prompt(content).await
@@ -1104,7 +1106,7 @@ impl Actor {
             id,
             prompt: 1,
             request,
-            ..Active::new(input, sink, process.clone(), projection)
+            ..Active::new(input, &self.session, sink, process.clone(), projection)
         });
         if let (Some(active), Some(records), Some(sent)) =
             (self.active.as_mut(), self.records.as_mut(), note.sent_at)
@@ -1194,7 +1196,7 @@ impl Actor {
                 }
             }),
             quiet: Some(Instant::now() + OWN_QUIET),
-            ..Active::new(&input, sink, process, Projection::new(own.started, false))
+            ..Active::new(&input, &self.session, sink, process, Projection::new(own.started, false))
         });
         self.set_busy();
         for update in own.updates {

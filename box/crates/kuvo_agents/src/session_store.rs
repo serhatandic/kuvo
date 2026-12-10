@@ -1183,6 +1183,13 @@ fn instruction_entries(folder: &Path, id: &str) -> io::Result<Map<String, Value>
     Ok(entries)
 }
 
+/// Read the portable conversation's own saved limit without opening its agent.
+pub(crate) fn saved_header(home: &Path, id: &str) -> Option<Map<String, Value>> {
+    if !valid_id(id) { return None; }
+    read_header(&home.join("agents/sessions").join(id), id).ok().flatten()
+        .map(SessionHeader::into_fields)
+}
+
 fn read_header(folder: &Path, id: &str) -> io::Result<Option<SessionHeader>> {
     Ok(FORMAT
         .read(&folder.join("session.json"))

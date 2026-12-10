@@ -40,7 +40,7 @@ function pickChange(row, folder) {
   switch (drawn.can && row.kind) {
     case "choice": return { value: row.choices.find(choice => choice.id !== row.value).id };
     case "switch": return { value: !row.value };
-    case "text": return { value: `${row.value}thin` };
+    case "text": return { value: row.id.startsWith("compaction-") ? "550" : `${row.value}thin` };
     case "folder": return { value: folder };
     case "number": return row.suggestions && { value: row.suggestions.find(each => each.value !== row.value).value };
   }
@@ -559,13 +559,14 @@ test("draws every Settings page by kind, changes one control of each kind from t
   }
   assert.deepEqual(changed.sort(), ["choice", "folder", "list", "meter", "number", "switch", "text"]);
   // Reset to Defaults (an Actions row), asked first in the box's words: a choice made here goes.
-  const compaction = rowOf(await page("conversations"), "compaction");
-  assert.equal(compaction.value, "400000");
-  const chosen = await client.change("conversations", compaction, "600000");
-  assert.equal(rowOf(chosen.json, "compaction").value, "600000", chosen.text);
+  const compaction = rowOf(await page("conversations"), "compaction-sessions");
+  assert.equal(compaction.value, "400");
+  const chosen = await client.change("conversations", compaction, "600");
+  assert.equal(rowOf(chosen.json, "compaction-sessions").value, "600", chosen.text);
   const reset = rowOf(await page("advanced"), "reset");
   const [action] = draw.settingsRow(reset).actions;
   assert.ok(action.can && Object.values(action.confirm).every(Boolean), JSON.stringify(reset));
   assert.equal((await client.act("advanced", reset, reset.actions[0])).status, 200);
-  assert.equal(rowOf(await page("conversations"), "compaction").value, "400000");
+  assert.equal(rowOf(await page("conversations"), "compaction-sessions").value, "400");
+  assert.equal(rowOf(await page("conversations"), "compaction-bots").value, "400");
 });
