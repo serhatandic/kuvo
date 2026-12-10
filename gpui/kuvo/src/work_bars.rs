@@ -3001,41 +3001,17 @@ fn segmented<T: Copy + PartialEq + 'static>(
     pick: impl Fn(&mut ActivityCard, T, &mut Window, &mut Context<ActivityCard>) + Clone + 'static,
     cx: &Context<ActivityCard>,
 ) -> AnyElement {
-    let c = cx.theme().colors.clone();
-    div()
-        .debug_selector(|| "activity-segmented".into())
-        .w_full()
-        .flex()
-        .p(px(2.))
-        .gap(px(2.))
-        .rounded(radius::NAV)
-        .bg(c.element)
-        .border_1()
-        .border_color(c.border)
-        .children(choices.into_iter().map(|(selector, label, count, value)| {
-            let on = value == picked;
+    kuvo_ui::Segmented::new("activity-segmented")
+        .small()
+        .full_width()
+        .segments(choices.into_iter().map(|(selector, label, count, value)| {
             let pick = pick.clone();
-            div()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector)
-                .flex_1()
-                .min_w_0()
-                .h(px(24.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(5.))
-                .rounded(radius::SMALL)
-                // (The same border either way, so picking one never changes its size.)
-                .border_1()
-                .border_color(if on { c.border_strong } else { gpui::transparent_black() })
-                .when(on, |d| d.bg(c.element_raised))
-                .when(!on, |d| d.cursor_pointer().hover(|d| d.bg(c.hover)))
-                .text_ui(TypeSize::Caption)
-                .text_color(if on { c.text } else { c.text_muted })
-                .child(div().truncate().child(label))
-                .children(count.map(|count| div().text_color(c.text_faint).child(count.to_string())))
-                .on_click(cx.listener(move |this, _, window, cx| pick(this, value, window, cx)))
+            let segment = kuvo_ui::Segment::new(label).id(selector).selected(value == picked);
+            let segment = match count {
+                Some(count) => segment.detail(count.to_string()),
+                None => segment,
+            };
+            segment.on_click(cx.listener(move |this, _, window, cx| pick(this, value, window, cx)))
         }))
         .into_any_element()
 }

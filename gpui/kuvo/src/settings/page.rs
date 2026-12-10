@@ -673,35 +673,16 @@ impl SettingsView {
             }
             Control::Segments(choices) => {
                 let this = cx.entity().downgrade();
-                div()
-                    .debug_selector({ let key = key.to_owned(); move || format!("{key}-segments") })
-                    .flex()
-                    .items_center()
-                    .gap(space::S0_5)
-                    .p(px(2.))
-                    .rounded(radius::NAV)
-                    .bg(c.element)
-                    .children(choices.into_iter().enumerate().map(|(ix, (label, act, chosen))| {
-                        let selector = format!("{key}-segment-{ix}");
+                kuvo_ui::Segmented::new(format!("{key}-segments"))
+                    .segments(choices.into_iter().enumerate().map(|(ix, (label, act, chosen))| {
+                        let segment = kuvo_ui::Segment::new(label).id(format!("{key}-segment-{ix}")).selected(chosen);
                         let this = this.clone();
-                        div()
-                            .id(SharedString::from(selector.clone()))
-                            .debug_selector(move || selector)
-                            .px(space::S3)
-                            .h(px(26.))
-                            .flex()
-                            .items_center()
-                            .rounded(radius::SMALL)
-                            .text_ui(TypeSize::Small)
-                            .when(chosen, |d| d.bg(c.element_raised).text_color(c.text).medium().shadow(cx.theme().card_shadow()))
-                            .when(!chosen, |d| d.text_color(c.text_muted))
-                            .when(!chosen && act.is_some(), |d| d.cursor_pointer().hover(|d| d.text_color(c.text)))
-                            .child(label)
-                            .when_some(act.filter(|_| !chosen), |d, act| {
-                                d.on_click(move |_, _, cx| {
-                                    this.update(cx, |this, cx| this.act(act.clone(), cx)).ok();
-                                })
-                            })
+                        match act {
+                            Some(act) => segment.on_click(move |_, _, cx| {
+                                this.update(cx, |this, cx| this.act(act.clone(), cx)).ok();
+                            }),
+                            None => segment,
+                        }
                     }))
                     .into_any_element()
             }

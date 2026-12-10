@@ -942,33 +942,13 @@ impl SkillEditorView {
     }
 
     fn segmented(&self, editor: &SkillEditor, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let shadow = cx.theme().card_shadow();
-        let seg = |key: &'static str, label: String, on: bool| {
-            div()
-                .id(key)
-                .debug_selector(move || key.into())
-                .px(space::S3)
-                .h(px(24.))
-                .rounded(radius::SMALL)
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .text_ui(TypeSize::Small)
-                .when(on, |d| d.bg(c.elevated).shadow(shadow.clone()).medium().text_color(c.text))
-                .when(!on, |d| d.text_color(c.text_muted))
-                .child(label)
-        };
-        div()
-            .p(px(2.))
-            .rounded(radius::NAV)
-            .bg(c.element)
-            .flex()
-            .child(seg("skill-editor-write", editor.word("write"), !self.preview).on_click(cx.listener(|this, _, _, cx| {
+        kuvo_ui::Segmented::new("skill-editor-mode")
+            .small()
+            .segment(kuvo_ui::Segment::new(editor.word("write")).id("skill-editor-write").selected(!self.preview).on_click(cx.listener(|this, _, _, cx| {
                 this.preview = false;
                 cx.notify();
             })))
-            .child(seg("skill-editor-preview", editor.word("preview"), self.preview).on_click(cx.listener(|this, _, _, cx| {
+            .segment(kuvo_ui::Segment::new(editor.word("preview")).id("skill-editor-preview").selected(self.preview).on_click(cx.listener(|this, _, _, cx| {
                 this.preview = true;
                 cx.notify();
             })))

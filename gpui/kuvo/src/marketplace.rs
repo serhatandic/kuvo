@@ -1903,49 +1903,18 @@ impl MarketplaceView {
 
     /// All, then the box's own filters (Kuvo, Yours), as a flat segmented control.
     fn filters(&self, filters: Vec<MarketAction>, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
         let chip = |id: Option<String>, label: String, this: &Self, cx: &mut Context<Self>| {
-            let on = this.origin == id;
             let key = id.clone().unwrap_or_else(|| "all".into());
-            div()
-                .id(SharedString::from(format!("market-filter-{key}")))
-                .debug_selector(move || format!("market-filter-{key}"))
-                .h(px(24.))
-                .px(space::S2)
-                .rounded(radius::SMALL)
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .text_ui(TypeSize::Caption)
-                .when(on, |d| {
-                    d.medium()
-                        .text_color(c.text)
-                        .bg(c.element_raised)
-                        .border_1()
-                        .border_color(c.border)
-                        .shadow(cx.theme().card_shadow())
-                })
-                .when(!on, |d| d.text_color(c.text_muted).hover(|s| s.text_color(c.text)))
+            kuvo_ui::Segment::new(label)
+                .id(format!("market-filter-{key}"))
+                .selected(this.origin == id)
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_origin(id.clone(), cx)))
-                .child(label)
-                .into_any_element()
         };
         let mut chips = vec![chip(None, "All".into(), self, cx)];
         for filter in filters {
             chips.push(chip(Some(filter.id.clone()), filter.title.clone(), self, cx));
         }
-        div()
-            .flex_none()
-            .rounded(radius::NAV)
-            .bg(c.element)
-            .border_1()
-            .border_color(c.border)
-            .p(px(2.))
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .children(chips)
-            .into_any_element()
+        kuvo_ui::Segmented::new("market-filters").small().segments(chips).into_any_element()
     }
 
     fn tile(&mut self, section: Section, item: &MarketItem, size: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -2437,7 +2406,6 @@ impl MarketplaceView {
 
     fn form_sheet(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Some(Sheet::Form(sheet)) = &self.sheet else { return None };
-        let c = cx.theme().colors.clone();
         let mut body = Vec::new();
         for field in &sheet.form.fields {
             if field.choices.is_empty() {
@@ -2447,35 +2415,21 @@ impl MarketplaceView {
                 continue;
             }
             let picked = sheet.picked.get(&field.id).cloned();
-            let choices: Vec<AnyElement> = field
+            let choices: Vec<kuvo_ui::Segment> = field
                 .choices
                 .iter()
                 .map(|choice| {
                     let on = picked.as_deref() == Some(choice.id.as_str());
                     let (field_id, choice_id) = (field.id.clone(), choice.id.clone());
-                    div()
-                        .id(SharedString::from(format!("market-choice-{}", choice.id)))
-                        .debug_selector({
-                            let id = choice.id.clone();
-                            move || format!("market-choice-{id}")
-                        })
-                        .h(px(28.))
-                        .px(space::S2)
-                        .rounded(radius::SMALL)
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .text_ui(TypeSize::Caption)
-                        .when(on, |d| d.medium().text_color(c.text).bg(c.element_raised).border_1().border_color(c.border))
-                        .when(!on, |d| d.text_color(c.text_muted))
+                    kuvo_ui::Segment::new(choice.title.clone())
+                        .id(format!("market-choice-{}", choice.id))
+                        .selected(on)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(Sheet::Form(sheet)) = &mut this.sheet {
                                 sheet.picked.insert(field_id.clone(), choice_id.clone());
                                 cx.notify();
                             }
                         }))
-                        .child(choice.title.clone())
-                        .into_any_element()
                 })
                 .collect();
             body.push(
@@ -2484,7 +2438,7 @@ impl MarketplaceView {
                     .flex_col()
                     .gap(space::S1)
                     .child(self.label(field.title.clone(), cx))
-                    .child(div().flex().flex_wrap().gap(px(2.)).p(px(2.)).rounded(radius::NAV).bg(c.element).children(choices))
+                    .child(kuvo_ui::Segmented::new(format!("market-choices-{}", field.id)).wraps().segments(choices))
                     .into_any_element(),
             );
         }

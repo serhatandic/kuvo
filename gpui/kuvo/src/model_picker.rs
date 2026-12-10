@@ -1755,38 +1755,18 @@ impl ModelPicker {
         if entry.speeds.is_empty() {
             return None;
         }
-        let c = cx.theme().colors.clone();
         let picked = self.speed_of(&entry.provider);
         let choices = std::iter::once((None, "Standard".to_owned(), None)).chain(entry.speeds.iter().map(|speed| (Some(speed.id.clone()), speed.name.clone(), speed.description.clone())));
         Some(
-            div()
-                .debug_selector(|| "model-speed".into())
-                .flex()
-                .items_center()
-                .p(px(2.))
-                .rounded(radius::NAV)
-                .bg(c.element)
-                .children(choices.map(|(id, name, description)| {
+            kuvo_ui::Segmented::new("model-speed")
+                .segments(choices.map(|(id, name, description)| {
                     let on = picked == id;
                     let selector = format!("model-speed-{}", id.as_deref().unwrap_or("standard"));
                     let fast = id.is_some();
                     let tip: SharedString = description.unwrap_or_else(|| name.clone()).into();
-                    div()
-                        .id(SharedString::from(selector.clone()))
-                        .debug_selector(move || selector)
-                        .flex()
-                        .items_center()
-                        .gap(space::S1)
-                        .h(px(26.))
-                        .px(space::S2)
-                        .rounded(radius::SMALL)
-                        .cursor_pointer()
-                        .when(on, |d| d.bg(c.selected))
-                        .when(!on, |d| d.hover(|d| d.bg(c.hover)))
-                        .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(tip.clone()).build(cx))
-                        .on_click(cx.listener(move |this, _, _, cx| this.pick_speed(id.clone(), cx)))
-                        .when(fast, |d| d.child(Icon::new(IconName::Bolt).size(IconSize::XSmall).color(if on { c.text } else { c.text_muted })))
-                        .child(div().text_ui(TypeSize::Small).text_color(if on { c.text } else { c.text_muted }).child(name))
+                    let segment = kuvo_ui::Segment::new(name).id(selector).selected(on).tooltip(tip);
+                    let segment = if fast { segment.icon(IconName::Bolt) } else { segment };
+                    segment.on_click(cx.listener(move |this, _, _, cx| this.pick_speed(id.clone(), cx)))
                 }))
                 .into_any_element(),
         )
@@ -1854,32 +1834,23 @@ impl ModelPicker {
                 .popover_surface(cx)
                 .occlude()
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Permissions"))
-                .child(div().flex().items_center().p(px(2.)).rounded(radius::NAV).bg(c.element).children(modes.into_iter().map(|approval| {
+                .child(kuvo_ui::Segmented::new("model-permissions").full_width().segments(modes.into_iter().map(|approval| {
                     let on = approval == shown.approval;
                     let choice = shown.choice(&approval);
                     let refused = choice.and_then(|choice| choice.unavailable.as_ref()).filter(|why| why.reason != "fullAccessOff").map(|why| why.why.clone());
                     let title = shown.title_of(&approval).to_owned();
                     let tip: SharedString = match &refused {
                         Some(why) => format!("{title}: {why}").into(),
-                        None => title.into(),
+                        None => title.clone().into(),
                     };
                     let selector = format!("model-permission-{}", approval.name());
                     let icon = approval_icon(&approval);
-                    div()
-                        .id(SharedString::from(selector.clone()))
-                        .debug_selector(move || selector)
-                        .flex()
-                        .flex_1()
-                        .items_center()
-                        .justify_center()
-                        .h(px(28.))
-                        .rounded(radius::SMALL)
-                        .when(on, |d| d.bg(c.selected))
-                        .when(refused.is_none() && !on, |d| d.cursor_pointer().hover(|d| d.bg(c.hover)))
-                        .when(refused.is_some(), |d| d.opacity(0.4))
-                        .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(tip.clone()).build(cx))
+                    kuvo_ui::Segment::icon_only(icon, title)
+                        .id(selector)
+                        .tooltip(tip)
+                        .selected(on)
+                        .disabled(refused.is_some())
                         .on_click(cx.listener(move |this, _, window, cx| this.pick_approval(approval.clone(), window, cx)))
-                        .child(Icon::new(icon).size(IconSize::Nav).color(if on { c.text } else { c.icon }))
                 })))
                 .child(
                     div()

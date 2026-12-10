@@ -432,28 +432,9 @@ pub fn render(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
 /// The search: a field with its glass, and × to clear while it has words. (Archived
 /// sessions are listed and restored in Settings › Archived Sessions.)
 fn search_field(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
-    let c = cx.theme().colors.clone();
-    let has_words = !workspace.search_text(cx).is_empty();
     div()
         .key_context(SEARCH)
-        .debug_selector(|| "sidebar-search".into())
-        .flex()
-        .items_center()
-        .gap(space::S1_5)
-        .h(px(30.))
-        .pl(space::S2)
-        .pr(space::S1)
-        .rounded(radius::NAV)
-        .bg(c.element)
-        .child(Icon::new(IconName::Search).size(IconSize::Nav).color(c.text_faint))
-        .child(div().flex_1().min_w_0().child(workspace.search().clone()))
-        .when(has_words, |d| {
-            d.child(
-                Button::icon_only("clear-search", IconName::Close, "Clear the search")
-                    .size(ButtonSize::Small)
-                    .on_click(cx.listener(|this, _, window, cx| this.clear_search(window, cx))),
-            )
-        })
+        .child(kuvo_ui::SearchField::new("sidebar-search", workspace.search()).filled().on_clear(cx.listener(|this, _, window, cx| this.clear_search(window, cx))))
         .into_any_element()
 }
 
