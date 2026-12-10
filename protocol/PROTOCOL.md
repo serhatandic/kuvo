@@ -1188,6 +1188,19 @@ What a client must know that the routes don't say.
   box describes its own settings pages (`kuvo/settings`): its sections, rows by kind, and every word
   and icon by name. A client shows them under that computer, never one computer's under another's
   name. Changes are checked against the revision read, and go through the box's own routes.
+  With `settings.tabs`, GET `kuvo/settings/tabs/:tab` and its `/events` give the same complete
+  `{id, sections, retryAfter}` shape. Replace the tab atomically on each event; do not construct
+  it from concurrent section calls. Sections retain their own IDs for row changes, and a
+  `timedOut` section has no usable controls. A client without streaming reads again after
+  `retryAfter` milliseconds. A cached tab from an unreachable computer is read-only.
+  Accounts' actions specify placement (button or menu); sign-in sheet actions carry
+  `accountAction` (kind, side, account, name, label, sheetTitle), and other actions use the normal
+  section action route. `busyWords` are the words while the action runs. An install may return
+  `nextAction: {row, action}` for the offered sign-in. `versionWords` is the version slot, not part of the row's line.
+  Model choice rows send displayed `words` (including the chosen thinking level). Secret rows
+  send `words` and `secretWords`; meters' windows send `words`, `level` and `resetWords`.
+  Where supplied, send `action.was` unchanged.
+  <!-- COMPAT (2026-12-10): older clients read individual sections and raw account, model and usage routes; keep until the tab client migration is released. -->
   A search is asked of each computer's box (`kuvo/settings?q=`), which finds on its own pages; a
   client keeps no index of them. A box answering no `found` doesn't search: its sections' own words
   are all a client finds it by. An `open` row with `integration` opens that integration's sheet in

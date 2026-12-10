@@ -131,10 +131,12 @@ pub fn row(mut row: Value) -> Value {
             "address",
             "integration",
             "name",
+            "based",
         ],
     );
     governed_can(&mut governs);
     if row["kind"] == "secret" {
+        if let Some(set) = row["set"].as_bool() { row["words"] = json!(if set {"Set"} else {"Not set"}); }
         governs.shift_remove("value");
         row.as_object_mut().unwrap().shift_remove("value");
     }
@@ -188,7 +190,61 @@ pub fn row(mut row: Value) -> Value {
         }
     }
     row["revision"] = json!(hash(&Value::Object(governs)));
+    if row["kind"] == "secret" {
+        row["secretWords"] = json!({"replace":"Replace","remove":"Remove","cancel":"Cancel"});
+    }
+    if let Some(windows) = row.get_mut("windows").and_then(Value::as_array_mut) {
+        for window in windows {
+            if let Some(used) = window["used"].as_f64() {
+                window["words"] = json!(format!("{}% used", (used * 100.).round().max(0.) as u64));
+                window["level"] = json!("calm");
+            }
+            if let Some(at) = window["resets"].as_f64() {
+                let minutes = ((at - kuvo_store::now_ms() as f64) / 60_000.).max(0.).ceil() as u64;
+                let time = if minutes < 60 { format!("{} min",minutes.max(1)) }
+                    else if minutes < 1440 { if minutes % 60 == 0 { format!("{} h",minutes/60) } else { format!("{} h {} min",minutes/60, minutes%60) } }
+                    else if minutes < 2880 {"1 day".into()} else {format!("{} days", minutes/1440)};
+                window["resetWords"] = json!(format!("Resets in {time}"));
+            }
+        }
+    }
     row
+}
+
+/// The whole-tab protocol carries the exact revision to send with each action.
+/// The older section protocol keeps its original shape.
+pub fn action_revisions(page: &mut Value) {
+    fn action(value: &mut Value, revision: &Value) {
+        if !value.is_object() { return; }
+        value["was"] = value.get("form").and_then(|form| form.get("revision")).cloned().unwrap_or_else(|| revision.clone());
+        if let Some(menu) = value.get_mut("menu").and_then(Value::as_array_mut) {
+            for item in menu { action(item, revision); }
+        }
+    }
+    fn row(value: &mut Value) {
+        let revision = value["revision"].clone();
+        for key in ["actions", "emptyActions"] {
+            if let Some(actions) = value.get_mut(key).and_then(Value::as_array_mut) {
+                for each in actions { action(each, &revision); }
+            }
+        }
+        for key in ["start", "add"] {
+            if let Some(each) = value.get_mut(key) { action(each, &revision); }
+        }
+        if let Some(actions) = value.get_mut("flow").and_then(|flow| flow.get_mut("actions")).and_then(Value::as_array_mut) {
+            for each in actions { action(each, &revision); }
+        }
+        if let Some(items) = value.get_mut("items").and_then(Value::as_array_mut) {
+            for item in items { row(item); }
+        }
+    }
+    if let Some(groups) = page.get_mut("groups").and_then(Value::as_array_mut) {
+        for group in groups {
+            if let Some(rows) = group.get_mut("rows").and_then(Value::as_array_mut) {
+                for each in rows { row(each); }
+            }
+        }
+    }
 }
 
 pub fn page(id: &str, title: &str, groups: Vec<Value>) -> Value {

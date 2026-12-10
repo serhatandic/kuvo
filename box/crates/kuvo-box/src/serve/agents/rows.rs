@@ -101,6 +101,8 @@ pub(crate) fn register(
             }
             let data = if passive {
                 rows.list_passive().await
+            } else if query(&call.request.path, "deferVersions") == Some("1") {
+                rows.list_deferred().await
             } else {
                 rows.list(fresh).await
             };

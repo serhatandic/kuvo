@@ -21,14 +21,16 @@ pub(super) fn choice<'a>(rules: &'a Value, action: &str) -> Option<&'a str> {
 }
 
 pub async fn read(ctx: &Context) -> Value {
-    let info = ctx
-        .ask(Method::GET, "kuvo/info", None)
-        .await
-        .unwrap_or_default();
+    let (info, approval, config) = tokio::join!(
+        ctx.ask(Method::GET, "kuvo/info", None),
+        ctx.ask(Method::GET,"kuvo/approval",None),
+        ctx.ask(Method::GET,"kuvo/config",None)
+    );
+    let info = info.unwrap_or_default();
     let name = info["name"].as_str().unwrap_or("this computer");
     let mut groups = Vec::new();
     let mut notes = Vec::new();
-    match ctx.ask(Method::GET,"kuvo/approval",None).await {
+    match approval {
         Ok(approval) => {
             let mut rows = vec![mode_row(&approval)];
             if let Some(value) = approval["otherComputers"].as_bool() {
@@ -36,9 +38,13 @@ pub async fn read(ctx: &Context) -> Value {
             }
             let mut card = group("approval",rows); card["title"] = json!("Approval"); groups.push(card);
         }
-        Err(e) => notes.push(json!({"words":format!("Approval couldn't be read: {}",said(e,"it didn't answer.").await),"tone":"warning"})),
+        Err(e) => {
+            let words=format!("Approval couldn't be read: {}",said(e,"it didn't answer.").await);
+            if ctx.whole_tab { groups.push(json!({"id":"approval","title":"Approval","rows":[row(json!({"id":"approval-unread","title":words,"kind":"status","tone":"warning"}))]})); }
+            else { notes.push(json!({"words":words,"tone":"warning"})); }
+        },
     }
-    match ctx.ask(Method::GET,"kuvo/config",None).await {
+    match config {
         Ok(config) => {
             let listed = config.get("permissions").is_none_or(Value::is_array);
             let rows = ACTIONS.into_iter().map(|(id,title,line)| {
@@ -66,7 +72,11 @@ pub async fn read(ctx: &Context) -> Value {
             }).collect();
             let mut card = group("when",rows); card["title"] = json!("When the Agent Wants To"); card["note"] = json!(if listed {kuvo_protocol::approval::ACTIONS_NOTE} else {NOT_A_LIST}); groups.push(card);
         }
-        Err(e) => notes.push(json!({"words":said(e,"The engine's settings couldn't be read.").await,"tone":"warning"})),
+        Err(e) => {
+            let words=said(e,"The engine's settings couldn't be read.").await;
+            if ctx.whole_tab { groups.push(json!({"id":"when","title":"When the Agent Wants To","rows":[row(json!({"id":"when-unread","title":words,"kind":"status","tone":"warning"}))]})); }
+            else { notes.push(json!({"words":words,"tone":"warning"})); }
+        },
     }
     notes.push(json!({"words":kuvo_protocol::approval::NOT_ON_THE_PAGE,"tone":"quiet"}));
     json!({"id":"permissions","title":"Permissions","groups":groups,"notes":notes})

@@ -8,7 +8,7 @@ use kuvo_store::new_sessions::{self as kept, OPENCODE, THINKING};
 const AUTOMATIC: &str = "automatic";
 
 /// A level's name, as model pickers say it.
-fn thinking_title(level: &str) -> String {
+pub(super) fn thinking_title(level: &str) -> String {
     match level {
         "highest" => "The Most It Offers".into(),
         "xhigh" => "Extra".into(),
@@ -66,7 +66,10 @@ fn agents_offered(offered: &Value) -> Vec<(String, String)> {
 pub async fn read(ctx: &Context) -> Value {
     let chosen = kept::read(&ctx.settings.home);
     let mut notes = Vec::new();
-    let offered = ctx.ask(Method::GET, "kuvo/models/offered", None).await;
+    let (offered, config) = tokio::join!(
+        ctx.ask(Method::GET, "kuvo/models/offered", None),
+        ctx.ask(Method::GET, "kuvo/config", None)
+    );
     let agents = match &offered {
         Ok(offered) => agents_offered(offered),
         Err(_) => {
@@ -74,7 +77,7 @@ pub async fn read(ctx: &Context) -> Value {
             Vec::new()
         }
     };
-    let config = ctx.ask(Method::GET, "kuvo/config", None).await.unwrap_or_default();
+    let config = config.unwrap_or_default();
     let levels = offered.as_ref().ok().and_then(|offered| model_levels(offered, &config, chosen.agent.as_deref()));
     // (Short choices, each with its agent's mark; the row says what Automatic is.)
     let mut agent_choices = vec![json!({"id": AUTOMATIC, "title": "Automatic"})];

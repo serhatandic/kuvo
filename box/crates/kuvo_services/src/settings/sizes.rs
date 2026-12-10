@@ -150,17 +150,12 @@ pub fn delete_logs(root: &Path) -> io::Result<u64> {
     Ok(freed)
 }
 
-async fn measure_sizes(home: &Path) -> io::Result<Sizes> {
-    let root = real(home);
-    let sizes = kuvo_os::disk_usage::measure(vec![root.clone()], 3).await?;
-    let of = |path: &Path| sizes.get(path).copied().unwrap_or_default();
-    let home_bytes = of(&root);
-    let fallback = real(&root.join("data/opencode/worktree"));
+fn worktree_roots(root: &Path, fallback: &Path) -> BTreeSet<PathBuf> {
     let records: Value = std::fs::read(root.join("box/worktrees.json"))
         .ok()
         .and_then(|v| serde_json::from_slice(&v).ok())
         .unwrap_or_default();
-    let roots = records["worktrees"]
+    records["worktrees"]
         .as_array()
         .into_iter()
         .flatten()
@@ -169,7 +164,30 @@ async fn measure_sizes(home: &Path) -> io::Result<Sizes> {
         .filter(|p| p.is_absolute())
         .map(|p| real(&p))
         .filter(|p| !p.starts_with(&fallback) && p.exists())
-        .collect::<BTreeSet<_>>();
+        .collect::<BTreeSet<_>>()
+}
+
+/// The folders already named in the worktree index. Their rows need not wait
+/// for disk measurement, and carry no guessed sizes.
+pub(super) fn outside_folders(home: &Path) -> Vec<(PathBuf, usize)> {
+    let root = real(home);
+    let fallback = real(&root.join("data/opencode/worktree"));
+    let mut folders = BTreeMap::<PathBuf, usize>::new();
+    for path in worktree_roots(&root, &fallback).iter().filter(|p| !p.starts_with(&root)) {
+        if let Some(folder) = path.parent() {
+            *folders.entry(folder.to_owned()).or_default() += 1;
+        }
+    }
+    folders.into_iter().collect()
+}
+
+async fn measure_sizes(home: &Path) -> io::Result<Sizes> {
+    let root = real(home);
+    let sizes = kuvo_os::disk_usage::measure(vec![root.clone()], 3).await?;
+    let of = |path: &Path| sizes.get(path).copied().unwrap_or_default();
+    let home_bytes = of(&root);
+    let fallback = real(&root.join("data/opencode/worktree"));
+    let roots = worktree_roots(&root, &fallback);
     let root_sizes = kuvo_os::disk_usage::measure(roots.iter().cloned().collect(), 0).await?;
     let sized = |p: &Path| {
         sizes

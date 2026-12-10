@@ -262,6 +262,7 @@ sessions.start.empty
 sessions.unread
 settings
 settings.flows
+settings.tabs
 settings.vault
 setup
 setup.checkpoints

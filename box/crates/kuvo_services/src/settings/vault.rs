@@ -71,32 +71,33 @@ async fn facts(ctx: &Context, activity: bool) -> Result<Facts, Refusal> {
         .map_err(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     known.item_details = raw["items"].as_array().into_iter().flatten().filter_map(|item| Some((item["id"].as_str()?.into(), item.clone()))).collect();
     known.grant_details = raw["grants"].as_array().cloned().unwrap_or_default();
-    known.computer_key = ctx.ask(Method::GET, "kuvo/computers", None).await.ok()
+    let (computers, asks, lines, last, bots) = tokio::join!(
+        ctx.ask(Method::GET, "kuvo/computers", None),
+        ctx.ask(Method::GET, "kuvo/vault/asks", None),
+        async { if activity && known.state.made && !known.state.locked { Some(ctx.ask(Method::GET, "kuvo/vault/activity?limit=50", None).await) } else { None } },
+        async { if activity && known.state.made { Some(ctx.ask(Method::GET, "kuvo/vault/backup/last", None).await) } else { None } },
+        ctx.ask(Method::GET, "kuvo/bots", None)
+    );
+    // A whole tab must not make an unread list look empty.
+    let required = |result: Result<Value, Refusal>| {
+        if ctx.whole_tab { result.map(Some) } else { Ok(result.ok()) }
+    };
+    known.computer_key = required(computers)?
         .and_then(|v| v["computers"].as_array()?.iter().find(|row| row["here"] == true)
             .and_then(|row| row["key"].as_str()).map(str::to_owned));
     known.items.sort_by_key(|i| i.name.to_lowercase());
-    if let Ok(asks) = ctx.ask(Method::GET, "kuvo/vault/asks", None).await {
+    if let Some(asks) = required(asks)? {
         known.asks = asks["asks"].as_array().cloned().unwrap_or_default();
     }
-    if activity
-        && known.state.made
-        && !known.state.locked
-        && let Ok(lines) = ctx
-            .ask(Method::GET, "kuvo/vault/activity?limit=50", None)
-            .await
-    {
+    if let Some(lines) = lines.map(required).transpose()?.flatten() {
         known.activity = lines["entries"].as_array().cloned().unwrap_or_default();
     }
-    if activity && let Ok(last) = ctx.ask(Method::GET, "kuvo/vault/backup/last", None).await {
+    if let Some(last) = last.map(required).transpose()?.flatten() {
         known.last_backup = last["last"]["at"].as_i64();
     }
-    if let Ok(bots) = ctx.ask(Method::GET, "kuvo/bots", None).await {
-        known.bots = bots["bots"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|b| serde_json::from_value(b.clone()).ok())
-            .collect();
+    if let Some(bots) = required(bots)? {
+        known.bots = bots["bots"].as_array().into_iter().flatten()
+            .filter_map(|b| serde_json::from_value(b.clone()).ok()).collect();
         known.bots.sort_by_key(|b| b.name.to_lowercase());
     }
     Ok(known)
@@ -172,15 +173,49 @@ fn label(s: &str) -> String {
 /// How long a page read waits on your other computers for their integration tokens.
 const TOKENS_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Every computer's integration tokens (`kuvo/marketplace/tokens`), within [`TOKENS_WAIT`]; else
-/// what was last heard.
-async fn integration_tokens(ctx: &Context) -> Option<Value> {
-    let asked = tokio::time::timeout(TOKENS_WAIT, ctx.ask(Method::GET, "kuvo/marketplace/tokens", None)).await;
-    let mut last = ctx.settings.integration_tokens.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Ok(Ok(kept)) = asked {
-        *last = Some(kept);
+#[derive(Default)]
+pub(super) struct IntegrationTokens {
+    last: Option<(std::time::Instant, Value)>,
+    pending: bool,
+    failed: bool,
+    tried: Option<std::time::Instant>,
+}
+
+/// Every computer's integration tokens. A whole tab gives them a slot immediately;
+/// discovery is shared and its completion wakes the tab's follower.
+async fn integration_tokens(ctx: &Context) -> Option<(Value, Option<String>)> {
+    if !ctx.whole_tab {
+        let asked = tokio::time::timeout(TOKENS_WAIT, ctx.ask(Method::GET, "kuvo/marketplace/tokens", None)).await;
+        let mut state = ctx.settings.integration_tokens.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Ok(Ok(kept)) = asked {
+            state.last = Some((std::time::Instant::now(), kept));
+        }
+        return state.last.as_ref().map(|(_, value)| (value.clone(), None));
     }
-    last.clone()
+    let mut state = ctx.settings.integration_tokens.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !state.pending && state.tried.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) && state.last.as_ref().is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(30)) {
+        state.pending = true;
+        state.tried = Some(std::time::Instant::now());
+        let mut ctx = ctx.clone();
+        ctx.cancel = CancellationToken::new();
+        tokio::spawn(async move {
+            let _cancel = ctx.cancel.clone().drop_guard();
+            let result = tokio::time::timeout(TOKENS_WAIT, ctx.ask(Method::GET, "kuvo/marketplace/tokens", None)).await;
+            let mut state = ctx.settings.integration_tokens.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.pending = false;
+            if let Ok(Ok(kept)) = result {
+                state.last = Some((std::time::Instant::now(), kept));
+                state.failed = false;
+            } else {
+                state.failed = true;
+            }
+            ctx.settings.changed.send_modify(|n| *n = n.wrapping_add(1));
+        });
+    }
+    state.last.as_ref().map(|(at, value)| {
+        let age = at.elapsed().as_secs();
+        (value.clone(), (age >= 30 || state.failed).then(|| if age < 60 { format!("Last read {age} sec ago") } else { format!("Last read {} min ago", age / 60) }))
+    })
 }
 /// One integration's token (or sign-in) on one computer (`kuvo/marketplace/tokens`): named for the
 /// integration and the computer, its value hidden, opening the integration's sheet at that
@@ -959,8 +994,8 @@ fn day_words(at: jiff::Zoned, now: &jiff::Zoned) -> String {
     }
 }
 pub async fn read(ctx: &Context) -> Value {
-    let computer = computer(ctx).await;
-    let known = match facts(ctx, !ctx.quiet && !ctx.searching).await {
+    let (computer, known) = tokio::join!(computer(ctx), facts(ctx, !ctx.quiet && !ctx.searching));
+    let known = match known {
         Ok(k) => k,
         Err(e) => {
             let reply = e.reply();
@@ -1127,12 +1162,14 @@ pub async fn read(ctx: &Context) -> Value {
     // the Items card (they're the Vault's items too, #5799), open to see where each is kept, and
     // changed only in Integrations. It asks every computer, so it isn't read for a search or a
     // form's check, and a page never waits long on it: past a moment, what was last heard is shown.
-    if !ctx.searching && !ctx.quiet && let Some(kept) = integration_tokens(ctx).await {
+    let integration_tokens = if !ctx.searching && !ctx.quiet { integration_tokens(ctx).await } else { None };
+    if let Some((kept, age)) = integration_tokens {
         let tokens = kept["tokens"].as_array().cloned().unwrap_or_default();
         let items = tokens.iter().map(integration_row).collect::<Vec<_>>();
         if !items.is_empty() {
             let title = if items.len() == 1 { "1 integration token".to_owned() } else { format!("{} integration tokens", items.len()) };
             let mut list = json!({"id":"integration-tokens","title":title,"kind":"list","items":items,"folded":true,"aside":"Managed in Integrations","empty":"No integration tokens."});
+            if let Some(age) = age { list["line"] = json!(age); }
             let refused = tokens.iter().filter(|kept| kept["refused"] == true).collect::<Vec<_>>();
             match refused.as_slice() {
                 [] => {}
@@ -1140,7 +1177,17 @@ pub async fn read(ctx: &Context) -> Value {
                 more => list["badge"] = json!({"words":format!("{} integrations refused their sign-ins", more.len()),"tone":"warning"}),
             }
             items_card.push(list);
+        } else if ctx.whole_tab {
+            items_card.push(json!({"id":"integration-tokens","title":"Integration tokens","kind":"status","line":age.map_or("None kept.".into(), |age| format!("None when last read. {age}."))}));
         }
+    }
+    else if ctx.whole_tab && !ctx.searching && !ctx.quiet {
+        let failed = ctx.settings.integration_tokens.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).failed;
+        items_card.push(if failed {
+            json!({"id":"integration-tokens","title":"Integration tokens","kind":"status","line":"Couldn’t read in time. Try again.","tone":"warning"})
+        } else {
+            json!({"id":"integration-tokens","title":"Integration tokens","kind":"status","line":"Reading integration tokens…","busy":"Reading…"})
+        });
     }
     let mut card = group("items", items_card);
     card["title"] = json!("Items");

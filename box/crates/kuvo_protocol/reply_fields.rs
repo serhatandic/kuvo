@@ -110,6 +110,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             "GET kuvo/groups" | "GET kuvo/groups/events" => {
                 add(answer, &["groups", "*"], "asking", r#""bool""#)?
             }
+            "GET kuvo/settings/tabs/:tab" | "GET kuvo/settings/tabs/:tab/events" => {
+                add(answer, &["sections", "*", "groups", "*", "rows", "*", "choices", "*"], "mark", r#""string""#)?;
+            }
             "GET kuvo/settings/:section"
             | "GET kuvo/settings/:section/events"
             | "PATCH kuvo/settings/:section"

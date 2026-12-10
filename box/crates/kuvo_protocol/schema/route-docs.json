@@ -1512,9 +1512,17 @@
       "area": "settings-pages",
       "description": "The box's settings sections, in order, for a sidebar; with `?q=words`, what's found on them."
     },
+    "GET kuvo/settings/tabs/:tab": {
+      "area": "settings-pages",
+      "description": "One whole computer Settings tab, in section order. Independent sections are read together; a section which cannot answer within 1.5 seconds has timedOut and a heading with words instead of controls. retryAfter is milliseconds for a client without streaming."
+    },
+    "GET kuvo/settings/tabs/:tab/events": {
+      "area": "settings-pages",
+      "description": "NDJSON whole-tab replacements, starting with the current answer. Storage and agent program versions fill their existing rows in later replacements."
+    },
     "GET kuvo/settings/:section": {
       "area": "settings-pages",
-      "description": "A section's page of rows; a client draws each row by its `kind` alone."
+      "description": "A section's page of rows; a client draws each row by its `kind` alone. Accounts, Models and Usage have described pages on boxes with settings.tabs. Older clients may still use the raw routes."
     },
     "GET kuvo/settings/:section/events": {
       "area": "settings-pages"
@@ -1525,7 +1533,7 @@
     },
     "POST kuvo/settings/:section/:row/:action": {
       "area": "settings-pages",
-      "description": "Does a row's action (`{was, values?}`: its form's values, or a flow's `code`); 409 with the page as it is now when it changed since. `was` is the form's own revision, else the row's; the kinds in a list's Add… menu (and an empty list's first steps) aren't held to it."
+      "description": "Does a row's action (`{was, values?}`: its form's values, or a flow's `code`); 409 with the page as it is now when it changed since. `was` is the form's own revision, else the row's; the kinds in a list's Add… menu (and an empty list's first steps) aren't held to it. Send action.was where present."
     },
     "POST kuvo/settings/:section/:row/:action/check": {
       "area": "settings-pages",

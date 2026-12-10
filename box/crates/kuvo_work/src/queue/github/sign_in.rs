@@ -150,6 +150,7 @@ impl SignIn {
             }
         });
 
+        // COMPAT (2026-12-10): clients before settings.tabs still draw Accounts from this catalog.
         let service = self.clone();
         registry.register::<get_kuvo_accounts_catalog::Spec, _, _>(Access::Any, move |call| {
             let service = service.clone();
@@ -565,8 +566,19 @@ impl SignIn {
     ) -> (Result<Vec<Value>, Value>, Result<Vec<Value>, Value>, String) {
         let computer = self.computer(&asked.caller);
         let (engine, agents) = tokio::join!(
-            async { if agents_only { Ok(Vec::new()) } else { self.engine_accounts().await } },
-            agents_accounts(asked, dispatcher),
+            async {
+                if agents_only { return Ok(Vec::new()); }
+                if query(&asked.path, "deferVersions").as_deref() == Some("1") {
+                    let service = self.clone();
+                    let reading = tokio::spawn(async move { service.engine_accounts_with_wait(Duration::from_millis(1000)).await });
+                    timeout(Duration::from_millis(1150), reading).await.ok().and_then(Result::ok).unwrap_or_else(|| Err(json!({"message":"OpenCode’s providers couldn’t be read in time. Try again.","reason":"timedOut"})))
+                } else { self.engine_accounts().await }
+            },
+            async {
+                if query(&asked.path, "deferVersions").as_deref() == Some("1") {
+                    timeout(Duration::from_millis(1200), agents_accounts(asked, dispatcher)).await.unwrap_or_else(|_| Err(json!({"message":"Coding Agents couldn’t be read in time. Try again.","reason":"timedOut"})))
+                } else { agents_accounts(asked, dispatcher).await }
+            },
         );
         (engine, agents, computer)
     }
@@ -574,7 +586,9 @@ impl SignIn {
     /// Only Accounts asks for discovery. A read in flight is shared across requests. If it
     /// takes longer than an ordinary page read, say so and let it finish; the next request
     /// takes its answer. A completed answer left unread for over a minute is too old.
-    async fn engine_accounts(&self) -> Result<Vec<Value>, Value> {
+    async fn engine_accounts(&self) -> Result<Vec<Value>, Value> { self.engine_accounts_with_wait(Duration::from_secs(2)).await }
+
+    async fn engine_accounts_with_wait(&self, wait: Duration) -> Result<Vec<Value>, Value> {
         let mut accounts = if let Some(engine) = &self.engine {
             let reading = || json!({
                 "message": "Reading OpenCode’s providers. This may take a few seconds.",
@@ -594,7 +608,7 @@ impl SignIn {
                         (Instant::now(), answer)
                     })
                 });
-                match timeout(Duration::from_secs(2), task).await {
+                match timeout(wait, task).await {
                     Err(_) => return Err(reading()),
                     Ok(joined) => {
                         *pending = None;
@@ -949,6 +963,11 @@ fn shown_metadata(metadata: &Value) -> Value {
             shown.insert(key.into(), text.into());
         }
     }
+    if metadata["settingsDeferred"] == true {
+        for key in ["versionChecked", "unchecked"] {
+            if let Some(value) = metadata[key].as_bool() { shown.insert(key.into(), value.into()); }
+        }
+    }
     let update = &metadata["programUpdate"];
     if let Some(state) = update["state"].as_str() {
         let mut kept = json!({ "state": state });
@@ -976,6 +995,8 @@ async fn agents_accounts(asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_
         method: http::Method::GET,
         path: if query(&asked.path, "passive").as_deref() == Some("1") {
             "kuvo/agents/api/integration?passive=1".into()
+        } else if query(&asked.path, "deferVersions").as_deref() == Some("1") {
+            "kuvo/agents/api/integration?deferVersions=1".into()
         } else {
             "kuvo/agents/api/integration".into()
         },

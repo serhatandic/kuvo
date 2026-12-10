@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, until } from "./adapter.mjs";
+import { boxBinary, isolatedEnv, localRelay, openLine, privateHome, readJSON, request, scratch, startBox, until } from "./adapter.mjs";
 import { standInEngine } from "./engine.mjs";
 import { seed } from "./fixtures.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
@@ -68,9 +68,45 @@ async function checkRoutes(t, mac) {
   const answer = await request(await box.ready(), "GET", "kuvo/setup/ready");
   assert.equal(answer.status, 200, answer.text);
   assert.equal(offShape("GET", "kuvo/setup/ready", answer), null);
+  for (const [tab, sections] of [
+    ["overview", ["computer"]],
+    ["projects", ["git", "worktrees"]],
+    ["accounts", ["accounts", "usage"]],
+    ["agents", ["models", "new-sessions", "conversations", "agents"]],
+    ["permissions", ["permissions"]],
+    ["browser", ["browser"]],
+    ["vault", ["vault"]],
+    ["storage", ["storage"]],
+    ["advanced", ["advanced"]]
+  ]) {
+    const route = `kuvo/settings/tabs/${tab}`;
+    const answer = await request(await box.ready(), "GET", route);
+    assert.equal(answer.status, 200, answer.text);
+    assert.deepEqual(answer.json.sections.map(section => section.id), sections);
+    assert.equal(offShape("GET", route, answer), null);
+    if (tab === "storage") {
+      const rows = answer.json.sections[0].groups.flatMap(g => g.rows);
+      const home = rows.find(r => r.id === "home-folder");
+      const used = rows.find(r => r.id === "used");
+      assert.ok(home && used, answer.text);
+      if (typeof home.value !== "number") {
+        assert.equal(home.value, "Measuring…");
+        assert.equal(used.busy, "Measuring…");
+        assert.equal(used.parts, undefined);
+      }
+    }
+  }
+  assert.ok(registered.has("GET kuvo/settings/tabs/:param/events"));
+  const events = await openLine(await box.ready(), "", "kuvo/settings/tabs/projects/events");
+  try {
+    const frame = (await events.frames().next()).value;
+    assert.deepEqual(frame.sections.map(section => section.id), ["git", "worktrees"]);
+  } finally {
+    events.close();
+  }
   const info = await request(await box.ready(), "GET", "kuvo/info");
   assert.equal(info.status, 200, info.text);
-  for (const feature of ["git.status", "names.titles", "sessions.mentions", "work.subagents"]) {
+  for (const feature of ["git.status", "names.titles", "sessions.mentions", "work.subagents", "settings.tabs"]) {
     assert.ok(info.json.features.includes(feature), `Missing gate feature ${feature}`);
   }
   assert.deepEqual(info.json.compatibility, { state: "open" });

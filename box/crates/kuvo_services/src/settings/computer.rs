@@ -5,35 +5,31 @@ use kuvo_agents::program_updates::notices::agents_update_themselves;
 use kuvo_store::files;
 
 pub async fn read(ctx: &Context) -> Value {
-    let title = computer_title(ctx).await;
-    let info = ctx
-        .ask(Method::GET, "kuvo/info", None)
-        .await
-        .unwrap_or_default();
+    let (title, info, working, update, setup, work, permissions) = tokio::join!(
+        computer_title(ctx),
+        ctx.ask(Method::GET, "kuvo/info", None),
+        tokio::time::timeout(Duration::from_secs(1), ctx.ask(Method::GET, "kuvo/box/at-work", None)),
+        ctx.ask(Method::GET, "kuvo/update", None),
+        ctx.ask(Method::GET, "kuvo/setup", None),
+        ctx.ask(Method::GET, "kuvo/work/settings", None),
+        ctx.ask(Method::GET, "kuvo/box/permissions", None)
+    );
+    let info = info.unwrap_or_default();
     let name = info["name"].as_str().unwrap_or("this computer");
     let where_ = super::pages::in_words(&title);
     let mac = info["kind"] == "mac";
-    // (Its engine starts as an agent needs it: idle is running, stopped isn't. The earlier
-    // Kuvo's record of its engine, run/engine.json, isn't kept here.)
-    let running = info["engineState"]
-        .as_str()
-        .is_some_and(|state| state != "stopped");
-    // An engine that doesn't answer leaves what's at work unknown, rather than holding the page.
-    let working = tokio::time::timeout(
-        Duration::from_secs(1),
-        ctx.ask(Method::GET, "kuvo/box/at-work", None),
-    )
-    .await
-    .ok()
-    .and_then(Result::ok)
-    .and_then(|v| v["working"].as_u64())
-    .map(|n| n != 0);
+    let known_running = info["engineState"].as_str().map(|state| state != "stopped");
+    let running = known_running == Some(true);
+    let working = working.ok().and_then(Result::ok).and_then(|v| v["working"].as_u64()).map(|n| n != 0);
     let stops = match working {
         Some(true) => format!("Agents are at work on {where_} now: what they’re doing stops."),
         Some(false) => format!("Nothing is at work on {where_} now."),
         None => format!("What agents are doing on {where_} now stops."),
     };
     let mut state = json!({"id":"state","title":if running{"Running"}else{"Not running"},"kind":"actions","value":running,"line":if !running{"OpenCode isn’t running here. Other coding agents can still work."}else if mac{"Kuvo Helper keeps it running, and starts it at login."}else{"It runs whether or not an app is open."},"actions":[{"id":"restart","title":"Restart…","confirm":{"title":format!("Restart Kuvo on {where_}?"),"body":format!("{stops} Kuvo is back in a moment."),"button":"Restart"}}]});
+    if known_running.is_none() {
+        state = json!({"id":"state","title":"Kuvo’s state couldn’t be read","kind":"status","tone":"warning"});
+    }
     if !running {
         state["tone"] = json!("warning");
     }
@@ -48,16 +44,16 @@ pub async fn read(ctx: &Context) -> Value {
         }
         actions.push(stop);
     }
-    let update = ctx
-        .ask(Method::GET, "kuvo/update", None)
-        .await
-        .unwrap_or_default();
+    let update = update.unwrap_or_default();
     let version = update["version"]
         .as_str()
         .map(|v| format!("Kuvo Code {v}"))
         .unwrap_or_else(|| "Kuvo Code".into());
     let mut version_row = json!({"id":"version","title":version,"kind":"status"});
-    if let Some(updating) = update["updating"].as_str() {
+    if update.is_null() {
+        version_row["line"] = json!("Updates couldn’t be read just now.");
+        version_row["tone"] = json!("warning");
+    } else if let Some(updating) = update["updating"].as_str() {
         version_row["line"] = json!(if updating == "checking" {
             "Looking for a newer version."
         } else {
@@ -76,11 +72,7 @@ pub async fn read(ctx: &Context) -> Value {
                 .unwrap_or_else(|| format!("Updates aren’t set up for {where_} yet."))
         );
     } else {
-        let setup = ctx
-            .ask(Method::GET, "kuvo/setup", None)
-            .await
-            .unwrap_or_default();
-        let main = setup["you"]["role"] != "member";
+        let main = setup.is_ok_and(|setup| setup["you"]["role"] != "member");
         version_row["line"] = json!(if update["last"]["result"] == "failed" {
             update["last"]["message"]
                 .as_str()
@@ -99,7 +91,9 @@ pub async fn read(ctx: &Context) -> Value {
         };
     }
     let reach = format!("Your other computers reach {where_}, end to end encrypted.");
-    let devices = if mac {
+    let devices = if info.is_null() {
+        json!({"id":"devices","title":"Let my devices connect","kind":"status","value":"Couldn’t be read","tone":"warning"})
+    } else if mac {
         match mac_devices(&ctx.settings.home) {
             Some(on) => json!({"id":"devices","title":"Let my devices connect","line":reach,"kind":"switch","value":on,"can":{"why":format!("Change it in Kuvo Code on {name}.")}}),
             None => json!({"id":"devices","title":"Let my devices connect","line":reach,"kind":"switch","value":false,"can":{"why":"This copy of Kuvo has no relay for your devices to connect through."}}),
@@ -118,10 +112,8 @@ pub async fn read(ctx: &Context) -> Value {
     computer["title"] = json!("Kuvo Code");
     let mut groups = vec![computer];
     // A Mac's box keeps its Mac awake while agents work, unless you turn it off.
-    let work = ctx
-        .ask(Method::GET, "kuvo/work/settings", None)
-        .await
-        .unwrap_or_default();
+    let work_failed = work.is_err();
+    let work = work.unwrap_or_default();
     if let Some(on) = work["keepsAwake"].as_bool() {
         let line = if work["awakeNow"] == true {
             "Awake now: agents are at work. The display can still sleep."
@@ -141,8 +133,13 @@ pub async fn read(ctx: &Context) -> Value {
         awake["title"] = json!("While Agents Work");
         groups.push(awake);
     }
+    if work_failed {
+        let mut card = group("awake", vec![json!({"id":"keep-awake","title":"Couldn’t read in time","kind":"status","tone":"warning"})]);
+        card["title"] = json!("While Agents Work");
+        groups.push(card);
+    }
     groups.push(agents);
-    if let Ok(permissions) = ctx.ask(Method::GET, "kuvo/box/permissions", None).await
+    if let Ok(permissions) = permissions
         && permissions["applies"] == true
     {
         let helper = permissions["name"].as_str().unwrap_or("Kuvo Helper");

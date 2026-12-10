@@ -628,13 +628,13 @@ test("settings lists sections and keeps the conversation threshold with its own 
   const record = await box.start().ready();
   const ask = box.connect(record);
   const features=(await ask("GET","kuvo/info")).json.features;
-  for (const feature of ["settings","settings.vault"]) assert.ok(features.includes(feature));
+  for (const feature of ["settings","settings.vault","settings.tabs"]) assert.ok(features.includes(feature));
   const index = await ask("GET","kuvo/settings");
   assert.equal(index.status,200,index.text);
   // (Rust: the Activity Card its own section, MCP drawn in Marketplace rather than listed.)
-  assert.deepEqual(index.json.sections.map(s => s.id),["clock","instructions","activity","conversations","permissions","browser","computer","git","worktrees","storage","archived","new-sessions","agents","vault","advanced"]);
+  assert.deepEqual(index.json.sections.map(s => s.id),["clock","instructions","activity","conversations","permissions","browser","computer","git","worktrees","storage","archived","new-sessions","agents","vault","advanced","accounts","models","usage"]);
   // Each says the computer's tab it's drawn on; none for the setup's or what's drawn elsewhere.
-  assert.deepEqual(Object.fromEntries(index.json.sections.map(s=>[s.id,s.tab??null])),{clock:null,instructions:null,activity:null,conversations:"agents",permissions:"permissions",browser:"browser",computer:"overview",git:"projects",worktrees:"projects",storage:"storage",archived:null,"new-sessions":"agents",agents:"agents",vault:"vault",advanced:"advanced"});
+  assert.deepEqual(Object.fromEntries(index.json.sections.map(s=>[s.id,s.tab??null])),{clock:null,instructions:null,activity:null,conversations:"agents",permissions:"permissions",browser:"browser",computer:"overview",git:"projects",worktrees:"projects",storage:"storage",archived:null,"new-sessions":"agents",agents:"agents",vault:"vault",advanced:"advanced",accounts:"accounts",models:"agents",usage:"accounts"});
   const shown = await ask("GET","kuvo/settings/conversations");
   assert.equal(shown.status,200,shown.text);
   const at = row(shown.json,"compaction");
@@ -2932,4 +2932,74 @@ test("auto archive age is off by default and follows setup settings on each owne
   await until(async()=>(await read(near,"ses_old"))?.archived,"New stale activity did not archive");
   await main.agents.finishTurn("ses_child");
   await other.agents.finishTurn("ses_farHelper");
+});
+
+test("a whole Accounts tab returns while OpenCode's providers are still being read", { timeout: 30000 }, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Whole Accounts");
+  standInOpenCode(box, `
+    const upstream = http.request({ hostname: "127.0.0.1", port: ${box.engine.record.port},
+      method: req.method, path: req.url, headers: req.headers }, reply => {
+      res.writeHead(reply.statusCode, reply.headers); reply.pipe(res);
+    });
+    upstream.on("error", () => res.writeHead(502).end());
+    res.on("close", () => upstream.destroy());
+    req.pipe(upstream);`);
+  const resident = box.start();
+  const record = await resident.ready();
+  const ask = box.connect(record);
+  box.engine.integrations = [{ id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] }];
+  // Warm the real OpenCode account route first; the next discovery is held open.
+  await until(async () => {
+    const answer = await ask("GET", "kuvo/accounts/catalog");
+    return answer.status === 200 && !answer.json.engineDown;
+  }, "OpenCode's account discovery did not answer", 12000);
+  let entered, release;
+  const requested = new Promise(resolve => { entered = resolve; });
+  const finish = new Promise(resolve => { release = resolve; });
+  box.engine.holdIntegrationRead = { entered, finish };
+  const read = ask("GET", "kuvo/settings/tabs/accounts");
+  try {
+    await Promise.race([requested, read.then(answer => assert.fail("No provider discovery: " + answer.text))]);
+    // No release until the whole tab has returned.
+    const answer = await read;
+    assert.equal(answer.status, 200, answer.text);
+    assert.deepEqual(answer.json.sections.map(s => s.id), ["accounts", "usage"]);
+    const accounts = answer.json.sections[0];
+    assert.ok(accounts.groups.find(g => g.id === "coding-agents")?.rows.length, answer.text);
+    assert.match(accounts.groups.find(g => g.id === "engine")?.rows[0]?.title ?? "", /Reading|time/i);
+    const notices = answer.json.sections[1].groups.find(g => g.id === "notices");
+    assert.ok(notices, answer.text);
+    const almost = notices.rows.find(row => row.id === "underTenPercent");
+    assert.equal(almost.kind, "switch", answer.text);
+    assert.equal(typeof almost.value, "boolean", answer.text);
+    const toggled = await ask("PATCH", "kuvo/settings/usage", {row: almost.id, was: almost.revision, value: !almost.value});
+    assert.equal(toggled.status, 200, toggled.text);
+    assert.equal(row(toggled.json, almost.id).value, !almost.value);
+  } finally {
+    release();
+  }
+});
+
+test("Models describes the choices and keeps a default through its own Settings row", async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Model Defaults");
+  write(path.join(box.home, settingsFile), "{}\n");
+  box.engine.providers = [{ id: "openai", name: "OpenAI" }];
+  box.engine.models = [{ providerID: "openai", id: "example", name: "Example Model" }];
+  const ask = box.connect(await box.start().ready());
+  const tab = await ask("GET", "kuvo/settings/tabs/agents");
+  assert.equal(tab.status, 200, tab.text);
+  const models = tab.json.sections.find(s => s.id === "models");
+  const model = row(models, "new-model");
+  assert.ok(model, tab.text);
+  assert.equal(model.kind, "choice", tab.text);
+  assert.equal(model.words, "The engine’s choice");
+  const choice = model.choices.find(c => c.id === "openai/example");
+  assert.deepEqual(choice?.model, {providerID: "openai", id: "example"}, tab.text);
+  assert.equal(choice.title, "Example Model");
+  const changed = await ask("PATCH", "kuvo/settings/models", { row: model.id, was: model.revision, value: choice.id });
+  assert.equal(changed.status, 200, changed.text);
+  assert.equal(row(changed.json, model.id).words, "Example Model");
+  assert.equal((await ask("GET", "kuvo/config")).json.model, "openai/example");
 });

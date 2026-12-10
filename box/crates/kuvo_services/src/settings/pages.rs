@@ -3,7 +3,7 @@ use super::*;
 use kuvo_agents::session_view::{CHOICES, Compaction};
 use kuvo_store::files;
 
-fn description(
+pub(super) fn description(
     section: Section,
 ) -> (
     &'static str,
@@ -13,6 +13,9 @@ fn description(
     &'static [&'static str],
 ) {
     match section {
+        Section::Accounts => ("Accounts", "Models", "user", "Coding agents, plans and providers.", &["sign in", "account", "api key"]),
+        Section::Models => ("Models", "Models", "sparkle", "Models used by default.", &["model", "default", "title"]),
+        Section::Usage => ("Usage", "Models", "clock", "Notices about usage limits.", &["limits", "notices"]),
         Section::Clock => (
             "Clock",
             "General",
@@ -457,6 +460,9 @@ async fn browser(ctx: &Context) -> Value {
 
 pub async fn read(ctx: &Context, section: Section) -> Value {
     match section {
+        Section::Accounts => model_settings::accounts(ctx).await,
+        Section::Models => model_settings::models(ctx).await,
+        Section::Usage => model_settings::usage(ctx).await,
         Section::Clock => ctx.settings.setup.clock_page(),
         Section::Instructions => ctx.settings.setup.instructions_page(),
         Section::Conversations => conversations(ctx),
@@ -509,6 +515,8 @@ pub async fn change(
                 .await
                 .map(Some);
         }
+        Section::Models => model_settings::change_model(ctx, at, value).await?,
+        Section::Usage => model_settings::change_usage(ctx, at, value).await?,
         Section::Activity => {
             activity::change(&ctx.settings.usage, at, value.as_bool().ok_or_else(|| bad("Give it as on or off."))?).await?;
         }
@@ -587,6 +595,9 @@ pub async fn act(
     action: &Value,
     _values: &Value,
 ) -> Result<(), Refusal> {
+    if section == Section::Accounts {
+        return model_settings::act_account(ctx, row, action, _values).await;
+    }
     if section == Section::Vault {
         return vault::act(ctx, row, action, _values).await;
     }

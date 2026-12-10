@@ -58,18 +58,26 @@ fn sessions_words(n: usize) -> String {
 }
 
 pub async fn read(ctx: &Context) -> Value {
-    let title = computer_title(ctx).await;
-    let where_ = super::pages::in_words(&title);
-    // (A search reads the sizes last measured, and starts no measuring.)
+    // Snapshot measurement standing first; it never waits for a disk walk.
     let (sizes, measuring, problem) = if ctx.searching { (super::sizes::kept(&ctx.settings.home), false, None) } else { ctx.settings.measurement.read(&ctx.settings.home, false) };
-    // (Never measured, a search has no meter to find: it isn't measuring.)
     let unmeasured = ctx.searching && sizes.is_none();
+    let days = age(ctx);
+    let (title, kept, old) = tokio::join!(
+        computer_title(ctx),
+        ctx.ask(Method::GET,"kuvo/artifacts/storage",None),
+        async { if ctx.searching { None } else { Some(old_sessions(ctx, days).await) } }
+    );
+    let where_ = super::pages::in_words(&title);
     let sizes = sizes.map(|s| serde_json::to_value(s).expect("sizes"));
-    let mut meter = json!({"id":"used","title":"Measuring what Kuvo keeps…","kind":"meter","actions":[{"id":"refresh","title":"Refresh"}]});
+    let mut meter = unmeasured_meter();
     if let Some(sizes) = &sizes {
+        if let Some(at) = sizes["at"].as_i64() {
+            let minutes = kuvo_store::now_ms().saturating_sub(at).max(0) / 60_000;
+            meter["line"] = json!(if minutes == 0 { "Measured just now".into() } else if minutes < 60 { format!("Measured {minutes} min ago") } else if minutes < 120 { "Measured 1 hour ago".into() } else { format!("Measured {} hours ago", minutes / 60) });
+        }
         meter["title"] = json!(format!(
             "{} used by Kuvo",
-            file_size(sizes["total"].as_u64().unwrap_or(0))
+            file_size(sizes["total"].as_u64().expect("serialized total"))
         ));
         meter["parts"] = json!(sizes["parts"].as_array().into_iter().flatten().map(|p| {
             let bytes = p["bytes"].as_u64().unwrap_or(0);
@@ -82,9 +90,14 @@ pub async fn read(ctx: &Context) -> Value {
     }
     if measuring {
         meter["busy"] = json!("Measuring…");
+    } else {
+        meter.as_object_mut().unwrap().remove("busy");
     }
     if !measuring && let Some(problem) = problem {
-        meter["line"] = json!(format!("It couldn’t be measured just now: {problem}"));
+        meter.as_object_mut().unwrap().remove("busy");
+        if sizes.is_none() { meter["title"] = json!("Storage size not known"); }
+        let age = meter["line"].as_str().map(|line| format!("{line}. ")).unwrap_or_default();
+        meter["line"] = json!(format!("{age}It couldn’t be measured just now: {problem}"));
         meter["tone"] = json!("warning");
     }
     let mut computer = group("computer", vec![meter]);
@@ -97,6 +110,8 @@ pub async fn read(ctx: &Context) -> Value {
         if let Some(bytes) = bytes {
             row["value"] = json!(bytes);
             row["unit"] = unit(bytes);
+        } else {
+            row["value"] = json!(if measuring { "Measuring…" } else { "Size not known" });
         }
         if finder && let Some(opens) = super::advanced::address(path) {
             row["kind"] = json!("actions");
@@ -119,11 +134,16 @@ pub async fn read(ctx: &Context) -> Value {
             rows.push(folder_row(format!("worktree-folder-{index}"), format!("{n} {} in", if n == 1 { "worktree" } else { "worktrees" }), path, Some(bytes)));
         }
     }
+    else if !ctx.searching {
+        for (index, (path, n)) in super::sizes::outside_folders(&ctx.settings.home).into_iter().enumerate() {
+            rows.push(folder_row(format!("worktree-folder-{index}"), format!("{n} {} in", if n == 1 { "worktree" } else { "worktrees" }), &path, None));
+        }
+    }
     let mut folders = group("folders", rows);
     folders["title"] = json!("Storage by Folder");
     let mut groups = if unmeasured { vec![folders] } else { vec![computer, folders] };
     let mut notes = Vec::new();
-    match ctx.ask(Method::GET,"kuvo/artifacts/storage",None).await {
+    match kept {
         Ok(kept) => {
             let copies = kept["copies"].as_u64().unwrap_or(0);
             let budget = kept["budget"].as_u64().unwrap_or(0);
@@ -138,15 +158,13 @@ pub async fn read(ctx: &Context) -> Value {
             made["title"] = json!("What Agents Made"); groups.push(made);
             if kept["low"] == true {notes.push(json!({"words":format!("The disk is nearly full, so only the newest version of each file keeps a copy until {} is free again.",file_size(kept["floor"].as_u64().unwrap_or(0))),"tone":"warning"}));}
         }
-        Err(e) => notes.push(json!({"words":format!("What agents made couldn’t be read: {}",said(e,"it didn’t answer.").await),"tone":"warning"})),
+        Err(e) => { let mut card = group("agents-made",vec![json!({"id":"copies","title":said(e,"What agents made couldn’t be read.").await,"kind":"status","tone":"warning"})]); card["title"] = json!("What Agents Made"); groups.push(card); },
     }
     // Clean up: old sessions, by age; Kuvo's logs.
-    let days = age(ctx);
     let since = AGES.iter().find(|(each, _)| *each == days).map_or("90 days", |(_, words)| words).to_lowercase();
     let mut clean = vec![json!({"id":"older-than","title":"Sessions not used for","kind":"choice","value":days.to_string(),"can":true,
         "choices":AGES.iter().map(|(days, words)| json!({"id":days.to_string(),"title":words})).collect::<Vec<_>>()})];
     // (A search doesn't read through every session for how many are old.)
-    let old = if ctx.searching { None } else { Some(old_sessions(ctx, days).await) };
     match old {
         None => {}
         Some(Ok(old)) => {
@@ -160,7 +178,7 @@ pub async fn read(ctx: &Context) -> Value {
             }
             clean.push(row);
         }
-        Some(Err(e)) => notes.push(json!({"words":format!("The sessions here couldn’t be read: {}",said(e,"they didn’t answer.").await),"tone":"warning"})),
+        Some(Err(e)) => clean.push(json!({"id":"old-sessions","title":"Old sessions","line":said(e,"The sessions here couldn’t be read.").await,"kind":"status","tone":"warning"})),
     }
     let logs: u64 = super::sizes::log_files(&ctx.settings.home).iter().map(|(_, bytes)| bytes).sum();
     clean.push(json!({"id":"logs","title":"Logs","line":if logs == 0 { "None now.".to_owned() } else { format!("{} now. What Kuvo and its engine write down as they run, to find what went wrong.", file_size(logs)) },"kind":"actions","value":logs,
@@ -247,5 +265,21 @@ mod tests {
     fn the_librarys_copies_are_said_with_their_limit() {
         assert_eq!(part_words(&json!("library"), 1_200_000_000), "1.2 GB of 5.4 GB");
         assert_eq!(part_words(&json!("browser"), 300_000_000), "300 MB");
+    }
+}
+
+fn unmeasured_meter() -> Value {
+    json!({"id":"used","title":"Measuring what Kuvo keeps…","kind":"meter","busy":"Measuring…","actions":[{"id":"refresh","title":"Refresh"}]})
+}
+
+#[cfg(test)]
+mod reading_tests {
+    use super::*;
+    #[test]
+    fn an_unmeasured_size_is_not_zero() {
+        let meter = row(unmeasured_meter());
+        assert_eq!(meter["busy"], "Measuring…");
+        assert!(meter.get("value").is_none());
+        assert!(meter.get("parts").is_none());
     }
 }
