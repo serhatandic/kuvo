@@ -904,24 +904,6 @@ fn note(text: impl Into<SharedString>, c: &kuvo_ui::theme::Colors) -> impl IntoE
     div().px(space::S4).py(space::S2).text_ui(TypeSize::Caption).text_color(c.text_faint).child(text.into())
 }
 
-/// A view's whole room saying something: a title and a line under it, and an action.
-pub(crate) fn empty(title: impl Into<SharedString>, detail: impl Into<SharedString>, action: Option<AnyElement>, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .items_center()
-        .justify_center()
-        .gap(space::S1)
-        .px(space::S5)
-        .text_center()
-        .child(div().text_ui(TypeSize::Small).medium().text_color(c.text_muted).child(title.into()))
-        .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(detail.into()))
-        .children(action.map(|action| div().pt(space::S2).child(action)))
-        .into_any_element()
-}
-
 impl Focusable for ChangesView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus.clone()
@@ -933,18 +915,13 @@ impl Render for ChangesView {
         let c = cx.theme().colors.clone();
         let content: AnyElement = match &self.files {
             Load::Loading => kuvo_ui::small::LoadingLabel::new("changes-loading", "Reading changes…").fill().into_any_element(),
-            Load::Failed(why) => empty(
-                "Couldn’t Read the Changes",
-                why.clone(),
-                Some(Button::new("changes-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.read_again(cx))).into_any_element()),
-                cx,
-            ),
-            Load::Ready(files) if !files.repository => empty("Not a Git Repository", "This folder isn’t in one, so there are no changes to show.", None, cx),
+            Load::Failed(why) => kuvo_ui::CouldntLoad::new("changes-failed", "Couldn’t Read the Changes").then(why.clone()).on_retry(cx.listener(|this, _, _, cx| this.read_again(cx))).quiet().into_any_element(),
+            Load::Ready(files) if !files.repository => kuvo_ui::Empty::new("changes-no-repository", "Not a Git Repository").then("This folder isn’t in one, so there are no changes to show.").quiet().into_any_element(),
             Load::Ready(files) => {
                 let files = files.clone();
                 let failed = self.failed.clone().or_else(|| self.stale.clone().map(|why| format!("The list couldn’t be read again: {why}")));
                 let body = if files.files.is_empty() {
-                    empty("No Changes", "Everything in this folder is committed.", None, cx)
+                    kuvo_ui::Empty::new("changes-none", "No Changes").then("Everything in this folder is committed.").quiet().into_any_element()
                 } else {
                     self.list(&files, cx)
                 };

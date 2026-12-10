@@ -247,7 +247,7 @@ fn a_browser_that_isnt_running_says_so_and_is_tried_again(cx: &mut TestAppContex
     assert!(cx.debug_bounds("browser-not-running").is_some());
 
     stand_in.browser_running(true);
-    click(cx, "browser-try-again");
+    click(cx, "browser-not-running-retry");
     assert_eq!(state(&view, cx), BrowserState::Open);
     assert_eq!(address(&view, cx), "example.com/agent");
 }
@@ -266,7 +266,7 @@ fn a_box_that_answers_the_view_plainly_is_said_in_plain_words_and_tried_again(cx
     assert!(cx.debug_bounds("browser-bar").is_none());
 
     stand_in.browser_refuses(None);
-    click(cx, "browser-try-again");
+    click(cx, "browser-failed-retry");
     assert_eq!(state(&view, cx), BrowserState::Open);
     assert_eq!(address(&view, cx), "example.com/agent");
 }
@@ -350,7 +350,7 @@ fn a_computer_that_stays_away_after_the_stream_ends_is_not_retried_forever(cx: &
     assert!(cx.debug_bounds("browser-disconnected").is_some());
     assert_eq!(stand_in.browser_opened().0, 1);
     stand_in.set_down(false);
-    click(cx, "browser-try-again");
+    click(cx, "browser-disconnected-retry");
     assert_eq!(state(&view, cx), BrowserState::Open);
 }
 
@@ -367,7 +367,7 @@ fn a_connection_that_ends_and_cant_reopen_says_so_and_can_be_retried(cx: &mut Te
     assert!(heard.borrow().contains(&BrowserEvent::Changed));
 
     stand_in.browser_running(true);
-    click(cx, "browser-try-again");
+    click(cx, "browser-disconnected-retry");
     assert_eq!(state(&view, cx), BrowserState::Open);
     assert_eq!(stand_in.browser_opened().0, 2);
 }

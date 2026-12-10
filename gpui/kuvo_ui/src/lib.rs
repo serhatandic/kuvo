@@ -22,6 +22,7 @@ pub mod output;
 pub mod row;
 pub mod selection;
 pub mod small;
+pub mod state;
 pub mod text_field;
 pub mod theme;
 
@@ -30,6 +31,8 @@ pub use group::{Empty, ListHeader};
 pub use icon::{Assets, Icon, IconName, IconSize};
 pub use notice::{Notice, NoticeSlot, Said, Tone};
 pub use row::{ListRow, RowSpacing, TextRow, TextRowMode};
+pub use small::LoadingLabel;
+pub use state::CouldntLoad;
 pub use text_field::{Pasted, TextField, TextFieldEvent};
 pub use theme::{ActiveTheme, Appearance, StyledType, TextRole, TextSize, Theme, ThemePicks, TypeSize};
 

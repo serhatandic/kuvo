@@ -305,9 +305,7 @@ impl Render for AccountView {
             // Never read: why, in the box's words, and Try Again.
             div()
                 .pt(space::S8)
-                .child(card(cx).child(Self::row("account-unread".into(), true, true, cx)
-                    .child(Self::lines("Your account couldn’t be read".into(), problem, cx))
-                    .child(Button::new("account-read-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.shown(cx))))))
+                .child(kuvo_ui::CouldntLoad::new("account-unread", "Your account couldn’t be read").then(problem).on_retry(cx.listener(|this, _, _, cx| this.shown(cx))).in_card(true, true))
                 .into_any_element()
         } else if account.me.is_none() {
             div().pt(space::S8).child(kuvo_ui::small::LoadingLabel::new("account-loading", "Loading your account…")).into_any_element()

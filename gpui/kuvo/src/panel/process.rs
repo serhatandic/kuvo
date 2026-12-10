@@ -235,7 +235,7 @@ impl Render for ProcessView {
         let c = cx.theme().colors.clone();
         let body: AnyElement = match &self.printed {
             Load::Loading => kuvo_ui::small::LoadingLabel::new("process-loading", "Reading its output…").fill().into_any_element(),
-            Load::Failed(why) => super::changes::empty("Couldn’t Read Its Output", why.clone(), None, cx),
+            Load::Failed(why) => kuvo_ui::CouldntLoad::new("process-failed", "Couldn’t Read Its Output").then(why.clone()).quiet().into_any_element(),
             Load::Ready(printed) => {
                 let text = plain(&printed.output).into_owned();
                 let note = match printed.state {

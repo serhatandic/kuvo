@@ -21,7 +21,7 @@ use kuvo_box::{BoxClient, Follow};
 use kuvo_ui::menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu, PopoverMenuHandle};
 use kuvo_ui::text_field::{TextField, TextFieldEvent};
 use kuvo_ui::theme::{APCA_BODY, APCA_FAINT, APCA_MUTED, ensure_minimum_contrast, radius, space};
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextRole, TypeSize};
+use kuvo_ui::{ActiveTheme, CouldntLoad, Empty, Icon, IconName, IconSize, LoadingLabel, StyledType, TextRole, TypeSize};
 
 use crate::areas::{Reachability, Reading};
 
@@ -771,33 +771,19 @@ impl LibraryView {
         )
     }
 
+    /// What's in the list's place: still loading, couldn't be read, or nothing there.
     fn empty(&self, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
         let words = self.words.trim();
-        let (icon, line, again): (IconName, String, bool) = match &self.library {
-            Reading::NotYet => (IconName::Library, "Loading…".into(), false),
-            Reading::Failed(why) => (IconName::Warning, why.clone(), true),
+        match &self.library {
+            Reading::NotYet => LoadingLabel::new("library-loading", "Loading…").fill().into_any_element(),
+            Reading::Failed(why) => CouldntLoad::new("library-failed", "Couldn’t load the Library").icon(IconName::Warning).then(why.clone()).on_retry(cx.listener(|this, _, _, cx| this.read_again(cx))).fill().into_any_element(),
             // (A computer's copy is still arriving: what's listed isn't all there is; the notes
             // line names it.)
-            Reading::Ready(library) if library.computers.iter().any(|computer| computer.state == PartState::Receiving) => (IconName::Library, "Loading…".into(), false),
-            Reading::Ready(_) if !words.is_empty() => (IconName::Search, format!("Nothing matches “{words}”."), false),
-            Reading::Ready(_) if self.source != Source::All || self.tab != Tab::All => (IconName::Library, "Nothing here yet.".into(), false),
-            Reading::Ready(_) => (IconName::Library, "Files you attach and results agents hand over appear here.".into(), false),
-        };
-        div()
-            .debug_selector(|| "library-empty".into())
-            .flex_1()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .pb(px(72.))
-            .gap(space::S3)
-            .child(Icon::new(icon).size(IconSize::Card).color(c.text_faint))
-            .child(div().debug_selector({ let selector = format!("library-empty-line-{line}"); move || selector }).max_w(px(420.)).text_center().text_ui(TypeSize::Small).text_color(c.text_muted).child(line))
-            .when(again, |d| d.child(Button::new("library-try-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.read_again(cx)))))
-            .into_any_element()
+            Reading::Ready(library) if library.computers.iter().any(|computer| computer.state == PartState::Receiving) => LoadingLabel::new("library-loading", "Loading…").fill().into_any_element(),
+            Reading::Ready(_) if !words.is_empty() => Empty::new("library-empty", format!("Nothing matches “{words}”")).icon(IconName::Search).then("Try fewer words, or other ones.").fill().into_any_element(),
+            Reading::Ready(_) if self.source != Source::All || self.tab != Tab::All => Empty::new("library-empty", "Nothing here yet").icon(IconName::Library).fill().into_any_element(),
+            Reading::Ready(_) => Empty::new("library-empty", "Nothing in the Library yet").icon(IconName::Library).then("Files you attach and results agents hand over appear here.").fill().into_any_element(),
+        }
     }
 
     /// How many tiles fit a row at the main area's width.

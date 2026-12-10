@@ -133,8 +133,8 @@ fn while_a_computers_first_copy_is_arriving_it_says_so_and_never_that_nothing_wa
     // The box's words under the tabs, in the quiet notes line.
     assert!(shown(cx, "library-notes") && shown(cx, "library-note-Still getting items from mini-local…"));
     // The list isn't all there is yet: it's loading, not empty.
-    assert!(shown(cx, "library-empty-line-Loading…"));
-    assert!(!shown(cx, "library-empty-line-Files you attach and results agents hand over appear here."));
+    assert!(shown(cx, "library-loading"));
+    assert!(!shown(cx, "library-empty"));
 }
 
 /// View's items, as the menu bar shows them now.

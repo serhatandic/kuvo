@@ -569,17 +569,10 @@ impl Render for TerminalView {
         if !self.shown {
             return root;
         }
-        let try_again = |id: &'static str, cx: &mut Context<Self>| Button::new(id, "Try Again").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.try_again(cx))).into_any_element();
         match self.state.clone() {
             TerminalState::Starting => root.child(kuvo_ui::small::LoadingLabel::new("terminal-starting", "Starting…").fill()),
-            TerminalState::Unavailable(why) => {
-                let action = try_again("terminal-try-again", cx);
-                root.child(crate::panel::changes::empty("No Terminal Here Yet", why, Some(action), cx))
-            }
-            TerminalState::Ended(why) if !self.started => {
-                let action = try_again("terminal-start-again", cx);
-                root.child(crate::panel::changes::empty("The Terminal Couldn’t Start", why, Some(action), cx))
-            }
+            TerminalState::Unavailable(why) => root.child(kuvo_ui::CouldntLoad::new("terminal-unavailable", "No Terminal Here Yet").then(why).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).quiet()),
+            TerminalState::Ended(why) if !self.started => root.child(kuvo_ui::CouldntLoad::new("terminal-failed", "The Terminal Couldn’t Start").then(why).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).quiet()),
             state => {
                 let ended = match &state {
                     TerminalState::Ended(why) => Some(why.clone()),

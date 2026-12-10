@@ -17,7 +17,6 @@ use kuvo_ui::code_block::CodeBlock;
 use kuvo_ui::text_field::TextFieldEvent;
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextField, TypeSize, theme::{APCA_FAINT, ensure_minimum_contrast, radius, space}};
 
-use super::changes::empty;
 use super::{Load, Place, run};
 
 /// The most lines a file shows: past it, the rest is counted.
@@ -439,23 +438,8 @@ impl FilesView {
         let pill = cx.theme().colors.element;
         match found {
             Load::Loading => div().p(space::S3).child(kuvo_ui::small::LoadingLabel::new("files-finding", "Finding…").compact()).into_any_element(),
-            Load::Failed(why) => div()
-                .debug_selector(|| "files-find-failed".into())
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .p(space::S3)
-                .text_ui(TypeSize::Caption)
-                .child(div().flex_1().min_w_0().text_color(c.text_muted).child(format!("Couldn’t search: {why}")))
-                .child(Button::new("files-find-again", "Try Again").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.find(cx))))
-                .into_any_element(),
-            Load::Ready(found) if found.files.is_empty() => div()
-                .debug_selector(|| "files-found-none".into())
-                .p(space::S3)
-                .text_ui(TypeSize::Caption)
-                .text_color(c.text_faint)
-                .child(format!("No files match “{query}”."))
-                .into_any_element(),
+            Load::Failed(why) => div().p(space::S1).child(kuvo_ui::CouldntLoad::new("files-find-failed", format!("Couldn’t search: {why}")).on_retry(cx.listener(|this, _, _, cx| this.find(cx))).dense()).into_any_element(),
+            Load::Ready(found) if found.files.is_empty() => div().p(space::S1).child(kuvo_ui::Empty::new("files-found-none", format!("No files match “{query}”.")).dense()).into_any_element(),
             Load::Ready(found) => div()
                 .id("files-found")
                 .debug_selector(|| "files-found".into())
@@ -534,12 +518,11 @@ impl Render for FilesView {
         let content = match (self.found.clone(), self.folders.get(&top)) {
             (Some((query, found)), _) => self.found_list(&query, &found, cx),
             // The top folder unreadable: the whole room says so.
-            (None, Some(Read::Unreadable(Unreadable { message, reason }))) => empty(
-                "Couldn’t Read This Folder",
-                reason.clone().unwrap_or_else(|| message.clone()),
-                Some(Button::new("files-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.retry(&top, cx))).into_any_element()),
-                cx,
-            ),
+            (None, Some(Read::Unreadable(Unreadable { message, reason }))) => kuvo_ui::CouldntLoad::new("files-failed", "Couldn’t Read This Folder")
+                .then(reason.clone().unwrap_or_else(|| message.clone()))
+                .on_retry(cx.listener(move |this, _, _, cx| this.retry(&top, cx)))
+                .quiet()
+                .into_any_element(),
             (None, _) => uniform_list("files-tree", self.rows.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
                 let rows = this.rows.clone();
                 range.filter_map(|ix| rows.get(ix)).map(|row| this.row(row, cx)).collect::<Vec<_>>()

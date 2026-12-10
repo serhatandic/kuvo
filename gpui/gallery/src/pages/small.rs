@@ -1,12 +1,12 @@
 use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, px};
 use kuvo_ui::{
     ActiveTheme, IconSize, StyledType, TypeSize,
-    row::{ListRow, row_card},
+    row::ListRow,
     small::{Avatar, Checkbox, Chip, ChipTone, Switch, count_badge, spinner, status_dot},
     theme::space,
 };
 
-use crate::{Gallery, page as frame, section};
+use crate::{row_card, Gallery, page as frame, section};
 
 /// The values the page's switches and checkboxes show.
 pub struct Settings {
@@ -62,20 +62,20 @@ fn toggles(settings: &Settings, cx: &mut Context<Gallery>) -> impl IntoElement +
         .child(div().flex_1().child(row_card(
             [
                 ListRow::new("s-notify", "Tell me when an agent needs me")
-                    .detail("A notification on this Mac and your phone")
-                    .trailing(Switch::new("sw-notify", settings.notify).on_change(set(|s, on| s.notify = on)))
+                    .description("A notification on this Mac and your phone")
+                    .end_slot(Switch::new("sw-notify", settings.notify).on_change(set(|s, on| s.notify = on)))
                     .into_any_element(),
                 ListRow::new("s-sleep", "Keep working when this Mac sleeps")
-                    .detail("Off")
-                    .trailing(Switch::new("sw-sleep", settings.sleep).on_change(set(|s, on| s.sleep = on)))
+                    .description("Off")
+                    .end_slot(Switch::new("sw-sleep", settings.sleep).on_change(set(|s, on| s.sleep = on)))
                     .into_any_element(),
                 ListRow::new("s-locked", "Share usage with your team")
-                    .detail("Your organisation decides this")
-                    .trailing(Switch::new("sw-locked", true).disabled(true))
+                    .description("Your organisation decides this")
+                    .end_slot(Switch::new("sw-locked", true).disabled(true))
                     .into_any_element(),
                 ListRow::new("s-beta", "Try features before they're finished")
-                    .detail("Not available on this plan")
-                    .trailing(Switch::new("sw-beta", false).disabled(true))
+                    .description("Not available on this plan")
+                    .end_slot(Switch::new("sw-beta", false).disabled(true))
                     .into_any_element(),
             ],
             cx,

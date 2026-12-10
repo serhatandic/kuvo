@@ -1316,25 +1316,14 @@ impl Render for SkillEditorView {
         let editor = match &self.editor {
             Reading::Ready(editor) => editor.clone(),
             Reading::Failed(why) => {
-                let why = why.clone();
-                return div()
-                    .debug_selector(|| "skill-editor".into())
-                    .size_full()
-                    .bg(c.surface)
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(space::S3)
-                    .child(div().debug_selector(|| "skill-editor-failed".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(why))
-                    .child(Button::new("skill-editor-try-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| {
-                        this.editor = Reading::NotYet;
-                        this.read(cx);
-                        cx.notify();
-                    })))
-                    .into_any_element();
+                let failed = kuvo_ui::CouldntLoad::new("skill-editor-failed", "Couldn’t open this skill").then(why.clone()).on_retry(cx.listener(|this, _, _, cx| {
+                    this.editor = Reading::NotYet;
+                    this.read(cx);
+                    cx.notify();
+                }));
+                return div().debug_selector(|| "skill-editor".into()).size_full().bg(c.surface).flex().flex_col().child(failed.fill()).into_any_element();
             }
-            Reading::NotYet => return div().debug_selector(|| "skill-editor".into()).size_full().bg(c.surface).into_any_element(),
+            Reading::NotYet => return div().debug_selector(|| "skill-editor".into()).size_full().bg(c.surface).flex().flex_col().child(kuvo_ui::LoadingLabel::new("skill-editor-loading", "Opening the skill…").fill()).into_any_element(),
         };
         let toolbar = self.toolbar(&editor, cx);
         let head = self.head(&editor, cx);

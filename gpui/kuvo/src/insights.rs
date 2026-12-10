@@ -787,14 +787,9 @@ impl InsightsView {
             .into_any_element()
     }
 
-    /// Plain words in the content's place, and what to do about them where there's something.
-    fn said(&self, words: String, again: bool, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        div().flex().flex_col().items_start().gap(space::S2).debug_selector(|| "insights-said".into())
-            .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words))
-            .when(again, |d| d.child(Button::new("insights-try-again", "Try Again").ghost().size(ButtonSize::Small)
-                .on_click(cx.listener(|this, _, _, cx| this.load(cx)))))
-            .into_any_element()
+    /// Usage couldn't be read: the box's words, and Try Again.
+    fn failed(&self, words: String, cx: &mut Context<Self>) -> AnyElement {
+        kuvo_ui::CouldntLoad::new("insights-failed", words).on_retry(cx.listener(|this, _, _, cx| this.load(cx))).into_any_element()
     }
 }
 
@@ -809,15 +804,15 @@ impl Render for InsightsView {
         let query = self.query();
         let other = self.shown_for.as_ref().filter(|(shown, _)| *shown != query).map(|(_, days)| *days);
         let content: Vec<AnyElement> = match (&summary, &self.problem) {
-            (None, Some(problem)) => vec![self.said(problem.clone(), true, cx)],
-            (None, None) => vec![self.said("Reading usage…".into(), false, cx)],
-            (Some(summary), _) if summary.state == "loading" => vec![self.said("Reading usage…".into(), false, cx)],
+            (None, Some(problem)) => vec![self.failed(problem.clone(), cx)],
+            (None, None) => vec![kuvo_ui::LoadingLabel::new("insights-loading", "Reading usage…").into_any_element()],
+            (Some(summary), _) if summary.state == "loading" => vec![kuvo_ui::LoadingLabel::new("insights-loading", "Reading usage…").into_any_element()],
             (Some(summary), problem) => {
                 let mut parts = Vec::new();
-                if let Some(problem) = problem { parts.push(self.said(problem.clone(), true, cx)); }
+                if let Some(problem) = problem { parts.push(self.failed(problem.clone(), cx)); }
                 let mut figures = vec![self.totals(summary, cx), self.trend(summary, cx)];
                 if summary.state == "empty" {
-                    figures.push(self.said(format!("No usage in the last {} days.", other.unwrap_or(self.period.days())), false, cx));
+                    figures.push(kuvo_ui::Empty::new("insights-empty", format!("No usage in the last {} days.", other.unwrap_or(self.period.days()))).into_any_element());
                 } else {
                     figures.push(self.ranked(summary, wide, cx));
                     if !summary.standouts.is_empty() { figures.push(self.standouts(summary, cx)); }

@@ -5708,7 +5708,7 @@ impl Render for Workspace {
                 (Some((_, chat)), _, _) => self.bot_chat_view(chat),
                 (None, Some(settings), _) => settings.clone().into_any_element(),
                 (None, None, Some(main)) => main.into_any_element(),
-                (None, None, None) => areas::placeholder(self.area, view.read(cx).title(cx), cx),
+                (None, None, None) => areas::placeholder(self.area, view.read(cx).title(cx)),
             },
             (Open::Conversation { view, .. }, _) => view.clone().into_any_element(),
             // Last time's conversation, till the list says whether it's there: nothing yet, not

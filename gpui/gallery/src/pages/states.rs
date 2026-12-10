@@ -1,0 +1,136 @@
+use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div};
+use kuvo_ui::{
+    ActiveTheme, Button, ButtonSize, CouldntLoad, Empty, IconName, ListHeader, ListRow, LoadingLabel, StyledType, TypeSize,
+    theme::space,
+};
+
+use crate::{Gallery, page as frame, section};
+
+pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
+    frame(
+        "Loading, couldn’t load, nothing there",
+        "What a list or a page says while its data is on its way, when it couldn’t be read, and when there’s nothing in it. Never a blank or a 0 for what isn’t known yet.",
+        vec![
+            section("Loading: a region, and one row", loading(cx), cx),
+            section("Couldn’t load: beside the words, in a card, after a failed try, while it runs", failed_rows(cx), cx),
+            section("Couldn’t load: data from before, under a page title and on one part of a page", stale(cx), cx),
+            section("Couldn’t load: a list with nothing read, and a whole view", failed_whole(cx), cx),
+            section("Nothing there: a row, a card’s row, a dashed box, a whole view", empty(cx), cx),
+            section("Quiet, filling a side panel or a new conversation; dense, in the sidebar", quiet(cx), cx),
+        ],
+        cx,
+    )
+}
+
+fn label(words: &'static str, cx: &App) -> impl IntoElement {
+    div().text_ui(TypeSize::Caption).text_color(cx.theme().colors.text_faint).child(words)
+}
+
+fn column(cx: &App, items: impl IntoIterator<Item = (&'static str, AnyElement)>) -> impl IntoElement {
+    div().flex().flex_col().gap(space::S6).children(items.into_iter().map(|(words, piece)| div().flex().flex_col().gap(space::S2).child(label(words, cx)).child(piece)))
+}
+
+fn row(id: &'static str, title: &'static str, first: bool) -> AnyElement {
+    ListRow::new(id, title).description("Opus 5.5 · 2 hours ago").in_card(first, false).into_any_element()
+}
+
+fn loading(cx: &App) -> impl IntoElement {
+    column(
+        cx,
+        [
+            ("A region being read (appears after 200 ms, pulsing)", LoadingLabel::new("g-loading", "Loading sessions…").into_any_element()),
+            ("One row of a list", div().flex().flex_col().child(row("g-loading-row-1", "Fix sign-up form", true)).child(ListRow::new("g-loading-row-2", "").body(LoadingLabel::new("g-loading-compact", "Loading more…").compact()).in_card(false, true)).into_any_element()),
+        ],
+    )
+}
+
+fn failed_rows(cx: &App) -> impl IntoElement {
+    let noop = |_: &gpui::ClickEvent, _: &mut Window, _: &mut App| {};
+    column(
+        cx,
+        [
+            ("A row, with Try Again", CouldntLoad::new("g-failed-row", "Couldn’t load the Library.").then("The connection dropped while it was read.").icon(IconName::Warning).on_retry(noop).into_any_element()),
+            (
+                "A card’s last row",
+                div().flex().flex_col().child(row("g-failed-card-1", "Fix sign-up form", true)).child(CouldntLoad::new("g-failed-card", "Couldn’t load older sessions.").on_retry(noop).in_card(false, true)).into_any_element(),
+            ),
+            ("Try Again failed again", CouldntLoad::new("g-failed-tried", "Couldn’t load the Library.").on_retry(noop).tried(Some("Tried just now")).into_any_element()),
+            ("Try Again under way", CouldntLoad::new("g-failed-busy", "Couldn’t load the Library.").on_retry(noop).retrying(true).into_any_element()),
+            ("Nothing to press: it tries again by itself", CouldntLoad::new("g-failed-quiet", "Couldn’t load the Library. Trying again in a moment.").into_any_element()),
+        ],
+    )
+}
+
+fn stale(cx: &App) -> impl IntoElement {
+    let noop = |_: &gpui::ClickEvent, _: &mut Window, _: &mut App| {};
+    column(
+        cx,
+        [
+            ("Under a page’s title", CouldntLoad::new("g-stale-bar", "studio-mini is offline · data from 10:42").on_retry(noop).bar().into_any_element()),
+            ("Under a page’s title, while it runs", CouldntLoad::new("g-stale-bar-busy", "studio-mini is offline · data from 10:42").on_retry(noop).retrying(true).retrying_words("Refreshing…").bar().into_any_element()),
+            ("Under a page’s title, after a failed try", CouldntLoad::new("g-stale-bar-tried", "studio-mini is offline · data from 10:42").on_retry(noop).tried(Some("Tried just now")).bar().into_any_element()),
+            ("On one computer’s part of a page", CouldntLoad::new("g-stale-note", "Offline · data from 10:42").note().into_any_element()),
+        ],
+    )
+}
+
+fn failed_whole(cx: &App) -> impl IntoElement {
+    let noop = |_: &gpui::ClickEvent, _: &mut Window, _: &mut App| {};
+    column(
+        cx,
+        [
+            ("A list with nothing read", CouldntLoad::new("g-failed-boxed", "Couldn’t load your skills.").then("Check that studio-mini is on and connected.").on_retry(noop).boxed().into_any_element()),
+            (
+                "Filling a view",
+                CouldntLoad::new("g-failed-whole", "Can’t reach studio-mini")
+                    .icon(IconName::Computer)
+                    .then("Make sure it’s on and connected, then Try Again.")
+                    .on_retry(noop)
+                    .tried(Some("Tried just now"))
+                    .whole()
+                    .into_any_element(),
+            ),
+            ("Filling a view, while it runs", CouldntLoad::new("g-failed-whole-busy", "Can’t reach studio-mini").icon(IconName::Computer).then("Make sure it’s on and connected, then Try Again.").on_retry(noop).retrying(true).whole().into_any_element()),
+        ],
+    )
+}
+
+fn empty(cx: &App) -> impl IntoElement {
+    let add = || Button::new("g-empty-add", "Add Skill").size(ButtonSize::Small);
+    column(
+        cx,
+        [
+            ("A row", Empty::new("g-empty-row", "No settings match “proxy”.").then("Try fewer words, or other ones.").into_any_element()),
+            (
+                "A card’s only row, under its header",
+                div().flex().flex_col().child(ListHeader::new("g-empty-header", "Saved sign-ins")).child(Empty::new("g-empty-card", "No sign-ins saved yet.").then("Kuvo saves one when an agent signs in.").in_card(true, true)).into_any_element(),
+            ),
+            ("A list with nothing in it", Empty::new("g-empty-boxed", "No skills yet.").then("Skills teach your agents how to do one thing well.").action(add()).boxed().into_any_element()),
+            ("Filling a view", Empty::new("g-empty-whole", "No bots yet").icon(IconName::Bot).then("A bot leads work and hands it to sessions.").action(Button::new("g-empty-new-bot", "New Bot").size(ButtonSize::Small).primary()).whole().into_any_element()),
+        ],
+    )
+}
+
+fn quiet(cx: &App) -> impl IntoElement {
+    let noop = |_: &gpui::ClickEvent, _: &mut Window, _: &mut App| {};
+    let room = |piece: AnyElement| div().h(gpui::px(200.)).flex().flex_col().child(piece).into_any_element();
+    column(
+        cx,
+        [
+            ("Loading, filling its room", room(LoadingLabel::new("g-loading-fill", "Reading changes…").fill().into_any_element())),
+            ("Nothing there, quietly", room(Empty::new("g-quiet-empty", "No Changes").then("Everything in this folder is committed.").quiet().into_any_element())),
+            ("Couldn’t load, quietly", room(CouldntLoad::new("g-quiet-failed", "Couldn’t Read the Branches").then("git exited with status 128.").on_retry(noop).quiet().into_any_element())),
+            (
+                "Dense: one line in the sidebar",
+                div()
+                    .w(gpui::px(260.))
+                    .flex()
+                    .flex_col()
+                    .child(Empty::new("g-dense-empty", "No sessions yet").dense())
+                    .child(CouldntLoad::new("g-dense-failed", "Bots couldn’t be read").then("studio-mini didn’t answer.").dense())
+                    .child(CouldntLoad::new("g-dense-retry", "Couldn’t search").on_retry(noop).dense())
+                    .into_any_element(),
+            ),
+        ],
+    )
+}

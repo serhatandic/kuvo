@@ -260,7 +260,7 @@ fn a_computer_that_cant_be_reached_for_a_terminal_says_so_plainly_and_can_be_tri
     assert!(stand_in.ptys().is_empty(), "the shell it made for nothing is ended again");
 
     stand_in.terminals_not_here(None);
-    click(cx, "terminal-try-again");
+    click(cx, "terminal-unavailable-retry");
     assert_eq!(state(&view, cx), TerminalState::Running);
 }
 
@@ -272,7 +272,7 @@ fn one_that_couldnt_start_says_why_and_tries_again(cx: &mut TestAppContext) {
     assert_eq!(state(&view, cx), TerminalState::Ended("The engine isn’t running.".into()));
     assert!(cx.debug_bounds("terminal-ended").is_none(), "it never ran: not \"ended\"");
     stand_in.terminals_refused(None);
-    click(cx, "terminal-start-again");
+    click(cx, "terminal-failed-retry");
     assert_eq!(state(&view, cx), TerminalState::Running);
 }
 
@@ -286,7 +286,7 @@ fn a_refused_terminal_on_a_computer_as_new_says_the_boxs_words_never_newer(cx: &
     assert_eq!(state(&view, cx), TerminalState::Ended("That conversation’s computer can’t be reached for a terminal.".into()));
 
     stand_in.terminals_refused_as(Some((404, json!({}))));
-    click(cx, "terminal-start-again");
+    click(cx, "terminal-failed-retry");
     let TerminalState::Ended(why) = state(&view, cx) else { panic!("it couldn't start") };
     assert_eq!(why, "The computer couldn’t do that. Try again.");
     assert!(!why.contains("404"), "the status is not user-facing");

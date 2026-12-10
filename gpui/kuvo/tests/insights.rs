@@ -148,7 +148,7 @@ fn insights_keeps_the_last_numbers_even_when_opened_during_a_restart(cx: &mut Te
     assert!(shown(cx, "insights-total-cost"));
     assert!(shown(cx, "insights-row-4"));
     assert!(shown(cx, "insights-updating-mark"));
-    assert!(!shown(cx, "insights-said"));
+    assert!(!shown(cx, "insights-loading") && !shown(cx, "insights-failed"));
     stand_in.set_down(false);
     stand_in.set_insights(Sample::Little);
     cx.executor().advance_clock(std::time::Duration::from_secs(3));
@@ -164,7 +164,7 @@ fn the_first_read_shows_the_title_and_one_quiet_line_and_its_controls_come_with_
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_insights(Sample::Reading);
     let (_, cx) = insights(cx, stand_in.clone());
-    assert!(shown(cx, "insights-said"), "Reading usage…");
+    assert!(shown(cx, "insights-loading"), "Reading usage…");
     for control in ["insights-period-30d", "insights-period-7d", "insights-refresh"] {
         assert!(!shown(cx, control), "{control} before there are figures");
     }
@@ -186,7 +186,7 @@ fn another_period_never_shows_the_last_ones_figures_as_its_own(cx: &mut TestAppC
     click(cx, "insights-period-7d");
     assert!(shown(cx, "insights-on-7d"));
     assert!(shown(cx, "insights-updating") && shown(cx, "insights-updating-mark"));
-    assert!(!shown(cx, "insights-said"), "no blank \u{201c}Reading usage\u{2026}\u{201d} page");
+    assert!(!shown(cx, "insights-loading"), "no blank \u{201c}Reading usage\u{2026}\u{201d} page");
 
     // The box has read it: the week's figures, as they are.
     stand_in.set_insights(Sample::Full);
@@ -232,7 +232,7 @@ fn refresh_asks_the_box_to_count_again_and_shows_its_new_numbers_in_place(cx: &m
     assert!(last_asked(&stand_in).ends_with("&refresh=1"), "{}", last_asked(&stand_in));
     assert!(shown(cx, "insights-row-1") && !shown(cx, "insights-row-2"));
     assert!(shown(cx, "insights-counted-Updated just now") && !shown(cx, "insights-counted-Updated 5m ago"));
-    assert!(!shown(cx, "insights-said"), "never a blank \u{201c}Reading usage\u{2026}\u{201d} page");
+    assert!(!shown(cx, "insights-loading"), "never a blank \u{201c}Reading usage\u{2026}\u{201d} page");
 }
 
 #[gpui::test]
@@ -264,7 +264,7 @@ fn with_nothing_recorded_it_says_so_and_another_period_is_a_click_away(cx: &mut 
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_insights(Sample::Nothing);
     let (_, cx) = insights(cx, stand_in.clone());
-    assert!(shown(cx, "insights-said"));
+    assert!(shown(cx, "insights-empty"));
     assert!(!shown(cx, "insights-ranked"));
     click(cx, "insights-period-90d");
     assert!(last_asked(&stand_in).contains("period=90"));
@@ -275,11 +275,11 @@ fn a_failed_read_says_why_and_tries_again(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_insights(Sample::Failing);
     let (_, cx) = insights(cx, stand_in.clone());
-    assert!(shown(cx, "insights-said") && shown(cx, "insights-try-again"));
+    assert!(shown(cx, "insights-failed") && shown(cx, "insights-failed-retry"));
     stand_in.set_insights(Sample::Full);
-    click(cx, "insights-try-again");
+    click(cx, "insights-failed-retry");
     assert!(shown(cx, "insights-ranked"));
-    assert!(!shown(cx, "insights-try-again"));
+    assert!(!shown(cx, "insights-failed-retry"));
 }
 
 #[gpui::test]

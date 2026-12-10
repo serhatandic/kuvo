@@ -31,9 +31,8 @@ use kuvo_box::browser_view::{
 };
 use kuvo_ui::menu::{Menu, MenuEntry, PopoverMenu, Tooltip};
 use kuvo_ui::text_field::Paste;
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextField, TextFieldEvent, TypeSize, theme::{radius, space}};
+use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, StyledType, TextField, TextFieldEvent, TypeSize, theme::{radius, space}};
 
-use crate::panel::changes::empty;
 use element::PageElement;
 
 /// The bar's height, as the panel's tab strip.
@@ -1109,9 +1108,9 @@ impl BrowserView {
             .child(PageElement::new(cx.entity()))
     }
 
+    /// The browser can't be shown: why, and Try Again (or Reconnect), found as `{selector}-retry`.
     fn state_page(&self, selector: &'static str, title: &'static str, detail: String, action: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
-        let again = Button::new("browser-try-again", action).size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.try_again(cx))).into_any_element();
-        div().debug_selector(move || selector.into()).flex().flex_col().flex_1().child(empty(title, detail, Some(again), cx))
+        kuvo_ui::CouldntLoad::new(selector, title).then(detail).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).retry_label(action).quiet()
     }
 }
 
@@ -1214,7 +1213,7 @@ impl Render for BrowserView {
                         .flex_col()
                         .flex_1()
                         .track_focus(&self.focus)
-                        .child(empty("No Pages Open", "No page is open in this computer’s browser. Pages open here as agents browse.", None, cx))
+                        .child(kuvo_ui::Empty::new("browser-no-pages", "No Pages Open").then("No page is open in this computer’s browser. Pages open here as agents browse.").quiet())
                         .into_any_element()
                 } else {
                     div().relative().flex().flex_col().flex_1().min_h_0().child(self.page_area(cx)).children(self.prompt_bubble(cx)).into_any_element()
