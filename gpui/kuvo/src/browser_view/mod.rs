@@ -31,7 +31,7 @@ use kuvo_box::browser_view::{
 };
 use kuvo_ui::menu::{Menu, MenuEntry, PopoverMenu, Tooltip};
 use kuvo_ui::text_field::Paste;
-use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, StyledType, TextField, TextFieldEvent, TypeSize, theme::{radius, space}};
+use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, TextField, TextFieldEvent, TypeSize, theme::{radius, space}};
 
 use element::PageElement;
 
@@ -183,7 +183,7 @@ impl BrowserView {
     }
 
     fn with_panel(client: BoxClient, live: bool, panel: Option<PanelBinding>, agent_page: Option<(String, String)>, cx: &mut Context<Self>) -> BrowserView {
-        let address = cx.new(|cx| TextField::new(cx).bare().placeholder("Search or enter address"));
+        let address = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Search or enter address"));
         let watch = cx.subscribe(&address, |this: &mut BrowserView, _, event: &TextFieldEvent, cx| this.address_said(event, cx));
         cx.on_release(|this: &mut BrowserView, cx| {
             if let Some(connection) = this.connection.take() {
@@ -976,7 +976,6 @@ impl BrowserView {
     fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let c = theme.colors.clone();
-        let field_fill = c.element;
         let page = self.page();
         let (back, forward, loading) = page.map_or((false, false, false), |page| (page.can_go_back, page.can_go_forward, page.loading));
         let has_page = page.is_some();
@@ -999,21 +998,9 @@ impl BrowserView {
             })
             .child(
                 div()
-                    .id("browser-address")
-                    .debug_selector(|| "browser-address".into())
-                    .flex()
+                    .id("browser-address-box")
                     .flex_1()
                     .min_w_0()
-                    .items_center()
-                    .gap(space::S1)
-                    .h(px(28.))
-                    .pl(space::S2)
-                    .pr(space::S1)
-                    .rounded(radius::NAV)
-                    .border_1()
-                    .border_color(c.border)
-                    .bg(field_fill)
-                    .cursor_text()
                     .capture_any_mouse_down(cx.listener(|this, _, window, cx| this.selects_address = !this.address.focus_handle(cx).is_focused(window)))
                     .on_mouse_down(GpuiButton::Left, cx.listener(|this, _, window, cx| {
                         let field = this.address.focus_handle(cx);
@@ -1030,8 +1017,13 @@ impl BrowserView {
                             });
                         }
                     }))
-                    .child(div().flex_1().min_w_0().text_ui(TypeSize::Caption).child(self.address.clone()))
-                    .children(self.pages_menu(cx)),
+                    .child({
+                        let search = kuvo_ui::SearchField::new("browser-address", &self.address).filled().dense();
+                        match self.pages_menu(cx) {
+                            Some(pages) => search.trailing(pages),
+                            None => search,
+                        }
+                    }),
             )
     }
 

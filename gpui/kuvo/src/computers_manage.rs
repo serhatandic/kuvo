@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use gpui::{AnyElement, App, AppContext as _, Entity, Context, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px};
+use gpui::{AnyElement, App, AppContext as _, Entity, Context, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Styled, Window, div, px};
 use kuvo_box::BoxClient;
 use kuvo_box::accounts::said;
 use kuvo_box::areas::{Computer, ComputerRemoval, Removals};
@@ -465,36 +465,21 @@ impl ComputersView {
             .into_any_element()
     }
 
-    fn radio(&self, selected: bool, danger: bool, cx: &Context<Self>) -> AnyElement {
-        sheet_parts::radio(selected, danger, cx)
-    }
-
     fn heading(title: String, words: String, cx: &Context<Self>) -> AnyElement {
         sheet_parts::heading(title, words, cx)
     }
 
     /// Change Main Computer: your computers that can be, one picked.
     fn lead_sheet(&self, picked: Option<String>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let c = cx.theme().colors.clone();
         let main = self.led().and_then(|setup| setup.primary_key().map(str::to_owned)).map(|key| self.setup_name(&key)).unwrap_or_default();
         let candidates = self.candidates();
         let count = candidates.len();
         let rows = candidates.into_iter().enumerate().map(|(ix, candidate)| {
             let selected = picked.as_deref() == Some(candidate.key.as_str());
             let key = candidate.key.clone();
-            let selector = format!("sheet-candidate-{}", candidate.key);
-            div()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector)
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(space::S3)
-                .px(space::S4)
-                .py(space::S3)
-                .cursor_pointer()
-                .when(selected, |d| d.bg(c.accent.opacity(0.08)))
-                .when(ix + 1 < count, |d| d.border_b_1().border_color(c.border))
+            kuvo_ui::OptionCard::row(format!("sheet-candidate-{}", candidate.key), candidate.name.clone(), ix + 1 >= count)
+                .description(candidate.detail)
+                .selected(selected)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(Sheet::Lead { picked, .. }) = &mut this.sheet {
                         *picked = Some(key.clone());
@@ -502,22 +487,11 @@ impl ComputersView {
                         cx.notify();
                     }
                 }))
-                .child(self.radio(selected, false, cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(space::S0_5)
-                        .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(candidate.name.clone()))
-                        .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(candidate.detail)),
-                )
         });
         let words = format!("Hand over device approvals, membership, and release coordination from {main} to another connected computer.");
         self.sheet_frame(500., cx)
             .child(Self::heading("Change main computer".into(), words, cx))
-            .child(div().rounded(radius::POPOVER).border_1().border_color(c.border).bg(c.card).overflow_hidden().children(rows))
+            .child(kuvo_ui::option_list(cx).children(rows))
             .children(self.sheet_problem_view(cx))
             .child(self.sheet_foot("Hand Over Main Computer".into(), false, picked.is_some(), cx))
             .id("computers-sheet-card")
@@ -531,28 +505,13 @@ impl ComputersView {
         let name = computer.as_ref().map(|computer| computer.name.clone()).unwrap_or_default();
         let removals = self.removals(key).unwrap_or_default();
         let option = |id: &'static str, selected: bool, danger: bool, title: &'static str, body: String, wipe: bool, cx: &mut Context<Self>| {
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .w_full()
-                .p(space::S3)
-                .rounded(radius::POPOVER)
-                .border_1()
-                .border_color(if selected { if danger { c.danger } else { c.accent } } else { c.border })
-                .bg(if selected { if danger { c.danger.opacity(0.06) } else { c.accent.opacity(0.06) } } else { c.card })
-                .cursor_pointer()
-                .flex()
-                .items_start()
-                .gap(space::S3)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(Sheet::Remove { wipe: picked, .. }) = &mut this.sheet {
-                        *picked = wipe;
-                        this.sheet_problem = None;
-                        cx.notify();
-                    }
-                }))
-                .child(div().pt(px(2.)).child(self.radio(selected, danger, cx)))
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(space::S0_5).child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title)).child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(body)))
+            kuvo_ui::OptionCard::new(id, title).description(body).selected(selected).danger(danger).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Sheet::Remove { wipe: picked, .. }) = &mut this.sheet {
+                    *picked = wipe;
+                    this.sheet_problem = None;
+                    cx.notify();
+                }
+            }))
         };
         let wipe = (wipe && removals.wipes()) || !removals.unlinks();
         // (The main computer: the box says who takes its role first, in its own words.)

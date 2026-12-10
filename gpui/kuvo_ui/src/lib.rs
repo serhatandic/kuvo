@@ -19,6 +19,7 @@ pub mod markdown;
 pub mod menu;
 pub mod motion;
 pub mod notice;
+pub mod option_card;
 #[cfg(test)]
 mod motion_tests;
 pub mod output;
@@ -40,6 +41,7 @@ pub use button::{Button, ButtonSize, ButtonStyle, Leads, ShownState};
 pub use group::{Empty, ListHeader};
 pub use icon::{Assets, Icon, IconName, IconSize};
 pub use input::{SearchField, SearchStyle, TextInput};
+pub use option_card::{OptionCard, OptionMark, option_list};
 pub use notice::{Notice, NoticeSlot, Said, Tone};
 pub use segmented::{Segment, Segmented, SegmentedSize};
 pub use row::{ListRow, RowSpacing, TextRow, TextRowMode};

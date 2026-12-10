@@ -353,48 +353,24 @@ impl RemoveKuvo {
             let danger = each.id == "all";
             let can = each.why.is_none() && blocked.is_none();
             let id = each.id.clone();
-            let selector = format!("remove-kuvo-{}", each.id);
-            let tint = if danger { c.danger } else { c.accent };
-            div()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector)
-                .w_full()
-                .p(space::S3)
-                .rounded(radius::POPOVER)
-                .border_1()
-                .border_color(if selected { tint } else { c.border })
-                .bg(if selected { tint.opacity(0.06) } else { c.card })
-                .when(can, |d| d.cursor_pointer())
-                .when(!can, |d| d.opacity(0.6))
-                .flex()
-                .items_start()
-                .gap(space::S3)
-                .when(can, |d| {
-                    d.on_click(cx.listener(move |this, _, _, cx| {
-                        this.choice = Some(id.clone());
-                        this.problem = None;
-                        cx.notify();
-                    }))
-                })
-                .child(div().pt(px(2.)).child(sheet_parts::radio(selected, danger, cx)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(space::S0_5)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(space::S2)
-                                .child(div().flex_1().min_w_0().text_ui(TypeSize::Body).medium().text_color(c.text).child(each.title.clone()))
-                                .children(each.size.clone().map(|size| div().debug_selector(|| "remove-kuvo-size".into()).flex_none().text_ui(TypeSize::Small).text_color(c.text_muted).child(size))),
-                        )
-                        .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(each.line.clone()))
-                        .children(each.why.clone().map(|why| div().text_ui(TypeSize::Small).text_color(c.warning).child(why))),
-                )
+            let card = kuvo_ui::OptionCard::new(format!("remove-kuvo-{}", each.id), each.title.clone())
+                .description(each.line.clone())
+                .selected(selected)
+                .danger(danger)
+                .disabled(!can)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.choice = Some(id.clone());
+                    this.problem = None;
+                    cx.notify();
+                }));
+            let card = match each.size.clone() {
+                Some(size) => card.title_end(div().debug_selector(|| "remove-kuvo-size".into()).child(size)),
+                None => card,
+            };
+            match each.why.clone() {
+                Some(why) => card.below(div().text_ui(TypeSize::Small).text_color(c.warning).child(why)),
+                None => card,
+            }
         };
         let options: Vec<_> = plan.choices.iter().map(|each| option(each, cx)).collect();
         let all = choice == Some("all");
@@ -511,23 +487,6 @@ pub mod sheet_parts {
                 .child(div().flex_1().min_w_0().child(problem.to_owned()))
                 .into_any_element()
         })
-    }
-
-    pub fn radio(selected: bool, danger: bool, cx: &App) -> AnyElement {
-        let c = &cx.theme().colors;
-        let fill = if danger { c.danger } else { c.accent };
-        div()
-            .size(px(16.))
-            .flex_none()
-            .rounded_full()
-            .border_1()
-            .border_color(if selected { fill } else { c.border_strong })
-            .bg(if selected { fill } else { c.surface })
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(selected, |d| d.child(div().size(px(6.)).rounded_full().bg(c.text_on_accent)))
-            .into_any_element()
     }
 
     pub fn heading(title: String, words: String, cx: &App) -> AnyElement {

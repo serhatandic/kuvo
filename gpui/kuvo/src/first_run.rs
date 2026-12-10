@@ -1748,42 +1748,23 @@ impl FirstRun {
 
     /// A computer to work on, to pick: selected is the theme's own wash.
     fn computer_tile(&self, computer: &Computer, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
         let selected = if computer.here { self.elsewhere().is_none() } else { self.computer.as_deref() == Some(computer.key.as_str()) };
         let name: SharedString = if computer.here { self.box_name.clone() } else { computer.name.clone().into() };
         let line = if computer.here { computer.system.clone().unwrap_or_else(|| computer.name.clone()) } else { crate::areas::computer_line(computer) };
         let key = computer.key.clone();
         let id = if computer.here { "this".to_owned() } else { computer.key.clone() };
-        let selector = format!("first-run-computer-{id}");
-        let detail_color = if selected {
-            kuvo_ui::theme::ensure_minimum_contrast(c.text_muted, c.surface.blend(c.selected), kuvo_ui::theme::APCA_MUTED)
-        } else {
-            c.text_muted
-        };
         div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
             // Two to a row, where there's more than one.
             .w(gpui::relative(0.5))
             .p(space::S1)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .px(space::S3)
-                    .py(space::S3)
-                    .rounded(radius::POPOVER)
-                    .border_1()
-                    .border_color(c.border)
-                    .bg(if selected { c.selected } else { c.card })
-                    .when(!selected, |d| d.hover(|s| s.bg(c.hover)))
-                    .cursor_pointer()
-                    .child(computers::tile(computer, px(32.), cx))
-                    .child(two_lines(name, line, detail_color, cx))
-                    .when(selected, |d| d.child(Icon::new(IconName::Check).color(c.text))),
+                kuvo_ui::OptionCard::new(format!("first-run-computer-{id}"), name)
+                    .mark(kuvo_ui::OptionMark::Check)
+                    .leading(computers::tile(computer, px(32.), cx))
+                    .description(line)
+                    .selected(selected)
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_computer(&key, cx))),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.pick_computer(&key, cx)))
             .into_any_element()
     }
 

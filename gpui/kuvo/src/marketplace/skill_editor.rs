@@ -122,7 +122,7 @@ impl SkillEditorView {
         let instructions = cx.new(|cx| TextField::new(cx).bare().multi_line(16, 4000).submits_on_enter(false));
         let file_text = cx.new(|cx| TextField::new(cx).bare().mono().multi_line(16, 4000).submits_on_enter(false));
         let request = cx.new(|cx| TextField::new(cx).multi_line(3, 6).submits_on_enter(false));
-        let change = cx.new(|cx| TextField::new(cx).bare().submits_on_enter(true));
+        let change = cx.new(|cx| TextField::new(cx).in_frame().submits_on_enter(true));
         let mut typed = Vec::new();
         for field in [&name, &description, &instructions] {
             let is_name = field == &name;
@@ -1028,27 +1028,18 @@ impl SkillEditorView {
         };
 
         let ask_bar = self.ask_bar_shown(editor).then(|| {
-            div()
-                .debug_selector(|| "skill-editor-ask".into())
-                .mx(space::S4)
-                .mb(space::S4)
-                .h(px(40.))
-                .px(space::S3)
-                .rounded(radius::POPOVER)
-                .bg(c.surface)
-                .border_1()
-                .border_color(c.border_strong)
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .child(Icon::new(IconName::Sparkle).size(IconSize::XSmall).color(c.text_faint))
-                .child(div().flex_1().min_w_0().child(self.change.clone()))
-                .child(Button::icon_only("skill-editor-ask-send", IconName::Send, editor.word("draft")).ghost().size(ButtonSize::Small).disabled(self.change.read(cx).text().trim().is_empty() || self.sending).on_click(cx.listener(|this, _, window, cx| {
-                    let words = this.change.read(cx).text().trim().to_owned();
-                    if !words.is_empty() {
-                        this.ask_agent(words, window, cx);
-                    }
-                })))
+            div().mx(space::S4).mb(space::S4).child(
+                kuvo_ui::TextInput::new(&self.change)
+                    .selector("skill-editor-ask")
+                    .min_height(px(40.))
+                    .leading(Icon::new(IconName::Sparkle).size(IconSize::XSmall).color(c.text_faint))
+                    .trailing(Button::icon_only("skill-editor-ask-send", IconName::Send, editor.word("draft")).ghost().size(ButtonSize::Small).disabled(self.change.read(cx).text().trim().is_empty() || self.sending).on_click(cx.listener(|this, _, window, cx| {
+                        let words = this.change.read(cx).text().trim().to_owned();
+                        if !words.is_empty() {
+                            this.ask_agent(words, window, cx);
+                        }
+                    }))),
+            )
         });
 
         div()
