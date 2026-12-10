@@ -172,7 +172,7 @@ fn stopped_machine(
             "Kuvo Code is still running. Stop it before uninstalling.",
         ));
     }
-    let mac = fs::read_to_string(files.path("box/kind")).is_ok_and(|kind| kind.trim() == "mac");
+    let mac = kuvo_os::mac_box::mac_home(files.root());
     let link: Option<Link> = files.read(LINK)?;
     if let Some(link) = link {
         // A member may have joined since the read before we obtained the lock.
@@ -335,11 +335,11 @@ fn run_check(files: &Files, home: &Path, entries: StartupEntries) -> Result<Valu
         .get("phones")
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
-    let kind = fs::read_to_string(files.path("box/kind")).ok();
+    let kind = kuvo_os::mac_box::kind(files.root()).ok().flatten();
     let running = live_processes(files)?;
     let (bots, wakes) = scheduled_work(files)?;
     Ok(
-        json!({"folder": home, "kind": kind.as_deref().map(str::trim).unwrap_or("machine"),
+        json!({"folder": home, "kind": kind.as_deref().unwrap_or("machine"),
         "running": running, "starts": starts(&entries),
         "bots": bots, "wakes": wakes, "phones": phones, "computers": computers}),
     )

@@ -56,7 +56,7 @@ pub fn locate(
     let other = read_found(&machine, &machine_folder, false)?;
     let known_machine = other.card.is_some()
         || other.legacy.is_some()
-        || fs::read_to_string(machine.join("box/kind")).is_ok_and(|kind| kind.trim() == "mac");
+        || kuvo_os::mac_box::mac_home(&machine);
     let runs = known_machine.then(|| keeper(&machine));
     let own = app_box
         .as_ref()

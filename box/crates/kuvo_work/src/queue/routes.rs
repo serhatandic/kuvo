@@ -76,7 +76,7 @@ pub async fn register(
     engine.attach_queue_items(Arc::new(super::waiting::Kept(store.clone())));
     let references = Arc::new(References::new());
     let github = github::Reader::new(&store);
-    let sign_in_directory = if std::env::var_os("KUVO_BOX").is_some_and(|kind| kind == "mac") {
+    let sign_in_directory = if kuvo_os::mac_box::started_by_mac_app() {
         home.parent().unwrap_or(home).to_owned()
     } else {
         home.join("workspace")

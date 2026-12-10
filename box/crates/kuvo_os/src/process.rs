@@ -136,7 +136,7 @@ fn legacy_command_contains(pid: u32, name: &str) -> bool {
 
 #[cfg(target_os = "macos")]
 fn legacy_command_contains(pid: u32, name: &str) -> bool {
-    if std::env::var("KUVO_BOX").as_deref() == Ok("mac")
+    if crate::mac_box::started_by_mac_app()
         || (std::env::var_os("KUVO_AGENTS_HOME").is_some()
             && std::env::var_os("KUVO_AGENTS_REMOTE").is_none())
     {

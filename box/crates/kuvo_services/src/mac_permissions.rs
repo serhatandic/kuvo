@@ -142,7 +142,7 @@ struct Service {
 impl Service {
     fn kind(&self) -> Kind {
         if !cfg!(target_os = "macos")
-            || crate::config::box_env(&self.home, "KUVO_BOX").as_deref() == Some("mac")
+            || crate::config::started_by_mac_app(&self.home)
         {
             return Kind::None;
         }

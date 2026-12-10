@@ -100,7 +100,7 @@ pub fn usable(home: &Path) -> Vec<Usable> {
     found.sort_by(|a, b| a.0.cmp(&b.0));
     let delivered = delivery_names(found.iter().map(|(_, name, _)| name.as_str()));
     let removed = removed(home);
-    let rules: Vec<(String, String, String)> = crate::settings::value(home, crate::settings::is_mac(home))
+    let rules: Vec<(String, String, String)> = crate::settings::value(home, kuvo_os::mac_box::mac_home(home))
         .ok()
         .and_then(|global| global["permissions"].as_array().cloned())
         .into_iter()

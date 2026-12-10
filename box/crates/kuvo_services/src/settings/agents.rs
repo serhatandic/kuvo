@@ -41,7 +41,7 @@ struct Facts {
 async fn facts(ctx: &Context) -> Result<Facts, Refusal> {
     let home = ctx.settings.home.clone();
     let (config, agents) = tokio::task::spawn_blocking(move || {
-        let mac = kuvo_store::settings::is_mac(&home);
+        let mac = kuvo_os::mac_box::mac_home(&home);
         let config = kuvo_store::settings::value(&home, mac)?;
         let agents = kuvo_store::subagents::initialize(&home, mac, None)?;
         Ok::<_, std::io::Error>((config, agents))

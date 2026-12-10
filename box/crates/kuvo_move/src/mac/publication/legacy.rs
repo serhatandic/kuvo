@@ -203,7 +203,7 @@ pub(super) fn undo(
             Action::Made {
                 path,
                 folder: false,
-            } if path == &disk.0.join("box/kind") || path == &disk.0.join("box/work.json") => {
+            } if path == &disk.0.join(kuvo_os::mac_box::KIND_FILE) || path == &disk.0.join("box/work.json") => {
                 checked(disk, path)?;
             }
             _ => return Ok(None),
@@ -258,7 +258,7 @@ pub(super) fn undo(
                 let path = checked(disk, path)?;
                 if metadata(&path)?.is_some_and(|entry| entry.is_file()) {
                     let now = fs::read(&path)?;
-                    let made = if path.ends_with("box/kind") {
+                    let made = if path.ends_with(kuvo_os::mac_box::KIND_FILE) {
                         now == b"mac\n"
                     } else {
                         serde_json::from_slice::<Value>(&now)

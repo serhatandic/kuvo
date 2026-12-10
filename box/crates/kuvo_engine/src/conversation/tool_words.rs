@@ -75,7 +75,7 @@ impl ToolWords {
         if !messages.iter().any(|row| row["type"] == "assistant") {
             return;
         }
-        let settings = kuvo_store::settings::value_async(&engine.home, engine.is_mac_box().await).await
+        let settings = kuvo_store::settings::value_async(&engine.home, kuvo_os::mac_box::mac_home(&engine.home)).await
             .unwrap_or_default();
         let servers = Servers::new(&settings);
         let needs_late_answers = messages.iter().any(|row| {

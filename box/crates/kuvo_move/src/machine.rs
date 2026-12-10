@@ -24,7 +24,7 @@ const EXISTING_MACHINE: &[&str] = &[
 ];
 
 pub(super) fn recognized(disk: &Disk) -> Result<bool, Error> {
-    let kind = files::read(&disk.path("box/kind")?)?;
+    let kind = files::read(&disk.path(kuvo_os::mac_box::KIND_FILE)?)?;
     if let Some(kind) = kind {
         return Ok(String::from_utf8_lossy(&kind).trim() == "machine");
     }

@@ -52,7 +52,7 @@ pub(crate) async fn for_turn(
     let home = home.clone();
     let directory = directory.to_owned();
     let (skills, rules, scope, removed) = tokio::task::spawn_blocking(move || {
-        let global = settings::value(home.root(), settings::is_mac(home.root()))?;
+        let global = settings::value(home.root(), kuvo_os::mac_box::mac_home(home.root()))?;
         let rules: Vec<Rule> = global["permissions"]
             .as_array()
             .into_iter()
@@ -139,7 +139,7 @@ pub(crate) async fn native_fingerprint(home: &Home) -> io::Result<Option<String>
     let home = home.clone();
     tokio::task::spawn_blocking(move || {
         let skills = discover(home.root())?;
-        let global = settings::value(home.root(), settings::is_mac(home.root()))?;
+        let global = settings::value(home.root(), kuvo_os::mac_box::mac_home(home.root()))?;
         let rules: Vec<_> = global["permissions"]
             .as_array()
             .into_iter()

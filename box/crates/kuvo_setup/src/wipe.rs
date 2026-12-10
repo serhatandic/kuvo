@@ -84,7 +84,7 @@ impl LocalWipe {
 /// This computer can be wiped from here: its folder is the account's own, or the Mac app's.
 pub(crate) fn supported_here(home: &Path) -> bool {
     #[cfg(target_os = "macos")]
-    if std::env::var_os("KUVO_BOX").is_some_and(|kind| kind == "mac") {
+    if kuvo_os::mac_box::started_by_mac_app() {
         return app::Target::for_box(home).ok().flatten().is_some();
     }
     boundary(home).ok().flatten().is_some()
@@ -92,9 +92,7 @@ pub(crate) fn supported_here(home: &Path) -> bool {
 
 fn boundary(home: &Path) -> io::Result<Option<PathBuf>> {
     let platform = Platform::current();
-    if std::env::var_os("KUVO_BOX")
-        .as_deref()
-        .is_some_and(|v| v == "mac")
+    if kuvo_os::mac_box::started_by_mac_app()
         || home.file_name().is_none_or(|part| part != ".kuvo-code")
     {
         return Ok(None);
@@ -165,7 +163,7 @@ pub(crate) fn check(home: &Path) -> io::Result<()> {
     }
     if std::env::var_os("KUVO_KEYS_ON_HOST").is_some_and(|value| value == "1")
         || std::env::var_os("KUVO_HOST_URL").is_some()
-        || fs::read_to_string(root.join("box/kind")).is_ok_and(|kind| kind.trim() == "mac")
+        || kuvo_os::mac_box::mac_home(&root)
     {
         return Err(io::Error::other(UNSUPPORTED));
     }
@@ -325,7 +323,7 @@ pub(crate) fn ready_for_shutdown(home: &Path, link: &Link) -> bool {
         return false;
     }
     #[cfg(target_os = "macos")]
-    if std::env::var_os("KUVO_BOX").is_some_and(|kind| kind == "mac") {
+    if kuvo_os::mac_box::started_by_mac_app() {
         return app_decision(link)
             .zip(app::Target::for_box(home).ok().flatten())
             .is_some_and(|((kind, removal, _), target)| {

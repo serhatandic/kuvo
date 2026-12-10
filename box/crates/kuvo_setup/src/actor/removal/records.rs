@@ -268,7 +268,7 @@ pub(super) fn removal_reply(record: &Removal, save: Option<crate::Receipt>) -> R
 
 pub(super) fn local_wipe_reply(operation: &str, save: crate::Receipt) -> Response {
     let mut value = json!({"removal": {"operation": operation, "state": "wipe-pending", "accessRemoved": true}});
-    if std::env::var_os("KUVO_BOX").is_none_or(|kind| kind != "mac") {
+    if !kuvo_os::mac_box::started_by_mac_app() {
         value["offer"] = json!("reinstall-local");
     }
     Response::ok(with_receipt(value, save))

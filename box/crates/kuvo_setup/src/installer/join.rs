@@ -346,7 +346,7 @@ async fn join_at(
         source,
     })?;
     validate_disk(&files)?;
-    if std::fs::read_to_string(files.path("box/kind")).is_ok_and(|kind| kind.trim() == "mac") {
+    if kuvo_os::mac_box::mac_home(files.root()) {
         return Err(refused(
             "This Mac cannot connect to the relay in that installer code.",
         ));

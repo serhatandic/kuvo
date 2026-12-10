@@ -414,7 +414,7 @@ impl SignIn {
     /// This computer, as a sentence to `caller` names it: "this Mac" to the Mac's own app, else
     /// by its name.
     fn computer(&self, caller: &Caller) -> String {
-        let mac = std::env::var_os("KUVO_BOX").is_some_and(|kind| kind == "mac");
+        let mac = kuvo_os::mac_box::started_by_mac_app();
         if mac && local_work_queue_app(caller) {
             return "this Mac".into();
         }

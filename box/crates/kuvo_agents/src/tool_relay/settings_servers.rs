@@ -143,7 +143,7 @@ impl ServerHost for SettingsServers {
     fn integration_allowed<'a>(&'a self, directory: &'a Path, server: &'a str, tool: &'a str) -> BoxFuture<'a, bool> {
         async move {
             use crate::permissions::{ConfigLocation, Effect, read_blocks, read_mcp_rules, strictest};
-            let location = if kuvo_store::settings::is_mac(&self.home) { ConfigLocation::Desktop } else { ConfigLocation::Machine };
+            let location = if kuvo_os::mac_box::mac_home(&self.home) { ConfigLocation::Desktop } else { ConfigLocation::Machine };
             let layers = project_layers(directory);
             let (Ok(rules), Ok(servers)) = tokio::join!(
                 read_blocks(&self.home, location, layers.clone()),
@@ -193,7 +193,7 @@ impl ServerHost for SettingsServers {
 /// project's, from its repository's top down. Each `mcp.servers`.
 fn layers(home: &Path, folder: &Path) -> Result<Vec<Value>, String> {
     let mut layers = Vec::new();
-    let mac = kuvo_store::settings::is_mac(home);
+    let mac = kuvo_os::mac_box::mac_home(home);
     if let Some(settings) = kuvo_store::settings::load(home, mac).map_err(|error| error.to_string())? {
         let text = serde_json::to_string(&settings).map_err(|error| error.to_string())?;
         let text = substitute(&text, &home.join("box"))?;

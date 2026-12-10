@@ -18,7 +18,7 @@ use kuvo_store::{files, home::Home};
 pub fn here(home: &Home) -> bool {
     crate::shell_keeper(&home.bin()).is_file()
         && !home.root().join(crate::SELECTOR).exists()
-        && files::text_of(&home.root().join("box/kind")).as_deref().map(str::trim) != Some("mac")
+        && !kuvo_os::mac_box::mac_home(home.root())
 }
 
 /// Marks Kuvo off, the keeper left waiting.

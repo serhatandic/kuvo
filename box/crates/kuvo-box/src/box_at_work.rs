@@ -191,7 +191,7 @@ pub fn register(
         home: home.to_owned(),
         applies: applies(home, is_mac),
         is_mac: is_mac
-            || kuvo_services::config::box_env(home, "KUVO_BOX").as_deref() == Some("mac"),
+            || kuvo_services::config::started_by_mac_app(home),
         engine,
         peers,
         limits,

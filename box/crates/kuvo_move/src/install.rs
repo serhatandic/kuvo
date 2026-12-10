@@ -149,7 +149,7 @@ pub(crate) struct HomeFacts {
 impl HomeFacts {
     pub(crate) fn read(disk: &Disk) -> Result<Self, Error> {
         let kind =
-            files::read(&disk.path("box/kind")?)?.and_then(|bytes| String::from_utf8(bytes).ok());
+            files::read(&disk.path(kuvo_os::mac_box::KIND_FILE)?)?.and_then(|bytes| String::from_utf8(bytes).ok());
         let link = kuvo_store::link::read::<serde_json::Map<String, Value>>(&disk.path(kuvo_store::link::PATH)?)?;
         let card = crate::json_at::<Value>(&disk.path("run/setup-card.json")?)
             .ok()

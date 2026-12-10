@@ -175,7 +175,7 @@ async fn create_as(
     let (key, name) = this_computer(engine).await;
     let name = name.as_deref().unwrap_or("a machine");
     // (This computer, as a start here says it: a lead elsewhere reads it as that computer.)
-    let here = if engine.is_mac_box().await {
+    let here = if kuvo_os::mac_box::mac_home(&engine.home) {
         "this Mac"
     } else {
         "this machine"
@@ -241,7 +241,7 @@ async fn create_as(
             .filter(|agent| *agent != "plan"),
     };
 
-    let settings = kuvo_store::settings::value_async(&engine.home, engine.is_mac_box().await).await
+    let settings = kuvo_store::settings::value_async(&engine.home, kuvo_os::mac_box::mac_home(&engine.home)).await
         .map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
     let approval_file = engine.home.join("box/approval.json");
     let approvals = disk::read::<Value>(&approval_file)
@@ -1450,14 +1450,10 @@ pub(crate) async fn standalone_chat(engine: &Engine, session: &Session) -> Resul
 }
 
 fn project_name(project: &Project) -> String {
-    project.name.clone().unwrap_or_else(|| {
-        project
-            .directory
-            .file_name()
-            .unwrap_or(project.directory.as_os_str())
-            .to_string_lossy()
-            .into_owned()
-    })
+    let directory = project.directory.to_string_lossy();
+    kuvo_store::projects::project_name(project.name.as_deref(), &directory)
+        .unwrap_or(&directory)
+        .to_owned()
 }
 
 /// Whether `path` is in `project`: in its folder or its other folders; a linked worktree's by
@@ -1578,7 +1574,7 @@ impl Engine {
     }
 
     async fn make_worktree(&self, project: &Path) -> Result<Value, Refusal> {
-        let settings = kuvo_store::settings::value_async(&self.home, self.is_mac_box().await).await
+        let settings = kuvo_store::settings::value_async(&self.home, kuvo_os::mac_box::mac_home(&self.home)).await
             .map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
         make_tree(self, &settings, project)
             .await
