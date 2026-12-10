@@ -2263,7 +2263,7 @@ impl Service {
         }
     }
 
-    fn arm_routine(&self, state: &mut State, session: &str, at: u64) {
+    pub(super) fn arm_routine(&self, state: &mut State, session: &str, at: u64) {
         let conversation = state.conversation(session);
         if conversation.routine_timer.is_some_and(|other| other <= at) { return; }
         conversation.routine_timer = Some(at);
@@ -2399,12 +2399,23 @@ impl Service {
             }
             return;
         }
+        if input.is_routine() && !input.routine_approved() {
+            // Only idle, routine-only turns need the small pass. No conversation writer
+            // or actor is held while the account answers; a user message can go immediately.
+            if conversation.routine_judging.is_none() {
+                let news: Vec<_> = line.iter().filter(|other| other.is_routine()
+                    && other.steer_receipt.is_none() && !handing(&other.id)).cloned().collect();
+                self.judge_routine(state, session, news);
+            }
+            return;
+        }
         if !input.is_compaction() && input.card_answer.is_none() && input.synthetic.is_none() && input.start_state.is_none() {
             // All currently admitted routine news shares the first one's window. News that
             // carries a result already known to the agent instead rides its next prompt.
             // The exact aggregate and its constituent IDs are committed before starting it.
             let ids: Vec<String> = line.iter().filter(|other| other.id != input.id
-                && (other.routine_deferred() || input.is_routine() && other.is_routine())
+                && (other.routine_deferred() || input.is_routine() && other.is_routine()
+                    || conversation.routine_judging.as_ref().is_some_and(|candidates| candidates.iter().any(|candidate| candidate.matches(other))))
                 && other.steer_receipt.is_none() && !handing(&other.id))
                 .map(|other| other.id.clone()).collect();
             if !ids.is_empty() {
@@ -2431,6 +2442,7 @@ impl Service {
                 }).await;
                 let Ok(Some(Some(aggregate))) = merged else { return };
                 input = aggregate;
+                state.conversation(session).routine_judging = None;
                 for id in ids {
                     let _ = self.events.send(InboxEvent::Cancelled { session: session.to_owned(), id });
                 }

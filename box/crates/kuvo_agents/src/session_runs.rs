@@ -33,6 +33,7 @@ use tokio::{
 };
 
 mod line;
+mod routine;
 mod update;
 
 pub use update::{HandedTurn, Handover, NoticeRequests, Update};
@@ -153,6 +154,7 @@ enum Command {
     /// The first message steered goes now if nothing runs (`Service::wake`).
     Wake { session: String },
     RoutineDue { session: String, at: u64 },
+    RoutineJudged { session: String, candidates: Vec<routine::Candidate>, wake: bool },
     /// What waits goes on, once a change to the conversation's files ended or a turn failed to
     /// start: or what follows an end that waited for it. `idle`: said idle if nothing starts.
     GoOn { session: String, idle: bool },
@@ -189,6 +191,7 @@ impl Command {
             | Self::Revoked { session }
             | Self::Wake { session }
             | Self::RoutineDue { session, .. }
+            | Self::RoutineJudged { session, .. }
             | Self::GoOn { session, .. }
             | Self::Started { session }
             | Self::StartFailed { session } => Some((session, Needs::Free)),
@@ -283,6 +286,7 @@ struct Conversation {
     go: bool,
     routine_timer: Option<u64>,
     routine_ready: u64,
+    routine_judging: Option<Vec<routine::Candidate>>,
     /// Its agent's process ended under the last turn: what waits goes on, in
     /// order, once uncertain handoffs are settled.
     continue_after_exit: bool,
@@ -1513,6 +1517,9 @@ impl Service {
                         self.wake(state, &session).await;
                     }
                 }
+            },
+            Command::RoutineJudged { session, candidates, wake } => {
+                self.routine_judged(state, &session, candidates, wake).await;
             },
             Command::GoOn { session, idle } => {
                 if state.after_ends.contains_key(&session) {

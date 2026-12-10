@@ -198,6 +198,11 @@ impl Input {
             .is_some_and(|kuvo| kuvo["routineDeferred"] == true)
     }
 
+    pub(crate) fn routine_approved(&self) -> bool {
+        self.is_routine() && self.metadata.as_ref().and_then(|m| m.get("kuvo"))
+            .is_some_and(|kuvo| kuvo["routineApproved"] == true)
+    }
+
     pub(crate) fn routine_at(&self) -> Option<u64> {
         if !self.is_routine() || self.routine_deferred() { return None; }
         self.metadata.as_ref()?.get("kuvo")?.get("routineAt")?.as_u64()
