@@ -1,6 +1,5 @@
 //! Shared request and reply checks for test stand-ins.
 use crate::transport::Request;
-use std::collections::BTreeSet;
 use std::io::Write;
 use std::sync::Mutex;
 
@@ -37,15 +36,26 @@ pub fn named(request: &Request) -> String {
     )
 }
 
+/// Every drift said this run, each once, in the order it was said.
+static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The drifts said this run after the first `from`, in order (each once).
+pub fn said_since(from: usize) -> Vec<String> {
+    SAID.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(from..).map(<[String]>::to_vec).unwrap_or_default()
+}
+
 /// Report drift once, aborting in strict tests even when on a transport thread.
 pub fn report(route: &str, said: String, strict: bool) {
     let said = format!("{route} {said}");
-    static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-    if SAID
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(said.clone())
-    {
+    let first = {
+        let mut all = SAID.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let first = !all.contains(&said);
+        if first {
+            all.push(said.clone());
+        }
+        first
+    };
+    if first {
         // Straight to stderr, past a test's captured output, so it's seen from any thread; and the run
         // stopped whole, since a panic on one of the client's own threads wouldn't fail the test.
         let thread = std::thread::current();

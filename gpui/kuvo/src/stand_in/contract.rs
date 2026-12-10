@@ -4,8 +4,9 @@
 //! boxes to it). An answer the real box couldn't give, or a request it wouldn't take, is a stand-in
 //! that has drifted from the box, and the app's tests would pass against something that isn't there.
 //!
-//! In tests drift stops the run, naming the route and the field; shots and the app run against
-//! the stand-in (`--stand-in`) only say it, and so do tests with `STAND_IN_DRIFT=list` set, to list
+//! In tests drift stops the run, naming the route and the field. Shots say it and draw on, then
+//! fail once every screen is drawn, naming each screen that drifted; the app run against the
+//! stand-in (`--stand-in`) only says it, and so do tests with `STAND_IN_DRIFT=list` set, to list
 //! every drift at once. It can't see the other way round: the app reading a field no box sends.
 
 use std::io::{BufRead, Read};
@@ -16,7 +17,8 @@ use kuvo_box::stand_in_contract::{answered_wrong, named, sent_wrong};
 
 static SAID_ONLY: AtomicBool = AtomicBool::new(false);
 
-/// From now on, drift is only said, never stops the run (shots: a screen set up as no test does).
+/// From now on, drift is said and kept, never stops the run at once (shots: a screen set up as no
+/// test does, failed once they're all drawn).
 pub fn said_only() {
     SAID_ONLY.store(true, Ordering::Relaxed);
 }

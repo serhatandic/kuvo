@@ -1743,10 +1743,16 @@ impl StandIn {
         }
     }
 
-    /// From now on, a stand-in's drift from the box's routes is only said, never stops the run:
-    /// for shots, whose screens are set up as no test does.
+    /// From now on, a stand-in's drift from the box's routes is said and kept, never stops the run
+    /// at once: for shots, whose screens are set up as no test does; they fail once drawn, naming
+    /// each screen that drifted (`drift_since`).
     pub fn drift_said_only() {
         contract::said_only();
+    }
+
+    /// The drift from the box's routes said this run after the first `from`, in order (each once).
+    pub fn drift_since(from: usize) -> Vec<String> {
+        kuvo_box::stand_in_contract::said_since(from)
     }
 
     /// Whether what it's sent and answers is held to the box's routes (`contract`), and if so,

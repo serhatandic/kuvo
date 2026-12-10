@@ -5255,8 +5255,11 @@ fn updater(slug: &str, cx: &mut gpui::App) {
 }
 
 fn main() -> anyhow::Result<()> {
-    // (A screen set up as no test does may meet drift from the box: said, not stopped on.)
+    // (A screen set up as no test does may meet drift from the box: each is drawn, and the run
+    // fails once they all are, naming each screen that drew what the box can't send.)
     StandIn::drift_said_only();
+    let mut drifted: Vec<(&str, Vec<String>)> = Vec::new();
+    let mut said = 0;
     let only: Vec<String> = std::env::args().skip(1).collect();
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../shots");
     std::fs::create_dir_all(&out)?;
@@ -6029,6 +6032,8 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "settings-a-kinds" {
                 let (section, page) = kuvo::stand_in::settings::every_kind();
                 stand_in.add_settings_section(section, page);
+                // (A row of a kind from a newer box among them, as its test has it.)
+                stand_in.newer_than_today();
             }
             if screen.slug.starts_with("settings-this-mac") {
                 use kuvo::stand_in::permissions::Permissions;
@@ -7348,6 +7353,11 @@ fn main() -> anyhow::Result<()> {
             })?;
             cx.run_until_parked();
         }
+        let new = StandIn::drift_since(said);
+        said += new.len();
+        if !new.is_empty() {
+            drifted.push((screen.slug, new));
+        }
     }
     // (The screens after these are drawn in Kuvo Light and Dark.)
     cx.update(|cx| Theme::set_picks(kuvo_ui::ThemePicks::default(), cx));
@@ -7356,7 +7366,27 @@ fn main() -> anyhow::Result<()> {
     home_shots(&mut cx, &only, &out)?;
     dots_shots(&mut cx, &only, &out)?;
     pieces::shots(&mut cx, &only, &out)?;
-    group_faces_shots(&mut cx, &only, &out)
+    group_faces_shots(&mut cx, &only, &out)?;
+    let later = StandIn::drift_since(said);
+    if !later.is_empty() {
+        drifted.push(("first run, launch, home, dots, pieces or group faces", later));
+    }
+    stopped_on_drift(&drifted)
+}
+
+/// The run fails where a screen drew what the real box can't send (the stand-in drifted from the
+/// box's route contract): each such screen named, with what it drew.
+fn stopped_on_drift(drifted: &[(&str, Vec<String>)]) -> anyhow::Result<()> {
+    if drifted.is_empty() {
+        return Ok(());
+    }
+    for (screen, said) in drifted {
+        eprintln!("{screen} drew what the box can't send:");
+        for each in said {
+            eprintln!("  {each}");
+        }
+    }
+    anyhow::bail!("{} drew what the box can't send: the stand-in has drifted from the box", if drifted.len() == 1 { "A screen".to_owned() } else { format!("{} screens", drifted.len()) })
 }
 
 /// Group chats' faces in the Bots sidebar (`faces1128-groups`): chats of 3 bots (unread), 2 and
