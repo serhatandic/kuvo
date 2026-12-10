@@ -8,6 +8,7 @@
 //! draws them, and only says the page's own lines. A box from before #5586 sends no words and
 //! raises no plan: the cards show their name, price and size alone, the first plan picked.
 
+use kuvo_ui::Raised as _;
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, point,
     prelude::FluentBuilder as _, px,
@@ -631,11 +632,7 @@ impl PlansView {
                         .pl(space::S6)
                         .pr(space::S3)
                         .py(space::S3)
-                        .rounded(radius::CARD)
-                        .bg(c.elevated)
-                        .border_1()
-                        .border_color(c.border)
-                        .shadow(cx.theme().elevated_shadow())
+                        .popover_surface(cx)
                         .child(
                             div()
                                 .flex_1()

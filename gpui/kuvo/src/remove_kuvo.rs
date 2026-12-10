@@ -3,6 +3,7 @@
 //! computer's page in Computers and Settings; and on Windows the window Installed apps opens to
 //! uninstall Kuvo (`crate::uninstall`). Everything decided here is the box's: this draws it.
 
+use kuvo_ui::Raised as _;
 use std::sync::Arc;
 
 use gpui::{AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px};
@@ -492,9 +493,7 @@ pub mod sheet_parts {
     use super::*;
 
     pub fn frame(width: f32, cx: &App) -> gpui::Div {
-        let theme = cx.theme();
-        let c = &theme.colors;
-        div().w(px(width)).max_w_full().rounded(radius::CARD).bg(c.elevated).border_1().border_color(c.border_strong).shadow(theme.elevated_shadow()).p(space::S5).flex().flex_col().gap(space::S4)
+        div().w(px(width)).max_w_full().dialog_surface(cx).p(space::S5).flex().flex_col().gap(space::S4)
     }
 
     /// What the box refused, in its words.

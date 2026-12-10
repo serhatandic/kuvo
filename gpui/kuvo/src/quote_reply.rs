@@ -4,6 +4,7 @@
 //! field does, and Return adds the quote, with the reply, to the message as a chip. What's sent is
 //! every app's quote (`kuvo_box::quoting`).
 
+use kuvo_ui::Raised as _;
 use std::rc::Rc;
 
 use gpui::{AnyElement, App, Bounds, Context, Entity, Focusable as _, InteractiveElement, IntoElement, ParentElement, Pixels, Styled, Window, div, px};
@@ -11,7 +12,7 @@ use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, IconName,
     anchor::{Placement, Popover},
     selection::SelectionState,
-    theme::{radius, space},
+    theme::space,
 };
 
 use crate::composer::Composer;
@@ -70,11 +71,7 @@ impl Quoting {
             .items_center()
             .gap(space::S1)
             .p(space::S1)
-            .rounded(radius::NAV)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(theme.elevated_shadow())
+            .popover_surface(cx)
             // (A press here is the card's: it neither starts a selection nor takes the keyboard.)
             .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
@@ -103,19 +100,13 @@ impl Quoting {
         };
         let area = selection.end_bounds().or(self.reply_at)?;
         self.reply_at = Some(area);
-        let theme = cx.theme().clone();
-        let c = &theme.colors;
         let composer = composer.clone();
         let card = div()
             .id("quote-reply-card")
             .debug_selector(|| "quote-reply-card".into())
             .occlude()
             .p(space::S3)
-            .rounded(radius::POPOVER)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(theme.elevated_shadow())
+            .popover_surface(cx)
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(move |_, _, cx| {
                 let written = composer.read(cx).reply_field().is_some_and(|field| !field.read(cx).text().trim().is_empty()) || !composer.read(cx).reply_attached().is_empty();

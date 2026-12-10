@@ -2,6 +2,7 @@
 //! filters as chips to take off, and a line saying what narrows it), its items as rows in raised cards under each status, an item's page with its
 //! chips, and the sheets over them (a new item, an item rewritten, a label made, changed, removed).
 
+use kuvo_ui::Raised as _;
 use kuvo_ui::anchor::{Placement, Popover};
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{
@@ -963,7 +964,6 @@ impl QueueView {
     }
 
     fn sheet_content(&mut self, sheet: Sheet, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
         let editing = sheet == Sheet::New;
         let editor_width = if self.enlarged { f32::from(self.viewport.width) } else { 748. };
         let (width, body) = match &sheet {
@@ -1009,11 +1009,7 @@ impl QueueView {
             }))
             .w(px(width))
             .max_w_full()
-            .rounded(radius::CARD)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(cx.theme().elevated_shadow())
+            .dialog_surface(cx)
             .child(body)
             .animate_in(Direction::FromTop, true)
             .into_any_element()

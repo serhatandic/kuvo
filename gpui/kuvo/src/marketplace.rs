@@ -7,6 +7,7 @@
 //! and the box's forms. An older box (without `marketplace.integrations`) is drawn as it was: its
 //! categories in the sidebar, grouped, and Apps › Your Servers.
 
+use kuvo_ui::Raised as _;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -2340,11 +2341,7 @@ impl MarketplaceView {
             .w(px(width))
             .max_w_full()
             .max_h(px(680.))
-            .rounded(radius::CARD)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(cx.theme().elevated_shadow())
+            .dialog_surface(cx)
             .flex()
             .flex_col()
             .child(head)

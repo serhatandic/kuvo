@@ -2,6 +2,7 @@
 //! header button, holding one floating card of the sections chosen (Customize, kept by this
 //! computer's box). The chat narrows to make room for it, and it stays open while you read,
 //! scroll, type and click in the chat. The activity feeds stay live while it's closed.
+use kuvo_ui::Raised as _;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -2821,7 +2822,6 @@ impl Render for ActivityCard {
         let bars = activity.read(cx);
         let c = cx.theme().colors.clone();
         let content = self.content(bars, cx);
-        let shadow = cx.theme().elevated_shadow();
         // (A list of all of a section's rows scrolls within; the card gives way to the column.)
         let listing = matches!(self.drilldown, Some(Drilldown::All(listed)) if self.listed_count(listed, bars) > 0) && self.preview.is_none() && !self.customizing;
         let measured = self.card_width.clone();
@@ -2844,11 +2844,7 @@ impl Render for ActivityCard {
             .overflow_y_scroll()
             .px(space::S1_5)
             .py(space::S1)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border_strong)
-            .rounded(radius::POPOVER)
-            .shadow(shadow)
+            .popover_surface(cx)
             .text_ui(TypeSize::Small)
             .text_color(c.text)
             .when(listing, |d| d.flex().flex_col())

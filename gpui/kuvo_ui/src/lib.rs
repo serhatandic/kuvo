@@ -9,6 +9,8 @@ pub mod bot;
 pub mod button;
 pub mod chat_list;
 pub mod code_block;
+pub mod dialog;
+pub mod dropdown;
 pub mod group;
 pub mod icon;
 pub mod links;
@@ -19,6 +21,7 @@ pub mod notice;
 #[cfg(test)]
 mod motion_tests;
 pub mod output;
+pub mod popover;
 pub mod row;
 pub mod selection;
 pub mod small;
@@ -28,6 +31,9 @@ pub mod theme;
 #[cfg(test)]
 mod titles;
 
+pub use dialog::{ConfirmDialog, Modal, ModalWidth};
+pub use dropdown::{Dropdown, DropdownStyle};
+pub use popover::{Inset, PopoverCard, Raised};
 pub use button::{Button, ButtonSize, ButtonStyle, Leads, ShownState};
 pub use group::{Empty, ListHeader};
 pub use icon::{Assets, Icon, IconName, IconSize};

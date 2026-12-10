@@ -7,6 +7,7 @@
 //!
 //! The Marketplace's list stays beside it: the page takes the Marketplace's place in the window.
 
+use kuvo_ui::Raised as _;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1257,11 +1258,7 @@ impl SkillEditorView {
             .debug_selector(|| "skill-editor-name-sheet".into())
             .w(px(440.))
             .max_w_full()
-            .rounded(radius::CARD)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(cx.theme().elevated_shadow())
+            .dialog_surface(cx)
             .flex()
             .flex_col()
             .child(div().px(space::S5).py(space::S4).border_b_1().border_color(c.border).text_ui(TypeSize::Body).medium().text_color(c.text).child(title.trim_end_matches('…').to_owned()))

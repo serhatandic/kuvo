@@ -16,6 +16,7 @@ use gpui::{
 };
 
 use crate::{
+    popover::Raised as _,
     anchor::{Placement, Popover, Side, choose_vertical_side},
     button::keycap,
     icon::{Icon, IconName, IconSize},
@@ -40,8 +41,6 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// The menu's padding: with 8 px rows inside, the 12 px `radius::POPOVER` corners nest.
-const MENU_PADDING: Pixels = px(4.);
 
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Told which entry is highlighted now (by its place among the menu's lines), or none.
@@ -540,12 +539,7 @@ impl Render for Menu {
             .flex()
             .flex_col()
             .w(self.width)
-            .p(MENU_PADDING)
-            .rounded(radius::POPOVER)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(theme.elevated_shadow())
+            .popover_inset(crate::popover::Inset::Menu, cx)
             // A long one (every time zone) scrolls inside itself, never off the window.
             .max_h(px(MOST_HEIGHT))
             .overflow_y_scroll()
@@ -945,16 +939,7 @@ pub fn hover_card_frame(content: impl IntoElement, cx: &App) -> impl IntoElement
 /// A card over the window (a hover card, a ring's card), raised. What holds it takes the pointer's
 /// clicks (`occlude`), so what's under it isn't reached.
 pub fn card_frame(content: impl IntoElement, cx: &App) -> gpui::Div {
-    let theme = cx.theme();
-    div()
-        .w(px(280.))
-        .p(space::S4)
-        .rounded(radius::CARD)
-        .bg(theme.colors.elevated)
-        .border_1()
-        .border_color(theme.colors.border)
-        .shadow(theme.elevated_shadow())
-        .child(content)
+    crate::popover::card(cx).child(content)
 }
 
 type HoverViewBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;

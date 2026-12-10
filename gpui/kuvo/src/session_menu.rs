@@ -5,6 +5,7 @@
 //! a separator before destructive actions, keyboard shortcut hints `⌘R` / `⌘⌫` / `⇧⌘⌫`) and
 //! skips action IDs this client doesn't have a control for.
 
+use kuvo_ui::Raised as _;
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use gpui::{
@@ -584,11 +585,7 @@ impl Render for RenamePopover {
             .flex_col()
             .gap(space::S2)
             .p(space::S3)
-            .rounded(radius::POPOVER)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(theme.elevated_shadow())
+            .popover_surface(cx)
             .child(
                 div()
                     .debug_selector(|| "rename-field-box".into())
@@ -780,11 +777,7 @@ impl Render for ConfirmDeletePopover {
             .flex_col()
             .gap(space::S2)
             .p(space::S3)
-            .rounded(radius::POPOVER)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(theme.elevated_shadow())
+            .popover_surface(cx)
             .child(
                 div()
                     .debug_selector(|| "delete-confirm-title".into())

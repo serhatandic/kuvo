@@ -1,5 +1,6 @@
 //! Search from the compact Bots sidebar without changing the sidebar's width or focus history.
 
+use kuvo_ui::Raised as _;
 use std::collections::HashMap;
 
 use gpui::{
@@ -455,11 +456,7 @@ impl Workspace {
                 .max_h(relative(0.7))
                 .flex()
                 .flex_col()
-                .bg(c.elevated)
-                .border_1()
-                .border_color(c.border)
-                .rounded(radius::POPOVER)
-                .shadow(theme.elevated_shadow())
+                .popover_surface(cx)
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_action(

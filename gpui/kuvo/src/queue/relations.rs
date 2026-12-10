@@ -1,3 +1,4 @@
+use kuvo_ui::Raised as _;
 use gpui::{AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, IconName, StyledType, TextField, TypeSize, theme::{radius, space}};
 
@@ -74,8 +75,7 @@ impl QueueView {
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" { this.close_relation_picker(cx); }
             }))
-            .child(div().w(px(500.)).max_w_full().occlude().rounded(radius::CARD).border_1().border_color(c.border)
-                .bg(c.elevated).shadow(cx.theme().elevated_shadow()).p(space::S4).flex().flex_col().gap(space::S2)
+            .child(div().w(px(500.)).max_w_full().occlude().dialog_surface(cx).p(space::S4).flex().flex_col().gap(space::S2)
                 .child(div().flex().justify_between().items_center().child(if picker.kind == "parent-of" { "Add sub-item" } else { "Link item" })
                     .child(Button::icon_only("close-link-item", IconName::Close, "Close").ghost().size(ButtonSize::Small)
                         .on_click(cx.listener(|this, _, _, cx| this.close_relation_picker(cx)))))

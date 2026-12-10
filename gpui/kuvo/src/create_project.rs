@@ -6,6 +6,7 @@
 //! its box's folder listing (`kuvo/folders`). Create asks that computer's box to keep it
 //! (`PUT kuvo/projects`): the first folder its `directory`, the others its `folders`.
 
+use kuvo_ui::Raised as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
@@ -505,11 +506,7 @@ impl Render for CreateProject {
             .flex()
             .flex_col()
             .gap(space::S4)
-            .rounded(radius::CARD)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(cx.theme().elevated_shadow())
+            .dialog_surface(cx)
             .child(
                 div()
                     .flex()

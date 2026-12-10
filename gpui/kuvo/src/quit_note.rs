@@ -7,6 +7,7 @@
 //! Whether it applies is the box's to say (`kuvo/box/at-work`'s `applies`: a Mac's own box, which
 //! Kuvo Helper draws in the menu bar); the app only remembers that you've seen it.
 
+use kuvo_ui::Raised as _;
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{AnyElement, App, InteractiveElement, KeyDownEvent, ParentElement, Styled, Window, div, px};
 use kuvo_ui::{ActiveTheme, Button, StyledType, TypeSize, theme::{radius, space}};
@@ -92,11 +93,7 @@ pub fn card(focus: &gpui::FocusHandle, cancel: impl Fn(&mut Window, &mut App) + 
                 .flex_col()
                 .gap(space::S3)
                 .p(space::S6)
-                .rounded(radius::CARD)
-                .bg(c.elevated)
-                .border_1()
-                .border_color(c.border)
-                .shadow(cx.theme().elevated_shadow())
+                .dialog_surface(cx)
                 .child(strip)
                 .child(div().pt(space::S1).text_ui(TypeSize::Body).medium().text_color(c.text).child("Kuvo keeps working"))
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Your sessions, bots and wake-ups go on after you quit. Kuvo is in the menu bar: open it or stop it there."))

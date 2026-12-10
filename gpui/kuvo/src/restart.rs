@@ -2,9 +2,10 @@
 //! first, where something typed would be gone; and the card that says once that a new version didn't open.
 //! (How the app goes and comes back: [`crate::reopen`].)
 
+use kuvo_ui::Raised as _;
 use gpui::{AnyElement, App, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, SharedString, Styled, Window, div, px};
 use kuvo_ui::motion::{Direction, MotionExt as _};
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize, theme::{radius, space}};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize, theme::space};
 
 use crate::updates::Updates;
 
@@ -73,11 +74,7 @@ pub fn back_card(words: String, version: String, bar: Option<gpui::Pixels>, cx: 
         .pl(space::S4)
         .pr(space::S2)
         .py(space::S2)
-        .rounded(radius::CARD)
-        .bg(c.elevated)
-        .border_1()
-        .border_color(c.border)
-        .shadow(cx.theme().elevated_shadow())
+        .popover_surface(cx)
         .child(div().min_w_0().py(space::S1).text_ui(TypeSize::Small).text_color(c.text).child(words))
         .child(Button::icon_only("went-back-close", IconName::Close, "Close").size(ButtonSize::Small).on_click(close))
         .animate_in(if bar.is_some() { Direction::FromTop } else { Direction::FromBottom }, true);

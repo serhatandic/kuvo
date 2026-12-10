@@ -4,6 +4,7 @@
 //! sandbox, it changes that sandbox's plan instead. Plans, prices, sizes, their words, the licence
 //! and every refusal are the box's.
 
+use kuvo_ui::Raised as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription,
     Task, Window, div, px,
@@ -445,11 +446,7 @@ impl PlansView {
                 .flex_col()
                 .gap(space::S4)
                 .p(space::S6)
-                .rounded(radius::CARD)
-                .bg(cx.theme().colors.elevated)
-                .border_1()
-                .border_color(cx.theme().colors.border)
-                .shadow(cx.theme().elevated_shadow())
+                .dialog_surface(cx)
         };
         let title = |words: &str| div().text_ui(TypeSize::Body).medium().text_color(c.text).child(words.to_owned());
         let words = |words: String| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words);

@@ -14,6 +14,7 @@
 //! and only the rows in sight are drawn (`uniform_list`), so it opens at once and scrolls through
 //! hundreds; what's typed is matched off the UI thread, and a newer search drops the one before it.
 
+use kuvo_ui::Raised as _;
 use std::{
     ops::Range,
     rc::Rc,
@@ -1648,11 +1649,7 @@ impl ModelPicker {
                 .flex()
                 .flex_col()
                 .p(space::S1)
-                .rounded(radius::NAV)
-                .bg(c.elevated)
-                .border_1()
-                .border_color(c.border)
-                .shadow(theme.elevated_shadow())
+                .popover_surface(cx)
                 .occlude()
                 .when(filter, |d| {
                     d.child(
@@ -1854,11 +1851,7 @@ impl ModelPicker {
                 .flex_col()
                 .gap(space::S2)
                 .p(space::S3)
-                .rounded(radius::POPOVER)
-                .bg(c.elevated)
-                .border_1()
-                .border_color(c.border)
-                .shadow(theme.elevated_shadow())
+                .popover_surface(cx)
                 .occlude()
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Permissions"))
                 .child(div().flex().items_center().p(px(2.)).rounded(radius::NAV).bg(c.element).children(modes.into_iter().map(|approval| {
@@ -2059,11 +2052,7 @@ impl Render for ModelPicker {
             .flex()
             .flex_col()
             .w(px(width))
-            .rounded(radius::POPOVER)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(theme.elevated_shadow())
+            .popover_surface(cx)
             .overflow_hidden()
             .child(div().flex().child(self.rail(cx)).child(middle).children(reasoning))
             .children(bar)

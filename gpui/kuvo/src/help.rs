@@ -1,6 +1,7 @@
 //! Help: the rail's Help menu and What's New, as this computer's release has them (`kuvo/help`):
 //! the links, the version and the highlights are the box's; this only draws them.
 
+use kuvo_ui::Raised as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, img, prelude::FluentBuilder as _, px,
@@ -93,11 +94,7 @@ pub fn whats_new(help: &Help, focus: &FocusHandle, cx: &mut Context<Workspace>) 
                 .w(px(SHEET_WIDTH))
                 .max_w_full()
                 .max_h_full()
-                .rounded(radius::CARD)
-                .bg(c.elevated)
-                .border_1()
-                .border_color(c.border)
-                .shadow(theme.elevated_shadow())
+                .dialog_surface(cx)
                 .overflow_hidden()
                 .flex()
                 .flex_col()

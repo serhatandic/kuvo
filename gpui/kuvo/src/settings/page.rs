@@ -3,6 +3,7 @@
 //! labels, a card of rows for each group, each row's name and line on the left and its control on
 //! the right), with what the box refused over it, a confirm, or the sign-in sheet.
 
+use kuvo_ui::Raised as _;
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Focusable as _, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
@@ -1210,11 +1211,7 @@ impl Render for SettingsView {
                 .flex()
                 .flex_col()
                 .gap(space::S3)
-                .rounded(radius::CARD)
-                .bg(c.elevated)
-                .border_1()
-                .border_color(c.border)
-                .shadow(cx.theme().elevated_shadow())
+                .dialog_surface(cx)
                 .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(picker.words.choose))
                 .when(!picker.words.message.is_empty(), |d| d.child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(picker.words.message)))
                 .child(
@@ -1266,8 +1263,7 @@ impl Render for SettingsView {
                 .debug_selector(|| "account-rename".into())
                 .w(px(400.)).max_w_full()
                 .flex().flex_col().gap(space::S4).p(space::S5)
-                .rounded(radius::NAV).bg(c.card).border_1().border_color(c.border)
-                .shadow(cx.theme().elevated_shadow())
+                .dialog_surface(cx)
                 .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(format!("Rename {}", rename.name)))
                 .child(div().debug_selector(|| "account-rename-field".into()).child(rename.field.clone()))
                 .child(div().flex().justify_end().gap(space::S2)
@@ -1332,11 +1328,7 @@ impl Render for SettingsView {
                 .flex()
                 .flex_col()
                 .gap(space::S3)
-                .rounded(radius::CARD)
-                .bg(c.elevated)
-                .border_1()
-                .border_color(c.border)
-                .shadow(cx.theme().elevated_shadow())
+                .dialog_surface(cx)
                 .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(if count == 1 { "1 Sign-in Stayed in the Keychain".to_owned() } else { format!("{count} Sign-ins Stayed in the Keychain") }))
                 .child(div().id("settings-why-skipped-list").max_h(px(320.)).overflow_y_scroll().flex().flex_col().children(rows))
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Nothing was taken out of the Keychain for these. Add them by hand if you need them."))

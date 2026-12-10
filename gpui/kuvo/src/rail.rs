@@ -4,6 +4,7 @@
 //!
 //! The rings are their own view ([`Rings`]): a limits update redraws only the rings.
 
+use kuvo_ui::Raised as _;
 use kuvo_ui::anchor::{Placement, Popover};
 use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -775,8 +776,7 @@ fn more_beside(rest: Vec<AnyElement>, cx: &mut Context<Rings>) -> impl IntoEleme
         .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.more_hovered(*hovered, cx)))
         .child({
             // (A ring's room each, like the rail: not a card's width.)
-            let theme = cx.theme();
-            div().p(space::S1_5).rounded(radius::CARD).bg(theme.colors.elevated).border_1().border_color(theme.colors.border).shadow(theme.elevated_shadow()).child(column)
+            div().p(space::S1_5).popover_surface(cx).child(column)
         });
     Popover::new("more-rings-motion", Placement::beside().flush(), content)
 }
@@ -1260,8 +1260,7 @@ const GROUP_INDENT: Pixels = px(10.);
 
 /// A ring's card, framed as the rail's cards are, at the Ledger's width.
 fn ledger_frame(content: impl IntoElement, cx: &App) -> gpui::Div {
-    let theme = cx.theme();
-    div().w(sized(LEDGER_WIDTH)).p(LEDGER_INSET).rounded(radius::CARD).bg(theme.colors.elevated).border_1().border_color(theme.colors.border).shadow(theme.elevated_shadow()).child(content)
+    div().w(sized(LEDGER_WIDTH)).p(LEDGER_INSET).popover_surface(cx).child(content)
 }
 
 /// A row of the Ledger: one line, at the one height and padding.

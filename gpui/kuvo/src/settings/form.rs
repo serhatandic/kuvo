@@ -5,6 +5,7 @@
 //! never with a secret: [`for_check`]), and its button. Nothing here knows what any form is for:
 //! what's checked, filled in, refused and done is the box's.
 
+use kuvo_ui::Raised as _;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
@@ -826,11 +827,7 @@ impl Render for FormSheet {
             .max_h(px(640.))
             .flex()
             .flex_col()
-            .rounded(radius::CARD)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(cx.theme().elevated_shadow())
+            .dialog_surface(cx)
             .occlude()
             .child(
                 div()

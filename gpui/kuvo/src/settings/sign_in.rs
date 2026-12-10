@@ -7,6 +7,7 @@
 //!
 //! The steps are the Mac's (`ConnectView`): its words where it has them.
 
+use kuvo_ui::Raised as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -741,11 +742,7 @@ impl Render for SignIn {
             .flex_col()
             .gap(space::S4)
             .p(space::S6)
-            .rounded(radius::CARD)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(cx.theme().elevated_shadow())
+            .dialog_surface(cx)
             .occlude()
             .child(
                 div()

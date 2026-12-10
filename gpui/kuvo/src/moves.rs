@@ -1,5 +1,6 @@
 //! Desktop controls for Move to Computer. A workspace asks the computer that owns the item.
 
+use kuvo_ui::Raised as _;
 use std::{collections::HashMap, time::Duration};
 
 use gpui::{
@@ -830,11 +831,7 @@ impl Render for MovesView {
                     .flex_col()
                     .gap(space::S3)
                     .p(space::S6)
-                    .rounded(radius::CARD)
-                    .border_1()
-                    .border_color(c.border)
-                    .bg(c.elevated)
-                    .shadow(cx.theme().elevated_shadow())
+                    .dialog_surface(cx)
                     .child(div().text_ui(TypeSize::Body).medium().child(confirm.title))
                     .child(
                         div()

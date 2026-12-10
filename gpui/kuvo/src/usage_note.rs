@@ -12,10 +12,12 @@
 //! A development build of the app shows no note and sends no events of its own (tests and shots
 //! draw it against the stand-in).
 
+use kuvo_ui::Raised as _;
 use gpui::{AnyElement, App, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, deferred, div, px};
 use kuvo_box::settings::UsageNote;
 use kuvo_ui::motion::{Direction, MotionExt as _};
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize, theme::{radius, space}};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize, theme::{space}};
+use gpui::prelude::FluentBuilder as _;
 
 /// How it ends: Turn Off, or its close (or its time), sharing left on.
 pub struct Ends<T, C, H> {
@@ -82,11 +84,8 @@ where
         .pr(space::S2)
         .pt(space::S2)
         .pb(space::S3)
-        .rounded(radius::CARD)
-        .bg(c.elevated)
-        .border_1()
-        .border_color(if hovered { c.border_strong } else { c.border })
-        .shadow(cx.theme().elevated_shadow())
+        .popover_surface(cx)
+        .when(hovered, |d| d.border_color(c.border_strong))
         .child(
             div()
                 .flex()
