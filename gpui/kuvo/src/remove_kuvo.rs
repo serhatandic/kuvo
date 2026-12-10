@@ -329,7 +329,7 @@ impl RemoveKuvo {
             Stage::Choosing => {}
         }
         let blocked = plan.why.clone();
-        let main_moves = plan.main_moves.clone().map(|words| sheet_parts::callout("remove-kuvo-main", IconName::StarFilled, c.accent, div().child(words).into_any_element(), cx));
+        let main_moves = plan.main_moves.clone().map(|words| kuvo_ui::Notice::inline("remove-kuvo-main", kuvo_ui::Tone::Info, words).icon(IconName::StarFilled).callout());
         let option = |each: &kuvo_box::areas::RemovalChoice, cx: &mut Context<Self>| {
             let selected = choice == Some(each.id.as_str());
             let danger = each.id == "all";
@@ -372,7 +372,8 @@ impl RemoveKuvo {
                 .flex()
                 .flex_col()
                 .gap(space::S1_5)
-                .child(div().medium().child(title))
+                .text_ui(TypeSize::Small)
+                .text_color(c.text)
                 .children(rows)
                 .when(!all, |d| d.child(div().text_color(c.text_muted).child("Only Remove Kuvo & All Data deletes them.")))
                 .when(all, |d| {
@@ -390,13 +391,13 @@ impl RemoveKuvo {
                         })),
                     )
                 })
-                .into_any_element();
-            sheet_parts::callout("remove-kuvo-uncommitted", IconName::Warning, c.warning, body, cx)
+;
+            kuvo_ui::Notice::inline("remove-kuvo-uncommitted", kuvo_ui::Tone::Warning, title).below(body).callout()
         });
         let ready = ready_to_remove(plan, choice, discard);
         Card::new(plan.title.clone(), plan.line.clone())
             .children(main_moves)
-            .children(blocked.map(|why| sheet_parts::callout("remove-kuvo-why", IconName::Warning, c.warning, div().child(why).into_any_element(), cx)))
+            .children(blocked.map(|why| kuvo_ui::Notice::inline("remove-kuvo-why", kuvo_ui::Tone::Warning, why).callout()))
             .child(div().flex().flex_col().gap(space::S2).children(options))
             .children(dirty)
             .children(sheet_parts::problem(self.problem.as_deref(), cx))
@@ -515,20 +516,8 @@ pub mod sheet_parts {
     }
 
     /// What the box refused, in its words.
-    pub fn problem(problem: Option<&str>, cx: &App) -> Option<AnyElement> {
-        let c = &cx.theme().colors;
-        problem.map(|problem| {
-            div()
-                .debug_selector(|| "sheet-problem".into())
-                .flex()
-                .items_start()
-                .gap(space::S2)
-                .text_ui(TypeSize::Small)
-                .text_color(c.text)
-                .child(div().pt(px(2.)).child(Icon::new(IconName::Warning).size(IconSize::Nav).color(c.warning)))
-                .child(div().flex_1().min_w_0().child(problem.to_owned()))
-                .into_any_element()
-        })
+    pub fn problem(problem: Option<&str>, _cx: &App) -> Option<AnyElement> {
+        problem.map(|problem| kuvo_ui::Notice::said("sheet-problem", kuvo_ui::Tone::Warning, problem.to_owned()).into_any_element())
     }
 
     pub fn heading(title: String, words: String, cx: &App) -> AnyElement {
@@ -539,27 +528,6 @@ pub mod sheet_parts {
             .gap(space::S1)
             .child(div().debug_selector(|| "sheet-title".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
             .when(!words.is_empty(), |d| d.child(div().text_ui(TypeSize::Body).text_color(c.text_muted).child(words)))
-            .into_any_element()
-    }
-
-    /// A callout: an icon, and what's said beside it in its tone's colour.
-    pub fn callout(id: &'static str, icon: IconName, tone: gpui::Hsla, body: AnyElement, cx: &App) -> AnyElement {
-        let c = &cx.theme().colors;
-        div()
-            .debug_selector(move || id.into())
-            .px(space::S3)
-            .py(space::S2)
-            .rounded(radius::NAV)
-            .bg(tone.opacity(0.10))
-            .border_1()
-            .border_color(tone.opacity(0.35))
-            .flex()
-            .items_start()
-            .gap(space::S2)
-            .text_ui(TypeSize::Small)
-            .text_color(c.text)
-            .child(div().pt(px(2.)).child(Icon::new(icon).size(IconSize::Nav).color(tone)))
-            .child(div().flex_1().min_w_0().child(body))
             .into_any_element()
     }
 }

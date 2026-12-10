@@ -7,9 +7,9 @@
 use kuvo_ui::Raised as _;
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, Bounds, Context, Entity, Focusable as _, InteractiveElement, IntoElement, ParentElement, Pixels, Styled, Window, div, px};
+use gpui::{AnyElement, App, Bounds, Context, Entity, Focusable as _, InteractiveElement, IntoElement, ParentElement, Pixels, Styled, Window, div};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, IconName,
+    Button, ButtonSize, Divider, IconName,
     anchor::{Placement, Popover},
     selection::SelectionState,
     theme::space,
@@ -52,15 +52,13 @@ impl Quoting {
             return None;
         }
         let area = selection.card_anchor()?;
-        let theme = cx.theme().clone();
-        let c = &theme.colors;
         let aside = aside.map(|aside| {
             div()
                 .flex()
                 .items_center()
                 .gap(space::S1)
                 .child(div().debug_selector(|| "selection-side-chat".into()).child(Button::new("selection-side-chat", "Ask in side chat").icon(IconName::Message).ghost().size(ButtonSize::Small).on_click(cx.listener(move |this, _, window, cx| aside(this, window, cx)))))
-                .child(div().w(px(1.)).h(px(16.)).bg(c.border))
+                .child(Divider::vertical().strong())
         });
         let selection = selection.clone();
         let card = div()

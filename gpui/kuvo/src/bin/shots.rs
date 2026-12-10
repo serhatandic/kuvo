@@ -716,6 +716,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "agents", width: 1280., height: 820., session: Some("ses_lighthouse"), typed: Some("Ask &"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "empty", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "changes", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(changes) },
+    // A merge under way in its folder: said over its files.
+    Screen { slug: "changes-underway", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(changes) },
     Screen { slug: "diff", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(diff) },
     Screen { slug: "discard", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(discard) },
     Screen { slug: "tree", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(tree) },
@@ -732,6 +734,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "panel-browser-use-password", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
     Screen { slug: "panel-terminal", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_terminal) },
     Screen { slug: "panel-terminal-refused", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_terminal) },
+    Screen { slug: "panel-terminal-ended", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_terminal) },
     Screen { slug: "panel-new-tab", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_new_tab) },
     Screen { slug: "panel-file-markdown", width: 1600., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file_markdown) },
     Screen { slug: "panel-file-selected", width: 1600., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file_selected) },
@@ -1472,6 +1475,7 @@ const SCREENS: &[Screen] = &[
     // reset asked in place in its card.
     Screen { slug: "ui1127-create-project", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ui1127_create_project) },
     Screen { slug: "ui1127-create-project-empty", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ui1127_create_project_empty) },
+    Screen { slug: "ui1127-create-project-browse", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ui1127_create_project_empty) },
     Screen { slug: "ui1127-chip-row", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ui1127_chip_row) },
     Screen { slug: "ui1127-sidebar-times", width: 1080., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "ui1127-settings-back", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ui1127_settings_back) },
@@ -5403,11 +5407,14 @@ fn main() -> anyhow::Result<()> {
                     });
                 }
             }
+            if screen.slug == "changes-underway" {
+                stand_in.set_git_state(&format!("{}/Projects/website", kuvo::stand_in::HOME), 2, Some("merging"));
+            }
             if screen.slug == "ui1127-bot-elsewhere" {
                 stand_in.move_bot("bot_mira", "devbox");
                 stand_in.peer_box("key_devbox").expect("devbox").add_bot("bot_mira", "Mira", serde_json::json!({ "color": "lime", "shape": "pebble", "face": "calm" }));
             }
-            if screen.slug == "ui1127-create-project-empty" {
+            if matches!(screen.slug, "ui1127-create-project-empty" | "ui1127-create-project-browse") {
                 stand_in.share_setup_lists();
             }
             if matches!(screen.slug, "ui1127-use-reset" | "ui1127b-rail-two-accounts") {
@@ -6726,6 +6733,19 @@ fn main() -> anyhow::Result<()> {
                 });
             })?;
             cx.run_until_parked();
+            // Create Project's sheet browsing devbox's folders (#5855), once its computers are read.
+            if screen.slug == "ui1127-create-project-browse" {
+                cx.update_window(any, |root, _, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    if let Some(sheet) = workspace.read(cx).create_project().cloned() {
+                        sheet.update(cx, |sheet, cx| {
+                            sheet.pick_computer(Some("key_devbox".into()), cx);
+                            sheet.add(cx);
+                        });
+                    }
+                })?;
+                cx.run_until_parked();
+            }
             // The Vault page's pictures (#5656): the steps that lead to each, each read in turn.
             if let Some(shot) = screen.slug.strip_prefix("vault6-") {
                 for step in 1..10 {
@@ -6827,6 +6847,12 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug == "panel-terminal" {
                 shell.pty_print("pty_1", b"\x1b[1;34m~/website\x1b[0m \x1b[2mfix/signup-taken-email\x1b[0m\r\n\xe2\x9d\xaf bun test src/components/SignupForm.test.tsx\r\n\r\n \x1b[32m\xe2\x9c\x93\x1b[0m keeps the email on 409 \x1b[2m9ms\x1b[0m\r\n \x1b[32m\xe2\x9c\x93\x1b[0m focuses the email after the error \x1b[2m6ms\x1b[0m\r\n \x1b[32m\xe2\x9c\x93\x1b[0m submits a new account \x1b[2m14ms\x1b[0m\r\n\r\n \x1b[32m3 pass\x1b[0m \x1b[2m0 fail [42ms]\x1b[0m\r\n\r\n\x1b[1;34m~/website\x1b[0m \x1b[2mfix/signup-taken-email\x1b[0m\r\n\xe2\x9d\xaf ");
+                cx.run_until_parked();
+            }
+            // Its shell exited: what it printed stays, that it ended said under it.
+            if screen.slug == "panel-terminal-ended" {
+                shell.pty_print("pty_1", b"\x1b[1;34m~/website\x1b[0m \xe2\x9d\xaf exit\r\n");
+                shell.pty_exit("pty_1", 0);
                 cx.run_until_parked();
             }
             if screen.slug == "market-custom" || screen.slug == "market-new-skill" {

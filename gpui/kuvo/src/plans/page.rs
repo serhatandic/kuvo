@@ -14,7 +14,7 @@ use kuvo_ui::{
     ActiveTheme, IconName, StyledType, TypeSize,
     button::Button,
     text_field::{TextField, TextFieldEvent},
-    theme::{radius, space},
+    theme::space,
 };
 
 use super::{Account, money, per};
@@ -467,7 +467,7 @@ impl PlansView {
                     .child(title(if sent { "Enter the code" } else { "Sign in to continue" }))
                     .child(words(line))
                     .child(field)
-                    .children(problem.clone().map(|problem| div().debug_selector(|| "plans-sign-in-problem".into()).text_ui(TypeSize::Small).text_color(c.danger).child(problem)))
+                    .children(problem.clone().map(|problem| kuvo_ui::Notice::said("plans-sign-in-problem", kuvo_ui::Tone::Error, problem)))
                     .child(
                         div()
                             .flex()
@@ -492,7 +492,7 @@ impl PlansView {
                 frame("plans-paying", cx)
                     .child(div().debug_selector(move || format!("plans-paying-{head}")).child(title(head)))
                     .child(words(line))
-                    .children(problem.clone().map(|problem| div().debug_selector(|| "plans-paying-problem".into()).text_ui(TypeSize::Small).text_color(c.danger).child(problem)))
+                    .children(problem.clone().map(|problem| kuvo_ui::Notice::said("plans-paying-problem", kuvo_ui::Tone::Error, problem)))
                     .child(
                         div()
                             .flex()
@@ -518,12 +518,6 @@ impl PlansView {
             cx,
         ))
     }
-}
-
-/// A card that holds rows.
-pub(crate) fn card(cx: &App) -> gpui::Div {
-    let c = &cx.theme().colors;
-    div().w_full().flex().flex_col().rounded(radius::POPOVER).bg(c.card).shadow(cx.theme().card_shadow())
 }
 
 impl Render for PlansView {

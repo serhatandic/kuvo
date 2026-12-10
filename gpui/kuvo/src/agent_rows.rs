@@ -94,13 +94,8 @@ pub fn agent_rows(mut shown: Shown, on: OnPress, cx: &App) -> Vec<AnyElement> {
 }
 
 /// Rows in a list, divided by hairlines (as the first run's lists are).
-fn list(id: &'static str, rows: Vec<AnyElement>, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    let mut card = div().debug_selector(move || id.into()).flex().flex_col().flex_none().rounded(radius::POPOVER).border_1().border_color(c.border).bg(c.card).overflow_hidden();
-    for (ix, row) in rows.into_iter().enumerate() {
-        card = card.child(div().when(ix > 0, |d| d.border_t_1().border_color(c.border)).child(row));
-    }
-    card.into_any_element()
+fn list(id: &'static str, rows: Vec<AnyElement>, _cx: &App) -> AnyElement {
+    kuvo_ui::Card::new().selector(id).flush().flex_none().children(rows).into_any_element()
 }
 
 /// An agent's mark: its service's, else its name's first letter in a small round tile.

@@ -11,7 +11,7 @@ use gpui::{
 use kuvo_box::areas::Look;
 use kuvo_box::bots::{Template, Templates};
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Divider, Icon, IconName, IconSize, ListHeader, StyledType, TypeSize,
     button::{Button, ButtonSize},
     menu::{PopoverMenu, Tooltip},
     theme::{radius, space},
@@ -336,31 +336,22 @@ impl BotsView {
                 .relative()
                 .w_full()
                 .max_w(px(SUGGESTIONS_WIDTH))
-                .pt(space::S5)
-                .border_t_1()
-                .border_color(c.border)
                 .flex()
                 .flex_col()
-                .gap(space::S3)
+                .child(Divider::horizontal())
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(space::S3)
-                        .child(label("Suggestions", cx))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(space::S2)
-                                .text_ui(TypeSize::Caption)
-                                .children(more)
-                                .when(total > FIRST_SUGGESTIONS && marketplace, |d| d.child(div().text_color(c.text_faint).child("·")))
-                                .children(market),
-                        ),
+                    ListHeader::new("new-suggestions-heading", "Suggestions").end_slot(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::S2)
+                            .text_ui(TypeSize::Caption)
+                            .children(more)
+                            .when(total > FIRST_SUGGESTIONS && marketplace, |d| d.child(div().text_color(c.text_faint).child("·")))
+                            .children(market),
+                    ),
                 )
-                .children(rows)
+                .child(div().flex().flex_col().gap(space::S3).children(rows))
                 .child(
                     gpui::canvas(
                         move |bounds, window, _| {

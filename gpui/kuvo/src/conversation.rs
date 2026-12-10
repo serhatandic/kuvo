@@ -679,31 +679,20 @@ impl ConversationView {
 
     /// In the composer's place, for a subagent that takes no messages: why, in its box's words, and
     /// Open on the conversation that started it, where you write to it.
-    fn refused_bar(&self, refuses: &Refuses, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
+    fn refused_bar(&self, refuses: &Refuses) -> AnyElement {
         let bars = self.bars.clone();
-        let parent = refuses.parent.clone();
-        div()
-            .debug_selector(|| "subagent-no-messages".into())
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .px(space::S4)
-            .py(space::S3)
-            .rounded(radius::CARD)
-            .border_1()
-            .border_color(c.border)
-            .child(Icon::new(IconName::Bot).size(IconSize::Nav).color(c.text_faint))
-            .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).child(refuses.note.clone()))
-            .children(parent.map(|(id, title)| {
+        let notice = kuvo_ui::Notice::inline("subagent-no-messages", Tone::Info, refuses.note.clone()).icon(IconName::Bot).callout();
+        match refuses.parent.clone() {
+            Some((id, title)) => notice.trailing(
                 div().debug_selector(|| "open-parent".into()).child(
                     Button::new("open-parent", format!("Open {title}"))
                         .size(ButtonSize::Small)
                         .on_click(move |_, window, cx| bars.update(cx, |bars, cx| bars.open(&id, None, window, cx))),
-                )
-            }))
-            .into_any_element()
+                ),
+            ),
+            None => notice,
+        }
+        .into_any_element()
     }
 
     /// The activity control for this conversation.
@@ -2884,7 +2873,7 @@ impl Render for ConversationView {
             .flex_col()
             // The transcript fills the height and scrolls under the composer, which floats over
             // its bottom; the list's end is padded by the composer's height, as it's measured.
-            .children(self.ended_banner(cx))
+            .children(self.ended_banner())
             .child(div().relative().flex_1().min_h_0().child(div().size_full().when(!listed, |d| d.pb(inset)).child(body)).child(self.dock(banner, gone, window, cx)))
             .children(self.selection_card(cx))
             .children(self.quoting.reply_box(&self.selection, &self.composer, cx))
@@ -2894,31 +2883,17 @@ impl Render for ConversationView {
 impl ConversationView {
     /// Over a conversation on a rented computer whose plan ended: its one calm banner, in its box's
     /// words, with Export Data where this app can export it.
-    fn ended_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn ended_banner(&self) -> Option<AnyElement> {
         let (_, rental, banner) = self.ended()?;
-        let c = cx.theme().colors.clone();
         let export = banner.export_label.clone().filter(|_| self.nearest.here() || !self.live).filter(|_| rental.export.as_ref().is_none_or(|export| export.state == "saved"));
         let (client, id, name) = (self.nearest.clone(), rental.id.clone(), banner.file_name.clone());
         let words = rental.export.as_ref().filter(|export| export.state != "saved").map(|export| export.words.clone());
         let resubscribe = banner.resubscribe_label.clone().zip(self.show_plans.clone());
-        // The same card as on its page, over the conversation's column.
-        let card = div()
-            .debug_selector(|| "conversation-sandbox-ended".into())
-            .w_full()
-            .max_w(px(entries::COLUMN))
+        // Its notice, standing on its own over the conversation's column.
+        let actions = div()
             .flex()
             .items_center()
-            .gap(space::S3)
-            .px(space::S4)
-            .py(space::S3)
-            .rounded(radius::POPOVER)
-            .bg(c.warning.opacity(0.08))
-            .border_1()
-            .border_color(c.warning.opacity(0.35))
-            .child(Icon::new(IconName::Warning).color(c.warning))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap(space::S0_5)
-                .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(banner.title.clone()))
-                .children(words.map(|words| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words))))
+            .gap(space::S2)
             .children(export.map(|label| {
                 div().debug_selector(|| "conversation-sandbox-export".into()).flex_none().child(Button::new("conversation-sandbox-export", label).size(ButtonSize::Small).primary().on_click(move |_, _, cx| {
                     crate::computers::rental::export(client.clone(), id.clone(), name.clone(), false, cx);
@@ -2927,7 +2902,8 @@ impl ConversationView {
             .children(resubscribe.map(|(label, show)| {
                 div().debug_selector(|| "conversation-sandbox-resubscribe".into()).flex_none().child(Button::new("conversation-sandbox-resubscribe", label).size(ButtonSize::Small).on_click(move |_, window, cx| show(window, cx)))
             }));
-        Some(div().flex_none().w_full().flex().justify_center().px(space::S8).pt(space::S3).child(card).into_any_element())
+        let notice = kuvo_ui::Notice::inline("conversation-sandbox-ended", Tone::Warning, banner.title.clone()).detail_opt(words).callout().trailing(actions);
+        Some(div().flex_none().w_full().flex().justify_center().px(space::S8).pt(space::S3).child(div().w_full().max_w(px(entries::COLUMN)).child(notice)).into_any_element())
     }
 
     /// The composer over the transcript's foot, and what's over it (`dock`): the conversation's
@@ -2972,7 +2948,7 @@ impl ConversationView {
             let in_place = if asking && !beside {
                 Some(self.asks.clone().into_any_element())
             } else {
-                self.refuses.clone().map(|refuses| self.refused_bar(&refuses, cx))
+                self.refuses.clone().map(|refuses| self.refused_bar(&refuses))
             };
             match in_place {
                 Some(in_place) => {

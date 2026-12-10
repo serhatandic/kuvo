@@ -561,17 +561,11 @@ impl FirstRun {
         let c = cx.theme().colors.clone();
         let (named, here) = self.found_names_and_here();
         Some(
+            kuvo_ui::Card::new().selector("first-run-import").dense().child(
             div()
-                .debug_selector(|| "first-run-import".into())
                 .flex()
                 .items_start()
                 .gap(space::S3)
-                .px(space::S4)
-                .py(space::S3)
-                .rounded(radius::POPOVER)
-                .border_1()
-                .border_color(c.border)
-                .bg(c.card)
                 .child(icon_tile(IconName::Bot, cx))
                 .child(
                     div()
@@ -591,8 +585,9 @@ impl FirstRun {
                                 .child(div().debug_selector(|| "first-run-import-go".into()).child(Button::new("first-run-import-go", "Bring Them Over").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.take_offer(cx)))))
                                 .child(div().debug_selector(|| "first-run-import-skip".into()).child(Button::new("first-run-import-skip", "Skip for Now").ghost().quiet().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.skip_offer(cx))))),
                         ),
-                )
-                .into_any_element(),
+                ),
+            )
+            .into_any_element(),
         )
     }
 
@@ -1174,13 +1169,8 @@ pub(crate) fn icon_tile(icon: IconName, cx: &App) -> AnyElement {
 }
 
 /// Rows in a list, divided by hairlines.
-pub(crate) fn list(rows: Vec<AnyElement>, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    let mut card = div().flex().flex_col().flex_none().rounded(radius::POPOVER).border_1().border_color(c.border).bg(c.card).overflow_hidden();
-    for (ix, row) in rows.into_iter().enumerate() {
-        card = card.child(div().when(ix > 0, |d| d.border_t_1().border_color(c.border)).child(row));
-    }
-    card.into_any_element()
+pub(crate) fn list(rows: Vec<AnyElement>, _cx: &App) -> AnyElement {
+    kuvo_ui::Card::new().flush().flex_none().children(rows).into_any_element()
 }
 
 /// A step's title, and the line under it.
@@ -1196,10 +1186,9 @@ pub(crate) fn heading(title: &str, line: Option<&str>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// A small label over a group.
-fn label(text: impl Into<SharedString>, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    div().px(space::S1).text_ui(TypeSize::Caption).medium().text_color(c.text_faint).child(text.into()).into_any_element()
+/// A group's heading, over its list.
+fn label(id: &'static str, text: impl Into<SharedString>, _cx: &App) -> AnyElement {
+    kuvo_ui::ListHeader::new(id, text).into_any_element()
 }
 
 /// A line saying what's being waited for.
@@ -1322,8 +1311,7 @@ impl FirstRun {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(6.))
-                        .child(div().text_ui(TypeSize::Caption).medium().text_color(c.text_muted).child(group.name.clone()))
+                        .child(kuvo_ui::ListHeader::new(SharedString::from(format!("first-run-run-group-{}", group.name)), group.name.clone()))
                         .child(list(rows, cx))
                         .into_any_element(),
                 );
@@ -1418,8 +1406,7 @@ impl FirstRun {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(6.))
-                            .child(div().text_ui(TypeSize::Caption).medium().text_color(c.text_muted).child(heading))
+                            .child(kuvo_ui::ListHeader::new(SharedString::from(format!("first-run-group-{heading}")), heading))
                             .child(list(rows, cx))
                             .into_any_element(),
                     );
@@ -1808,30 +1795,17 @@ impl FirstRun {
             // Said plainly: this app shows one computer's box, and switching isn't built yet.
             body.push(
                 div()
-                    .debug_selector(|| "first-run-elsewhere".into())
-                    .flex()
                     .flex_none()
-                    .gap(space::S3)
-                    .p(space::S4)
-                    .rounded(radius::POPOVER)
-                    .border_1()
-                    .border_color(c.border)
-                    .bg(c.card)
-                    .child(Icon::new(IconName::Info).color(c.text_muted))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(space::S1)
-                            .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(format!("Working on {} isn’t in the desktop app yet", computer.name)))
-                            .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(format!("It stays in your computers, and its sessions keep running there. Pick {} to go on.", self.box_name))),
+                        kuvo_ui::Notice::inline("first-run-elsewhere", kuvo_ui::Tone::Info, format!("Working on {} isn’t in the desktop app yet", computer.name))
+                            .leading(Icon::new(IconName::Info).size(IconSize::Nav).color(c.text_muted))
+                            .detail(format!("It stays in your computers, and its sessions keep running there. Pick {} to go on.", self.box_name))
+                            .callout(),
                     )
                     .into_any_element(),
             );
         } else {
-            body.push(label(format!("Folders on {}", Self::in_a_sentence(&self.computer_name())), cx));
+            body.push(label("first-run-folders-heading", format!("Folders on {}", Self::in_a_sentence(&self.computer_name())), cx));
             match &self.folders {
                 Reading::NotYet => body.push(waiting("first-run-folders-reading", "Looking for your projects…", cx)),
                 Reading::Failed(why) => body.push(self.failed("first-run-folders-failed", &why.clone(), cx)),
@@ -1947,23 +1921,10 @@ impl FirstRun {
     /// The box is older than this app needs: said in the window's own words, with nothing to go
     /// on to until it has updated.
     fn held(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let c = cx.theme().colors.clone();
         let (title, next) = held_words(Some(self.box_name.as_ref()), self.client.here());
         vec![
             heading("Welcome to Kuvo", None, cx),
-            div()
-                .debug_selector(|| "first-run-held".into())
-                .flex()
-                .flex_none()
-                .gap(space::S3)
-                .p(space::S4)
-                .rounded(radius::POPOVER)
-                .border_1()
-                .border_color(c.border)
-                .bg(c.card)
-                .child(Icon::new(IconName::Warning).color(c.warning))
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(space::S1).child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(title)).child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(next)))
-                .into_any_element(),
+            div().flex_none().child(kuvo_ui::Notice::inline("first-run-held", kuvo_ui::Tone::Warning, title).detail(next).callout()).into_any_element(),
         ]
     }
 }

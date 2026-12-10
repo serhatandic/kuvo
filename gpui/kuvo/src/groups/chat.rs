@@ -22,12 +22,13 @@ use kuvo_box::groups::{Activity, Chat, Group, GroupMessage, GroupTask};
 use kuvo_box::messages::{Content, Message, Step, Time, UserMessage};
 use kuvo_box::parts::Parts;
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, ListRow, RowSpacing, StyledType, TypeSize,
     chat_list::{ChatListState, chat_list},
+    row::{CardCorners as _, card_piece},
     menu::{Menu, MenuEntry},
     selection::{self, SelectionState},
     small::spinner,
-    theme::{radius, space},
+    theme::space,
 };
 
 use crate::areas::bot_face;
@@ -780,7 +781,7 @@ impl GroupChatView {
     /// for you.
     fn tasks_card(&self, said: &GroupMessage, view: &Entity<GroupChatView>, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
-        let row = |task: &GroupTask, last: bool| {
+        let row = |task: &GroupTask, first: bool, last: bool| {
             let (look, name, session) = match self.author(&task.bot) {
                 Author::Member { name, look, session, .. } => (look, name, session),
                 Author::Left { name, look } => (Some(look), name, None),
@@ -796,26 +797,14 @@ impl GroupChatView {
                 _ => c.text_muted,
             };
             let selector = format!("task-{}", task.id);
-            div()
-                .debug_selector(move || selector)
-                .flex()
-                .items_start()
-                .gap(space::S3)
-                .px(space::S4)
-                .py(px(10.))
-                .when(!last, |d| d.border_b_1().border_color(c.border))
-                .child(div().pt(px(1.)).child(face(&task.bot, look.as_ref(), px(18.))))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(space::S0_5)
-                        .child(div().text_ui(TypeSize::Small).text_color(c.text).child(div().medium().child(format!("{name}  "))).child(task.task.clone()))
-                        .when(!after.is_empty(), |d| d.child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(format!("After {}", joined(&after))))),
-                )
-                .child(
+            ListRow::new(SharedString::from(selector.clone()), name)
+                .selector(selector)
+                .start_slot(face(&task.bot, look.as_ref(), px(18.)))
+                .description(task.task.clone())
+                .when(!after.is_empty(), |row| row.below(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(format!("After {}", joined(&after)))))
+                .spacing(RowSpacing::Dense)
+                .in_card(first, last)
+                .end_slot(
                     div()
                         .flex()
                         .flex_none()
@@ -843,24 +832,21 @@ impl GroupChatView {
             .debug_selector(|| "tasks".into())
             .flex()
             .flex_col()
-            .rounded(radius::CARD)
-            .border_1()
-            .border_color(c.border)
-            .bg(c.surface)
-            .overflow_hidden()
-            .children(said.tasks.iter().enumerate().map(|(n, task)| row(task, n + 1 == count && !proposed)))
+            .children(said.tasks.iter().enumerate().map(|(n, task)| row(task, n == 0, n + 1 == count && !proposed)))
             .when(proposed, |d| {
+                // (The card's foot, under a hairline: Hand Out the Work.)
                 d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::S3)
-                        .px(space::S4)
-                        .py(space::S2)
-                        .child(div().flex_1().text_ui(TypeSize::Caption).text_color(c.text_muted).child("Each bot does its part in its own conversation, and reports back here."))
-                        .child(div().debug_selector(|| "start-work".into()).child(Button::new("start-work", "Hand Out the Work").size(ButtonSize::Small).primary().disabled(self.client.gate().is_held()).on_click(move |_, _, cx| {
-                            view.update(cx, |this, cx| this.start_work(message.clone(), cx));
-                        }))),
+                    card_piece(count == 0, true, cx).card_corners(count == 0, true).px(space::S5).child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::S3)
+                            .py(space::S2)
+                            .child(div().flex_1().text_ui(TypeSize::Caption).text_color(c.text_muted).child("Each bot does its part in its own conversation, and reports back here."))
+                            .child(div().debug_selector(|| "start-work".into()).child(Button::new("start-work", "Hand Out the Work").size(ButtonSize::Small).primary().disabled(self.client.gate().is_held()).on_click(move |_, _, cx| {
+                                view.update(cx, |this, cx| this.start_work(message.clone(), cx));
+                            }))),
+                    ),
                 )
             })
             .into_any_element()
@@ -965,25 +951,13 @@ impl GroupChatView {
         if !self.chat.paused || self.chat.discussing {
             return None;
         }
-        let c = cx.theme().colors.clone();
+        let keep_going = div().debug_selector(|| "keep-going".into()).child(Button::new("keep-going", "Keep Going").size(ButtonSize::Small).disabled(self.client.gate().is_held()).on_click(cx.listener(|this, _, _, cx| this.keep_going(cx))));
         Some(
             div()
-                .debug_selector(|| "paused-bar".into())
                 .w_full()
                 .max_w(px(COLUMN))
                 .mb(space::S2)
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .px(space::S3)
-                .py(space::S2)
-                .rounded(radius::CARD)
-                .bg(c.sunken)
-                .border_1()
-                .border_color(c.border)
-                .child(Icon::new(IconName::Clock).size(IconSize::Nav).color(c.icon))
-                .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).child("Paused after a good few turns, so it doesn’t run on."))
-                .child(div().debug_selector(|| "keep-going".into()).child(Button::new("keep-going", "Keep Going").size(ButtonSize::Small).disabled(self.client.gate().is_held()).on_click(cx.listener(|this, _, _, cx| this.keep_going(cx)))))
+                .child(kuvo_ui::Notice::inline("paused-bar", kuvo_ui::Tone::Info, "Paused after a good few turns, so it doesn’t run on.").icon(IconName::Clock).callout().trailing(keep_going))
                 .into_any_element(),
         )
     }

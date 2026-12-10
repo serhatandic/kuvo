@@ -16,7 +16,7 @@ use kuvo_box::search::SEARCHED_FROM;
 use kuvo_box::session_actions::{Action, Actions};
 use kuvo_box::sessions::{Facts, Listing};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextRole, TypeSize,
+    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextRole,
     menu::ContextMenuArea,
     row::{NAV_ROW_HEIGHT, NavRow, SectionHeader},
     small::{Chip, spinner, status_dot},
@@ -476,15 +476,7 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             let count = workspace.listing().needs_you().len();
             div()
                 .debug_selector(|| "header-Needs you".into())
-                .flex()
-                .items_center()
-                .gap(space::S1_5)
-                .h(px(28.))
-                .pl(space::S2)
-                .pt(space::S2)
-                .text_ui(TypeSize::Caption)
-                .child(div().text_color(c.text_muted).medium().child("Needs you"))
-                .child(div().text_color(c.text_faint).child(count.to_string()))
+                .child(SectionHeader::new("header-Needs you", "Needs you").count(count.to_string()))
                 .into_any_element()
         }
         Line::Header("Projects") => {

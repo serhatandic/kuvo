@@ -16,7 +16,7 @@ use gpui::{
 use kuvo_box::accounts::said;
 use kuvo_box::work_queue::{Event, Item, ItemChange, Note, Whole, Who};
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Card, Icon, IconName, IconSize, ListHeader, NavRow, StyledType, TypeSize,
     button::{Button, ButtonSize, ButtonStyle},
     menu::Tooltip,
     small::{LoadingLabel, spinner},
@@ -557,7 +557,6 @@ impl QueueView {
 
     /// The page: its head, then its columns.
     pub(super) fn item_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
         let Shown::Item(id) = self.shown.clone() else { return div().into_any_element() };
         self.fill_page(cx);
         let Some(item) = self.item(&id).cloned() else {
@@ -586,7 +585,7 @@ impl QueueView {
             .child(self.body_block(&item, window, cx))
             .children(under.map(|side| div().pt(space::S2).child(side)))
             .child(self.sub_items(cx))
-            .child(div().h(px(1.)).bg(c.border).mt(space::S2))
+            .child(kuvo_ui::Divider::horizontal().mt(space::S2))
             .child(self.activity_block(&item, cx));
         let actions = self.page_actions(&item, cx);
         let bar = self.page_bar(Some(&item), cx);
@@ -932,42 +931,30 @@ impl QueueView {
         let rows = children.iter().enumerate().map(|(at, child)| {
             let (open, status) = (child.id.clone(), status(&child.id));
             let selector = format!("sub-item-{}", child.id);
-            div()
-                .id(("sub-item", at))
-                .debug_selector(move || selector)
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .h(px(32.))
-                .px(space::S2)
-                .rounded(radius::NAV)
-                .cursor_pointer()
-                .hover(|s| s.bg(c.hover))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_reference(open.clone(), cx)))
+            // (Its mark, then its number, where a row's icon is.)
+            let leading = div().flex().items_center().gap(space::S2)
                 .child(status_mark(&status, cx))
-                .children(child.number.map(|number| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(format!("#{number}"))))
-                .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).text_color(c.text).child(child.title.clone()))
+                .children(child.number.map(|number| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(format!("#{number}"))));
+            let row = NavRow::new(("sub-item", at), child.title.clone())
+                .leading(leading)
+                .on_click(cx.listener(move |this, _, _, cx| this.open_reference(open.clone(), cx)));
+            div().debug_selector(move || selector).child(row)
         });
-        let progress = format!("{finished}/{}", children.len());
-        let progress_selector = format!("sub-items-{finished}-of-{}", children.len());
+        // (Found by how many are done, for tests: "sub-items-1-of-2".)
+        let heading = if children.is_empty() {
+            ListHeader::new("sub-items-heading", "Sub-items")
+        } else {
+            ListHeader::new("sub-items-heading", "Sub-items").selector(format!("sub-items-{finished}-of-{}", children.len())).count(format!("{finished}/{}", children.len()))
+        };
+        let heading = heading.when(whole.can_link_items, |heading| heading.end_slot(div().debug_selector(|| "sub-item-add".into()).child(
+            Button::icon_only("sub-item-add", IconName::Plus, "Add sub-item").style(ButtonStyle::Secondary).pill().size(ButtonSize::Small).tooltip("Add sub-item")
+                .on_click(cx.listener(|this, _, _, cx| this.show_relation_picker_as("parent-of", cx))))));
         div()
             .debug_selector(|| "sub-items".into())
             .flex()
             .flex_col()
-            .gap(space::S1)
-            .pt(space::S3)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .child(div().text_ui(TypeSize::Small).medium().text_color(c.text_muted).child("Sub-items"))
-                    .when(!children.is_empty(), |d| d.child(div().debug_selector(move || progress_selector).text_ui(TypeSize::Small).text_color(c.text_faint).child(progress)))
-                    .child(div().flex_1())
-                    .when(whole.can_link_items, |d| d.child(div().debug_selector(|| "sub-item-add".into()).child(
-                        Button::icon_only("sub-item-add", IconName::Plus, "Add sub-item").style(ButtonStyle::Secondary).pill().size(ButtonSize::Small).tooltip("Add sub-item")
-                            .on_click(cx.listener(|this, _, _, cx| this.show_relation_picker_as("parent-of", cx)))))),
-            )
+            .gap(space::S0_5)
+            .child(heading)
             .children(rows)
             .into_any_element()
     }
@@ -977,8 +964,8 @@ impl QueueView {
     fn activity_block(&mut self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let Some(whole) = self.whole().cloned().filter(|whole| !whole.partial) else {
-            return div().debug_selector(|| "item-activity-loading".into()).min_h(px(120.)).pt(space::S3)
-                .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child("Activity"))
+            return div().debug_selector(|| "item-activity-loading".into()).min_h(px(120.))
+                .child(ListHeader::new("item-activity-heading", "Activity"))
                 .child(LoadingLabel::new("item-activity-loading-label", "Loading…").compact())
                 .into_any_element();
         };
@@ -1018,8 +1005,7 @@ impl QueueView {
             .flex()
             .flex_col()
             .gap(space::S3)
-            .pt(space::S3)
-            .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child("Activity"))
+            .child(ListHeader::new("item-activity-heading", "Activity"))
             .children(drawn)
             .children(composer)
             .into_any_element()
@@ -1071,25 +1057,15 @@ impl QueueView {
         };
         let mut parts = vec![said(self, format!("item-note-{ix}"), note, cx)];
         for (at, reply) in replies.iter().enumerate() {
-            parts.push(div().border_t_1().border_color(c.border).child(said(self, format!("item-note-{ix}-reply-{at}"), reply, cx)).into_any_element());
+            parts.push(said(self, format!("item-note-{ix}-reply-{at}"), reply, cx));
         }
         let key = note.at.to_string();
         // (A reply whose comment was deleted stands alone: it can't be answered.)
         let reply_box = (can_reply && note.reply_to.is_none()).then(|| {
             let composer = self.comment_box(Some(key.clone()), attach, cx);
-            div().border_t_1().border_color(c.border).child(self.composer_card(&format!("reply-{ix}"), composer, Some(key), cx)).into_any_element()
+            self.composer_card(&format!("reply-{ix}"), composer, Some(key), cx)
         });
-        div()
-            .debug_selector(move || format!("item-comment-{ix}"))
-            .rounded(radius::POPOVER)
-            .bg(c.card)
-            .border_1()
-            .border_color(c.border)
-            .flex()
-            .flex_col()
-            .children(parts)
-            .children(reply_box)
-            .into_any_element()
+        Card::new().flush().selector(format!("item-comment-{ix}")).children(parts).children(reply_box).into_any_element()
     }
 
     /// A note written again in its place: its box, then Cancel and Save (⌘↵; Escape leaves it).
@@ -1190,11 +1166,9 @@ impl QueueView {
             let act = Act::Pick { target: target.clone(), field: Field::Labels };
             let open = self.picker.as_ref().is_some_and(|picker| picker.target == target && picker.field == Field::Labels);
             let menu = open.then(|| kuvo_ui::anchor::Popover::new("side-labels-menu", kuvo_ui::anchor::Placement::below(), self.picker_view(cx)).priority(2));
-            div().relative().child(div().id("side-labels").debug_selector(|| "side-labels".into()).flex().items_center().gap(space::S2).h(px(28.)).px(space::S1).rounded(radius::NAV)
-                .cursor_pointer().hover(|s| s.bg(c.hover)).text_ui(TypeSize::Small).text_color(c.text_muted)
-                .on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx)))
-                .child(Icon::new(IconName::Plus).color(c.icon)).child(if labels.is_empty() { "Add label" } else { "Change labels" }))
-                .children(menu)
+            let row = NavRow::new("side-labels", if labels.is_empty() { "Add label" } else { "Change labels" }).icon(IconName::Plus).muted(true)
+                .on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx)));
+            div().relative().child(div().debug_selector(|| "side-labels".into()).child(row)).children(menu)
         });
         let related = self.related(cx);
         let sessions: Vec<_> = item.sessions.iter().map(|session| {
@@ -1202,11 +1176,9 @@ impl QueueView {
             let mark: AnyElement = if session.working { spinner(SharedString::from(format!("session-spin-{id}")), IconSize::Nav, c.text_muted).into_any_element() } else { Icon::new(IconName::Message).color(c.icon).into_any_element() };
             let title = Some(session.title.clone()).filter(|title| !title.trim().is_empty()).unwrap_or_else(|| "New Session".into());
             let selector = format!("item-session-{id}");
-            div().id(SharedString::from(selector.clone())).debug_selector(move || selector).w_full().min_w_0().overflow_hidden().flex().items_center().gap(space::S2).h(px(28.)).px(space::S1).rounded(radius::NAV)
-                .cursor_pointer().hover(|s| s.bg(c.hover)).on_click(cx.listener(move |this, _, _, cx| this.act(Act::Session(id.clone()), cx)))
-                .child(div().flex().flex_none().items_center().justify_center().size(px(16.)).child(mark))
-                .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text).child(title))
-                .into_any_element()
+            let row = NavRow::new(SharedString::from(selector.clone()), title).leading(mark)
+                .on_click(cx.listener(move |this, _, _, cx| this.act(Act::Session(id.clone()), cx)));
+            div().debug_selector(move || selector).w_full().min_w_0().child(row).into_any_element()
         }).collect();
         // (Everything in it stays inside its width: a long title ends in "…".)
         div()

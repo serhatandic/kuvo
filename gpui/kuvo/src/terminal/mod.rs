@@ -30,7 +30,7 @@ use gpui::{
 use kuvo_box::BoxClient;
 use kuvo_box::pty::{PtyConnection, PtyError, PtyInfo, PtyOutput};
 use kuvo_ui::text_field::{Copy, Paste};
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, StyledType, TypeSize, theme::space};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, IconName, theme::space};
 
 use crate::panel::run;
 use element::TerminalElement;
@@ -486,26 +486,12 @@ impl TerminalView {
     }
 
     fn ended_bar(&self, why: &str, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = cx.theme().colors.clone();
-        div()
-            .debug_selector(|| "terminal-ended".into())
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .px(space::S3)
-            .py(space::S2)
-            .border_t_1()
-            .border_color(c.border)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(div().text_ui(TypeSize::Small).medium().text_color(c.text_muted).child("This terminal ended."))
-                    .child(div().truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(why.to_owned())),
-            )
-            .child(Button::new("terminal-new", "New Terminal").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.restart(cx))))
+        // Under its output, over a line: that it ended, why, and New Terminal.
+        let notice = kuvo_ui::Notice::inline("terminal-ended", kuvo_ui::Tone::Info, "This terminal ended.")
+            .icon(IconName::Terminal)
+            .detail(why.to_owned())
+            .trailing(Button::new("terminal-new", "New Terminal").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.restart(cx))));
+        div().flex_none().flex().flex_col().child(kuvo_ui::Divider::horizontal()).child(div().px(space::S3).py(space::S1).child(notice))
     }
 }
 

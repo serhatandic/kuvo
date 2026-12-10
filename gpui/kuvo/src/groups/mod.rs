@@ -11,15 +11,15 @@ use std::collections::HashMap;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use kuvo_box::BoxClient;
 use kuvo_box::areas::Bot;
 use kuvo_box::groups::{Group, GroupChange, GroupMember, NewGroup};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, StyledType, TextField, TypeSize,
+    ActiveTheme, Button, ButtonSize, Icon, IconName, ListHeader, ListRow, RowSpacing, StyledType, TextField, TypeSize,
     small::Checkbox,
-    theme::{radius, space},
+    theme::space,
 };
 
 use crate::areas::{Reading, reading};
@@ -519,43 +519,24 @@ impl GroupsView {
         let c = cx.theme().colors.clone();
         let editing = matches!(self.shown, Shown::Edit(_));
         let title = if editing { "Edit Group" } else { "New Group" };
-        let field_row = |key: &'static str, title: &'static str, detail: String, control: AnyElement, last: bool| {
-            div()
-                .debug_selector(move || key.into())
-                .flex()
-                .items_center()
-                .gap(space::S3)
-                .px(space::S5)
-                .py(space::S3)
-                .when(!last, |d| d.border_b_1().border_color(c.border))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(space::S0_5)
-                        .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
-                        .when(!detail.is_empty(), |d| d.child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(detail))),
-                )
-                .child(div().flex_none().child(control))
+        let field_row = |key: &'static str, title: &'static str, detail: &'static str, control: AnyElement, first: bool, last: bool| {
+            ListRow::new(key, title).selector(key).description(detail).end_slot(control).spacing(RowSpacing::Dense).in_card(first, last).into_any_element()
         };
-        let card = |rows: Vec<AnyElement>| div().flex().flex_col().rounded(radius::POPOVER).bg(c.card).shadow(cx.theme().card_shadow()).overflow_hidden().children(rows);
         let computer = match (&self.shown, &self.moves) {
             (Shown::Edit(id), Some(moves)) if self.group(id).is_some() => {
                 let target = kuvo_box::moves::Target::new(kuvo_box::moves::Kind::Group, id);
-                Some(field_row("group-computer", "Computer", String::new(),
-                    crate::moves::MovesView::settings_picker(moves, "group-computer", self.this_box.clone(), target, None, cx), true).into_any_element())
+                Some(field_row("group-computer", "Computer", "",
+                    crate::moves::MovesView::settings_picker(moves, "group-computer", self.this_box.clone(), target, None, cx), false, true))
             }
             _ => None,
         };
         let field = |field: Entity<TextField>| div().w(px(280.)).child(field).into_any_element();
         let mut rows = vec![
-            field_row("group-name", "Name", "What the chat is called.".into(), field(self.name.clone()), false).into_any_element(),
-            field_row("group-purpose", "What it’s for", "The bots read it as they talk.".into(), field(self.purpose.clone()), computer.is_none()).into_any_element(),
+            field_row("group-name", "Name", "What the chat is called.", field(self.name.clone()), true, false),
+            field_row("group-purpose", "What it’s for", "The bots read it as they talk.", field(self.purpose.clone()), false, computer.is_none()),
         ];
         rows.extend(computer);
-        let about = card(rows);
+        let about = div().flex().flex_col().children(rows);
         let offered = self.offered();
         let bots: AnyElement = match (&self.joinable, offered.is_empty()) {
             (Reading::NotYet, true) => kuvo_ui::small::LoadingLabel::new("joinable-loading", "Loading the bots…").compact().into_any_element(),
@@ -564,47 +545,22 @@ impl GroupsView {
             (_, true) => kuvo_ui::Empty::new("joinable-none", "There are no bots here to bring together yet.").then("Make one with the + beside Bots.").in_card(true, true).into_any_element(),
             (_, false) => {
                 let count = offered.len();
-                card(
-                    offered
-                        .iter()
-                        .enumerate()
-                        .map(|(n, bot)| {
-                            let picked = self.form.picked.contains(&bot.id);
-                            let id = bot.id.clone();
-                            let selector = format!("pick-{}", bot.id);
-                            let line = bot.computer.as_ref().map(|computer| format!("On {computer}"));
-                            div()
-                                .id(SharedString::from(selector.clone()))
-                                .debug_selector(move || selector)
-                                .flex()
-                                .items_center()
-                                .gap(space::S3)
-                                .px(space::S5)
-                                .py(px(10.))
-                                .when(n + 1 < count, |d| d.border_b_1().border_color(c.border))
-                                // (Its hover takes the card's corners on the first and last row.)
-                                .when(n == 0, |d| d.rounded_t(radius::POPOVER))
-                                .when(n + 1 == count, |d| d.rounded_b(radius::POPOVER))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(c.hover))
-                                .on_click(cx.listener(move |this, _, _, cx| this.act(Act::Toggle(id.clone()), cx)))
-                                .child(face(&bot.id, bot.look.as_ref(), px(28.)))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .child(div().truncate().text_ui(TypeSize::Body).text_color(c.text).child(bot.name.clone()))
-                                        .children(line.map(|line| div().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(line))),
-                                )
-                                // (The row takes the click: the box is what it shows.)
-                                .child(Checkbox::new(SharedString::from(format!("check-{}", bot.id)), picked))
-                                .into_any_element()
-                        })
-                        .collect(),
-                )
-                .into_any_element()
+                let rows = offered.iter().enumerate().map(|(n, bot)| {
+                    let picked = self.form.picked.contains(&bot.id);
+                    let id = bot.id.clone();
+                    let selector = format!("pick-{}", bot.id);
+                    let line = bot.computer.as_ref().map(|computer| format!("On {computer}")).unwrap_or_default();
+                    ListRow::new(SharedString::from(selector.clone()), bot.name.clone())
+                        .selector(selector)
+                        .start_slot(face(&bot.id, bot.look.as_ref(), px(28.)))
+                        .description(line)
+                        // (The row takes the click: the box is what it shows.)
+                        .end_slot(Checkbox::new(SharedString::from(format!("check-{}", bot.id)), picked))
+                        .spacing(RowSpacing::Dense)
+                        .in_card(n == 0, n + 1 == count)
+                        .on_click(cx.listener(move |this, _, _, cx| this.act(Act::Toggle(id.clone()), cx)))
+                });
+                div().flex().flex_col().children(rows).into_any_element()
             }
         };
         let saving = self.form.saving;
@@ -625,51 +581,20 @@ impl GroupsView {
                 Shown::Edit(id) => self.group(id).map(|group| group.name.clone()).unwrap_or_default(),
                 _ => String::new(),
             };
-            let body: AnyElement = if self.form.asking_delete {
-                div()
-                    .debug_selector(|| "group-delete-ask".into())
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .px(space::S5)
-                    .py(space::S4)
-                    .child(Icon::new(IconName::Trash).color(c.danger))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(space::S0_5)
-                            .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(format!("Delete “{name}”?")))
-                            .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Its messages are deleted, and its bots forget it. The bots themselves stay.")),
-                    )
-                    .child(Button::new("group-delete-cancel", "Cancel").size(ButtonSize::Small).disabled(saving).on_click(cx.listener(|this, _, _, cx| this.act(Act::CancelDelete, cx))))
-                    .child(div().debug_selector(|| "group-delete-confirm".into()).child(Button::new("group-delete-confirm", "Delete").size(ButtonSize::Small).destructive().loading(saving).on_click(cx.listener(|this, _, _, cx| this.act(Act::ConfirmDelete, cx)))))
-                    .into_any_element()
+            let body = if self.form.asking_delete {
+                ListRow::new("group-delete-ask", format!("Delete “{name}”?"))
+                    .selector("group-delete-ask")
+                    .start_slot(Icon::new(IconName::Trash).color(c.danger))
+                    .description("Its messages are deleted, and its bots forget it. The bots themselves stay.")
+                    .end_slot(Button::new("group-delete-cancel", "Cancel").size(ButtonSize::Small).disabled(saving).on_click(cx.listener(|this, _, _, cx| this.act(Act::CancelDelete, cx))))
+                    .end_slot(div().debug_selector(|| "group-delete-confirm".into()).child(Button::new("group-delete-confirm", "Delete").size(ButtonSize::Small).destructive().loading(saving).on_click(cx.listener(|this, _, _, cx| this.act(Act::ConfirmDelete, cx)))))
             } else {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .px(space::S5)
-                    .py(space::S4)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(space::S0_5)
-                            .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child("Delete Group"))
-                            .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("You’ll be asked before anything is deleted.")),
-                    )
-                    .child(div().debug_selector(|| "group-delete".into()).child(Button::new("group-delete", "Delete…").size(ButtonSize::Small).destructive().disabled(saving || self.client.gate().is_held()).on_click(cx.listener(|this, _, _, cx| this.act(Act::Delete, cx)))))
-                    .into_any_element()
+                ListRow::new("group-delete-row", "Delete Group")
+                    .description("You’ll be asked before anything is deleted.")
+                    .end_slot(div().debug_selector(|| "group-delete".into()).child(Button::new("group-delete", "Delete…").size(ButtonSize::Small).destructive().disabled(saving || self.client.gate().is_held()).on_click(cx.listener(|this, _, _, cx| this.act(Act::Delete, cx)))))
             };
-            div().pt(space::S8).child(card(vec![body])).into_any_element()
+            div().pt(space::S8).child(body.in_card(true, true)).into_any_element()
         });
-        let section = |label: &'static str| div().pt(space::S6).pb(space::S2).text_ui(TypeSize::Body).text_color(c.text_muted).child(label);
         div()
             .id("group-form")
             .debug_selector(|| "group-form".into())
@@ -686,7 +611,7 @@ impl GroupsView {
                         .pb(space::S10)
                         .child(div().pt(space::S8).pb(space::S4).text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
                         .child(about)
-                        .child(section("Bots"))
+                        .child(ListHeader::new("group-bots-heading", "Bots"))
                         .child(bots)
                         .child(foot)
                         .children(delete),

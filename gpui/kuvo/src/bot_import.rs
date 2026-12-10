@@ -25,7 +25,7 @@ use kuvo_box::bot_import::{
 };
 use kuvo_box::follow::{Follow, Followed};
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, IconSize, StyledType, TextField, TypeSize,
+    ActiveTheme, Card, Divider, Icon, IconName, IconSize, ListHeader, StyledType, TextField, TypeSize,
     button::{Button, ButtonSize},
     small::{LoadingLabel, Switch, spinner},
     theme::{radius, space},
@@ -1124,37 +1124,23 @@ impl BotImport {
                 .child(self.details_toggle(&key, open, cx))
         });
 
-        let selector = format!("import-bot-{key}");
-        div()
-            .debug_selector(move || selector)
-            .flex()
-            .flex_col()
-            .gap(space::S2)
-            .px(space::S4)
-            .py(space::S3)
-            .rounded(radius::POPOVER)
-            .border_1()
-            .border_color(c.border)
-            .bg(c.card)
-            .child(top)
-            .child(chips_row)
-            .children(bottom)
-            .when(open, |d| {
-                d.child(
-                    div()
-                        .debug_selector({
-                            let key = key.clone();
-                            move || format!("import-{key}-items")
-                        })
-                        .ml(px(FACE) + space::S3)
-                        .pt(space::S1)
-                        .border_t_1()
-                        .border_color(c.border)
-                        .flex()
-                        .flex_col()
-                        .children(bot.items.iter().map(|item| self.item_row(item, cx))),
-                )
-            })
+        // (What it brings, under a hairline, once Details is open.)
+        let items = open.then(|| {
+            div()
+                .debug_selector({
+                    let key = key.clone();
+                    move || format!("import-{key}-items")
+                })
+                .pl(px(FACE) + space::S3)
+                .flex()
+                .flex_col()
+                .children(bot.items.iter().map(|item| self.item_row(item, cx)))
+        });
+        Card::new()
+            .selector(format!("import-bot-{key}"))
+            .dense()
+            .child(div().flex().flex_col().gap(space::S2).child(top).child(chips_row).children(bottom))
+            .children(items)
             .into_any_element()
     }
 
@@ -1164,27 +1150,24 @@ impl BotImport {
         if active.is_empty() && group.problem.is_none() {
             return None;
         }
-        let c = cx.theme().colors.clone();
         let title = group.choose_title.clone().unwrap_or_else(|| group.title.clone());
         let said = format!("import-group-{title}");
+        let heading = ListHeader::new(("import-group-heading", ix), title).selector(format!("import-group-heading-{ix}"));
+        // (Its history, said once per app, the line under its heading.)
+        let heading = match group.choose_history.clone() {
+            Some(history) => {
+                let said = format!("import-history-{history}");
+                div().debug_selector(move || said).child(heading.meta(history)).into_any_element()
+            }
+            None => heading.into_any_element(),
+        };
         Some(
             div()
                 .debug_selector(move || said)
                 .flex()
                 .flex_col()
                 .gap(space::S2)
-                .pt(if ix == 0 { px(0.) } else { space::S2 })
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(space::S0_5)
-                        .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(title))
-                        .children(group.choose_history.clone().map(|history| {
-                            let said = format!("import-history-{history}");
-                            div().debug_selector(move || said).text_ui(TypeSize::Caption).text_color(c.text_faint).child(history)
-                        })),
-                )
+                .child(heading)
                 .children(group.problem.clone().map(|problem| {
                     kuvo_ui::Notice::said(SharedString::from(format!("import-group-{ix}-problem")), kuvo_ui::Tone::Warning, problem).into_any_element()
                 }))
@@ -1202,7 +1185,7 @@ impl BotImport {
         div()
             .flex()
             .flex_col()
-            .when(bordered, |d| d.mt(space::S1).border_t_1().border_color(c.border))
+            .when(bordered, |d| d.mt(space::S1).child(Divider::horizontal()))
             .child(
                 div()
                     .id("import-folded-toggle")
@@ -1391,40 +1374,34 @@ impl BotImport {
             _ => None,
         };
 
-        let selector = format!("import-run-bot-{key}");
-        div()
-            .debug_selector(move || selector)
-            .flex()
-            .flex_col()
-            .gap(space::S2)
-            .px(space::S4)
-            .py(space::S3)
-            .rounded(radius::POPOVER)
-            .border_1()
-            .border_color(c.border)
-            .bg(c.card)
+        Card::new()
+            .selector(format!("import-run-bot-{key}"))
+            .dense()
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .child(bot_face(&key, bot.look.as_ref(), px(FACE)))
-                    .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(bot.name.clone()))
-                    .child(right),
+                    .flex_col()
+                    .gap(space::S2)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::S3)
+                            .child(bot_face(&key, bot.look.as_ref(), px(FACE)))
+                            .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(bot.name.clone()))
+                            .child(right),
+                    )
+                    .children(second_line),
             )
-            .children(second_line)
             .into_any_element()
     }
 
     fn run_group(&self, ix: usize, group: &RunGroup, run_running: bool, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let name = group.name.clone();
         div()
             .flex()
             .flex_col()
             .gap(space::S2)
-            .pt(if ix == 0 { px(0.) } else { space::S2 })
-            .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(name))
+            .child(ListHeader::new(("import-run-group", ix), group.name.clone()).selector(format!("import-run-group-{ix}")))
             .children(group.bots.iter().map(|bot| self.status_card(bot, run_running, cx)))
             .into_any_element()
     }
@@ -1488,11 +1465,9 @@ impl BotImport {
                     .when(open, |d| {
                         d.child(
                             div()
-                                .pt(space::S1)
-                                .border_t_1()
-                                .border_color(c.border)
                                 .flex()
                                 .flex_col()
+                                .child(Divider::horizontal().mb(space::S1))
                                 .children(bot.items.iter().map(|i| self.item_row(i, cx))),
                         )
                     })
@@ -1532,20 +1507,7 @@ impl BotImport {
                         .flex()
                         .flex_col()
                         .gap(px(10.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.))
-                                .px(px(14.))
-                                .py(px(11.))
-                                .rounded(radius::NAV + px(2.))
-                                .bg(c.sunken)
-                                .text_ui(TypeSize::Small)
-                                .text_color(c.text)
-                                .child(spinner("import-one-bot-spin", IconSize::Nav, c.accent))
-                                .child(run.title.clone()),
-                        )
+                        .child(kuvo_ui::Notice::inline("import-one-bot-progress", kuvo_ui::Tone::Info, run.title.clone()).leading(spinner("import-one-bot-spin", IconSize::Nav, c.accent)).callout())
                         .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(run.subtitle.clone()))
                         .into_any_element();
                     let actions = div().h(px(36.)).into_any_element();
@@ -1611,16 +1573,10 @@ impl BotImport {
             Step::Zip => return None,
         };
 
-        let card = div()
-            .debug_selector(move || selector.into())
-            .w(px(ONE_BOT_WIDTH))
-            .min_h(px(ONE_BOT_HEIGHT))
+        // (The page's only thing: one card, its room its own, one height in every state.)
+        let inside = div()
+            .min_h(px(ONE_BOT_HEIGHT - 2.))
             .p(px(28.))
-            .rounded(radius::CARD)
-            .border_1()
-            .border_color(c.border)
-            .bg(c.card)
-            .shadow(cx.theme().card_shadow())
             .flex()
             .flex_col()
             .justify_between()
@@ -1644,6 +1600,7 @@ impl BotImport {
             )
             .child(mid)
             .child(actions);
+        let card = Card::new().selector(selector).flush().w(px(ONE_BOT_WIDTH)).child(inside);
 
         // Keep an equal 36px slot above and below the card so the card stays at the exact same
         // vertical position whether or not "Import ZIP…" is shown underneath it.
@@ -1724,21 +1681,9 @@ impl BotImport {
             (_, Some(preview)) => {
                 if let Some(nothing) = &preview.nothing_new {
                     body.push(
-                        div()
-                            .debug_selector(|| "import-nothing-new".into())
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .px(space::S4)
-                            .py(px(14.))
-                            .rounded(radius::POPOVER)
-                            .border_1()
-                            .border_color(c.border)
-                            .bg(c.card)
-                            .text_ui(TypeSize::Body)
-                            .text_color(c.text)
-                            .child(status_check(cx))
-                            .child(nothing.clone())
+                        Card::new()
+                            .selector("import-nothing-new")
+                            .child(div().flex().items_center().gap(px(10.)).text_ui(TypeSize::Body).text_color(c.text).child(status_check(cx)).child(nothing.clone()))
                             .into_any_element(),
                     );
                     if let Some(folded) = &preview.up_to_date {
@@ -1797,19 +1742,15 @@ impl BotImport {
                 )
                 .into_any_element(),
         };
-        let top = div()
-            .debug_selector(|| "import-grok-skill".into())
-            .flex()
-            .flex_col()
-            .gap(space::S2)
-            .p(space::S4)
-            .rounded(radius::POPOVER)
-            .border_1()
-            .border_color(c.border)
-            .bg(c.card)
-            .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child("From Grok Bot"))
-            .child(div().flex().child(copy))
-            .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Run it in Grok Bot. It saves a .zip file."));
+        let top = Card::new().selector("import-grok-skill").child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::S2)
+                .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child("From Grok Bot"))
+                .child(div().flex().child(copy))
+                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Run it in Grok Bot. It saves a .zip file.")),
+        );
         let drop = div()
             .id("import-drop")
             .debug_selector(|| "import-drop".into())

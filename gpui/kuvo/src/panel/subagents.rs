@@ -13,7 +13,7 @@ use kuvo_box::follow::{Follow, Followed, Timing};
 use kuvo_box::subagents::{Ended, Subagents};
 use kuvo_box::{BoxClient, ConversationUpdate};
 use kuvo_ui::selection::SelectionState;
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize, small::status_dot, theme::{radius, space}};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, IconName, NavRow, SectionHeader, StyledType, TypeSize, small::status_dot, theme::space};
 
 use crate::entries::{self, Around, Entry, Fold};
 
@@ -125,40 +125,19 @@ impl SubagentsView {
     }
 
     fn row(&self, id: String, title: &str, trailing: AnyElement, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let tile_hover = cx.theme().colors.selected;
+        let surface = cx.theme().colors.surface;
         let opened = id.clone();
-        div()
-            .id(SharedString::from(format!("subagent-{id}")))
-            .debug_selector(move || format!("subagent-{id}"))
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .h(px(40.))
-            .px(space::S2)
-            .rounded(radius::NAV)
-            .cursor_pointer()
-            .hover(move |s| s.bg(c.hover))
-            .on_click(cx.listener(move |this, _, _, cx| this.open(&opened, cx)))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(px(24.))
-                    .rounded(radius::SMALL)
-                    .bg(tile_hover)
-                    .child(Icon::new(IconName::Bot).size(IconSize::XSmall).color(c.icon)),
-            )
-            .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).child(if title.trim().is_empty() { "Subagent".to_owned() } else { title.to_owned() }))
-            .child(trailing)
-            .into_any_element()
+        let selector = format!("subagent-{id}");
+        let row = NavRow::new(SharedString::from(selector.clone()), if title.trim().is_empty() { "Subagent".to_owned() } else { title.to_owned() })
+            .icon(IconName::Bot)
+            .trailing(trailing)
+            .surface(surface)
+            .on_click(cx.listener(move |this, _, _, cx| this.open(&opened, cx)));
+        div().debug_selector(move || selector).child(row).into_any_element()
     }
 
-    fn heading(title: &str, count: usize, cx: &App) -> AnyElement {
-        let c = &cx.theme().colors;
-        div().px(space::S2).pt(space::S3).pb(space::S1).text_ui(TypeSize::Small).medium().text_color(c.text).child(format!("{title} · {count}")).into_any_element()
+    fn heading(title: &'static str, count: usize) -> AnyElement {
+        SectionHeader::new(SharedString::from(format!("subagents-{title}")), title).count(count.to_string()).into_any_element()
     }
 
     fn listed(&self, list: &Subagents, cx: &mut Context<Self>) -> AnyElement {
@@ -209,10 +188,10 @@ impl SubagentsView {
             .overflow_y_scroll()
             .px(space::S3)
             .pb(space::S3)
-            .child(Self::heading("Active", active_count, cx))
+            .child(Self::heading("Active", active_count))
             .when(active.is_empty(), |d| d.child(kuvo_ui::Empty::new("subagents-none-active", "No subagents at work now.").dense()))
             .children(active)
-            .when(done_count > 0, |d| d.child(div().mt(space::S3).child(Self::heading("Done", done_count, cx))).children(done))
+            .when(done_count > 0, |d| d.child(div().mt(space::S3).child(Self::heading("Done", done_count))).children(done))
             .into_any_element()
     }
 

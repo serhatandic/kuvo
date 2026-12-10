@@ -770,7 +770,7 @@ fn block(d: &Draw, path: &mut Vec<u32>, block: &Block, level: TextLevel, first: 
                 .child(CodeBlock::new(element_id(id, path), code.clone()).language(language.clone()).selectable(d.unit(path)).wrap(d.wrap_code))
                 .into_any_element()
         }
-        Block::Rule => div().h(px(1.)).my(space::S1).bg(c.border).into_any_element(),
+        Block::Rule => crate::Divider::horizontal().my(space::S1).into_any_element(),
         Block::Image { url, alt } => match d.pictures {
             Some(draw) => div().id(element_id(id, path)).child(draw(url, alt, d.cx)).into_any_element(),
             // (Nothing to draw it with: its words, as written.)

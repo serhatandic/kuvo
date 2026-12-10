@@ -602,7 +602,7 @@ impl InsightsView {
                     .children(delta.map(|delta| div().flex_none().pb(px(3.)).text_ui(TypeSize::Caption).medium()
                         .text_color(tint.unwrap_or(c.text_faint)).child(delta))))
         };
-        let rule = || div().w(px(1.)).mx(space::S6).my(px(4.)).bg(c.border);
+        let rule = || kuvo_ui::Divider::vertical().full().mx(space::S6).my(px(4.));
         div().flex().items_stretch().py(space::S1)
             .child(block("insights-total-cost", "Cost", cost(summary.totals.cost), percent_change(change.cost), None))
             .child(rule())
@@ -694,10 +694,12 @@ impl InsightsView {
             let open = !row.sessions.is_empty() && self.expanded.contains(&row.id);
             rows.push(self.row(row, i, most, wide, nested, open, cx));
             if open { rows.push(self.sessions(row, wide, cx)); }
+            // (A hairline under each row, and under its sessions when they're open.)
+            rows.push(kuvo_ui::Divider::horizontal().into_any_element());
         }
         div().flex().flex_col().debug_selector(|| "insights-ranked".into())
             .child(div().flex().flex_wrap().items_center().justify_between().gap(space::S3).pb(space::S3).child(tabs).child(headings))
-            .child(div().flex().flex_col().border_t_1().border_color(c.border).children(rows))
+            .child(div().flex().flex_col().child(kuvo_ui::Divider::horizontal()).children(rows))
             .when(list.rows.len() > ROWS, |d| d.child(div().pt(space::S2).flex().child(
                 div().id("insights-show-all").debug_selector(|| "insights-show-all".into()).cursor_pointer().px(space::S2).py(px(5.))
                     .rounded(radius::NAV).text_ui(TypeSize::Caption).medium().text_color(c.text_muted)
@@ -732,7 +734,6 @@ impl InsightsView {
         };
         div().id(("insights-row", i)).debug_selector(move || format!("insights-row-{i}").into())
             .flex().items_center().gap(space::S2).min_h(scaled(px(40.))).px(px(6.)).mx(px(-6.)).rounded(radius::NAV)
-            .border_b_1().border_color(if open { gpui::transparent_black() } else { c.border })
             .cursor_pointer().hover(|d| d.bg(c.hover))
             .on_click(cx.listener(move |this, _, _, cx| this.narrow_to(narrow.clone(), cx)))
             .child(div().flex_1().min_w_0().flex().items_center().gap(space::S2)
@@ -750,7 +751,7 @@ impl InsightsView {
         let all = self.expanded_all.contains(&row.id);
         let shown = if all { row.sessions.len() } else { row.sessions.len().min(SESSIONS) };
         let bot = row.id.clone();
-        div().pb(space::S2).mb(px(1.)).border_b_1().border_color(c.border).flex()
+        div().pb(space::S2).flex()
             .debug_selector(|| "insights-sessions".into())
             .child(div().w(px(28.)).flex_none().flex().justify_center().py(px(4.)).child(div().w(px(1.)).h_full().bg(c.border_strong)))
             .child(div().flex_1().min_w_0().flex().flex_col()
@@ -777,20 +778,22 @@ impl InsightsView {
 
     fn standouts(&self, summary: &Summary, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        div().flex().flex_col().gap(space::S2).debug_selector(|| "insights-standouts".into())
-            .child(div().text_ui(TypeSize::Caption).medium().text_color(c.text_muted).child("Standout"))
-            .child(div().flex().flex_col().children(summary.standouts.iter().enumerate().map(|(i, standout)| {
+        div().flex().flex_col().debug_selector(|| "insights-standouts".into())
+            .child(kuvo_ui::ListHeader::new("insights-standouts-header", "Standout"))
+            .child(div().flex().flex_col().children(summary.standouts.iter().enumerate().flat_map(|(i, standout)| {
                 let narrow = Narrow::session(&standout.id, &standout.name);
                 let cold = standout.kind == "cache";
                 let measures = Measures { low_cache: standout.measures.low_cache || cold, ..standout.measures };
-                div().id(("insights-standout", i)).debug_selector(move || format!("insights-standout-{i}").into())
+                // (A hairline over each.)
+                let row = div().id(("insights-standout", i)).debug_selector(move || format!("insights-standout-{i}").into())
                     .flex().items_center().gap(space::S2).min_h(scaled(px(36.))).px(px(6.)).mx(px(-6.)).rounded(radius::NAV)
-                    .border_t_1().border_color(c.border).cursor_pointer().hover(|d| d.bg(c.hover))
+                    .cursor_pointer().hover(|d| d.bg(c.hover))
                     .on_click(cx.listener(move |this, _, _, cx| this.narrow_to(narrow.clone(), cx)))
                     .child(div().flex_1().min_w_0().flex().items_center().gap(space::S2)
                         .child(div().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(standout.name.clone()))
                         .child(reason(&standout.reason, cold)))
-                    .child(figures(&measures, TypeSize::Small, true, &c))
+                    .child(figures(&measures, TypeSize::Small, true, &c));
+                [kuvo_ui::Divider::horizontal().into_any_element(), row.into_any_element()]
             })))
             .into_any_element()
     }

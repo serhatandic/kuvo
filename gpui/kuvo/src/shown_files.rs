@@ -404,39 +404,33 @@ fn file_card(file: &ViewModel, actions: &Actions, cx: &App) -> AnyElement {
         .flex_col()
         .gap(space::S1)
         .child(
-            div()
-                .debug_selector(move || selector)
-                .w_full()
-                .max_w(px(CARD_MAX_W))
-                .px(space::S3)
-                .py(space::S2)
-                .rounded(radius::POPOVER)
-                .bg(c.card)
-                .border_1()
-                .border_color(c.border)
-                .shadow(cx.theme().card_shadow())
-                .flex()
-                .items_center()
-                .gap(space::S3)
-                .child(badge)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_ui(TypeSize::Small)
-                                .medium()
-                                .text_color(c.text)
-                                .child(file.name.clone()),
-                        )
-                        .child(subline),
-                )
-                .children(action_area),
+            kuvo_ui::Card::new().flush().selector(selector).w_full().max_w(px(CARD_MAX_W)).child(
+                div()
+                    .px(space::S3)
+                    .py(space::S2)
+                    .flex()
+                    .items_center()
+                    .gap(space::S3)
+                    .child(badge)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_ui(TypeSize::Small)
+                                    .medium()
+                                    .text_color(c.text)
+                                    .child(file.name.clone()),
+                            )
+                            .child(subline),
+                    )
+                    .children(action_area),
+            ),
         )
         .when_some(open_error, |d, error| {
             d.child(div().max_w(px(CARD_MAX_W)).child(kuvo_ui::Notice::said("shown-file-open-error", kuvo_ui::Tone::Error, error)))

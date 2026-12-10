@@ -1574,8 +1574,7 @@ impl AreaView {
         let (key, id) = if computer.here { ("this".to_owned(), "this".to_owned()) } else { (computer_key(computer), computer.key.clone()) };
         let name = if computer.name.is_empty() { self.this_box.to_string() } else { computer.name.clone() };
         let selected = self.is_selected(&key);
-        let (hover, selected_bg) = (c.hover, c.selected);
-        let row_bg = selected.then(|| c.sidebar.blend(selected_bg));
+        let row_bg = selected.then(|| c.sidebar.blend(c.selected));
         let selector = format!("computer-{id}");
         let faint = row_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT));
         let meta = |words: String| div().flex_none().text_role(TextRole::Meta).text_color(faint).child(words).into_any_element();
@@ -1600,24 +1599,11 @@ impl AreaView {
             computer.working.filter(|working| *working > 0).map(|working| meta(format!("{working} at work")))
         };
         let meta_selector = format!("computer-meta-{id}");
-        div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .px(space::S2)
-            .py(space::S1_5)
-            .mb(space::S0_5)
-            .rounded(radius::NAV)
-            .cursor_pointer()
-            .when(selected, |r| r.bg(selected_bg))
-            .hover(move |s| s.bg(if selected { selected_bg } else { hover }))
-            .on_click(self.row_click(key, cx))
-            .child(crate::computers::tile(computer, px(24.), cx))
-            .child(div().flex_1().min_w_0().truncate().text_role(TextRole::RowTitle).text_color(c.text).child(name))
-            .children(right.map(|right| div().debug_selector(move || meta_selector).flex_none().child(right)))
-            .into_any_element()
+        let mut row = NavRow::new(SharedString::from(selector.clone()), name).leading(crate::computers::tile(computer, px(24.), cx)).selected(selected).on_click(self.row_click(key, cx));
+        if let Some(right) = right {
+            row = row.trailing(div().debug_selector(move || meta_selector).flex_none().child(right));
+        }
+        div().debug_selector(move || selector).pb(space::S0_5).child(row).into_any_element()
     }
 }
 

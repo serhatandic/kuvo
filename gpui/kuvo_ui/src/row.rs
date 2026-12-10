@@ -290,13 +290,20 @@ impl<E: InteractiveElement + Styled> RowHover for E {
 pub struct SectionHeader {
     id: ElementId,
     label: SharedString,
+    count: Option<SharedString>,
     actions: Vec<AnyElement>,
     mark: Option<AnyElement>,
 }
 
 impl SectionHeader {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), label: label.into(), actions: Vec::new(), mark: None }
+        Self { id: id.into(), label: label.into(), count: None, actions: Vec::new(), mark: None }
+    }
+
+    /// How many are in it, right after its label ("Staged 3"); it stays under the pointer.
+    pub fn count(mut self, count: impl Into<SharedString>) -> Self {
+        self.count = Some(count.into());
+        self
     }
 
     /// What it shows at rest at its end (a folded section's unread mark); its actions take its
@@ -332,7 +339,11 @@ impl RenderOnce for SectionHeader {
             .pt(space::S2)
             .text_role(TextRole::Meta)
             .text_color(c.text_faint)
-            .child(div().flex_1().min_w_0().truncate().child(self.label))
+            .child(match self.count {
+                // (Its count stays whole as its label gives way.)
+                Some(count) => div().flex_1().min_w_0().flex().items_center().gap(space::S1).child(div().min_w_0().truncate().child(self.label)).child(div().flex_none().child(count)),
+                None => div().flex_1().min_w_0().truncate().child(self.label),
+            })
             .child(
                 div()
                     .relative()
@@ -393,6 +404,11 @@ pub struct ListRow {
     card: Option<(bool, bool)>,
     spacing: RowSpacing,
     shown: Option<RowState>,
+    inset: bool,
+    selected: bool,
+    muted: bool,
+    danger: bool,
+    tab_stop: bool,
 }
 
 impl ListRow {
@@ -414,7 +430,24 @@ impl ListRow {
             card: None,
             spacing: RowSpacing::Sparse,
             shown: None,
+            inset: false,
+            selected: false,
+            muted: false,
+            danger: false,
+            tab_stop: false,
         }
+    }
+
+    /// What it does can't be undone (Delete…): its title in the danger colour.
+    pub fn danger(mut self, danger: bool) -> Self {
+        self.danger = danger;
+        self
+    }
+
+    /// Reached with Tab, a wash on it while the keyboard's there; Return or Space presses it.
+    pub fn tab_stop(mut self) -> Self {
+        self.tab_stop = true;
+        self
     }
 
     /// Found by this in tests (`debug_bounds`); its id's words otherwise.
@@ -507,6 +540,26 @@ impl ListRow {
         self.shown = Some(state);
         self
     }
+
+    /// A row of a list that isn't in a card, in a column: its wash (under the pointer, selected)
+    /// reaches 8 px past its words at each side, with a navigation row's corners, so its words stay
+    /// lined up with its header's.
+    pub fn inset(mut self) -> Self {
+        self.inset = true;
+        self
+    }
+
+    /// The one it was opened for, or picked: the selected wash, as a sidebar row's.
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// Its title in the second text level: one that can't be picked now.
+    pub fn muted(mut self, muted: bool) -> Self {
+        self.muted = muted;
+        self
+    }
 }
 
 /// A row's quiet line, wrapping.
@@ -522,7 +575,9 @@ impl RenderOnce for Description {
 impl RenderOnce for ListRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = &cx.theme().colors;
-        let (hover, pressed) = (c.hover, c.pressed);
+        let (pressed, selected) = (c.pressed, self.selected);
+        // (A selected row keeps its fill under the pointer.)
+        let hover = if selected { c.selected } else { c.hover };
         let selector = self.selector.unwrap_or_else(|| format!("{}", self.id));
         let group: SharedString = format!("list-row-{selector}").into();
         let hovered = self.shown == Some(RowState::Hovered);
@@ -542,7 +597,7 @@ impl RenderOnce for ListRow {
                             .items_center()
                             .gap(space::S2)
                             .min_w_0()
-                            .child(div().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(self.title))
+                            .child(div().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(if self.danger { c.danger } else if self.muted { c.text_muted } else { c.text }).child(self.title))
                             .children(self.title_extra.into_iter().map(|e| div().flex().flex_none().items_center().child(e))),
                     )
                 })
@@ -589,17 +644,22 @@ impl RenderOnce for ListRow {
             .when(self.opens, |d| d.child(Icon::new(IconName::ChevronRight).size(IconSize::Nav).color(c.icon)));
         let row = match self.card {
             Some((first, last)) => card_piece(first, last, cx).card_corners(first, last).px(space::S5),
+            None if self.inset => div().mx(-space::S2).px(space::S2).rounded(radius::NAV),
             None => div().w_full(),
         };
         let mut row = row
             .id(self.id)
             .group(group)
             .debug_selector(move || selector)
+            .when(selected, |d| d.bg(c.selected))
             .when(hovered && pressable, |d| d.bg(hover))
             .when(self.shown == Some(RowState::Pressed), |d| d.bg(pressed))
             .child(inner);
         if let Some(handler) = self.on_click {
             row = row.cursor_pointer().hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)).on_click(move |e, w, cx| handler(e, w, cx));
+        }
+        if self.tab_stop {
+            row = row.tab_index(0).focus_visible(move |s| s.bg(hover));
         }
         row
     }
@@ -890,8 +950,8 @@ pub fn card_piece(first: bool, last: bool, cx: &App) -> Div {
 }
 
 /// The hairline between two rows of a card, inset from its sides.
-pub fn card_hairline(inset: Pixels, cx: &App) -> Div {
-    div().h(px(1.)).mx(inset).bg(cx.theme().colors.border)
+pub fn card_hairline(inset: Pixels, _cx: &App) -> crate::Divider {
+    crate::Divider::horizontal().mx(inset)
 }
 
 /// Gives a row inside a [`card_piece`] the card's corners where it has them, so its hover and

@@ -53,7 +53,7 @@ pub(crate) fn shot_height(block: Block) -> f32 {
         Block::CodeBlocks => 1250.,
         Block::Menus => 1180.,
         Block::Overlays => 3300.,
-        Block::Rows => 760.,
+        Block::Rows => 1420.,
         Block::SmallPieces => 1900.,
         Block::States => 4950.,
         Block::SidebarDrafts => 1000.,

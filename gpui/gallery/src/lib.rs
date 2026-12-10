@@ -368,7 +368,7 @@ pub(crate) fn row_card(rows: impl IntoIterator<Item = AnyElement>, cx: &App) -> 
     let mut card = div().flex().flex_col().rounded(radius::CARD).border_1().border_color(c.border).bg(c.surface).overflow_hidden();
     for (ix, row) in rows.into_iter().enumerate() {
         if ix > 0 {
-            card = card.child(div().h(px(1.)).mx(space::S4).bg(c.border));
+            card = card.child(kuvo_ui::Divider::horizontal().mx(space::S4));
         }
         card = card.child(row);
     }

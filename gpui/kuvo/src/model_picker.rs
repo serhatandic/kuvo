@@ -1493,7 +1493,8 @@ impl ModelPicker {
         if self.starred.is_some() {
             items.push(button("model-rail-starred".into(), Shown::Starred, "Favourites".into(), Icon::new(IconName::StarFilled).size(IconSize::Medium).color(c.text).into_any_element(), cx).into_any_element());
             if !self.catalog.rails.is_empty() {
-                items.push(div().mx(space::S3).my(space::S1).h(px(1.)).bg(c.border).into_any_element());
+                // (As wide as the rail less its sides: the rail centres what's in it.)
+                items.push(kuvo_ui::Divider::horizontal().strong().w(px(RAIL) - space::S3 * 2.).my(space::S1).into_any_element());
             }
         }
         for (ix, rail) in self.catalog.rails.iter().enumerate() {
@@ -1893,7 +1894,9 @@ impl Render for ModelPicker {
             .children(signed_out)
             .child(div().relative().child(list).children(self.account_list(cx)))
             .children(self.problem.clone().map(|problem| div().px(space::S3).pb(space::S1).child(kuvo_ui::Notice::said("model-picker-problem", kuvo_ui::Tone::Warning, problem))))
-            .children(self.catalog_note.clone().or_else(|| self.note.clone()).map(|note| div().px(space::S3).py(space::S2).border_t_1().border_color(c.border).text_ui(TypeSize::Caption).text_color(c.text_faint).child(note)));
+            .children(self.catalog_note.clone().or_else(|| self.note.clone()).map(|note| {
+                div().flex().flex_col().child(kuvo_ui::Divider::horizontal().strong()).child(div().px(space::S3).py(space::S2).text_ui(TypeSize::Caption).text_color(c.text_faint).child(note))
+            }));
         let reasoning = self.reasoning_column(cx);
         let width = RAIL + MIDDLE + if reasoning.is_some() { RIGHT } else { 0. };
         let speed = self.speed_switch(cx);

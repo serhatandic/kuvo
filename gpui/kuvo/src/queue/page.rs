@@ -602,7 +602,6 @@ impl QueueView {
     /// (narrowed by everything but the statuses picked): Open (none picked), each open status, then
     /// each closed one. Several may be picked.
     fn status_chips(&self, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
         let Some(said) = self.queue() else { return div().into_any_element() };
         let statuses = said.statuses.clone();
         // (While the box is yet to answer for what narrows it now, no count rather than another
@@ -624,10 +623,7 @@ impl QueueView {
         };
         // (The same gap between every pill, the line centred in its one: it takes none of its
         // own, its margins giving back the two gaps either side of it.)
-        let divider = |ix: usize| {
-            let selector = format!("queue-chips-divider-{ix}");
-            div().debug_selector(move || selector).flex_none().w(px(1.)).h(px(16.)).mx(-(GAP_PILLS + px(1.)) / 2.).bg(c.border).into_any_element()
-        };
+        let divider = |ix: usize| kuvo_ui::Divider::vertical().selector(format!("queue-chips-divider-{ix}")).mx(-(GAP_PILLS + px(1.)) / 2.).into_any_element();
         // The pill that's on, brought into view when the pills on change (a pick from elsewhere
         // too, not only a click on one that's showing): its place among the row's children.
         // (With several on, the one just added; else the first on, or Open when none are.)
@@ -1059,26 +1055,14 @@ impl Render for QueueView {
         let problem = self.problem.clone().map(|problem| {
             // (In the page's flow, above the list: it covers nothing.)
             column(
-                div()
-                    .debug_selector(|| "queue-problem".into())
-                    .mt(space::S4)
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .px(space::S4)
-                    .py(space::S3)
-                    .rounded(radius::NAV)
-                    .bg(c.card)
-                    .border_1()
-                    .border_color(c.danger)
-                    .shadow(cx.theme().card_shadow())
-                    .child(Icon::new(IconName::Warning).color(c.danger))
-                    .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text).child(problem))
-                    .child(Button::icon_only("queue-problem-close", IconName::Close, "Close").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| {
-                        this.problem = None;
-                        cx.notify();
-                    }))),
+                div().mt(space::S4).w_full().child(
+                    kuvo_ui::Notice::said("queue-problem", kuvo_ui::Tone::Error, problem).callout().trailing(
+                        Button::icon_only("queue-problem-close", IconName::Close, "Close").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| {
+                            this.problem = None;
+                            cx.notify();
+                        })),
+                    ),
+                ),
             )
         });
         let expanded = self.enlarged && self.return_to_draft.is_none() && self.sheet == Some(Sheet::New);

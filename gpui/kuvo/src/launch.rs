@@ -759,20 +759,7 @@ impl Launch {
         // Why it stopped stays in view above the steps, however short the window (they scroll).
         let mut card = vec![head];
         if let Some((_, message, _)) = &stopped {
-            card.push(
-                div()
-                    .flex()
-                    .flex_none()
-                    .gap(space::S3)
-                    .p(space::S4)
-                    .rounded(radius::POPOVER)
-                    .border_1()
-                    .border_color(c.border)
-                    .bg(c.card)
-                    .child(Icon::new(IconName::Warning).color(c.danger))
-                    .child(div().debug_selector(|| "launch-message".into()).flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text).child(message.clone()))
-                    .into_any_element(),
-            );
+            card.push(div().flex_none().child(kuvo_ui::Notice::inline("launch-message", kuvo_ui::Tone::Error, message.clone()).callout()).into_any_element());
         }
         // Where it's past its steps: Kuvo being started, in the box's words.
         // And before its first step (the box asked, or getting what it needs): said too, so a
@@ -844,16 +831,8 @@ impl Launch {
                 heading("Your earlier sessions stay where they are", None, cx),
                 vec![
                     div()
-                        .flex()
                         .flex_none()
-                        .gap(space::S3)
-                        .p(space::S4)
-                        .rounded(radius::POPOVER)
-                        .border_1()
-                        .border_color(c.border)
-                        .bg(c.card)
-                        .child(Icon::new(IconName::Info).color(c.text_muted))
-                        .child(div().debug_selector(|| "launch-message".into()).flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text).child(words.clone()))
+                        .child(kuvo_ui::Notice::inline("launch-message", kuvo_ui::Tone::Info, words.clone()).leading(Icon::new(IconName::Info).size(IconSize::Nav).color(c.text_muted)).callout())
                         .into_any_element(),
                 ],
                 "Continue",
@@ -871,10 +850,8 @@ impl Launch {
                     .flex()
                     .flex_col()
                     .flex_none()
-                    .gap(space::S2)
-                    .px(space::S1)
-                    .child(div().text_ui(TypeSize::Caption).medium().text_color(c.text_faint).child("Not brought along"))
-                    .children(dropped.into_iter().map(|words| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words)))
+                    .child(kuvo_ui::ListHeader::new("launch-dropped-heading", "Not Brought Along"))
+                    .child(div().flex().flex_col().gap(space::S2).children(dropped.into_iter().map(|words| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words))))
                     .into_any_element(),
             );
         }
@@ -907,15 +884,9 @@ impl Launch {
     /// Kuvo was wiped from this computer: set it up anew, as its installer offers.
     fn reinstall_card(&self, cx: &mut Context<Self>) -> gpui::Div {
         let c = cx.theme().colors.clone();
-        let card = div()
-            .debug_selector(|| "launch-reinstall".into())
-            .w(px(480.))
+        // (The window's only thing: one card, its room its own.)
+        let inside = div()
             .p(space::S6)
-            .rounded(radius::CARD)
-            .bg(c.card)
-            .border_1()
-            .border_color(c.border)
-            .shadow(cx.theme().card_shadow())
             .flex()
             .flex_col()
             .items_center()
@@ -937,6 +908,7 @@ impl Launch {
                     ),
                 ),
             );
+        let card = kuvo_ui::Card::new().selector("launch-reinstall").flush().w(px(480.)).child(inside);
         div()
             .size_full()
             .flex()

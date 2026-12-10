@@ -17,7 +17,7 @@ use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
     button::{Button, ButtonSize},
     text_field::{TextField, TextFieldEvent},
-    theme::{radius, space},
+    theme::space,
 };
 
 use super::{ComputersEvent, ComputersView, Tone, What, standing, tile};
@@ -491,7 +491,6 @@ impl ComputersView {
     /// Remove another computer whose Kuvo doesn't describe its removal: unlink it, or unlink and
     /// wipe it (one that's away has its own sheet: it's unlinked, never wiped later).
     fn remove_sheet(&self, key: &str, wipe: bool, cx: &mut Context<Self>) -> kuvo_ui::Modal {
-        let c = cx.theme().colors.clone();
         let computer = self.listed(key);
         let name = computer.as_ref().map(|computer| computer.name.clone()).unwrap_or_default();
         let removals = self.removals(key).unwrap_or_default();
@@ -506,21 +505,7 @@ impl ComputersView {
         };
         let wipe = (wipe && removals.wipes()) || !removals.unlinks();
         // (The main computer: the box says who takes its role first, in its own words.)
-        let hand_over = removals.hand_over.clone().map(|words| {
-            div()
-                .debug_selector(|| "remove-hand-over".into())
-                .px(space::S3)
-                .py(space::S2)
-                .rounded(radius::NAV)
-                .bg(c.accent.opacity(0.08))
-                .border_1()
-                .border_color(c.accent.opacity(0.30))
-                .flex()
-                .items_start()
-                .gap(space::S2)
-                .child(div().pt(px(2.)).child(Icon::new(IconName::StarFilled).size(IconSize::Nav).color(c.accent)))
-                .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text).child(words))
-        });
+        let hand_over = removals.hand_over.clone().map(|words| kuvo_ui::Notice::inline("remove-hand-over", kuvo_ui::Tone::Info, words).icon(IconName::StarFilled).callout());
         // (Each as the box allows it.)
         let unlink = removals.unlinks().then(|| option("remove-unlink", !wipe, false, "Unlink", format!("{name} leaves your setup. Its sessions and bots stay on it as its own standalone setup."), false, cx));
         let wiping = removals.wipes().then(|| option("remove-wipe", wipe, true, "Unlink + wipe", format!("Removes {name} from your setup now, then erases Kuvo there."), true, cx));
@@ -556,7 +541,7 @@ impl ComputersView {
             button: format!("Unlink {name} Now"),
         });
         let sheet = self.sheet_frame(560., words.title.clone(), String::new())
-            .child(sheet_parts::callout("unlink-away-now", IconName::Info, c.text_muted, div().child(words.line.clone()).into_any_element(), cx))
+            .child(kuvo_ui::Notice::inline("unlink-away-now", kuvo_ui::Tone::Info, words.line.clone()).leading(Icon::new(IconName::Info).size(IconSize::Nav).color(c.text_muted)).callout())
             .child(div().debug_selector(|| "unlink-away-files".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(words.note.clone()))
             .children(self.sheet_problem_view(cx));
         self.sheet_foot(sheet, words.button.clone(), true, true, cx)

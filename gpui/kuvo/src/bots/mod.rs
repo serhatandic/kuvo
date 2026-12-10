@@ -769,7 +769,7 @@ impl BotsView {
         let works_in = Row { key: "bot-works".into(), title: "Works in".into(), detail: String::new(), control: Control::Text(folder) };
         items.push(Item::Row { row: Box::new(works_in), first: false, last: true });
 
-        items.push(Item::Group("Recent sessions".into()));
+        items.push(Item::Group("Recent Sessions".into()));
         match &self.work {
             Reading::NotYet => items.push(Item::Note { key: "work-loading".into(), words: "Loading its sessions…".into(), busy: true }),
             Reading::Failed(_) => items.push(Item::Failed { key: "work-failed".into(), words: "Couldn’t load this bot’s sessions.".into() }),
@@ -805,7 +805,7 @@ impl BotsView {
         let mut items = vec![Item::ElsewhereHead { key: id.to_owned(), name: name.to_owned(), look, line: format!("Unfinished · Lives on {computer}"), editable: false }];
         items.extend(self.notices(id));
         items.push(Item::Note { key: "bot-unfinished".into(), words: "Making this bot didn’t finish. Delete it to clear it away.".into(), busy: false });
-        items.push(Item::Group("Manage bot".into()));
+        items.push(Item::Group("Manage Bot".into()));
         items.push(Item::Row { row: Box::new(delete_row()), first: true, last: true });
         items.push(Item::End);
         items
@@ -937,7 +937,7 @@ impl BotsView {
             let can_move = source.is_some();
             items.push(Item::Group("Where".into()));
             items.push(Item::Row { row: Box::new(Self::computer_row(id, &computer, source, can_move)), first: true, last: true });
-            items.push(Item::Group("Manage bot".into()));
+            items.push(Item::Group("Manage Bot".into()));
             items.push(Item::Row { row: Box::new(delete_row()), first: true, last: true });
             // What this box can't say of it: said plainly, with where it's said.
             items.push(Item::Note { key: "elsewhere-note".into(), words: format!("{} shows what {computer} last told it. Its job, personality, model and sessions are on {computer}.", capitalized(&self.this_box)), busy: false });

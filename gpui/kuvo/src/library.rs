@@ -21,7 +21,7 @@ use kuvo_box::{BoxClient, Follow};
 use kuvo_ui::menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu, PopoverMenuHandle};
 use kuvo_ui::text_field::{TextField, TextFieldEvent};
 use kuvo_ui::theme::{APCA_BODY, APCA_FAINT, APCA_MUTED, ensure_minimum_contrast, radius, space};
-use kuvo_ui::{ActiveTheme, CouldntLoad, Empty, Icon, IconName, IconSize, LoadingLabel, StyledType, TextRole, TypeSize};
+use kuvo_ui::{ActiveTheme, CouldntLoad, Divider, Empty, Icon, IconName, IconSize, LoadingLabel, NavRow, Notice, StyledType, Tone, TypeSize};
 
 use crate::areas::{Reachability, Reading};
 
@@ -571,53 +571,26 @@ impl LibraryView {
         let c = cx.theme().colors.clone();
         let search = kuvo_ui::SearchField::new("library-search", &self.search).filled();
 
+        // (Each found by its id's words, in a wrapper: a row's id isn't a selector.)
         let row = |this: &mut Self, id: SharedString, leading: AnyElement, label: String, source: Source, cx: &mut Context<Self>| {
             let selected = this.source == source;
-            div()
-                .id(id.clone())
-                .debug_selector(move || id.to_string())
-                .h(px(32.))
-                .px(px(8.))
-                .rounded(radius::NAV)
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .when(selected, |d| {
-                    d.bg(c.card)
-                        .border_1()
-                        .border_color(c.border)
-                        .shadow(cx.theme().selected_shadow())
-                })
-                .when(!selected, |d| d.hover(|s| s.bg(c.hover)))
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_source(source.clone(), cx)))
-                .child(leading)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_role(TextRole::RowLabel)
-                        .when(selected, |d| d.medium().text_color(c.text))
-                        .when(!selected, |d| d.text_color(c.text_muted))
-                        .child(label),
-                )
-                .into_any_element()
+            let row = NavRow::new(id.clone(), label).leading(leading).selected(selected).on_click(cx.listener(move |this, _, _, cx| this.pick_source(source.clone(), cx)));
+            div().debug_selector(move || id.to_string()).child(row).into_any_element()
         };
-        let icon_box = |icon: AnyElement| div().size(px(20.)).flex_none().flex().items_center().justify_center().child(icon).into_any_element();
+        let icon = |icon: IconName, on: bool| Icon::new(icon).size(IconSize::Nav).color(if on { c.icon_on } else { c.icon }).into_any_element();
         let all_on = self.source == Source::All;
-        let all = row(self, "library-source-all".into(), icon_box(Icon::new(IconName::Library).size(IconSize::Nav).color(if all_on { c.icon_on } else { c.icon }).into_any_element()), "All".into(), Source::All, cx);
+        let all = row(self, "library-source-all".into(), icon(IconName::Library, all_on), "All".into(), Source::All, cx);
         let bots: Vec<AnyElement> = self
             .sidebar_bots()
             .into_iter()
             .map(|bot| {
                 let avatar = crate::bot_face::still_avatar(&bot.id, &bot.look, kuvo_ui::bot::State::Idle, px(20.));
-                row(self, format!("library-source-{}", bot.id).into(), icon_box(avatar), bot.name.clone(), Source::Bot(bot.id.clone()), cx)
+                row(self, format!("library-source-{}", bot.id).into(), avatar, bot.name.clone(), Source::Bot(bot.id.clone()), cx)
             })
             .collect();
         let yours_on = self.source == Source::Yours;
-        let yours = row(self, "library-source-yours".into(), icon_box(Icon::new(IconName::User).size(IconSize::Nav).color(if yours_on { c.icon_on } else { c.icon }).into_any_element()), "Your sessions".into(), Source::Yours, cx);
-        let rule = || div().h(px(1.)).mx(space::S2).my(space::S1_5).bg(c.border);
+        let yours = row(self, "library-source-yours".into(), icon(IconName::User, yours_on), "Your sessions".into(), Source::Yours, cx);
+        let rule = || Divider::horizontal().inset().my(space::S1_5);
         div()
             .id("library-sidebar")
             .size_full()
@@ -678,8 +651,7 @@ impl LibraryView {
 
     /// A quiet line under the tabs: what you did that didn't work, a computer whose part isn't
     /// shown, or that only the newest are listed.
-    fn notes(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let c = cx.theme().colors.clone();
+    fn notes(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
         let mut lines: Vec<(String, bool)> = Vec::new();
         if let Some(problem) = &self.problem {
             lines.push((problem.clone(), true));
@@ -705,18 +677,7 @@ impl LibraryView {
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .children(lines.into_iter().map(|(line, problem)| {
-                    let selector = format!("library-note-{line}");
-                    div()
-                        .debug_selector(move || selector)
-                        .flex()
-                        .items_center()
-                        .gap(space::S1_5)
-                        .text_ui(TypeSize::Caption)
-                        .text_color(if problem { c.text } else { c.text_muted })
-                        .child(Icon::new(if problem { IconName::Warning } else { IconName::Info }).size(IconSize::XSmall).color(if problem { c.text_muted } else { c.text_faint }))
-                        .child(div().min_w_0().truncate().child(line))
-                }))
+                .children(lines.into_iter().map(|(line, problem)| Notice::said(format!("library-note-{line}"), if problem { Tone::Warning } else { Tone::Info }, line)))
                 .into_any_element(),
         )
     }

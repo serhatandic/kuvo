@@ -17,7 +17,7 @@ use kuvo_box::git::{ChangedFile, Committed, DiscardKind, FileDiff, GitFiles, Gro
 use kuvo_box::BoxClient;
 use kuvo_ui::output::{DiffLine, DiffView, parse_patch};
 use kuvo_ui::small::Checkbox;
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextField, TextFieldEvent, TypeSize, theme::{radius, space}};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, Divider, Icon, IconName, IconSize, SectionHeader, StyledType, TextField, TextFieldEvent, TypeSize, theme::space};
 
 use super::{Load, Place, run};
 
@@ -424,26 +424,15 @@ impl ChangesView {
     // MARK: Drawing
 
     /// A group's label, over its files, where the list has more than one group.
-    fn group_label(group: Group, count: usize, cx: &App) -> AnyElement {
-        let c = &cx.theme().colors;
+    fn group_label(group: Group, count: usize) -> AnyElement {
         let title = match group {
             Group::Conflicted => "Conflicts",
             Group::Staged => "Staged",
             Group::Unstaged => "Unstaged",
             Group::Untracked => "New Files",
         };
-        div()
-            .flex()
-            .items_end()
-            .gap(space::S1)
-            .h(px(28.))
-            .pb(space::S1)
-            .px(space::S3)
-            .text_ui(TypeSize::Caption)
-            .text_color(if group == Group::Conflicted { c.warning_text } else { c.text_faint })
-            .child(title)
-            .child(div().text_color(c.text_faint).child(count.to_string()))
-            .into_any_element()
+        // (Its label 12 px in, as the panel's other words are.)
+        div().pl(space::S1).child(SectionHeader::new(SharedString::from(format!("changes-group-{title}")), title).count(count.to_string())).into_any_element()
     }
 
     /// A file's header: folded or open, its path, and what changed (its actions on hover).
@@ -481,8 +470,6 @@ impl ChangesView {
             .h(px(34.))
             .pl(space::S2)
             .pr(space::S3)
-            .border_b_1()
-            .border_color(c.border)
             .cursor_pointer()
             .hover(move |s| s.bg(c.hover))
             .when(busy, |d| d.opacity(0.5))
@@ -615,7 +602,7 @@ impl ChangesView {
                     .into_any_element()
             }
         };
-        div().w_full().border_b_1().border_color(c.border).child(body).into_any_element()
+        body
     }
 
     /// Every file, each under its header, the open ones with their diffs.
@@ -626,12 +613,15 @@ impl ChangesView {
         for (at, file) in files.files.iter().enumerate() {
             if groups > 1 && (at == 0 || files.files[at - 1].group != file.group) {
                 let count = files.files[at..].iter().take_while(|next| next.group == file.group).count();
-                rows.push(Self::group_label(file.group, count, cx));
+                rows.push(Self::group_label(file.group, count));
             }
+            // (A line under each file's header, and under its diff.)
             let open = self.is_open(at, file);
             rows.push(self.header(file, open, cx));
+            rows.push(Divider::horizontal().into_any_element());
             if open {
                 rows.push(self.body(file, cx));
+                rows.push(Divider::horizontal().into_any_element());
             }
         }
         if files.more > 0 {
@@ -898,7 +888,6 @@ impl Focusable for ChangesView {
 
 impl Render for ChangesView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = cx.theme().colors.clone();
         let content: AnyElement = match &self.files {
             Load::Loading => kuvo_ui::small::LoadingLabel::new("changes-loading", "Reading changes…").fill().into_any_element(),
             Load::Failed(why) => kuvo_ui::CouldntLoad::new("changes-failed", "Couldn’t Read the Changes").then(why.clone()).on_retry(cx.listener(|this, _, _, cx| this.read_again(cx))).quiet().into_any_element(),
@@ -922,22 +911,7 @@ impl Render for ChangesView {
                             "reverting" => "A revert is under way here: finish it, or stop it, in a terminal.",
                             _ => "A merge is under way here: resolve its conflicts, then commit.",
                         };
-                        div()
-                            .id("changes-underway")
-                            .debug_selector(|| "changes-underway".into())
-                            .flex()
-                            .items_center()
-                            .gap(space::S2)
-                            .mx(space::S3)
-                            .my(space::S2)
-                            .px(space::S3)
-                            .py(space::S2)
-                            .rounded(radius::NAV)
-                            .bg(c.sunken)
-                            .text_ui(TypeSize::Caption)
-                            .text_color(c.text_muted)
-                            .child(Icon::new(IconName::Warning).size(IconSize::Nav).color(c.warning))
-                            .child(said)
+                        div().mx(space::S3).my(space::S2).child(kuvo_ui::Notice::said("changes-underway", kuvo_ui::Tone::Warning, said).callout())
                     }))
                     .children(failed.map(|why| {
                         div().mx(space::S3).my(space::S1).child(kuvo_ui::Notice::said("changes-failed", kuvo_ui::Tone::Error, why))

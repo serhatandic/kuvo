@@ -8,7 +8,7 @@
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    SharedString, Styled, Subscription, Task, Window, div, px,
 };
 use kuvo_box::BoxClient;
 use kuvo_box::folders::Folder;
@@ -16,10 +16,11 @@ use kuvo_box::models::RunsOnComputer;
 use kuvo_ui::motion::{Direction, MotionExt as _};
 use kuvo_ui::text_field::{TextField, TextFieldEvent};
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Card, Icon, IconName, IconSize, ListHeader, ListRow, PickerItem, PickerList, RowSpacing, StyledType, TypeSize,
     button::{Button, ButtonSize},
+    card::CARD_SIDE,
     menu::{Menu, MenuEntry, PopoverMenu, PopoverMenuHandle},
-    theme::{radius, space},
+    theme::space,
 };
 
 /// What the sheet tells the workspace: the project was made (its list is read again), or not.
@@ -319,26 +320,13 @@ impl CreateProject {
         let own = path.rsplit('/').find(|part| !part.is_empty()).unwrap_or(path).to_owned();
         let removed = path.to_owned();
         let selector = format!("create-project-folder-{ix}");
-        div()
-            .debug_selector(move || selector)
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .px(space::S3)
-            .py(space::S2)
-            .when(ix > 0, |d| d.border_t_1().border_color(c.border))
-            .child(Icon::new(IconName::Folder).size(IconSize::Nav).color(c.icon))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(div().truncate().text_ui(TypeSize::Body).text_color(c.text).child(own))
-                    .child(kuvo_ui::PathLine::new(path.to_owned())),
-            )
-            .child(div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(self.computer_name_for_row()))
-            .child(
+        let row = ListRow::new(SharedString::from(selector.clone()), own)
+            .selector(selector)
+            .spacing(RowSpacing::Dense)
+            .start_slot(Icon::new(IconName::Folder).size(IconSize::Nav).color(c.icon))
+            .description_element(kuvo_ui::PathLine::new(path.to_owned()))
+            .end_slot(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(self.computer_name_for_row()))
+            .end_slot(
                 div().debug_selector(move || format!("create-project-remove-{ix}")).child(
                     Button::icon_only(("create-project-remove", ix), IconName::Close, "Remove")
                         .ghost()
@@ -346,8 +334,8 @@ impl CreateProject {
                         .disabled(self.creating)
                         .on_click(cx.listener(move |this, _, _, cx| this.remove_folder(&removed, cx))),
                 ),
-            )
-            .into_any_element()
+            );
+        div().px(CARD_SIDE).child(row).into_any_element()
     }
 
     /// A row's computer, as the lists name computers ("This computer" for the window's own).
@@ -364,41 +352,21 @@ impl CreateProject {
         if let Some(parent) = up {
             up_button = up_button.on_click(cx.listener(move |this, _, _, cx| this.browse(parent.clone(), cx)));
         }
-        let list: AnyElement = if let Some(problem) = &browsing.problem {
-            kuvo_ui::CouldntLoad::new("create-project-problem", problem.clone()).dense().into_any_element()
+        // The folders in it, a pick list in the sheet: each opens the next folder down.
+        let list = PickerList::new("create-project-browse-list").inline().max_height(px(220.));
+        let list = if let Some(problem) = &browsing.problem {
+            list.failed(problem.clone())
         } else if let Some(folder) = &browsing.folder {
-            if folder.folders.is_empty() {
-                kuvo_ui::Empty::new("create-project-no-folders", "No folders in here.").dense().into_any_element()
-            } else {
-                let rows: Vec<AnyElement> = folder
-                    .folders
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, named)| {
-                        let path = named.path.clone();
-                        let selector = format!("create-project-browse-{}", named.name);
-                        div()
-                            .id(("create-project-browse", ix))
-                            .debug_selector(move || selector)
-                            .flex()
-                            .items_center()
-                            .gap(space::S3)
-                            .px(space::S3)
-                            .py(space::S1_5)
-                            .when(ix > 0, |d| d.border_t_1().border_color(c.border))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c.hover))
-                            .child(Icon::new(if named.repository { IconName::Branch } else { IconName::Folder }).size(IconSize::Nav).color(c.icon))
-                            .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text).child(named.name.clone()))
-                            .child(Icon::new(IconName::ChevronRight).size(IconSize::Nav).color(c.text_faint))
-                            .on_click(cx.listener(move |this, _, _, cx| this.browse(path.clone(), cx)))
-                            .into_any_element()
-                    })
-                    .collect();
-                div().id("create-project-browse-list").max_h(px(220.)).overflow_y_scroll().flex().flex_col().children(rows).into_any_element()
-            }
+            list.items(folder.folders.iter().map(|named| {
+                let path = named.path.clone();
+                PickerItem::new(format!("create-project-browse-{}", named.name), named.name.clone())
+                    .leading_icon(if named.repository { IconName::Branch } else { IconName::Folder })
+                    .trailing(Icon::new(IconName::ChevronRight).size(IconSize::Nav).color(c.text_faint))
+                    .on_click(cx.listener(move |this, _, _, cx| this.browse(path.clone(), cx)))
+            }))
+            .empty("No folders in here.")
         } else {
-            kuvo_ui::small::LoadingLabel::new("create-project-reading", "Reading this folder…").compact().into_any_element()
+            list.loading("Reading this folder…")
         };
         let here = browsing.folder.as_ref().map(|folder| folder.path.clone());
         div()
@@ -416,7 +384,7 @@ impl CreateProject {
                     .child(Icon::new(IconName::Folder).size(IconSize::Nav).color(c.icon))
                     .child(div().flex_1().min_w_0().child(kuvo_ui::PathLine::new(browsing.path.clone()).strong())),
             )
-            .child(div().rounded(radius::NAV).border_1().border_color(c.border).bg(c.card).overflow_hidden().child(list))
+            .child(list)
             .child(
                 div()
                     .flex()
@@ -446,36 +414,33 @@ impl Render for CreateProject {
         if std::mem::take(&mut self.focus_name) {
             window.focus(&self.name.focus_handle(cx), cx);
         }
-        let c = cx.theme().colors.clone();
         let ready = self.ready(cx);
-        let source: AnyElement = match &self.browsing {
-            Some(browsing) => self.browser(browsing, cx),
+        // Its source folders' card: each folder a row, then where more are added; or, browsing
+        // another computer's folders, the browser in their place.
+        let source: Vec<AnyElement> = match &self.browsing {
+            Some(browsing) => vec![self.browser(browsing, cx)],
             None => {
-                let rows: Vec<AnyElement> = self.folders.clone().iter().enumerate().map(|(ix, path)| self.folder_row(ix, path, cx)).collect();
-                div()
-                    .flex()
-                    .flex_col()
-                    .children(rows)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(space::S2)
-                            .py(if self.folders.is_empty() { space::S6 } else { space::S3 })
-                            .when(!self.folders.is_empty(), |d| d.border_t_1().border_color(c.border))
-                            .child(self.computer_line(cx))
-                            .child(
-                                div().debug_selector(|| "create-project-add".into()).child(
-                                    Button::new("create-project-add", "Add")
-                                        .icon(IconName::Plus)
-                                        .size(ButtonSize::Small)
-                                        .disabled(self.creating)
-                                        .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
-                                ),
+                let mut parts: Vec<AnyElement> = self.folders.clone().iter().enumerate().map(|(ix, path)| self.folder_row(ix, path, cx)).collect();
+                parts.push(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(space::S2)
+                        .py(if self.folders.is_empty() { space::S6 } else { space::S3 })
+                        .child(self.computer_line(cx))
+                        .child(
+                            div().debug_selector(|| "create-project-add".into()).child(
+                                Button::new("create-project-add", "Add")
+                                    .icon(IconName::Plus)
+                                    .size(ButtonSize::Small)
+                                    .disabled(self.creating)
+                                    .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
                             ),
-                    )
-                    .into_any_element()
+                        )
+                        .into_any_element(),
+                );
+                parts
             }
         };
         let card = kuvo_ui::Modal::new("create-project")
@@ -491,14 +456,7 @@ impl Render for CreateProject {
             .title("Create Project")
             .close("create-project-close", cx.listener(|_, _, _, cx| cx.emit(CreateProjectEvent::Cancelled)))
             .child(kuvo_ui::TextInput::new(&self.name).selector("create-project-name").icon(IconName::Folder, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S2)
-                    .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child("Source folders"))
-                    .child(div().debug_selector(|| "create-project-folders".into()).rounded(radius::NAV).border_1().border_color(c.border).bg(c.surface).overflow_hidden().child(source)),
-            )
+            .child(Card::new().flush().header(ListHeader::new("create-project-folders-heading", "Source Folders")).selector("create-project-folders").children(source))
             .children(self.refused.clone().map(|refused| kuvo_ui::Notice::said("create-project-refused", kuvo_ui::Tone::Error, refused)))
             .button(Button::new("create-project-cancel", "Cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(CreateProjectEvent::Cancelled))))
             .button(
