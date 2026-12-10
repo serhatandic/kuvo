@@ -25,6 +25,8 @@ pub mod small;
 pub mod state;
 pub mod text_field;
 pub mod theme;
+#[cfg(test)]
+mod titles;
 
 pub use button::{Button, ButtonSize, ButtonStyle, Leads, ShownState};
 pub use group::{Empty, ListHeader};

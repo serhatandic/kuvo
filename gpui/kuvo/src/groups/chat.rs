@@ -947,7 +947,7 @@ impl GroupChatView {
     /// Before anything's been said: who's here, and how it goes.
     fn intro(&self, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
-        let Some(group) = &self.group else { return kuvo_ui::Empty::new("group-empty", "Nothing’s been said here yet").quiet().into_any_element() };
+        let Some(group) = &self.group else { return kuvo_ui::Empty::new("group-empty", "Nothing’s Been Said Here Yet").quiet().into_any_element() };
         let names: Vec<String> = group.members.iter().map(|member| member.name.clone()).collect();
         let line = group.purpose.clone().filter(|purpose| !purpose.trim().is_empty()).unwrap_or_else(|| joined(&names));
         div()
@@ -1033,7 +1033,7 @@ impl Render for GroupChatView {
         let view = cx.entity();
         let body: AnyElement = if !self.read {
             match &self.problem {
-                Some(why) => kuvo_ui::CouldntLoad::new("group-failed", "This chat couldn’t be read").then(why.clone()).quiet().into_any_element(),
+                Some(why) => kuvo_ui::CouldntLoad::new("group-failed", "Couldn’t Read This Chat").then(why.clone()).quiet().into_any_element(),
                 None => kuvo_ui::LoadingLabel::new("group-loading", "Loading the chat…").fill().into_any_element(),
             }
         } else if self.rows.is_empty() {

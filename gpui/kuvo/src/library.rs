@@ -776,13 +776,13 @@ impl LibraryView {
         let words = self.words.trim();
         match &self.library {
             Reading::NotYet => LoadingLabel::new("library-loading", "Loading…").fill().into_any_element(),
-            Reading::Failed(why) => CouldntLoad::new("library-failed", "Couldn’t load the Library").icon(IconName::Warning).then(why.clone()).on_retry(cx.listener(|this, _, _, cx| this.read_again(cx))).fill().into_any_element(),
+            Reading::Failed(why) => CouldntLoad::new("library-failed", "Couldn’t Load the Library").icon(IconName::Warning).then(why.clone()).on_retry(cx.listener(|this, _, _, cx| this.read_again(cx))).fill().into_any_element(),
             // (A computer's copy is still arriving: what's listed isn't all there is; the notes
             // line names it.)
             Reading::Ready(library) if library.computers.iter().any(|computer| computer.state == PartState::Receiving) => LoadingLabel::new("library-loading", "Loading…").fill().into_any_element(),
-            Reading::Ready(_) if !words.is_empty() => Empty::new("library-empty", format!("Nothing matches “{words}”")).icon(IconName::Search).then("Try fewer words, or other ones.").fill().into_any_element(),
-            Reading::Ready(_) if self.source != Source::All || self.tab != Tab::All => Empty::new("library-empty", "Nothing here yet").icon(IconName::Library).fill().into_any_element(),
-            Reading::Ready(_) => Empty::new("library-empty", "Nothing in the Library yet").icon(IconName::Library).then("Files you attach and results agents hand over appear here.").fill().into_any_element(),
+            Reading::Ready(_) if !words.is_empty() => Empty::new("library-empty", format!("Nothing Matches “{words}”")).icon(IconName::Search).then("Try fewer words, or other ones.").fill().into_any_element(),
+            Reading::Ready(_) if self.source != Source::All || self.tab != Tab::All => Empty::new("library-empty", "Nothing Here Yet").icon(IconName::Library).fill().into_any_element(),
+            Reading::Ready(_) => Empty::new("library-empty", "Nothing in the Library Yet").icon(IconName::Library).then("Files you attach and results agents hand over appear here.").fill().into_any_element(),
         }
     }
 

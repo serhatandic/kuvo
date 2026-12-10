@@ -2720,10 +2720,10 @@ impl Render for ConversationView {
             }
         } else if self.entries.is_empty() && let Some(away) = &self.away {
             // (Its computer away, and no copy of it kept here yet.)
-            kuvo_ui::CouldntLoad::new("conversation-away", format!("Its messages show here once {} answers.", away.computer.name)).quiet().into_any_element()
+            kuvo_ui::CouldntLoad::new("conversation-away", format!("Waiting for {}", away.computer.name)).then("Its messages show here once it answers.").quiet().into_any_element()
         } else if self.entries.is_empty() {
             let asking = self.asks.read(cx).is_asking() && !self.asks.read(cx).leaves_composer();
-            kuvo_ui::Empty::new("conversation-empty", "Nothing here yet").then(if asking { "" } else { "Write below to start." }).quiet().into_any_element()
+            kuvo_ui::Empty::new("conversation-empty", "Nothing Here Yet").then(if asking { "" } else { "Write below to start." }).quiet().into_any_element()
         } else {
             let list_view = view.clone();
             let opener = view.clone();

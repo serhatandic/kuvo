@@ -6,8 +6,8 @@
 //! - couldn't load, with Try Again: [`CouldntLoad`] (here);
 //! - nothing there: [`crate::group::Empty`].
 //!
-//! [`CouldntLoad`] takes [`Empty`]'s forms (a row, a card's row, a dashed box, filling a view, or
-//! quietly) so a list that failed sits where its rows or its empty state would, and adds two of
+//! [`CouldntLoad`] takes [`Empty`]'s forms (a row, a card's row, a dashed box, filling a view,
+//! quietly, a page's line, a picture's tile, or over a picture in the viewer) so a list that failed sits where its rows or its empty state would, and adds two of
 //! its own for data that's shown but couldn't be refreshed: [`CouldntLoad::bar`] under a page's title and
 //! [`CouldntLoad::note`] on one part of a page. Its Try Again is one cluster ([`retry`]): a ghost
 //! button where it sits beside words, a plain one where it stands alone under them; while it runs,
@@ -49,6 +49,12 @@ enum Form {
     /// On one part of a page with several (one computer's row): no surface, so the parts that
     /// answered don't look stale beside it.
     Note,
+    /// A line of words on a page, as [`Empty::line`].
+    Line,
+    /// In a picture's or a file's place, as [`Empty::tile`].
+    Tile,
+    /// Over a picture opened in the viewer, as [`Empty::viewer`].
+    Viewer,
 }
 
 /// What couldn't be read, why, and Try Again.
@@ -185,6 +191,24 @@ impl CouldntLoad {
         self.form = Form::Note;
         self
     }
+
+    /// A line of words on a page, under what it's about, as [`Empty::line`].
+    pub fn line(mut self) -> Self {
+        self.form = Form::Line;
+        self
+    }
+
+    /// In a picture's or a file's place, filling the room kept for it, as [`Empty::tile`].
+    pub fn tile(mut self) -> Self {
+        self.form = Form::Tile;
+        self
+    }
+
+    /// Over a picture opened in the viewer, as [`Empty::viewer`].
+    pub fn viewer(mut self) -> Self {
+        self.form = Form::Viewer;
+        self
+    }
 }
 
 /// Try Again's cluster, found as `{id}-retry`, `{id}-refreshing` and `{id}-tried`. `stacked`:
@@ -253,7 +277,7 @@ impl RenderOnce for CouldntLoad {
                 .children(retry)
                 .into_any_element();
         }
-        let stacked = matches!(self.form, Form::Whole { .. } | Form::Boxed | Form::Quiet);
+        let stacked = matches!(self.form, Form::Whole { .. } | Form::Boxed | Form::Quiet | Form::Tile | Form::Viewer);
         let mut empty = Empty::new(self.id, self.words).selector(selector.clone());
         if let Some(icon) = self.icon {
             empty = empty.icon(icon);
@@ -271,7 +295,10 @@ impl RenderOnce for CouldntLoad {
             Form::Whole { fill: true } => empty.fill(),
             Form::Quiet => empty.quiet(),
             Form::Dense => empty.dense(),
-            _ => empty,
+            Form::Line => empty.line(),
+            Form::Tile => empty.tile(),
+            Form::Viewer => empty.viewer(),
+            Form::Row | Form::Bar | Form::Note => empty,
         }
         .into_any_element()
     }

@@ -394,7 +394,7 @@ impl FileView {
                     .on_click(cx.listener(|this, _, _, cx| this.pdf_open(cx))))
                 .children(self.open_error.clone().map(|why| div().text_color(c.text_muted).child(why))).into_any_element(),
             Drawing::Unknown => div().id("file-unknown").debug_selector(|| "file-unknown".into()).flex().flex_1()
-                .child(kuvo_ui::Empty::new("file-unknown-words", if capped { "Too Big to Show Here" } else { "Can’t show this kind of file" }).quiet().when_some(self.finder(), |e, finder| e.action(finder))).into_any_element(),
+                .child(kuvo_ui::Empty::new("file-unknown-words", if capped { "Too Big to Show Here" } else { "Can’t Show This Kind of File" }).quiet().when_some(self.finder(), |e, finder| e.action(finder))).into_any_element(),
             _ => {
                 let language = match &self.kind {
                     Kind::Text(language) => language.as_str(),

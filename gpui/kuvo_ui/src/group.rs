@@ -11,9 +11,12 @@
 //!   ([`Empty::whole`]); filling its room quietly, smaller ([`Empty::quiet`]: a side panel, a new
 //!   conversation).
 //!   In a dense list (the sidebar, a menu) it's one quiet line at the rows' size ([`Empty::dense`]).
+//!   On a page, under what it's about, it's a quiet line ([`Empty::line`]); in a picture's or a
+//!   file's place, a sunken tile ([`Empty::tile`]); over a picture in the viewer, whose chrome is
+//!   dark in every theme, a dark box ([`Empty::viewer`]).
 //!   A read that failed is [`crate::state::CouldntLoad`], drawn in these same forms.
 
-use gpui::{AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder as _, px};
+use gpui::{AnyElement, App, ElementId, InteractiveElement, IntoElement, StatefulInteractiveElement as _, ParentElement, RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder as _, px};
 
 use crate::{
     icon::{Icon, IconName, IconSize},
@@ -93,7 +96,35 @@ impl RenderOnce for ListHeader {
     }
 }
 
+/// Where it's drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Form {
+    /// A row of a list, or the whole list's place (not in a card).
+    Row,
+    /// A card of its own, or its last row.
+    Card { first: bool, last: bool },
+    /// A list with nothing in it at all: a dashed box.
+    Boxed,
+    /// Filling a view, centred; `fill`: taking the rest of its column's height.
+    Whole { fill: bool },
+    /// Filling its room quietly, smaller.
+    Quiet,
+    /// One quiet line in a dense list.
+    Dense,
+    /// A line of words on a page, under what it's about.
+    Line,
+    /// In a picture's or a file's place, filling the room kept for it.
+    Tile,
+    /// Over a picture opened in the viewer: a dark box of its own.
+    Viewer,
+}
+
 /// What's there when there's nothing, or when it can't be done from here.
+///
+/// Its words follow one capitals rule: filling a view or its room ([`Self::whole`],
+/// [`Self::fill`], [`Self::quiet`]) they're a title, in Title Case with no full stop ("Nothing in
+/// the Library Yet"); in every other form, and in [`Self::then`], they're a sentence, capital
+/// first ("No sessions yet."). The test in `titles.rs` holds the titles to it.
 #[derive(IntoElement)]
 pub struct Empty {
     id: ElementId,
@@ -102,18 +133,13 @@ pub struct Empty {
     words: SharedString,
     then: Option<SharedString>,
     actions: Vec<AnyElement>,
-    whole: bool,
-    quiet: bool,
-    fill: bool,
-    dense: bool,
-    boxed: bool,
-    card: Option<(bool, bool)>,
+    form: Form,
 }
 
 impl Empty {
     /// What's so ("No sessions older than 90 days.").
     pub fn new(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), selector: None, icon: None, words: words.into(), then: None, actions: Vec::new(), whole: false, quiet: false, fill: false, dense: false, boxed: false, card: None }
+        Self { id: id.into(), selector: None, icon: None, words: words.into(), then: None, actions: Vec::new(), form: Form::Row }
     }
 
     pub fn selector(mut self, selector: impl Into<String>) -> Self {
@@ -143,7 +169,7 @@ impl Empty {
 
     /// Filling a whole view, centred.
     pub fn whole(mut self) -> Self {
-        self.whole = true;
+        self.form = Form::Whole { fill: false };
         self
     }
 
@@ -151,36 +177,56 @@ impl Empty {
     /// page's 24 px title would crowd it) and a view where it's ordinary (a new conversation).
     /// Fills its column's height.
     pub fn quiet(mut self) -> Self {
-        self.whole = true;
-        self.quiet = true;
-        self.fill = true;
+        self.form = Form::Quiet;
         self
     }
 
     /// Filling a whole view, it takes the rest of its column's height, its words in the middle.
     pub fn fill(mut self) -> Self {
-        self.whole = true;
-        self.fill = true;
+        self.form = Form::Whole { fill: true };
         self
     }
 
     /// In a dense list (the sidebar, a panel's list, a menu, a picker): one quiet line at its rows'
     /// own size, rather than a card row's roomier one.
     pub fn dense(mut self) -> Self {
-        self.dense = true;
+        self.form = Form::Dense;
         self
     }
 
     /// A list with nothing in it at all: a dashed box of its own, its words centred, its actions
     /// under them.
     pub fn boxed(mut self) -> Self {
-        self.boxed = true;
+        self.form = Form::Boxed;
         self
     }
 
     /// A card of its own, or its last row: whether it's the card's first and last.
     pub fn in_card(mut self, first: bool, last: bool) -> Self {
-        self.card = Some((first, last));
+        self.form = Form::Card { first, last };
+        self
+    }
+
+    /// A line of words on a page, under what it's about (a page's note, a section with nothing in
+    /// it): small and quiet, no surface, set off from what's over it.
+    pub fn line(mut self) -> Self {
+        self.form = Form::Line;
+        self
+    }
+
+    /// In a picture's or a file's place (in a conversation, an attachment): a quiet sunken tile
+    /// filling the room kept for it, its mark, its words and its actions centred. Its corners are
+    /// a picture's own, so what's drawn there later takes its place exactly.
+    pub fn tile(mut self) -> Self {
+        self.form = Form::Tile;
+        self
+    }
+
+    /// Over a picture opened in the viewer, whose chrome stays dark in every theme: a dark box of
+    /// its own, hugging its mark, words and actions. A click on it stays on it (it doesn't close
+    /// the viewer).
+    pub fn viewer(mut self) -> Self {
+        self.form = Form::Viewer;
         self
     }
 }
@@ -190,8 +236,9 @@ impl RenderOnce for Empty {
         let c = &cx.theme().colors;
         let selector = self.selector.unwrap_or_else(|| format!("{}", self.id));
         let words_selector = format!("{selector}-words");
-        if self.dense {
-            return div()
+        let actions = self.actions;
+        match self.form {
+            Form::Dense => div()
                 .id(self.id)
                 .debug_selector(move || selector)
                 .w_full()
@@ -209,11 +256,29 @@ impl RenderOnce for Empty {
                         .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Small).text_color(c.text_muted).child(self.words))
                         .children(self.then.map(|then| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(then))),
                 )
-                .when(!self.actions.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap(space::S2).children(self.actions)))
-                .into_any_element();
-        }
-        if self.quiet {
-            return div()
+                .when(!actions.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap(space::S2).children(actions)))
+                .into_any_element(),
+            Form::Line => div()
+                .id(self.id)
+                .debug_selector(move || selector)
+                .w_full()
+                .pt(space::S4)
+                .flex()
+                .items_start()
+                .gap(space::S2)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(space::S0_5)
+                        .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Small).text_color(c.text_muted).child(self.words))
+                        .children(self.then.map(|then| div().text_ui(TypeSize::Small).text_color(c.text_faint).child(then))),
+                )
+                .when(!actions.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap(space::S2).children(actions)))
+                .into_any_element(),
+            Form::Quiet => div()
                 .id(self.id)
                 .debug_selector(move || selector)
                 .flex_1()
@@ -229,15 +294,13 @@ impl RenderOnce for Empty {
                 .text_center()
                 .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Small).medium().text_color(c.text_muted).child(self.words))
                 .children(self.then.map(|then| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(then)))
-                .when(!self.actions.is_empty(), |d| d.child(div().pt(space::S2).flex().flex_wrap().justify_center().gap(space::S2).children(self.actions)))
-                .into_any_element();
-        }
-        if self.whole {
-            return div()
+                .when(!actions.is_empty(), |d| d.child(div().pt(space::S2).flex().flex_wrap().justify_center().gap(space::S2).children(actions)))
+                .into_any_element(),
+            Form::Whole { fill } => div()
                 .id(self.id)
                 .debug_selector(move || selector)
                 .w_full()
-                .when(self.fill, |d| d.flex_1().h_full().min_h_0().justify_center())
+                .when(fill, |d| d.flex_1().h_full().min_h_0().justify_center())
                 .flex()
                 .flex_col()
                 .items_center()
@@ -248,11 +311,9 @@ impl RenderOnce for Empty {
                 .children(self.icon.map(|icon| div().mb(space::S1).flex().items_center().justify_center().size(px(48.)).rounded(radius::PILL).bg(c.sunken).child(Icon::new(icon).size(IconSize::Card).color(c.icon))))
                 .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Title).medium().text_color(c.text).child(self.words))
                 .children(self.then.map(|then| div().max_w(px(420.)).text_ui(TypeSize::Body).text_color(c.text_muted).child(then)))
-                .when(!self.actions.is_empty(), |d| d.child(div().pt(space::S2).flex().gap(space::S2).children(self.actions)))
-                .into_any_element();
-        }
-        if self.boxed {
-            return div()
+                .when(!actions.is_empty(), |d| d.child(div().pt(space::S2).flex().gap(space::S2).children(actions)))
+                .into_any_element(),
+            Form::Boxed => div()
                 .id(self.id)
                 .debug_selector(move || selector)
                 .w_full()
@@ -268,32 +329,83 @@ impl RenderOnce for Empty {
                 .border_color(c.border_strong)
                 .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Small).text_color(c.text_muted).child(self.words))
                 .children(self.then.map(|then| div().max_w(px(480.)).text_ui(TypeSize::Small).text_color(c.text_faint).child(then)))
-                .when(!self.actions.is_empty(), |d| d.child(div().pt(space::S2).flex().flex_wrap().justify_center().gap(space::S2).children(self.actions)))
-                .into_any_element();
-        }
-        let last = self.card.is_some_and(|(_, last)| last);
-        let inner = div()
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .py(space::S4)
-            .when(self.card.is_some() && !last, |d| d.border_b_1().border_color(c.border))
-            .children(self.icon.map(|icon| div().flex_none().w(px(28.)).flex().justify_center().child(Icon::new(icon).size(IconSize::Nav).color(c.text_muted))))
-            .child(
+                .when(!actions.is_empty(), |d| d.child(div().pt(space::S2).flex().flex_wrap().justify_center().gap(space::S2).children(actions)))
+                .into_any_element(),
+            Form::Tile => div()
+                .id(self.id)
+                .debug_selector(move || selector)
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(space::S1_5)
+                .p(space::S3)
+                .rounded(TILE_CORNERS)
+                .bg(c.sunken)
+                .text_center()
+                .children(self.icon.map(|icon| Icon::new(icon).size(IconSize::Card).color(c.text_faint)))
+                .child(div().debug_selector(move || words_selector).max_w_full().text_ui(TypeSize::Caption).text_color(c.text_muted).line_clamp(3).child(self.words))
+                .children(self.then.map(|then| div().max_w_full().text_ui(TypeSize::Caption).text_color(c.text_faint).line_clamp(2).child(then)))
+                .when(!actions.is_empty(), |d| d.child(div().flex().flex_wrap().justify_center().gap(space::S2).children(actions)))
+                .into_any_element(),
+            Form::Viewer => {
+                let v = &c.viewer;
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .id(self.id)
+                    .debug_selector(move || selector)
+                    .px(space::S5)
+                    .py(space::S4)
+                    .rounded(radius::CARD)
+                    .bg(v.pill)
+                    .border_1()
+                    .border_color(v.ink.opacity(0.14))
                     .flex()
                     .flex_col()
-                    .gap(space::S0_5)
-                    .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Body).text_color(c.text_muted).child(self.words))
-                    .children(self.then.map(|then| div().text_ui(TypeSize::Small).text_color(c.text_faint).child(then))),
-            )
-            .when(!self.actions.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap(space::S2).children(self.actions)));
-        let outer = match self.card {
-            Some((first, last)) => card_piece(first, last, cx).card_corners(first, last).px(space::S5),
-            None => div().w_full(),
-        };
-        outer.id(self.id).debug_selector(move || selector).child(inner).into_any_element()
+                    .items_center()
+                    .gap(space::S2)
+                    .text_center()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .children(self.icon.map(|icon| Icon::new(icon).size(IconSize::Card).color(v.text_muted)))
+                    .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Body).text_color(v.text).child(self.words))
+                    .children(self.then.map(|then| div().max_w(px(420.)).text_ui(TypeSize::Small).text_color(v.text_muted).child(then)))
+                    .when(!actions.is_empty(), |d| d.child(div().flex().gap(space::S2).children(actions)))
+                    .into_any_element()
+            }
+            Form::Row | Form::Card { .. } => {
+                let card = match self.form {
+                    Form::Card { first, last } => Some((first, last)),
+                    _ => None,
+                };
+                let last = card.is_some_and(|(_, last)| last);
+                let inner = div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S3)
+                    .py(space::S4)
+                    .when(card.is_some() && !last, |d| d.border_b_1().border_color(c.border))
+                    .children(self.icon.map(|icon| div().flex_none().w(px(28.)).flex().justify_center().child(Icon::new(icon).size(IconSize::Nav).color(c.text_muted))))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(space::S0_5)
+                            .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Body).text_color(c.text_muted).child(self.words))
+                            .children(self.then.map(|then| div().text_ui(TypeSize::Small).text_color(c.text_faint).child(then))),
+                    )
+                    .when(!actions.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap(space::S2).children(actions)));
+                let outer = match card {
+                    Some((first, last)) => card_piece(first, last, cx).card_corners(first, last).px(space::S5),
+                    None => div().w_full(),
+                };
+                outer.id(self.id).debug_selector(move || selector).child(inner).into_any_element()
+            }
+        }
     }
 }
+
+/// A tile's corners: a picture's own in a conversation, so the picture drawn in its place later
+/// sits exactly where the tile was.
+pub const TILE_CORNERS: gpui::Pixels = radius::NAV;
