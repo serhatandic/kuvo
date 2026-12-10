@@ -110,7 +110,8 @@ pub fn page(read: &Read) -> Value {
             let name = tree["projectName"].as_str().unwrap_or_default();
             let sessions = tree["sessions"].as_u64().unwrap_or_default();
             let mut value = json!({});
-            if let Some(record) = record(&tree["path"]) {
+            // (Matched by its path as text: one without a path matches no record.)
+            if let Some(record) = record(&json!(path)) {
                 value["record"] = record;
             }
             for key in ["uncommitted", "ahead"] {
