@@ -11,12 +11,8 @@
 
 use std::time::Duration;
 
-use gpui::{AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::FluentBuilder as _, px};
-use kuvo_ui::{
-    ActiveTheme as _, Button, ButtonSize, Icon, IconName, IconSize, StyledType as _, TypeSize,
-    small::spinner,
-    theme::{radius, space},
-};
+use gpui::{AnyElement, App, ClickEvent, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
+use kuvo_ui::{CouldntLoad, IconName};
 
 pub use kuvo_box::stale::{Line, Seen};
 
@@ -157,115 +153,42 @@ impl Fresh {
     }
 }
 
-/// The right end of the line: Try Again as a ghost button, Refreshing… with a small spinner while
-/// it's under way, and "Tried just now" before it after it failed again.
-fn retry(id: &str, line: &Line, retrying: bool, on_retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, cx: &App) -> Option<AnyElement> {
-    let c = &cx.theme().colors;
-    let label = line.retry.clone()?;
-    if retrying {
-        let words = line.retrying.clone().unwrap_or_default();
-        return Some(
-            div()
-                .debug_selector({ let id = format!("{id}-refreshing"); move || id })
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(space::S1)
-                .px(space::S2)
-                .h(px(24.))
-                .child(spinner(SharedString::from(format!("{id}-spinner")), IconSize::XSmall, c.text_muted))
-                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words))
-                .into_any_element(),
-        );
+/// The shared couldn't-load piece for `line`: its words, and the box's Try Again where it offers
+/// one (Refreshing… while it runs, "Tried just now" after it failed again).
+fn piece(id: &str, words: SharedString, line: &Line, retrying: bool, on_retry: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>) -> CouldntLoad {
+    let piece = CouldntLoad::new(SharedString::from(id.to_owned()), words);
+    match (line.retry.clone(), on_retry) {
+        (Some(label), Some(on_retry)) => piece
+            .on_retry(on_retry)
+            .retry_label(label)
+            .retrying(retrying)
+            .retrying_words(line.retrying.clone().unwrap_or_default())
+            .tried(line.tried.clone()),
+        _ => piece,
     }
-    let tried = line.tried.clone().map(|tried| div().debug_selector({ let id = format!("{id}-tried"); move || id }).text_ui(TypeSize::Small).text_color(c.text_faint).child(tried));
-    Some(
-        div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .children(tried)
-            .child(Button::new(SharedString::from(format!("{id}-retry")), label).ghost().size(ButtonSize::Small).on_click(on_retry))
-            .into_any_element(),
-    )
 }
 
 /// The slim bar under a single computer's page title (its Settings, its page): a muted surface,
 /// one small clock, the box's words, and Try Again at its end.
-pub fn bar(id: &str, line: &Line, retrying: bool, on_retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    let retry = retry(id, line, retrying, on_retry, cx);
-    div()
-        .debug_selector({ let id = id.to_owned(); move || id })
-        .w_full()
-        .min_h(px(36.))
-        .flex()
-        .items_center()
-        .gap(space::S2)
-        .pl(space::S3)
-        .pr(space::S1)
-        .py(space::S1)
-        .rounded(radius::NAV)
-        // (A quiet wash of the text's own color: a surface on every theme, never an alarm.)
-        .bg(c.text.opacity(0.05))
-        .child(Icon::new(IconName::Clock).size(IconSize::XSmall).color(c.icon))
-        .child(div().debug_selector({ let id = format!("{id}-words"); move || id }).flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).child(line.words.clone()))
-        .children(retry)
-        .into_any_element()
+pub fn bar(id: &str, line: &Line, retrying: bool, on_retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, _cx: &App) -> AnyElement {
+    piece(id, line.words.clone().into(), line, retrying, Some(on_retry)).bar().into_any_element()
 }
 
 /// The same line on one computer's section of a page with several (its row in a list, its part of
 /// a sheet): no surface of its own, so the computers that answer don't look stale beside it.
-pub fn note(id: &str, line: &Line, retrying: bool, on_retry: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>>, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    let retry = on_retry.and_then(|on_retry| retry(id, line, retrying, on_retry, cx));
-    div()
-        .debug_selector({ let id = id.to_owned(); move || id })
-        .w_full()
-        .flex()
-        .items_center()
-        .gap(space::S2)
-        .child(Icon::new(IconName::Clock).size(IconSize::XSmall).color(c.text_faint))
-        .child(div().debug_selector({ let id = format!("{id}-words"); move || id }).flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).child(line.words.clone()))
-        .children(retry)
-        .into_any_element()
+pub fn note(id: &str, line: &Line, retrying: bool, on_retry: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>>, _cx: &App) -> AnyElement {
+    piece(id, line.words.clone().into(), line, retrying, on_retry).note().into_any_element()
 }
 
 /// Nothing was read yet: a quiet empty state, centred, in the box's words, with Try Again (never a
 /// blank page).
-pub fn unreached(id: &str, line: &Line, retrying: bool, on_retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
+pub fn unreached(id: &str, line: &Line, retrying: bool, on_retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, _cx: &App) -> AnyElement {
     let title = line.title.clone().unwrap_or_else(|| line.words.clone());
-    let detail = line.detail.clone();
-    let button = line.retry.clone().map(|label| {
-        if retrying {
-            div()
-                .debug_selector({ let id = format!("{id}-refreshing"); move || id })
-                .flex()
-                .items_center()
-                .gap(space::S1)
-                .h(px(28.))
-                .child(spinner(SharedString::from(format!("{id}-spinner")), IconSize::XSmall, c.text_muted))
-                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(line.retrying.clone().unwrap_or_default()))
-                .into_any_element()
-        } else {
-            Button::new(SharedString::from(format!("{id}-retry")), label).size(ButtonSize::Small).on_click(on_retry).into_any_element()
-        }
-    });
     div()
-        .debug_selector({ let id = id.to_owned(); move || id })
         .h(px(560.))
         .flex()
-        .flex_col()
         .items_center()
-        .justify_center()
-        .gap(space::S3)
-        .child(div().flex().items_center().justify_center().size(px(48.)).rounded(radius::PILL).bg(c.sunken).child(Icon::new(IconName::Computer).size(IconSize::Card).color(c.icon)))
-        .child(div().debug_selector({ let id = format!("{id}-title"); move || id }).text_center().text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
-        .when_some(detail, |d, detail| d.child(div().max_w(px(420.)).text_center().text_ui(TypeSize::Body).text_color(c.text_muted).child(detail)))
-        .when_some(line.tried.clone().filter(|_| !retrying), |d, tried| d.child(div().debug_selector({ let id = format!("{id}-tried"); move || id }).text_ui(TypeSize::Small).text_color(c.text_faint).child(tried)))
-        .children(button.map(|button| div().pt(space::S1).child(button)))
+        .child(piece(id, title.into(), line, retrying, Some(on_retry)).icon(IconName::Computer).then(line.detail.clone().unwrap_or_default()).whole())
         .into_any_element()
 }
 

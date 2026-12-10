@@ -8,7 +8,9 @@
 //!   what says something can't be done from here, with what can be done instead; never a
 //!   disabled button alone. In a list it's a row of its own (in a card or not); a list with nothing
 //!   in it at all is a dashed box of its own ([`Empty::boxed`]); filling a view, it's centred
-//!   ([`Empty::whole`]).
+//!   ([`Empty::whole`]); filling a side panel, smaller, as its narrow room fits ([`Empty::in_panel`]).
+//!   In a dense list (the sidebar, a menu) it's one quiet line at the rows' size ([`Empty::dense`]).
+//!   A read that failed is [`crate::state::CouldntLoad`], drawn in these same forms.
 
 use gpui::{AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder as _, px};
 
@@ -100,6 +102,9 @@ pub struct Empty {
     then: Option<SharedString>,
     actions: Vec<AnyElement>,
     whole: bool,
+    panel: bool,
+    fill: bool,
+    dense: bool,
     boxed: bool,
     card: Option<(bool, bool)>,
 }
@@ -107,7 +112,7 @@ pub struct Empty {
 impl Empty {
     /// What's so ("No sessions older than 90 days.").
     pub fn new(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), selector: None, icon: None, words: words.into(), then: None, actions: Vec::new(), whole: false, boxed: false, card: None }
+        Self { id: id.into(), selector: None, icon: None, words: words.into(), then: None, actions: Vec::new(), whole: false, panel: false, fill: false, dense: false, boxed: false, card: None }
     }
 
     pub fn selector(mut self, selector: impl Into<String>) -> Self {
@@ -141,6 +146,29 @@ impl Empty {
         self
     }
 
+    /// Filling a side panel, centred: its words smaller and quieter, with no mark, as a narrow
+    /// room fits (a page's 24 px title would crowd it). Fills the panel's height.
+    pub fn in_panel(mut self) -> Self {
+        self.whole = true;
+        self.panel = true;
+        self.fill = true;
+        self
+    }
+
+    /// Filling a whole view, it takes the rest of its column's height, its words in the middle.
+    pub fn fill(mut self) -> Self {
+        self.whole = true;
+        self.fill = true;
+        self
+    }
+
+    /// In a dense list (the sidebar, a panel's list, a menu, a picker): one quiet line at its rows'
+    /// own size, rather than a card row's roomier one.
+    pub fn dense(mut self) -> Self {
+        self.dense = true;
+        self
+    }
+
     /// A list with nothing in it at all: a dashed box of its own, its words centred, its actions
     /// under them.
     pub fn boxed(mut self) -> Self {
@@ -160,15 +188,59 @@ impl RenderOnce for Empty {
         let c = &cx.theme().colors;
         let selector = self.selector.unwrap_or_else(|| format!("{}", self.id));
         let words_selector = format!("{selector}-words");
+        if self.dense {
+            return div()
+                .id(self.id)
+                .debug_selector(move || selector)
+                .w_full()
+                .px(space::S2)
+                .py(space::S1_5)
+                .flex()
+                .items_center()
+                .gap(space::S2)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Small).text_color(c.text_muted).child(self.words))
+                        .children(self.then.map(|then| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(then))),
+                )
+                .when(!self.actions.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap(space::S2).children(self.actions)))
+                .into_any_element();
+        }
+        if self.panel {
+            return div()
+                .id(self.id)
+                .debug_selector(move || selector)
+                .flex_1()
+                .h_full()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(space::S1)
+                .px(space::S5)
+                .text_center()
+                .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Small).medium().text_color(c.text_muted).child(self.words))
+                .children(self.then.map(|then| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(then)))
+                .when(!self.actions.is_empty(), |d| d.child(div().pt(space::S2).flex().flex_wrap().justify_center().gap(space::S2).children(self.actions)))
+                .into_any_element();
+        }
         if self.whole {
             return div()
                 .id(self.id)
                 .debug_selector(move || selector)
                 .w_full()
+                .when(self.fill, |d| d.flex_1().h_full().min_h_0().justify_center())
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(space::S2)
+                .px(space::S5)
                 .py(space::S8)
                 .text_center()
                 .children(self.icon.map(|icon| div().mb(space::S1).flex().items_center().justify_center().size(px(48.)).rounded(radius::PILL).bg(c.sunken).child(Icon::new(icon).size(IconSize::Card).color(c.icon))))

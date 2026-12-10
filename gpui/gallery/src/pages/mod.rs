@@ -9,6 +9,7 @@ mod menus;
 mod rows;
 mod selection;
 mod small;
+mod states;
 mod text_field;
 mod theme;
 
@@ -49,6 +50,7 @@ pub(crate) fn shot_height(block: Block) -> f32 {
         Block::Menus => 900.,
         Block::Rows => 760.,
         Block::SmallPieces => 900.,
+        Block::States => 2700.,
         Block::SidebarDrafts => 1000.,
     }
 }
@@ -71,6 +73,7 @@ pub(crate) fn render(
         Block::Menus => menus::page(&demos.menus, window, cx),
         Block::Rows => rows::page(window, cx),
         Block::SmallPieces => small::page(&demos.settings, window, cx),
+        Block::States => states::page(window, cx),
         Block::SidebarDrafts => demos.drafts.clone().into_any_element(),
     }
 }
@@ -105,6 +108,11 @@ pub(crate) fn prepare_shot(
         cx.update_window(window, |_, window, _| window.refresh())?;
         cx.run_until_parked();
         cx.update(|cx| scrolled.update(cx, |c, cx| c.add_exchange(cx)));
+    }
+    if block == Block::States {
+        // (The loading label shows only once a read has taken 200 ms.)
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        cx.update_window(window, |_, window, _| window.refresh())?;
     }
     if block == Block::Menus {
         let handle = cx.update(|cx| gallery.read(cx).expect("the gallery").demos().menus.model.clone());

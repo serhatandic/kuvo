@@ -34,6 +34,8 @@ pub enum Block {
     Menus,
     Rows,
     SmallPieces,
+    /// Loading, couldn't load, and nothing there.
+    States,
     /// Drafts of the two-level sidebar, for the user to pick from.
     SidebarDrafts,
 }
@@ -51,6 +53,7 @@ impl Block {
         Block::Menus,
         Block::Rows,
         Block::SmallPieces,
+        Block::States,
         Block::SidebarDrafts,
     ];
 
@@ -67,6 +70,7 @@ impl Block {
             Block::Menus => "Menus and popovers",
             Block::Rows => "Rows and lists",
             Block::SmallPieces => "Small pieces",
+            Block::States => "Data states",
             Block::SidebarDrafts => "Sidebar drafts",
         }
     }
@@ -85,6 +89,7 @@ impl Block {
             Block::Menus => "menus",
             Block::Rows => "rows",
             Block::SmallPieces => "small-pieces",
+            Block::States => "states",
             Block::SidebarDrafts => "sidebar",
         }
     }
@@ -102,6 +107,7 @@ impl Block {
             Block::Menus => IconName::More,
             Block::Rows => IconName::Sidebar,
             Block::SmallPieces => IconName::Sliders,
+            Block::States => IconName::Refresh,
             Block::SidebarDrafts => IconName::Sidebar,
         }
     }
@@ -341,6 +347,20 @@ pub(crate) fn section(label: &'static str, content: impl IntoElement, cx: &App) 
                 .child(content),
         )
         .into_any_element()
+}
+
+/// A card holding rows, divided by hairlines (the pages' and drafts' samples; the app draws its
+/// cards a row at a time, with `ListRow::in_card`).
+pub(crate) fn row_card(rows: impl IntoIterator<Item = AnyElement>, cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let mut card = div().flex().flex_col().rounded(radius::CARD).border_1().border_color(c.border).bg(c.surface).overflow_hidden();
+    for (ix, row) in rows.into_iter().enumerate() {
+        if ix > 0 {
+            card = card.child(div().h(px(1.)).mx(space::S4).bg(c.border));
+        }
+        card = card.child(row);
+    }
+    card
 }
 
 /// Gets a block's page into the state its shot shows (text typed, a menu open), offscreen.

@@ -210,7 +210,7 @@ impl SubagentsView {
             .px(space::S3)
             .pb(space::S3)
             .child(Self::heading("Active", active_count, cx))
-            .when(active.is_empty(), |d| d.child(div().px(space::S2).py(space::S1).text_ui(TypeSize::Small).text_color(c.text_faint).child("No subagents at work now.")))
+            .when(active.is_empty(), |d| d.child(kuvo_ui::Empty::new("subagents-none-active", "No subagents at work now.").dense()))
             .children(active)
             .when(done_count > 0, |d| d.child(div().mt(space::S3).child(Self::heading("Done", done_count, cx))).children(done))
             .into_any_element()
@@ -263,7 +263,7 @@ impl Render for SubagentsView {
         let body = match (&self.opened, &self.list) {
             (Some((session, transcript)), _) => self.detail(&session.clone(), &transcript.clone(), cx),
             (None, Load::Loading) => kuvo_ui::small::LoadingLabel::new("subagents-loading", "Reading…").fill().into_any_element(),
-            (None, Load::Failed(why)) => super::changes::empty("Couldn’t Read the Subagents", why.clone(), None, cx),
+            (None, Load::Failed(why)) => kuvo_ui::CouldntLoad::new("subagents-failed", "Couldn’t Read the Subagents").then(why.clone()).in_panel().into_any_element(),
             (None, Load::Ready(list)) => {
                 let list = list.clone();
                 self.listed(&list, cx)
@@ -371,8 +371,8 @@ impl Render for Transcript {
         let view = cx.entity();
         let body = match &self.read {
             Load::Loading => kuvo_ui::small::LoadingLabel::new("transcript-loading", "Reading…").fill().into_any_element(),
-            Load::Failed(why) => super::changes::empty("Couldn’t Read This Subagent", why.clone(), None, cx),
-            Load::Ready(()) if self.entries.is_empty() => super::changes::empty("Nothing Here Yet", "It hasn’t said anything yet.", None, cx),
+            Load::Failed(why) => kuvo_ui::CouldntLoad::new("subagent-failed", "Couldn’t Read This Subagent").then(why.clone()).in_panel().into_any_element(),
+            Load::Ready(()) if self.entries.is_empty() => kuvo_ui::Empty::new("transcript-empty", "Nothing Here Yet").then("It hasn’t said anything yet.").in_panel().into_any_element(),
             // (The latest rows; what came before is in its conversation, a click on Open away.)
             Load::Ready(()) => {
                 let start = self.entries.len().saturating_sub(ROWS_MOST);

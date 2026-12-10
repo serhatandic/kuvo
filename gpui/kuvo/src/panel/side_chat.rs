@@ -259,12 +259,7 @@ impl Render for SideChatView {
                     .size_full()
                     .flex()
                     .flex_col()
-                    .child(div().flex_1().min_h_0().child(super::changes::empty(
-                        "Ask on the Side".to_owned(),
-                        "A chat of its own beside this conversation. It reads the conversation as it is now, and the conversation carries on as it was.".to_owned(),
-                        None,
-                        cx,
-                    )))
+                    .child(div().flex_1().min_h_0().child(kuvo_ui::Empty::new("side-chat-intro", "Ask on the Side").then("A chat of its own beside this conversation. It reads the conversation as it is now, and the conversation carries on as it was.").in_panel()))
                     .child(div().debug_selector(|| "side-chat-composer".into()).flex_none().px(space::S4).pb(space::S5).child(crate::composer::dock::with_row(composer.clone(), row)))
                     .into_any_element()
             }

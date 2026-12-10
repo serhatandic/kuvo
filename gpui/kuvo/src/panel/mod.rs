@@ -1243,7 +1243,7 @@ impl SidePanel {
             (Kind::New, _) => new_tab::render(self, conversation.client.as_ref().unwrap_or(&self.client), conversation.place.as_ref(), window, cx),
             (Kind::Files, _) => match (&conversation.place, &conversation.files) {
                 (Some(_), Some(files)) => files.clone().into_any_element(),
-                _ => no_folder(cx),
+                _ => no_folder(),
             },
             (_, Some(View::File(view))) => view.clone().into_any_element(),
             (_, Some(View::Process(view))) => view.clone().into_any_element(),
@@ -1251,7 +1251,7 @@ impl SidePanel {
             (_, Some(View::SideChat(view))) => view.clone().into_any_element(),
             (_, Some(View::Terminal(view))) => div().size_full().pl(space::S3).pt(space::S2).child(view.clone()).into_any_element(),
             (_, Some(View::Browser(view))) => view.clone().into_any_element(),
-            (Kind::Changes | Kind::Branches, _) if conversation.place.is_none() => no_folder(cx),
+            (Kind::Changes | Kind::Branches, _) if conversation.place.is_none() => no_folder(),
             (_, Some(View::Changes(view))) => view.clone().into_any_element(),
             (_, Some(View::Branches(view))) => view.clone().into_any_element(),
             _ => new_tab::render(self, conversation.client.as_ref().unwrap_or(&self.client), conversation.place.as_ref(), window, cx),
@@ -1260,8 +1260,8 @@ impl SidePanel {
 }
 
 /// A conversation with no folder, on a tab that shows one's (nothing reaches it there today).
-fn no_folder(cx: &App) -> AnyElement {
-    changes::empty("No Folder Here", "This conversation doesn’t work in a folder, so it has no files or changes to show.", None, cx)
+fn no_folder() -> AnyElement {
+    kuvo_ui::Empty::new("panel-no-folder", "No Folder Here").then("This conversation doesn’t work in a folder, so it has no files or changes to show.").in_panel().into_any_element()
 }
 
 impl Focusable for SidePanel {

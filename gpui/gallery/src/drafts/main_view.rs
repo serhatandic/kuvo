@@ -5,10 +5,12 @@
 use gpui::{AnyElement, App, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{
     ActiveTheme, Button, Icon, IconName, IconSize, StyledType, TypeSize,
-    row::{ListRow, row_card},
+    row::ListRow,
     small::spinner,
     theme::{radius, space},
 };
+
+use crate::row_card;
 
 use super::{
     Area, Ctx, Scene,
@@ -366,8 +368,8 @@ fn bot_page(cx: &App) -> AnyElement {
             label("Now", cx),
             row_card(
                 [
-                    ListRow::new("b1", "Fix the sign-up form wiping on a taken email").detail("Website · started 2m ago").trailing(working("bs1")).into_any_element(),
-                    ListRow::new("b2", "Move the blog to the new CMS").detail("Website · waiting on you since yesterday").trailing(kuvo_ui::small::status_dot(c.accent)).into_any_element(),
+                    ListRow::new("b1", "Fix the sign-up form wiping on a taken email").description("Website · started 2m ago").end_slot(working("bs1")).into_any_element(),
+                    ListRow::new("b2", "Move the blog to the new CMS").description("Website · waiting on you since yesterday").end_slot(kuvo_ui::small::status_dot(c.accent)).into_any_element(),
                 ],
                 cx,
             )
@@ -375,8 +377,8 @@ fn bot_page(cx: &App) -> AnyElement {
             label("Earlier", cx),
             row_card(
                 [
-                    ListRow::new("b3", "Dark mode for the settings page").detail("Website · finished 2h ago").into_any_element(),
-                    ListRow::new("b4", "Weekly check of broken links").detail("Website · finished Mon").into_any_element(),
+                    ListRow::new("b3", "Dark mode for the settings page").description("Website · finished 2h ago").into_any_element(),
+                    ListRow::new("b4", "Weekly check of broken links").description("Website · finished Mon").into_any_element(),
                 ],
                 cx,
             )
@@ -390,10 +392,10 @@ fn queue_page(cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
     let rows = NEXT_ITEMS.iter().enumerate().map(|(ix, item)| {
         let mut row = ListRow::new(SharedString::from(format!("item-{ix}")), item.title)
-            .detail(item.owner)
-            .leading(div().w(px(36.)).text_mono(TypeSize::Small).text_color(c.text_faint).child(format!("#{}", item.number)));
+            .description(item.owner)
+            .start_slot(div().w(px(36.)).text_mono(TypeSize::Small).text_color(c.text_faint).child(format!("#{}", item.number)));
         if item.working {
-            row = row.trailing(spinner(SharedString::from(format!("item-spin-{ix}")), IconSize::Nav, c.text_muted));
+            row = row.end_slot(spinner(SharedString::from(format!("item-spin-{ix}")), IconSize::Nav, c.text_muted));
         }
         row.into_any_element()
     });
@@ -411,7 +413,7 @@ fn computer_page(cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
     let computer = &COMPUTERS[1];
     let fact = |id: &'static str, title: &'static str, detail: &'static str, icon: IconName| {
-        ListRow::new(id, title).detail(detail).icon(icon, cx).into_any_element()
+        ListRow::new(id, title).description(detail).start_slot(kuvo_ui::Icon::new(icon)).into_any_element()
     };
     page(
         computer.name,

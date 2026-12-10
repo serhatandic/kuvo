@@ -12,7 +12,6 @@ use kuvo_box::BoxClient;
 use kuvo_box::git::{Branches, PullRequest, PullRequestDraft};
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextField, TextFieldEvent, TypeSize, theme::{radius, space}};
 
-use super::changes::empty;
 use super::{Load, Place, run};
 
 /// What the last thing done said.
@@ -475,13 +474,8 @@ impl Render for BranchesView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content: AnyElement = match &self.branches {
             Load::Loading => kuvo_ui::small::LoadingLabel::new("branches-loading", "Reading branches…").fill().into_any_element(),
-            Load::Failed(why) => empty(
-                "Couldn’t Read the Branches",
-                why.clone(),
-                Some(Button::new("branches-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.read_again(cx))).into_any_element()),
-                cx,
-            ),
-            Load::Ready(branches) if !branches.repository => empty("Not a Git Repository", "This folder isn’t in one, so it has no branches.", None, cx),
+            Load::Failed(why) => kuvo_ui::CouldntLoad::new("branches-failed", "Couldn’t Read the Branches").then(why.clone()).on_retry(cx.listener(|this, _, _, cx| this.read_again(cx))).in_panel().into_any_element(),
+            Load::Ready(branches) if !branches.repository => kuvo_ui::Empty::new("branches-no-repository", "Not a Git Repository").then("This folder isn’t in one, so it has no branches.").in_panel().into_any_element(),
             Load::Ready(branches) => {
                 let branches = branches.clone();
                 let current = self.current(&branches, cx);

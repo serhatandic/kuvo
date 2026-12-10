@@ -1,13 +1,13 @@
 use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, px};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize,
-    row::{ListRow, NavRow, RowState, SectionHeader, row_card},
+    row::{ListRow, NavRow, RowState, SectionHeader},
     small::{Avatar, Chip, ChipTone, count_badge, spinner, status_dot},
     theme::{radius, space},
     IconSize,
 };
 
-use crate::{Gallery, page as frame, section};
+use crate::{row_card, Gallery, page as frame, section};
 
 pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
     frame(
@@ -91,26 +91,26 @@ fn accounts(cx: &App) -> impl IntoElement {
     div().flex().flex_col().flex_1().gap(space::S2).child(row_card(
         [
             ListRow::new("a-claude", "Claude Code")
-                .icon(IconName::Sparkle, cx)
+                .start_slot(kuvo_ui::Icon::new(IconName::Sparkle))
                 .title_extra(Chip::new("det-1", "Detected").dot().tone(ChipTone::Success))
-                .detail("Max plan, signed in on this Mac")
-                .trailing(connect("a-c1"))
+                .description("Max plan, signed in on this Mac")
+                .end_slot(connect("a-c1"))
                 .into_any_element(),
             ListRow::new("a-codex", "Codex")
-                .icon(IconName::Terminal, cx)
-                .detail("Signed in on this Mac")
-                .trailing(Chip::new("conn", "Connected").tone(ChipTone::Success))
+                .start_slot(kuvo_ui::Icon::new(IconName::Terminal))
+                .description("Signed in on this Mac")
+                .end_slot(Chip::new("conn", "Connected").tone(ChipTone::Success))
                 .shown(RowState::Hovered)
                 .into_any_element(),
             ListRow::new("a-copilot", "GitHub Copilot")
-                .icon(IconName::Branch, cx)
-                .detail("Copilot Pro or Business")
-                .trailing(connect("a-c3"))
+                .start_slot(kuvo_ui::Icon::new(IconName::Branch))
+                .description("Copilot Pro or Business")
+                .end_slot(connect("a-c3"))
                 .into_any_element(),
             ListRow::new("a-sleep", "Keep working when this Mac sleeps")
-                .icon(IconName::Computer, cx)
-                .detail("A session can move to another of your computers")
-                .trailing(value("On"))
+                .start_slot(kuvo_ui::Icon::new(IconName::Computer))
+                .description("A session can move to another of your computers")
+                .end_slot(value("On"))
                 .on_click(|_, _, _| {})
                 .into_any_element(),
         ],

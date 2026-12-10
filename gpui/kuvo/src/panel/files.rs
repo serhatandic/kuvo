@@ -17,7 +17,6 @@ use kuvo_ui::code_block::CodeBlock;
 use kuvo_ui::text_field::TextFieldEvent;
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextField, TypeSize, theme::{APCA_FAINT, ensure_minimum_contrast, radius, space}};
 
-use super::changes::empty;
 use super::{Load, Place, run};
 
 /// The most lines a file shows: past it, the rest is counted.
@@ -534,12 +533,11 @@ impl Render for FilesView {
         let content = match (self.found.clone(), self.folders.get(&top)) {
             (Some((query, found)), _) => self.found_list(&query, &found, cx),
             // The top folder unreadable: the whole room says so.
-            (None, Some(Read::Unreadable(Unreadable { message, reason }))) => empty(
-                "Couldn’t Read This Folder",
-                reason.clone().unwrap_or_else(|| message.clone()),
-                Some(Button::new("files-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.retry(&top, cx))).into_any_element()),
-                cx,
-            ),
+            (None, Some(Read::Unreadable(Unreadable { message, reason }))) => kuvo_ui::CouldntLoad::new("files-failed", "Couldn’t Read This Folder")
+                .then(reason.clone().unwrap_or_else(|| message.clone()))
+                .on_retry(cx.listener(move |this, _, _, cx| this.retry(&top, cx)))
+                .in_panel()
+                .into_any_element(),
             (None, _) => uniform_list("files-tree", self.rows.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
                 let rows = this.rows.clone();
                 range.filter_map(|ix| rows.get(ix)).map(|row| this.row(row, cx)).collect::<Vec<_>>()
