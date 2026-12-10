@@ -64,7 +64,7 @@ pub enum MenuItem {
     /// A group's heading: what the entries under it are ("Runs on").
     Header(SharedString),
     Separator,
-    /// What it lists is still on its way ("Loading…"): [`crate::LoadingLabel`], in a row.
+    /// What it lists is still on its way ("Loading…"): [`crate::LoadingLabel::dense`].
     Loading(SharedString),
     /// It has nothing to list, or why there's nothing to do here ("No other computers yet."):
     /// [`crate::Empty::dense`].
@@ -259,6 +259,12 @@ impl Menu {
         self
     }
 
+    /// What it lists couldn't be read, and why.
+    pub fn failed(mut self, words: impl Into<SharedString>) -> Self {
+        self.items.push(MenuItem::Failed(words.into()));
+        self
+    }
+
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = width;
         self
@@ -414,7 +420,7 @@ impl Render for Menu {
         let rows = self.items.iter().enumerate().map(|(ix, item)| -> AnyElement {
             match item {
                 MenuItem::Separator => div().h(px(1.)).mx(space::S2).my(space::S1).bg(c.border_strong).into_any_element(),
-                MenuItem::Loading(words) => crate::LoadingLabel::new(("menu-loading", ix), words.clone()).compact().into_any_element(),
+                MenuItem::Loading(words) => crate::LoadingLabel::new(("menu-loading", ix), words.clone()).dense().into_any_element(),
                 MenuItem::Empty(words) => crate::Empty::new(("menu-empty", ix), words.clone()).selector(format!("menu-empty-{words}")).dense().into_any_element(),
                 MenuItem::Failed(words) => crate::CouldntLoad::new(("menu-failed", ix), words.clone()).selector(format!("menu-failed-{words}")).dense().into_any_element(),
                 MenuItem::Header(label) => div()

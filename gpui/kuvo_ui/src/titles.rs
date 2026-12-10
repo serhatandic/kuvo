@@ -3,8 +3,8 @@
 //! Title Case with no full stop, as every heading of Settings does ("Archived Sessions"). Every
 //! other form's words, and every `.then(…)`, are a sentence.
 //!
-//! The test reads every file of the app (`gpui/kuvo/src` and `gpui/kuvo_ui/src`) and checks each
-//! such title written there. Words the box sends (not written in the app) aren't seen here.
+//! The test reads every file of the app and its gallery (`gpui/kuvo/src`, `gpui/kuvo_ui/src` and
+//! `gpui/gallery/src`) and checks each such title written there. Words the box sends (not written in the app) aren't seen here.
 
 use std::path::{Path, PathBuf};
 
@@ -37,6 +37,10 @@ fn is_title(title: &str) -> Result<(), String> {
     for (ix, word) in words.iter().enumerate() {
         let bare = word.trim_matches(|c: char| !c.is_alphanumeric());
         let Some(first) = bare.chars().next() else { continue };
+        // (A name is kept as it's written: a computer's, "studio-mini".)
+        if bare.contains(|c: char| c == '-' || c.is_ascii_digit()) {
+            continue;
+        }
         let edge = ix == 0 || ix + 1 == words.len();
         let small = SMALL.contains(&bare.to_lowercase().as_str());
         if first.is_lowercase() && (edge || !small) {
@@ -139,7 +143,7 @@ fn scan_source(source: &str) -> Vec<String> {
 fn data_state_titles_take_title_case() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut paths = Vec::new();
-    for dir in ["kuvo/src", "kuvo_ui/src"] {
+    for dir in ["kuvo/src", "kuvo_ui/src", "gallery/src"] {
         files(&root.join(dir), &mut paths);
     }
     paths.sort();
@@ -157,7 +161,7 @@ fn data_state_titles_take_title_case() {
 
 #[test]
 fn the_rule_reads_titles_and_finds_them_in_source() {
-    for good in ["Nothing in the Library Yet", "Couldn’t Read the Branches", "No Changes", "Nothing Matches “{words}”", "Not a Git Repository", "Couldn’t Load the Library", "Too Big to Show Here"] {
+    for good in ["Nothing in the Library Yet", "Couldn’t Read the Branches", "No Changes", "Nothing Matches “{words}”", "Not a Git Repository", "Couldn’t Load the Library", "Too Big to Show Here", "Can’t Reach studio-mini"] {
         assert_eq!(is_title(good), Ok(()), "{good}");
     }
     for bad in ["Nothing in the Library yet", "Nothing here yet", "Couldn’t Read The Branches", "No Changes.", "plans couldn’t be read"] {

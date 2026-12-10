@@ -55,6 +55,8 @@ enum Form {
     Tile,
     /// Over a picture opened in the viewer, as [`Empty::viewer`].
     Viewer,
+    /// One line in a row of a list whose rows are all one height, as [`Empty::in_row`].
+    InRow,
 }
 
 /// What couldn't be read, why, and Try Again.
@@ -67,6 +69,7 @@ pub struct CouldntLoad {
     then: Option<SharedString>,
     form: Form,
     retry: Option<Retry>,
+    actions: Vec<AnyElement>,
 }
 
 struct Retry {
@@ -80,7 +83,7 @@ struct Retry {
 impl CouldntLoad {
     /// What couldn't be read ("Couldn’t load the Library.").
     pub fn new(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), selector: None, icon: None, words: words.into(), then: None, form: Form::Row, retry: None }
+        Self { id: id.into(), selector: None, icon: None, words: words.into(), then: None, form: Form::Row, retry: None, actions: Vec::new() }
     }
 
     pub fn selector(mut self, selector: impl Into<String>) -> Self {
@@ -108,6 +111,12 @@ impl CouldntLoad {
     /// the words say what to do).
     pub fn on_retry(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.retry = Some(Retry { label: "Try Again".into(), on_click: Box::new(handler), busy: false, busy_words: "Trying again…".into(), tried: None });
+        self
+    }
+
+    /// Something else that can be done (Open in Finder), after Try Again.
+    pub fn action(mut self, element: impl IntoElement) -> Self {
+        self.actions.push(element.into_any_element());
         self
     }
 
@@ -204,6 +213,12 @@ impl CouldntLoad {
         self
     }
 
+    /// One line in a row of a list whose rows are all one height, as [`Empty::in_row`].
+    pub fn in_row(mut self) -> Self {
+        self.form = Form::InRow;
+        self
+    }
+
     /// Over a picture opened in the viewer, as [`Empty::viewer`].
     pub fn viewer(mut self) -> Self {
         self.form = Form::Viewer;
@@ -275,6 +290,7 @@ impl RenderOnce for CouldntLoad {
                         .children(self.then.map(|then| div().text_ui(TypeSize::Small).text_color(c.text_faint).child(then))),
                 )
                 .children(retry)
+                .children(self.actions)
                 .into_any_element();
         }
         let stacked = matches!(self.form, Form::Whole { .. } | Form::Boxed | Form::Quiet | Form::Tile | Form::Viewer);
@@ -288,6 +304,9 @@ impl RenderOnce for CouldntLoad {
         if let Some(r) = self.retry {
             empty = empty.action(retry(&selector, r, stacked, cx));
         }
+        for action in self.actions {
+            empty = empty.action(action);
+        }
         match self.form {
             Form::Card { first, last } => empty.in_card(first, last),
             Form::Boxed => empty.boxed(),
@@ -298,6 +317,7 @@ impl RenderOnce for CouldntLoad {
             Form::Line => empty.line(),
             Form::Tile => empty.tile(),
             Form::Viewer => empty.viewer(),
+            Form::InRow => empty.in_row(),
             Form::Row | Form::Bar | Form::Note => empty,
         }
         .into_any_element()

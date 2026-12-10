@@ -17,6 +17,9 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
             section("Couldn’t load: a list with nothing read, and a whole view", failed_whole(cx), cx),
             section("Nothing there: a row, a card’s row, a dashed box, a whole view", empty(cx), cx),
             section("Quiet, filling a side panel or a new conversation; dense, in the sidebar", quiet(cx), cx),
+            section("A line on a page, under what it’s about", lines(cx), cx),
+            section("In a picture’s or a file’s place", tiles(cx), cx),
+            section("Over a picture in the viewer, dark in every theme", viewer(cx), cx),
         ],
         cx,
     )
@@ -82,7 +85,7 @@ fn failed_whole(cx: &App) -> impl IntoElement {
             ("A list with nothing read", CouldntLoad::new("g-failed-boxed", "Couldn’t load your skills.").then("Check that studio-mini is on and connected.").on_retry(noop).boxed().into_any_element()),
             (
                 "Filling a view",
-                CouldntLoad::new("g-failed-whole", "Can’t reach studio-mini")
+                CouldntLoad::new("g-failed-whole", "Can’t Reach studio-mini")
                     .icon(IconName::Computer)
                     .then("Make sure it’s on and connected, then Try Again.")
                     .on_retry(noop)
@@ -90,7 +93,7 @@ fn failed_whole(cx: &App) -> impl IntoElement {
                     .whole()
                     .into_any_element(),
             ),
-            ("Filling a view, while it runs", CouldntLoad::new("g-failed-whole-busy", "Can’t reach studio-mini").icon(IconName::Computer).then("Make sure it’s on and connected, then Try Again.").on_retry(noop).retrying(true).whole().into_any_element()),
+            ("Filling a view, while it runs", CouldntLoad::new("g-failed-whole-busy", "Can’t Reach studio-mini").icon(IconName::Computer).then("Make sure it’s on and connected, then Try Again.").on_retry(noop).retrying(true).whole().into_any_element()),
         ],
     )
 }
@@ -106,7 +109,7 @@ fn empty(cx: &App) -> impl IntoElement {
                 div().flex().flex_col().child(ListHeader::new("g-empty-header", "Saved sign-ins")).child(Empty::new("g-empty-card", "No sign-ins saved yet.").then("Kuvo saves one when an agent signs in.").in_card(true, true)).into_any_element(),
             ),
             ("A list with nothing in it", Empty::new("g-empty-boxed", "No skills yet.").then("Skills teach your agents how to do one thing well.").action(add()).boxed().into_any_element()),
-            ("Filling a view", Empty::new("g-empty-whole", "No bots yet").icon(IconName::Bot).then("A bot leads work and hands it to sessions.").action(Button::new("g-empty-new-bot", "New Bot").size(ButtonSize::Small).primary()).whole().into_any_element()),
+            ("Filling a view", Empty::new("g-empty-whole", "No Bots Yet").icon(IconName::Bot).then("A bot leads work and hands it to sessions.").action(Button::new("g-empty-new-bot", "New Bot").size(ButtonSize::Small).primary()).whole().into_any_element()),
         ],
     )
 }
@@ -126,11 +129,45 @@ fn quiet(cx: &App) -> impl IntoElement {
                     .w(gpui::px(260.))
                     .flex()
                     .flex_col()
-                    .child(Empty::new("g-dense-empty", "No sessions yet").dense())
-                    .child(CouldntLoad::new("g-dense-failed", "Bots couldn’t be read").then("studio-mini didn’t answer.").dense())
+                    .child(LoadingLabel::new("g-dense-loading", "Loading sessions…").dense())
+                    .child(Empty::new("g-dense-empty", "No sessions yet.").dense())
+                    .child(CouldntLoad::new("g-dense-failed", "Bots couldn’t be read.").then("studio-mini didn’t answer.").dense())
                     .child(CouldntLoad::new("g-dense-retry", "Couldn’t search").on_retry(noop).dense())
                     .into_any_element(),
             ),
         ],
     )
+}
+
+fn lines(cx: &App) -> impl IntoElement {
+    column(
+        cx,
+        [
+            ("Nothing there", Empty::new("g-line-empty", "It hasn’t started a session yet.").line().into_any_element()),
+            ("Couldn’t load", CouldntLoad::new("g-line-failed", "Couldn’t load its sessions. Reopen this page to try again.").line().into_any_element()),
+        ],
+    )
+}
+
+fn tiles(cx: &App) -> impl IntoElement {
+    let noop = |_: &gpui::ClickEvent, _: &mut Window, _: &mut App| {};
+    let tile = |piece: AnyElement| div().w(gpui::px(240.)).h(gpui::px(140.)).child(piece).into_any_element();
+    div()
+        .flex()
+        .gap(space::S4)
+        .child(div().flex().flex_col().gap(space::S2).child(label("Being read", cx)).child(tile(LoadingLabel::new("g-tile-loading", "screenshot.png").tile().into_any_element())))
+        .child(div().flex().flex_col().gap(space::S2).child(label("Not there any more", cx)).child(tile(Empty::new("g-tile-missing", "screenshot.png\nIt isn’t there any more.").icon(IconName::Image).tile().into_any_element())))
+        .child(div().flex().flex_col().gap(space::S2).child(label("Couldn’t load, with Try Again", cx)).child(tile(CouldntLoad::new("g-tile-failed", "screenshot.png\nCouldn’t load this image.").icon(IconName::Image).on_retry(noop).tile().into_any_element())))
+}
+
+fn viewer(cx: &App) -> impl IntoElement {
+    let noop = |_: &gpui::ClickEvent, _: &mut Window, _: &mut App| {};
+    let v = &cx.theme().colors.viewer;
+    let stage = |piece: AnyElement| div().w(gpui::px(260.)).h(gpui::px(180.)).rounded(kuvo_ui::theme::radius::CARD).bg(v.scrim).flex().items_center().justify_center().child(piece).into_any_element();
+    div()
+        .flex()
+        .gap(space::S4)
+        .child(div().flex().flex_col().gap(space::S2).child(label("Being read", cx)).child(stage(LoadingLabel::new("g-viewer-loading", "Loading image…").viewer().into_any_element())))
+        .child(div().flex().flex_col().gap(space::S2).child(label("Not there any more", cx)).child(stage(Empty::new("g-viewer-missing", "That file isn’t there any more.").icon(IconName::Image).viewer().into_any_element())))
+        .child(div().flex().flex_col().gap(space::S2).child(label("Couldn’t load, with Try Again", cx)).child(stage(CouldntLoad::new("g-viewer-failed", "Couldn’t load this image.").icon(IconName::Image).on_retry(noop).viewer().into_any_element())))
 }

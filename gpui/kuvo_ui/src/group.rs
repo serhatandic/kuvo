@@ -13,7 +13,8 @@
 //!   In a dense list (the sidebar, a menu) it's one quiet line at the rows' size ([`Empty::dense`]).
 //!   On a page, under what it's about, it's a quiet line ([`Empty::line`]); in a picture's or a
 //!   file's place, a sunken tile ([`Empty::tile`]); over a picture in the viewer, whose chrome is
-//!   dark in every theme, a dark box ([`Empty::viewer`]).
+//!   dark in every theme, a dark box ([`Empty::viewer`]); in a list whose rows are all one height
+//!   (a file tree), one line cut off at the row's height ([`Empty::in_row`]).
 //!   A read that failed is [`crate::state::CouldntLoad`], drawn in these same forms.
 
 use gpui::{AnyElement, App, ElementId, InteractiveElement, IntoElement, StatefulInteractiveElement as _, ParentElement, RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder as _, px};
@@ -117,6 +118,8 @@ enum Form {
     Tile,
     /// Over a picture opened in the viewer: a dark box of its own.
     Viewer,
+    /// One line in a row of a list whose rows are all one height (a file tree).
+    InRow,
 }
 
 /// What's there when there's nothing, or when it can't be done from here.
@@ -222,6 +225,14 @@ impl Empty {
         self
     }
 
+    /// One line in a row of a list whose rows are all one height (a file tree): its mark, its
+    /// words cut off at the end rather than wrapped, its actions at the end, at the row's own
+    /// height (it fills it). Its padding is the row's (the tree's indent), so it's the caller's.
+    pub fn in_row(mut self) -> Self {
+        self.form = Form::InRow;
+        self
+    }
+
     /// Over a picture opened in the viewer, whose chrome stays dark in every theme: a dark box of
     /// its own, hugging its mark, words and actions. A click on it stays on it (it doesn't close
     /// the viewer).
@@ -257,6 +268,19 @@ impl RenderOnce for Empty {
                         .children(self.then.map(|then| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(then))),
                 )
                 .when(!actions.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap(space::S2).children(actions)))
+                .into_any_element(),
+            Form::InRow => div()
+                .id(self.id)
+                .debug_selector(move || selector)
+                .w_full()
+                .h_full()
+                .flex()
+                .items_center()
+                .gap(space::S1_5)
+                .text_ui(TypeSize::Caption)
+                .children(self.icon.map(|icon| Icon::new(icon).size(IconSize::Nav).color(c.text_faint)))
+                .child(div().debug_selector(move || words_selector).flex_1().min_w_0().truncate().text_color(c.text_muted).child(self.words))
+                .when(!actions.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap(space::S1).children(actions)))
                 .into_any_element(),
             Form::Line => div()
                 .id(self.id)

@@ -636,18 +636,23 @@ pub struct LoadingLabel {
     words: SharedString,
     fill: bool,
     compact: bool,
+    dense: bool,
     form: LoadingForm,
 }
 
 impl LoadingLabel {
     pub fn new(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), words: words.into(), fill: false, compact: false, form: LoadingForm::Region }
+        Self { id: id.into(), words: words.into(), fill: false, compact: false, dense: false, form: LoadingForm::Region }
     }
     /// Occupy the remaining space of a column.
     pub fn fill(mut self) -> Self { self.fill = true; self }
 
     /// A quiet placeholder inside one list row.
     pub fn compact(mut self) -> Self { self.compact = true; self }
+
+    /// One quiet line in a dense list (the sidebar, a menu), at its start, where
+    /// [`crate::Empty::dense`]'s words sit.
+    pub fn dense(mut self) -> Self { self.dense = true; self }
 
     /// In a picture's or a file's place, filling the room kept for it: the tile, a spinner and
     /// its words (the picture's name).
@@ -695,7 +700,9 @@ impl RenderOnce for LoadingLabel {
         let started = *window.use_keyed_state((self.id.clone(), "started"), cx, |_, _| std::time::Instant::now()).read(cx);
         let color = cx.theme().colors.text_muted;
         let reduce_motion = cx.reduce_motion();
-        div().debug_selector(move || selector).w_full().min_h(px(if self.compact { 24. } else { 160. })).flex().items_center().justify_center()
+        div().debug_selector(move || selector).w_full().flex().items_center()
+            .when(self.dense, |d| d.px(space::S2).py(space::S1_5))
+            .when(!self.dense, |d| d.min_h(px(if self.compact { 24. } else { 160. })).justify_center())
             .when(self.fill, |d| d.flex_1().h_full().min_h_0())
             .text_ui(TypeSize::Small).text_color(color).child(self.words)
             .with_animation(self.id, crate::motion::pulse_animation(), move |label, delta| {
