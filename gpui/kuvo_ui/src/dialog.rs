@@ -265,7 +265,8 @@ impl RenderOnce for Modal {
                             .border_t_1()
                             .border_color(c.border)
                             .children(self.footer_top)
-                            .child(div().flex().items_center().gap(space::S2).children(self.footer_start).child(div().flex_1()).children(self.footer)),
+                            // (Its start takes the room its buttons leave; they keep theirs.)
+                            .child(div().flex().items_center().gap(space::S2).child(div().flex().flex_1().min_w_0().items_center().children(self.footer_start)).child(div().flex().flex_none().items_center().gap(space::S2).children(self.footer))),
                     )
                 });
         }

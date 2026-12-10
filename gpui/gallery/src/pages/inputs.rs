@@ -1,0 +1,291 @@
+//! What people type in and pick with: the text input's frame, the search field, the segmented
+//! control, option cards, the searchable picker list and the modal with bars, each in every state.
+
+use gpui::{AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Styled, Window, div, px};
+use kuvo_ui::{
+    ActiveTheme, Button, ButtonSize, IconName, Modal, ModalWidth, OptionCard, OptionMark, PickerItem, PickerList, SearchField, Segment,
+    Segmented, StyledType, TextField, TextInput, TypeSize, option_list,
+    theme::space,
+};
+
+use crate::{Gallery, page as frame, section};
+
+/// The fields on the page, kept between frames so they can be typed in.
+pub struct Fields {
+    pub empty: Entity<TextField>,
+    pub typed: Entity<TextField>,
+    pub focused: Entity<TextField>,
+    pub off: Entity<TextField>,
+    pub read_only: Entity<TextField>,
+    pub error: Entity<TextField>,
+    pub multi: Entity<TextField>,
+    pub unit: Entity<TextField>,
+    pub key: Entity<TextField>,
+    pub search_empty: Entity<TextField>,
+    pub search_typed: Entity<TextField>,
+    pub search_filled: Entity<TextField>,
+    pub search_bare: Entity<TextField>,
+    pub search_dense: Entity<TextField>,
+    pub picker: Entity<TextField>,
+    pub modal_name: Entity<TextField>,
+}
+
+fn field(cx: &mut Context<Gallery>, placeholder: &'static str, text: &'static str, set: impl FnOnce(&mut TextField, &mut Context<TextField>) + 'static) -> Entity<TextField> {
+    cx.new(move |cx| {
+        let mut f = TextField::new(cx).in_frame().placeholder(placeholder);
+        if !text.is_empty() {
+            f.set_text(text, cx);
+        }
+        set(&mut f, cx);
+        f
+    })
+}
+
+impl Fields {
+    pub fn new(cx: &mut Context<Gallery>) -> Self {
+        Self {
+            empty: field(cx, "Project name", "", |_, _| {}),
+            typed: field(cx, "Project name", "Studio", |_, _| {}),
+            focused: field(cx, "Project name", "Research", |_, _| {}),
+            off: field(cx, "Folder", "~/Projects/kuvo", |f, cx| f.set_disabled(true, cx)),
+            read_only: field(cx, "Address", "https://kuvo.run/hooks/7f3a", |f, cx| f.set_read_only(true, cx)),
+            error: field(cx, "you@example.com", "sam@example", |f, cx| f.set_error(Some("Add the part after the @, like example.com".into()), cx)),
+            multi: cx.new(|cx| {
+                let mut f = TextField::new(cx).in_frame().multi_line(2, 6).submits_on_enter(false).placeholder("What to do, when to do it, and what to report");
+                f.set_text("Read the morning's issues and draft a summary for the team at 8:00.", cx);
+                f
+            }),
+            unit: field(cx, "", "30", |_, _| {}),
+            key: cx.new(|cx| {
+                let mut f = TextField::new(cx).in_frame().mono().masked().placeholder("Paste the key");
+                f.set_text("sk-live-1234567890", cx);
+                f
+            }),
+            search_empty: field(cx, "Search all settings…", "", |_, _| {}),
+            search_typed: field(cx, "Search all settings…", "theme", |_, _| {}),
+            search_filled: field(cx, "Search", "", |_, _| {}),
+            search_bare: field(cx, "Search models…", "opus", |_, _| {}),
+            search_dense: field(cx, "Filter files…", "", |_, _| {}),
+            picker: field(cx, "", "bu", |_, _| {}),
+            modal_name: field(cx, "Name", "Morning brief", |_, _| {}),
+        }
+    }
+}
+
+pub fn page(fields: &Fields, _window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
+    frame(
+        "Inputs",
+        "One frame for every text field, one search, one segmented control, one set of option cards, one picker list and one modal with bars.",
+        vec![
+            section("Text input: empty, typed, focused, off, read-only, and with an error", text_inputs(fields, cx), cx),
+            section("Text input: many lines, a unit, and a button inside", more_inputs(fields, cx), cx),
+            section("Search: framed (empty, typed with clear, searching), filled, bare (and accented), dense", searches(fields, cx), cx),
+            section("Segmented control: default, small, icons, counts, full width, one off, all off", segmented(cx), cx),
+            section("Option cards: a radio, picked, picked and destructive, off with why, checks, compact, and rows in a list", options(cx), cx),
+            section("Picker list: choices with a highlight, a heading, a check and numbers; nothing matching; reading; couldn’t read", pickers(fields, cx), cx),
+            section("Modal with bars: title bar with close, a body that scrolls, a footer bar", modal(fields, cx), cx),
+        ],
+        cx,
+    )
+}
+
+fn label(words: &'static str, cx: &App) -> impl IntoElement {
+    div().text_ui(TypeSize::Caption).text_color(cx.theme().colors.text_faint).child(words)
+}
+
+fn labelled(words: &'static str, piece: impl IntoElement, cx: &App) -> AnyElement {
+    div().flex().flex_col().flex_1().min_w_0().gap(space::S2).child(label(words, cx)).child(piece).into_any_element()
+}
+
+fn row(children: Vec<AnyElement>) -> AnyElement {
+    div().flex().items_start().gap(space::S5).children(children).into_any_element()
+}
+
+fn text_inputs(f: &Fields, cx: &App) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::S5)
+        .child(row(vec![
+            labelled("Empty: its placeholder", TextInput::new(&f.empty), cx),
+            labelled("Typed in", TextInput::new(&f.typed), cx),
+            labelled("Focused", TextInput::new(&f.focused), cx),
+        ]))
+        .child(row(vec![
+            labelled("Off", TextInput::new(&f.off), cx),
+            labelled("Read-only: selectable, not changed", TextInput::new(&f.read_only), cx),
+            labelled("An error, said under it", TextInput::new(&f.error), cx),
+        ]))
+}
+
+fn more_inputs(f: &Fields, cx: &App) -> impl IntoElement {
+    row(vec![
+        labelled("Many lines", TextInput::new(&f.multi).multi_line(2), cx),
+        labelled(
+            "A unit",
+            div().flex().child(TextInput::new(&f.unit).width(px(150.)).unit("seconds")),
+            cx,
+        ),
+        labelled(
+            "A button inside",
+            TextInput::new(&f.key).mono().trailing(Button::icon_only("in-key-eye", IconName::Eye, "Show").ghost().size(ButtonSize::Small)),
+            cx,
+        ),
+    ])
+}
+
+fn searches(f: &Fields, cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::S5)
+        .child(row(vec![
+            labelled("Framed, empty", SearchField::new("in-search-empty", &f.search_empty), cx),
+            labelled("Framed, typed: clear", SearchField::new("in-search-typed", &f.search_typed).on_clear(|_, _, _| {}), cx),
+            labelled("Framed, searching", SearchField::new("in-search-busy", &f.search_typed).busy(true), cx),
+        ]))
+        .child(row(vec![
+            labelled("Filled: atop a sidebar", SearchField::new("in-search-filled", &f.search_filled).filled(), cx),
+            labelled("Dense: a narrow panel", SearchField::new("in-search-dense", &f.search_dense).filled().dense(), cx),
+            labelled(
+                "Bare, accented: atop a popover",
+                div().rounded(kuvo_ui::theme::radius::NAV).bg(c.elevated).border_1().border_color(c.border).child(SearchField::new("in-search-bare", &f.search_bare).bare().accented(true)),
+                cx,
+            ),
+        ]))
+}
+
+fn segmented(cx: &App) -> impl IntoElement {
+    let words = |chosen: usize| ["Day", "Week", "Month"].into_iter().enumerate().map(move |(ix, w)| Segment::new(w).selected(ix == chosen).on_click(|_, _, _| {}));
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::S5)
+        .child(row(vec![
+            labelled("Default", Segmented::new("in-seg-default").segments(words(1)), cx),
+            labelled("Small", Segmented::new("in-seg-small").small().segments(words(0)), cx),
+            labelled(
+                "Icons only",
+                Segmented::new("in-seg-icons")
+                    .small()
+                    .segment(Segment::icon_only(IconName::Grid, "Grid").selected(true))
+                    .segment(Segment::icon_only(IconName::List, "List").on_click(|_, _, _| {})),
+                cx,
+            ),
+        ]))
+        .child(row(vec![
+            labelled(
+                "Counts, full width",
+                Segmented::new("in-seg-counts")
+                    .small()
+                    .full_width()
+                    .segment(Segment::new("Running").detail("3").selected(true))
+                    .segment(Segment::new("Waiting").detail("1").on_click(|_, _, _| {}))
+                    .segment(Segment::new("Finished").detail("12").on_click(|_, _, _| {})),
+                cx,
+            ),
+            labelled(
+                "One off",
+                Segmented::new("in-seg-one-off")
+                    .segment(Segment::new("Ask").selected(true))
+                    .segment(Segment::new("Auto").on_click(|_, _, _| {}))
+                    .segment(Segment::new("Full Access").disabled(true)),
+                cx,
+            ),
+            labelled("All off", Segmented::new("in-seg-off").disabled(true).segments(words(2)), cx),
+        ]))
+}
+
+fn options(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::S5)
+        .child(row(vec![
+            labelled("A radio", OptionCard::new("in-opt-1", "Unlink").description("Studio leaves your setup. Its sessions stay on it.").on_click(|_, _, _| {}), cx),
+            labelled("Picked", OptionCard::new("in-opt-2", "Keep my data").description("Kuvo goes; your sessions and bots stay.").title_end("1.2 GB").selected(true).on_click(|_, _, _| {}), cx),
+        ]))
+        .child(row(vec![
+            labelled("Picked, destructive", OptionCard::new("in-opt-3", "Unlink + wipe").description("Removes Studio now, then erases Kuvo there.").selected(true).danger(true).on_click(|_, _, _| {}), cx),
+            labelled(
+                "Off, with why",
+                OptionCard::new("in-opt-4", "Remove everything")
+                    .description("Kuvo and all its data.")
+                    .disabled(true)
+                    .below(div().text_ui(TypeSize::Small).text_color(c.warning).child("Finish the update first.")),
+                cx,
+            ),
+        ]))
+        .child(row(vec![
+            labelled(
+                "Checks, compact, side by side",
+                div()
+                    .flex()
+                    .gap(space::S3)
+                    .child(div().flex_1().child(OptionCard::new("in-opt-5", "Morning brief").mark(OptionMark::Check).compact().description("Mail at 8:00").selected(true).on_click(|_, _, _| {})))
+                    .child(div().flex_1().child(OptionCard::new("in-opt-6", "Repo watcher").mark(OptionMark::Check).compact().description("New issues").on_click(|_, _, _| {}))),
+                cx,
+            ),
+            labelled(
+                "Rows in a list",
+                option_list(cx)
+                    .child(OptionCard::row("in-opt-r1", "Mini", false).description("Online · Kuvo 0.8").selected(true).on_click(|_, _, _| {}))
+                    .child(OptionCard::row("in-opt-r2", "MacBook", false).description("Online · Kuvo 0.8").on_click(|_, _, _| {}))
+                    .child(OptionCard::row("in-opt-r3", "Studio", true).description("Away since 9:12").disabled(true)),
+                cx,
+            ),
+        ]))
+}
+
+fn pickers(f: &Fields, cx: &App) -> impl IntoElement {
+    let items = vec![
+        PickerItem::new("in-pick-bug", "Bug").header("Labels").leading_icon(IconName::Warning).checked(true).number(1).on_click(|_, _, _| {}),
+        PickerItem::new("in-pick-build", "Build").leading_icon(IconName::Terminal).number(2).detail("4").on_click(|_, _, _| {}),
+        PickerItem::new("in-pick-make", "Make “bu”").header("New").leading_icon(IconName::Plus).number(3).on_click(|_, _, _| {}),
+    ];
+    div()
+        .flex()
+        .items_start()
+        .gap(space::S5)
+        .child(labelled("Choices", PickerList::new("in-picker").search(SearchField::new("in-picker-search", &f.picker).bare()).items(items).highlighted(Some(1)), cx))
+        .child(labelled("Nothing matches", PickerList::new("in-picker-empty").items(Vec::new()).empty("Nothing matches."), cx))
+        .child(labelled("Reading", PickerList::new("in-picker-loading").loading("Reading labels…"), cx))
+        .child(labelled("Couldn’t read", PickerList::new("in-picker-failed").failed("Couldn’t read the labels: the Mini is offline."), cx))
+}
+
+fn modal(f: &Fields, cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    Modal::new("in-modal")
+        .bars()
+        .width(ModalWidth::Large)
+        .title("New Wake-Up")
+        .description("A bot wakes at the time you pick and does what you write here.")
+        .close("in-modal-x", |_, _, _| {})
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::S1_5)
+                .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child("Name"))
+                .child(TextInput::new(&f.modal_name)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::S1_5)
+                .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child("Repeats"))
+                .child(
+                    Segmented::new("in-modal-repeat")
+                        .full_width()
+                        .segment(Segment::new("Once").on_click(|_, _, _| {}))
+                        .segment(Segment::new("Every day").selected(true))
+                        .segment(Segment::new("Weekdays").on_click(|_, _, _| {})),
+                ),
+        )
+        .footer_start(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Runs on the Mini"))
+        .button(Button::new("in-modal-cancel", "Cancel"))
+        .button(Button::new("in-modal-save", "Save").primary())
+}

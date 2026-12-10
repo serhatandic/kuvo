@@ -276,7 +276,7 @@ pub enum SearchStyle {
     Framed,
     /// No frame, a line under it: the top of a popover, a picker or a panel (36 px).
     Bare,
-    /// Filled with the element's tint, a quiet edge: atop a sidebar's or a page's list (30 px).
+    /// Filled with the element's tint, a quiet edge: atop a sidebar's or a page's list (32 px).
     Filled,
 }
 
@@ -411,7 +411,7 @@ impl RenderOnce for SearchField {
                     .h(scaled(px(match (bare, dense) {
                         (_, true) => 28.,
                         (true, false) => 36.,
-                        (false, false) => 30.,
+                        (false, false) => 32.,
                     })))
                     .cursor_text()
                     .on_click(move |_, window, cx| window.focus(&focus, cx))

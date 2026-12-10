@@ -837,7 +837,9 @@ impl Render for InsightsView {
 /// chosen one's words are found by tests as `insights-on-{label}`.
 pub(crate) fn segmented(choices: Vec<(SharedString, SharedString, bool, impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static)>, text: TypeSize, _cx: &App) -> AnyElement {
     let size = if text == TypeSize::Small { kuvo_ui::SegmentedSize::Default } else { kuvo_ui::SegmentedSize::Small };
+    // (The chosen one's words are `insights-on-…`; the track is found as `insights-choices`.)
     kuvo_ui::Segmented::new("insights")
+        .selector("insights-choices")
         .size(size)
         .segments(choices.into_iter().map(|(id, label, on, pick)| kuvo_ui::Segment::new(label).id(id).selected(on).on_click(pick)))
         .into_any_element()

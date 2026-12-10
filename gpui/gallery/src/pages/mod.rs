@@ -4,6 +4,7 @@ mod buttons;
 mod chat_list;
 mod code_blocks;
 mod icons;
+mod inputs;
 mod markdown;
 mod menus;
 mod overlays;
@@ -21,6 +22,7 @@ use crate::{Block, Gallery};
 /// The live pieces some pages need (fields people type in, lists that stream).
 pub struct Demos {
     pub fields: text_field::Fields,
+    pub inputs: inputs::Fields,
     pub chats: chat_list::Chats,
     pub menus: menus::Menus,
     pub settings: small::Settings,
@@ -30,7 +32,7 @@ pub struct Demos {
 
 impl Demos {
     pub fn new(_window: &mut Window, cx: &mut Context<Gallery>) -> Self {
-        Self { fields: text_field::Fields::new(cx), chats: chat_list::Chats::new(cx), menus: menus::Menus::new(cx), settings: Default::default(), drafts: cx.new(|_| crate::drafts::Picker::new()), selections: selection::Demos::new(cx) }
+        Self { fields: text_field::Fields::new(cx), inputs: inputs::Fields::new(cx), chats: chat_list::Chats::new(cx), menus: menus::Menus::new(cx), settings: Default::default(), drafts: cx.new(|_| crate::drafts::Picker::new()), selections: selection::Demos::new(cx) }
     }
 }
 
@@ -44,6 +46,7 @@ pub(crate) fn shot_height(block: Block) -> f32 {
         Block::Icons => 1690.,
         Block::Buttons => 1100.,
         Block::TextField => 1000.,
+        Block::Inputs => 2600.,
         Block::ChatList => 840.,
         Block::Markdown => 900.,
         Block::Selection => 1000.,
@@ -68,6 +71,7 @@ pub(crate) fn render(
         Block::Icons => icons::page(window, cx),
         Block::Buttons => buttons::page(window, cx),
         Block::TextField => text_field::page(&demos.fields, window, cx),
+        Block::Inputs => inputs::page(&demos.inputs, window, cx),
         Block::ChatList => chat_list::page(&demos.chats, window, cx),
         Block::Markdown => markdown::page(window, cx),
         Block::Selection => selection::page(&demos.selections, window, cx),
@@ -101,6 +105,10 @@ pub(crate) fn prepare_shot(
             });
             window.focus(&composer.focus_handle(cx), cx);
         })?;
+    }
+    if block == Block::Inputs {
+        let focused = cx.update(|cx| gallery.read(cx).expect("the gallery").demos().inputs.focused.clone());
+        cx.update_window(window, |_, window, cx| window.focus(&focused.focus_handle(cx), cx))?;
     }
     if block == Block::ChatList {
         let scrolled = cx.update(|cx| gallery.read(cx).expect("the gallery").demos().chats.scrolled.clone());
