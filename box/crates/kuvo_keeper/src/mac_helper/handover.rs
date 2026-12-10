@@ -12,7 +12,7 @@ use std::{
 
 use kuvo_os::{
     platform::{Account, Platform},
-    process::{ProcessIdentity, ProcessState, Spawn},
+    process::{CommandLine, ProcessIdentity, ProcessState, Spawn},
 };
 use kuvo_store::{files, home::Home, locks};
 use serde::{Deserialize, Serialize};
@@ -177,7 +177,7 @@ fn consider(home: &Home, helper: &ProcessIdentity) -> io::Result<bool> {
         if ready.outcome == Outcome::Handing
             && ready.by.map_or_else(
                 || now().saturating_sub(ready.at) < 120_000,
-                |pid| command_line(pid).is_ok_and(|line| line.ends_with(" helper-hand-over")),
+                |pid| arguments(pid).is_ok_and(|line| line.as_ref().is_some_and(hands_over)),
             )
         {
             return Ok(true);
@@ -406,24 +406,37 @@ fn renews(home: &Home) -> bool {
         .unwrap_or(false)
 }
 
-fn command_line(pid: u32) -> io::Result<String> {
-    let shown =
-        output(Command::new("/bin/ps").args(["-ww", "-o", "command=", "-p", &pid.to_string()]))?;
-    if !shown.status.success() {
-        return Ok(String::new());
+/// The arguments the live process `pid` was started with; none once it's gone.
+fn arguments(pid: u32) -> io::Result<Option<CommandLine>> {
+    match ProcessIdentity::read(pid)? {
+        Some(process) => process.command_line(),
+        None => Ok(None),
     }
-    Ok(String::from_utf8_lossy(&shown.stdout).trim().to_owned())
 }
 
+/// Whether `helper` is the Helper this home's login job starts: this home's Helper program,
+/// started to keep Kuvo (`<program> keep --home <home>`).
 fn ours(home: &Home, helper: &ProcessIdentity) -> io::Result<bool> {
-    if helper.pid <= 1 || helper.state() != ProcessState::Live {
+    if helper.pid <= 1 {
         return Ok(false);
     }
     let program = home.bin().join(HELPER).join(HELPER_PROGRAM);
-    Ok(
-        command_line(helper.pid)?.contains(&format!("{} keep", program.display()))
-            && helper.state() == ProcessState::Live,
-    )
+    Ok(helper.command_line()?.is_some_and(|line| {
+        matches!(line.args(), [started, mode, ..] if Path::new(started) == program && mode == "keep")
+    }))
+}
+
+/// Whether `line` is this box's hand-over (`<box> helper-hand-over`, as `consider` starts it).
+fn hands_over(line: &CommandLine) -> bool {
+    matches!(line.args(), [_, command] if command == "helper-hand-over")
+}
+
+/// Whether `line` is an updater that takes `run/.updating`: an older box's `kuvo-link.js`, or
+/// `kuvo-box update`.
+fn updater(line: &CommandLine) -> bool {
+    line.names("kuvo-link")
+        || matches!(line.args(), [program, command, ..]
+            if Path::new(program).file_name().is_some_and(|name| name == "kuvo-box") && command == "update")
 }
 
 fn stopped(home: &Home) -> bool {
@@ -437,8 +450,7 @@ fn updating(home: &Home) -> bool {
     }
     let lock = run.join(".updating");
     if let Some(pid) = files::text_of(&lock.join("pid")).and_then(|pid| pid.trim().parse().ok()) {
-        return command_line(pid)
-            .is_ok_and(|line| line.contains("kuvo-link") || line.contains("kuvo-box update"));
+        return arguments(pid).is_ok_and(|line| line.as_ref().is_some_and(updater));
     }
     fs::metadata(lock)
         .and_then(|meta| meta.modified())
@@ -476,5 +488,73 @@ mod tests {
         assert!(renewal.replacing());
         fs::create_dir_all(folder.path().join("run/.updating")).unwrap();
         assert!(!renewal.replacing(), "a temporary selection must not be mistaken for renewal");
+    }
+
+    /// `line` run by bash in `folder`, until its process's first argument is `first`.
+    fn running(folder: &Path, line: &str, first: &Path) -> std::process::Child {
+        let child = Command::new("/bin/bash").args(["-c", line]).current_dir(folder).spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !arguments(child.id())
+            .ok()
+            .flatten()
+            .is_some_and(|line| line.args().first().is_some_and(|arg| Path::new(arg) == first))
+        {
+            assert!(Instant::now() < deadline, "{line} didn't start");
+            thread::sleep(Duration::from_millis(10));
+        }
+        child
+    }
+
+    fn stop(mut child: std::process::Child) {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn only_the_helper_program_started_to_keep_is_the_helper_not_a_line_that_names_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let home = Home::new(folder.path().to_owned()).unwrap();
+        let program = home.bin().join(HELPER).join(HELPER_PROGRAM);
+        fs::write(folder.path().join("keep"), "sleep 30; exit 0\n").unwrap();
+        let helper = running(
+            folder.path(),
+            &format!("exec -a '{}' /bin/bash keep --home '{}'", program.display(), folder.path().display()),
+            &program,
+        );
+        // As `ps` prints it, this one says "<program> keep" too.
+        let alike = running(
+            folder.path(),
+            &format!("sleep 30; exit 0 # {} keep", program.display()),
+            Path::new("/bin/bash"),
+        );
+        let identity = |child: &std::process::Child| ProcessIdentity::read(child.id()).unwrap().unwrap();
+        assert!(ours(&home, &identity(&helper)).unwrap());
+        assert!(!ours(&home, &identity(&alike)).unwrap());
+        stop(helper);
+        stop(alike);
+    }
+
+    #[test]
+    fn an_update_or_a_hand_over_is_known_by_its_arguments_not_by_text_that_looks_like_them() {
+        let folder = tempfile::tempdir().unwrap();
+        let home = Home::new(folder.path().to_owned()).unwrap();
+        fs::write(folder.path().join("update"), "sleep 30; exit 0\n").unwrap();
+        fs::write(folder.path().join("helper-hand-over"), "sleep 30; exit 0\n").unwrap();
+        let lock = home.run().join(".updating");
+        fs::create_dir_all(&lock).unwrap();
+        let box_program = folder.path().join("kuvo-box");
+        let real = running(folder.path(), &format!("exec -a '{}' /bin/bash update", box_program.display()), &box_program);
+        let handing = running(folder.path(), &format!("exec -a '{}' /bin/bash helper-hand-over", box_program.display()), &box_program);
+        // As `ps` prints them, these say "kuvo-box update" and end in " helper-hand-over".
+        let alike = running(folder.path(), "sleep 30; exit 0 # kuvo-box update helper-hand-over", Path::new("/bin/bash"));
+        fs::write(lock.join("pid"), real.id().to_string()).unwrap();
+        assert!(updating(&home));
+        assert!(arguments(handing.id()).unwrap().as_ref().is_some_and(hands_over));
+        fs::write(lock.join("pid"), alike.id().to_string()).unwrap();
+        assert!(!updating(&home));
+        assert!(!arguments(alike.id()).unwrap().as_ref().is_some_and(hands_over));
+        for child in [real, handing, alike] {
+            stop(child);
+        }
     }
 }

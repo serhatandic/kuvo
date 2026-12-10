@@ -1123,3 +1123,32 @@ fn a_child_starts_with_the_default_broken_pipe_signal() {
     assert_eq!(read_field(&mut child, "PIPE="), "DEFAULT");
     child.wait().unwrap();
 }
+
+/// A shell kept running with `args` after its script, so its argument list is exactly known.
+#[cfg(unix)]
+fn waiting_shell(args: &[&str]) -> std::process::Child {
+    std::process::Command::new("/bin/sh")
+        .args(["-c", "sleep 30; exit 0", "sh"])
+        .args(args)
+        .spawn()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_process_is_known_by_its_arguments_not_by_text_that_looks_like_them() {
+    let mut real = waiting_shell(&["/k/bin/kuvo-link.js", "update"]);
+    // As `ps` prints it, this one says "kuvo-link.js update" too, and "kuvo-link" inside a word.
+    let mut alike = waiting_shell(&["echo /k/bin/kuvo-link.js update", "kuvo-linker"]);
+    let line = ProcessIdentity::read(alike.id()).unwrap().unwrap().command_line().unwrap().unwrap();
+    assert_eq!(
+        line.args(),
+        ["/bin/sh", "-c", "sleep 30; exit 0", "sh", "echo /k/bin/kuvo-link.js update", "kuvo-linker"]
+    );
+    assert!(kuvo_os::process::legacy_process_runs(real.id(), "kuvo-link"));
+    assert!(!kuvo_os::process::legacy_process_runs(alike.id(), "kuvo-link"));
+    for child in [&mut real, &mut alike] {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+}

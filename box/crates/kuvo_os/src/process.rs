@@ -83,6 +83,18 @@ impl ProcessIdentity {
         Ok((self.state() == ProcessState::Live).then_some(path))
     }
 
+    /// The arguments this exact live process was started with, as the system keeps them; none
+    /// once it's gone (or its PID is another's).
+    pub fn command_line(&self) -> io::Result<Option<CommandLine>> {
+        if self.state() != ProcessState::Live {
+            return Ok(None);
+        }
+        let arguments = sys::arguments(self.pid)?;
+        #[cfg(windows)]
+        let arguments = arguments.into_iter().map(OsString::from).collect();
+        Ok((self.state() == ProcessState::Live).then_some(CommandLine(arguments)))
+    }
+
     pub fn state(&self) -> ProcessState {
         if self.start_identity.is_empty() {
             return ProcessState::Unknown;
@@ -105,10 +117,31 @@ impl ProcessIdentity {
     }
 }
 
-/// COMPAT(2027-03-11): Recognize legacy PID-only records kept by the TypeScript box. Never signal
-/// the process and never infer a match from a PID alone where it can be reused.
+/// What a process was started with: its arguments as a list, the program first. Recognize a
+/// process by whole arguments here, never by searching the text `ps` prints, which quoting and
+/// look-alike words fool.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommandLine(pub Vec<OsString>);
+
+impl CommandLine {
+    pub fn args(&self) -> &[OsString] {
+        &self.0
+    }
+
+    /// Whether it runs `name`: one of its arguments is that word (`… box tool-command-worker`)
+    /// or a file of that name, or that name with `.js` (the program `…/opencode`, the script a
+    /// runtime runs, `…/kuvo-link.js`). A longer name, or the name inside another argument, isn't.
+    pub fn names(&self, name: &str) -> bool {
+        let script = format!("{name}.js");
+        self.0.iter().any(|arg| {
+            Path::new(arg)
+                .file_name()
+                .is_some_and(|file| file == name || file == script.as_str())
+        })
+    }
+}
+
 /// A program's exit code as a shell says it: 128 and the signal that stopped it, -1 for neither.
-/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 pub fn exit_code(status: ExitStatus) -> i32 {
     #[cfg(unix)]
     {
@@ -122,37 +155,36 @@ pub fn exit_code(status: ExitStatus) -> i32 {
     status.code().unwrap_or(-1)
 }
 
+/// Recognize legacy PID-only records kept by the TypeScript box: the process `pid` runs `name`
+/// (`CommandLine::names`). Never signal the process and never infer a match from a PID alone
+/// where it can be reused.
+// COMPAT(2027-03-11): Old TypeScript PID-only records. Goes once no supported upgrade,
+// repair or rollback can reach those installations.
 pub fn legacy_process_runs(pid: u32, name: &str) -> bool {
-    if pid <= 1 || matches!(ProcessIdentity::read(pid), Ok(None)) {
+    let Ok(Some(process)) = (pid > 1).then(|| ProcessIdentity::read(pid)).unwrap_or(Ok(None)) else {
         return false;
-    }
-    legacy_command_contains(pid, name)
+    };
+    legacy_command_names(&process, name)
 }
 
 #[cfg(target_os = "linux")]
-fn legacy_command_contains(pid: u32, name: &str) -> bool {
-    std::fs::read(format!("/proc/{pid}/cmdline"))
-        .is_ok_and(|line| String::from_utf8_lossy(&line).contains(name))
+fn legacy_command_names(process: &ProcessIdentity, name: &str) -> bool {
+    process.command_line().ok().flatten().is_some_and(|line| line.names(name))
 }
 
 #[cfg(target_os = "macos")]
-fn legacy_command_contains(pid: u32, name: &str) -> bool {
+fn legacy_command_names(process: &ProcessIdentity, name: &str) -> bool {
     if crate::mac_box::started_by_mac_app()
         || (std::env::var_os("KUVO_AGENTS_HOME").is_some()
             && std::env::var_os("KUVO_AGENTS_REMOTE").is_none())
     {
         return true;
     }
-    std::process::Command::new("/bin/ps")
-        .args(["-ww", "-o", "command=", "-p", &pid.to_string()])
-        .output()
-        .map_or(true, |output| {
-            !output.status.success() || String::from_utf8_lossy(&output.stdout).contains(name)
-        })
+    process.command_line().ok().flatten().is_some_and(|line| line.names(name))
 }
 
 #[cfg(windows)]
-fn legacy_command_contains(_pid: u32, _name: &str) -> bool {
+fn legacy_command_names(_process: &ProcessIdentity, _name: &str) -> bool {
     // The TypeScript box never matched old PID-only records on Windows.
     false
 }

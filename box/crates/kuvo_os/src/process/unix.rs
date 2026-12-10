@@ -597,6 +597,59 @@ pub(super) fn executable(pid: u32) -> io::Result<PathBuf> {
     Ok(PathBuf::from(OsStr::from_bytes(&path[..end])))
 }
 
+/// The arguments a process was started with, as the system keeps them (not as `ps` prints them).
+#[cfg(target_os = "linux")]
+pub(super) fn arguments(pid: u32) -> io::Result<Vec<OsString>> {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = std::fs::read(format!("/proc/{pid}/cmdline"))?;
+    let bytes = bytes.strip_suffix(&[0]).unwrap_or(&bytes);
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(bytes.split(|byte| *byte == 0).map(|arg| OsStr::from_bytes(arg).to_owned()).collect())
+}
+
+/// The arguments a process of this account was started with (`KERN_PROCARGS2`): another
+/// account's can't be read.
+#[cfg(target_os = "macos")]
+pub(super) fn arguments(pid: u32) -> io::Result<Vec<OsString>> {
+    let pid = i32::try_from(pid).map_err(io::Error::other)?;
+    let mut most: libc::c_int = 0;
+    let mut size = size_of::<libc::c_int>();
+    let mut name = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    // SAFETY: the output is a writable c_int of the advertised size.
+    if unsafe { libc::sysctl(name.as_mut_ptr(), 2, (&raw mut most).cast(), &mut size, std::ptr::null_mut(), 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buffer = vec![0_u8; usize::try_from(most).map_err(io::Error::other)?];
+    let mut size = buffer.len();
+    let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    // SAFETY: the output buffer is writable for the advertised length.
+    if unsafe { libc::sysctl(name.as_mut_ptr(), 3, buffer.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    buffer.truncate(size);
+    procargs(&buffer).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable process arguments"))
+}
+
+/// `KERN_PROCARGS2`'s layout: the argument count, the executable's path, padding, then the
+/// arguments, each ending in a zero byte (the environment follows).
+#[cfg(any(target_os = "macos", test))]
+fn procargs(bytes: &[u8]) -> Option<Vec<OsString>> {
+    use std::os::unix::ffi::OsStrExt;
+    let (count, rest) = bytes.split_first_chunk::<4>()?;
+    let count = usize::try_from(i32::from_ne_bytes(*count)).ok()?;
+    let rest = &rest[rest.iter().position(|byte| *byte == 0)?..];
+    let mut rest = &rest[rest.iter().position(|byte| *byte != 0).unwrap_or(rest.len())..];
+    let mut arguments = Vec::with_capacity(count.min(256));
+    for _ in 0..count {
+        let end = rest.iter().position(|byte| *byte == 0)?;
+        arguments.push(OsStr::from_bytes(&rest[..end]).to_owned());
+        rest = &rest[end + 1..];
+    }
+    Some(arguments)
+}
+
 pub(super) struct Adopted {
     identity: ProcessIdentity,
     #[cfg(target_os = "linux")]
@@ -749,6 +802,14 @@ mod tests {
         assert_eq!(start_identity(41, None, || Ok(true)).unwrap(), "exited:41");
         let running = start_identity(41, None, || Ok(false)).unwrap_err();
         assert_eq!(running.to_string(), "child start identity is unavailable");
+    }
+
+    #[test]
+    fn the_kernels_argument_record_reads_as_its_arguments_with_spaces_kept() {
+        let mut record = 2_i32.to_ne_bytes().to_vec();
+        record.extend(b"/bin/sh\0\0\0\0sh\0a b\0HOME=/x\0");
+        assert_eq!(super::procargs(&record).unwrap(), ["sh", "a b"]);
+        assert_eq!(super::procargs(&record[..record.len() - 12]), None, "a cut-off record isn't read");
     }
 }
 pub(super) fn awake_millis() -> io::Result<i64> {
