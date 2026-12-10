@@ -5,19 +5,18 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled, Task, div};
+use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled, Task, div, prelude::FluentBuilder as _};
 use kuvo_box::BoxClient;
 use kuvo_box::accounts::said;
 use kuvo_box::areas::Computer;
 use kuvo_box::backups::{BackupRow, BackupTone};
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Icon, IconName, IconSize, ListRow, StyledType, TypeSize,
     button::{Button, ButtonSize},
     small::spinner,
-    theme::space,
 };
 
-use super::{ComputersView, Item, Shown, card_row};
+use super::{ComputersView, Item, Shown};
 
 /// How soon a row that says a backup is under way is read again.
 const AGAIN: Duration = Duration::from_secs(3);
@@ -192,11 +191,13 @@ impl ComputersView {
             div().debug_selector(|| "computer-backup-action".into()).flex_none().child(button)
         });
         let selector = format!("computer-backup-{tone}");
-        card_row("computer-backup".into(), true, false, cx)
-            .py(space::S4)
-            .children(mark.map(|mark| div().flex_none().child(mark)))
-            .child(div().debug_selector(move || selector).flex_1().min_w_0().truncate().text_ui(TypeSize::Body).text_color(color).child(words))
-            .children(action)
+        // (Its words in the box's tone, in a title's place: the row is the one line.)
+        ListRow::new("computer-backup", "")
+            .selector("computer-backup")
+            .in_card(true, false)
+            .when_some(mark, |row, mark| row.start_slot(mark))
+            .body(div().debug_selector(move || selector).min_w_0().truncate().text_ui(TypeSize::Body).text_color(color).child(words))
+            .when_some(action, |row, action| row.end_slot(action))
             .into_any_element()
     }
 }

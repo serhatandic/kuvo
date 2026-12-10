@@ -96,7 +96,8 @@ pub(super) fn render(panel: &SidePanel, computer: &BoxClient, place: Option<&Pla
                 .when(place.is_some(), |d| d.child(search))
                 .children(found(panel, cx))
                 .when(panel.found().is_none() && !rows.is_empty(), |d| {
-                    d.child(div().when(place.is_some(), |d| d.mt(space::S6)).mb(space::S2).text_ui(TypeSize::Caption).medium().text_color(c.text_muted).child("Open"))
+                    // (Its label over the tiles' edge, as a sidebar's is over its rows' icons.)
+                    d.child(div().when(place.is_some(), |d| d.mt(space::S4)).ml(-space::S2).mb(space::S1).child(kuvo_ui::SectionHeader::new("new-tab-open", "Open")))
                         .child(div().debug_selector(|| "new-tab-tiles".into()).w_full().grid().grid_cols(2).gap(space::S2).children(rows))
                 }),
         )
@@ -107,37 +108,28 @@ pub(super) fn render(panel: &SidePanel, computer: &BoxClient, place: Option<&Pla
 /// couldn't search.
 fn found(panel: &SidePanel, cx: &mut Context<SidePanel>) -> Option<AnyElement> {
     let (query, found) = panel.found()?.clone();
-    let c = cx.theme().colors.clone();
     let note = |state: AnyElement| div().mt(space::S4).child(state).into_any_element();
     Some(match found {
         super::Load::Loading => div().mt(space::S4).px(space::S2).child(kuvo_ui::small::LoadingLabel::new("new-tab-finding", "Finding…").compact()).into_any_element(),
         super::Load::Failed(why) => note(kuvo_ui::CouldntLoad::new("new-tab-find-failed", format!("Couldn’t search: {why}")).dense().into_any_element()),
         super::Load::Ready(found) if found.files.is_empty() => note(kuvo_ui::Empty::new("new-tab-found-none", format!("No files match “{query}”.")).dense().into_any_element()),
+        // Each file found, a pick list in the tab: its name, the folder it's in after it.
         super::Load::Ready(found) => div()
-            .debug_selector(|| "new-tab-found".into())
             .mt(space::S3)
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .children(found.files.iter().take(12).map(|file| {
-                let path = file.path.clone();
-                let selector = format!("new-tab-found-{}", file.path);
-                div()
-                    .id(SharedString::from(format!("new-tab-found-{}", file.path)))
-                    .debug_selector(move || selector)
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .h(px(32.))
-                    .px(space::S2)
-                    .rounded(radius::NAV)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(c.hover))
-                    .on_click(cx.listener(move |this, _, _, cx| this.replace_active(Kind::File(path.clone()), cx)))
-                    .child(Icon::new(IconName::File).size(IconSize::Nav).color(c.text_faint))
-                    .child(div().flex_none().max_w(px(220.)).truncate().text_ui(TypeSize::Small).child(file.name.clone()))
-                    .child(div().flex_1().min_w_0().child(kuvo_ui::PathLine::new(file.folder.clone()).faint()))
-            }))
+            .child(
+                kuvo_ui::PickerList::new("new-tab-found")
+                    .inline()
+                    // (Room for all twelve at any text size: the tab scrolls, not the list.)
+                    .max_height(px(480.))
+                    .items(found.files.iter().take(12).map(|file| {
+                        let path = file.path.clone();
+                        kuvo_ui::PickerItem::new(format!("new-tab-found-{}", file.path), file.name.clone())
+                            .leading_icon(IconName::File)
+                            // (Cut in its middle, as a path is, so the folder it's in shows.)
+                            .detail(kuvo_ui::middle_cut(&file.folder, 32))
+                            .on_click(cx.listener(move |this, _, _, cx| this.replace_active(Kind::File(path.clone()), cx)))
+                    })),
+            )
             .into_any_element(),
     })
 }

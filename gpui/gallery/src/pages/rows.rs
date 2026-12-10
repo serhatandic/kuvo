@@ -1,6 +1,6 @@
 use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, px};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize,
+    ActiveTheme, Button, Card, Divider, ListHeader, Notice, Tone, ButtonSize, IconName, StyledType, TypeSize,
     row::{ListRow, NavRow, RowState, SectionHeader},
     small::{Avatar, Chip, ChipTone, count_badge, spinner, status_dot},
     theme::{radius, space},
@@ -13,7 +13,10 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
     frame(
         "Rows and lists",
         "Sidebar rows wash under the pointer and fill when selected; badges, times and status sit at the end. Card lists divide rows with hairlines.",
-        vec![section("A sidebar, and a card of accounts", body(cx), cx)],
+        vec![
+            section("A sidebar, and a card of accounts", body(cx), cx),
+            section("Headed cards, dividers and callouts", cards(cx), cx),
+        ],
         cx,
     )
 }
@@ -41,6 +44,9 @@ fn sidebar(cx: &App) -> impl IntoElement {
         .child(NavRow::new("r-bots", "Bots").icon(IconName::Bot).trailing(count_badge(3, cx)))
         .child(NavRow::new("r-machines", "Machines").icon(IconName::Computer).shown(RowState::Hovered))
         .child(NavRow::new("r-usage", "Usage").icon(IconName::Clock).disabled(true).trailing(time("Soon", cx)))
+        // (A section with its count beside its label: "Needs you".)
+        .child(SectionHeader::new("needs-you", "Needs you").count("2"))
+        .child(NavRow::new("r-ask", "Pick a date for the launch").leading(status_dot(c.accent)).trailing(time("3m", cx)))
         .child(
             SectionHeader::new("projects", "Projects")
                 .action(Button::icon_only("p-add", IconName::Plus, "New project").size(ButtonSize::Small))
@@ -73,6 +79,9 @@ fn sidebar(cx: &App) -> impl IntoElement {
         )
         .child(NavRow::new("r-api", "API").leading(Avatar::new("API").size(px(18.))).trailing(time("1h", cx)))
         .child(NavRow::new("r-infra", "Infra").leading(Avatar::new("Infra").size(px(18.))).muted(true).trailing(time("2w", cx)))
+        // A side panel's group, with how many are in it.
+        .child(SectionHeader::new("done", "Done").count("2"))
+        .child(NavRow::new("r-done", "Read the error codes").icon(IconName::Bot).trailing(time("3d", cx)))
 }
 
 fn accounts(cx: &App) -> impl IntoElement {
@@ -113,9 +122,103 @@ fn accounts(cx: &App) -> impl IntoElement {
                 .end_slot(value("On"))
                 .on_click(|_, _, _| {})
                 .into_any_element(),
+            ListRow::new("a-delete", "Delete Bot…")
+                .start_slot(kuvo_ui::Icon::new(IconName::Trash).color(c.danger))
+                .description("Reached with Tab, as a row that's pressed whole can be")
+                .danger(true)
+                .tab_stop()
+                .opens(|_, _, _| {})
+                .into_any_element(),
         ],
         cx,
     ))
+}
+
+/// A card's forms (headed, dense, flush with rows), the divider's, and a notice standing on its own.
+fn cards(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let words = |text: &'static str| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(text);
+    let left = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .child(
+            Card::new()
+                .header(ListHeader::new("c-head", "Adding a computer").count("2 steps").end_slot(Button::new("c-add", "Add").size(ButtonSize::Small)))
+                .child(div().text_ui(TypeSize::Body).text_color(c.text).child("SSH host"))
+                .child(words("A part of the card, under a hairline inset as a row's is."))
+                .child(div().flex().justify_end().gap(space::S3).child(Button::new("c-dismiss", "Dismiss").size(ButtonSize::Small)).child(Button::new("c-again", "Try Again").size(ButtonSize::Small).primary())),
+        )
+        .child(
+            Card::new()
+                .header(ListHeader::new("c-dense", "Dense").meta("Parts with a dense list's room."))
+                .dense()
+                .child(words("One"))
+                .child(words("Two")),
+        )
+        .child(
+            Card::new()
+                .header(ListHeader::new("c-flush", "Flush").meta("Parts that bring their own room: a log, a picture, a list."))
+                .flush()
+                .child(div().p(space::S4).bg(c.sunken).text_mono(TypeSize::Small).text_color(c.text_muted).child("15:02:11 started"))
+                .child(div().p(space::S4).bg(c.sunken).text_mono(TypeSize::Small).text_color(c.text_muted).child("15:02:14 gave up")),
+        );
+    let right = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(space::S4)
+        .child(Notice::inline("n-callout", Tone::Error, "Couldn’t start the bot").detail("Its folder was moved.").callout())
+        .child(Notice::inline("n-callout-warn", Tone::Warning, "This computer is away").detail("Its sessions wait for it.").action("Retry", |_, _, _| {}).callout())
+        .child(Notice::inline("n-callout-info", Tone::Info, "An update is ready").callout())
+        .child(
+            Notice::inline("n-callout-below", Tone::Warning, "Uncommitted work in 2 worktrees")
+                .below(words("kuvo-ai · 3 files changed"))
+                .below(words("kuvo-web · 1 file changed"))
+                .below(div().flex().gap(space::S2).child(Button::new("n-below-open", "Open Folder").size(ButtonSize::Small)))
+                .callout(),
+        )
+        .child(words("Divider"))
+        .child(Divider::horizontal())
+        .child(words("Inset, as a sidebar's rows are"))
+        .child(Divider::horizontal().inset())
+        .child(words("Strong, on a raised surface"))
+        .child(Divider::horizontal().strong())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(space::S2)
+                .child(words("Upright"))
+                .child(Divider::vertical())
+                .child(words("between things"))
+                .child(Divider::vertical().inset())
+                .child(words("in a bar")),
+        )
+        .child(words("Full: as tall as the figures it stands between"))
+        .child(
+            div()
+                .flex()
+                .items_stretch()
+                .gap(space::S4)
+                .child(div().flex().flex_col().child(words("Cost")).child(div().text_ui(TypeSize::Title).text_color(c.text).child("$12")))
+                .child(Divider::vertical().full())
+                .child(div().flex().flex_col().child(words("Tokens")).child(div().text_ui(TypeSize::Title).text_color(c.text).child("1.2M"))),
+        )
+        .child(words("A list's rows, not in a card: inset, their wash past their words"))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(ListRow::new("l-hover", "Linear").description("Issues and projects").inset().on_click(|_, _, _| {}).shown(RowState::Hovered))
+                .child(Divider::horizontal())
+                .child(ListRow::new("l-selected", "Mac Studio").description("The one it was opened for").inset().selected(true))
+                .child(Divider::horizontal())
+                .child(ListRow::new("l-muted", "Old laptop").description("Can't be picked now").inset().muted(true)),
+        );
+    div().flex().gap(space::S8).items_start().child(left).child(right)
 }
 
 fn body(cx: &App) -> impl IntoElement {

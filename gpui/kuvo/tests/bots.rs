@@ -199,7 +199,8 @@ fn renaming_goes_to_the_box_and_its_answer_is_what_shows(cx: &mut TestAppContext
     assert_eq!(jobs.top() - job_label.bottom(), px(6.));
     assert_eq!(instructions_label.top() - jobs.bottom(), px(24.));
     assert_eq!(instructions.top() - instructions_label.bottom(), px(6.));
-    assert_eq!(bounds(cx, "bot-group-Brain").unwrap().top() - instructions.bottom(), px(28.));
+    // (The group's heading starts under the instructions: the room over its title is its own.)
+    assert_eq!(bounds(cx, "bot-group-Brain").unwrap().top() - instructions.bottom(), px(0.));
     click(cx, "bot-name-field");
     cx.simulate_keystrokes("cmd-a backspace enter");
     cx.run_until_parked();
@@ -446,13 +447,15 @@ fn profile_rows_share_cards_and_model_uses_the_provider_mark(cx: &mut TestAppCon
         let bottom = bounds(cx, bottom).unwrap();
         assert_eq!(top.left(), bottom.left());
         assert_eq!(top.right(), bottom.right());
-        assert_eq!(bottom.top() - top.bottom(), px(1.), "only a hairline between grouped rows");
+        // (The hairline between them is the upper row's own, at its foot.)
+        assert_eq!(bottom.top() - top.bottom(), px(0.), "only a hairline between grouped rows");
     }
 
     let claude = bounds(cx, "bot-model-provider-anthropic").unwrap();
     let model = bounds(cx, "bot-model-menu").unwrap();
-    // (Past the row's own padding: the row spans its card, so its hover fills it side to side.)
-    assert_eq!(claude.left(), model.left() + kuvo_ui::theme::space::S4, "the mark leads the row");
+    // (Past the card's edge and the row's own padding: the row is its piece of the card, so its
+    // hover fills it side to side.)
+    assert_eq!(claude.left(), model.left() + px(1.) + kuvo_ui::theme::space::S5, "the mark leads the row");
     click(cx, "bot-model-menu");
     click(cx, "model-rail-openai");
     click(cx, "model-row-openai/gpt-6");

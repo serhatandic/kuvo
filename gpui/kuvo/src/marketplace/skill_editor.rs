@@ -24,8 +24,8 @@ use kuvo_box::typed::ModelRef;
 use kuvo_ui::markdown::Markdown;
 use kuvo_ui::menu::{Menu, MenuEntry, PopoverMenu, PopoverMenuHandle};
 use kuvo_ui::text_field::{TextField, TextFieldEvent};
-use kuvo_ui::theme::{radius, space};
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize};
+use kuvo_ui::theme::space;
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, Card, Icon, IconName, IconSize, NavRow, Notice, SectionHeader, StyledType, Tone, TypeSize};
 
 use crate::areas::Reading;
 
@@ -832,16 +832,7 @@ impl SkillEditorView {
                     .gap(space::S1)
                     .child(div().debug_selector(|| "skill-editor-name".into()).child(self.name.clone()))
                     .child(match taken {
-                        Some(words) => div()
-                            .debug_selector(|| "skill-editor-name-problem".into())
-                            .flex()
-                            .items_center()
-                            .gap(space::S1_5)
-                            .text_ui(TypeSize::Caption)
-                            .text_color(c.text)
-                            .child(Icon::new(IconName::Warning).size(IconSize::XSmall).color(c.warning))
-                            .child(words)
-                            .into_any_element(),
+                        Some(words) => Notice::said("skill-editor-name-problem", Tone::Warning, words).into_any_element(),
                         None => div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(editor.word("scope")).into_any_element(),
                     }),
             )
@@ -859,21 +850,9 @@ impl SkillEditorView {
 
     fn files_column(&self, editor: &SkillEditor, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let row = |key: String, icon: IconName, label: String, depth: usize, on: bool, faint: bool| {
-            div()
-                .id(SharedString::from(key.clone()))
-                .debug_selector(move || key.clone())
-                .h(px(28.))
-                .pl(px(8. + 16. * depth as f32))
-                .pr(space::S2)
-                .rounded(radius::NAV)
-                .when(on, |d| d.bg(c.selected))
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .child(Icon::new(icon).size(IconSize::XSmall).color(if faint { c.text_faint } else { c.icon }))
-                .child(div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(if faint { c.text_muted } else { c.text }).when(on, |d| d.medium()).child(label))
-        };
+        // (Found by its id's words, in a wrapper: a row's id isn't a selector.)
+        let found = |key: String, row: NavRow| div().debug_selector(move || key.clone()).child(row);
+        let row = |key: &str, icon: IconName, label: String, depth: usize, on: bool| NavRow::new(SharedString::from(key.to_owned()), label).icon(icon).indent(depth).selected(on).surface(c.surface);
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut folder: Option<String> = None;
         for file in &editor.files {
@@ -881,7 +860,9 @@ impl SkillEditorView {
             let (label, depth) = match path.split_once('/') {
                 Some((dir, rest)) if path != SKILL_MD => {
                     if folder.as_deref() != Some(dir) {
-                        rows.push(row(format!("skill-editor-folder-{dir}"), IconName::FolderOpen, dir.to_owned(), 0, false, false).into_any_element());
+                        // (A folder says where its files are: it isn't pressed.)
+                        let key = format!("skill-editor-folder-{dir}");
+                        rows.push(found(key.clone(), row(&key, IconName::FolderOpen, dir.to_owned(), 0, false).disabled(true)).into_any_element());
                         folder = Some(dir.to_owned());
                     }
                     (rest.to_owned(), 1)
@@ -894,22 +875,23 @@ impl SkillEditorView {
             let icon = if is_script(&path) { IconName::Terminal } else { IconName::File };
             let on = path == self.picked;
             let picked = path.clone();
+            let key = format!("skill-editor-file-{path}");
             rows.push(
-                row(format!("skill-editor-file-{path}"), icon, label, depth, on, false)
-                    .cursor_pointer()
-                    .when(!on, |d| d.hover(|s| s.bg(c.hover)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                found(
+                    key.clone(),
+                    row(&key, icon, label, depth, on).on_click(cx.listener(move |this, _, _, cx| {
                         this.preview = false;
                         this.pick(picked.clone(), cx);
-                    }))
-                    .into_any_element(),
+                    })),
+                )
+                .into_any_element(),
             );
         }
         let (new_file, import) = (editor.word("newFile"), editor.word("importFile"));
         let view = cx.entity().downgrade();
         let add = PopoverMenu::new(
             "skill-editor-add-file-menu",
-            row("skill-editor-add-file".into(), IconName::Plus, editor.word("addFile"), 0, false, true).cursor_pointer().hover(|s| s.bg(c.hover)),
+            found("skill-editor-add-file".into(), row("skill-editor-add-file", IconName::Plus, editor.word("addFile"), 0, false).muted(true)),
             move |_, cx| {
                 let (view, other, new_file, import) = (view.clone(), view.clone(), new_file.clone(), import.clone());
                 cx.new(|cx| {
@@ -933,7 +915,7 @@ impl SkillEditorView {
             .flex()
             .flex_col()
             .gap(space::S1)
-            .child(div().px(space::S2).pb(space::S1).text_ui(TypeSize::Caption).medium().text_color(c.text_muted).child(editor.word("files")))
+            .child(SectionHeader::new("skill-editor-files-header", editor.word("files")))
             .children(rows)
             .child(add)
             .child(div().px(space::S2).pt(space::S3).text_ui(TypeSize::Caption).text_color(c.text_faint).child(editor.word("filesHelp")))
@@ -962,8 +944,6 @@ impl SkillEditorView {
             .flex_none()
             .h(px(44.))
             .px(space::S4)
-            .border_b_1()
-            .border_color(c.border)
             .flex()
             .items_center()
             .gap(space::S3)
@@ -996,8 +976,6 @@ impl SkillEditorView {
                 .px(space::S4)
                 .py(space::S2)
                 .bg(c.element)
-                .border_b_1()
-                .border_color(c.border)
                 .flex()
                 .items_center()
                 .gap(space::S2)
@@ -1041,21 +1019,15 @@ impl SkillEditorView {
             )
         });
 
-        div()
-            .debug_selector(|| "skill-editor-card".into())
+        // (Its header, the agent's strip, then what's written, a hairline between each: at least
+        // 480 px tall with its header.)
+        Card::new()
+            .selector("skill-editor-card")
+            .flush()
             .w_full()
-            .min_h(px(480.))
-            .rounded(radius::CARD)
-            .bg(c.card)
-            .border_1()
-            .border_color(c.border)
-            .overflow_hidden()
-            .flex()
-            .flex_col()
             .child(header)
             .children(strip)
-            .child(div().flex_1().px(space::S8).py(space::S6).child(content))
-            .children(ask_bar)
+            .child(div().min_h(px(480. - 44.)).flex().flex_col().child(div().flex_1().px(space::S8).py(space::S6).child(content)).children(ask_bar))
             .into_any_element()
     }
 

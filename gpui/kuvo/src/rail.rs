@@ -1145,9 +1145,9 @@ fn resets_footer(row: String, resets: &CardResets, now: f64, state: &CardState, 
     let confirming = state.confirming.as_deref() == Some(row.as_str());
     let footer = div()
         .debug_selector(|| "ring-card-resets".into())
-        .pt(px(10.))
-        .border_t_1()
-        .border_color(c.border);
+        .flex()
+        .flex_col()
+        .child(kuvo_ui::Divider::horizontal().strong().mb(px(10.)));
     if confirming {
         let use_row = row.clone();
         return footer
@@ -1465,7 +1465,6 @@ fn account_row(account: &Account, card: &Card, line: Option<&str>, open: bool, n
 /// account where there are several). None where nothing does. Each is named for tests by its
 /// account and window.
 fn ledger_foot(insights: &[CardInsight], accounts: &[(&Account, &Card)], now: f64, cx: &App) -> Option<AnyElement> {
-    let c = cx.theme().colors.clone();
     let entries: Vec<AnyElement> = insights
         .iter()
         .map(|insight| {
@@ -1481,15 +1480,10 @@ fn ledger_foot(insights: &[CardInsight], accounts: &[(&Account, &Card)], now: f6
         div()
             .debug_selector(|| "ledger-foot".into())
             .mt(space::S1)
-            .px(LEDGER_PAD)
-            .py(space::S2)
-            .border_t_1()
-            .border_color(c.border)
             .flex()
             .flex_col()
-            .gap(space::S1_5)
-            .text_ui(TypeSize::Small)
-            .children(entries)
+            .child(kuvo_ui::Divider::horizontal().strong())
+            .child(div().px(LEDGER_PAD).py(space::S2).flex().flex_col().gap(space::S1_5).text_ui(TypeSize::Small).children(entries))
             .into_any_element()
     })
 }

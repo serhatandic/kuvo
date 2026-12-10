@@ -9,6 +9,11 @@
 //! - [`Notice::inline`]: one line where it belongs (under a message, in an account row, under a
 //!   turn, over the composer); its line wraps when it's long rather than hiding the box's words.
 //! - [`Notice::listed`]: title over its line, a row in a popover (the title bar's notifications).
+//! - [`Notice::callout`]: the inline row standing on its own on a page, over or under what it's
+//!   about rather than in a row of it, in a card's frame (no tint: the icon still says how
+//!   serious). A problem with a page as a whole, or what a flow ran into. What it's about can
+//!   sit under its words ([`Notice::below`]): the things it names, how something stands, a box
+//!   to tick, its buttons.
 //!
 //! The words are the box's: this draws them, and decides nothing.
 
@@ -56,6 +61,7 @@ impl Tone {
 enum Form {
     Inline,
     Listed,
+    Callout,
 }
 
 type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -72,6 +78,7 @@ pub struct Notice {
     detail: Option<SharedString>,
     action: Option<(SharedString, Handler, bool)>,
     trailing: Option<AnyElement>,
+    below: Vec<AnyElement>,
     form: Form,
 }
 
@@ -96,8 +103,14 @@ impl Notice {
         Self::new(id.into(), tone, title.into(), Form::Listed)
     }
 
+    /// Standing on its own on a page, in a card's frame: an inline notice, drawn as one.
+    pub fn callout(mut self) -> Self {
+        self.form = Form::Callout;
+        self
+    }
+
     fn new(id: SharedString, tone: Tone, title: SharedString, form: Form) -> Self {
-        Self { id, tone, icon: None, leading: None, title, detail: None, action: None, trailing: None, form }
+        Self { id, tone, icon: None, leading: None, title, detail: None, action: None, trailing: None, below: Vec::new(), form }
     }
 
     /// Another icon than its tone's (a clock for a limit, a computer for one that's off).
@@ -129,6 +142,13 @@ impl Notice {
     /// Its one quiet text action.
     pub fn action(mut self, label: impl Into<SharedString>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.action = Some((label.into(), Box::new(on_click), false));
+        self
+    }
+
+    /// Under its words, lined up with them: what it's about (the things it names, how something
+    /// under way stands, a box to tick, a row of buttons). Drawn as the caller draws it.
+    pub fn below(mut self, element: impl IntoElement) -> Self {
+        self.below.push(element.into_any_element());
         self
     }
 
@@ -171,8 +191,9 @@ impl RenderOnce for Notice {
         };
         let title = div().text_ui(TypeSize::Small).medium().text_color(c.text).child(self.title);
         let root = self.id.clone();
-        match self.form {
-            Form::Inline => div()
+        let form = self.form;
+        match form {
+            Form::Inline | Form::Callout => div()
                 .debug_selector(move || root.to_string())
                 .w_full()
                 .min_w_0()
@@ -186,15 +207,25 @@ impl RenderOnce for Notice {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .pt(px(1.))
                         .flex()
-                        .flex_wrap()
-                        .items_baseline()
-                        .gap_x(px(6.))
-                        .child(title.flex_none().max_w_full())
-                        .children(self.detail.map(|detail| div().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).child(detail))),
+                        .flex_col()
+                        .gap(space::S2)
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .pt(px(1.))
+                                .flex()
+                                .flex_wrap()
+                                .items_baseline()
+                                .gap_x(px(6.))
+                                .child(title.flex_none().max_w_full())
+                                .children(self.detail.map(|detail| div().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).child(detail))),
+                        )
+                        .children(self.below),
                 )
                 .when_some(action, |d, action| d.child(div().flex_none().mt(px(-2.)).child(action)))
+                .when(form == Form::Callout, |d| d.px(space::S4).py(space::S3).bg(c.card).border_1().border_color(c.border).rounded(radius::POPOVER))
                 .into_any_element(),
             Form::Listed => div()
                 .debug_selector(move || root.to_string())
@@ -218,7 +249,8 @@ impl RenderOnce for Notice {
                         .flex_col()
                         .gap(px(1.))
                         .child(title.truncate())
-                        .children(self.detail.map(|detail| div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(detail))),
+                        .children(self.detail.map(|detail| div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(detail)))
+                        .children(self.below),
                 )
                 .children(action.map(|action| div().flex_none().self_center().child(action)))
                 .into_any_element(),

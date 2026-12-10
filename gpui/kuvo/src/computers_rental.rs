@@ -17,9 +17,9 @@ use kuvo_box::BoxClient;
 use kuvo_box::plans::{Banner, Export};
 use kuvo_box::transport::Closer;
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, StyledType, TypeSize,
+    ActiveTheme, Notice, StyledType, Tone, TypeSize,
     button::{Button, ButtonSize},
-    theme::{radius, space},
+    theme::space,
 };
 
 use super::{ComputersEvent, ComputersView};
@@ -213,50 +213,31 @@ impl ComputersView {
         let note = (!here || banner.export_label.is_none()).then(|| banner.export_note.clone()).flatten();
         // Why the last try didn't begin, until the next.
         let problem = (!writing && !matches!(state, Some("exporting" | "verifying"))).then(|| Exports::problem(&rental, cx)).flatten();
-        div()
-            .pt(space::S4)
-            .child(
+        let notice = Notice::inline("sandbox-ended", Tone::Warning, banner.title.clone()).callout();
+        let notice = match note {
+            Some(note) => notice.below(div().debug_selector(|| "sandbox-export-note".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(note)),
+            None => notice,
+        };
+        // (One row, one height: how the export stands, or why the last try didn't begin, then its
+        // actions.)
+        let notice = if problem.is_some() || words.is_some() || !actions.is_empty() {
+            notice.below(
                 div()
-                    .debug_selector(|| "sandbox-ended".into())
+                    .h(px(28.))
+                    .min_w_0()
                     .flex()
-                    .items_start()
+                    .items_center()
                     .gap(space::S3)
-                    .px(space::S5)
-                    .py(space::S4)
-                    .rounded(radius::POPOVER)
-                    .bg(c.warning.opacity(0.08))
-                    .border_1()
-                    .border_color(c.warning.opacity(0.35))
-                    .child(div().pt(px(1.)).flex_none().child(Icon::new(IconName::Warning).color(c.warning)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(space::S2)
-                            .child(div().debug_selector(|| "sandbox-ended-title".into()).text_ui(TypeSize::Body).medium().text_color(c.text).child(banner.title.clone()))
-                            .children(note.map(|note| div().debug_selector(|| "sandbox-export-note".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(note)))
-                            // (One row, one height: how the export stands, or why the last try
-                            // didn't begin, then its actions.)
-                            .when(problem.is_some() || words.is_some() || !actions.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .h(px(28.))
-                                        .min_w_0()
-                                        .flex()
-                                        .items_center()
-                                        .gap(space::S3)
-                                        .children(match problem {
-                                            Some(problem) => Some(whole_on_hover(div().id("sandbox-export-problem").debug_selector(|| "sandbox-export-problem".into()), problem.clone()).min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.danger).child(problem).into_any_element()),
-                                            None => words,
-                                        })
-                                        .child(div().flex_none().flex().items_center().gap(space::S2).children(actions)),
-                                )
-                            }),
-                    ),
+                    .children(match problem {
+                        Some(problem) => Some(whole_on_hover(div().id("sandbox-export-problem").debug_selector(|| "sandbox-export-problem".into()), problem.clone()).min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.danger).child(problem).into_any_element()),
+                        None => words,
+                    })
+                    .child(div().flex_none().flex().items_center().gap(space::S2).children(actions)),
             )
-            .into_any_element()
+        } else {
+            notice
+        };
+        div().pt(space::S4).child(notice).into_any_element()
     }
 }
 

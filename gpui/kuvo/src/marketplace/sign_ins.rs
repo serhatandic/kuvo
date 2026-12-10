@@ -1287,61 +1287,48 @@ impl MarketplaceView {
             crate::stale::note(&format!("market-stale-{key}"), &line, retrying, Some(retry), cx)
         });
         let selector = format!("market-signins-row-{key}");
-        let mut out = vec![
-            div()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector)
-                .min_h(px(52.))
-                .py(space::S2)
-                .when(!last, |d| d.border_b_1().border_color(c.border))
-                // (The computer it was opened for, from its row in the Vault: marked, as a picked
-                // row is, its edge where the others' are.)
-                .when(row.focus, |d| d.mx(-space::S2).px(space::S2).rounded(radius::NAV).bg(c.selected))
+        let start: AnyElement = match tick {
+            // (Picking computers: a checkbox in the computer's place; greyed where it can't change.)
+            Some(tick) => {
+                let (view, computer) = (cx.entity().downgrade(), row.computer.clone());
+                div()
+                    .size(px(28.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Checkbox::new(SharedString::from(format!("market-pick-{key}")), ticked).disabled(!tick.enabled || busy).on_change(move |on, _, cx| {
+                        let computer = computer.clone();
+                        view.update(cx, |this, cx| this.tick(computer, on, cx)).ok();
+                    }))
+                    .into_any_element()
+            }
+            None => div().size(px(28.)).flex_none().rounded(radius::NAV).bg(c.sunken).border_1().border_color(c.border).flex().items_center().justify_center().child(Icon::new(IconName::Computer).size(IconSize::XSmall).color(c.icon)).into_any_element(),
+        };
+        // (Not answering: the box's line on its own row, in place of its away words, so the others
+        // don't look stale.)
+        let line = match stale {
+            Some(stale) => stale.into_any_element(),
+            None => div()
                 .flex()
-                .items_center()
-                .gap(space::S3)
-                .child(match tick {
-                    // (Picking computers: a checkbox in the computer's place; greyed where it can't change.)
-                    Some(tick) => {
-                        let (view, computer) = (cx.entity().downgrade(), row.computer.clone());
-                        div()
-                            .size(px(28.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(Checkbox::new(SharedString::from(format!("market-pick-{key}")), ticked).disabled(!tick.enabled || busy).on_change(move |on, _, cx| {
-                                let computer = computer.clone();
-                                view.update(cx, |this, cx| this.tick(computer, on, cx)).ok();
-                            }))
-                            .into_any_element()
-                    }
-                    None => div().size(px(28.)).flex_none().rounded(radius::NAV).bg(c.sunken).border_1().border_color(c.border).flex().items_center().justify_center().child(Icon::new(IconName::Computer).size(IconSize::XSmall).color(c.icon)).into_any_element(),
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(space::S1_5)
-                                .child(div().text_role(TextRole::RowTitle).text_color(if greyed { c.text_muted } else { c.text }).child(row.name.clone())),
-                        )
-                        // (Not answering: the box's line on its own row, in place of its away
-                        // words, so the others don't look stale.)
-                        .when(stale.is_none(), |d| {
-                            d.child(words).children(
-                                failed.as_ref().filter(|_| row.state != "signed-in").and_then(|failed| nonempty(&failed.line)).or_else(|| nonempty(&row.line)).map(|line| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(line)),
-                            )
-                        })
-                        .children(stale),
-                )
-                .children(trailing)
+                .flex_col()
+                .gap(px(1.))
+                .child(words)
+                .children(failed.as_ref().filter(|_| row.state != "signed-in").and_then(|failed| nonempty(&failed.line)).or_else(|| nonempty(&row.line)).map(|line| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(line)))
+                .into_any_element(),
+        };
+        let mut out = vec![
+            ListRow::new(SharedString::from(selector.clone()), row.name.clone())
+                .selector(selector)
+                .inset()
+                .spacing(RowSpacing::Dense)
+                // (The computer it was opened for, from its row in the Vault: marked, as a picked
+                // row is.)
+                .selected(row.focus)
+                .muted(greyed)
+                .start_slot(start)
+                .description_element(line)
+                .when_some(trailing, |row, trailing| row.end_slot(trailing))
                 .into_any_element(),
         ];
         if let Some(sign_in) = page {
@@ -1399,6 +1386,9 @@ impl MarketplaceView {
                     .child(Button::new("market-signin-token-go", form.submit.clone()).primary().size(ButtonSize::Small).loading(self.working).on_click(cx.listener(|this, _, window, cx| this.submit_token(window, cx))))
                     .into_any_element(),
             );
+        }
+        if !last {
+            out.push(Divider::horizontal().into_any_element());
         }
         out
     }
@@ -1519,14 +1509,17 @@ impl MarketplaceView {
                         .gap(space::S2)
                         .child(line)
                         .child(div().flex().flex_col().gap(space::S1).child(self.label(field.title.clone(), cx)).child(self.input("market-token-field".into(), &entity, true, cx)).children(token_status.map(|(words, problem)| {
+                            if problem {
+                                return Notice::said("market-token-problem", Tone::Error, words).into_any_element();
+                            }
                             div()
-                                .debug_selector(move || if problem { "market-token-problem".into() } else { "market-token-status".into() })
+                                .debug_selector(|| "market-token-status".into())
                                 .flex()
                                 .items_center()
                                 .gap(space::S1_5)
-                                .when(!problem, |d| d.child(kuvo_ui::small::spinner("market-token-spinner", IconSize::Indicator, c.accent)))
-                                .when(problem, |d| d.child(Icon::new(IconName::Warning).size(IconSize::XSmall).color(c.danger)))
-                                .child(div().text_ui(TypeSize::Caption).text_color(if problem { c.danger } else { c.text_muted }).child(words))
+                                .child(kuvo_ui::small::spinner("market-token-spinner", IconSize::Indicator, c.accent))
+                                .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(words))
+                                .into_any_element()
                         })))
                         .into_any_element(),
                 ),

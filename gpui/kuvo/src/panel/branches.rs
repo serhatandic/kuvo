@@ -10,7 +10,7 @@ use gpui::{
 };
 use kuvo_box::BoxClient;
 use kuvo_box::git::{Branches, PullRequest, PullRequestDraft};
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextField, TextFieldEvent, TypeSize, theme::{radius, space}};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, Card, Icon, IconName, IconSize, NavRow, Notice, SectionHeader, StyledType, TextField, TextFieldEvent, Tone, TypeSize, theme::space};
 
 use super::{Load, Place, run};
 
@@ -267,18 +267,10 @@ impl BranchesView {
             Some(into) => format!("Merge into {into}"),
             None => "Merge into the Project’s Branch".to_owned(),
         });
-        div()
-            .id("branch-current")
-            .debug_selector(|| "branch-current".into())
+        let what = div()
             .flex()
             .flex_col()
             .gap(space::S2)
-            .m(space::S3)
-            .p(space::S3)
-            .rounded(radius::NAV)
-            .border_1()
-            .border_color(c.border)
-            .bg(c.sunken)
             .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(title))
             .child(
                 div()
@@ -303,39 +295,25 @@ impl BranchesView {
                             d.child(Button::new("branch-pull-request", "Create Pull Request…").size(ButtonSize::Small).disabled(self.busy.is_some()).on_click(cx.listener(|this, _, window, cx| this.write_pull_request(window, cx))))
                         }),
                 )
-            })
-            .into_any_element()
+            });
+        Card::new().dense().selector("branch-current").m(space::S3).child(what).into_any_element()
     }
 
-    fn said_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let c = cx.theme().colors.clone();
+    fn said_line(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
         let said = self.said.clone()?;
-        let (text, color, url) = match said {
-            Said::Done(words) => (words, c.text_muted, None),
-            Said::Failed(why) => (why, c.danger, None),
-            Said::PullRequest { words, url } => (words, c.text_muted, url),
+        let (notice, url) = match said {
+            Said::Done(words) => (Notice::inline("branches-said", Tone::Info, words).icon(IconName::Check), None),
+            Said::Failed(why) => (Notice::said("branches-said", Tone::Error, why), None),
+            Said::PullRequest { words, url } => (Notice::inline("branches-said", Tone::Info, words).icon(IconName::Check), url),
         };
-        Some(
-            div()
-                .id("branches-said")
-                .debug_selector(|| "branches-said".into())
-                .flex()
-                .flex_col()
-                .gap(space::S1)
-                .mx(space::S3)
-                .px(space::S3)
-                .py(space::S2)
-                .rounded(radius::NAV)
-                .bg(c.sunken)
-                .text_ui(TypeSize::Caption)
-                .text_color(color)
-                .child(text)
-                .children(url.map(|url| {
-                    let shown = url.clone();
-                    div().child(Button::new("branches-open-url", "Open").ghost().size(ButtonSize::Small).icon_after(IconName::External).tooltip(shown).on_click(move |_, _, cx| kuvo_ui::links::open(&url, kuvo_ui::links::Place::Branches, cx)))
-                }))
-                .into_any_element(),
-        )
+        let notice = match url {
+            Some(url) => {
+                let shown = url.clone();
+                notice.trailing(Button::new("branches-open-url", "Open").ghost().size(ButtonSize::Small).icon_after(IconName::External).tooltip(shown).on_click(move |_, _, cx| kuvo_ui::links::open(&url, kuvo_ui::links::Place::Branches, cx)))
+            }
+            None => notice,
+        };
+        Some(div().mx(space::S3).child(notice.callout()).into_any_element())
     }
 
     fn list(&self, branches: &Branches, cx: &mut Context<Self>) -> AnyElement {
@@ -348,21 +326,14 @@ impl BranchesView {
                 let busy = self.busy.as_deref() == Some(branch.as_str());
                 let switched = branch.clone();
                 let selector = format!("branch-{branch}");
-                div()
-                    .id(SharedString::from(format!("branch-{branch}")))
-                    .debug_selector(move || selector)
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .h(px(28.))
-                    .px(space::S2)
-                    .rounded(radius::NAV)
-                    .when(!current, |d| d.cursor_pointer().hover(move |s| s.bg(c.hover)).on_click(cx.listener(move |this, _, _, cx| this.switch_to(&switched, cx))))
-                    .when(busy, |d| d.opacity(0.5))
-                    .child(div().w(px(14.)).flex_none().when(current, |d| d.child(Icon::new(IconName::Check).size(IconSize::Nav).color(c.accent))))
-                    .child(div().flex_1().min_w_0().truncate().when(current, |d| d.medium()).child(branch.clone()))
-                    .when(!current, |d| d.child(div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(if busy { "Switching…" } else { "" })))
-                    .into_any_element()
+                // The one checked out is the selected row, with its check; the others switch to it.
+                let row = NavRow::new(SharedString::from(selector.clone()), branch.clone())
+                    .leading(div().w(px(14.)).flex_none().when(current, |d| d.child(Icon::new(IconName::Check).size(IconSize::Nav).color(c.accent))))
+                    .selected(current)
+                    .surface(c.surface)
+                    .when(busy, |row| row.trailing(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("Switching…")))
+                    .when(!current, |row| row.on_click(cx.listener(move |this, _, _, cx| this.switch_to(&switched, cx))));
+                div().debug_selector(move || selector).when(busy, |d| d.opacity(0.5)).child(row).into_any_element()
             })
             .collect();
         let new_branch: AnyElement = if self.naming {
@@ -379,29 +350,15 @@ impl BranchesView {
                 })))
                 .into_any_element()
         } else {
-            div()
-                .id("branch-new")
-                .debug_selector(|| "branch-new".into())
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .h(px(28.))
-                .px(space::S2)
-                .rounded(radius::NAV)
-                .cursor_pointer()
-                .text_color(c.text_muted)
-                .hover(move |s| s.bg(c.hover))
-                .on_click(cx.listener(|this, _, window, cx| this.start_naming(window, cx)))
-                .child(div().w(px(14.)).flex_none().child(Icon::new(IconName::Plus).size(IconSize::Nav).color(c.text_muted)))
-                .child("New Branch…")
-                .into_any_element()
+            let row = NavRow::new("branch-new", "New Branch…").icon(IconName::Plus).muted(true).surface(c.surface).on_click(cx.listener(|this, _, window, cx| this.start_naming(window, cx)));
+            div().debug_selector(|| "branch-new".into()).child(row).into_any_element()
         };
         div()
             .flex()
             .flex_col()
             .px(space::S2)
             .pb(space::S3)
-            .child(div().h(px(28.)).pt(space::S2).px(space::S2).text_ui(TypeSize::Caption).text_color(c.text_faint).child("Branches"))
+            .child(SectionHeader::new("branches-heading", "Branches"))
             .children(rows)
             .child(new_branch)
             .into_any_element()
@@ -428,18 +385,10 @@ impl BranchesView {
             _ => ("Reading the branch…".to_owned(), ""),
         };
         let ready = matches!(writing.draft, Load::Ready(_));
-        div()
-            .id("pull-request")
-            .debug_selector(|| "pull-request".into())
+        let form = div()
             .flex()
             .flex_col()
             .gap(space::S2)
-            .m(space::S3)
-            .p(space::S3)
-            .rounded(radius::NAV)
-            .border_1()
-            .border_color(c.border)
-            .bg(c.elevated)
             .child(div().medium().child("Create Pull Request"))
             .child(div().flex().items_center().gap(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted).child(Icon::new(IconName::Branch).size(IconSize::Nav).color(c.text_faint)).child(route))
             .child(writing.title.clone())
@@ -459,8 +408,8 @@ impl BranchesView {
                             .loading(writing.sending)
                             .on_click(cx.listener(|this, _, _, cx| this.create_pull_request(cx))),
                     ),
-            )
-            .into_any_element()
+            );
+        Card::new().dense().selector("pull-request").m(space::S3).child(form).into_any_element()
     }
 }
 

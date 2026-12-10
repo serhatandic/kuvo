@@ -4,10 +4,10 @@
 //! on this view's own socket; this draws it and sends your answer. No password is in either.
 
 use kuvo_ui::Raised as _;
-use gpui::{App, Context, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder as _, px};
+use gpui::{App, Context, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, div, px};
 use kuvo_box::browser_view::{Command, PasswordPrompt, PromptAsks};
 use kuvo_ui::small::Checkbox;
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize, theme::{radius, space}};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, ListRow, RowSpacing, StyledType, TypeSize, theme::{radius, space}};
 
 use super::BrowserView;
 
@@ -198,27 +198,17 @@ fn bubble(shown: &Shown, cx: &mut Context<BrowserView>) -> impl IntoElement {
                 )
         }
         PromptAsks::Use(items) => {
-            let mut list = div().flex().flex_col().rounded(radius::NAV).border_1().border_color(c.border);
+            // The saved ones, a card drawn a row at a time: each its name over its user name, Fill at its end.
+            let mut list = div().flex().flex_col();
+            let last = items.len().saturating_sub(1);
             for (ix, item) in items.iter().enumerate() {
                 let (prompt, item_id) = (id.clone(), item.id.clone());
                 list = list.child(
-                    div()
-                        .px(space::S3)
-                        .py(space::S2)
-                        .flex()
-                        .items_center()
-                        .gap(space::S2)
-                        .when(ix > 0, |row| row.border_t_1().border_color(c.border))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).truncate().child(SharedString::from(item.name.clone())))
-                                .children(item.username.clone().map(|username| div().text_ui(TypeSize::Caption).text_color(c.text_muted).truncate().child(SharedString::from(username)))),
-                        )
-                        .child(Button::new(SharedString::from(format!("browser-password-fill-{ix}")), "Fill").size(ButtonSize::Small).disabled(busy).on_click(cx.listener(move |this, _, _, cx| this.use_saved(&prompt, &item_id, cx)))),
+                    ListRow::new(SharedString::from(format!("browser-password-item-{ix}")), item.name.clone())
+                        .description(item.username.clone().unwrap_or_default())
+                        .end_slot(Button::new(SharedString::from(format!("browser-password-fill-{ix}")), "Fill").size(ButtonSize::Small).disabled(busy).on_click(cx.listener(move |this, _, _, cx| this.use_saved(&prompt, &item_id, cx))))
+                        .spacing(RowSpacing::Dense)
+                        .in_card(ix == 0, ix == last),
                 );
             }
             let dismiss_id = id.clone();

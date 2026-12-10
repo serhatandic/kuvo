@@ -8,10 +8,9 @@ use gpui::{
 use kuvo_box::areas::{Bot, Look};
 use kuvo_box::bots::{WorkSession, WorkState};
 use kuvo_ui::{
-    ActiveTheme, Empty, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Empty, Icon, IconName, IconSize, ListHeader, ListRow, Notice, RowSpacing, StyledType, Tone as NoticeTone, TypeSize,
     button::{Button, ButtonSize},
     menu::{Menu, MenuEntry, PopoverMenu, Tooltip},
-    row::{CardCorners as _, card_hairline, card_piece},
     small::{spinner, status_dot},
     theme::{radius, space},
 };
@@ -24,6 +23,8 @@ use crate::areas::bot_face;
 
 /// The widest the page's cards grow (Settings' width).
 const PAGE_WIDTH: f32 = 560.;
+/// The widest a row's value is drawn before it gives way.
+const VALUE_WIDTH: f32 = 300.;
 const ELSEWHERE_AVATAR_SIZE: f32 = 96.;
 const PROFILE_LABEL_GAP: gpui::Pixels = space::S1_5;
 const PROFILE_FIELD_GAP: gpui::Pixels = space::S4;
@@ -79,63 +80,31 @@ impl BotsView {
                 .into_any_element()
             }
             Item::Notice { key, tone, title, words } => {
-                let (icon, color) = match tone {
-                    Tone::Waiting => (IconName::Clock, c.icon),
-                    Tone::Refused => (IconName::Warning, c.warning),
+                let notice = match tone {
+                    // (Waiting is quiet: a grey clock, never an alert's colour.)
+                    Tone::Waiting => Notice::inline(key, NoticeTone::Info, title).leading(Icon::new(IconName::Clock).size(IconSize::Nav).color(c.icon)),
+                    Tone::Refused => Notice::inline(key, NoticeTone::Warning, title),
                 };
-                div()
-                    .pt(space::S4)
-                    .child(
-                        div()
-                            .debug_selector(move || key)
-                            .flex()
-                            .items_start()
-                            .gap(space::S3)
-                            .px(space::S5)
-                            .py(space::S4)
-                            .rounded(radius::POPOVER)
-                            .bg(c.card)
-                            .shadow(cx.theme().card_shadow())
-                            .child(div().pt(px(2.)).child(Icon::new(icon).color(color)))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(space::S0_5)
-                                    .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
-                                    .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words)),
-                            ),
-                    )
-                    .into_any_element()
+                div().pt(space::S4).child(notice.detail(words).callout()).into_any_element()
             }
             Item::Group(label) => {
                 let selector = format!("bot-group-{label}");
-                div()
-                    .pt(if matches!(self.shown, Shown::Bot(_)) { space::S6 + space::S1 } else { space::S5 })
-                    .pb(space::S2)
-                    .child(div().debug_selector(move || selector)
-                        .text_ui(TypeSize::Small)
-                        .text_color(c.text_muted)
-                        .child(label))
-                    .into_any_element()
+                ListHeader::new(SharedString::from(selector.clone()), label).selector(selector).into_any_element()
             }
-            Item::Row { row, first, last } => self.profile_row(*row, first, last, cx),
+            Item::Row { row, first, last } => {
+                // (Delete stands apart from the card above it, unless a heading already does that.)
+                let apart = row.key == "bot-delete" && !matches!(ix.checked_sub(1).and_then(|before| self.items.get(before)), Some(Item::Group(_)));
+                let row = self.profile_row(*row, first, last, cx);
+                if apart { div().pt(space::S5).child(row).into_any_element() } else { row }
+            }
             Item::Session { session, project, ago, first, last } => self.session(session, project, ago, first, last, cx),
-            Item::More { count } => card_piece(false, true, cx)
-                .child(div().id("work-more")
-                    .debug_selector(|| "work-more".into())
-                    .px(space::S4)
-                    .py(space::S3)
-                    .card_corners(false, true)
-                    .tab_index(0)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c.hover))
-                    .text_ui(TypeSize::Small)
-                    .text_color(c.text_muted)
-                    .child(format!("Show all {count}"))
-                    .on_click(cx.listener(|this, _, _, cx| this.act(Act::ShowAll, cx))))
+            Item::More { count } => ListRow::new("work-more", "")
+                .selector("work-more")
+                .in_card(false, true)
+                .spacing(RowSpacing::Dense)
+                .body(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(format!("Show all {count}")))
+                .tab_stop()
+                .on_click(cx.listener(|this, _, _, cx| this.act(Act::ShowAll, cx)))
                 .into_any_element(),
             Item::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(gpui::SharedString::from(key), words).into_any_element(),
             Item::Note { key, words, .. } => kuvo_ui::Empty::new(gpui::SharedString::from(key), words).line().into_any_element(),
@@ -298,12 +267,11 @@ impl BotsView {
 
     fn profile_row(&mut self, row: Row, first: bool, last: bool, cx: &mut Context<Self>) -> AnyElement {
         let Row { key, title, detail, control } = row;
-        let danger = key == "bot-delete";
-        let content = match control {
+        match control {
             Control::Delete => {
                 let ready = self.can_open_editor();
-                self.navigation_row(&key, "bot-delete-button", title, detail, None, ready, (first, last), cx)
-                    .when(ready, |d| d.tab_index(0).on_click(cx.listener(|this, _, _, cx| this.act(Act::Delete, cx))))
+                self.navigation_row(&key, "bot-delete-button", title, detail, None, false, (first, last), cx)
+                    .when(ready, |row| row.tab_stop().opens(cx.listener(|this, _, _, cx| this.act(Act::Delete, cx))))
                     .into_any_element()
             }
             control @ (Control::Menu { .. } | Control::Model { .. }) => {
@@ -313,18 +281,13 @@ impl BotsView {
                 let value = self.control(&key, other, None, cx);
                 self.navigation_row(&key, &key, title, detail, Some(value), false, (first, last), cx).into_any_element()
             }
-        };
-        card_piece(first, last, cx)
-            .when(danger, |d| d.mt(space::S5))
-            .child(content)
-            .when(!last, |d| d.child(card_hairline(space::S4, cx)))
-            .into_any_element()
+        }
     }
 
-    /// A row of a bot's card, its full width (`edges`: whether it's the card's first and last row,
-    /// for the corners its hover takes).
+    /// A row of a bot's card (`edges`: whether it's the card's first and last row). `opens`: it's
+    /// what opens a menu (the menu opens on its press): its › and a wash under the pointer.
     #[allow(clippy::too_many_arguments)]
-    fn navigation_row(&self, key: &str, selector: &str, title: String, detail: String, value: Option<AnyElement>, opens: bool, (first, last): (bool, bool), cx: &App) -> gpui::Stateful<gpui::Div> {
+    fn navigation_row(&self, key: &str, selector: &str, title: String, detail: String, value: Option<AnyElement>, opens: bool, (first, last): (bool, bool), cx: &App) -> ListRow {
         let c = &cx.theme().colors;
         let icon = match key {
             "bot-model" => IconName::Bot,
@@ -338,32 +301,20 @@ impl BotsView {
             .flatten()
             .and_then(|model| Some((model.provider_id.clone(), model_mark(&model.provider_id, IconSize::Medium)?)));
         let danger = key == "bot-delete";
-        let color = if danger { c.danger } else { c.text };
         let leading = match provider_mark {
             Some((provider, mark)) => div().debug_selector(move || format!("bot-model-provider-{provider}")).child(mark).into_any_element(),
             None => Icon::new(icon).color(if danger { c.danger } else { c.icon }).into_any_element(),
         };
-        let selector = selector.to_owned();
         let detail_selector = format!("{key}-detail");
-        div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .min_h(px(44.))
-            .px(space::S4)
-            .py(space::S2)
-            .card_corners(first, last)
-            .when(opens, |d| d.cursor_pointer().hover(|s| s.bg(c.hover)).focus_visible(|s| s.bg(c.hover)))
-            .child(div().flex_none().child(leading))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap(space::S0_5)
-                .child(div().text_ui(TypeSize::Body).text_color(color).child(title))
-                .when(!detail.is_empty(), |d| d.child(div().debug_selector(move || detail_selector)
-                    .text_ui(TypeSize::Small).text_color(c.text_muted).child(detail))))
-            .children(value.map(|value| div().min_w_0().max_w(gpui::relative(0.60)).text_ui(TypeSize::Body).text_color(c.text_muted).child(value)))
-            .when(opens, |d| d.child(div().flex_none().child(Icon::new(IconName::ChevronRight).color(c.icon))))
+        ListRow::new(SharedString::from(selector.to_owned()), title)
+            .selector(selector)
+            .in_card(first, last)
+            .danger(danger)
+            .start_slot(leading)
+            .when(!detail.is_empty(), |row| row.description_element(div().debug_selector(move || detail_selector).text_ui(TypeSize::Small).text_color(c.text_muted).child(detail)))
+            // (Its value gives way first, past a width, where it's long.)
+            .when_some(value, |row, value| row.end_slot(div().min_w_0().max_w(px(VALUE_WIDTH)).overflow_hidden().text_ui(TypeSize::Body).text_color(c.text_muted).child(value)))
+            .when(opens, |row| row.opens(|_, _, _| {}))
     }
 
     fn control(&mut self, key: &str, control: Control, navigation: Option<(String, String, bool, bool)>, cx: &mut Context<Self>) -> AnyElement {
@@ -519,38 +470,15 @@ impl BotsView {
         let (selector, line_selector) = (format!("work-{id}"), format!("work-{id}-line"));
         // (What its time says, for tests.)
         let ago_selector = format!("work-{id}-ago-{ago}");
-        let row = div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .w_full()
-            .px(space::S4)
-            .card_corners(first, last)
-            .tab_index(0)
-            .cursor_pointer()
-            .hover(|s| s.bg(c.hover))
-            .on_click(cx.listener(move |this, _, _, cx| this.act(Act::OpenSession(id.clone()), cx)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .py(space::S3)
-                    .child(div().flex().flex_none().items_center().justify_center().size(px(20.)).child(mark))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(div().truncate().text_ui(TypeSize::Body).text_color(c.text).child(title))
-                            .when(!line.is_empty(), |d| d.child(div().debug_selector(move || line_selector).truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(kuvo_ui::small::status_words(line, waiting, cx)))),
-                    )
-                    .child(div().flex_none().debug_selector(move || ago_selector).text_ui(TypeSize::Caption).text_color(c.text_faint).child(ago))
-                    .child(Icon::new(IconName::ChevronRight).color(c.icon)),
-            );
-        card_piece(first, last, cx)
-            .child(row)
-            .when(!last, |d| d.child(card_hairline(space::S4, cx)))
+        ListRow::new(SharedString::from(selector.clone()), title)
+            .selector(selector)
+            .in_card(first, last)
+            .spacing(RowSpacing::Dense)
+            .start_slot(div().flex().items_center().justify_center().size(px(20.)).child(mark))
+            .when(!line.is_empty(), |row| row.description_element(div().debug_selector(move || line_selector).truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(kuvo_ui::small::status_words(line, waiting, cx))))
+            .end_slot(div().debug_selector(move || ago_selector).text_ui(TypeSize::Caption).text_color(c.text_faint).child(ago))
+            .tab_stop()
+            .opens(cx.listener(move |this, _, _, cx| this.act(Act::OpenSession(id.clone()), cx)))
             .into_any_element()
     }
 
@@ -810,26 +738,14 @@ impl Render for BotsView {
         };
         let problem = self.problem.clone().map(|problem| {
             div().absolute().top(space::S4).left_0().right_0().flex().justify_center().px(space::S8).child(
-                div()
-                    .debug_selector(|| "bots-problem".into())
-                    .max_w(px(PAGE_WIDTH))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .px(space::S4)
-                    .py(space::S3)
-                    .rounded(radius::NAV)
-                    .bg(c.card)
-                    .border_1()
-                    .border_color(c.danger)
-                    .shadow(cx.theme().card_shadow())
-                    .child(Icon::new(IconName::Warning).color(c.danger))
-                    .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text).child(problem))
-                    .child(Button::icon_only("bots-problem-close", IconName::Close, "Close").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| {
-                        this.problem = None;
-                        cx.notify();
-                    }))),
+                div().max_w(px(PAGE_WIDTH)).w_full().child(
+                    Notice::said("bots-problem", NoticeTone::Error, problem)
+                        .callout()
+                        .trailing(Button::icon_only("bots-problem-close", IconName::Close, "Close").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| {
+                            this.problem = None;
+                            cx.notify();
+                        }))),
+                ),
             )
         });
         let sheet = self.sheet().cloned().map(|sheet| {

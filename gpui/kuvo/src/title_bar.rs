@@ -35,7 +35,6 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, cx: &m
     let icon_size = if compact { IconSize::Medium } else { IconSize::Large };
     let gap = space::S0_5;
     let divider_gap = space::S1;
-    let divider_width = px(1.);
     // (Only where the page has a sidebar: Insights has none.)
     let toggle = workspace.sidebar_here(cx).then(|| buttons(
         Button::icon_only("toggle-sidebar", IconName::SidebarLeft, if workspace.sidebar_shown() { "Hide Sidebar" } else { "Show Sidebar" })
@@ -71,7 +70,7 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, cx: &m
     } else {
         (Some(navigation), None)
     };
-    let divider = div().id("title-bar-divider").debug_selector(|| "title-bar-divider".into()).flex_none().w(divider_width).h(px(16.)).bg(c.border);
+    let divider = kuvo_ui::Divider::vertical().selector("title-bar-divider");
     // Back and forward end the sidebar's side, against the divider.
     let end = div().flex().flex_none().items_center().gap(divider_gap)
         .children(left_navigation)
@@ -594,7 +593,7 @@ fn fleet_card(workspace: &Workspace, summary: &kuvo_box::areas::FleetUpdateSumma
             .debug_selector(|| "fleet-card-news".into())
             .flex()
             .flex_col()
-            .child(div().mx(px(10.)).mb(space::S1_5).h(px(1.)).bg(c.border))
+            .child(kuvo_ui::Divider::horizontal().strong().mx(px(10.)).mb(space::S1_5))
             .child(div().px(px(10.)).pt(space::S1).pb(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child("What\u{2019}s new"))
             .children(help.news.highlights.iter().map(|highlight| {
                 let icon = highlight.icon.as_deref().and_then(|name| IconName::ALL.iter().copied().find(|icon| icon.name() == name));
@@ -639,7 +638,7 @@ fn fleet_card(workspace: &Workspace, summary: &kuvo_box::areas::FleetUpdateSumma
         // (Many computers: the list scrolls, the sentence and the foot stay.)
         .when(news.is_none(), |d| d.child(div().id("fleet-card-rows").max_h(px(360.)).overflow_y_scroll().flex().flex_col().children(checklist)))
         .children(workspace.fleet_error().map(|error| div().px(px(10.)).py(space::S1).child(kuvo_ui::Notice::said("fleet-card-error", kuvo_ui::Tone::Error, error.to_owned()))))
-        .when(news.is_none(), |d| d.child(div().mx(px(10.)).my(space::S1_5).h(px(1.)).bg(c.border)))
+        .when(news.is_none(), |d| d.child(kuvo_ui::Divider::horizontal().strong().mx(px(10.)).my(space::S1_5)))
         .children(news)
         .child(match changelog {
             // (What's new shown: all of it, in the browser.)

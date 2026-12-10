@@ -434,7 +434,7 @@ impl Render for Menu {
         let has_leading = self.items.iter().any(|i| matches!(i, MenuItem::Entry(e) if (e.checked && !check_at_end) || e.icon.is_some() || e.swatch.is_some() || mark(e).is_some() || e.loading));
         let rows = self.items.iter().enumerate().map(|(ix, item)| -> AnyElement {
             match item {
-                MenuItem::Separator => div().h(px(1.)).mx(space::S2).my(space::S1).bg(c.border_strong).into_any_element(),
+                MenuItem::Separator => crate::Divider::horizontal().inset().strong().my(space::S1).into_any_element(),
                 MenuItem::Loading(words) => crate::LoadingLabel::new(("menu-loading", ix), words.clone()).dense().into_any_element(),
                 MenuItem::Empty(words) => crate::Empty::new(("menu-empty", ix), words.clone()).selector(format!("menu-empty-{words}")).dense().into_any_element(),
                 MenuItem::Failed(words) => crate::CouldntLoad::new(("menu-failed", ix), words.clone()).selector(format!("menu-failed-{words}")).dense().into_any_element(),

@@ -1181,7 +1181,6 @@ impl Render for BrowserView {
                 root.track_focus(&self.focus).child(page)
             }
             BrowserState::Open => {
-                let c = cx.theme().colors.clone();
                 let refused = self.refused.clone();
                 let body = if self.pages.pages.is_empty() {
                     div()
@@ -1197,7 +1196,7 @@ impl Render for BrowserView {
                 };
                 root.child(self.bar(cx))
                     .when_some(refused, |root, why| {
-                        root.child(div().flex_none().px(space::S3).border_b_1().border_color(c.border).child(kuvo_ui::Notice::said("browser-refused", kuvo_ui::Tone::Error, why)))
+                        root.child(div().flex_none().px(space::S3).child(kuvo_ui::Notice::said("browser-refused", kuvo_ui::Tone::Error, why))).child(kuvo_ui::Divider::horizontal())
                     })
                     .child(body)
             }

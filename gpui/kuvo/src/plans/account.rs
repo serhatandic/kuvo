@@ -3,16 +3,15 @@
 //! Creem's portal in the browser. Signed out, it says Kuvo is free for personal use, and that you
 //! sign in only when you buy. Every fact and refusal is the box's.
 
-use gpui::{AnyElement, App, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px};
+use gpui::{AnyElement, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px};
 use kuvo_box::accounts::said;
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, StyledType, TypeSize,
+    ActiveTheme, Icon, IconName, ListHeader, ListRow, Notice, StyledType, Tone, TypeSize,
     button::{Button, ButtonSize},
     theme::{radius, space},
 };
 
 use super::{Account, Held, long_day, per};
-use super::page::card;
 
 pub enum AccountEvent {
     /// Computers › Plans.
@@ -100,28 +99,14 @@ impl AccountView {
         self.run(move |client| client.cancel_subscription(&id), |_, _, _| {}, cx);
     }
 
-    fn row(key: String, first: bool, last: bool, cx: &App) -> gpui::Div {
-        let c = &cx.theme().colors;
-        div()
-            .debug_selector(move || key)
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .px(space::S5)
-            .py(space::S4)
-            .when(first, |d| d.rounded_t(radius::POPOVER))
-            .when(last, |d| d.rounded_b(radius::POPOVER))
-            .when(!last, |d| d.border_b_1().border_color(c.border))
+    /// A row of a card of its own (`first`, `last`: where it stands in its card).
+    fn row(key: impl Into<String>, title: impl Into<SharedString>, line: impl Into<SharedString>, first: bool, last: bool) -> ListRow {
+        let key = key.into();
+        ListRow::new(SharedString::from(key.clone()), title).selector(key).description(line).in_card(first, last)
     }
 
-    fn lines(title: String, line: String, cx: &App) -> gpui::Div {
-        let c = &cx.theme().colors;
-        div().flex_1().min_w_0().flex().flex_col().gap(space::S0_5).child(div().text_ui(TypeSize::Body).text_color(c.text).child(title)).child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(line))
-    }
-
-    fn group(label: &str, cx: &App) -> gpui::Div {
-        div().pt(space::S8).pb(space::S2).flex().items_center().text_ui(TypeSize::Body).text_color(cx.theme().colors.text_muted).child(div().flex_1().child(label.to_owned()))
+    fn group(key: &'static str, label: &'static str) -> ListHeader {
+        ListHeader::new(key, label)
     }
 
     fn page(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -130,14 +115,12 @@ impl AccountView {
         let busy = self.busy.is_some();
         let Some(email) = account.email().map(str::to_owned) else {
             // Signed out: nothing to manage, and nothing needed for personal use.
-            let row = Self::row("account-signed-out".into(), true, true, cx)
-                .child(Self::lines("Not signed in".into(), "Kuvo is free for personal use. You sign in only when you rent a sandbox or get a work licence.".into(), cx))
-                .child(Button::new("account-see-plans", "See Plans").size(ButtonSize::Small).on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))));
-            return div().pt(space::S8).child(card(cx).child(row)).into_any_element();
+            let row = Self::row("account-signed-out", "Not signed in", "Kuvo is free for personal use. You sign in only when you rent a sandbox or get a work licence.", true, true)
+                .end_slot(Button::new("account-see-plans", "See Plans").size(ButtonSize::Small).on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))));
+            return div().pt(space::S8).child(row).into_any_element();
         };
-        let who = Self::row("account-who".into(), true, true, cx)
-            .child(Self::lines(email, "Signed in on all your computers".into(), cx))
-            .child(div().debug_selector(|| "account-sign-out".into()).child(Button::new("account-sign-out", "Sign Out").size(ButtonSize::Small).disabled(busy).on_click(cx.listener(|this, _, _, cx| this.sign_out(cx)))));
+        let who = Self::row("account-who", email, "Signed in on all your computers", true, true)
+            .end_slot(div().debug_selector(|| "account-sign-out".into()).child(Button::new("account-sign-out", "Sign Out").size(ButtonSize::Small).disabled(busy).on_click(cx.listener(|this, _, _, cx| this.sign_out(cx)))));
         // Each sandbox: its plan, price, and its renewal or how it stands.
         let sandboxes: Vec<(String, String, String, Option<String>)> = account
             .sandboxes()
@@ -165,23 +148,17 @@ impl AccountView {
             .collect();
         let count = sandboxes.len();
         let sandbox_rows: Vec<AnyElement> = if sandboxes.is_empty() {
-            vec![Self::row("account-no-sandboxes".into(), true, true, cx)
-                .child(Self::lines("No sandboxes".into(), "Rent one to keep agents working while your computers sleep.".into(), cx))
-                .child(Button::new("account-sandboxes-plans", "See Plans").size(ButtonSize::Small).on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))))
+            vec![Self::row("account-no-sandboxes", "No sandboxes", "Rent one to keep agents working while your computers sleep.", true, true)
+                .end_slot(Button::new("account-sandboxes-plans", "See Plans").size(ButtonSize::Small).on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))))
                 .into_any_element()]
         } else {
             sandboxes
                 .into_iter()
                 .enumerate()
                 .map(|(ix, (id, name, line, key))| {
-                    Self::row(format!("account-sandbox-{id}"), ix == 0, ix + 1 == count, cx)
-                        .id(SharedString::from(format!("account-sandbox-{id}")))
-                        .cursor_pointer()
-                        .hover(|d| d.bg(c.hover))
-                        .child(div().flex().flex_none().items_center().justify_center().size(px(32.)).rounded(radius::NAV).bg(c.sunken).border_1().border_color(c.border).child(Icon::new(IconName::Cloud).color(c.icon)))
-                        .child(Self::lines(name, line, cx))
-                        .child(Icon::new(IconName::ChevronRight).color(c.icon))
-                        .on_click(cx.listener(move |_, _, _, cx| {
+                    Self::row(format!("account-sandbox-{id}"), name, line, ix == 0, ix + 1 == count)
+                        .start_slot(div().flex().flex_none().items_center().justify_center().size(px(32.)).rounded(radius::NAV).bg(c.sunken).border_1().border_color(c.border).child(Icon::new(IconName::Cloud).color(c.icon)))
+                        .opens(cx.listener(move |_, _, _, cx| {
                             if let Some(key) = key.clone() {
                                 cx.emit(AccountEvent::Show(key));
                             }
@@ -198,7 +175,7 @@ impl AccountView {
                     Some((name, plan)) => format!("Included with {name}’s {plan} plan. It covers you on all your computers."),
                     None => "Included with your plan. It covers you on all your computers.".into(),
                 };
-                Self::row("account-licence".into(), true, true, cx).child(Self::lines("Active".into(), line, cx)).into_any_element()
+                Self::row("account-licence", "Active", line, true, true).into_any_element()
             }
             Held::Own(id) => {
                 let subscription = id.as_deref().and_then(|id| account.subscription(id)).cloned();
@@ -225,30 +202,38 @@ impl AccountView {
                         cx.notify();
                     })))
                 });
-                Self::row("account-licence".into(), true, true, cx).child(Self::lines("Active".into(), parts.join(" · "), cx)).children(cancel).into_any_element()
+                let row = Self::row("account-licence", "Active", parts.join(" · "), true, true);
+                match cancel {
+                    Some(cancel) => row.end_slot(cancel),
+                    None => row,
+                }
+                .into_any_element()
             }
-            Held::None => Self::row("account-licence".into(), true, true, cx)
-                .child(Self::lines("Not active".into(), "Kuvo is free for personal use. For your job or for clients, you need a work licence.".into(), cx))
-                .child(Button::new("account-licence-plans", "See Plans").size(ButtonSize::Small).on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))))
+            Held::None => Self::row("account-licence", "Not active", "Kuvo is free for personal use. For your job or for clients, you need a work licence.", true, true)
+                .end_slot(Button::new("account-licence-plans", "See Plans").size(ButtonSize::Small).on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))))
                 .into_any_element(),
         };
-        let billing = Self::row("account-billing".into(), true, true, cx)
-            .child(Self::lines("Invoices and payment method".into(), "Kept by Creem, who takes the payments.".into(), cx))
-            .child(div().debug_selector(|| "account-billing-open".into()).child(Button::new("account-billing-open", "Open in Browser").icon_after(IconName::External).size(ButtonSize::Small).disabled(busy).on_click(cx.listener(|this, _, _, cx| this.billing(cx)))));
+        let billing = Self::row("account-billing", "Invoices and payment method", "Kept by Creem, who takes the payments.", true, true)
+            .end_slot(div().debug_selector(|| "account-billing-open".into()).child(Button::new("account-billing-open", "Open in Browser").icon_after(IconName::External).size(ButtonSize::Small).disabled(busy).on_click(cx.listener(|this, _, _, cx| this.billing(cx)))));
         let add = (count > 0).then(|| Button::new("account-add-sandbox", "Add a Sandbox").size(ButtonSize::Small).on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))));
-        let problem = self.problem.clone().map(|problem| div().debug_selector(|| "account-problem".into()).pt(space::S3).text_ui(TypeSize::Small).text_color(c.danger).child(problem));
+        let problem = self.problem.clone().map(|problem| div().pt(space::S3).child(Notice::said("account-problem", Tone::Error, problem)));
+        let sandboxes = Self::group("account-sandboxes", "Sandboxes");
+        let sandboxes = match add {
+            Some(add) => sandboxes.end_slot(add),
+            None => sandboxes,
+        };
         div()
             .pt(space::S8)
             .flex()
             .flex_col()
-            .child(card(cx).child(who))
+            .child(who)
             .children(problem)
-            .child(Self::group("Sandboxes", cx).children(add))
-            .child(card(cx).children(sandbox_rows))
-            .child(Self::group("Work Licence", cx))
-            .child(card(cx).child(licence))
-            .child(Self::group("Billing", cx))
-            .child(card(cx).child(billing))
+            .child(sandboxes)
+            .children(sandbox_rows)
+            .child(Self::group("account-licence-group", "Work Licence"))
+            .child(licence)
+            .child(Self::group("account-billing-group", "Billing"))
+            .child(billing)
             .into_any_element()
     }
 

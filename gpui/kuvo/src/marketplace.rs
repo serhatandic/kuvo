@@ -28,7 +28,7 @@ use kuvo_ui::menu::{Menu, MenuEntry, PopoverMenu, Tooltip};
 use kuvo_ui::small::{FilterChip, Switch};
 use kuvo_ui::text_field::{TextField, TextFieldEvent};
 use kuvo_ui::theme::{MONO_FONT, radius, space};
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextRole, TypeSize};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, Divider, Icon, IconName, IconSize, ListHeader, ListRow, NavRow, Notice, RowSpacing, SectionHeader, StyledType, TextRole, Tone, TypeSize};
 
 use crate::areas::{Reachability, Reading};
 
@@ -1654,34 +1654,23 @@ impl MarketplaceView {
     pub fn sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let chips = self.integrations();
         let c = cx.theme().colors.clone();
-        let row = |id: SharedString, icon: Option<IconName>, label: String, count: Option<usize>, selected: bool, cx: &mut Context<Self>| {
-            div()
-                .id(id.clone())
-                .debug_selector(move || id.to_string())
-                .h(px(32.))
-                .px(px(8.))
-                .rounded(radius::NAV)
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .when(selected, |d| {
-                    d.bg(c.card)
-                        .border_1()
-                        .border_color(c.border)
-                        .shadow(cx.theme().selected_shadow())
-                })
-                .when(!selected, |d| d.hover(|s| s.bg(c.hover)))
-                .children(icon.map(|icon| div().size(px(20.)).flex_none().flex().items_center().justify_center().child(Icon::new(icon).size(IconSize::Nav).color(if selected { c.icon_on } else { c.icon }))))
-                .child(div().flex_1().min_w_0().truncate().text_role(TextRole::RowLabel).when(selected, |d| d.medium().text_color(c.text)).when(!selected, |d| d.text_color(c.text_muted)).child(label))
-                .children(count.map(|count| div().flex_none().text_role(TextRole::Meta).text_color(c.text_faint).child(count.to_string())))
+        // (Each found by its id's words, in a wrapper: a row's id isn't a selector.)
+        let row = |id: SharedString, icon: Option<IconName>, label: String, count: Option<usize>, selected: bool, on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| {
+            let row = NavRow::new(id.clone(), label)
+                .selected(selected)
+                .when_some(count, |row, count| row.trailing(div().text_role(TextRole::Meta).text_color(c.text_faint).child(count.to_string())))
+                .on_click(on_click);
+            let row = match icon {
+                Some(icon) => row.icon(icon),
+                None => row,
+            };
+            div().debug_selector(move || id.to_string()).child(row)
         };
         let sections: Vec<AnyElement> = Section::ALL
             .into_iter()
             .map(|section| {
                 let selected = self.section == section;
-                row(format!("market-section-{}", section.id()).into(), Some(section.icon()), self.section_label(section).into(), None, selected, cx)
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_section(section, cx)))
+                row(format!("market-section-{}", section.id()).into(), Some(section.icon()), self.section_label(section).into(), None, selected, Box::new(cx.listener(move |this, _, _, cx| this.pick_section(section, cx))))
                     .into_any_element()
             })
             .collect();
@@ -1692,20 +1681,19 @@ impl MarketplaceView {
         let servers = self.servers_open();
         let mut picks: Vec<AnyElement> = Vec::new();
         if let Some(total) = total.filter(|_| !categories.is_empty()) {
-            picks.push(row("market-category-all".into(), None, "All".into(), Some(total), self.category.is_none() && !servers, cx).on_click(cx.listener(|this, _, _, cx| this.pick_category(None, cx))).into_any_element());
+            picks.push(row("market-category-all".into(), None, "All".into(), Some(total), self.category.is_none() && !servers, Box::new(cx.listener(|this, _, _, cx| this.pick_category(None, cx)))).into_any_element());
             for (title, count) in categories {
                 let selected = self.category.as_deref() == Some(title.as_str()) && !servers;
                 let picked = title.clone();
                 picks.push(
-                    row(format!("market-category-{}", slug(&title)).into(), None, title, Some(count), selected, cx)
-                        .on_click(cx.listener(move |this, _, _, cx| this.pick_category(Some(picked.clone()), cx)))
+                    row(format!("market-category-{}", slug(&title)).into(), None, title, Some(count), selected, Box::new(cx.listener(move |this, _, _, cx| this.pick_category(Some(picked.clone()), cx))))
                         .into_any_element(),
                 );
             }
         }
         // Apps' own: the servers this computer runs for its agents (each computer has its own).
         if self.section == Section::Apps && !chips {
-            picks.push(row("market-servers".into(), Some(IconName::Terminal), "Your Servers".into(), None, servers, cx).on_click(cx.listener(|this, _, _, cx| this.show_servers(cx))).into_any_element());
+            picks.push(row("market-servers".into(), Some(IconName::Terminal), "Your Servers".into(), None, servers, Box::new(cx.listener(|this, _, _, cx| this.show_servers(cx)))).into_any_element());
         }
         div()
             .id("market-sidebar")
@@ -1718,10 +1706,10 @@ impl MarketplaceView {
             .child(div().pl(px(8.)).h(px(34.)).mb(space::S1).flex().items_center().text_role(TextRole::PaneTitle).text_color(c.text).child("Marketplace"))
             .children(sections)
             .when(!picks.is_empty(), |d| {
-                d.child(div().h(px(1.)).mx(space::S2).my(space::S2).bg(c.border))
-                    .child(div().px(px(8.)).pb(space::S1).text_role(TextRole::Meta).text_color(c.text_faint).child("Categories"))
-                    // (Room round the rows inside the scroll, so the picked one's edge and shadow aren't
-                    // cut by it; the rows stay lined up with those above.)
+                d.child(Divider::horizontal().inset().my(space::S2))
+                    .child(SectionHeader::new("market-categories-header", "Categories"))
+                    // (Room round the rows inside the scroll, so the picked one's edge isn't cut by
+                    // it; the rows stay lined up with those above.)
                     .child(div().id("market-categories").debug_selector(|| "market-categories".into()).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.categories_scroll).mx(px(-4.)).px(px(4.)).mt(px(-2.)).pt(px(2.)).pb(px(4.)).flex().flex_col().gap(px(2.)).children(picks))
             })
             .into_any_element()
@@ -1859,7 +1847,6 @@ impl MarketplaceView {
     /// The filters over the list, as pills: All, the box's counted filters (Added), then its
     /// categories, one at a time.
     fn chips(&self, area: &MarketArea, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
         let chip = |key: String, label: String, count: Option<usize>, on: bool| FilterChip::new(format!("market-chip-{key}"), label).count(count).on(on);
         let mut chips: Vec<AnyElement> =
             vec![chip("all".into(), "All".into(), Some(area.count), self.category.is_none() && !self.added && !self.missing).on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx))).into_any_element()];
@@ -1875,7 +1862,7 @@ impl MarketplaceView {
             );
         }
         if chips.len() > 1 && !area.categories.is_empty() {
-            chips.push(div().flex_none().w(px(1.)).h(px(16.)).mx(space::S1).bg(c.border).into_any_element());
+            chips.push(Divider::vertical().mx(space::S1).into_any_element());
         }
         for category in &area.categories {
             let on = self.category.as_deref() == Some(category.title.as_str());
@@ -1995,52 +1982,28 @@ impl MarketplaceView {
         let (summary, detail) = row_lines(item);
         let pressable = !(section == Section::Skills && item.origin.as_deref() == Some("found") && item.actions.is_empty());
         let clicked = item.clone();
-        div()
-            .id(SharedString::from(format!("market-item-{id}")))
-            .debug_selector(move || format!("market-item-{id}"))
-            .min_h(px(60.))
-            .py(space::S2)
-            .px(space::S1)
-            .border_b_1()
-            .border_color(c.border)
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .when(pressable, |d| {
-                d.cursor_pointer().hover(|s| s.bg(c.hover)).on_click(cx.listener(move |this, _, window, cx| this.open_item(section, &clicked, window, cx)))
-            })
-            .child(tile)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S1_5)
-                            .min_w_0()
-                            .child(div().min_w_0().truncate().text_role(TextRole::RowTitle).text_color(c.text).child(item.title.clone()))
-                            .when(yours, |d| d.child(div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child("· Yours"))),
-                    )
-                    .when(!summary.is_empty(), |d| {
-                        let line = div().truncate().text_role(TextRole::RowDetail).text_color(c.text_muted);
-                        let line = match &address {
-                            Some(_) => {
-                                let id = item.id.clone();
-                                line.debug_selector(move || format!("market-address-{id}"))
-                            }
-                            None => line,
-                        };
-                        d.child(line.child(summary))
-                    })
-                    .children(detail.map(|detail| div().truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(detail))),
-            )
-            .child(trailing)
-            .into_any_element()
+        let summary_line = (!summary.is_empty()).then(|| {
+            let line = div().truncate().text_role(TextRole::RowDetail).text_color(c.text_muted);
+            match &address {
+                Some(_) => {
+                    let id = item.id.clone();
+                    line.debug_selector(move || format!("market-address-{id}"))
+                }
+                None => line,
+            }
+            .child(summary)
+        });
+        let row = ListRow::new(SharedString::from(format!("market-item-{id}")), item.title.clone())
+            .inset()
+            .spacing(RowSpacing::Dense)
+            .start_slot(tile)
+            .when(yours, |row| row.title_extra(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("· Yours")))
+            .when_some(summary_line, |row, line| row.description_element(line))
+            .when_some(detail, |row, detail| row.below(div().truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(detail)))
+            .end_slot(trailing)
+            .when(pressable, |row| row.on_click(cx.listener(move |this, _, window, cx| this.open_item(section, &clicked, window, cx))));
+        // (A hairline under each, in either column: at the foot of the taller of the two.)
+        div().h_full().flex().flex_col().child(row).child(div().flex_1()).child(Divider::horizontal()).into_any_element()
     }
 
     /// Rows two to a line, each half the width (one to a line in a narrow window).
@@ -2059,53 +2022,35 @@ impl MarketplaceView {
         div().flex().flex_col().children(lines).into_any_element()
     }
 
-    fn group(&mut self, title: String, count: Option<usize>, more: bool, body: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+    /// A group of the catalog under its header: its title, how many, and See all where more are
+    /// in it than shown; `note`, a line under it.
+    fn group(&mut self, title: String, count: Option<usize>, more: bool, note: Option<String>, body: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let picked = title.clone();
         let key = slug(&title);
-        div()
-            .debug_selector(move || format!("market-group-{key}"))
-            .flex()
-            .flex_col()
-            .gap(space::S1)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .pb(space::S1)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S2)
-                            .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
-                            .children(count.map(|count| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(count.to_string()))),
-                    )
-                    .when(more, |d| {
-                        d.child(
-                            div()
-                                .id(SharedString::from(format!("market-see-all-{}", slug(&picked))))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .gap(px(2.))
-                                .text_ui(TypeSize::Caption)
-                                .text_color(c.text_muted)
-                                .hover(|s| s.text_color(c.text))
-                                .on_click(cx.listener(move |this, _, _, cx| this.pick_category(Some(picked.clone()), cx)))
-                                .child("See all")
-                                .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint)),
-                        )
-                    }),
-            )
-            .child(body)
-            .into_any_element()
+        let see_all = more.then(|| {
+            div()
+                .id(SharedString::from(format!("market-see-all-{}", slug(&picked))))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .text_ui(TypeSize::Caption)
+                .text_color(c.text_muted)
+                .hover(|s| s.text_color(c.text))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_category(Some(picked.clone()), cx)))
+                .child("See all")
+                .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint))
+        });
+        let header = ListHeader::new(SharedString::from(format!("market-group-header-{key}")), title)
+            .when_some(count, |header, count| header.count(count.to_string()))
+            .when_some(note, |header, note| header.meta(note))
+            .when_some(see_all, |header, see_all| header.end_slot(see_all));
+        div().debug_selector(move || format!("market-group-{key}")).flex().flex_col().child(header).child(body).into_any_element()
     }
 
     fn catalog(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(area) = self.area().cloned() else { return Vec::new() };
-        let c = cx.theme().colors.clone();
         let section = self.section;
         let switch_title = area.here.as_ref().map(|here| here.switch_title.clone()).unwrap_or_default();
         let mut out = Vec::new();
@@ -2118,12 +2063,12 @@ impl MarketplaceView {
             } else {
                 self.rows(section, &area.items, &switch_title, cx)
             };
-            out.push(div().flex().flex_col().gap(space::S2).children(line).child(list).into_any_element());
+            out.push(div().pt(space::S6).flex().flex_col().gap(space::S2).children(line).child(list).into_any_element());
         } else if area.items.is_empty() {
-            out.push(kuvo_ui::Empty::new("market-empty", area.empty.clone()).into_any_element());
+            out.push(div().pt(space::S6).child(kuvo_ui::Empty::new("market-empty", area.empty.clone())).into_any_element());
         } else if let Some(category) = self.category.clone() {
             let body = self.rows(section, &area.items, &switch_title, cx);
-            out.push(self.group(category, None, false, body, cx));
+            out.push(self.group(category, None, false, None, body, cx));
         } else {
             let searching = !self.words.trim().is_empty();
             // (In the box's order.)
@@ -2135,14 +2080,14 @@ impl MarketplaceView {
                 let more = !searching && items.len() > FIRST;
                 let shown = if more { &items[..FIRST] } else { &items[..] };
                 let body = self.rows(section, shown, &switch_title, cx);
-                out.push(self.group(category.title.clone(), Some(items.len()), more, body, cx));
+                out.push(self.group(category.title.clone(), Some(items.len()), more, None, body, cx));
             }
         }
         // This computer's own skills: Recently Deleted. (Other Places is gone: #5474.)
         let yours = self.category.as_deref().is_none_or(|category| category == "Your skills");
         if section == Section::Skills && yours && self.words.trim().is_empty() && let Some(here) = &area.here {
             if let Some(problem) = &here.problem {
-                out.push(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(problem.clone()).into_any_element());
+                out.push(div().pt(space::S6).child(Notice::said("market-here-problem", Tone::Warning, problem.clone())).into_any_element());
             }
             if let Some(deleted) = here.deleted.clone().filter(|deleted| !deleted.items.is_empty()) {
                 let rows: Vec<AnyElement> = deleted
@@ -2165,8 +2110,8 @@ impl MarketplaceView {
                         )
                     })
                     .collect();
-                let body = div().flex().flex_col().gap(space::S1).child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(deleted.note.clone())).children(rows).into_any_element();
-                out.push(self.group(deleted.title.clone(), None, false, body, cx));
+                let body = div().flex().flex_col().children(rows).into_any_element();
+                out.push(self.group(deleted.title.clone(), None, false, Some(deleted.note.clone()), body, cx));
             }
         }
         out
@@ -2224,29 +2169,9 @@ impl MarketplaceView {
             .into_any_element()
     }
 
-    fn plain_row(&self, key: String, title: String, line: Option<String>, trailing: AnyElement, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        div()
-            .debug_selector(move || key.clone())
-            .py(space::S2)
-            .px(space::S1)
-            .border_b_1()
-            .border_color(c.border)
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .child(div().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(title))
-                    .children(line.filter(|line| !line.is_empty()).map(|line| div().truncate().text_role(TextRole::RowDetail).text_color(c.text_muted).child(line))),
-            )
-            .child(trailing)
-            .into_any_element()
+    fn plain_row(&self, key: String, title: String, line: Option<String>, trailing: AnyElement, _cx: &mut Context<Self>) -> AnyElement {
+        let row = ListRow::new(SharedString::from(key.clone()), title).selector(key).inset().spacing(RowSpacing::Dense).description(line.unwrap_or_default()).end_slot(trailing);
+        div().flex().flex_col().child(row).child(Divider::horizontal()).into_any_element()
     }
 
     // ---- Sheets ----
@@ -2534,21 +2459,10 @@ impl MarketplaceView {
                 );
             }
             inner = inner.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.))
-                            .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child("Code Mode"))
-                            .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("Best for integrations with many tools.")),
-                    )
-                    .child(Switch::new("market-add-codemode", codemode).on_change({
+                ListRow::new("market-add-codemode-row", "Code Mode")
+                    .spacing(RowSpacing::Dense)
+                    .description("Best for integrations with many tools.")
+                    .end_slot(Switch::new("market-add-codemode", codemode).on_change({
                         let view = cx.entity().downgrade();
                         move |on, _, cx| {
                             view.update(cx, |this, cx| {
@@ -2787,10 +2701,7 @@ impl MarketplaceView {
                                 None => div().into_any_element(),
                             },
                         };
-                        rows.push(div().debug_selector({
-                            let app = app.clone();
-                            move || format!("market-needs-{app}")
-                        }).h(px(40.)).flex().items_center().gap(space::S3).child(tile).child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(item.title.clone())).child(trailing).into_any_element());
+                        rows.push(ListRow::new(SharedString::from(format!("market-needs-{app}")), item.title.clone()).spacing(RowSpacing::Dense).start_slot(tile).end_slot(trailing).into_any_element());
                     }
                     body.push(div().flex().flex_col().gap(space::S1).child(self.label(labels.apps.clone().unwrap_or_default(), cx)).children(rows).into_any_element());
                 }
@@ -2801,17 +2712,10 @@ impl MarketplaceView {
                         let id = routine.id.clone();
                         let view = cx.entity().downgrade();
                         rows.push(
-                            div()
-                                .debug_selector({
-                                    let id = id.clone();
-                                    move || format!("market-routine-{id}")
-                                })
-                                .py(space::S1)
-                                .flex()
-                                .items_center()
-                                .gap(space::S3)
-                                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.)).child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(routine.title.clone())).child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(routine.note.clone())))
-                                .child(Switch::new(SharedString::from(format!("market-routine-switch-{id}")), on.contains(&id)).on_change(move |turned, _, cx| {
+                            ListRow::new(SharedString::from(format!("market-routine-{id}")), routine.title.clone())
+                                .spacing(RowSpacing::Dense)
+                                .description(routine.note.clone())
+                                .end_slot(Switch::new(SharedString::from(format!("market-routine-switch-{id}")), on.contains(&id)).on_change(move |turned, _, cx| {
                                     view.update(cx, |this, cx| {
                                         if let Some(Sheet::Agent(sheet)) = &mut this.sheet {
                                             if turned {
@@ -3185,20 +3089,9 @@ impl Render for MarketplaceView {
                                 .max_w(px(MAX_W))
                                 .flex()
                                 .flex_col()
-                                .gap(space::S6)
-                                .child(header)
-                                .children(problem.map(|problem| {
-                                    div()
-                                        .debug_selector(|| "market-problem".into())
-                                        .flex()
-                                        .items_center()
-                                        .gap(space::S1_5)
-                                        .text_ui(TypeSize::Caption)
-                                        .text_color(c.text)
-                                        .child(Icon::new(IconName::Warning).size(IconSize::XSmall).color(c.text_muted))
-                                        .child(problem)
-                                }))
-                                .children(catalog)
+                                // (The catalog's groups bring their own room over them: their headers'.)
+                                .child(div().flex().flex_col().gap(space::S6).child(header).children(problem.map(|problem| Notice::said("market-problem", Tone::Warning, problem))))
+                                .child(div().flex().flex_col().children(catalog))
                                 // The catalog's width: one column or two (drawn again when it changes).
                                 .child(
                                     canvas(

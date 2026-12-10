@@ -204,8 +204,8 @@ impl PlansView {
     }
 
     /// What the box refused, in its words.
-    fn problem_line(&self, c: &Colors) -> Option<gpui::Div> {
-        self.problem.clone().map(|problem| div().debug_selector(|| "plans-problem".into()).text_ui(TypeSize::Small).text_color(c.danger).child(problem))
+    fn problem_line(&self) -> Option<gpui::Div> {
+        self.problem.clone().map(|problem| div().w_full().child(kuvo_ui::Notice::said("plans-problem", kuvo_ui::Tone::Error, problem)))
     }
 
     /// The page, for a new purchase or a sandbox's new plan.
@@ -223,7 +223,7 @@ impl PlansView {
         let cards = self.cards(availability, None, cx);
         let licence = (held == Held::None).then(|| self.licence_row(availability, cx));
         // (Nothing picked, the bar isn't there: what the box refused is said under the cards.)
-        let problem = self.choice.is_none().then(|| self.problem_line(&c)).flatten();
+        let problem = self.choice.is_none().then(|| self.problem_line()).flatten();
         div()
             .w_full()
             .flex()
@@ -504,7 +504,7 @@ impl PlansView {
             .child(div().pt(space::S1_5).debug_selector(|| "plans-summary".into()).text_ui(TypeSize::Body).text_color(c.text_muted).child(hint))
             .child(div().pt(space::S5).child(self.billing_pill(saving(availability), cx)))
             .child(div().pt(space::S5).w_full().child(cards))
-            .children(self.problem_line(&c).filter(|_| self.choice.is_none() || !open).map(|line| line.pt(space::S3)))
+            .children(self.problem_line().filter(|_| self.choice.is_none() || !open).map(|line| line.pt(space::S3)))
             .into_any_element()
     }
 
@@ -649,7 +649,7 @@ impl PlansView {
                                 )
                                 .children(keep)
                                 .children(ends.map(|ends| div().debug_selector(|| "plans-licence-ends".into()).text_ui(TypeSize::Caption).text_color(c.text_muted).child(ends)))
-                                .children(self.problem_line(&c)),
+                                .children(self.problem_line()),
                         )
                         .child(
                             div()

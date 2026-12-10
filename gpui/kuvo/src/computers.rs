@@ -24,7 +24,7 @@ use kuvo_box::areas::{AddTry, Adding, Computer, NamedComputer, SetupUpdate};
 use kuvo_box::boxes::Pairing;
 use kuvo_box::follow::{Follow, Followed};
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Card, Icon, IconName, IconSize, ListHeader, ListRow, Notice, RowSpacing, StyledType, Tone as NoticeTone, TypeSize,
     button::{Button, ButtonSize},
     menu::Tooltip,
     small::spinner,
@@ -1660,7 +1660,7 @@ impl ComputersView {
                 .child(div().flex_1().min_w_0().flex().flex_col().gap(space::S1).child(div().text_ui(TypeSize::Title).medium().text_color(c.text).child(title)).child(div().text_ui(TypeSize::Body).text_color(c.text_muted).child(line)))
                 .when(add, |d| d.child(div().flex_none().child(Button::new("computers-add", "Add a Computer…").icon(IconName::Plus).on_click(cx.listener(|_, _, _, cx| cx.emit(ComputersEvent::Select(Some("add".into()))))))))
                 .into_any_element(),
-            Item::Group(label) => div().pt(space::S6).pb(space::S2).text_ui(TypeSize::Body).text_color(c.text_muted).child(label).into_any_element(),
+            Item::Group(label) => ListHeader::new(("computers-group", ix), label).selector(format!("computers-group-{ix}")).into_any_element(),
             Item::Top => div().h(space::S8).into_any_element(),
             Item::Update { title, words, busy, update_all } => {
                 let pressed = self.busy.contains_key(&(String::new(), What::UpdateAll.row()));
@@ -1705,16 +1705,6 @@ impl ComputersView {
                 .child(spinner("pairing-check-spin", IconSize::Nav, c.text_muted))
                 .child(message).into_any_element(),
             Item::Notice { key, tone, title, words, action } => {
-                let (icon, color) = match tone {
-                    Tone::Waiting | Tone::Busy => (IconName::Clock, c.icon),
-                    Tone::Attention => (IconName::Warning, c.warning),
-                    Tone::Info => (IconName::Info, c.icon),
-                };
-                let mark: AnyElement = if tone == Tone::Busy {
-                    div().flex().items_center().justify_center().size(px(16.)).child(spinner(SharedString::from(format!("{key}-spin")), IconSize::Nav, c.text_muted)).into_any_element()
-                } else {
-                    Icon::new(icon).color(color).into_any_element()
-                };
                 // (Where it's away, the head says so: the card says why, in a line, no mark.)
                 let plain = key == "notice-away" && words.is_empty();
                 // Its one button, beside what it says: what moves it on.
@@ -1730,49 +1720,52 @@ impl ComputersView {
                     let selector = format!("{key}-action");
                     div().debug_selector(move || selector).flex_none().child(button)
                 });
-                let title_selector = format!("{key}-title");
-                div()
-                    .pt(space::S4)
-                    .child(
-                        div()
-                            .debug_selector(move || key)
-                            .flex()
-                            .items_center()
-                            .gap(space::S3)
-                            .px(space::S5)
-                            .py(space::S4)
-                            .rounded(radius::POPOVER)
-                            .bg(c.card)
-                            .shadow(cx.theme().card_shadow())
-                            .when(!plain, |d| d.child(div().flex_none().child(mark)))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(space::S0_5)
-                                    .child(div().debug_selector(move || title_selector).text_ui(TypeSize::Body).when(!plain, |d| d.medium()).text_color(c.text).child(title))
-                                    .children((!words.is_empty()).then(|| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words))),
-                            )
-                            .children(button),
-                    )
-                    .into_any_element()
+                let drawn: AnyElement = if plain {
+                    let title_selector = format!("{key}-title");
+                    Card::new()
+                        .selector(key)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(space::S3)
+                                .child(div().debug_selector(move || title_selector).flex_1().min_w_0().text_ui(TypeSize::Body).text_color(c.text).child(title))
+                                .children(button),
+                        )
+                        .into_any_element()
+                } else {
+                    let notice = match tone {
+                        Tone::Attention => Notice::inline(key.clone(), NoticeTone::Warning, title),
+                        Tone::Info => Notice::inline(key.clone(), NoticeTone::Info, title),
+                        // (Waiting is quiet: a grey clock, never an alert's colour.)
+                        Tone::Waiting => Notice::inline(key.clone(), NoticeTone::Info, title).leading(Icon::new(IconName::Clock).size(IconSize::Nav).color(c.icon)),
+                        Tone::Busy => Notice::inline(key.clone(), NoticeTone::Info, title).leading(spinner(SharedString::from(format!("{key}-spin")), IconSize::Nav, c.text_muted)),
+                    };
+                    let notice = notice.detail(words).callout();
+                    match button {
+                        Some(button) => notice.trailing(button).into_any_element(),
+                        None => notice.into_any_element(),
+                    }
+                };
+                div().pt(space::S4).child(drawn).into_any_element()
             }
             Item::Fact { key, title, value, first, last } => {
                 let value_selector = format!("{key}-value");
-                card_row(key, first, last, cx)
+                // (What it is, then its value: a line of a table, not a title over words.)
+                let fact = div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S3)
                     .child(div().w(px(200.)).flex_none().text_ui(TypeSize::Body).text_color(c.text_muted).child(title))
-                    .child(div().debug_selector(move || value_selector).flex_1().min_w_0().text_ui(TypeSize::Body).text_color(c.text).child(value))
-                    .into_any_element()
+                    .child(div().debug_selector(move || value_selector).flex_1().min_w_0().text_ui(TypeSize::Body).text_color(c.text).child(value));
+                ListRow::new(SharedString::from(key.clone()), "").selector(key).body(fact).spacing(RowSpacing::Dense).in_card(first, last).into_any_element()
             }
-            Item::Working { title, open } => {
-                card_row("fact-at-work".into(), true, true, cx)
-                    .child(div().flex().flex_none().items_center().justify_center().size(px(20.)).child(spinner("at-work-spin", IconSize::Nav, c.text_muted)))
-                    .child(div().flex_1().min_w_0().text_ui(TypeSize::Body).text_color(c.text).child(title))
-                    .when(open, |d| d.child(Button::new("at-work-show", "Show in Sessions").size(ButtonSize::Small).on_click(cx.listener(|_, _, _, cx| cx.emit(ComputersEvent::Sessions)))))
-                    .into_any_element()
-            }
+            Item::Working { title, open } => ListRow::new("fact-at-work", title)
+                .selector("fact-at-work")
+                .in_card(true, true)
+                .start_slot(div().flex().items_center().justify_center().size(px(20.)).child(spinner("at-work-spin", IconSize::Nav, c.text_muted)))
+                .when(open, |row| row.end_slot(Button::new("at-work-show", "Show in Sessions").size(ButtonSize::Small).on_click(cx.listener(|_, _, _, cx| cx.emit(ComputersEvent::Sessions)))))
+                .into_any_element(),
             Item::Work { key, session, title, line, waiting, first, last } => {
                 let mark: AnyElement = if waiting {
                     Icon::new(IconName::Clock).color(c.icon).into_any_element()
@@ -1780,20 +1773,12 @@ impl ComputersView {
                     spinner(SharedString::from(format!("{key}-spin")), IconSize::Nav, c.text_muted).into_any_element()
                 };
                 // (What waits for a computer that's away can't be opened until it's back.)
-                card_row(key.clone(), first, last, cx)
-                    .id(SharedString::from(key))
-                    .when(first, |d| d.rounded_t(radius::POPOVER))
-                    .when(last, |d| d.rounded_b(radius::POPOVER))
-                    .child(div().flex().flex_none().items_center().justify_center().size(px(20.)).child(mark))
-                    .child(div().flex_1().min_w_0().flex().flex_col().gap(space::S0_5)
-                        .child(div().truncate().text_ui(TypeSize::Body).text_color(c.text).child(title))
-                        .children((!line.is_empty()).then(|| div().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(line))))
-                    .when(!waiting, |d| {
-                        d.cursor_pointer()
-                            .hover(|d| d.bg(c.hover))
-                            .child(Icon::new(IconName::ChevronRight).color(c.icon))
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Open(session.clone()))))
-                    })
+                ListRow::new(SharedString::from(key.clone()), title)
+                    .selector(key)
+                    .in_card(first, last)
+                    .start_slot(div().flex().items_center().justify_center().size(px(20.)).child(mark))
+                    .description(line)
+                    .when(!waiting, |row| row.opens(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Open(session.clone())))))
                     .into_any_element()
             }
             Item::Offer { words } => div()
@@ -1805,12 +1790,13 @@ impl ComputersView {
                 .child(div().flex_1().min_w_0().text_ui(TypeSize::Body).text_color(c.text_muted).child(words))
                 .child(div().debug_selector(|| "sandbox-offer-plans".into()).flex_none().child(Button::new("sandbox-offer-plans", "See Plans").size(ButtonSize::Small).on_click(cx.listener(|_, _, _, cx| cx.emit(ComputersEvent::Select(Some("plans".into())))))))
                 .into_any_element(),
-            Item::Plan { title, words, change } => card_row("sandbox-plan".into(), true, true, cx)
-                .py(space::S4)
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(space::S0_5)
-                    .child(div().debug_selector(|| "sandbox-plan-title".into()).text_ui(TypeSize::Body).text_color(c.text).child(title))
-                    .children((!words.is_empty()).then(|| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words))))
-                .children(change.map(|subscription| div().debug_selector(|| "sandbox-change-plan".into()).flex_none().child(Button::new("sandbox-change-plan", "Change Plan").size(ButtonSize::Small).on_click(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Select(Some(format!("plans:{subscription}")))))))))
+            Item::Plan { title, words, change } => ListRow::new("sandbox-plan", title)
+                .selector("sandbox-plan")
+                .in_card(true, true)
+                .description(words)
+                .when_some(change, |row, subscription| {
+                    row.end_slot(div().debug_selector(|| "sandbox-change-plan".into()).child(Button::new("sandbox-change-plan", "Change Plan").size(ButtonSize::Small).on_click(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Select(Some(format!("plans:{subscription}"))))))))
+                })
                 .into_any_element(),
             Item::Ended { rental, banner, export, here } => self.ended_card(rental, banner, export, here, cx),
             Item::Foot(quiet) => div()
@@ -1832,24 +1818,17 @@ impl ComputersView {
                 }))
                 .into_any_element(),
             Item::Backup { key, row, busy } => self.backup_row(key, row, busy, cx),
-            Item::Settings { place } => card_row("computer-settings".into(), !matches!(self.items.get(ix.wrapping_sub(1)), Some(Item::Backup { .. })), false, cx)
-                .id("computer-settings")
-                .py(space::S4)
-                .cursor_pointer()
-                .hover(|d| d.bg(c.hover))
-                .child(div().flex_1().min_w_0().text_ui(TypeSize::Body).text_color(c.text).child("Settings"))
-                .child(Icon::new(IconName::ChevronRight).color(c.icon))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Select(Some(place.clone())))))
+            Item::Settings { place } => ListRow::new("computer-settings", "Settings")
+                .selector("computer-settings")
+                .in_card(!matches!(self.items.get(ix.wrapping_sub(1)), Some(Item::Backup { .. })), false)
+                .opens(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Select(Some(place.clone())))))
                 .into_any_element(),
             Item::Details { open } => {
                 let alone = !matches!(self.items.get(ix.wrapping_sub(1)), Some(Item::Settings { .. } | Item::Backup { .. }));
-                card_row("computer-details".into(), alone, !open, cx)
-                    .id("computer-details")
-                    .py(space::S4)
-                    .cursor_pointer()
-                    .hover(|d| d.bg(c.hover))
-                    .child(div().flex_1().min_w_0().text_ui(TypeSize::Body).text_color(c.text).child("Details"))
-                    .child(kuvo_ui::Disclosure::new(open).vertical().nav().strong())
+                ListRow::new("computer-details", "Details")
+                    .selector("computer-details")
+                    .in_card(alone, !open)
+                    .end_slot(kuvo_ui::Disclosure::new(open).vertical().nav().strong())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.details = !this.details;
                         this.rebuild(cx);
@@ -1925,42 +1904,23 @@ impl ComputersView {
             ),
         };
         let status_selector = format!("computers-status-{id}");
-        card_row(selector.clone(), first, last, cx)
-            .id(SharedString::from(selector))
-            .py(space::S4)
-            .cursor_pointer()
-            .hover(|s| s.bg(c.hover))
-            .when(first, |d| d.rounded_t(radius::POPOVER))
-            .when(last, |d| d.rounded_b(radius::POPOVER))
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Select(Some(key.clone())))))
-            .child(tile(computer, px(32.), cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S0_5)
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap(space::S2)
-                            .child(div().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(computer.name.clone()))
-                            .children(tag.map(|tag| div().flex_none().text_ui(TypeSize::Small).text_color(c.text_faint).child(tag))),
-                    )
-                    .children(under),
-            )
-            // A sandbox's own line, at the right as other states are: muted, red in its last days;
-            // with a small bar while it exports.
-            .children(computer.sandbox.as_ref().and_then(|sandbox| sandbox.line.clone().map(|line| (line, sandbox.export.as_ref().filter(|export| export.state == "exporting").and_then(|export| export.fraction())))).map(|(line, fraction)| {
-                let selector = format!("computers-line-{id}");
-                div().debug_selector(move || selector).flex_none().flex().items_center().gap(space::S2)
-                    .children(fraction.map(|fraction| progress_bar(fraction, px(56.), cx)))
-                    .child(div().text_ui(TypeSize::Body).text_color(if line.urgent() { c.danger } else { c.text_muted }).child(line.words))
-            }))
-            .children(right.map(|right| div().debug_selector(move || status_selector).flex_none().child(right)))
-            .child(Icon::new(IconName::ChevronRight).color(c.icon))
+        // A sandbox's own line, at the right as other states are: muted, red in its last days;
+        // with a small bar while it exports.
+        let sandbox_line = computer.sandbox.as_ref().and_then(|sandbox| sandbox.line.clone().map(|line| (line, sandbox.export.as_ref().filter(|export| export.state == "exporting").and_then(|export| export.fraction())))).map(|(line, fraction)| {
+            let selector = format!("computers-line-{id}");
+            div().debug_selector(move || selector).flex_none().flex().items_center().gap(space::S2)
+                .children(fraction.map(|fraction| progress_bar(fraction, px(56.), cx)))
+                .child(div().text_ui(TypeSize::Body).text_color(if line.urgent() { c.danger } else { c.text_muted }).child(line.words))
+        });
+        ListRow::new(SharedString::from(selector.clone()), computer.name.clone())
+            .selector(selector)
+            .in_card(first, last)
+            .start_slot(tile(computer, px(32.), cx))
+            .when_some(tag, |row, tag| row.title_extra(div().text_ui(TypeSize::Small).text_color(c.text_faint).child(tag)))
+            .when_some(under, |row, under| row.description_element(under))
+            .when_some(sandbox_line, |row, line| row.end_slot(line))
+            .when_some(right, |row, right| row.end_slot(div().debug_selector(move || status_selector).child(right)))
+            .opens(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Select(Some(key.clone())))))
             .into_any_element()
     }
 
@@ -1976,27 +1936,14 @@ impl ComputersView {
         });
         let what = machine.system.clone().unwrap_or_else(|| "Computer".into());
         let line = machine.detail.clone().unwrap_or_else(|| machine.title.clone());
-        card_row(format!("computers-joining-{id}"), first, last, cx)
-            .child(quiet_tile(machine, px(32.), cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S0_5)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S2)
-                            .min_w_0()
-                            .child(div().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(machine.name.clone()))
-                            .child(div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(what)),
-                    )
-                    .child(joining::status_line(&id, line, machine.joining_waits() && !busy, cx)),
-            )
-            .children(retry)
+        let selector = format!("computers-joining-{id}");
+        ListRow::new(SharedString::from(selector.clone()), machine.name.clone())
+            .selector(selector)
+            .in_card(first, last)
+            .start_slot(quiet_tile(machine, px(32.), cx))
+            .title_extra(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(what))
+            .description_element(joining::status_line(&id, line, machine.joining_waits() && !busy, cx))
+            .when_some(retry, |row, retry| row.end_slot(retry))
             .into_any_element()
     }
 
@@ -2067,8 +2014,6 @@ impl ComputersView {
             });
             div()
                 .debug_selector(|| "add-question".into())
-                .border_t_1()
-                .border_color(c.border)
                 .px(space::S5)
                 .py(space::S4)
                 .flex()
@@ -2089,8 +2034,6 @@ impl ComputersView {
             let (again, dismissed) = (tried.clone(), tried.id.clone());
             div()
                 .debug_selector(|| "add-failure".into())
-                .border_t_1()
-                .border_color(c.border)
                 .px(space::S5)
                 .py(space::S4)
                 .flex()
@@ -2111,8 +2054,6 @@ impl ComputersView {
             let dismissed = tried.id.clone();
             let show = tried.computer.clone().filter(|_| tried.kind != "uninstall");
             div()
-                .border_t_1()
-                .border_color(c.border)
                 .px(space::S5)
                 .py(space::S3)
                 .flex()
@@ -2126,23 +2067,16 @@ impl ComputersView {
                 }))
         });
         let selector = format!("add-try-{}", tried.id);
+        // (Its head and steps one part; what it asks, how it ended, or that it's done, the next.)
+        let top = div()
+            .flex()
+            .flex_col()
+            .child(head)
+            // (One that's done says so in a line: its steps are all behind it.)
+            .when(tried.state != "done", |d| d.child(div().pb(space::S3).flex().flex_col().children(steps)));
         div()
             .pt(space::S4)
-            .child(
-                div()
-                    .debug_selector(move || selector)
-                    .rounded(radius::POPOVER)
-                    .bg(c.card)
-                    .shadow(cx.theme().card_shadow())
-                    .flex()
-                    .flex_col()
-                    .child(head)
-                    // (One that's done says so in a line: its steps are all behind it.)
-                    .when(tried.state != "done", |d| d.child(div().pb(space::S3).flex().flex_col().children(steps)))
-                    .children(question)
-                    .children(failure)
-                    .children(done),
-            )
+            .child(Card::new().selector(selector).flush().child(top).children(question).children(failure).children(done))
             .into_any_element()
     }
 
@@ -2155,18 +2089,15 @@ impl ComputersView {
             .flex_col()
             .gap(space::S2)
             .child(
-                div()
-                    .px(space::S5)
-                    .py(space::S4)
-                    .rounded(radius::POPOVER)
-                    .bg(c.card)
-                    .shadow(cx.theme().card_shadow())
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .child(Icon::new(IconName::Terminal).color(c.icon))
-                    .child(div().flex_none().text_ui(TypeSize::Body).text_color(c.text).child("SSH host"))
-                    .child(div().flex_1().min_w_0().child(self.host.clone())),
+                Card::new().child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::S3)
+                        .child(Icon::new(IconName::Terminal).color(c.icon))
+                        .child(div().flex_none().text_ui(TypeSize::Body).text_color(c.text).child("SSH host"))
+                        .child(div().flex_1().min_w_0().child(self.host.clone())),
+                ),
             )
             .into_any_element()
     }
@@ -2245,24 +2176,6 @@ fn capital(word: &str) -> String {
 /// How far something has got, as a thin bar `width` wide.
 fn progress_bar(fraction: f32, width: gpui::Pixels, cx: &App) -> AnyElement {
     kuvo_ui::Meter::new(fraction).width(width).color(cx.theme().colors.text_muted).into_any_element()
-}
-
-/// A row of a page's card.
-fn card_row(key: String, first: bool, last: bool, cx: &App) -> gpui::Div {
-    let c = &cx.theme().colors;
-    div()
-        .debug_selector(move || key)
-        .w_full()
-        .flex()
-        .items_center()
-        .gap(space::S3)
-        .px(space::S5)
-        .py(space::S3)
-        .bg(c.card)
-        .when(first, |d| d.rounded_t(radius::POPOVER))
-        .when(last, |d| d.rounded_b(radius::POPOVER))
-        .when(!last, |d| d.border_b_1().border_color(c.border))
-        .shadow(if first && last { cx.theme().card_shadow() } else { Vec::new() })
 }
 
 /// How it stands, then what it is, as a sheet offers it: "Connected · Ubuntu 24.04.1 LTS".

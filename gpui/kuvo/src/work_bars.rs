@@ -2023,12 +2023,10 @@ impl ActivityCard {
                 .debug_selector(|| "activity-images-grid".into())
                 .w_full()
                 .min_w_0()
-                .border_t_1()
-                .border_color(c.border_strong)
-                .pt(space::S2)
                 .flex()
                 .flex_col()
                 .gap(space::S2)
+                .child(kuvo_ui::Divider::horizontal().strong())
                 .when(grid_items.is_empty(), |d| {
                     d.child(kuvo_ui::Empty::new("activity-images-none", "No images yet.").dense())
                 })
@@ -2090,11 +2088,8 @@ impl ActivityCard {
                         .children((chunk.len()..3).map(|_| div().flex_1().min_w_0()))
                 }))
                 .when(!grid_items.is_empty(), |d| {
-                    d.child(
+                    d.child(kuvo_ui::Divider::horizontal().strong()).child(
                         div()
-                            .pt(space::S2)
-                            .border_t_1()
-                            .border_color(c.border_strong)
                             .flex()
                             .items_center()
                             .justify_between()
@@ -2127,14 +2122,10 @@ impl ActivityCard {
                 .id("activity-all-outputs-list")
                 .w_full()
                 .min_w_0()
-                .border_t_1()
-                .border_color(c.border_strong)
-                .pt(space::S1_5)
                 .flex()
                 .flex_col()
-                .when(filtered.is_empty(), |d| {
-                    d.child(div().px(space::S2).py(space::S3).text_ui(TypeSize::Caption).text_color(c.text_muted).child("No files of this kind."))
-                })
+                .child(kuvo_ui::Divider::horizontal().strong().mb(space::S1_5))
+                .when(filtered.is_empty(), |d| d.child(kuvo_ui::Empty::new("activity-outputs-none", "No files of this kind.").dense().into_any_element()))
                 .children(filtered.into_iter().map(|artifact| {
                     self.file_row(artifact, &folders, cx)
                 }))
@@ -2255,9 +2246,7 @@ impl ActivityCard {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .when(filtered.is_empty(), |d| {
-                        d.child(div().px(space::S2).py(space::S3).text_ui(TypeSize::Caption).text_color(c.text_muted).child("No matching sessions."))
-                    })
+                    .when(filtered.is_empty(), |d| d.child(kuvo_ui::Empty::new("activity-finished-none", "No matching sessions.").dense().into_any_element()))
                     .children(filtered.iter().take(shown_count).map(|session| self.session_row(bars, session, false, cx)))
                     .when(has_more, |d| {
                         d.child(
@@ -2562,7 +2551,7 @@ impl ActivityCard {
                     .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(listed.title()))
                     .child(div().debug_selector(move || format!("activity-all-count-{count}")).text_ui(TypeSize::Caption).text_color(c.text_faint).child(count.to_string())),
             )
-            .child(div().flex().flex_col().min_h_0().flex_shrink(1.).border_t_1().border_color(c.border_strong).pt(space::S1_5).child(rows))
+            .child(div().flex().flex_col().min_h_0().flex_shrink(1.).child(kuvo_ui::Divider::horizontal().strong().mb(space::S1_5)).child(rows))
             .into_any_element()
     }
 
@@ -2579,7 +2568,8 @@ impl ActivityCard {
                     })))
                 .child(div().flex_1().min_w_0().truncate().child(name.to_owned())))
             // (The popover scrolls as one: the preview has no scroll of its own.)
-            .child(div().id("activity-preview-body").border_t_1().border_color(c.border_strong).p(space::S2)
+            .child(kuvo_ui::Divider::horizontal().strong())
+            .child(div().id("activity-preview-body").p(space::S2)
                 .child(match preview {
                     Preview::Text(text) => crate::panel::files::text_preview(name, text, text.lines().count(), cx),
                     Preview::CurrentFile(text) => div().flex().flex_col().gap(space::S2)
@@ -2672,11 +2662,12 @@ impl ActivityCard {
             // (Hairlines between sections, in the stronger border: the plain one doesn't show on
             // the card in dark.)
             for (index, section) in sections.into_iter().enumerate() {
-                list = list.child(div().pt(px(10.)).pb(space::S2).when(index > 0, |d| d.border_t_1().border_color(c.border_strong)).child(section));
+                list = list.when(index > 0, |d| d.child(kuvo_ui::Divider::horizontal().strong())).child(div().pt(px(10.)).pb(space::S2).child(section));
             }
 
             list.children(bars.failure.clone().map(|why| div().px(space::S2).pb(space::S2).child(kuvo_ui::Notice::said("work-bars-failure", kuvo_ui::Tone::Warning, why))))
-                .child(div().py(space::S1).border_t_1().border_color(c.border_strong).child(self.customize_row(cx)))
+                .child(kuvo_ui::Divider::horizontal().strong())
+                .child(div().py(space::S1).child(self.customize_row(cx)))
                 .into_any_element()
         }
     }
