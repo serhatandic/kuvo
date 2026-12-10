@@ -771,6 +771,49 @@ impl Page {
     pub fn rows(&self) -> impl Iterator<Item = &Row> {
         self.groups.iter().flat_map(|group| &group.rows).flat_map(|row| std::iter::once(row).chain(&row.items))
     }
+
+    /// The row `row`'s action `action`, as the box finds it: the row's own, its list's Add… and
+    /// Add…'s kinds, a flow's, and an empty list's first steps and their menus.
+    pub fn action(&self, row: &str, action: &str) -> Option<(&Row, &Action)> {
+        let row = self.row(row)?;
+        row.find_action(action).map(|found| (row, found))
+    }
+}
+
+impl Row {
+    /// Its action `id`: its own, its list's Add… and Add…'s kinds, a flow's, and an empty list's
+    /// first steps and their menus.
+    pub fn find_action(&self, id: &str) -> Option<&Action> {
+        fn with_menu(action: &Action) -> impl Iterator<Item = &Action> {
+            std::iter::once(action).chain(&action.menu)
+        }
+        self.actions.iter()
+            .chain(self.add.iter().flat_map(with_menu))
+            .chain(self.flow.iter().flat_map(|flow| &flow.actions))
+            .chain(self.empty_actions.iter().flat_map(with_menu))
+            .find(|action| action.id == id)
+    }
+
+    /// Whether its action `id` is one of the kinds in its list's Add… menu (or an empty list's first
+    /// steps): what it adds can't overwrite anything there, so the box doesn't hold it to a
+    /// revision. (Add… with a form of its own, like New Agent…, is held to its form's.)
+    pub fn adds(&self, id: &str) -> bool {
+        let Some(found) = self.find_action(id) else { return false };
+        found.form.is_some()
+            && self.add.iter().flat_map(|add| &add.menu)
+                .chain(self.empty_actions.iter().flat_map(|step| std::iter::once(step).chain(&step.menu)))
+                .any(|kind| std::ptr::eq(kind, found))
+    }
+}
+
+/// What a form's check came to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Check {
+    /// The box's words on its values, as they are.
+    Checked(Checked),
+    /// What the form shows changed since it was read (`409` with the page): the page as it is now,
+    /// to read the form from again.
+    Stale(Page),
 }
 
 /// What a change or an action came to.
@@ -945,14 +988,18 @@ impl BoxClient {
         }
     }
 
-    /// A form's values checked as they're typed, changing nothing.
-    pub fn check_setting_form(&self, section: &str, row: &str, was: &str, action: &str, values: &serde_json::Map<String, Value>) -> Result<Checked> {
+    /// A form's values checked as they're typed, changing nothing; or, where what it shows changed
+    /// since it was read, the page as it is now.
+    pub fn check_setting_form(&self, section: &str, row: &str, was: &str, action: &str, values: &serde_json::Map<String, Value>) -> Result<Check> {
         let path = format!("{}/{}/{}/check", page_route(section), segment(row), segment(action));
         let response = self.send(&Request::post(path, json!({ "was": was, "values": values })))?;
         if !response.is_success() {
-            return Err(Error::Refused(Refusal::from_answer(response.status, &response.body)));
+            return match answered(response)? {
+                Changed::Stale { page, .. } => Ok(Check::Stale(page)),
+                Changed::Done(_) => Err(Error::BadAnswer("The answer couldn't be read.".into())),
+            };
         }
-        serde_json::from_slice(&response.body).map_err(|error| Error::BadAnswer(format!("The answer couldn't be read: {error}")))
+        serde_json::from_slice(&response.body).map(Check::Checked).map_err(|error| Error::BadAnswer(format!("The answer couldn't be read: {error}")))
     }
 }
 

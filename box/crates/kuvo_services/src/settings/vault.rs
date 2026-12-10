@@ -1941,6 +1941,75 @@ mod tests {
         assert_eq!(super::super::kit::why_not_its_menu(&list, "add-key"), None);
     }
 
+    /// #5844: Add…'s kinds are sheets of their own. What's added isn't held to the Items list's
+    /// revision, which every item, grant and computer moves, nor to its own (an older app sends the
+    /// list's): it goes on top of the Vault as it is. An edit is held to its own item's, so an edit
+    /// of an item changed meanwhile is refused with the page as it is, and one of an item that
+    /// didn't change isn't.
+    #[test]
+    fn an_add_is_never_stale_and_an_edit_only_when_its_item_changed() {
+        use super::super::kit::{find_action, find_row, group, page, still_as_read};
+        let known = facts(&[("bot_mira", "Mira")], json!([]));
+        let vault = |items: &[Item]| {
+            let rows = items.iter().map(|item| json!({"id":format!("item-{}",item.id),"title":item.name,"kind":"actions",
+                "actions":[{"id":"edit","title":"Edit…","form":{"title":item.name,"submit":"Save","fields":form_fields(Some(item),"this Mac",false)}}]})).collect::<Vec<_>>();
+            let mut list = json!({"id":"items","title":"Items","kind":"list","items":rows,"add":add_menu(&known,"this Mac",true)});
+            list["emptyActions"] = json!([{"id":"add","title":"Add…","menu":list["add"]["menu"].clone()}]);
+            page("vault", "Vault", vec![group("items", vec![list])])
+        };
+        let github = item("login", json!({"name":"GitHub","sites":["github.com"],"username":"octo@example.com"}));
+        let stripe = item("key", json!({"id":"v_klmnopqrst","name":"STRIPE_TEST_KEY"}));
+        let opened = vault(&[github.clone(), stripe.clone()]);
+        // Meanwhile, elsewhere: GitHub's username changed, and a key was added.
+        let mut changed = github.clone();
+        changed.username = Some("hubot@example.com".into());
+        let now = vault(&[changed, stripe.clone(), item("key", json!({"id":"v_uvwxyz0123","name":"OPENAI_TEST_KEY"}))]);
+        let row = |page: &Value, id: &str| find_row(page, id).unwrap().clone();
+        let (list_then, list_now) = (row(&opened, "items"), row(&now, "items"));
+        assert_ne!(list_then["revision"], list_now["revision"], "the list moved");
+        for kind in ["add-login", "add-key", "add-ssh", "add-file", "add-note"] {
+            let sheet = |list: &Value| find_action(list, kind).unwrap()["form"]["revision"].clone();
+            assert!(sheet(&list_then).is_string(), "{kind} has its own revision");
+            assert_eq!(sheet(&list_then), sheet(&list_now), "{kind}'s didn't move with the list");
+            assert!(still_as_read(&list_now, Some(kind), &sheet(&list_then)));
+            assert!(still_as_read(&list_now, Some(kind), &list_then["revision"]), "{kind} from an app that sends the list's");
+            assert!(still_as_read(&list_now, Some(kind), &json!("anything")), "{kind} isn't held to one at all");
+            let first_step = list_now["emptyActions"][0]["menu"].as_array().unwrap().iter().find(|each| each["id"] == kind).unwrap();
+            assert_eq!(first_step["form"]["revision"], sheet(&list_now), "{kind} as a first step is the same sheet");
+        }
+        let edit = |page: &Value, item: &Item| {
+            let at = row(page, &format!("item-{}", item.id));
+            (find_action(&at, "edit").unwrap()["form"]["revision"].clone(), at)
+        };
+        let (github_then, _) = edit(&opened, &github);
+        let (_, github_now) = edit(&now, &github);
+        assert!(!still_as_read(&github_now, Some("edit"), &github_then), "GitHub changed: its edit is refused");
+        let (stripe_then, _) = edit(&opened, &stripe);
+        let (_, stripe_now) = edit(&now, &stripe);
+        assert!(still_as_read(&stripe_now, Some("edit"), &stripe_then), "Stripe didn't: its edit goes");
+        // (A row's own change, a switch, is still held to the row's.)
+        assert!(!still_as_read(&list_now, None, &list_then["revision"]));
+        // Add… with a form of its own (an older app's Add Sign-in here) is held to that form's.
+        let own = find_action(&list_now, "add").unwrap()["form"]["revision"].clone();
+        assert!(still_as_read(&list_now, Some("add"), &own) && !still_as_read(&list_now, Some("add"), &list_then["revision"]));
+    }
+
+    /// New Agent… is filled in with the permission defaults as they are: one changed while its
+    /// sheet was open (Run Commands now asks first) refuses it with the page as it is, never
+    /// saving the old default as a rule of its own (#5844's review).
+    #[test]
+    fn an_add_whose_form_is_filled_with_defaults_is_held_to_them() {
+        use super::super::kit::{find_action, find_row, group, page, still_as_read};
+        let agents = |bash: &str| page("agents", "Agents", vec![group("agents", vec![json!({"id":"agents","title":"Agents","kind":"list","items":[],
+            "add":{"id":"add","title":"New Agent…","form":{"title":"New Agent","submit":"Create Agent","fields":[
+                {"id":"name","title":"Name","kind":"text","value":""},
+                {"id":"may-bash","title":"Run commands","kind":"choice","value":bash,"choices":[{"id":"allow","title":"Allowed"},{"id":"ask","title":"Asks First"}]}]}}})])]);
+        let (then, now) = (agents("allow"), agents("ask"));
+        let was = find_action(find_row(&then, "agents").unwrap(), "add").unwrap()["form"]["revision"].clone();
+        assert!(!still_as_read(find_row(&now, "agents").unwrap(), Some("add"), &was));
+        assert!(still_as_read(find_row(&agents("allow"), "agents").unwrap(), Some("add"), &was));
+    }
+
     /// Give… on a conversation's ask, or a bot's not listed, chooses nobody more and gives it to
     /// the one that asked; on a bot's, only where that bot is among those chosen.
     #[test]

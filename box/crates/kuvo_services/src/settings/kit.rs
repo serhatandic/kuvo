@@ -95,6 +95,11 @@ fn governed_fields(fields: &[Value]) -> Value {
 fn action(action: &mut Value) -> Value {
     let mut governs = fields_of(action, &["id", "can", "opens", "confirm"]);
     governed_can(&mut governs);
+    // (Each of Add…'s kinds is a sheet of its own, with its own revision: never the list's, which
+    // moves with every item in it, #5844.)
+    for each in action.get_mut("menu").and_then(Value::as_array_mut).into_iter().flatten() {
+        self::action(each);
+    }
     if let Some(fields) = action
         .get_mut("form")
         .and_then(|f| f.get_mut("fields"))
@@ -166,6 +171,11 @@ pub fn row(mut row: Value) -> Value {
             );
         }
     }
+    // (An empty list's first steps open the same sheets as Add…: theirs have their own revisions,
+    // and don't govern the list's.)
+    for each in row.get_mut("emptyActions").and_then(Value::as_array_mut).into_iter().flatten() {
+        action(each);
+    }
     if let Some(flow) = row.get_mut("flow") {
         governs.insert(
             "flow".into(),
@@ -224,6 +234,25 @@ pub(crate) fn why_not_its_menu<'a>(row: &'a Value, id: &str) -> Option<&'a str> 
         .chain(row["emptyActions"].as_array().into_iter().flatten())
         .filter(|parent| parent["menu"].as_array().is_some_and(|menu| menu.iter().any(|a| a["id"] == id)))
         .find_map(why_not)
+}
+
+/// Whether `action` is one of the kinds in a list's Add… menu (or an empty list's first steps and
+/// their menus), with a form. Those are the sheets an app opened, before #5844, at the whole list's
+/// revision, which anything else in the list moves; what one adds goes on top of the list as it is
+/// when it's sent, and each list refuses a name that's taken, so it overwrites nothing, and it isn't
+/// held to a revision. (Add… with a form of its own, like New Agent…, is: its form's revision
+/// moves only with its own fields, such as the permission defaults it's filled in with.)
+pub(crate) fn adds_from_a_menu(row: &Value, action: &Value) -> bool {
+    let kinds = row.get("add").into_iter().flat_map(|add| add["menu"].as_array().into_iter().flatten())
+        .chain(row["emptyActions"].as_array().into_iter().flatten().flat_map(|step| std::iter::once(step).chain(step["menu"].as_array().into_iter().flatten())));
+    action["form"].is_object() && kinds.into_iter().any(|kind| std::ptr::eq(kind, action))
+}
+
+/// Whether `was`, the revision a change was read at, is still the row's (or its action's form's),
+/// or doesn't need to be: one of Add…'s kinds isn't held to one.
+pub(crate) fn still_as_read(row: &Value, action_id: Option<&str>, was: &Value) -> bool {
+    let action = action_id.and_then(|id| find_action(row, id));
+    action.is_some_and(|action| adds_from_a_menu(row, action)) || revision(row, action) == was
 }
 
 pub fn revision<'a>(row: &'a Value, action: Option<&'a Value>) -> &'a Value {

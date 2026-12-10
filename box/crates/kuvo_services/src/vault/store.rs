@@ -876,6 +876,35 @@ mod keys_files_notes {
         assert!(of(&token).is_empty() && of(&chosen_token).is_empty() && !token.for_agents());
         assert!(key.for_commands() && kept.for_commands() && note.for_commands());
     }
+
+    /// #5844: two adds at once, each from a vault of its own on the same folder (two writers, as
+    /// two processes would be): both items land with their values, and neither takes the other's
+    /// place. (The shared vault's adds go through the main computer, one at a time.)
+    #[test]
+    fn two_adds_at_once_both_land() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().to_owned();
+        let key = Vault::open(&root, false, super::super::helper::Launch::default()).make().unwrap().expose().to_owned();
+        let together = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let adders = ["FIRST_TEST_KEY", "SECOND_TEST_KEY"].map(|name| {
+            let (root, key, together) = (root.clone(), key.clone(), together.clone());
+            std::thread::spawn(move || {
+                let mut vault = Vault::open(&root, false, super::super::helper::Launch::default());
+                assert!(vault.unlock(&key));
+                together.wait();
+                vault.add_for(given(json!({"kind":"key","name":name,"values":{"value":format!("test-only-{name}")}})), 1, Some("mac".into()), None).unwrap()
+            })
+        });
+        let added = adders.map(|adder| adder.join().unwrap());
+        let mut vault = Vault::open(&root, false, super::super::helper::Launch::default());
+        assert!(vault.unlock(&key));
+        let mut names = vault.items().unwrap().into_iter().map(|item| item.name).collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(names, ["FIRST_TEST_KEY", "SECOND_TEST_KEY"]);
+        for item in &added {
+            assert_eq!(vault.values(&item.id).unwrap()["value"].expose(), format!("test-only-{}", item.name));
+        }
+    }
 }
 
 #[cfg(test)]

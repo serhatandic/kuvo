@@ -1525,11 +1525,11 @@
     },
     "POST kuvo/settings/:section/:row/:action": {
       "area": "settings-pages",
-      "description": "Does a row's action (`{was, values?}`: its form's values, or a flow's `code`)."
+      "description": "Does a row's action (`{was, values?}`: its form's values, or a flow's `code`); 409 with the page as it is now when it changed since. `was` is the form's own revision, else the row's; the kinds in a list's Add… menu (and an empty list's first steps) aren't held to it."
     },
     "POST kuvo/settings/:section/:row/:action/check": {
       "area": "settings-pages",
-      "description": "Checks a form's values as they're typed, changing nothing; secrets are sent only as `•`s."
+      "description": "Checks a form's values as they're typed, changing nothing; secrets are sent only as `•`s. A `was` that's old gets 409 with the page as it is now, as its action does."
     },
     "GET kuvo/config": {
       "area": "settings",
