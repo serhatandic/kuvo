@@ -988,6 +988,17 @@ fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(des
     Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
+/// How a ring pin went (`limits/ring-pin`).
+#[derive(Debug)]
+pub enum RingPinOutcome {
+    /// Saved: the limits as they are now.
+    Saved(Box<UsageSnapshot>),
+    /// Waiting for the main computer: the limits' events say when it's taken.
+    Pending,
+    /// The pins changed since the card was read: read it again.
+    Changed,
+}
+
 /// Display-ready plan limits for the Usage page.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct LimitDisplay {
@@ -1027,6 +1038,10 @@ pub struct UsageSnapshot {
     pub refresh_pending: bool,
     #[serde(default)]
     pub refresh_failed: bool,
+    /// Which saved ring pins this reading saw (`ringPinsVersion`), sent back with a pin as `based`;
+    /// none from a box before pins.
+    #[serde(default)]
+    pub ring_pins_version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -1227,6 +1242,45 @@ pub struct Card {
     pub tip: Vec<CardWord>,
     #[serde(default, deserialize_with = "lenient")]
     pub action: Option<CardAction>,
+    /// Whether this account can be pinned to its agent's ring, the box's words for doing it, and
+    /// where it's pinned, what that is (`ringPin`); none from a box before pins.
+    #[serde(default, deserialize_with = "lenient")]
+    pub ring_pin: Option<RingPin>,
+}
+
+/// Pinning an account to its agent's ring, as the box offers it (`card.ringPin`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RingPin {
+    #[serde(default)]
+    pub allowed: bool,
+    /// What pressing it does, in the box's words ("Show on ring", "Choose automatically").
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Where it's pinned, what that is ("Shown on ring").
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
+/// The arc a ring draws, as the box says it (`rail[].meter`): what's left of the window that
+/// stops its account, in its tone, until `freshUntil` (Unix ms). No `left`: unknown, no figure.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RailMeter {
+    #[serde(default)]
+    pub window: Option<String>,
+    #[serde(default)]
+    pub left: Option<f32>,
+    #[serde(default)]
+    pub tone: CardTone,
+    #[serde(default)]
+    pub fresh_until: Option<f64>,
+}
+
+impl RailMeter {
+    /// What's left as of `now`, where it's known and still current.
+    pub fn left_at(&self, now: f64) -> Option<f32> {
+        self.left.filter(|_| self.tone != CardTone::Unknown && self.fresh_until.is_none_or(|until| now < until))
+    }
 }
 
 /// One account's mark in an agent's strip.
@@ -1271,6 +1325,15 @@ pub struct RailItem {
     /// isn't current, and from an older box.
     #[serde(default, deserialize_with = "readable")]
     pub updated: Vec<CardWord>,
+    /// Its ring's arc (`meter`); none from a box before it, which draws the account's `rings`.
+    #[serde(default, deserialize_with = "lenient")]
+    pub meter: Option<RailMeter>,
+    /// The account pinned to this ring (its row), where one is.
+    #[serde(default)]
+    pub pinned: Option<String>,
+    /// The accounts that can be pinned to it (their rows).
+    #[serde(default, rename = "pinOptions")]
+    pub pin_options: Vec<String>,
 }
 
 /// A computer an account is signed in on, as a row says it: `here`, the computer whose box answered.
@@ -1534,6 +1597,25 @@ impl BoxClient {
             "reset" | "unconfirmed" => None,
             _ => Some(done.message.unwrap_or_else(|| "The reset wasn\u{2019}t used.".to_owned())),
         })
+    }
+
+    /// Pins `row` to `agent`'s ring, or (`None`) lets the box choose again (`limits/ring-pin`),
+    /// `based` on the pins the card was read with (`ringPinsVersion`).
+    pub fn set_ring_pin(&self, agent: &str, row: Option<&str>, based: Option<&str>) -> Result<RingPinOutcome> {
+        let request = Request::put("kuvo/agents/api/kuvo/limits/ring-pin", serde_json::json!({ "agent": agent, "row": row, "based": based }));
+        let response = self.send(&request)?;
+        match response.status {
+            200 => {
+                #[derive(Deserialize)]
+                struct Answer {
+                    data: UsageSnapshot,
+                }
+                Ok(RingPinOutcome::Saved(Box::new(serde_json::from_slice::<Answer>(&response.body).map_err(|error| Error::BadAnswer(error.to_string()))?.data)))
+            }
+            202 => Ok(RingPinOutcome::Pending),
+            409 => Ok(RingPinOutcome::Changed),
+            status => Err(Error::Refused(crate::error::Refusal::from_answer(status, &response.body))),
+        }
     }
 
     /// A signal to read the latest snapshot, also sent when first connecting to cover missed events.
