@@ -2984,7 +2984,7 @@ fn bell_worded(w: &mut Workspace, cx: &mut Context<Workspace>, cleared: bool) {
         notifier
     });
     cx.set_global(Shared(notifier.clone()));
-    let update = serde_json::json!({ "id": "update", "title": "Update", "primary": true, "busy": "Updating…", "again": "Try Again" });
+    let update = serde_json::json!({ "id": "update", "title": "Update", "primary": false, "busy": "Updating…", "again": "Try Again" });
     let row = |id: &str, computer: &str, name: Option<&str>, (title, detail, at): (&str, &str, &str), service: Option<(&str, &str)>, end: (&str, serde_json::Value), seen: bool| {
         let mut row = serde_json::json!({ "id": id, "at": 1, "computer": computer, "title": title, "detail": detail, "atWords": at, "seen": seen });
         row[end.0] = end.1;
@@ -2994,14 +2994,14 @@ fn bell_worded(w: &mut Workspace, cx: &mut Context<Workspace>, cleared: bool) {
     };
     let open = ("action", serde_json::json!({ "id": "open", "title": "Open" }));
     let ask = row("ntc_ask", "here", None, ("Rate limits per API key · API", "May it run npm install?", "just now"), None, open.clone(), false);
-    let work = row("ntc_work", "key_hetzner", Some("hetzner"), ("Codex 0.175.0 is available", "hetzner · You have 0.174.0.", "2m ago"), Some(("codex", "codex-cli")), ("progress", serde_json::json!({ "state": "updating", "title": "Updating…" })), false);
+    let work = row("ntc_work", "key_hetzner", Some("hetzner"), ("Codex 0.175.0 is available", "hetzner", "2m ago"), Some(("codex", "codex-cli")), ("progress", serde_json::json!({ "state": "updating", "title": "Updating…" })), false);
     let rows = if cleared { vec![ask, work] } else { vec![
         ask,
         work,
-        row("ntc_up1", "key_mini", Some("mini-local"), ("OpenCode 2.5.0 is available", "mini-local · You have 2.4.2.", "13m ago"), Some(("opencode", "opencode-agent")), ("action", update.clone()), false),
-        row("ntc_up2", "key_lokum", Some("lokum"), ("Codex 0.175.0 is available", "lokum · You have 0.173.0.", "1h ago"), Some(("codex", "codex-cli")), ("action", update.clone()), true),
-        row("ntc_up3", "here", Some("This Mac"), ("Claude Code 2.1.340 is available", "This Mac · You have 2.1.336.", "3h ago"), Some(("claude", "claude-code")), ("action", update), true),
-        row("ntc_done", "key_mbp", Some("Serhat MacBook Pro"), ("Grok updated to 1.0.106", "Serhat MacBook Pro · It was 1.0.104.", "16h ago"), Some(("grok", "grok-cli")), ("progress", serde_json::json!({ "state": "updated", "title": "Updated" })), true),
+        row("ntc_up1", "key_mini", Some("mini-local"), ("OpenCode 2.5.0 is available", "mini-local", "13m ago"), Some(("opencode", "opencode-agent")), ("action", update.clone()), false),
+        row("ntc_up2", "key_lokum", Some("lokum"), ("Codex 0.175.0 is available", "lokum", "1h ago"), Some(("codex", "codex-cli")), ("action", update.clone()), true),
+        row("ntc_up3", "here", Some("This Mac"), ("Claude Code 2.1.340 is available", "This Mac", "3h ago"), Some(("claude", "claude-code")), ("action", update), true),
+        row("ntc_done", "key_mbp", Some("Serhat MacBook Pro"), ("Grok updated to 1.0.106", "Serhat MacBook Pro", "16h ago"), Some(("grok", "grok-cli")), ("progress", serde_json::json!({ "state": "updated", "title": "Updated" })), true),
         row("ntc_usage", "here", None, ("Claude Code is at 90% of its weekly limit", "It resets Monday at 09:00.", "2d ago"), Some(("claude", "claude-code")), open, true),
     ] };
     let mut told = serde_json::json!({

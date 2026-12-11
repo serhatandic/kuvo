@@ -180,13 +180,12 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
     let c = cx.theme().colors.clone();
     let id = notice.id.clone();
     let selector = format!("notifications-notice-{id}");
-    // The agent's mark itself, on the row (no tile under it), as tall as its two lines, in the
-    // icon's place; a notice about no agent has the info icon there, so every row's words line up.
-    let leading = notice.service.as_deref().and_then(kuvo_ui::icon::Mark::of_service).map(|mark| {
-        let mark = mark.size(kuvo_ui::notice::listed_mark_size());
-        let selector = format!("notice-mark-{id}");
-        div().debug_selector(move || selector).flex().flex_none().items_center().justify_center().child(mark)
-    });
+    // The agent's mark itself, on the row (no tile under it), in the icon's place and at its size;
+    // a notice about no agent has the info icon there, so every row's words line up.
+    let mark = notice.service.as_deref().and_then(kuvo_ui::icon::Mark::of_service);
+    // (Every row's button is outlined: only Update All, over them, is filled; a row's is filled
+    // only where its box says it's the main action.)
+    let row_button = |id: String, title: SharedString| Button::new(SharedString::from(id), title).outlined().size(ButtonSize::Row);
     // The box's words for its button and progress, where it says them (#5619). COMPAT(2027-03-11): a box before #5619 (as the app's stand-in plays it) doesn't say them: this app's words (Open, Update, Try Again, Updating…, Updated,
     // Up to date). Goes once every box says `bell`.
     let words = notice.words.as_ref();
@@ -194,7 +193,7 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
     let (detail, trailing): (String, Option<AnyElement>) = match &notice.act {
         Act::Open => {
             let (id, notifier) = (id.clone(), notifier.clone());
-            let open = Button::new(SharedString::from(format!("notice-open-{id}")), button("Open")).on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.open_in_kuvo(&id, cx)));
+            let open = row_button(format!("notice-open-{id}"), button("Open").into()).on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.open_in_kuvo(&id, cx)));
             (notice.detail(), Some(open.into_any_element()))
         }
         Act::Update(Updating::Offered | Updating::Failed(_)) => {
@@ -203,11 +202,11 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
             // (A request from here that failed offers it again, in the box's words for that.)
             let again = notice.act != notice.said;
             let button = match (&notice.act, words) {
-                (Act::Update(Updating::Failed(_)), Some(words)) if again => Button::new(SharedString::from(format!("notice-update-{id}")), words.again.clone().unwrap_or_else(|| button("Try Again"))),
-                (_, Some(Words { button: Some((title, true)), .. })) if !again => Button::new(SharedString::from(format!("notice-update-{id}")), title.clone()).primary(),
-                (_, Some(Words { button: Some((title, _)), .. })) => Button::new(SharedString::from(format!("notice-update-{id}")), title.clone()),
-                (Act::Update(Updating::Failed(_)), _) => Button::new(SharedString::from(format!("notice-update-{id}")), "Try Again"),
-                _ => Button::new(SharedString::from(format!("notice-update-{id}")), "Update").primary(),
+                (Act::Update(Updating::Failed(_)), Some(words)) if again => row_button(format!("notice-update-{id}"), words.again.clone().unwrap_or_else(|| button("Try Again")).into()),
+                (_, Some(Words { button: Some((title, true)), .. })) if !again => row_button(format!("notice-update-{id}"), title.clone().into()).primary(),
+                (_, Some(Words { button: Some((title, _)), .. })) => row_button(format!("notice-update-{id}"), title.clone().into()),
+                (Act::Update(Updating::Failed(_)), _) => row_button(format!("notice-update-{id}"), "Try Again".into()),
+                _ => row_button(format!("notice-update-{id}"), "Update".into()),
             };
             let update = button.on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.update_in_kuvo(&id, cx)));
             (notice.detail(), Some(update.into_any_element()))
@@ -246,8 +245,8 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
         Act::Nothing => (notice.detail(), None),
     };
     let mut row = kuvo_ui::Notice::listed(SharedString::from(format!("notice-{id}")), kuvo_ui::Tone::Info, notice.title.clone()).detail(detail).at(notice.at.clone());
-    if let Some(leading) = leading {
-        row = row.leading(leading);
+    if let Some(mark) = mark {
+        row = row.mark(mark);
     }
     if let Some(trailing) = trailing {
         row = row.trailing(trailing);
@@ -284,7 +283,7 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
             if let Some(all) = notifier.read(cx).update_all() {
                 let notifier = notifier.clone();
                 let button = div().debug_selector(|| "notifications-update-all".into()).child(
-                    Button::new("notifications-update-all", all.button.clone()).primary().on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.update_all_in_kuvo(cx))),
+                    Button::new("notifications-update-all", all.button.clone()).primary().size(ButtonSize::Row).on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.update_all_in_kuvo(cx))),
                 );
                 rows.push(kuvo_ui::Notice::listed("notice-update-all", kuvo_ui::Tone::Info, all.title.clone()).icon(IconName::ArrowDown).detail(all.detail.clone()).trailing(button).into_any_element());
             }
