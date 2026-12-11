@@ -157,9 +157,9 @@ for (const [name, agent] of Object.entries(agents)) {
       assert.match(stopped.limit.said.row, /^goes on (at|tomorrow at) \d\d:\d\d$/);
       assert.match(stopped.limit.said.countdown, /^in \d+ min$/);
       // The person writes as they always do (Enter steers), another agent writes, the person again.
-      assert.deepEqual(await send(id, "msg_limitFirst", "First, the tests."), { waits: true });
+      assert.deepEqual(await send(id, "msg_limitFirst", "First, the tests."), { waits: true, line: stopped.line });
       await letter(id, "Second, from another agent.");
-      assert.deepEqual(await send(id, "msg_limitThird", "Third, the docs."), { waits: true });
+      assert.deepEqual(await send(id, "msg_limitThird", "Third, the docs."), { waits: true, line: stopped.line });
       const held = await listing(id, 3);
       assert.deepEqual(held.items.map(item => item.words), ["First, the tests.", "Second, from another agent.", "Third, the docs."]);
       // (Another agent's says who it's from; the person's says nothing.)
@@ -265,9 +265,10 @@ for (const [name, agent] of Object.entries(agents)) {
       const id = "ses_limitAgain";
       // (Held long enough to see it held and send to it, however slow the turn: a reset seconds
       // away could pass before either, and it goes on at once then, as it should.)
-      const first = (await limit(id, 15)).limit;
+      const firstStop = await limit(id, 15);
+      const first = firstStop.limit;
       box.script("Try the tests again.", agent.limited(2));
-      assert.deepEqual(await send(id, "msg_againTests", "Try the tests again."), { waits: true });
+      assert.deepEqual(await send(id, "msg_againTests", "Try the tests again."), { waits: true, line: firstStop.line });
       // The reset passes: it goes, once, and ends at the limit again.
       await until(async () => await told(id, "Try the tests again.") === 1, () => `It never went at the reset.\n${box.log()}`, 30000, 100);
       await box.idles(id, 2, "Its try never ended.");
@@ -289,7 +290,7 @@ for (const [name, agent] of Object.entries(agents)) {
       const held = await until(async () => { const shown = await queue(id); return shown.limit && shown; }, () => `It never stopped at the limit.\n${box.log()}`, 20000, 50);
       waitsAWhile(held);
       assert.ok((held.limit.resetsAt ?? held.limit.checkAt ?? Infinity) > Date.now(), JSON.stringify(held.limit));
-      assert.deepEqual(await send(id, "msg_pastCarryOn", "Carry on with the notes."), { waits: true });
+      assert.deepEqual(await send(id, "msg_pastCarryOn", "Carry on with the notes."), { waits: true, line: held.line });
       assert.deepEqual((await listing(id, 1)).items.map(item => item.words), ["Carry on with the notes."]);
       assert.equal(await told(id, "Carry on with the notes."), 0);
     });
@@ -399,7 +400,7 @@ describe("Antigravity at a Gemini limit it doesn't put a time to", () => {
     // What's sent meanwhile waits, and goes by itself at the reset, not before.
     const answer = await request(box.listener, "POST", `kuvo/sessions/${id}/send`, { id: "msg_geminiNext", words: "Then the docs.", delivery: "steer" }, headers, 45000);
     assert.equal(answer.status, 200, answer.text);
-    assert.deepEqual(answer.json, { waits: true });
+    assert.deepEqual(answer.json, { waits: true, line: stopped.line });
     const told = async () => (await box.rows(id)).filter(row => row.type === "user" && (row.text ?? "").includes("Then the docs.")).length;
     await until(async () => await told() === 1, () => `What waited never went.\n${box.log()}`, 90000, 200);
     assert.ok(Date.now() >= reset, "It went before the reset");
