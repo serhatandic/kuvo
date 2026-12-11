@@ -40,6 +40,7 @@ the writer is the desktop, a provider, Chromium or the retired Mac app.
 | Artifacts | `ArtifactStore.shown` | `machine/agents/artifacts/copies/*/*` | Preserved file copy |
 | Search database | Synthetic Grok search index built with SQLite FTS5 | `machine/agents/grok/accounts/golden/sessions/session_search.sqlite` | Preserved external index |
 | Moves and handoffs | `noteMovedAway`, `noteEnded` | `machine/run/moves/decisions/mov_golden.json` | Preserved switch receipt |
+| Automatic conversation summaries | Synthetic additive native settings alongside the older capture | `machine/box/conversation-compaction-*.json` | Preserved computer summary settings |
 | Computer settings and local tools | `setProjectsFolder` | `machine/box/work.json` | Preserved project root preference |
 | Engine/plugin/MCP configuration | `adoptBox`, `changeSettings` | `machine/box/opencode.json` | Preserved settings and disabled MCP entry |
 | Local fences and audit | `addRule` | `machine/box/sandbox-allowed.json` | Preserved folder rule |

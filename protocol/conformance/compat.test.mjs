@@ -410,9 +410,18 @@ test("the current TypeScript beta's durable records survive opening at layout 23
   try {
     const binary = boxBinary();
     const { home, directory, env } = generateCurrent(root);
+    // The immutable TypeScript capture predates automatic summaries. Add the native
+    // additive settings and header here, as a newer computer's saved home carries them.
+    const summaryFiles = ["conversation-compaction.json", "conversation-compaction-bots.json", "conversation-compaction-sessions.json"];
+    for (const [index, file] of summaryFiles.entries()) {
+      write(path.join(home, "box", file), JSON.stringify(String(600000 + index * 100000)));
+    }
+    const summaryHeader = path.join(home, "agents/sessions/ses_golden/session.json");
+    write(summaryHeader, JSON.stringify({ ...readJSON(summaryHeader), summarizeLimit: "900000" }));
     const families = currentChecks(root);
     const durable = [
       "folder-version.json", "box/projects.json", "box/opencode.json", "box/time-zone.json",
+      ...summaryFiles.map(file => "box/" + file),
       "bots/personalities.json", "run/work-queue/labels.json",
       "agents/usage/settings.json",
       "box/vault/key.json", "box/vault/items.json", "box/vault/grants.json", "box/vault/paused.json",
