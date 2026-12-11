@@ -465,6 +465,8 @@ async fn an_exit_watch_waits_for_the_exact_child_without_reaping_it() {
         .unwrap()
         .unwrap()
         .unwrap();
+    bounded(|| child.has_exited().unwrap(), "the child has not exited yet");
+    assert_eq!(identity.state(), ProcessState::Stale, "an exited, unreaped child is no longer live");
     assert!(child.wait().unwrap().success());
     let stale = identity.watch_exit().unwrap();
     tokio::time::timeout(LIMIT, stale)
