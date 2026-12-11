@@ -96,6 +96,14 @@ fn bs_browser_streams_its_pages_into_the_panel_on_a_and_goes_where_its_told(cx: 
     assert!(asked.load(Ordering::SeqCst) > 0, "B's browser asked for the page");
     assert_eq!(view.read_with(cx, |view, cx| view.address().read(cx).text().to_owned()), address.trim_start_matches("http://").trim_end_matches('/'));
     until(cx, "a picture of B's new page drawn on A", Duration::from_secs(30), |cx| drawn(&view, cx).is_some_and(|frame| frame > first));
+    // The tab is named after the page once it's read, and keeps that name, not its host.
+    until(cx, "the tab named after B's page", Duration::from_secs(30), |cx| view.read_with(cx, |view, _| view.title()) == "Served for B");
+    let settle = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < settle {
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.title()), "Served for B", "the tab went back to another name");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[gpui::test]
