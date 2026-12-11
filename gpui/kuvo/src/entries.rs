@@ -45,14 +45,14 @@ pub enum Entry {
     Message(Box<Message>),
     /// Some of a step of the agent's: its words (`parts`, where each is in the step) and, `error`,
     /// why it stopped.
-    Words { key: String, step: Rc<Step>, parts: Vec<usize>, error: bool },
+    Words { key: String, step: Rc<Step>, parts: Vec<usize>, error: bool, ends_turn: bool },
     /// What the agent did between its words, one after another across its steps: tool steps and
     /// thinking, each by its step and where it is in it. Drawn as one group.
-    Steps { key: String, items: Vec<(Rc<Step>, usize)> },
+    Steps { key: String, items: Vec<(Rc<Step>, usize)>, ends_turn: bool },
     /// Words this agent sent elsewhere (`send_message`, or a session it started with a task, as its
     /// box names it), standing on their own in the conversation in order with the words and steps
     /// around them.
-    Sent { key: String, step: Rc<Step>, part: usize },
+    Sent { key: String, step: Rc<Step>, part: usize, ends_turn: bool },
     /// How a turn ended, at its end, where its box words it (stopped, or failed): its `line`, in
     /// the box's words, and whether it's said as a failure (`danger`). A finished turn shows
     /// nothing there (the user, 11-17: no "Worked for" line).
@@ -62,11 +62,6 @@ pub enum Entry {
     /// it's the newest, `live`; else once it went on, `past`), and the agent's own words of it,
     /// which the row opens to.
     Limit { id: String, title: String, account: Option<String>, detail: Option<String>, past: Option<String>, live: bool, words: Option<String> },
-    /// One of the box's notes that woke the agent and has no card (a late answer of yours, or an older
-    /// box's word that a session was still working), or what it had left running, which ended and began
-    /// a turn: its `line`, in the box's words, a line of what happened. The agent's turn after it is a
-    /// reply of its own.
-    Note { id: String, line: String },
     /// A run under way, after what it has said so far.
     Working { title: String },
     /// Yours, sent from here and on its way (`Composer::outgoing`): drawn at once as your message,
@@ -109,7 +104,7 @@ impl Entry {
             Entry::Earlier => "earlier",
             Entry::Working { .. } => "working",
             Entry::Message(message) => message.id(),
-            Entry::TurnEnd { id, .. } | Entry::Outgoing { id, .. } | Entry::Note { id, .. } | Entry::Limit { id, .. } => id,
+            Entry::TurnEnd { id, .. } | Entry::Outgoing { id, .. } | Entry::Limit { id, .. } => id,
             Entry::Words { key, .. } | Entry::Steps { key, .. } | Entry::Sent { key, .. } => key,
         }
     }
@@ -163,13 +158,18 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
     let mut summarizing: Option<String> = None;
     // The group the agent's steps go on in: until anything else shows.
     let mut group: Option<usize> = None;
-    // Whether its last turn is over: what began the next one shows.
-    let mut over = false;
     // (The agent's words that only said it reached its limit: the limit's row opens to them.)
     let mut limit_words: Option<String> = None;
     for message in std::mem::take(&mut conversation.messages) {
         let revision = conversation.revision(message.id());
-        let begins = std::mem::replace(&mut over, matches!(message, Message::Idle { .. }));
+        // Idle ends a reply even when neither it nor the next turn's wake draws a row.
+        // Keep the boundary on the last agent row so a marker adds no space to the list.
+        if matches!(message, Message::Idle { .. }) {
+            group = None;
+            if let Some(Entry::Words { ends_turn, .. } | Entry::Steps { ends_turn, .. } | Entry::Sent { ends_turn, .. }) = rows.last_mut() {
+                *ends_turn = true;
+            }
+        }
         if let Message::Assistant(mut step) = message {
             for n in step.limit_words() {
                 if let Some(Content::Text(text)) = step.content.get_mut(n) {
@@ -182,13 +182,9 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
             continue;
         }
         let row = match &message {
-            // Its sessions' news shows, as messages from them; the box's other notes as their line
-            // (a late answer, say), which ends the reply before it.
-            Message::User(user) if !user.news().is_empty() || user.unread_news().is_some() => Some(Entry::Message(Box::new(message))),
-            Message::User(user) if user.is_box_note() => user.note_line().map(|line| Entry::Note { id: user.id.clone(), line }),
+            // Keep cards from other sessions and wake-ups. Notes for the agent stay hidden.
+            Message::User(user) if user.is_box_note() && !user.is_letter() => None,
             Message::User(_) => Some(Entry::Message(Box::new(message))),
-            // What it had left running ended, and it went on by itself: that line, and a reply of its own.
-            Message::Synthetic(note) if begins => note.began_turn().map(|line| Entry::Note { id: note.id.clone(), line }),
             Message::System(note) if !note.text.trim().is_empty() => Some(Entry::Message(Box::new(message))),
             Message::Shell(_) => Some(Entry::Message(Box::new(message))),
             Message::Other { kind, raw, .. } if kind == "compaction" => {
@@ -256,7 +252,7 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
             return;
         }
         let parts = std::mem::take(words);
-        rows.push(Entry::Words { key: key(parts.first().copied().unwrap_or(at)), step: step.clone(), parts, error });
+        rows.push(Entry::Words { key: key(parts.first().copied().unwrap_or(at)), step: step.clone(), parts, error, ends_turn: false });
         revisions.push(revision);
     };
     for (n, content) in step.content.iter().enumerate() {
@@ -270,7 +266,7 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
             Content::Tool { .. } if sends(content) => {
                 flush(&mut words, false, n, rows, revisions);
                 *group = None;
-                rows.push(Entry::Sent { key: key(n), step: step.clone(), part: n });
+                rows.push(Entry::Sent { key: key(n), step: step.clone(), part: n, ends_turn: false });
                 revisions.push(revision);
             }
             Content::Reasoning { .. } | Content::Tool { .. } => {
@@ -293,7 +289,7 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
                             let own = key(n);
                             let taken = rows.iter().any(|row| row.key() == boxed.key);
                             *group = Some(rows.len());
-                            rows.push(Entry::Steps { key: if taken { own } else { boxed.key }, items: vec![(step.clone(), n)] });
+                            rows.push(Entry::Steps { key: if taken { own } else { boxed.key }, items: vec![(step.clone(), n)], ends_turn: false });
                             revisions.push(revision);
                         }
                     }
@@ -312,7 +308,7 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
                     }
                     None => {
                         *group = Some(rows.len());
-                        rows.push(Entry::Steps { key: key(n), items: vec![(step.clone(), n)] });
+                        rows.push(Entry::Steps { key: key(n), items: vec![(step.clone(), n)], ends_turn: false });
                         revisions.push(revision);
                     }
                 }
@@ -471,7 +467,7 @@ pub fn render(
             // (What its view draws under it: the files sent with yours, while its copy has none.)
             message => div().child(message_body(ix, entry.key(), message, open, toggle, selection, looks, cx)).child(own).into_any_element(),
         },
-        Entry::Words { key, step, parts, error } => {
+        Entry::Words { key, step, parts, error, .. } => {
             let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(key.clone()), base);
             match posted_letter(step, parts) {
                 // (Opened, its own words as the conversation draws them, pictures and all; how it
@@ -487,17 +483,16 @@ pub fn render(
                 None => words(step, parts, *error, &sel, looks, cx),
             }
         }
-        Entry::Steps { key, items } => {
+        Entry::Steps { key, items, .. } => {
             let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(key.clone()), base);
             steps(key, items, open, toggle, around.waiting, around.now, &sel, looks, cx)
         }
-        Entry::Sent { key, step, part } => {
+        Entry::Sent { key, step, part, .. } => {
             let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(key.clone()), base);
             from_agents(key, &sent_letters(step, *part), step.time.created, open, toggle, around, &sel, looks, cx)
         }
         Entry::TurnEnd { line, danger, .. } => turn_end(line, *danger, cx),
         Entry::Limit { id, title, account, detail, words, .. } => limit_row(id, title, account.as_deref(), detail.as_deref(), words.as_deref(), open, toggle, cx),
-        Entry::Note { id, line } => note_line(id, line, cx),
         Entry::Working { title } => working(title, cx),
     };
     frame_with(ix, entry.key(), body, matches!(entry, Entry::Working { .. }), actions)
@@ -604,8 +599,7 @@ pub struct Actions {
 }
 
 /// The replies among `rows`: for each of the agent's rows (its words, what it did, its messages to
-/// other agents), the row its reply ends with (the last of its words before anything else shows: you
-/// writing, a note, how the turn ended), which carries the reply's one time, Copy and Quote. None
+/// other agents), the last words of that reply, which carry its one time, Copy and Quote. None
 /// for other rows, and for a reply still under way.
 pub fn reply_ends(rows: &[Entry]) -> Vec<Option<usize>> {
     let mut ends = vec![None; rows.len()];
@@ -618,18 +612,20 @@ pub fn reply_ends(rows: &[Entry]) -> Vec<Option<usize>> {
     };
     for (ix, row) in rows.iter().enumerate() {
         match row {
-            Entry::Words { .. } | Entry::Steps { .. } | Entry::Sent { .. } => {
+            Entry::Words { ends_turn, .. } | Entry::Steps { ends_turn, .. } | Entry::Sent { ends_turn, .. } => {
                 start.get_or_insert(ix);
                 // (An answer posted to a group chat is a message line, not words to you.)
                 if matches!(row, Entry::Words { step, parts, .. } if posted_under(step, parts).is_none()) {
                     last_words = Some(ix);
                 }
+                if *ends_turn {
+                    close(&mut ends, start.take(), last_words.take(), ix + 1);
+                }
             }
             // (Under way: it has no end yet.)
             Entry::Working { .. } => (start, last_words) = (None, None),
             _ => {
-                close(&mut ends, start, last_words, ix);
-                (start, last_words) = (None, None);
+                close(&mut ends, start.take(), last_words.take(), ix);
             }
         }
     }
@@ -737,7 +733,7 @@ pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<
                 .flatten()
                 .collect(),
         },
-        Entry::Steps { key, items } => {
+        Entry::Steps { key, items, .. } => {
             let mut units = Vec::new();
             let folded = group_folds(key, items);
             for (at, (step, n)) in items.iter().enumerate() {
@@ -748,7 +744,7 @@ pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<
             }
             units
         }
-        Entry::Sent { key, step, part } => sent_letters(step, *part)
+        Entry::Sent { key, step, part, .. } => sent_letters(step, *part)
             .iter()
             .enumerate()
             .filter(|(n, letter)| letter.opens(open, key, *n))
@@ -2599,22 +2595,6 @@ fn turn_end(line: &str, danger: bool, cx: &App) -> AnyElement {
     div().flex().justify_center().text_ui(TypeSize::Caption).text_color(color).child(line.to_owned()).into_any_element()
 }
 
-/// One of the box's notes, as its line: quiet, as a turn's end is, on one line.
-fn note_line(id: &str, line: &str, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    let selector = format!("note-line-{id}");
-    let line = line.lines().next().unwrap_or_default().to_owned();
-    div()
-        .debug_selector(move || selector)
-        .flex()
-        .justify_center()
-        .min_w_0()
-        .text_ui(TypeSize::Caption)
-        .text_color(c.text_faint)
-        .child(div().min_w_0().truncate().child(line))
-        .into_any_element()
-}
-
 fn quiet_line(words: String, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     div().flex().justify_center().text_ui(TypeSize::Caption).text_color(c.text_faint).child(words).into_any_element()
@@ -2857,17 +2837,17 @@ mod tests {
             marked("b", 3.0, json!([shell("c3"), shell("c4")]), json!([{ "key": "b", "parts": [0] }])),
         ]), false, None));
         assert_eq!(keys(&rows), ["u1", "a", "b"]);
-        let Entry::Steps { key, items } = &rows[1] else { panic!("a group") };
+        let Entry::Steps { key, items, .. } = &rows[1] else { panic!("a group") };
         assert_eq!(told_group(key, items).and_then(|told| told.line).as_deref(), Some("Ran two things"));
         // (c4, not in a group its box said: heard since, on in the group before it.)
-        let Entry::Steps { key, items } = &rows[2] else { panic!("a group") };
+        let Entry::Steps { key, items, .. } = &rows[2] else { panic!("a group") };
         assert_eq!(items.len(), 2);
         assert_eq!(told_group(key, items), None, "a step not read yet: not the box's count");
         // A group that may go on from before its page: its key and count are the page's, not taken.
         let (rows, _) = entries(conversation(json!([
             marked("a", 2.0, json!([shell("c1"), shell("c2")]), json!([{ "key": "a#1", "parts": [1], "line": "Ran 1 command", "partial": true }])),
         ]), false, None));
-        let Entry::Steps { key, items } = &rows[0] else { panic!("a group") };
+        let Entry::Steps { key, items, .. } = &rows[0] else { panic!("a group") };
         assert_eq!((key.as_str(), items.len(), told_group(key, items)), ("a", 2, None));
     }
 
@@ -2924,7 +2904,7 @@ mod tests {
             true,
             None,
         ));
-        let Entry::Steps { key, items } = &rows[0] else { panic!("a group") };
+        let Entry::Steps { key, items, .. } = &rows[0] else { panic!("a group") };
         let open = HashSet::new();
         let folded = group_folds(key, items);
         let shown = |waiting: bool| (0..items.len()).filter(|at| shown_in_group(folded, key, items, *at, &open, waiting)).collect::<Vec<_>>();
@@ -2943,7 +2923,7 @@ mod tests {
                 { "type": "user", "id": "m1", "time": { "created": 1 }, "text": "[From &Mira] Done", "metadata": { "kuvo": { "parts": { "words": "Done.\n\nAll green.", "mail": { "name": "Mira", "session": "ses_m" } } } } },
                 { "type": "user", "id": "m2", "time": { "created": 2 }, "text": "[Session asks] …", "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "x" }, "news": [{ "session": "ses_a", "title": "Sign-in", "status": "asks", "said": "May I run npm i?" }] } } },
                 { "type": "user", "id": "m3", "time": { "created": 3 }, "text": "[Goal started]", "metadata": { "kuvo": { "note": { "from": "Goal", "line": "Goal started" } } } },
-                // Only one still working: no card, its line.
+                // Only one still working: no card.
                 { "type": "user", "id": "m4", "time": { "created": 4 }, "text": "[Session still working] …", "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "“Sign-in” still working" }, "news": [] } } },
                 // Worded in a way its box couldn't read: whole, rather than lost.
                 { "type": "user", "id": "m5", "time": { "created": 5 }, "text": "[Session dreamed] \"Sign-in\" saw sheep.", "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "x" } } } },
@@ -2951,11 +2931,8 @@ mod tests {
             false,
             None,
         ));
-        assert_eq!(keys(&rows), ["m1", "m2", "m3", "m4", "m5"]);
-        // The box's other notes are their lines, never your words.
-        assert_eq!(rows[2], Entry::Note { id: "m3".into(), line: "Goal started".into() });
-        assert_eq!(rows[3], Entry::Note { id: "m4".into(), line: "“Sign-in” still working".into() });
-        let Entry::Message(message) = &rows[4] else { panic!() };
+        assert_eq!(keys(&rows), ["m1", "m2", "m5"]);
+        let Entry::Message(message) = &rows[2] else { panic!() };
         let Message::User(user) = &**message else { panic!() };
         assert_eq!(letters(user)[0].said, "[Session dreamed] \"Sign-in\" saw sheep.");
         let Entry::Message(message) = &rows[0] else { panic!() };
@@ -2971,17 +2948,15 @@ mod tests {
         assert!(!units(&rows[0], &HashSet::from([Fold::Card("m1".into(), 0)]), None).is_empty());
     }
 
-    /// A bot woken again and again (#5532): its reply to you, then its replies to two "[Session
-    /// still working]" notes. Each wake shows its line, and each turn it started is a reply of its
-    /// own, with its own steps and its own end; none joins the reply before it.
+    /// The notes wake the bot without adding lines to the conversation.
     #[test]
-    fn each_turn_a_note_woke_is_a_reply_of_its_own_after_the_notes_line() {
+    fn each_turn_a_note_woke_has_its_own_steps_and_reply() {
         let still = |id: &str, at: f64| json!({ "type": "user", "id": id, "time": { "created": at }, "text": "[Session still working] \"New Skill\" in kuvo-ai (address ses_s): its turn ended…", "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "“New Skill” still working" }, "news": [] } } });
         let idle = |id: &str, at: f64| json!({ "type": "idle", "id": id, "time": { "created": at }, "outcome": "succeeded" });
         let (rows, _) = entries(conversation(
             json!([
                 { "type": "user", "id": "u1", "time": { "created": 1 }, "text": "Delete the old branches." },
-                step("a1", 2.0, json!([tool_part("t1", "bash", "completed", json!({ "command": "git branch -D old" })), { "type": "text", "text": "I deleted the 8 branches." }])),
+                step("a1", 2.0, json!([{ "type": "text", "text": "I'll delete the old branches." }, tool_part("t1", "bash", "completed", json!({ "command": "git branch -D old" }))])),
                 idle("i1", 3.0),
                 still("w1", 4.0),
                 step("a2", 5.0, json!([tool_part("t2", "kuvo-browser_watch_for_change", "completed", json!({})), { "type": "text", "text": "It's still waiting its turn." }])),
@@ -2993,21 +2968,15 @@ mod tests {
             false,
             None,
         ));
-        assert_eq!(keys(&rows), ["u1", "a1", "a1#1", "w1", "a2", "a2#1", "w2", "a3"]);
-        assert_eq!(rows[3], Entry::Note { id: "w1".into(), line: "“New Skill” still working".into() });
-        // Each turn's steps are its own group: a2's watch isn't counted with a1's command.
-        let Entry::Steps { items, .. } = &rows[4] else { panic!("a2's steps") };
+        assert_eq!(keys(&rows), ["u1", "a1", "a1#1", "a2", "a2#1", "a3"]);
+        // Adjacent commands on opposite sides of a wake stay in their own replies.
+        let Entry::Steps { items, .. } = &rows[3] else { panic!("a2's steps") };
         assert_eq!(items.iter().map(|(step, _)| step.id.as_str()).collect::<Vec<_>>(), ["a2"]);
-        // Three replies, each ending with its own words.
-        let ends = reply_ends(&rows);
-        assert_eq!(ends, [None, Some(2), Some(2), None, Some(5), Some(5), None, Some(7)]);
-        // (The line is never your words to copy.)
-        assert_eq!(copyable(&rows[3]), None);
+        assert_eq!(reply_ends(&rows), [None, Some(1), Some(1), Some(4), Some(4), Some(5)]);
     }
 
-    /// A command it left running ended after its reply, and it went on by itself: that line shows, and
-    /// what it says then is a reply of its own. One that ends while it works, and a notice of its
-    /// agent's, part nothing.
+    /// A background command finishing mid-turn leaves progress together. After idle the
+    /// next reply stands alone, even if an older agent supplied text on the marker.
     #[test]
     fn a_turn_begun_by_what_it_left_running_is_a_reply_of_its_own() {
         let idle = |id: &str, at: f64| json!({ "type": "idle", "id": id, "time": { "created": at }, "outcome": "succeeded" });
@@ -3029,9 +2998,8 @@ mod tests {
             false,
             None,
         ));
-        assert_eq!(keys(&rows), ["u1", "a1", "a2", "s1", "a3"]);
-        assert_eq!(rows[3], Entry::Note { id: "s1".into(), line: "A command left running in the background stopped.".into() });
-        assert_eq!(reply_ends(&rows), [None, Some(2), Some(2), None, Some(4)]);
+        assert_eq!(keys(&rows), ["u1", "a1", "a2", "a3"]);
+        assert_eq!(reply_ends(&rows), [None, Some(2), Some(2), Some(3)]);
     }
 
     #[test]
