@@ -1,4 +1,4 @@
-use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div};
+use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, StyledImage as _, Window, div};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, CouldntLoad, Empty, IconName, ListHeader, ListRow, LoadingLabel, StyledType, TypeSize,
     theme::space,
@@ -158,6 +158,8 @@ fn tiles(cx: &App) -> impl IntoElement {
         .flex()
         .gap(space::S4)
         .child(div().flex().flex_col().gap(space::S2).child(label("Being read", cx)).child(tile(LoadingLabel::new("g-tile-loading", "screenshot.png").tile().into_any_element())))
+        .child(div().flex().flex_col().gap(space::S2).child(label("A picture", cx)).child(tile(kuvo_ui::picture(kuvo_ui::icon::kuvo_mark(cx.theme().appearance), cx).size_full().object_fit(gpui::ObjectFit::Contain).into_any_element())))
+        .child(div().flex().flex_col().gap(space::S2).child(label("A picture decoded again", cx)).child(tile(kuvo_ui::picture::decoding(cx))))
         .child(div().flex().flex_col().gap(space::S2).child(label("Not there any more", cx)).child(tile(Empty::new("g-tile-missing", "screenshot.png\nIt isn’t there any more.").icon(IconName::Image).tile().into_any_element())))
         .child(div().flex().flex_col().gap(space::S2).child(label("Couldn’t load, with Try Again", cx)).child(tile(CouldntLoad::new("g-tile-failed", "screenshot.png\nCouldn’t load this image.").icon(IconName::Image).on_retry(noop).tile().into_any_element())))
 }

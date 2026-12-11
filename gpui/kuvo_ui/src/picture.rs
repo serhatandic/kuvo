@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    App, Asset, Global, Image, ImageCacheError, ImageSource, ImgResourceLoader, IntoElement, RenderImage, Resource,
+    AnyElement, App, Asset, Global, Image, ImageCacheError, ImageSource, ImgResourceLoader, IntoElement, RenderImage, Resource,
     Styled as _, StyledImage as _, Window, div, img,
 };
 
@@ -115,7 +115,16 @@ pub fn picture(source: impl Into<PictureSource>, cx: &App) -> gpui::Img {
         used(&source, loaded.as_ref().and_then(|loaded| loaded.as_ref().ok()), window, cx);
         loaded
     };
-    img(ImageSource::Custom(Arc::new(drawn))).with_loading(move || div().size_full().bg(fill).into_any_element())
+    img(ImageSource::Custom(Arc::new(drawn))).with_loading(move || decoding_in(fill))
+}
+
+/// A picture's place while it's decoded: the quiet tile [`picture`] shows (for the gallery).
+pub fn decoding(cx: &App) -> AnyElement {
+    decoding_in(cx.theme().colors.sunken)
+}
+
+fn decoding_in(fill: gpui::Hsla) -> AnyElement {
+    div().size_full().bg(fill).into_any_element()
 }
 
 /// One picture's place in the cache.
