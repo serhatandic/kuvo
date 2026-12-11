@@ -4011,6 +4011,13 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
   }, "The accepted letter did not reach the agent");
   assert.ok(fs.existsSync(pending), "The success receipt must be lost before the sender retires its letter");
   assert.equal(conversation.length, 1);
+  // The user row is written before the ACP agent sees its prompt. Establish
+  // the actual acceptance boundary before a deliberate stop closes its holder.
+  // A lost relay acknowledgment after that must not make it run a second time.
+  await until(() => there.agents.prompts().some(text => text.endsWith("Check the live build.")),
+    () => "The accepted letter did not reach the agent before restart: " + JSON.stringify(there.agents.heard()) + "\n" + targetProcess.log(), 15000);
+  assert.equal(there.agents.prompts().filter(text => text.endsWith("Check the live build.")).length, 1);
+  assert.ok(fs.existsSync(pending), "The source still has no acknowledgment of the agent's accepted prompt");
   await targetProcess.stop();
   await until(() => !relay.has(to), "The stopped destination stayed on the relay");
   announced = false;
@@ -4023,8 +4030,13 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
     + "\n" + restarted.log(), 15000);
   const after = await agentUsers(there, recipient);
   assert.deepEqual(after.map(row => row.id), [conversation[0].id]);
-  // The source hears the receipt as the letter is accepted; the restarted agent is handed it a moment later.
-  await until(() => there.agents.prompts().some(text => text.endsWith("Check the live build.")), () => "The accepted letter never reached the restarted agent: " + JSON.stringify(there.agents.prompts()), 15000);
+  // Replaying the same letter after restart cannot give the agent a second prompt.
+  await until(() => there.agents.prompts().some(text => text.endsWith("Check the live build.")), () => [
+    "The accepted letter never reached the restarted agent.",
+    JSON.stringify(there.agents.heard()), targetProcess.log(), restarted.log(),
+    fs.readFileSync(path.join(agentFolder(there), recipient, "agent.json"), "utf8"),
+    fs.readFileSync(path.join(agentFolder(there), recipient, "session.json"), "utf8"),
+  ].join("\n"), 15000);
   await new Promise(resolve => setTimeout(resolve, 500)); // (and no second copy follows)
   assert.equal(there.agents.prompts().filter(text => text.endsWith("Check the live build.")).length, 1);
 });
