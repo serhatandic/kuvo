@@ -67,7 +67,8 @@ fn conversations(ctx: &Context) -> Value {
         (false, "compaction-sessions")].into_iter().map(|(bot, id)| {
         let choice = Compaction::global(&ctx.settings.home, bot);
         json!({
-            "id":id,"title":if bot {"Bots' conversations"} else {"Sessions and chats"},"kind":"text","unit":"k",
+            "id":id,"title":if bot {"Bots' conversations"} else {"Sessions and chats"},"kind":"text",
+            "unit":{"name":"k","factor":1000,"decimals":3,"rounding":"nearest"},
             "line":if choice == Compaction::Never { "Previous automatic summary setting is kept until you enter a number." } else { "Summarize at (k tokens). Smaller model windows summarize sooner." },
             "placeholder":if choice == Compaction::Never {"Previous setting"} else {"400"},
             "value":choice.field(),"can":true,

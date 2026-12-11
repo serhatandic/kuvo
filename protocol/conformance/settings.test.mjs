@@ -643,7 +643,10 @@ test("settings lists sections and keeps the conversation threshold with its own 
   const at = row(shown.json,"compaction-bots");
   assert.ok(at, "Settings must offer a separate row for bots' conversations");
   assert.equal(at.kind,"text");
+  const unit = {name:"k",factor:1000,decimals:3,rounding:"nearest"};
+  assert.deepEqual(at.unit,unit);
   assert.equal(at.value,"600");
+  assert.deepEqual(row(shown.json,"compaction-sessions").unit,unit);
   assert.equal(row(shown.json,"compaction-sessions").value,"600");
   const change = {row:at.id,was:at.revision,value:"250k"};
   const saved = await ask("PATCH","kuvo/settings/conversations",change);
@@ -665,6 +668,7 @@ test("settings lists sections and keeps the conversation threshold with its own 
   const tab = await ask("GET","kuvo/settings/tabs/agents");
   assert.equal(tab.status,200,tab.text);
   const conversations = tab.json.sections.find(section=>section.id==="conversations");
+  assert.deepEqual(row(conversations,sessionRow.id).unit,unit);
   assert.equal(row(conversations,at.id).value,"250");
   assert.equal(row(conversations,sessionRow.id).value,"575.125");
   const absent = await ask("GET","kuvo/settings/unknown");

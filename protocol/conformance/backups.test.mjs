@@ -59,7 +59,8 @@ test("a computer leaves its old backup files alone and does not offer daily back
     ["GET","kuvo/box/backups/status"], ["GET","kuvo/box/backups"], ["POST","kuvo/box/backups/now"],
     ["POST","kuvo/box/backups/restore"], ["POST","kuvo/box/backups/erase"],
     ["POST","kuvo/box/backups/vault"], ["POST","kuvo/box/backups/vault/import"],
-    ["POST","kuvo/vault/backup"], ["POST","kuvo/vault/backup/restore"],
+    ["POST","kuvo/vault/backup"], ["POST","kuvo/vault/backup/open"],
+    ["POST","kuvo/vault/backup/restore"], ["POST","kuvo/vault/backup/forget"],
   ]) {
     const answer = await ask(method, route, method === "POST" ? {} : undefined, app);
     assert.equal(answer.status, 404, route + ": " + answer.text);
