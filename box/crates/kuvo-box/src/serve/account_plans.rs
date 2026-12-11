@@ -947,15 +947,7 @@ impl Account {
                     return Answer::me_signed_out();
                 }
             }
-            let mut answer = Answer::error(status, reason, account_message(reason));
-            // Only known nonsecret diagnostic fields may leave the service.
-            if let Some(seconds) = value["retryAfterSeconds"].as_u64() {
-                answer.value["retryAfterSeconds"] = json!(seconds);
-            }
-            if let Some(attempts) = value["attemptsLeft"].as_u64() {
-                answer.value["attemptsLeft"] = json!(attempts);
-            }
-            return answer;
+            return refusal(status, &value);
         }
         if path == "signin/verify" {
             let Some(token) = value
@@ -1306,6 +1298,20 @@ fn account_mail(field: &str, value: Value) -> Envelope {
     Envelope(fields)
 }
 
+/// The app's answer for a refusal from the service: its code, the words for it, and only the
+/// known nonsecret diagnostic fields.
+fn refusal(status: u16, value: &Value) -> Answer {
+    let reason = value["error"].as_str().unwrap_or("account_unavailable");
+    let mut answer = Answer::error(status, reason, account_message(reason));
+    if let Some(seconds) = value["retryAfterSeconds"].as_u64() {
+        answer.value["retryAfterSeconds"] = json!(seconds);
+    }
+    if let Some(attempts) = value["attemptsLeft"].as_u64() {
+        answer.value["attemptsLeft"] = json!(attempts);
+    }
+    answer
+}
+
 fn account_message(reason: &str) -> &'static str {
     match reason {
         "signed_out" => "Sign in to Kuvo Account first.",
@@ -1319,6 +1325,8 @@ fn account_message(reason: &str) -> &'static str {
         "licence_active" => "You already have a work licence.",
         "payments_unavailable" => "Payment isn't available right now. Try again later.",
         "sandbox_limit" => "You’ve reached your sandbox limit.",
+        "hold_open" => "You already have a checkout open. Finish it in your browser, or try again in an hour.",
+        "too_many_holds" => "You’ve started too many checkouts in the last hour. Try again later.",
         _ => "Kuvo Account couldn’t complete that request. Try again.",
     }
 }
@@ -1646,6 +1654,29 @@ mod tests {
         let mut retyped = subscription("sub_1", "pro", "ready");
         retyped["sandbox"]["state"] = json!(3);
         assert_eq!(conform("GET", "kuvo/account/subscriptions", json!({"subscriptions":[retyped]})), None);
+    }
+
+    /// A checkout the service refuses says why: an open checkout and the hourly limit each have
+    /// their own words, not the generic ones; other refusals keep theirs and their known fields.
+    #[test]
+    fn a_refused_checkout_says_which_limit_stopped_it() {
+        let generic = "Kuvo Account couldn’t complete that request. Try again.";
+        // As the service sends them (account/src/errors.ts): `{error}` with its status.
+        let open = super::refusal(409, &json!({"error":"hold_open"}));
+        assert_eq!((open.status, &open.value["reason"]), (409, &json!("hold_open")));
+        assert_eq!(open.value["message"], "You already have a checkout open. Finish it in your browser, or try again in an hour.");
+        let hourly = super::refusal(429, &json!({"error":"too_many_holds"}));
+        assert_eq!((hourly.status, &hourly.value["reason"]), (429, &json!("too_many_holds")));
+        assert_eq!(hourly.value["message"], "You’ve started too many checkouts in the last hour. Try again later.");
+
+        let sold_out = super::refusal(409, &json!({"error":"sold_out"}));
+        assert_eq!(sold_out.value, json!({"reason":"sold_out","message":"That plan is sold out. You can join the waitlist."}));
+        let limited = super::refusal(429, &json!({"error":"rate_limited","retryAfterSeconds":30,"secret":"x"}));
+        assert_eq!(limited.value, json!({"reason":"rate_limited","message":generic,"retryAfterSeconds":30}));
+        let wrong = super::refusal(400, &json!({"error":"wrong_code","attemptsLeft":2}));
+        assert_eq!(wrong.value, json!({"reason":"wrong_code","message":"That code doesn't match. Try again.","attemptsLeft":2}));
+        let unsaid = super::refusal(502, &json!({}));
+        assert_eq!(unsaid.value, json!({"reason":"account_unavailable","message":generic}));
     }
 
     #[test]
