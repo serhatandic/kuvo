@@ -2482,7 +2482,7 @@ impl ActivityCard {
             .mono(true)
             .body(command_words(&line))
             .leading(slot(Icon::new(IconName::Terminal).size(IconSize::Nav).color(c.icon)));
-        if let Some(uptime) = format_uptime(command.started, now) {
+        if let Some(uptime) = Some(crate::time::relative(command.started, now, crate::time::Direction::Past).short).filter(|uptime| !uptime.is_empty()) {
             row = row.trailing(div().text_mono(TypeSize::Caption).text_color(c.text_faint).child(uptime));
         }
         let (session, opened) = (bars.session.clone(), command.clone());
@@ -2985,20 +2985,6 @@ fn segmented<T: Copy + PartialEq + 'static>(
             segment.on_click(cx.listener(move |this, _, window, cx| pick(this, value, window, cx)))
         }))
         .into_any_element()
-}
-
-fn format_uptime(started_ms: f64, now_ms: f64) -> Option<String> {
-    if started_ms <= 0. || now_ms < started_ms {
-        return None;
-    }
-    let secs = ((now_ms - started_ms) / 1_000.).round() as u64;
-    if secs < 60 {
-        Some(format!("{secs}s"))
-    } else if secs < 3_600 {
-        Some(format!("{}m", secs / 60))
-    } else {
-        Some(format!("{}h", secs / 3_600))
-    }
 }
 
 /// The Outputs shelf an output goes on, for kind-filtered "+N more" drill-downs: as its box files
