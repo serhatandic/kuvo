@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { write, openLine } from "./adapter.mjs";
+import { write, openLine, queueReady } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
 test("file metadata, Library and Work Queue use the same words for size and age", { timeout: 30000 }, async t => {
@@ -46,8 +46,7 @@ test("file metadata, Library and Work Queue use the same words for size and age"
   } finally {
     libLine.close();
   }
-  const detail = await ask("GET", "kuvo/work-queue/items/" + item);
-  assert.equal(detail.status, 200, detail.text);
+  const detail = await queueReady(ask, "kuvo/work-queue/items/" + item);
   const kept = detail.json.item;
   assert.deepEqual([kept.updated.at, kept.updated.atWords, kept.updated.atShort], [at, "3h ago", "3h"]);
   assert.deepEqual([kept.files[0].size, kept.files[0].sizeWords], [1500, "1.5 KB"]);
