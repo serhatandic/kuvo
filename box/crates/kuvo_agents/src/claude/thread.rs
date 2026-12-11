@@ -46,7 +46,7 @@ use super::{
     permissions::Request,
     program::Program,
     projection::Projection,
-    tasks::{self, Tasks},
+    tasks::{self, CompletionOutcome, Tasks},
     wire,
 };
 
@@ -63,11 +63,14 @@ const OWN_TAKEN: Duration = Duration::from_secs(60);
 const NOTIFICATION_GRACE: Duration = Duration::from_secs(5);
 
 struct Pipe {
+    holder_id: String,
     input: ControllerInput,
     output: mpsc::Receiver<io::Result<Output>>,
     reader: JoinHandle<()>,
     sequence: u64,
     task_checkpoint: Option<u64>,
+    /// Native completion turn offered but not yet taken by the resident.
+    pending_own_from: Option<u64>,
     replay_through: Option<u64>,
     replay_cursor: u64,
     reconnect: Option<String>,
@@ -108,6 +111,7 @@ impl Pipe {
             }
         });
         Self {
+            holder_id: controller.holder_id,
             input: controller.input,
             output,
             reader,
@@ -117,6 +121,11 @@ impl Pipe {
                 .meta
                 .get("claudeTasksThrough")
                 .and_then(Value::as_u64),
+            pending_own_from: controller
+                .welcome
+                .meta
+                .get("pendingReplay")
+                .and_then(|pending| pending["claudeOwn"].as_u64()),
             replay_through: replay.then_some(controller.welcome.seq),
             replay_cursor: controller.cursor,
             reconnect: None,
@@ -189,7 +198,16 @@ impl Pipe {
                     .map_or(through, |prior| prior.max(through)),
             );
         }
-        let mut meta = Metadata::from_iter([("claudeTasks".into(), snapshot)]);
+        // Transport ACKs alone would let an idle holder trim these native
+        // frames before the resident has written their turn. Use its existing
+        // pending-replay reservation, superseded by the real turn checkpoint.
+        let pending = self
+            .pending_own_from
+            .map_or_else(|| json!({}), |from| json!({"claudeOwn":from}));
+        let mut meta = Metadata::from_iter([
+            ("claudeTasks".into(), snapshot),
+            ("pendingReplay".into(), pending),
+        ]);
         if let Some(through) = self.task_checkpoint {
             meta.insert("claudeTasksThrough".into(), json!(through));
         }
@@ -548,6 +566,8 @@ impl Conversation {
                 owns: 0,
                 notification: None,
                 pending_completions,
+                completion_inbox: context.completion_inbox,
+                fallback_at: None,
                 native_notifications: HashSet::new(),
                 assumed_native: None,
                 legacy_task_ids,
@@ -754,6 +774,8 @@ struct Actor {
     /// A background completion Claude has not yet started answering on its own.
     notification: Option<Notification>,
     pending_completions: Vec<PendingCompletion>,
+    completion_inbox: Option<crate::session_store::SessionStore>,
+    fallback_at: Option<Instant>,
     /// Native task-notification delivery may precede the task lifecycle event.
     native_notifications: HashSet<String>,
     /// Older native state frames say a follow-up began, but not which task it is for.
@@ -788,6 +810,7 @@ struct Own {
     number: u64,
     said: Vec<OwnFrame>,
     notifications: Vec<Value>,
+    routed_native: bool,
     turned_away: bool,
     /// The holder sequence just before it began.
     from: u64,
@@ -801,9 +824,13 @@ enum OwnFrame {
 }
 
 impl Own {
+    fn has_completion(&self) -> bool {
+        self.routed_native || !self.notifications.is_empty()
+    }
+
     fn spoke(&self) -> bool {
         self.said.iter().any(|said| match said {
-            OwnFrame::Message(_, message) => main_turn_frame(message),
+            OwnFrame::Message(_, message) => main_turn_frame(message) || asks_the_model(message),
             OwnFrame::Ask(_, request) => matches!(
                 request["subtype"].as_str(),
                 Some("can_use_tool" | "hook_callback")
@@ -815,7 +842,9 @@ impl Own {
     /// the last that ended.
     fn unfinished(&self) -> bool {
         self.said.iter().fold(false, |open, said| match said {
-            OwnFrame::Message(_, message) if main_turn_frame(message) => {
+            OwnFrame::Message(_, message)
+                if main_turn_frame(message) || asks_the_model(message) =>
+            {
                 message["type"] != "result"
             }
             _ => open,
@@ -1019,8 +1048,34 @@ impl Actor {
         {
             eprintln!("Claude Code could not reconnect: {error}");
         }
-        if self.recovery.is_none() && !self.pending_completions.is_empty() {
-            self.offer_pending(None);
+        self.recover_routed().await;
+        if self.recovery.is_none() {
+            let native_from = self
+                .pipe
+                .as_ref()
+                .and_then(|pipe| pipe.pending_own_from)
+                .or_else(|| {
+                    self.tasks
+                        .routed()
+                        .iter()
+                        .filter_map(|completion| completion.native_from)
+                        .min()
+                        .map(|sequence| sequence.saturating_sub(1))
+                });
+            if let Some(from) = native_from {
+                // A native turn was already observed but not taken before the
+                // previous resident detached. Replay it as a native turn, not a prompt.
+                if self.pending_completions.is_empty() {
+                    self.offer_own(from.saturating_add(1));
+                } else {
+                    self.offer_pending_now(Some(from));
+                }
+                if let Some(own) = &mut self.own {
+                    own.routed_native = true;
+                }
+            } else if !self.pending_completions.is_empty() {
+                self.schedule_pending(None);
+            }
         }
         while !self.closing {
             let deferred = self
@@ -1068,6 +1123,25 @@ impl Actor {
                     _ => pending().await,
                 }
             };
+            let fallback = async {
+                match self.fallback_at {
+                    Some(at) if !replaying && self.running.is_none() && self.own.is_none() => {
+                        timer_fires::sleep_until(Timer::AgentTurnDeadline, at).await
+                    }
+                    _ => pending().await,
+                }
+            };
+            let check_routed = async {
+                if !replaying
+                    && self.running.is_none()
+                    && self.own.is_none()
+                    && !self.tasks.routed().is_empty()
+                {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                } else {
+                    pending().await
+                }
+            };
             let output = tokio::select! {
                 command = commands.recv() => match command {
                     Some(command) => self.command(command).await,
@@ -1092,13 +1166,19 @@ impl Actor {
                     Ok((number, false)) if self.own.as_ref().is_none_or(|own| own.number != number) => Ok(()),
                     // The next resident can take this completion; a closing line is not an
                     // instruction from the user to discard its checkpoint.
-                    _ if self.own_turns.handing_over() && self.own.as_ref().is_some_and(|own| !own.notifications.is_empty()) => Ok(()),
+                    _ if self.own_turns.handing_over() && self.own.as_ref().is_some_and(Own::has_completion) => Ok(()),
                     _ => self.turn_away().await,
                 },
                 () = timer => self.expired().await,
                 () = notification => self.deliver_notification().await,
+                () = fallback => self.route_pending().await,
+                () = check_routed => {
+                    let result = self.settle_routed().await;
+                    self.retire_if_quiet().await;
+                    result
+                },
                 () = forget => match &mut self.own {
-                    Some(own) if self.own_turns.handing_over() && !own.notifications.is_empty() => {
+                    Some(own) if self.own_turns.handing_over() && own.has_completion() => {
                         own.forget_at = None;
                         Ok(())
                     }
@@ -1203,7 +1283,7 @@ impl Actor {
                 let own_from = self
                     .own
                     .as_ref()
-                    .filter(|own| !own.turned_away && !own.notifications.is_empty())
+                    .filter(|own| !own.turned_away && own.has_completion())
                     .map(|own| own.from);
                 if let Some(from) = own_from {
                     if let Some(own) = &self.own {
@@ -1300,7 +1380,17 @@ impl Actor {
                 let _ = reply.send(result);
             }
             Command::DiscardOwn(reply) => {
-                let had = self.own.is_some();
+                let had = self.own.is_some() || !self.pending_completions.is_empty();
+                if self.own.is_none() {
+                    let pending = std::mem::take(&mut self.pending_completions);
+                    self.fallback_at = None;
+                    for completion in pending {
+                        if let Some(id) = completion.message["task_id"].as_str() {
+                            self.tasks.finish_completion(id);
+                        }
+                    }
+                    self.note_tasks().await?;
+                }
                 self.turn_away().await?;
                 let _ = reply.send(Ok(had));
             }
@@ -1585,6 +1675,14 @@ impl Actor {
                 if !completion_ids.is_empty() {
                     state["completionIds"] = json!(completion_ids);
                 }
+                let prior_pending: Vec<_> = self
+                    .pending_completions
+                    .iter()
+                    .filter_map(|pending| pending.message["task_id"].as_str())
+                    .collect();
+                if !prior_pending.is_empty() {
+                    state["pendingBeforePrompt"] = json!(prior_pending);
+                }
                 if after_own {
                     state["afterOwn"] = json!(true);
                     state["promptUuid"] = json!(prompt);
@@ -1593,7 +1691,8 @@ impl Actor {
             }),
         };
         let mut meta = turn_note(Some(&note))?;
-        if !completion_ids.is_empty() {
+        let pending_own = pipe.pending_own_from.take().is_some();
+        if !completion_ids.is_empty() || pending_own {
             meta.extend(pipe.task_meta(self.tasks.snapshot(), None));
         }
         pipe.input
@@ -1653,10 +1752,7 @@ impl Actor {
     async fn take_own(&mut self, input: TurnInput, sink: Arc<dyn TurnSink>) -> io::Result<()> {
         if input.start_cancel.is_cancelled() {
             if !(self.own_turns.handing_over()
-                && self
-                    .own
-                    .as_ref()
-                    .is_some_and(|own| !own.notifications.is_empty()))
+                && self.own.as_ref().is_some_and(Own::has_completion))
             {
                 self.turn_away().await?;
             }
@@ -1710,7 +1806,8 @@ impl Actor {
             }),
         };
         let mut meta = turn_note(Some(&note))?;
-        if !completion_ids.is_empty() {
+        let pending_own = pipe.pending_own_from.take().is_some();
+        if !completion_ids.is_empty() || pending_own {
             meta.extend(pipe.task_meta(self.tasks.snapshot(), None));
         }
         pipe.input
@@ -1765,10 +1862,15 @@ impl Actor {
             }
             return;
         }
-        if !begins_own_turn(message) {
+        if !self.pending_completions.is_empty()
+            && (main_turn_frame(message) || asks_the_model(message))
+        {
+            self.offer_pending_now(None);
+        } else if begins_own_turn(message) {
+            self.offer_own(sequence);
+        } else {
             return;
         }
-        self.offer_own(sequence);
         if let Some(own) = &mut self.own {
             own.said.push(OwnFrame::Message(sequence, message.clone()));
         }
@@ -1782,6 +1884,7 @@ impl Actor {
             number,
             said: Vec::new(),
             notifications: Vec::new(),
+            routed_native: false,
             turned_away: false,
             from: sequence.saturating_sub(1),
             forget_at: None,
@@ -1839,6 +1942,9 @@ impl Actor {
             .find(|pending| pending.message["task_id"] == task_id)
         {
             pending.message = message.clone();
+            if self.running.is_none() && self.own.is_none() {
+                self.schedule_pending(None);
+            }
             return;
         }
         if let Some(notification) = &mut self.notification {
@@ -1865,12 +1971,15 @@ impl Actor {
             });
             return;
         }
-        if self.own.is_none() {
-            self.offer_own(sequence);
-        }
         if let Some(own) = &mut self.own {
             self.tasks.resume_from(task_id, own.from.saturating_add(1));
             remember_notification(&mut own.notifications, message);
+        } else {
+            self.pending_completions.push(PendingCompletion {
+                sequence,
+                message: message.clone(),
+            });
+            self.schedule_pending(None);
         }
     }
 
@@ -1882,10 +1991,24 @@ impl Actor {
         if self.running.is_none() && !self.own.as_ref().is_some_and(Own::spoke) {
             return Ok(());
         }
+        let user_from = self
+            .running
+            .as_ref()
+            .filter(|turn| turn.prompt.is_some())
+            .map(|turn| turn.note.from);
+        let prior_pending = self
+            .running
+            .as_ref()
+            .and_then(|turn| turn.note.state.as_ref())
+            .and_then(|state| state["pendingBeforePrompt"].as_array());
         let ids: Vec<String> = self
             .pending_completions
             .iter()
-            .filter(|pending| pending.sequence < sequence)
+            .filter(|pending| {
+                pending.sequence < sequence
+                    && user_from.is_none_or(|from| pending.sequence > from)
+                    && !prior_pending.is_some_and(|ids| ids.contains(&pending.message["task_id"]))
+            })
             .filter_map(|pending| pending.message["task_id"].as_str().map(str::to_owned))
             .collect();
         if ids.is_empty() {
@@ -1906,7 +2029,201 @@ impl Actor {
         Ok(())
     }
 
-    fn offer_pending(&mut self, after: Option<u64>) {
+    /// Keep successes in the holder's pending journal during Claude's native grace.
+    /// An explicit failure still offers the urgent turn at once; an unknown outcome
+    /// gets only the native grace, never the successful-result gathering window.
+    fn schedule_pending(&mut self, after: Option<u64>) {
+        if self.pending_completions.is_empty() {
+            self.fallback_at = None;
+        } else if self.completion_inbox.is_none()
+            || self.pending_completions.iter().any(|pending| {
+                tasks::completion_outcome(&pending.message) == CompletionOutcome::Failure
+            })
+        {
+            self.offer_pending_now(after);
+        } else {
+            self.fallback_at
+                .get_or_insert_with(|| Instant::now() + NOTIFICATION_GRACE);
+            if let Some(after) = after {
+                for pending in &mut self.pending_completions {
+                    pending.sequence = after.saturating_add(1);
+                    if let Some(id) = pending.message["task_id"].as_str() {
+                        self.tasks.resume_from(id, pending.sequence);
+                    }
+                }
+            }
+        }
+    }
+
+    /// If the resident changed after admission but before the holder's note, recover
+    /// the same receipt before replaying native activity or accepting user input.
+    async fn recover_routed(&mut self) {
+        let (Some(store), Some(holder)) = (
+            &self.completion_inbox,
+            self.pipe.as_ref().map(|pipe| pipe.holder_id.clone()),
+        ) else {
+            return;
+        };
+        let mut changed = false;
+        for completion in self.tasks.completing() {
+            let receipt = completion.receipt_id(&holder);
+            if matches!(
+                store.confirm_completion(&self.session, &receipt).await,
+                Ok(true)
+            ) {
+                self.tasks.mark_routed(completion.task_id(), receipt);
+                self.pending_completions
+                    .retain(|pending| pending.message["task_id"] != completion.task_id());
+                changed = true;
+            }
+        }
+        if changed && let Err(error) = self.note_tasks().await {
+            eprintln!("Could not record Claude's recovered completion receipt: {error}");
+        }
+    }
+
+    async fn route_pending(&mut self) -> io::Result<()> {
+        self.fallback_at = None;
+        while let Some(frame) = self
+            .pipe
+            .as_mut()
+            .and_then(|pipe| pipe.output.try_recv().ok())
+        {
+            self.output(frame?).await?;
+            if self.running.is_some() || self.own.is_some() {
+                return Ok(());
+            }
+        }
+        if self.pending_completions.iter().any(|pending| {
+            tasks::completion_outcome(&pending.message) != CompletionOutcome::Success
+        }) {
+            // A vanished task without an outcome isn't a proven success.
+            self.offer_pending_now(None);
+            return Ok(());
+        }
+        let Some(store) = self.completion_inbox.clone() else {
+            return Ok(());
+        };
+        let Some(holder) = self.pipe.as_ref().map(|pipe| pipe.holder_id.clone()) else {
+            return Ok(());
+        };
+        // The provider alone decides when native continuation starts. Grace and native
+        // activity take priority before this fallback; a successful explicitly named
+        // native follow-up can still retract an unselected notice, but cannot unsend
+        // a selected prompt or identify a later legacy turn that names no task.
+        for completion in self.tasks.completing() {
+            if !self
+                .pending_completions
+                .iter()
+                .any(|pending| pending.message["task_id"] == completion.task_id())
+            {
+                continue;
+            }
+            let id = completion.receipt_id(&holder);
+            let mut input = crate::inbox::Input::new(
+                id.clone(),
+                notification_text(std::slice::from_ref(&completion.message)),
+                Vec::new(),
+                crate::inbox::Delivery::Steer,
+            );
+            input.metadata = Some(serde_json::Map::from_iter([(
+                "kuvo".into(),
+                json!({
+                    "routineAt": kuvo_store::message_origin::routine_at(),
+                    "nativeCompletion": true,
+                    "note": { "from": "Kuvo", "line": completion.text },
+                }),
+            )]));
+            if let Err(error) = store.admit_completion(&self.session, input).await {
+                // Keep the holder's exact completion, not merely another attempt at a prompt.
+                eprintln!("Could not keep Claude's background completion: {error}");
+                self.fallback_at = Some(Instant::now() + Duration::from_secs(1));
+                break;
+            }
+            self.tasks.mark_routed(completion.task_id(), id);
+            self.pending_completions
+                .retain(|pending| pending.message["task_id"] != completion.task_id());
+            self.note_tasks().await?;
+        }
+        Ok(())
+    }
+
+    async fn note_tasks(&mut self) -> io::Result<()> {
+        if let Some(pipe) = &mut self.pipe {
+            let meta = pipe.task_meta(self.tasks.snapshot(), None);
+            pipe.input.note(meta).await?;
+        }
+        Ok(())
+    }
+
+    /// Keep the original work order visible to parent reports until the admitted result
+    /// finishes its turn (or is durably deferred/canceled). An unrelated user turn does
+    /// not acknowledge routine news that is still waiting in the line.
+    async fn settle_routed(&mut self) -> io::Result<()> {
+        let Some(store) = &self.completion_inbox else {
+            return Ok(());
+        };
+        let routed = self.tasks.routed();
+        if routed.is_empty() {
+            return Ok(());
+        }
+        let Ok(Some(line)) = store.line(&self.session).await else {
+            return Ok(());
+        };
+        let mut changed = false;
+        for completion in routed {
+            if !line
+                .iter()
+                .any(|input| input.acknowledges(&completion.receipt) && !input.routine_deferred())
+            {
+                self.tasks.finish_completion(completion.task_id());
+                changed = true;
+            }
+        }
+        if changed {
+            self.note_tasks().await?;
+        }
+        Ok(())
+    }
+
+    async fn register_native_completions(
+        &mut self,
+        sequence: u64,
+        ids: &[String],
+    ) -> io::Result<bool> {
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        self.recover_routed().await;
+        if self.tasks.routed_native_started(ids, sequence) {
+            // Persist the native turn's replay boundary before acknowledging the
+            // frame. Its line receipt remains in place until a native result.
+            self.note_tasks().await?;
+        }
+        Ok(self
+            .tasks
+            .routed()
+            .iter()
+            .any(|completion| ids.iter().any(|id| id == completion.task_id())))
+    }
+
+    async fn finish_routed_native(&mut self, succeeded: bool) {
+        if succeeded && let Some(store) = &self.completion_inbox {
+            for completion in self.tasks.routed() {
+                if completion.native_from.is_some()
+                    && let Err(error) = store
+                        .retract_completion(&self.session, &completion.receipt)
+                        .await
+                {
+                    eprintln!("Could not retract Claude's native completion notice: {error}");
+                }
+            }
+        }
+        self.tasks.clear_routed_native();
+    }
+
+    fn offer_pending_now(&mut self, after: Option<u64>) {
+        self.fallback_at = None;
         let pending = std::mem::take(&mut self.pending_completions);
         if let Some(first) = pending.first() {
             let sequence = after
@@ -2044,8 +2361,10 @@ impl Actor {
         };
         own.turned_away = true;
         self.pending_completions.clear();
-        self.tasks.finish_completions();
+        self.tasks.finish_turn_completions(&HashSet::new());
+        self.tasks.clear_routed_native();
         if let Some(pipe) = &mut self.pipe {
+            pipe.pending_own_from = None;
             let meta = pipe.task_meta(self.tasks.snapshot(), None);
             pipe.input.note(meta).await?;
         }
@@ -2455,14 +2774,16 @@ impl Actor {
                     && message["task_id"]
                         .as_str()
                         .is_some_and(|id| self.legacy_task_ids.remove(id));
+                let mut routed_native = false;
                 if unseen
                     || self
                         .running
                         .as_ref()
                         .is_some_and(|turn| sequence > turn.note.from)
                 {
-                    self.native_notifications
-                        .extend(native_notification_ids(&message));
+                    let ids = native_notification_ids(&message);
+                    routed_native = self.register_native_completions(sequence, &ids).await?;
+                    self.native_notifications.extend(ids);
                 }
                 if unseen
                     && message["subtype"] == "task_started"
@@ -2498,11 +2819,26 @@ impl Actor {
                 let old = replay && !(unseen && self.running.is_none());
                 let children = self.children.len();
                 self.message(sequence, old, &message).await?;
+                if routed_native && let Some(own) = &mut self.own {
+                    own.routed_native = true;
+                }
                 if self.running.is_none() && self.children.len() != children {
                     self.note_children().await?;
                 }
             }
             Err(_) => {}
+        }
+        if let Some(from) = self
+            .own
+            .as_ref()
+            .filter(|own| !own.turned_away && own.has_completion() && own.spoke())
+            .map(|own| own.from)
+            && let Some(pipe) = &mut self.pipe
+            && pipe.pending_own_from != Some(from)
+        {
+            pipe.pending_own_from = Some(from);
+            let meta = pipe.task_meta(self.tasks.snapshot(), None);
+            pipe.input.note(meta).await?;
         }
         if let Some(pipe) = &mut self.pipe {
             pipe.input.acknowledge(sequence).await?;
@@ -2560,6 +2896,9 @@ impl Actor {
         ) {
             let sequence = pipe.sequence;
             self.native_activity(&[]);
+            if self.own.is_none() && !self.pending_completions.is_empty() {
+                self.offer_pending_now(None);
+            }
             if let Some(own) = &mut self.own {
                 own.said.push(OwnFrame::Message(sequence, json!({"type":"system","subtype":"session_state_changed","state":response["session_state"]})));
             }
@@ -2876,7 +3215,7 @@ impl Actor {
         if replay && sequence <= turn.note.from {
             return Ok(());
         }
-        if main_turn_frame(message) {
+        if main_turn_frame(message) || (self.notification.is_some() && asks_the_model(message)) {
             let ids = native_notification_ids(message);
             if self.native_activity(&ids)
                 && let Some(pipe) = &mut self.pipe
@@ -3160,8 +3499,12 @@ impl Actor {
         let is_child = child_call
             .as_ref()
             .is_some_and(|call| self.children.contains_key(call));
-        if !is_child && self.running.is_some() && !matches!(&request, Request::Other) {
-            self.native_activity(&[]);
+        if !is_child && !matches!(&request, Request::Other) {
+            if self.running.is_some() {
+                self.native_activity(&[]);
+            } else if self.own.is_none() && !self.pending_completions.is_empty() {
+                self.offer_pending_now(None);
+            }
         }
         let child = child_call.as_ref().and_then(|call| self.children.get(call));
         let (mut sink, plan, is_child) = if let Some(child) = child {
@@ -3386,23 +3729,27 @@ impl Actor {
             self.tasks.mark_handling(&id);
         }
         let continue_pending =
-            keep && matches!(outcome, Outcome::Succeeded) && !self.pending_completions.is_empty();
+            keep && !turn.stop.stopping() && !self.pending_completions.is_empty();
         if continue_pending {
             let pending_ids = self
                 .pending_completions
                 .iter()
                 .filter_map(|pending| pending.message["task_id"].as_str().map(str::to_owned))
                 .collect();
-            self.tasks.finish_completions_except(&pending_ids);
-            self.offer_pending(
+            self.tasks.finish_turn_completions(&pending_ids);
+            self.schedule_pending(
                 position
                     .map(|position| position.sequence)
                     .or_else(|| self.pipe.as_ref().map(|pipe| pipe.sequence)),
             );
         } else {
             self.pending_completions.clear();
-            self.tasks.finish_completions();
+            self.fallback_at = None;
+            self.tasks.finish_turn_completions(&HashSet::new());
         }
+        self.finish_routed_native(matches!(outcome, Outcome::Succeeded))
+            .await;
+        self.settle_routed().await?;
         turn.sink
             .event(envelope(
                 position,

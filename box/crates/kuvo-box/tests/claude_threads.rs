@@ -70,6 +70,11 @@ fn claude_carries_on_after_a_background_command_finishes() {
 }
 
 #[test]
+fn failed_background_completion_does_not_wait_for_routine_gathering() {
+    run_private_case("run_claude_background", Some("failed-completion"));
+}
+
+#[test]
 fn claude_carries_on_automatically_after_a_background_subagent_finishes() {
     run_private("run_claude_background_native");
 }
@@ -82,6 +87,16 @@ fn claude_carries_on_after_background_completion_during_handover() {
 #[test]
 fn claude_carries_on_for_each_background_completion() {
     run_private("run_claude_multiple_background");
+}
+
+#[test]
+fn two_fallback_completions_gather_once_across_holder_replacement_and_user_input() {
+    run_private("run_claude_gathered_background");
+}
+
+#[test]
+fn background_native_delivery_overtaking_admission_survives_holder_replacement() {
+    run_private_case("run_claude_gathered_background", Some("late-native"));
 }
 
 #[cfg(unix)]
@@ -140,6 +155,15 @@ fn run_private_case(test: &str, case: Option<&str>) {
         .env("CLAUDE_FIXTURE_BINARY", binary)
         .env("PATH", bin)
         .env("KUVO_TEST_PATH_ONLY", "1")
+        .env("KUVO_TEST_VAULT_STORE", "1")
+        .env(
+            "KUVO_TEST_ROUTINE_GATHER_MS",
+            if test == "run_claude_gathered_background" {
+                "8000"
+            } else {
+                "200"
+            },
+        )
         .env("KUVO_SANDBOX", "off")
         .env("CLAUDE_FIXTURE_ROOT", root.path())
         .args(["--exact", test, "--ignored", "--nocapture"])
@@ -186,6 +210,7 @@ fn write_launcher(bin: &Path) {
     let args = "--exact claude_wire_fixture --ignored --nocapture";
     // `claude auth status`: signed in, as Claude Code says even after a run's sign-in was refused.
     let status = r#"{"loggedIn":true,"authMethod":"claude.ai"}"#;
+    let wake = r#"{"subtype":"success","result":"WAKE"}"#;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -193,7 +218,7 @@ fn write_launcher(bin: &Path) {
         fs::write(
             &file,
             format!(
-                "#!/bin/sh\nif [ \"$1\" = auth ]; then echo '{status}'; exit 0; fi\nexec '{}' {args} -- \"$@\"\n",
+                "#!/bin/sh\nif [ \"$1\" = auth ]; then echo '{status}'; exit 0; fi\nif [ \"$1\" = --print ] && [ \"$3\" = json ]; then /bin/cat >/dev/null; echo '{wake}'; exit 0; fi\nexec '{}' {args} -- \"$@\"\n",
                 program.display().to_string().replace('\'', "'\\''")
             ),
         )
@@ -204,7 +229,7 @@ fn write_launcher(bin: &Path) {
     fs::write(
         bin.join("claude.cmd"),
         format!(
-            "@if \"%~1\"==\"auth\" (echo {status}& exit /b 0)\r\n@\"{}\" {args} -- %*\r\n",
+            "@if \"%~1\"==\"auth\" (echo {status}& exit /b 0)\r\n@if \"%~1\"==\"--print\" if \"%~3\"==\"json\" (echo {wake}& exit /b 0)\r\n@\"{}\" {args} -- %*\r\n",
             program.display()
         ),
     )
@@ -354,6 +379,10 @@ async fn background_scenario(root: PathBuf, native: bool, handover: bool) {
     let (mut runtime, mut agents, mut runs) = resident_fixture(&root).await;
     let mut store = runtime.sessions().clone();
     let mut events = runs.events();
+    let failed = env::var("CLAUDE_FIXTURE_CASE").as_deref() == Ok("failed-completion");
+    if failed {
+        fs::write(root.join("failed-completion"), "yes").unwrap();
+    }
     if handover {
         fs::write(root.join("handover-mode"), "yes").unwrap();
     }
@@ -466,6 +495,10 @@ async fn background_scenario(root: PathBuf, native: bool, handover: bool) {
             _ = changed.changed() => assert!(store.background().work(false).contains_key(SESSION), "a completed task must hold the conversation open until its next turn"),
             event = events.recv() => match event.unwrap() {
                 InboxEvent::Started { session } if session == SESSION => break,
+                InboxEvent::Enqueued { session, input } if failed && session == SESSION
+                    && input.metadata.as_ref().is_some_and(|m| m["kuvo"]["nativeCompletion"] == true) => {
+                    panic!("a failed completion must not wait in the routine inbox");
+                }
                 _ => {}
             }
         }
@@ -513,6 +546,13 @@ async fn background_scenario(root: PathBuf, native: bool, handover: bool) {
         "{rows:?}"
     );
     assert!(!root.join("duplicate-notification").exists());
+    if failed {
+        assert!(
+            !rows
+                .iter()
+                .any(|row| row["metadata"]["kuvo"]["nativeCompletion"] == true)
+        );
+    }
     agents.roster().all()[0].agent.shutdown().await.unwrap();
 }
 
@@ -587,6 +627,23 @@ async fn multiple_background_scenario(root: PathBuf) {
         store.background().work(false).contains_key(SESSION),
         "task B's result must not finish task A's pending completion"
     );
+    runs.prompt(
+        SESSION.into(),
+        Input::new(
+            "msg_race00000001".into(),
+            "user message while results gather".into(),
+            vec![],
+            Delivery::Steer,
+        ),
+        None,
+    )
+    .await
+    .unwrap();
+    ended(&mut events).await;
+    assert!(
+        store.background().work(false).contains_key(SESSION),
+        "the user turn did not take A"
+    );
     ended(&mut events).await;
     assert!(!store.background().work(false).contains_key(SESSION));
     let rows = store
@@ -605,6 +662,276 @@ async fn multiple_background_scenario(root: PathBuf) {
             .any(|row| row.to_string().contains("fallback task A handled")),
         "{rows:?}"
     );
+    let notices: Vec<_> = rows
+        .iter()
+        .filter(|row| row.to_string().contains("fixture task A completed"))
+        .collect();
+    assert_eq!(
+        notices.len(),
+        1,
+        "A must reach the conversation exactly once"
+    );
+    assert!(
+        notices[0]
+            .pointer("/metadata/kuvo/routineAt")
+            .and_then(Value::as_u64)
+            .is_some(),
+        "A's fallback must go through the routine inbox, not a separate native prompt"
+    );
+    assert!(
+        !notices[0].to_string().contains("fixture task B completed"),
+        "B already had its native turn"
+    );
+
+    agents.roster().all()[0].agent.shutdown().await.unwrap();
+}
+
+#[test]
+#[ignore = "Runs in a private environment with the local Claude fixture"]
+fn run_claude_gathered_background() {
+    let root = PathBuf::from(env::var_os("CLAUDE_FIXTURE_ROOT").expect("private test home"));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(40), gathered_background_scenario(root))
+                .await
+                .expect("background results did not gather across replacement");
+        });
+}
+
+async fn gathered_background_scenario(root: PathBuf) {
+    use kuvo_agents::{
+        inbox::{Delivery, InboxEvent, Input},
+        session_store::MessageOrder,
+    };
+    let (runtime, agents, runs) = resident_fixture(&root).await;
+    let store = runtime.sessions();
+    let mut events = runs.events();
+    let late_native = env::var("CLAUDE_FIXTURE_CASE").as_deref() == Ok("late-native");
+    if late_native {
+        fs::write(root.join("native-after-admission"), "yes").unwrap();
+    }
+    runs.prompt(
+        SESSION.into(),
+        Input::new(
+            "msg_gather00000001".into(),
+            "wait for two fallback commands".into(),
+            vec![],
+            Delivery::Steer,
+        ),
+        None,
+    )
+    .await
+    .unwrap();
+    async fn ended(events: &mut tokio::sync::broadcast::Receiver<InboxEvent>) {
+        loop {
+            if let InboxEvent::Ended {
+                session,
+                outcome,
+                stopped,
+                ..
+            } = events.recv().await.unwrap()
+                && session == SESSION
+            {
+                assert!(
+                    !stopped && matches!(outcome, Some(Outcome::Succeeded)),
+                    "{outcome:?}"
+                );
+                break;
+            }
+        }
+    }
+    ended(&mut events).await;
+    fs::write(root.join("task-done"), "done").unwrap();
+    let pending = loop {
+        let records = runtime.holders().records().await.unwrap();
+        if let Some(tasks) = records
+            .iter()
+            .find_map(|record| record.meta.get("claudeTasks"))
+            && tasks["completing"]
+                .as_object()
+                .is_some_and(|all| all.len() == 2)
+        {
+            break tasks.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let mut admissions = std::collections::BTreeSet::new();
+    while admissions.len() < 2 {
+        match events.recv().await.unwrap() {
+            InboxEvent::Enqueued { session, input }
+                if session == SESSION
+                    && input
+                        .metadata
+                        .as_ref()
+                        .is_some_and(|m| m["kuvo"]["nativeCompletion"] == true) =>
+            {
+                assert!(
+                    admissions.insert(input.id),
+                    "a completion was admitted twice"
+                );
+            }
+            InboxEvent::Started { session } if session == SESSION => {
+                panic!("a fallback began a turn before its routine admission");
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(store.line(SESSION).await.unwrap().unwrap().len(), 2);
+    assert!(store.background().work(false).contains_key(SESSION));
+    let before = runtime
+        .holders()
+        .records()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|record| record.child.is_some())
+        .unwrap();
+    runs.hand_over(Default::default()).await.unwrap();
+    if late_native {
+        // The old line has closed but the native holder has not detached.
+        // Claude starts its own turn for B before the next resident can take it.
+        fs::write(root.join("late-native-B"), "go").unwrap();
+        loop {
+            let records = runtime.holders().records().await.unwrap();
+            if records.iter().any(|record| {
+                record
+                    .meta
+                    .get("claudeTasks")
+                    .is_some_and(|tasks| tasks["routed"]["B"]["native_from"].is_u64())
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    assert!(agents.prepare_replacement().await.is_empty());
+    if !late_native {
+        // Simulate losing the holder's last receipt note after the inbox committed.
+        // The real holder's previous checkpoint is replayed, but the line's two
+        // durable admission IDs must prevent either notice from being inserted twice.
+        use kuvo_agents::hold::Replay;
+        let record = runtime
+            .holders()
+            .records()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|record| record.child.is_some())
+            .unwrap();
+        let mut controller = runtime
+            .holders()
+            .adopt(&record, Replay::Idle)
+            .await
+            .unwrap();
+        controller
+            .input
+            .note(serde_json::Map::from_iter([(
+                "claudeTasks".into(),
+                pending.clone(),
+            )]))
+            .await
+            .unwrap();
+        controller.input.bye().await.unwrap();
+        drop(controller);
+        loop {
+            let records = runtime.holders().records().await.unwrap();
+            if records
+                .iter()
+                .any(|record| record.meta.get("claudeTasks") == Some(&pending))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    let (runtime, agents, runs) = open_resident(&root).await;
+    let store = runtime.sessions();
+    let mut events = runs.events();
+    let after = runtime
+        .holders()
+        .records()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|record| record.child.is_some())
+        .unwrap();
+    assert_eq!((before.pid, before.child), (after.pid, after.child));
+    assert_ne!(before.generation, after.generation);
+
+    if late_native {
+        loop {
+            if let InboxEvent::Started { session } = events.recv().await.unwrap()
+                && session == SESSION
+            {
+                break;
+            }
+        }
+        fs::write(root.join("finish-native-B"), "done").unwrap();
+    } else {
+        // A user's message goes ahead of the gathering window. It must not consume or
+        // discard the holder's independent results, and the lead still waits on them.
+        runs.prompt(
+            SESSION.into(),
+            Input::new(
+                "msg_gather00000002".into(),
+                "user message while results gather".into(),
+                vec![],
+                Delivery::Steer,
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    ended(&mut events).await;
+    assert!(store.background().work(false).contains_key(SESSION));
+    ended(&mut events).await;
+    assert!(!store.background().work(false).contains_key(SESSION));
+    let rows = store
+        .message_page(SESSION, None, 500, MessageOrder::OldestFirst)
+        .await
+        .unwrap()
+        .unwrap()
+        .messages;
+    let notices: Vec<_> = rows
+        .iter()
+        .filter(|row| {
+            row["text"].as_str().is_some_and(|text| {
+                text.contains("fixture task A completed")
+                    || text.contains("fixture task B completed")
+            })
+        })
+        .collect();
+    assert_eq!(
+        notices.len(),
+        1,
+        "fallback results must share one turn: {rows:?}"
+    );
+    let text = notices[0]["text"].as_str().unwrap();
+    assert_eq!(text.matches("fixture task A completed").count(), 1);
+    assert_eq!(
+        text.matches("fixture task B completed").count(),
+        usize::from(!late_native)
+    );
+    if late_native {
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.to_string().contains("native task B handled"))
+                .count(),
+            1
+        );
+    } else {
+        assert!(
+            notices[0]["metadata"]["kuvo"]["routineAliases"]
+                .as_array()
+                .is_some_and(|ids| ids.len() == 1)
+        );
+    }
+    assert_eq!(rows.iter().filter(|row| row["type"] == "idle").count(), 3);
+    assert!(store.line(SESSION).await.unwrap().unwrap().is_empty());
     agents.roster().all()[0].agent.shutdown().await.unwrap();
 }
 
@@ -1459,6 +1786,7 @@ fn context(root: &Path, state: VendorState) -> SessionContext {
         state,
         background: Default::default(),
         own_turns: Default::default(),
+        completion_inbox: None,
     }
 }
 
@@ -1709,7 +2037,8 @@ fn claude_wire_fixture() {
                 took(&message["uuid"]);
                 let text = message["message"]["content"][0]["text"].as_str().unwrap();
                 match text {
-                    "wait for two background commands" => {
+                    "wait for two background commands" | "wait for two fallback commands" => {
+                        let fallback_only = text == "wait for two fallback commands";
                         emit(json!({"type":"system","subtype":"init","session_id":INITIAL}));
                         for id in ["A", "B"] {
                             let call = format!("call-{id}");
@@ -1725,24 +2054,57 @@ fn claude_wire_fixture() {
                         );
                         assistant("waiting-multiple", "Waiting for both tasks.");
                         result(vec![message["uuid"].clone()]);
-                        std::thread::spawn(|| {
+                        std::thread::spawn(move || {
                             wait_for_file("task-done");
                             emit(
                                 json!({"type":"system","subtype":"task_notification","task_id":"A","tool_use_id":"call-A","status":"completed","summary":"fixture task A completed"}),
                             );
-                            emit(
-                                json!({"type":"system","subtype":"turn_starting","mode":"task-notification","task_id":"B"}),
-                            );
+                            if !fallback_only {
+                                emit(
+                                    json!({"type":"system","subtype":"turn_starting","mode":"task-notification","task_id":"B"}),
+                                );
+                            }
                             emit(
                                 json!({"type":"system","subtype":"task_notification","task_id":"B","tool_use_id":"call-B","status":"completed","summary":"fixture task B completed"}),
                             );
                             emit(
                                 json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}),
                             );
-                            assistant("native-B", "native task B handled");
-                            wait_for_file("finish-native-B");
-                            result(Vec::new());
+                            let late_native = fallback_only
+                                && PathBuf::from(env::var_os("HOME").unwrap())
+                                    .join("native-after-admission")
+                                    .exists();
+                            if late_native {
+                                wait_for_file("late-native-B");
+                                emit(
+                                    json!({"type":"system","subtype":"turn_starting","mode":"task-notification","task_id":"B"}),
+                                );
+                            }
+                            if !fallback_only || late_native {
+                                assistant("native-B", "native task B handled");
+                                wait_for_file("finish-native-B");
+                                result(Vec::new());
+                            }
                         });
+                    }
+                    notification
+                        if notification.contains("fixture task A completed")
+                            && notification.contains("fixture task B completed") =>
+                    {
+                        let marker =
+                            PathBuf::from(env::var_os("HOME").unwrap()).join("gathered-background");
+                        assert!(
+                            !marker.exists(),
+                            "the gathered completions reached Claude twice"
+                        );
+                        fs::write(marker, "once").unwrap();
+                        assistant("gathered", "both fallback results handled");
+                        result(vec![message["uuid"].clone()]);
+                    }
+                    "user message while results gather" => {
+                        emit(json!({"type":"system","subtype":"status","status":"requesting"}));
+                        assistant("user-race", "user message handled");
+                        result(vec![message["uuid"].clone()]);
                     }
                     notification if notification.contains("fixture task A completed") => {
                         assert!(
@@ -1798,8 +2160,11 @@ fn claude_wire_fixture() {
                                     json!({"type":"system","subtype":"turn_starting","mode":"task-notification","task_id":"background-task"}),
                                 );
                             }
+                            let failed = PathBuf::from(env::var_os("HOME").unwrap())
+                                .join("failed-completion")
+                                .exists();
                             emit(
-                                json!({"type":"system","subtype":"task_notification","task_id":"background-task","tool_use_id":"background-call","status":"completed","summary":"fixture task completed"}),
+                                json!({"type":"system","subtype":"task_notification","task_id":"background-task","tool_use_id":"background-call","status":if failed {"failed"} else {"completed"},"summary":if failed {"fixture task failed"} else {"fixture task completed"}}),
                             );
                             if native {
                                 emit(
@@ -1834,7 +2199,10 @@ fn claude_wire_fixture() {
                             }
                         });
                     }
-                    notification if notification.contains("fixture task completed") => {
+                    notification
+                        if notification.contains("fixture task completed")
+                            || notification.contains("fixture task failed") =>
+                    {
                         if PathBuf::from(env::var_os("HOME").unwrap())
                             .join("native-notification")
                             .exists()

@@ -856,6 +856,12 @@ impl Adoption for Claude {
                     .get("claudeTasks")
                     .and_then(tasks::completion_replay),
             )
+            .chain(
+                record
+                    .meta
+                    .get("pendingReplay")
+                    .and_then(|pending| pending["claudeOwn"].as_u64()),
+            )
             .min()
     }
 

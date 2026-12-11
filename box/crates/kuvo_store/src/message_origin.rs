@@ -14,3 +14,20 @@ const AUTOMATED: &[&str] = &[
 pub fn has_automated_opening(text: &str) -> bool {
     AUTOMATED.iter().any(|opening| text.starts_with(opening))
 }
+
+/// A fixed window, not a debounce: continuous news cannot postpone a turn indefinitely.
+pub fn routine_at() -> u64 {
+    // A fixture clock for the process-level scenarios, whose waits predate gathering.
+    // The real resident always uses the same 45-second window.
+    let gather = if std::env::var_os("KUVO_TEST_VAULT_STORE").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+    {
+        std::env::var("KUVO_TEST_ROUTINE_GATHER_MS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(45_000)
+    } else {
+        45_000
+    };
+    crate::now_ms_u64().saturating_add(gather)
+}

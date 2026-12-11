@@ -22,6 +22,8 @@ pub struct SessionContext {
     pub background: crate::background::Background,
     /// Where its agent offers a turn it began on its own, between prompts.
     pub own_turns: OwnTurns,
+    /// The resident’s durable inbox, for background completions it must deliver itself.
+    pub completion_inbox: Option<crate::session_store::SessionStore>,
 }
 
 /// A turn an agent began on its own (Grok after a task of its own ended), offered to the
@@ -41,21 +43,76 @@ pub struct OwnTurn {
 pub struct OwnTurns(
     Option<tokio::sync::watch::Sender<Option<tokio::sync::mpsc::UnboundedSender<OwnTurn>>>>,
     Arc<std::sync::atomic::AtomicBool>,
+    Option<
+        tokio::sync::watch::Sender<Option<tokio::sync::mpsc::UnboundedSender<RoutineAdmission>>>,
+    >,
 );
+
+pub(crate) enum RoutineAdmission {
+    Admitted {
+        session: String,
+        input: crate::inbox::Input,
+    },
+    Retracted {
+        session: String,
+        id: String,
+    },
+}
 
 impl OwnTurns {
     pub fn new(sender: tokio::sync::mpsc::UnboundedSender<OwnTurn>) -> Self {
-        Self(Some(tokio::sync::watch::channel(Some(sender)).0), Default::default())
+        Self(
+            Some(tokio::sync::watch::channel(Some(sender)).0),
+            Default::default(),
+            None,
+        )
     }
 
     pub(crate) fn deferred() -> Self {
-        Self(Some(tokio::sync::watch::channel(None).0), Default::default())
+        Self(
+            Some(tokio::sync::watch::channel(None).0),
+            Default::default(),
+            Some(tokio::sync::watch::channel(None).0),
+        )
     }
 
-    pub(crate) fn connect(&self, sender: tokio::sync::mpsc::UnboundedSender<OwnTurn>) {
+    pub(crate) fn connect(
+        &self,
+        sender: tokio::sync::mpsc::UnboundedSender<OwnTurn>,
+        routines: tokio::sync::mpsc::UnboundedSender<RoutineAdmission>,
+    ) {
         self.1.store(false, std::sync::atomic::Ordering::Release);
         if let Some(endpoint) = &self.0 {
             endpoint.send_replace(Some(sender));
+        }
+        if let Some(endpoint) = &self.2 {
+            endpoint.send_replace(Some(routines));
+        }
+    }
+
+    pub(crate) fn routine_admitted(&self, session: &str, input: crate::inbox::Input) {
+        if let Some(sender) = self
+            .2
+            .as_ref()
+            .and_then(|endpoint| endpoint.borrow().clone())
+        {
+            let _ = sender.send(RoutineAdmission::Admitted {
+                session: session.into(),
+                input,
+            });
+        }
+    }
+
+    pub(crate) fn routine_retracted(&self, session: &str, id: &str) {
+        if let Some(sender) = self
+            .2
+            .as_ref()
+            .and_then(|endpoint| endpoint.borrow().clone())
+        {
+            let _ = sender.send(RoutineAdmission::Retracted {
+                session: session.into(),
+                id: id.into(),
+            });
         }
     }
 

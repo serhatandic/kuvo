@@ -17,17 +17,7 @@ pub(crate) const WAKE_FROM: &str = "Wake-up";
 /// Who the news of a conversation's sessions is from, as its queue shows it.
 pub const SESSION_NEWS_FROM: &str = "Its sessions";
 
-/// A fixed window, not a debounce: continuous news cannot postpone a turn indefinitely.
-pub fn routine_at() -> u64 {
-    // A fixture clock for the process-level scenarios, whose waits predate gathering.
-    // The real resident always uses the same 45-second window.
-    let gather = if std::env::var_os("KUVO_TEST_VAULT_STORE").as_deref() == Some(std::ffi::OsStr::new("1")) {
-        std::env::var("KUVO_TEST_ROUTINE_GATHER_MS").ok().and_then(|value| value.parse::<u64>().ok()).unwrap_or(45_000)
-    } else {
-        45_000
-    };
-    kuvo_store::now_ms_u64().saturating_add(gather)
-}
+pub use kuvo_store::message_origin::routine_at;
 
 /// Why a conversation couldn't be asked or written to now; a later round tries again.
 #[derive(Debug)]

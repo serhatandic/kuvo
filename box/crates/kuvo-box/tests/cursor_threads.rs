@@ -334,6 +334,7 @@ fn run_cursor_holder_scenario() {
                     state: VendorState::new(),
                     background: Default::default(),
                     own_turns: Default::default(),
+                    completion_inbox: None,
                 })
                 .await
                 .unwrap();
@@ -433,6 +434,7 @@ fn run_cursor_holder_scenario() {
                     state,
                     background: Default::default(),
                     own_turns: Default::default(),
+                    completion_inbox: None,
                 })
                 .await
                 .unwrap();
@@ -592,6 +594,7 @@ fn run_cursor_holder_scenario() {
                     state,
                     background: Default::default(),
                     own_turns: Default::default(),
+                    completion_inbox: None,
                 })
                 .await
                 .unwrap();

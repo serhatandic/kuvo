@@ -37,6 +37,12 @@ fn before_routine_news(text: &str, original: Option<u64>) -> &str {
         .and_then(|len| text.get(..len)).unwrap_or(text)
 }
 
+fn agent_letter(input: &Input) -> bool {
+    input.metadata.as_ref().and_then(|metadata| metadata.get("kuvo"))
+        .and_then(|kuvo| kuvo.pointer("/parts/mail")).is_some_and(Value::is_object)
+        || input.text.starts_with("[Message from ")
+}
+
 fn stopped_answer(input: &Input) -> bool {
     input.card_answer.is_some() && input.other.get(STOPPED_ANSWER) == Some(&Value::Bool(true))
 }
@@ -1152,6 +1158,12 @@ impl Service {
     /// Hand a message to the turn under way, at its next step. One the agent
     /// takes is sent even if its turn ends then or you cancel it meanwhile.
     fn steer_now(&self, state: &mut State, session: &str, live: Live, input: Input) {
+        if self.store.background().completion_routed(session) && agent_letter(&input) {
+            // Automatic queue release can mark the lead's next letter Steer while
+            // the gathered completion is answering. Keep it a distinct request.
+            state.conversation(session).step_waiting = true;
+            return;
+        }
         let cancelled = Arc::new(AtomicBool::new(false));
         state
             .conversation(session)
@@ -2341,6 +2353,15 @@ impl Service {
         // (One the box holds isn't started: it waits until it's steered.)
         let handing =
             |id: &str| conversation.handing.contains_key(id) || held.iter().any(|kept| kept == id);
+        // The lead's next queued request used to follow the native completion turn.
+        // Preserve that report boundary while its result waits for native delivery or
+        // for the routine inbox. A person's own input never waits.
+        let completion_waiting = self.store.background().completion_pending(session)
+            || self.store.background().completion_routed(session)
+            || line.iter().any(|input| input.routine_at().is_some()
+                && input.metadata.as_ref().is_some_and(|metadata| metadata["kuvo"]["nativeCompletion"] == true));
+        let held_letter = |input: &Input| completion_waiting
+            && agent_letter(input) && input.start_state.is_none();
         let ready = conversation.routine_ready.max(kuvo_store::now_ms_u64());
         let routine_due = line.iter().enumerate().filter(|(_, input)| !handing(&input.id)
             && input.steer_receipt.is_none() && (!in_turn || input.delivery == Delivery::Steer)
@@ -2356,11 +2377,11 @@ impl Service {
                 return;
             }
             conversation.continue_after_exit = false;
-            line.iter().position(|input| !input.is_routine() && !handing(&input.id)).or(routine_due)
+            line.iter().position(|input| !input.is_routine() && !handing(&input.id) && !held_letter(input)).or(routine_due)
         } else {
             // (Where the box hands what's queued over in its order, only what's steered goes.)
             next_in_line(&line, ended == Some(true), conversation.go, |id| handing(id)
-                || line.iter().any(|input| input.id == id && input.is_routine()))
+                || line.iter().any(|input| input.id == id && (input.is_routine() || held_letter(input))))
                 .filter(|at| !in_turn || line[*at].delivery == Delivery::Steer)
                 .or_else(|| (ended == Some(true) || conversation.go).then_some(routine_due).flatten())
         };
@@ -2373,6 +2394,10 @@ impl Service {
                 .filter_map(Input::routine_at).filter(|at| *at > ready).min()
             {
                 self.arm_routine(state, session, at);
+            } else if line.iter().any(held_letter) {
+                // The adapter may still be deciding on the native grace, or may
+                // have exited meanwhile. Recheck without letting a letter stall.
+                self.arm_routine(state, session, kuvo_store::now_ms_u64().saturating_add(1000));
             }
             return;
         };

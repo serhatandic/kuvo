@@ -263,9 +263,13 @@ impl SessionStore {
     }
 
     /// Turns agents begin on their own go to `own_turns` (the resident's).
-    pub fn with_own_turns(self, sender: tokio::sync::mpsc::UnboundedSender<crate::session::OwnTurn>) -> Self {
+    pub(crate) fn with_own_turns(
+        self,
+        sender: tokio::sync::mpsc::UnboundedSender<crate::session::OwnTurn>,
+        routines: tokio::sync::mpsc::UnboundedSender<crate::session::RoutineAdmission>,
+    ) -> Self {
         // Contexts restored before the resident started share this endpoint.
-        self.own_turns.connect(sender);
+        self.own_turns.connect(sender, routines);
         self
     }
 
@@ -555,6 +559,7 @@ impl SessionStore {
         let provider = crate::accounts::Provider::slot(provider);
         let background = self.background.clone();
         let own_turns = self.own_turns.clone();
+        let completion_inbox = Some(self.clone());
         tokio::task::spawn_blocking(move || {
             let Some(header) = read_header(&folder, &id)? else {
                 return Ok(None);
@@ -587,6 +592,7 @@ impl SessionStore {
                 state,
                 background,
                 own_turns,
+                completion_inbox,
             }))
         })
         .await?

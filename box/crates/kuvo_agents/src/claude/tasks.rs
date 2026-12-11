@@ -54,6 +54,10 @@ struct Known {
     /// A completed task still holds its conversation until the next turn ends.
     #[serde(default)]
     completing: HashMap<String, Completion>,
+    /// Durably admitted results are no longer pending holder completions. Keep only
+    /// their work hold until the inbox handles them; older readers won't replay them.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    routed: HashMap<String, RoutedCompletion>,
 }
 
 /// Kept until a turn has acted on the completion; the holder also keeps these facts across
@@ -68,6 +72,36 @@ pub(super) struct Completion {
     pub handling: bool,
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+pub(super) struct RoutedCompletion {
+    helper: Helper,
+    sequence: u64,
+    pub receipt: String,
+    /// Native delivery of this exact task began, but its result is not yet recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_from: Option<u64>,
+}
+
+impl RoutedCompletion {
+    pub fn task_id(&self) -> &str {
+        &self.helper.id
+    }
+}
+
+impl Completion {
+    pub fn task_id(&self) -> &str {
+        &self.helper.id
+    }
+
+    pub fn receipt_id(&self, holder: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let hash = Sha256::digest(
+            serde_json::to_vec(&(holder, &self.helper)).expect("completion identity"),
+        );
+        format!("msg_{hash:x}")
+    }
+}
+
 /// First frame needed to recover a background completion that has not ended its turn.
 pub(super) fn completion_replay(saved: &Value) -> Option<u64> {
     let known = serde_json::from_value::<Known>(saved.clone()).ok()?;
@@ -75,6 +109,12 @@ pub(super) fn completion_replay(saved: &Value) -> Option<u64> {
         .completing
         .values()
         .map(|completion| completion.sequence.saturating_sub(1))
+        .chain(known.routed.values().map(|completion| {
+            completion
+                .native_from
+                .unwrap_or(completion.sequence)
+                .saturating_sub(1)
+        }))
         .min()
 }
 
@@ -106,7 +146,7 @@ impl Tasks {
     /// Commands or tasks it keeps going: closing it would end them.
     pub fn keeps_working(&self) -> bool {
         let known = self.known();
-        !known.live.is_empty() || !known.completing.is_empty()
+        !known.live.is_empty() || !known.completing.is_empty() || !known.routed.is_empty()
     }
 
     pub fn live_ids(&self) -> HashSet<String> {
@@ -121,7 +161,7 @@ impl Tasks {
 
     pub fn snapshot(&self) -> Value {
         let known = self.known();
-        if known.live.is_empty() && known.completing.is_empty() {
+        if known.live.is_empty() && known.completing.is_empty() && known.routed.is_empty() {
             return Value::Null;
         }
         let tasks: HashMap<_, _> = known
@@ -154,6 +194,7 @@ impl Tasks {
             live: known.live.clone(),
             commands,
             completing: known.completing.clone(),
+            routed: known.routed.clone(),
         })
     }
 
@@ -405,6 +446,7 @@ impl Tasks {
             let mut known = self.known();
             let task = known.tasks.get(id)?;
             if task.notified
+                || known.routed.contains_key(id)
                 || task.stopping
                 || !(task.backgrounded
                     || background_child
@@ -466,16 +508,64 @@ impl Tasks {
         }
     }
 
+    pub fn mark_routed(&self, id: &str, receipt: String) {
+        let mut known = self.known();
+        if let Some(completion) = known.completing.remove(id) {
+            known.routed.insert(
+                id.into(),
+                RoutedCompletion {
+                    helper: completion.helper,
+                    sequence: completion.sequence,
+                    receipt,
+                    native_from: None,
+                },
+            );
+        }
+        drop(known);
+        self.tell_tasks();
+    }
+
+    pub fn routed(&self) -> Vec<RoutedCompletion> {
+        self.known().routed.values().cloned().collect()
+    }
+
+    pub fn routed_native_started(&self, ids: &[String], sequence: u64) -> bool {
+        let mut known = self.known();
+        let mut changed = false;
+        for id in ids {
+            if let Some(completion) = known.routed.get_mut(id)
+                && completion.native_from.is_none()
+            {
+                completion.native_from = Some(sequence);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn clear_routed_native(&self) {
+        for completion in self.known().routed.values_mut() {
+            completion.native_from = None;
+        }
+    }
+
     pub fn finish_completion(&self, id: &str) {
-        self.known().completing.remove(id);
+        let mut known = self.known();
+        known.completing.remove(id);
+        known.routed.remove(id);
+        drop(known);
         self.tell_tasks();
     }
 
     pub fn finish_completions(&self) {
-        self.finish_completions_except(&HashSet::new());
+        let mut known = self.known();
+        known.completing.clear();
+        known.routed.clear();
+        drop(known);
+        self.tell_tasks();
     }
 
-    pub fn finish_completions_except(&self, pending: &HashSet<String>) {
+    pub fn finish_turn_completions(&self, pending: &HashSet<String>) {
         self.known().completing.retain(|id, _| pending.contains(id));
         self.tell_tasks();
     }
@@ -614,8 +704,17 @@ impl Tasks {
                 .values()
                 .map(|completion| completion.helper.clone()),
         );
+        helpers.extend(
+            self.known()
+                .routed
+                .values()
+                .map(|completion| completion.helper.clone()),
+        );
         helpers.sort_by(|a, b| a.since.cmp(&b.since).then_with(|| a.id.cmp(&b.id)));
         helpers.dedup_by(|a, b| a.id == b.id);
+        let known = self.known();
+        self.background.set_completions(&self.session, !known.completing.is_empty(), !known.routed.is_empty());
+        drop(known);
         self.background.set_tasks(&self.session, helpers);
     }
 
@@ -625,6 +724,7 @@ impl Tasks {
             let mut known = self.known();
             known.live.clear();
             known.completing.clear();
+            known.routed.clear();
             known
                 .tasks
                 .values()
@@ -634,6 +734,7 @@ impl Tasks {
         for shell in shells {
             self.background.end(&shell, None);
         }
+        self.background.set_completions(&self.session, false, false);
         self.background.set_tasks(&self.session, Vec::new());
     }
 }
@@ -751,6 +852,30 @@ fn string(value: &Value) -> String {
 }
 
 /// The exit code a summary names ("exit code 1").
+/// Only a proven successful completion may wait in the routine inbox. Claude
+/// may label a shell task completed while its summary reports a nonzero exit.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum CompletionOutcome {
+    Success,
+    Failure,
+    Unknown,
+}
+
+pub(super) fn completion_outcome(message: &Value) -> CompletionOutcome {
+    if message["summary"]
+        .as_str()
+        .and_then(exit_code)
+        .is_some_and(|code| code != 0)
+    {
+        return CompletionOutcome::Failure;
+    }
+    match message["status"].as_str() {
+        Some("completed") => CompletionOutcome::Success,
+        Some(_) => CompletionOutcome::Failure,
+        None => CompletionOutcome::Unknown,
+    }
+}
+
 fn exit_code(summary: &str) -> Option<i32> {
     let lower = summary.to_lowercase();
     let at = lower.find("exit code")?;
