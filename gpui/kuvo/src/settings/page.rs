@@ -108,7 +108,11 @@ impl SettingsView {
                         div().mx(space::S1).child(kuvo_ui::SearchField::new("settings-search", &self.search).filled()),
                     ),
             )
-            .child(div().id("settings-sections").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sections_scroll).px(space::S2).pb(space::S4).children(rows))
+            .child(
+                div().relative().flex_1().min_h_0().flex().flex_col()
+                    .child(div().id("settings-sections").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sections_scroll).px(space::S2).pb(space::S4).children(rows))
+                    .child(kuvo_ui::Scrollbar::vertical("settings-sections-scrollbar", self.sections_scroll.clone())),
+            )
             .into_any_element()
     }
 

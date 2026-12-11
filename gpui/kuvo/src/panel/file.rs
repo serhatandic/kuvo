@@ -284,7 +284,7 @@ impl FileView {
                     .overflow_hidden()
                     .text_ui(TypeSize::Small)
                     .children(crumbs.into_iter().enumerate().flat_map(|(at, crumb)| {
-                        let sep = (at > 0).then(|| div().flex_none().text_color(c.text_faint).child("/").into_any_element());
+                        let sep = (at > 0).then(|| kuvo_ui::OpensMark::new().into_any_element());
                         let word = if at == last {
                             div().min_w_0().truncate().medium().text_color(c.text).child(crumb).into_any_element()
                         } else {

@@ -3110,6 +3110,7 @@ impl Render for MarketplaceView {
                         ),
                     ),
             )
+            .child(kuvo_ui::Scrollbar::vertical("market-scrollbar", self.page_scroll.clone()))
             .children(sheet)
     }
 }
