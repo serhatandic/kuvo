@@ -1,0 +1,224 @@
+//! The sections a box lists its settings in (`kuvo/settings`), in its order: each one's title, the
+//! group and icon it's listed under, its line, the words it's found by, and the computer's tab a
+//! client draws it on.
+
+/// A section as a box lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Described {
+    pub id: &'static str,
+    /// Its title (This Computer's is the computer's own, for who asks).
+    pub title: &'static str,
+    pub group: &'static str,
+    pub icon: &'static str,
+    pub line: &'static str,
+    pub keywords: &'static [&'static str],
+    /// The computer's tab a client draws it on; none for what's the setup's (drawn on a topic) or
+    /// what a client draws elsewhere (archived sessions; skills and servers, in Marketplace).
+    pub tab: Option<&'static str>,
+}
+
+/// Every section a box has, in its order. (`kuvo/settings` doesn't list Skills and MCP Servers:
+/// a client draws them in Marketplace.)
+pub const SECTIONS: [Described; 20] = [
+    Described {
+        id: "clock",
+        title: "Clock",
+        group: "General",
+        icon: "clock",
+        line: "Your time zone, which bots' wake-ups and times of day go by.",
+        keywords: &["time zone", "timezone", "clock", "wake-ups", "schedule", "travel"],
+        tab: None,
+    },
+    Described {
+        id: "instructions",
+        title: "Instructions for Every Session",
+        group: "General",
+        icon: "message",
+        line: "What every coding agent is told as a session starts.",
+        keywords: &["instructions", "rules", "agents.md", "claude.md", "prompt", "every session"],
+        tab: None,
+    },
+    Described {
+        id: "activity",
+        title: "Activity Card",
+        group: "General",
+        icon: "sparkle",
+        line: "What the card over a conversation shows.",
+        keywords: &["activity", "card", "context", "wake-ups", "outputs", "subagents", "side chats", "processes"],
+        tab: None,
+    },
+    Described {
+        id: "conversations",
+        title: "Conversations",
+        group: "Agents & Tools",
+        icon: "message",
+        line: "When supported agents summarize long conversations on this computer.",
+        keywords: &["context", "tokens", "compact", "summarize"],
+        tab: Some("agents"),
+    },
+    Described {
+        id: "permissions",
+        title: "Permissions",
+        group: "Agents & Tools",
+        icon: "shield",
+        line: "The mode new sessions start in and what agents may do without asking.",
+        keywords: &["mode", "new sessions", "accept edits", "approval", "full access", "ask first", "allow", "don't allow", "also allowed", "other computers", "rules"],
+        tab: Some("permissions"),
+    },
+    Described {
+        id: "browser",
+        title: "Browser",
+        group: "System",
+        icon: "globe",
+        line: "The browser's search engine, and offering to save sign-ins.",
+        keywords: &["search engine", "google", "duckduckgo", "sign-ins", "passwords", "tabs", "never offered"],
+        tab: Some("browser"),
+    },
+    Described {
+        id: "computer",
+        title: "This Computer",
+        group: "System",
+        icon: "computer",
+        line: "Whether Kuvo runs here, its version and updates, and what may connect.",
+        keywords: &["running", "restart", "version", "update", "devices", "connect", "sleep", "awake", "login items", "kuvo helper", "screen recording", "accessibility", "macos"],
+        tab: Some("overview"),
+    },
+    Described {
+        id: "git",
+        title: "Git",
+        group: "Projects",
+        icon: "branch",
+        line: "How sessions' branches are named, and commit messages and pull requests are written.",
+        keywords: &["branch prefix", "worktree", "commit", "pull request", "instructions"],
+        tab: Some("projects"),
+    },
+    Described {
+        id: "worktrees",
+        title: "Worktrees",
+        group: "Projects",
+        icon: "folder",
+        line: "Where new projects and worktrees go, and sessions’ own copies of a project.",
+        keywords: &["projects", "folders", "branches", "remove"],
+        tab: Some("projects"),
+    },
+    Described {
+        id: "storage",
+        title: "Storage",
+        group: "System",
+        icon: "drive",
+        line: "How much Kuvo keeps on this computer, and how much older versions of what agents made keep.",
+        keywords: &["copies", "older versions", "budget", "disk", "clear", "space", "size", "folder"],
+        tab: Some("storage"),
+    },
+    Described {
+        id: "archived",
+        title: "Archived Sessions",
+        group: "System",
+        icon: "archive",
+        line: "Sessions out of the sidebar, still searchable; bring them back or delete them.",
+        keywords: &["archive", "unarchive", "delete", "sessions"],
+        tab: None,
+    },
+    Described {
+        id: "new-sessions",
+        title: "New Sessions",
+        group: "Agents & Tools",
+        icon: "sparkle",
+        line: "The agent and thinking a new session starts with on this computer.",
+        keywords: &["new sessions", "default", "agent", "thinking", "effort", "reasoning"],
+        tab: Some("agents"),
+    },
+    Described {
+        id: "agents",
+        title: "Agents",
+        group: "Agents & Tools",
+        icon: "bot",
+        line: "Your subagents: their models, instructions and what they may do.",
+        keywords: &["agents", "subagents", "instructions", "prompt", "model", "permissions", "rules", "claude code", "import"],
+        tab: Some("agents"),
+    },
+    Described {
+        id: "vault",
+        title: "Vault",
+        group: "Agents & Tools",
+        icon: "shield",
+        line: "Sign-ins, keys, files and notes agents use without ever seeing them.",
+        keywords: &["vault", "secrets", "passwords", "sign-ins", "api keys", "files", "notes", "waiting for you", "who can use it", "pause", "activity"],
+        tab: Some("vault"),
+    },
+    Described {
+        id: "mcp",
+        title: "MCP Servers",
+        group: "Agents & Tools",
+        icon: "sliders",
+        line: "Programs and web services that give agents more tools.",
+        keywords: &["mcp", "servers", "tools", "add server", "sign in", "oauth", "command", "url"],
+        tab: None,
+    },
+    Described {
+        id: "skills",
+        title: "Skills",
+        group: "Agents & Tools",
+        icon: "pencil",
+        line: "Instructions and scripts agents load when a task calls for them.",
+        keywords: &["skills", "instructions", "scripts", "recently deleted", "catalog"],
+        tab: None,
+    },
+    Described {
+        id: "advanced",
+        title: "Advanced",
+        group: "System",
+        icon: "sliders",
+        line: "This computer's logs, diagnostics to copy, and Reset to Defaults.",
+        keywords: &["advanced", "logs", "diagnostics", "reset", "defaults", "troubleshoot"],
+        tab: Some("advanced"),
+    },
+    Described {
+        id: "accounts",
+        title: "Accounts",
+        group: "Models",
+        icon: "user",
+        line: "Coding agents, plans and providers.",
+        keywords: &["sign in", "account", "api key"],
+        tab: Some("accounts"),
+    },
+    Described {
+        id: "models",
+        title: "Models",
+        group: "Models",
+        icon: "sparkle",
+        line: "Models used by default.",
+        keywords: &["model", "default", "title"],
+        tab: Some("agents"),
+    },
+    Described {
+        id: "usage",
+        title: "Usage",
+        group: "Models",
+        icon: "clock",
+        line: "Notices and caps for usage limits.",
+        keywords: &["limits", "notices", "caps"],
+        tab: Some("accounts"),
+    },
+];
+
+/// The sections `kuvo/settings` lists.
+pub fn listed() -> impl Iterator<Item = &'static Described> {
+    SECTIONS.iter().filter(|section| !matches!(section.id, "skills" | "mcp"))
+}
+
+/// The section by its id.
+pub fn described(id: &str) -> Option<&'static Described> {
+    SECTIONS.iter().find(|section| section.id == id)
+}
+
+impl Described {
+    /// As `kuvo/settings` lists it, titled `title` (This Computer's, for who asks).
+    pub fn listed(&self, title: &str) -> serde_json::Value {
+        let mut section = serde_json::json!({ "id": self.id, "title": title, "group": self.group, "icon": self.icon, "line": self.line, "keywords": self.keywords });
+        if let Some(tab) = self.tab {
+            section["tab"] = serde_json::json!(tab);
+        }
+        section
+    }
+}

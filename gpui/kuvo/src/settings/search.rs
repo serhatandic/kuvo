@@ -208,7 +208,7 @@ impl SettingsView {
                     Block::Note { .. } => {}
                 }
             }
-            let shared = home.and_then(|searched| searched.found.as_ref()).into_iter().flatten().filter(|each| layout::shared_on(&entry.id).any(|section| section == each.section));
+            let shared = home.into_iter().flat_map(|searched| &searched.found).filter(|each| layout::shared_on(&entry.id).any(|section| section == each.section));
             found.extend(shared.map(|each| found_row("", &place, each)));
             if !found.is_empty() {
                 groups.push((entry.title.clone(), found));
@@ -218,17 +218,11 @@ impl SettingsView {
         for asked in &self.searches.asked {
             let Some(searched) = asked.searched() else { continue };
             let by_words = |title: &str, line: &str, keywords: &str| has_all(&format!("{title} {line} {keywords}"), &words);
-            let found: Vec<Found> = match &searched.found {
-                Some(found) => found.clone(),
-                // (A box that doesn't search, the TypeScript one: its sections, by their own words.
-                // Goes once every computer runs a box that searches.)
-                None => searched.sections.iter().filter(|section| by_words(&section.title, &section.line, &section.keywords.join(" "))).map(|section| Found { section: section.id.clone(), row: None, title: section.title.clone(), line: Some(section.line.clone()), group: None }).collect(),
-            };
             // What this app still draws itself for a computer, by its name and words alone.
             // BOX-NEEDED: Accounts, Models and Usage described by the box (#741), so their rows (an
             // account's or a model's name) are found by it as every other page's are.
             let own = rows::OWN.iter().filter(|listed| !searched.sections.iter().any(|section| section.id == listed.id) && by_words(listed.title, "", listed.keywords)).map(|listed| Found { section: listed.id.into(), row: None, title: listed.title.into(), line: None, group: None });
-            let found: Vec<Found> = found.into_iter().chain(own).filter(|each| !layout::off_tabs(&each.section)).collect();
+            let found: Vec<Found> = searched.found.iter().cloned().chain(own).filter(|each| !layout::off_tabs(&each.section)).collect();
             for tab in layout::TABS {
                 let tab_of = |each: &Found| layout::tab_of(&each.section, searched.sections.iter().find(|section| section.id == each.section).and_then(|section| section.tab.as_deref())).id;
                 let place = box_key(&asked.key, tab.id);

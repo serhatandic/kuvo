@@ -130,10 +130,6 @@ impl Vault {
         changed(list);
     }
 
-    pub fn section() -> Value {
-        fixture()["section"].clone()
-    }
-
     /// A page with `count` more website sign-ins (`site-<n>.example`, `user<n>@example.com`), as a
     /// vault of a thousand reads.
     pub fn with_sign_ins(&mut self, count: usize) {

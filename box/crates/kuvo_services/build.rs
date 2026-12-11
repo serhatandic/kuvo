@@ -14,6 +14,7 @@ fn main() {
         "gpui/kuvo/src",
         "gpui/kuvo_ui/src",
         "box/crates/kuvo_services/src/settings",
+        "box/crates/kuvo_protocol/src/settings_pages",
         "box/help",
         "box/crates/kuvo_services/src/marketplace",
         "box/crates/kuvo_agents/src/account_rows.rs",

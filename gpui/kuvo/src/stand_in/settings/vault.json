@@ -1,24 +1,4 @@
 {
- "section": {
-  "id": "vault",
-  "title": "Vault",
-  "group": "Agents & Tools",
-  "icon": "shield",
-  "line": "Website sign-ins and SSH keys bots use without ever seeing them.",
-  "keywords": [
-   "vault",
-   "secrets",
-   "passwords",
-   "sign-ins",
-   "api keys",
-   "files",
-   "notes",
-   "waiting for you",
-   "who can use it",
-   "pause",
-   "activity"
-  ]
- },
  "page": {
   "id": "vault",
   "title": "Vault",

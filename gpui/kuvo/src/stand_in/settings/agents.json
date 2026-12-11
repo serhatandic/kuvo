@@ -1,25 +1,4 @@
 {
- "section": {
-  "id": "agents",
-  "title": "Agents",
-  "group": "Agents & Tools",
-  "icon": "bot",
-  "line": "The built-in agents and your own: how each is used, its model, instructions and what it may do.",
-  "keywords": [
-   "agents",
-   "subagents",
-   "modes",
-   "build",
-   "plan",
-   "instructions",
-   "prompt",
-   "model",
-   "permissions",
-   "rules",
-   "claude code",
-   "import"
-  ]
- },
  "page": {
   "id": "agents",
   "title": "Agents",

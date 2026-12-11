@@ -89,8 +89,6 @@ pub struct Settings {
     pub analytics_before_note: bool,
     /// Its sections can't be read now (`503`).
     pub pages_down: bool,
-    /// It answers a search with its sections alone, as a box that doesn't search.
-    pub no_search: bool,
     /// How this computer stands (`kuvo/settings/computer`).
     pub computer: Computer,
     /// Its MCP servers (`kuvo/settings/mcp`), listed once it's on.
@@ -129,73 +127,60 @@ impl Default for Computer {
     }
 }
 
-/// Git, Worktrees, Storage and Archived Sessions as a Mac's box describes them to the app beside it
-/// (copied from `kuvo_services::settings::pages`, not held to it), with made-up values; Storage
-/// as it's first measured where `measuring`.
+/// A section as the box lists it (`kuvo_protocol::settings_pages::sections`).
+fn described(id: &str) -> Value {
+    kuvo_protocol::settings_pages::sections::described(id).map(|section| section.listed(section.title)).unwrap_or_default()
+}
+
+/// Git, Worktrees, Storage and Archived Sessions as a Mac's box describes them to the app beside it,
+/// from the definitions it describes them from (`kuvo_protocol::settings_pages`), with made-up
+/// values; Storage as it's first measured where `measuring`.
 pub fn described_pages(measuring: bool) -> Vec<(Value, Value)> {
-    let section = |id: &str, title: &str, group: &str, icon: &str| json!({ "id": id, "title": title, "group": group, "icon": icon, "line": "", "keywords": [] });
-    let git = json!({ "id": "git", "title": "Git", "groups": [
-        { "id": "branches", "title": "Branches", "rows": [{ "id": "branch-prefix", "title": "Branch prefix", "line": "How a session’s own branch in a worktree starts.", "placeholder": "None", "kind": "text", "value": "kuvo/", "can": true }] },
-        { "id": "commit-messages", "title": "Commit Instructions", "note": "Added when Suggest a Message in Changes asks the model for one.", "rows": [{ "id": "commit-instructions", "title": "Commit instructions", "lines": { "min": 5, "max": 12 }, "placeholder": "For example: Start with the area changed, like “ui: …”, and never mention tickets.", "kind": "text", "value": "", "can": true }] },
-        { "id": "pull-requests", "title": "Pull Request Instructions", "note": "Added when Create Pull Request writes the title and description.", "rows": [{ "id": "pull-request-instructions", "title": "Pull request instructions", "lines": { "min": 5, "max": 12 }, "placeholder": "For example: Add a Testing section, and link the issue if the branch names one.", "kind": "text", "value": "Add a Testing section.\nLink the issue when the branch names one.", "can": true }] },
-    ] });
-    let folder_words = |clear: &str, message: &str| json!({ "choose": "Choose a Folder…", "clear": clear, "prompt": "Choose", "message": message });
-    let tree = |branch: &str, project: &str, sessions: u32| json!({ "id": format!("tree-/Users/sam/.kuvo-code/data/opencode/worktree/{branch}"), "title": branch, "line": format!("{project} · {sessions} {}", if sessions == 1 { "session" } else { "sessions" }), "kind": "actions", "actions": [{ "id": "remove", "title": "Remove…", "style": "destructive", "confirm": { "title": format!("Remove the worktree for {branch}?"), "body": "Its folder is deleted. Git sees nothing in it that isn’t committed. Its sessions stay, without a folder to run in.", "button": "Remove" } }] });
-    let worktrees = json!({ "id": "worktrees", "title": "Worktrees", "groups": [
-        { "id": "folders", "title": "Folders", "rows": [
-            { "id": "worktrees-folder", "title": "Worktree folder", "line": "Each session’s worktree is a folder in it. Leave it empty for the default.", "kind": "folder", "value": "", "placeholder": "~/.kuvo-code/data/opencode/worktree", "folder": folder_words("Default Folder", "Choose where new worktrees go. Each one is a folder in it."), "can": true },
-            { "id": "projects-folder", "title": "New projects folder", "line": "Where projects your bots make go. A bot asks you first, and Kuvo never deletes them.", "kind": "folder", "value": "/Users/sam/Projects", "placeholder": "None", "folder": folder_words("None", "Choose where new projects go. Each one is a folder in it."), "can": true },
-        ] },
-        { "id": "session-worktrees", "title": "Sessions’ Worktrees", "note": "Removing one deletes its folder and anything in it that isn’t committed. Its branch stays if it isn’t merged yet.", "rows": [
-            { "id": "unused-worktrees", "title": "1 unused worktree", "line": "Unused: Git sees nothing in it that isn’t committed, and its sessions are archived.", "kind": "actions", "value": [], "actions": [{ "id": "remove-unused", "title": "Remove…", "style": "destructive", "can": true, "confirm": { "title": "Remove 1 unused worktree?", "body": "Their folders are deleted. Git sees nothing in them that isn’t committed. Their branches and archived sessions stay.", "button": "Remove" } }] },
-            { "id": "worktrees", "title": "Sessions’ Worktrees", "kind": "list", "empty": "None yet. Choose Worktree in a new session’s composer to give it one.", "items": [tree("kuvo/settings-look", "kuvo-ai", 2), tree("kuvo/fix-sync", "api", 1), tree("kuvo/onboarding", "kuvo-web", 1)] },
-        ] },
-    ] });
-    let size = |bytes: u64| -> Value { let unit = if bytes >= 1_000_000_000 { ("GB", 1_000_000_000) } else { ("MB", 1_000_000) }; json!({ "name": unit.0, "factor": unit.1, "decimals": 1, "rounding": "nearest" }) };
-    let part = |id: &str, title: &str, value: u64, words: &str| json!({ "id": id, "title": title, "value": value, "words": words });
-    let mut other = part("other", "Other", 1_200_000_000, "1.2 GB");
-    other["parts"] = json!([
-        { "title": "The engine", "value": 180_000_000_u64, "words": "180 MB" }, { "title": "Coding agents", "value": 610_000_000_u64, "words": "610 MB" },
-        { "title": "Tools", "value": 240_000_000_u64, "words": "240 MB" }, { "title": "Deleted, kept a while", "value": 130_000_000_u64, "words": "130 MB" }, { "title": "Caches", "value": 40_000_000_u64, "words": "40 MB" },
-    ]);
-    let used = if measuring {
-        json!({ "id": "used", "title": "Measuring what Kuvo keeps…", "kind": "meter", "busy": "Measuring…", "actions": [{ "id": "refresh", "title": "Refresh" }] })
-    } else {
-        json!({ "id": "used", "title": "9.4 GB used by Kuvo", "kind": "meter", "actions": [{ "id": "refresh", "title": "Refresh" }], "parts": [
-            part("sessions", "Sessions", 1_210_000_000, "1.2 GB"), part("worktrees", "Worktrees", 5_630_000_000, "5.6 GB"), part("made", "What agents made", 420_000_000, "420 MB"), part("browser", "Browser", 300_000_000, "300 MB"), part("library", "Library", 640_000_000, "640 MB of 5.4 GB"), part("logs", "Logs", 47_000_000, "47 MB"), other,
-        ] })
+    use kuvo_protocol::settings_pages::{archived, git, storage, worktrees};
+    let git = git::page(&json!({ "pull_request_instructions": "Add a Testing section.\nLink the issue when the branch names one." }));
+    const TREES: &str = "/Users/sam/.kuvo-code/data/opencode/worktree";
+    // (The first unused: nothing in it that isn't committed, and its sessions archived.)
+    let tree = |branch: &str, project: &str, sessions: u32, archived: u32| json!({ "branch": branch, "path": format!("{TREES}/{branch}"), "projectName": project, "sessions": sessions, "archived": archived, "uncommitted": false });
+    let listed = json!({ "worktrees": [tree("kuvo/settings-look", "kuvo-ai", 2, 2), tree("kuvo/fix-sync", "api", 1, 0), tree("kuvo/onboarding", "kuvo-web", 1, 0)] });
+    let worktrees = worktrees::page(&worktrees::Read {
+        config: &json!({}),
+        work: &json!({ "projectsFolder": "/Users/sam/Projects" }),
+        places: &json!({ "default": TREES, "projects": [] }),
+        listed: &listed,
+        records: &json!({}),
+        default_shown: "~/.kuvo-code/data/opencode/worktree".into(),
+        expand: &str::to_owned,
+    });
+    let part = |id: &str, title: &str, bytes: u64| storage::Part { id: id.into(), title: title.into(), bytes, folders: Vec::new() };
+    let other = storage::Part {
+        folders: [("The engine", 180_000_000), ("Coding agents", 610_000_000), ("Tools", 240_000_000), ("Deleted, kept a while", 130_000_000), ("Caches", 40_000_000)].map(|(title, bytes)| (title.to_owned(), bytes)).to_vec(),
+        ..part("other", "Other", 1_200_000_000)
     };
-    let suggestions: Vec<Value> = [0.25, 0.5, 1.0, 2.0, 5.0, 10.0].iter().map(|gb: &f64| json!({ "value": (gb * 1e9) as u64, "title": format!("{gb} GB") })).collect();
-    let storage = json!({ "id": "storage", "title": "Storage", "groups": [
-        { "id": "computer", "title": "This Mac", "note": "What Kuvo keeps on this Mac.", "rows": [used] },
-        { "id": "folders", "title": "Storage by Folder", "rows": [
-            { "id": "home-folder", "title": "Kuvo’s folder", "line": "~/.kuvo-code", "kind": "actions", "value": 9_400_000_000_u64, "unit": size(9_400_000_000), "actions": [{ "id": "show", "title": "Show in Finder", "opens": "file:///Users/sam/.kuvo-code" }] },
-        ] },
-        { "id": "agents-made", "title": "What Agents Made", "rows": [
-            { "id": "copies", "title": "Copies of what agents made", "line": "Each version of the files agents write or change, so you can see what changed and put one back. Never what looks like a secret, and only the changes for code git keeps.", "kind": "status", "value": 420_000_000_u64, "unit": size(420_000_000) },
-            { "id": "older-budget", "title": "Older versions keep up to", "line": "Past it, the oldest go first. The newest version of each file, memory, skills and what’s kept always stay.", "kind": "number", "value": 1_000_000_000_u64, "unit": { "name": "GB", "factor": 1_000_000_000, "decimals": 2, "rounding": "nearest" }, "min": 0, "can": true,
-              "suggestions": suggestions,
-              "confirmBelow": { "value": 805_306_368_u64, "confirm": { "title": "Keep less of older versions?", "body": "Older versions take 805.3 MB now, so the oldest of their copies go until they fit. The newest version of each file, memory, skills and what’s kept stay.", "button": "Keep up to" } } },
-            { "id": "older-copies", "title": "Older versions", "line": "805.3 MB now.", "kind": "actions", "value": 805_306_368_u64, "actions": [{ "id": "clear", "title": "Clear…", "style": "destructive", "confirm": { "title": "Clear older versions?", "body": "Their copies go; each stays listed, without one. The newest version of each file, memory, skills and what’s kept stay.", "button": "Clear" } }] },
-        ] },
-        { "id": "clean-up", "title": "Clean Up", "rows": [
-            { "id": "older-than", "title": "Sessions not used for", "kind": "choice", "value": "90", "can": true, "choices": [{ "id": "30", "title": "30 days" }, { "id": "90", "title": "90 days" }, { "id": "365", "title": "A year" }] },
-            { "id": "old-sessions", "title": "12 sessions not used in 90 days", "line": "Pinned sessions, bots’ sessions and ones at work always stay.", "kind": "actions", "value": [], "actions": [{ "id": "clean-up", "title": "Delete…", "style": "destructive", "can": true, "confirm": { "title": "Delete 12 sessions not used in 90 days?", "body": "Their conversations, wake-ups and watches go from this Mac, for good. Pinned sessions, bots’ sessions, ones at work and the files in your projects stay.", "button": "Delete" } }] },
-            { "id": "logs", "title": "Logs", "line": "47 MB now. What Kuvo and its engine write down as they run, to find what went wrong.", "kind": "actions", "value": 47_000_000_u64, "actions": [{ "id": "delete", "title": "Delete…", "style": "destructive", "can": true, "confirm": { "title": "Delete Kuvo’s logs on this Mac?", "body": "Logs being written start again from nothing. Your sessions, settings and files stay.", "button": "Delete Logs" } }] },
-        ] },
-        { "id": "manage", "title": "Manage", "rows": [
-            { "id": "manage-worktrees", "title": "Worktrees", "line": "Sessions’ own copies of a project, and where they go.", "kind": "open", "section": "worktrees" },
-            { "id": "manage-archived", "title": "Archived Sessions", "line": "Bring sessions back, or delete them for good.", "kind": "open", "section": "archived" },
-        ] },
-    ] });
-    let archived = json!({ "id": "archived", "title": "Archived Sessions", "groups": [{ "id": "project-kuvo", "title": "Kuvo Code", "rows": [{ "id": "archived-kuvo", "title": "Kuvo Code", "kind": "list", "search": { "placeholder": "Search archived sessions", "empty": "No archived session matches “{query}”." },
-        "items": [{ "id": "session-1", "title": "Fix settings", "line": "Nov 14, 2026, 4:12 PM", "kind": "actions", "actions": [{ "id": "unarchive", "title": "Unarchive" }, { "id": "delete", "title": "Delete…", "style": "destructive" }] }] }] }] });
-    vec![
-        (section("git", "Git", "Projects", "branch"), git),
-        (section("worktrees", "Worktrees", "Projects", "folder"), worktrees),
-        (section("storage", "Storage", "System", "drive"), storage),
-        (section("archived", "Archived Sessions", "System", "archive"), archived),
-    ]
+    let measured = storage::Measured {
+        minutes_ago: None,
+        total: 9_400_000_000,
+        parts: vec![part("sessions", "Sessions", 1_210_000_000), part("worktrees", "Worktrees", 5_630_000_000), part("made", "What agents made", 420_000_000), part("browser", "Browser", 300_000_000), part("library", "Library", 640_000_000), part("logs", "Logs", 47_000_000), other],
+    };
+    let old: Vec<Value> = (1..=12).map(|n| json!({ "id": format!("ses_old{n}"), "was": { "updated": 1_780_000_000_000_u64, "archived": false } })).collect();
+    let storage = storage::page(&storage::Read {
+        computer: "This Mac".into(),
+        measured: (!measuring).then_some(measured),
+        measuring,
+        problem: None,
+        unmeasured: false,
+        home: storage::Folder { shown: "~/.kuvo-code".into(), bytes: (!measuring).then_some(9_400_000_000), opens: Some("file:///Users/sam/.kuvo-code".into()) },
+        outside: Vec::new(),
+        made: Ok(storage::Made { copies: 420_000_000, budget: 1_000_000_000, older: 805_306_368, low: None }),
+        days: storage::AGE,
+        old: Some(Ok(old)),
+        logs: 47_000_000,
+        library_limit: 5 * 1024 * 1024 * 1024,
+    });
+    let menu = json!({ "actions": [{ "id": "unarchive", "label": "Unarchive" }, { "id": "delete", "label": "Delete", "destructive": true }] });
+    let session = archived::Session { id: "ses_settings".into(), title: Some("Fix settings".into()), updated: json!(1_794_665_520_000_u64), when: "Nov 14, 2026 at 4:12 PM".into(), menu };
+    let groups = [archived::Group { kind: "project".into(), directory: "/Users/sam/Projects/kuvo-ai".into(), title: json!("Kuvo Code"), sessions: vec![session] }];
+    let archived = archived::page(&groups, Some(&json!({ "title": "Delete 1 archived session?", "message": "Its conversation goes from this Mac, for good.", "label": "Delete" })));
+    vec![(described("git"), git), (described("worktrees"), worktrees), (described("storage"), storage), (described("archived"), archived)]
 }
 
 /// A section with a row of every kind a box may describe (PROTOCOL.md, "A box's settings"), for
@@ -334,7 +319,6 @@ impl Default for Settings {
             analytics_unnoted: false,
             analytics_before_note: false,
             pages_down: false,
-            no_search: false,
             computer: Computer::default(),
             mcp: mcp::Mcp::default(),
             agent_settings: agents::Agents::default(),

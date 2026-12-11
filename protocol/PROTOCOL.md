@@ -1200,8 +1200,7 @@ What a client must know that the routes don't say.
   Where supplied, send `action.was` unchanged.
   <!-- COMPAT (2026-12-10): older clients read individual sections and raw account, model and usage routes; keep until the tab client migration is released. -->
   A search is asked of each computer's box (`kuvo/settings?q=`), which finds on its own pages; a
-  client keeps no index of them. A box answering no `found` doesn't search: its sections' own words
-  are all a client finds it by. An `open` row with `integration` opens that integration's sheet in
+  client keeps no index of them. An `open` row with `integration` opens that integration's sheet in
   Integrations (the same on every computer); a row's `logo` is a picture route of the same box,
   drawn before its title.
 - **Your time zone.** One pick for all your computers, carried in the agents mail. A pick is counted

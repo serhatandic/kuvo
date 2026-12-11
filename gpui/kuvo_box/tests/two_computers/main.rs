@@ -716,15 +716,15 @@ fn bs_settings_are_searched_by_b_from_the_app_on_a() {
     app.allow_full_access().expect("confirm Full Access on A");
     let b = two.b_from_a();
     b.connect().expect("B's kuvo/info, from A");
-    let searched = until("B to find its default mode", Duration::from_secs(30), || b.settings_search("offered ONCE").ok().filter(|searched| searched.found.iter().flatten().any(|found| found.section == "permissions" && found.row.as_deref() == Some("default-mode"))));
-    let found = searched.found.unwrap();
+    let searched = until("B to find its default mode", Duration::from_secs(30), || b.settings_search("offered ONCE").ok().filter(|searched| searched.found.iter().any(|found| found.section == "permissions" && found.row.as_deref() == Some("default-mode"))));
+    let found = searched.found;
     let mode = found.iter().find(|found| found.section == "permissions" && found.row.as_deref() == Some("default-mode")).unwrap();
     assert!(mode.line.as_deref().is_some_and(|line| line.ends_with("Full Access is offered once you've confirmed it in one.")), "{mode:?}");
     // A's own box finds nothing of B's, and a section by its own words.
     let here = app.settings_search("offered once").expect("A's search");
-    assert_eq!(here.found, Some(Vec::new()));
+    assert_eq!(here.found, Vec::new());
     let mode = two.app().settings_search("full access").expect("A's search");
-    assert!(mode.found.unwrap().iter().any(|found| found.section == "permissions" && found.row.is_none()));
+    assert!(mode.found.iter().any(|found| found.section == "permissions" && found.row.is_none()));
 }
 
 // MARK: B switched off and on, with its conversation open in the app on A (#5325)

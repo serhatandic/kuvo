@@ -6,18 +6,9 @@ use serde_json::{Map, Value};
 /// The unit of the display settings the choice is kept in.
 pub const UNIT: &str = "activityCard";
 
-/// Each section's id, in the order the card draws them, and whether it shows before any choice:
-/// what's live, and Outputs.
-pub const SECTIONS: [(&str, bool); 8] = [
-    ("context", true),
-    ("wake-ups", true),
-    ("outputs", true),
-    ("pictures", true),
-    ("sessions", true),
-    ("subagents", true),
-    ("side-chats", false),
-    ("processes", true),
-];
+/// Each section's id, in the order the card draws them, and whether it shows before any choice
+/// (one definition, the settings page's).
+pub use kuvo_protocol::settings_pages::activity::SECTIONS;
 
 /// The most sections a choice keeps, and the longest id: room for sections a newer computer
 /// knows and this one doesn't yet, kept for it as they came.

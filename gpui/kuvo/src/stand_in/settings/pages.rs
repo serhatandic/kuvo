@@ -6,6 +6,7 @@
 use std::hash::{Hash, Hasher};
 
 use kuvo_protocol::approval::{ACTIONS as WHEN, EFFECTS, engine_default};
+use kuvo_protocol::settings_pages::sections;
 use serde_json::{Value, json};
 
 use super::Settings;
@@ -87,9 +88,8 @@ impl Settings {
         Some(match (method, rest) {
             ("GET", []) if self.pages_down => refused(503, "Kuvo on this computer isn’t answering."),
             ("GET", []) => {
-                let mut sections = self.sections();
+                let mut sections = self.sections(name, here);
                 if let Some(listed) = sections.as_array_mut() {
-                    listed.insert(3.min(listed.len()), Settings::computer_section(name, here));
                     // (Each with its line and the words it's found by, where a test's says none.)
                     for section in listed.iter_mut() {
                         for (name, none) in [("line", json!("")), ("keywords", json!([]))] {
@@ -100,8 +100,6 @@ impl Settings {
                     }
                 }
                 match search {
-                    // (A box that doesn't search, as the TypeScript one: its sections alone.)
-                    Some(_) if self.no_search => (200, json!({ "sections": sections })),
                     Some(query) => {
                         let found = self.found(&sections, query, name, here);
                         (200, json!({ "sections": sections, "found": found }))
@@ -161,30 +159,29 @@ impl Settings {
         })
     }
 
-    fn sections(&self) -> Value {
-        let mut sections = vec![
-            json!({ "id": "clock", "title": "Clock", "group": "General", "icon": "clock", "line": "Your time zone, which bots’ wake-ups and times of day go by.", "keywords": ["time zone", "timezone", "clock", "wake-ups", "schedule", "travel"] }),
-            json!({ "id": "instructions", "title": "Instructions for Every Session", "group": "General", "icon": "message", "line": "Given to every coding agent as a session starts.", "keywords": ["instructions", "system prompt", "rules", "every session", "agents.md", "claude.md"] }),
-            json!({ "id": "activity", "title": "Activity Card", "group": "General", "icon": "sparkle", "line": "What the card over a conversation shows.", "keywords": ["activity", "card", "context", "wake-ups", "outputs", "subagents", "side chats", "processes"] }),
-            json!({ "id": "new-sessions", "title": "New Sessions", "group": "Agents & Tools", "icon": "sparkle", "line": "The agent and thinking a new session starts with on this computer.", "keywords": ["new sessions", "default", "agent", "thinking", "effort", "reasoning"] }),
-            json!({ "id": "permissions", "title": "Permissions", "group": "Agents & Tools", "icon": "shield", "line": "The mode new sessions start in and what agents may do without asking.", "keywords": ["mode", "new sessions", "accept edits", "approval", "full access", "ask first", "allow", "don't allow", "other computers", "rules"] }),
-            json!({ "id": "browser", "title": "Browser", "group": "System", "icon": "globe", "line": "The browser’s search engine, and offering to save sign-ins.", "keywords": ["search engine", "google", "duckduckgo", "sign-ins", "passwords", "tabs", "never offered"] }),
-        ];
+    /// Its sections as the box lists them (`kuvo_protocol::settings_pages::sections`), in its
+    /// order: those it has pages for, This Computer's titled for who asks ("This Mac" to the app
+    /// beside it); then a test's own.
+    fn sections(&self, name: &str, here: bool) -> Value {
+        let mut has = vec!["clock", "instructions", "activity", "new-sessions", "permissions", "browser", "computer"];
         if self.agent_settings.on {
-            sections.push(super::agents::Agents::section());
+            has.push("agents");
         }
         if self.vault.on {
-            sections.push(super::vault::Vault::section());
+            has.push("vault");
         }
         // (Servers aren't listed: they're drawn in Marketplace, from `kuvo/settings/mcp`.)
-        sections.push(json!({ "id": "advanced", "title": "Advanced", "group": "System", "icon": "sliders", "line": "This computer’s logs, diagnostics to copy, and Reset to Defaults.", "keywords": ["advanced", "logs", "diagnostics", "reset", "defaults"], "tab": "advanced" }));
-        sections.extend(self.more_sections.iter().map(|(section, _)| section.clone()));
+        has.push("advanced");
+        let added = |id: &str| self.more_sections.iter().find(|(section, _)| section["id"] == json!(id)).map(|(section, _)| section.clone());
+        let mut sections: Vec<Value> = sections::listed()
+            .filter_map(|section| match section.id {
+                "computer" => Some(section.listed(if here { "This Mac" } else { name })),
+                id if has.contains(&id) => Some(section.listed(section.title)),
+                id => added(id),
+            })
+            .collect();
+        sections.extend(self.more_sections.iter().filter(|(section, _)| !sections::listed().any(|listed| section["id"] == json!(listed.id))).map(|(section, _)| section.clone()));
         Value::Array(sections)
-    }
-
-    /// This computer's own section, titled for who asks: "This Mac" to the app beside it.
-    fn computer_section(name: &str, here: bool) -> Value {
-        json!({ "id": "computer", "title": if here { "This Mac" } else { name }, "group": "System", "icon": "computer", "line": "Whether Kuvo runs here, its version and updates, and what may connect.", "keywords": ["running", "restart", "version", "update", "devices", "connect", "sleep", "awake", "login items", "kuvo helper", "screen recording", "accessibility", "macos"] })
     }
 
     /// This computer's page, as a Mac's own box describes it (PROTOCOL.md, "A box's settings",
@@ -271,13 +268,13 @@ impl Settings {
         }
     }
 
-    /// The activity card's switches, as a box keeps them: what's live and Outputs until chosen.
+    /// The activity card's switches, as a box describes them (`kuvo_protocol::settings_pages::activity`).
     fn activity_card(&self) -> Value {
-        const SECTIONS: [(&str, &str, bool); 7] = [("context", "Context", true), ("wake-ups", "Wake-ups & Watches", true), ("outputs", "Outputs", true), ("sessions", "Sessions", true), ("subagents", "Subagents", true), ("side-chats", "Side chats", false), ("processes", "Processes", true)];
-        let rows: Vec<Value> = SECTIONS.iter().map(|(id, title, shown)| {
-            row(json!({ "id": format!("activity-{id}"), "title": title, "kind": "switch", "value": self.activity_card.get(*id).copied().unwrap_or(*shown), "can": true }))
-        }).collect();
-        json!({ "id": "activity-card", "title": "Activity Card", "note": "What the card over a conversation shows.", "rows": rows })
+        let mut card = kuvo_protocol::settings_pages::activity::group(|id| self.activity_card.get(id).copied());
+        for each in card["rows"].as_array_mut().into_iter().flatten() {
+            *each = row(each.take());
+        }
+        card
     }
 
     /// As a box describes it (`kuvo_setup`'s instructions page): one text, setup-wide.

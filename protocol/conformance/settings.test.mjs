@@ -2609,7 +2609,7 @@ test("Git: the prefix in a card of its own, instructions under their own heading
   assert.deepEqual(shown.groups.flatMap(g=>g.rows.map(r=>[r.id,r.kind,r.title,r.value])),[
     ["branch-prefix","text","Branch prefix","kuvo/"],["commit-instructions","text","Commit instructions",""],["pull-request-instructions","text","Pull request instructions",""]]);
   assert.deepEqual(shown.groups.map(g=>[g.id,g.title,g.note,g.rows.length]),[
-    ["branches",undefined,undefined,1],
+    ["branches","Branches",undefined,1],
     ["commit-messages","Commit Instructions","Added when Suggest a Message in Changes asks the model for one.",1],
     ["pull-requests","Pull Request Instructions","Added when Create Pull Request writes the title and description.",1]]);
   assert.deepEqual(shown.groups.flatMap(g=>g.rows.map(r=>[r.title,r.line,r.placeholder,r.lines])),[
