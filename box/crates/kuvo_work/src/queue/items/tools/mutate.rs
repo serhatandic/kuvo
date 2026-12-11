@@ -1,7 +1,6 @@
 //! Create ordinary queue items and apply the fields that agents can submit.
 use super::*;
 use crate::queue::items::session_links::{last_word, mark_on_it, put_down, unlink_session};
-use std::collections::BTreeMap;
 
 impl Writer {
     pub(super) async fn remove_words(
@@ -132,7 +131,7 @@ impl Writer {
                 writer.attach_issue(item, issue, &actor, now)?
             } else { Value::Object((*item.saved).clone()) };
             let mut result = None;
-            writer.edit_row(item, &args, &staged, ChangeContext { all: &all, people: &people, now, who: &actor }, initial, |row, docs| {
+            writer.edit_row(item, &args, &staged, ChangeContext { all: &all, people: &people, now, who: &actor }, initial, |row| {
                 fields(row, &args, now, &actor)?;
                 if args["_kuvoLifecycle"] == "started" {
                     super::super::session_links::mark_first_turn(row, &caller.root);
@@ -150,7 +149,7 @@ impl Writer {
                 let status = row["status"].as_str().unwrap_or_default().to_owned();
                 if !status::closed(&status) {
                     if args["working"] == true && !caller.seat {
-                        let joined = writer.link_session(&all, docs, row, &caller.root, &actor, now)?;
+                        let joined = writer.link_session(row, &caller.root, now);
                         mark_on_it(row, &caller.root);
                         if args.get("status").is_none() && matches!(status.as_str(), "todo" | "backlog" | "waiting") {
                             row["status"] = "in-progress".into();
@@ -163,7 +162,7 @@ impl Writer {
                     }
                     // (Linked, not on it: a busy session moves nothing it's only linked to, #5568.)
                     for session in named(&args["sessions"]) {
-                        writer.link_session(&all, docs, row, session, &actor, now)?;
+                        writer.link_session(row, session, now);
                     }
                 }
                 if args["working"] == false {
@@ -370,9 +369,8 @@ impl Writer {
             row["owner"] = owner.clone().into();
             row["updated"] = json!({"at":now,"by":who});
             moving::note_hand(&mut row, &item.owner, &owner, &who, now);
-            let mut docs = BTreeMap::new();
             if owner.starts_with("ses_") && !status::closed(&item.status) {
-                writer.link_session(&all, &mut docs, &mut row, &owner, &who, now)?;
+                writer.link_session(&mut row, &owner, now);
             }
             // (Handed on, it's no longer at work for the one who handed it, #812.)
             if !caller.seat && owner != caller.root {
@@ -389,22 +387,15 @@ impl Writer {
                 "Handed {display} to {name}: it's in its queue now{linked}, and stays in your view."
             ));
             keep_reply(&mut row, operation, &answer);
-            let destination = writer.document(&mut docs, &owner, now)?;
+            let mut destination = writer.read_owner(&owner, now)?;
             destination.items.retain(|row| row["id"] != item.id);
             destination.items.push(row);
-            let destination = docs.remove(&owner).expect("queued destination");
             destination.save(&writer.store).map_err(storage_refusal)?;
-            let mut source = match docs.remove(&item.owner) {
-                Some(source) => source,
-                None => writer.read_owner(&item.owner, now)?,
-            };
+            let mut source = writer.read_owner(&item.owner, now)?;
             source.items.retain(|row| row["id"] != item.id);
             // An emptied queue is saved like any other (#5562): deleting only its
             // owner file left the handed item's own file behind, without an owner.
             source.save(&writer.store).map_err(storage_refusal)?;
-            for document in docs.into_values() {
-                document.save(&writer.store).map_err(storage_refusal)?;
-            }
             compaction.finish(&writer, now)?;
             Ok(answer)
         })
@@ -465,18 +456,16 @@ impl Writer {
                     who: &who,
                 },
             )?;
-            let mut docs = BTreeMap::new();
             if working && !status::closed(row["status"].as_str().expect("item status")) {
-                writer.link_session(&all, &mut docs, &mut row, &caller.root, &who, now)?;
+                writer.link_session(&mut row, &caller.root, now);
                 mark_on_it(&mut row, &caller.root);
                 append_event(&mut row, json!({"at":now,"by":who,"kind":"started"}));
             }
             fields(&mut row, &args, now, &who)?;
-            writer.document(&mut docs, &owner, now)?;
             Ok::<_, Refusal>(AgentAdd::New {
                 all,
+                document: writer.read_owner(&owner, now)?,
                 owner,
-                docs,
                 row,
                 staged,
                 compaction: Box::new(compaction),
@@ -488,7 +477,7 @@ impl Writer {
         let AgentAdd::New {
             all,
             owner,
-            mut docs,
+            mut document,
             mut row,
             staged,
             mut compaction,
@@ -526,13 +515,9 @@ impl Writer {
             if let Some(operation) = operation {
                 row["toolReplies"] = json!({operation:answer});
             }
-            let mut document = docs.remove(&owner).expect("new item's queue");
             document.items.push(row);
             published.commit();
             document.save(&writer.store).map_err(storage_refusal)?;
-            for document in docs.into_values() {
-                document.save(&writer.store).map_err(storage_refusal)?;
-            }
             compaction.finish(&writer, now)?;
             Ok((answer, item.id))
         }).await.map_err(internal)?
@@ -544,7 +529,7 @@ enum AgentAdd {
     New {
         all: Arc<Vec<Item>>,
         owner: String,
-        docs: BTreeMap<String, Document>,
+        document: Document,
         row: Value,
         staged: Staged,
         compaction: Box<Compaction>,
