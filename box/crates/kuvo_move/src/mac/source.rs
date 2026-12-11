@@ -148,21 +148,47 @@ pub(super) fn require_quiet(disk: &Disk) -> Result<(), Error> {
 }
 
 pub(super) fn recorded_workers(disk: &Disk) -> Result<Vec<&'static str>, Error> {
-    use kuvo_os::process::{ProcessIdentity, ProcessState};
+    use kuvo_os::process::ProcessIdentity;
 
     let mut active = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    for (file, role, label) in [
-        ("engine.json", "opencode", "its engine"),
-        ("bridge.json", "kuvo-agents", "its coding agents' bridge"),
-        ("serve.json", "kuvo-link", "its server"),
+    for (file, programs, mode, label) in [
+        (
+            "engine.json",
+            &["opencode"][..],
+            Some("serve"),
+            "its engine",
+        ),
+        (
+            "bridge.json",
+            &["kuvo-agents", "kuvo-agents.js"][..],
+            None,
+            "its coding agents' bridge",
+        ),
+        (
+            "serve.json",
+            &["kuvo-link", "kuvo-link.js"][..],
+            None,
+            "its server",
+        ),
         (
             "box-services.json",
-            "kuvo-link.js box-services",
+            &["kuvo-link.js"][..],
+            Some("box-services"),
             "its box services",
         ),
-        ("link.pid", "kuvo-link", "its link"),
-        ("box.pid", "kuvo-start", "its keeper"),
+        (
+            "link.pid",
+            &["kuvo-link", "kuvo-link.js"][..],
+            None,
+            "its link",
+        ),
+        (
+            "box.pid",
+            &["kuvo-start", ".kuvo-start-keeper"][..],
+            None,
+            "its keeper",
+        ),
     ] {
         let path = disk.path(Path::new("run").join(file))?;
         let Some(bytes) = files::read(&path)? else {
@@ -186,8 +212,10 @@ pub(super) fn recorded_workers(disk: &Disk) -> Result<Vec<&'static str>, Error> 
             continue;
         };
         if let Some(owner) = ProcessIdentity::read(pid)?
-            && super::processes::command_line(pid)?.contains(role)
-            && owner.state() == ProcessState::Live
+            && let Some(line) = owner.command_line()?
+            && super::processes::entrypoint_args(&line, programs).is_some_and(|args| {
+                mode.is_none_or(|mode| args.first().is_some_and(|arg| arg == mode))
+            })
         {
             active.push(label);
             seen.insert(pid);

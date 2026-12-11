@@ -436,6 +436,150 @@ impl Drop for ChildGuard {
     }
 }
 
+// A live, read-only stand-in for an older command, with its own script name and arguments.
+fn waiting_command(script: &Path, args: &[&str]) -> ChildGuard {
+    put(script, b"echo ready\nread -r line\n");
+    let mut child = ChildGuard(
+        Command::new("/bin/sh")
+            .env_clear()
+            .arg(script)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut ready = String::new();
+    BufReader::new(child.0.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert_eq!(ready.trim(), "ready");
+    child
+}
+
+#[test]
+fn staging_waits_for_box_services_not_a_path_that_looks_like_its_command() {
+    let root = tempfile::tempdir().unwrap();
+    let app = example(root.path());
+    let home = Home::new(app.destination.clone()).unwrap();
+    let record = app.source.join("box/run/box-services.json");
+    let stage = || {
+        stage(
+            &home,
+            &app.home,
+            &app.bundle,
+            &app.release,
+            &app.engine,
+            |_| {},
+        )
+    };
+
+    let worker = waiting_command(&app.home.join("old box/kuvo-link.js"), &["box-services"]);
+    put(&record, format!("{{\"pid\":{}}}", worker.0.id()).as_bytes());
+    assert!(
+        stage()
+            .unwrap_err()
+            .to_string()
+            .contains("its box services")
+    );
+    drop(worker);
+
+    let alike = waiting_command(&app.home.join("old box/kuvo-link.js box-services"), &[]);
+    put(&record, format!("{{\"pid\":{}}}", alike.0.id()).as_bytes());
+    let staged = stage().unwrap();
+    assert_eq!(
+        fs::read(staged.path.join("chats/c1/notes.md")).unwrap(),
+        b"chat"
+    );
+}
+
+#[test]
+fn rehome_status_ignores_role_words_inside_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let home = Home::new(root.path().join("box")).unwrap();
+    let updates = home.root().join("updates/rehome");
+    put(&updates.join("run.phase"), b"clone");
+    let worker = waiting_command(
+        &root.path().join("old box/kuvo-link.js"),
+        &[
+            "rehome",
+            ".kuvo-code",
+            "--run",
+            "--app",
+            "/path with --sign-ins words/Kuvo Code.app",
+        ],
+    );
+    put(
+        &updates.join("lock/pid"),
+        worker.0.id().to_string().as_bytes(),
+    );
+    let status = kuvo_move::rehome_status(&home);
+    assert_eq!(status["progress"], kuvo_move::rehome_progress("clone"));
+    assert_eq!(status["signIns"], serde_json::Value::Null);
+    drop(worker);
+
+    let alike = waiting_command(&root.path().join("some rehome notes"), &["--sign-ins"]);
+    put(
+        &updates.join("lock/pid"),
+        alike.0.id().to_string().as_bytes(),
+    );
+    let status = kuvo_move::rehome_status(&home);
+    assert_eq!(status["progress"], serde_json::Value::Null);
+    assert_eq!(status["signIns"], serde_json::Value::Null);
+    drop(alike);
+
+    let other = waiting_command(
+        &root.path().join("old box/kuvo-link.js"),
+        &["browser", "install"],
+    );
+    put(
+        &updates.join("lock/pid"),
+        other.0.id().to_string().as_bytes(),
+    );
+    assert_eq!(
+        kuvo_move::rehome_status(&home)["progress"],
+        serde_json::Value::Null
+    );
+}
+
+#[test]
+fn rehome_status_distinguishes_the_live_move_and_its_leftover_work() {
+    let root = tempfile::tempdir().unwrap();
+    let home = Home::new(root.path().join("box")).unwrap();
+    let updates = home.root().join("updates/rehome");
+    put(&updates.join("run.phase"), b"clone");
+    let script = root.path().join("old box/kuvo-link.js");
+    for (args, moving, asking) in [
+        (&["install", "--new"][..], true, false),
+        (&["rehome", ".kuvo-code", "--resume"][..], true, false),
+        (&["rehome", ".kuvo-code", "--settle"][..], false, false),
+        (&["rehome", ".kuvo-code", "--sign-ins"][..], false, true),
+    ] {
+        let worker = waiting_command(&script, args);
+        put(
+            &updates.join("lock/pid"),
+            worker.0.id().to_string().as_bytes(),
+        );
+        let status = kuvo_move::rehome_status(&home);
+        assert_eq!(
+            status["progress"],
+            if moving {
+                kuvo_move::rehome_progress("clone")
+            } else {
+                serde_json::Value::Null
+            }
+        );
+        assert_eq!(
+            status["signIns"],
+            if asking {
+                serde_json::json!({"state":"asking"})
+            } else {
+                serde_json::Value::Null
+            }
+        );
+    }
+}
+
 fn cut(root: &Path, world: Option<&Path>, boundary: AppStep) {
     cut_child(root, world, "staging_child", &format!("{boundary:?}"));
 }
