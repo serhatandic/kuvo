@@ -441,7 +441,9 @@ fn a_form_whose_thing_changed_meanwhile_stays_open_with_what_was_typed(cx: &mut 
     stand_in.with_mcp(|settings| settings.mcp.servers[0].entry["disabled"] = json!(true));
     click(cx, "settings-form-submit");
     assert!(shown(cx, "settings-form"), "kept open");
-    assert_eq!(view.read_with(cx, |view, cx| view.form().and_then(|form| form.read(cx).refused().map(str::to_owned))).as_deref(), Some("It changed since you opened it. Close this and open it again to see it as it is now."));
+    // Read again rather than refused: nothing it shows changed, so it says it wasn't saved.
+    let said = view.read_with(cx, |view, cx| view.form().map(|form| (form.read(cx).refused().map(str::to_owned), form.read(cx).reread().map(str::to_owned))));
+    assert_eq!(said, Some((None, Some("This changed while it was open, so it wasn’t saved. Check it, then save again.".to_owned()))));
     let typed = view.read_with(cx, |view, cx| view.form().unwrap().read(cx).values(cx)["command"].clone());
     assert_eq!(typed, json!("npx -y files-server --readonly"));
 }
