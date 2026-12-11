@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
-import { write, openLine, boxBinary, until } from "./adapter.mjs";
+import { write, openLine, boxBinary, until, queueReady } from "./adapter.mjs";
 
 import { sessionOf } from "./engine.mjs";
 import { stopFixtureHolders, stopPids } from "./claude.mjs";
@@ -1456,6 +1456,9 @@ test("This Computer offers to stop Kuvo on a Mac, saying what stops and what sta
   const ask=box.connect(await box.start().ready());
   const app={"x-kuvo-from":"app"};
   assert.equal((await ask("GET","kuvo/info")).json.kind,"mac");
+  // The restart and stop confirmations depend on the at-work snapshot. Read the row
+  // after that snapshot is available so its revision stays current for the POSTs.
+  await queueReady(ask,"kuvo/box/at-work");
   const stopOf=async headers=>{
     const page=await ask("GET","kuvo/settings/computer",undefined,headers);
     assert.equal(page.status,200,page.text);
@@ -1465,7 +1468,9 @@ test("This Computer offers to stop Kuvo on a Mac, saying what stops and what sta
   // Asked from elsewhere: it's stopped on the Mac itself.
   const [elsewhere,far]=await stopOf({});
   assert.match(far.can.why,/itself\.$/);
-  assert.equal((await ask("POST",`kuvo/settings/computer/${elsewhere.id}/stop`,{was:elsewhere.revision})).status,403);
+  const denied=await ask("POST",`kuvo/settings/computer/${elsewhere.id}/stop`,{was:elsewhere.revision});
+  assert.equal(denied.status,403,denied.text);
+  assert.equal(denied.json.message,far.can.why);
   // From the app on the Mac: what stops and what stays, said before it's done.
   const [state,stop]=await stopOf(app);
   assert.equal(stop.can,undefined);
