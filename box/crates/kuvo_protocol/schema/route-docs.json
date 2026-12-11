@@ -1530,7 +1530,7 @@
     },
     "GET kuvo/settings/:section": {
       "area": "settings-pages",
-      "description": "A section's page of rows; a client draws each row by its `kind` alone. Accounts, Models and Usage have described pages on boxes with settings.tabs. Older clients may still use the raw routes."
+      "description": "A section's page of rows; a client draws each row by its `kind` alone. Accounts, Models and Usage have described pages on boxes with settings.tabs. The Models rows give their display label in `words` (including the thinking level for the new-session model when selected); `value` is the selected choice ID. Older clients may still use the raw routes."
     },
     "GET kuvo/settings/:section/events": {
       "area": "settings-pages"
@@ -1566,14 +1566,6 @@
     "GET kuvo/config/apply/:plan": {
       "area": "settings",
       "description": "How an Also Apply plan went."
-    },
-    "GET kuvo/mcp/catalog": {
-      "area": "settings",
-      "description": "Settings › MCP Servers' popular servers, and whether each is added here."
-    },
-    "POST kuvo/mcp/catalog/:id": {
-      "area": "settings",
-      "description": "Adds a popular server as its Add button does; turn it off or remove it through `kuvo/config`."
     },
     "GET kuvo/keys": {
       "area": "settings",

@@ -1,6 +1,6 @@
 {
-  "about": "kuvo/config, kuvo/mcp/catalog and kuvo/keys (PROTOCOL.md, \"Settings per box\"): each box's own engine settings, changed as Settings changes them, its popular MCP servers, and its integrations' keys.",
-  "retired": { "Also Apply": "No desktop caller of the old kuvo/config/apply or change-set routes; the settings receipt recording stays." },
+  "about": "kuvo/config and kuvo/keys: each box's own engine settings, changed as Settings changes them, and its integrations' keys.",
+  "retired": { "Also Apply": "No desktop caller of the old kuvo/config/apply or change-set routes; the settings receipt recording stays.", "MCP catalogue": "No desktop caller of kuvo/mcp/catalog; Marketplace lists existing servers and adds custom ones." },
   "scenarios": [
     {
       "name": "the settings read and changed as Settings changes them",
@@ -89,34 +89,6 @@
           "expect": { "status": 200, "json": { "mcp": "<absent>", "commands": "<absent>", "agents": "<absent>", "model": "anthropic/sonnet", "default_agent": "review" },
             "rust": { "status": 200, "json": { "mcp": "<absent>", "commands": "<absent>", "agents": "<absent>", "model": "anthropic/sonnet", "default_agent": "<absent>" } } }
         }
-      ]
-    },
-    {
-      "name": "the popular MCP servers, and adding one as its Add button does",
-      "steps": [
-        {
-          "send": "GET kuvo/mcp/catalog",
-          "expect": { "status": 200, "json": { "servers": { "<includes>": [
-            { "id": "context7", "title": "Context7", "summary": "<string>", "access": "open", "added": false, "integration": false, "macOnly": false },
-            { "id": "linear", "access": "signIn", "added": false }
-          ] } } }
-        },
-        {
-          "send": "GET kuvo/mcp/catalog",
-          "why": "Chrome DevTools uses the Mac's own Chrome, so a machine's list leaves it out (PROTOCOL.md, kuvo/mcp/catalog).",
-          "expect": {
-            "mac": { "status": 200, "json": { "servers": { "<includes>": [ { "id": "chrome-devtools", "macOnly": true } ] } } },
-            "machine": { "status": 200, "json": { "servers": { "<excludes>": [ { "id": "chrome-devtools" } ] } } }
-          }
-        },
-        { "send": "POST kuvo/mcp/catalog/context7", "expect": { "status": 200, "json": { "mcp": { "servers": { "context7": "<object>" } } } } },
-        { "send": "GET kuvo/config", "expect": { "status": 200, "json": { "mcp": { "servers": { "context7": "<object>" } } } } },
-        { "send": "GET kuvo/mcp/catalog", "expect": { "status": 200, "json": { "servers": { "<includes>": [ { "id": "context7", "added": true, "integration": false } ] } } } },
-        { "send": "POST kuvo/mcp/catalog/context7", "expect": { "status": 200, "json": { "mcp": { "servers": { "context7": "<object>" } } } } },
-        { "send": "POST kuvo/mcp/catalog/nothing", "expect": { "status": 404 } },
-        { "send": "GET kuvo/mcp/catalog/context7", "expect": { "status": 404 } },
-        { "send": "PUT kuvo/mcp/catalog/context7", "expect": { "status": 404 } },
-        { "send": "DELETE kuvo/mcp/catalog/context7", "expect": { "status": 404 } }
       ]
     },
     {

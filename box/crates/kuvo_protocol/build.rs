@@ -274,7 +274,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     // COMPAT(2027-03-11): Old boxes may still report retired capabilities in info; keep the
     // historical literals readable without advertising them on new boxes.
     // Goes when all supported peers, clients and rollback releases use the replacement.
-    let retired = ["box.backups", "box.backups.relay", "box.backups.status"];
+    let retired = ["box.backups", "box.backups.relay", "box.backups.status", "mcp.catalog"];
     if baseline.iter().any(|name| !retired.contains(name) && !features.iter().any(|feature| feature == name)) {
         return Err("FEATURES is missing a baseline feature".into());
     }
