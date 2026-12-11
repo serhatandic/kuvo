@@ -39,7 +39,7 @@ test('usage settings survive restart and stale changes do not replace them', asy
   assert.equal(saved.json.data.versions.totalSpend, version);
 });
 
-import { boxBinary, request, until, write, openLine } from './adapter.mjs';
+import { boxBinary, request, until, write, openLine, queueReady } from './adapter.mjs';
 import { relayDesktop } from './paired.mjs';
 import { scriptedCodex, standInCodex, seedCodexSession } from './codex.mjs';
 
@@ -787,6 +787,7 @@ test('a connected Helper menu displays fresh log rings without launching Codex (
   const listener=await codex.start();
   assert.equal(codex.sent('account/rateLimits/read').length,0);
   const {openLine}=await import('./adapter.mjs');
+  await queueReady((method,route)=>request(listener,method,route),'kuvo/box/at-work');
   const line=await openLine(listener,'','kuvo/box/at-work/events');
   try {
     assert.equal(line.status,200);
@@ -2911,6 +2912,7 @@ test('a connected menu borrows a fresh account reading from another computer wit
   const listener=await resident.ready();
   let call=lab.connect(listener);
   await until(async()=>{const data=(await call('GET',base)).json.data;return data.rows.find(r=>r.id===original.id)?.rings?.short?.used===0.23;},'Lab did not receive fresh peer evidence',30000,100);
+  await queueReady((method,route)=>request(listener,method,route),'kuvo/box/at-work');
   const line=await openLine(listener,'','kuvo/box/at-work/events',{},30000);
   try{
     assert.equal(line.status,200);
@@ -4283,6 +4285,7 @@ test('three account holders borrow one reading, a remote-only refresh chooses on
     const resident=computer.start(),listener=await resident.ready(),call=computer.connect(listener);residents.push(resident);calls.push(call);
     // (Until it has, the joining computer may show the account waiting for its first reading, with no ring.)
     await until(async()=>{const d=await read(call);return d.rows.find(r=>r.id===first.id)?.rings?.short?.used===.23;},'Joining computer did not learn the reading',30000,100);
+    await queueReady((method,route)=>request(listener,method,route),'kuvo/box/at-work');
     const line=await openLine(listener,'','kuvo/box/at-work/events',{},30000);t.after(()=>line.close());
     try{await until(async()=>{const d=await read(call);return d.accounts.find(a=>a.provider==='openai')?.windows[0]?.used===.23&&d.accounts.find(a=>a.provider==='openai')?.checked===undefined;},'Joining computer did not borrow the peer’s fresh reading',20000,100);}finally{line.close();}
   }
@@ -4390,6 +4393,7 @@ test('one computer’s refused sign-in cannot stand in for another computer’s 
   const setup=await main('GET','kuvo/setup'),invite=await main('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});assert.equal(invite.status,201,invite.text);await until(()=>leases.leaseFor(setup.json.setup),'First holder lease unavailable');
   const joined=await second.join(invite.json.code);assert.equal(joined.code,0,joined.log);setEngineCredentials(second,sign('fixture-good'));const listener=await second.start().ready(),call=second.connect(listener);
   await until(async()=>{const d=(await call('GET',base)).json.data;return d.rows.some(r=>r.id===refused.id&&r.problem?.kind==='expired');},'The second computer never heard the refusal',30000,100);
+  await queueReady((method,route)=>request(listener,method,route),'kuvo/box/at-work');
   const line=await openLine(listener,'','kuvo/box/at-work/events',{},30000);t.after(()=>line.close());
   try{await until(async()=>{const d=(await call('GET',base)).json.data;return !d.refreshPending&&d.rows.find(r=>r.id===refused.id)?.rings?.short?.used===.23;},'A failed peer reading prevented the healthy holder from reading',20000,100);}finally{line.close();}
   await until(async()=>{const d=(await main('GET',base)).json.data;return d.rows.find(r=>r.id===refused.id)?.rings?.short?.used===.23;},'The first computer did not receive the healthy reading',30000,100);
@@ -4409,6 +4413,7 @@ test('a switched Copilot sign-in with unknown login reads its own plan rather th
   const setup=await main('GET','kuvo/setup'),invite=await main('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});assert.equal(invite.status,201,invite.text);await until(()=>leases.leaseFor(setup.json.setup),'Studio lease unavailable');
   const joined=await lab.join(invite.json.code);assert.equal(joined.code,0,joined.log);setEngineCredentials(lab,sign('fixture-lab'));let resident=lab.start(),call=lab.connect(await resident.ready());assert.equal((await refresh(call)).identity,first.identity);
   await resident.stop();setEngineCredentials(lab,sign('fixture-new'));resident=lab.start();const listener=await resident.ready();call=lab.connect(listener);
+  await queueReady((method,route)=>request(listener,method,route),'kuvo/box/at-work');
   const line=await openLine(listener,'','kuvo/box/at-work/events',{},30000);t.after(()=>line.close());
   try{
     const switched=await until(async()=>{const result=(await call('GET',base)).json.data;const own=result.accounts.find(a=>a.provider==='github-copilot');return !result.refreshPending&&own?.windows.some(w=>w.used===.7)&&own;},'The switched Copilot credential did not get its own reading',20000,100);
