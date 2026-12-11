@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A conversation on another computer no longer goes back to Working just after its finished reply is read.
+
 - Mac updates, short-lived commands and interrupted OpenCode service cleanup no longer wait on processes that have already exited just because macOS has kept their exit records.
 - Computers answer sooner after a restart or update, even with a large Work Queue. Its items and counts wait for the saved work to be read instead of showing an empty queue.
 - The computer’s command-line launcher no longer tries to restart the old engine. It points to Restart in Settings instead.

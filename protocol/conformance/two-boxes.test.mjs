@@ -548,12 +548,26 @@ test("a Claude Code turn on another computer reads its words as its reply and it
     () => `the first command never ran: ${JSON.stringify(rows.slice(-3))}\n${labRun.log()}`, 40000);
   assert.equal(parts("reasoning")[0]?.text, "Weighing the price feed.");
   assert.ok(parts("reasoning")[0].time?.completed, JSON.stringify(parts("reasoning")));
+  const open = () => primary("GET", `kuvo/sessions/${session}/open?limit=50`, undefined, desktop);
+  const working = await open();
+  assert.equal(working.status, 200, working.text);
+  assert.equal(working.json.running, true, working.text);
   write(path.join(other.env.HOME, "far-go"), "");
   await until(async () => (await page()).some(row => row.type === "idle"),
     () => `the turn never ended: ${JSON.stringify(rows.slice(-3))}\n${labRun.log()}`, 40000);
   assert.deepEqual(parts("text").map(part => part.text), ["Only the price feed needs attention.", "The weekly check moved to Monday."]);
   assert.deepEqual(parts("reasoning").map(part => part.text), ["Weighing the price feed.", "Now the wake-up."]);
   for (const part of parts("reasoning")) assert.ok(part.time?.completed, JSON.stringify(part));
+  // The owner has ended (not just put the last reply on disk). An open
+  // triggered by that end must not restore Working from a lagging list.
+  await until(async () => {
+    const active = await member("GET", "kuvo/agents/api/session/active", undefined, desktop);
+    return active.status === 200 && !active.json.data[session];
+  }, "Lab still says the ended turn runs");
+  const ended = await open();
+  assert.equal(ended.status, 200, ended.text);
+  assert.equal(ended.json.running, false, ended.text);
+  assert.ok(ended.json.data.some(row => row.type === "idle"), ended.text);
 });
 
 for (const edit of [false, true, "away"]) test(edit === "away" ? "A conversation offers Edit only while its owning computer is reachable" : (edit ? "Edit and resend" : "Undo") + " from Studio restores the files and conversation on its owning computer Lab", {
