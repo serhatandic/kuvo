@@ -959,12 +959,32 @@ impl ConversationView {
         )
     }
 
+    /// The transcript and queue arrive independently. A transcript receipt
+    /// supersedes the waiting copy, whichever stream was read last.
+    fn omit_arrived(queue: &mut Queue, arrived: impl Fn(&str) -> bool) -> bool {
+        let Some(items) = &mut queue.items else { return false };
+        let before = items.len();
+        items.retain(|item| !arrived(&item.id));
+        if items.len() == before {
+            return false;
+        }
+        if !items.iter().any(|item| item.delivery_line.is_some()) {
+            queue.delivery_line = None;
+        }
+        true
+    }
+
     /// What waits its turn, as the box says it. An unreadable inbox leaves the last known items
     /// in place. A message the box has queued takes the place of its local sending bubble.
     pub fn take_queue(&mut self, mut queue: Queue, cx: &mut Context<Self>) {
         if queue.items.is_none() {
             queue.items = self.queue.items.take();
         }
+        Self::omit_arrived(&mut queue, |id| self.entries.iter().zip(&self.revisions).rev().any(|(row, revision)| {
+            // A letter drawn from the queue also uses Entry::Message, with
+            // an outgoing revision until the transcript actually has it.
+            matches!(row, Entry::Message(_) | Entry::Note { .. }) && row.key() == id && *revision < u64::MAX - 2
+        }));
         // Held at a usage limit: what's said over what waits, in its own view.
         let go = queue.bar.as_ref().and_then(|bar| bar.idle.go.clone()).filter(|go| go.id == "resume");
         let said = queue.limit_said().cloned();
@@ -1576,7 +1596,16 @@ impl ConversationView {
                         (message.id(), carries)
                     })
                     .collect();
-                self.composer.update(cx, |composer, cx| composer.arrived(|id| has.get(id).copied(), cx));
+                let handed = Self::omit_arrived(&mut self.queue, |id| has.contains_key(id));
+                self.composer.update(cx, |composer, cx| {
+                    composer.arrived(|id| has.get(id).copied(), cx);
+                    if handed {
+                        composer.take_delivery_line(self.queue.delivery_line.clone(), cx);
+                    }
+                });
+                if handed {
+                    self.tell_has_queue(cx);
+                }
                 self.running = running;
                 let (rows, revisions) = entries::entries(conversation);
                 let (rows, revisions) = self.with_outgoing(rows, revisions, cx);
@@ -2841,6 +2870,11 @@ impl Render for ConversationView {
                     None => row,
                 }
             });
+            let list = if self.running && !matches!(self.entries.last(), Some(Entry::Working { .. })) {
+                list.bottom_space(entries::working_space())
+            } else {
+                list
+            };
             // One selection over all its messages: drag, double and triple click, shift-click, ⌘A
             // and ⌘C, and a right-click's Copy.
             let scroller = self.list.clone();
@@ -2855,7 +2889,12 @@ impl Render for ConversationView {
         };
         let gone = matches!(self.problem, Some(Problem::Gone(_)));
         // (Words in the list's place sit centred above the composer.)
-        let (listed, inset) = (self.read && !self.entries.is_empty(), self.list.bottom_inset());
+        let dock = self.dock(banner, gone, window, cx);
+        let chat = if self.read && !self.entries.is_empty() {
+            self.list.docked(body, dock).into_any_element()
+        } else {
+            div().size_full().child(div().size_full().pb(self.list.bottom_inset()).child(body)).child(dock).into_any_element()
+        };
         div()
             .debug_selector(|| "conversation-page".into())
             .key_context("ConversationPage")
@@ -2874,7 +2913,7 @@ impl Render for ConversationView {
             // The transcript fills the height and scrolls under the composer, which floats over
             // its bottom; the list's end is padded by the composer's height, as it's measured.
             .children(self.ended_banner())
-            .child(div().relative().flex_1().min_h_0().child(div().size_full().when(!listed, |d| d.pb(inset)).child(body)).child(self.dock(banner, gone, window, cx)))
+            .child(div().relative().flex_1().min_h_0().child(chat))
             .children(self.selection_card(cx))
             .children(self.quoting.reply_box(&self.selection, &self.composer, cx))
     }
