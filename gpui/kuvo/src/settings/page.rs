@@ -403,7 +403,7 @@ impl SettingsView {
     }
 
     /// A row on the page itself: a group's one multi-line field, full width; or a whole by its
-    /// parts, its title and actions over its bar.
+    /// parts, its title (none while it's first measured, and no space for one) and actions over its bar.
     fn bare_row(&mut self, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let Row { key, title, detail, tone, why, control, .. } = row;
@@ -416,7 +416,7 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .gap(space::S3)
-                    .child(div().flex_1().min_w_0().flex().flex_col().gap(space::S0_5).child(div().debug_selector({ let key = key.clone(); move || format!("{key}-title") }).text_ui(TypeSize::Body).medium().text_color(c.text).child(title)).when(!detail.is_empty(), |d| d.child(if tone == Tone::Warning { kuvo_ui::Notice::inline(format!("{key}-needs-you"), kuvo_ui::Tone::Warning, detail).into_any_element() } else { div().text_ui(TypeSize::Small).text_color(c.text_muted).child(detail).into_any_element() })))
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(space::S0_5).when(!title.is_empty(), |d| d.child(div().debug_selector({ let key = key.clone(); move || format!("{key}-title") }).text_ui(TypeSize::Body).medium().text_color(c.text).child(title))).when(!detail.is_empty(), |d| d.child(if tone == Tone::Warning { kuvo_ui::Notice::inline(format!("{key}-needs-you"), kuvo_ui::Tone::Warning, detail).into_any_element() } else { div().text_ui(TypeSize::Small).text_color(c.text_muted).child(detail).into_any_element() })))
                     .children(busy.map(|words| div().debug_selector({ let key = key.clone(); move || format!("{key}-busy") }).flex().items_center().gap(space::S1_5).text_ui(TypeSize::Small).text_color(c.text_muted).child(spinner(SharedString::from(format!("{key}-busy-spinner")), IconSize::Nav, c.text_muted)).child(div().id(SharedString::from(format!("{key}-busy-label"))).child(words).pulsing())))
                     .children(buttons);
                 div().flex().flex_col().gap(space::S3).child(header).child(parts_drawn(&key, &parts, open, expand, cx)).into_any_element()

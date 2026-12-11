@@ -3332,6 +3332,11 @@ fn storage_being_measured_says_so_beside_what_it_would_free(cx: &mut TestAppCont
     }
     let line = view.read_with(cx, |view, _| view.row_detail("row-worktrees-safe")).unwrap_or_default();
     assert!(line.ends_with("The other 5 are in use or have work not merged yet."), "{line}");
+    // The meter has no title meanwhile, nor a space for one: Measuring… and Refresh over its bar.
+    assert!(!shown(cx, "row-used-title"), "no title while it's measured");
+    assert!(shown(cx, "row-used-busy") && shown(cx, "row-used-refresh") && shown(cx, "row-used-bar"));
+    let (busy, bar) = (bounds(cx, "row-used-busy").expect("Measuring…"), bounds(cx, "row-used-bar").expect("its bar"));
+    assert!(busy.bottom() <= bar.top(), "Measuring… over the bar");
 }
 
 /// No Settings row opens a section Settings doesn't show (one drawn elsewhere in the app, or none

@@ -137,9 +137,10 @@ fn unit(bytes: u64) -> Value {
     file_size_unit(bytes).described()
 }
 
-/// The meter before anything's measured: measuring, never a size of nothing.
+/// The meter before anything's measured: measuring, never a size of nothing. No title: its
+/// Measuring… beside Refresh says it (empty, not left out, so a released app still reads the row).
 pub fn unmeasured_meter() -> Value {
-    json!({"id":"used","title":"Measuring what Kuvo keeps…","kind":"meter","busy":"Measuring…","actions":[{"id":"refresh","title":"Refresh"}]})
+    json!({"id":"used","title":"","kind":"meter","busy":"Measuring…","actions":[{"id":"refresh","title":"Refresh"}]})
 }
 
 fn measured_words(minutes: u64) -> String {
@@ -426,6 +427,17 @@ mod tests {
         assert_eq!(archived["actions"][0]["confirm"]["title"], "Delete 1 archived session?");
         assert!(page["groups"].as_array().unwrap().iter().all(|g| g["id"] != "manage"));
         assert!(!page.to_string().contains("\"section\""), "no row opens another section");
+    }
+
+    /// While it's first measured, the meter has no title: Measuring… beside Refresh says it. Once
+    /// measured, its title is the size.
+    #[test]
+    fn the_meter_being_measured_has_no_title() {
+        let measuring = page(&read(false));
+        let used = row(&measuring, "used");
+        assert_eq!((used["title"].as_str(), used["busy"].as_str()), (Some(""), Some("Measuring…")));
+        assert_eq!(used["actions"][0]["title"], "Refresh");
+        assert_eq!(row(&page(&read(true)), "used")["title"], "9 GB used by Kuvo");
     }
 
     /// Before they're measured, their sizes say so: never 0.
