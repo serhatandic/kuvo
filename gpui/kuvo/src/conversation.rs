@@ -116,6 +116,8 @@ pub struct ConversationView {
     /// conversation's model again as it goes up.
     models_changed: Option<u64>,
     entries: Vec<Entry>,
+    // Transcript receipts include invisible wakes and exclude letters drawn only from the queue.
+    received: HashSet<String>,
     /// The message "Show in conversation" brings into view as soon as its row is here (the Library),
     /// or the row it was read up to as the window last closed, and how far down it the view starts.
     reveal: Option<(String, gpui::Pixels)>,
@@ -302,6 +304,7 @@ impl ConversationView {
             // (From the box's first word: a change heard before the first update counts too.)
             models_changed: Some(0),
             entries: Vec::new(),
+            received: HashSet::new(),
             reveal: None,
             reveal_reads_back: false,
             chat_references: Default::default(),
@@ -980,11 +983,7 @@ impl ConversationView {
         if queue.items.is_none() {
             queue.items = self.queue.items.take();
         }
-        Self::omit_arrived(&mut queue, |id| self.entries.iter().zip(&self.revisions).rev().any(|(row, revision)| {
-            // A letter drawn from the queue also uses Entry::Message, with
-            // an outgoing revision until the transcript actually has it.
-            matches!(row, Entry::Message(_) | Entry::Note { .. }) && row.key() == id && *revision < u64::MAX - 2
-        }));
+        Self::omit_arrived(&mut queue, |id| self.received.contains(id));
         // Held at a usage limit: what's said over what waits, in its own view.
         let go = queue.bar.as_ref().and_then(|bar| bar.idle.go.clone()).filter(|go| go.id == "resume");
         let said = queue.limit_said().cloned();
@@ -1585,10 +1584,14 @@ impl ConversationView {
                 self.read = true;
                 // Yours on their way that it has now: its copy takes their place (keeping the files
                 // sent with it shown, where its copy came without them).
+                self.received.clear();
                 let has: HashMap<&str, bool> = conversation
                     .messages
                     .iter()
                     .map(|message| {
+                        if matches!(message, Message::User(_) | Message::Synthetic(_)) {
+                            self.received.insert(message.id().to_owned());
+                        }
                         let carries = match message {
                             Message::User(user) => !user.files.is_empty() || !user.parts().paths.is_empty(),
                             _ => true,
