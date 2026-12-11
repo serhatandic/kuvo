@@ -347,6 +347,57 @@ impl RenderOnce for NavRow {
     }
 }
 
+/// The height of a row with columns, before the text size picked ([`crate::theme::scaled`]).
+pub const COLUMN_ROW: Pixels = px(32.);
+
+/// Where a column's contents sit in its width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColumnAlign {
+    Start,
+    Center,
+    /// Numbers, times and anything read down the column against the edge.
+    End,
+}
+
+/// A row of a table (an account's limits, the Work Queue's items): one line at one height, its
+/// first cell taking the room left and each column after it a fixed width ([`column`]), so they
+/// line up from row to row. The screen fills the cells; the row keeps the height, room and words'
+/// size the same in every table.
+pub fn column_row() -> Div {
+    div()
+        .h(crate::theme::scaled(COLUMN_ROW))
+        .px(space::S3)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(space::S2)
+        .rounded(radius::NAV)
+        .text_ui(TypeSize::Small)
+        .whitespace_nowrap()
+}
+
+/// A [`column_row`] that does something when clicked: a wash under the pointer, and a ring where
+/// the keyboard is.
+pub fn pressable_column_row(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    let (hover, accent) = (cx.theme().colors.hover, cx.theme().colors.accent);
+    column_row()
+        .id(id)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .focus_visible(move |s| s.bg(hover).border_1().border_color(accent))
+}
+
+/// A column's cell in a [`column_row`]: `width` wide (scaled with the text), its contents placed
+/// by `align` and cut short rather than pushing the next column on.
+pub fn column(width: Pixels, align: ColumnAlign) -> Div {
+    let cell = div().w(crate::theme::scaled(width)).flex_none().flex().items_center().overflow_hidden();
+    match align {
+        ColumnAlign::Start => cell,
+        ColumnAlign::Center => cell.justify_center(),
+        ColumnAlign::End => cell.justify_end().text_right(),
+    }
+}
+
 /// Hover for rows: selected rows keep their fill rather than taking the lighter wash.
 trait RowHover: Sized {
     fn when_selected_or(self, selected: bool, selected_bg: gpui::Hsla, hover: gpui::Hsla) -> Self;
