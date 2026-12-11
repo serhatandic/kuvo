@@ -5253,6 +5253,19 @@ async fn remove_project_on_another_computer() {
         let endpoint = destinations.lock().await[&host(2).address].clone();
         b_process.kill().await.unwrap();
         endpoint.closed().await;
+        // The real relay tells computers that sent to B that its connection
+        // is gone. This stand-in only reports failed sends; deliver that notice
+        // and wait for A to know B is away before asking it for an offline
+        // removal. A lost receipt during removal is a different state.
+        let (status, mut computers) = request_start(&app, "GET", "kuvo/computers/events", None, true).await;
+        assert_eq!(status, 200);
+        destinations.lock().await[&host(1).address]
+            .send([&[7_u8][..], &host(2).address, &[1]].concat()).unwrap();
+        loop {
+            let state = next_line(&mut computers).await;
+            if state["computers"].as_array().is_some_and(|rows| rows.iter().any(|row|
+                row["key"] == key && row["reach"] == "away")) { break; }
+        }
         for (method, route) in [("GET", "kuvo/projects/remove"), ("DELETE", "kuvo/projects")] {
             let body = (method == "DELETE").then(|| json!({"deleteFolder":later}));
             let (status, words) = request(&app, method, &path(route, &later), body, true).await;
