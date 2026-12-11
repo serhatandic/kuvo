@@ -413,12 +413,17 @@ test("an attachment downloads only the regular file saved with its item", { time
 
 test("a queue follower sees a saved change by another writer", { timeout: 30000 }, () =>
   withQueue(async (queue, start) => {
-    const file = path.join(queue, "queues", "usr_you.json");
+    const queues = path.join(queue, "queues");
     const id = "wqi_abcdefghijklmnopqrst";
+    const file = itemFile(queues, "usr_you", id);
+    const stamp = { at: Date.now(), by: { user: true } };
     const record = title => JSON.stringify({ formatVersion: 1, owner: "usr_you", items: [
-      { id, title, status: "todo" },
+      { id, owner: "usr_you", title, status: "todo", number: 1, created: stamp, updated: stamp },
     ] });
-    write(path.join(queue, "model.json"), '{"formatVersion":1,"model":2}');
+    // Follow an edit to an already migrated item, not a replacement of the
+    // legacy owner file while the resident is converting it to item files.
+    write(path.join(queue, "model.json"), '{"formatVersion":1,"model":3,"itemFilesReady":true}');
+    write(path.join(queues, "usr_you.json"), '{"formatVersion":2,"owner":"usr_you"}');
     write(file, record("First title"));
     const ask = await start();
     const line = await ask.events("?owner=all&glance=1");
@@ -441,8 +446,8 @@ test("a queue follower sees a saved change by another writer", { timeout: 30000 
         write(file + ".stage", record("Changed title"));
         renameSync(file + ".stage", file);
       }
-      // A separate change (for example, numbering the seeded item) can arrive first.
-      // The follower must still see the new title without reconnecting.
+      // An unrelated view update can arrive first. The follower must still see
+      // the new title without reconnecting.
       for (;;) {
         const { value, done } = await frames.next();
         assert.ok(!done, "queue follow ended before the saved title changed");
