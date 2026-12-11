@@ -47,11 +47,13 @@ impl SignIn {
             async move {
                 let provider = percent_encoding::percent_decode_str(call.param("provider").unwrap_or_default())
                     .decode_utf8().ok().filter(|id| !id.is_empty() && !id.contains('/'))
-                    .ok_or_else(|| Refusal::json(StatusCode::NOT_FOUND, json!({})))?;
+                    .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "OpenCode couldn’t identify this provider. Refresh Accounts and try again."))?;
                 let engine = service.engine.as_ref().ok_or_else(|| {
                     Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode isn't running.")
                 })?;
-                let forgotten = engine.forget_plan(&provider).await;
+                let forgotten = engine.forget_plan(&provider).await.inspect_err(|error| {
+                    eprintln!("OpenCode disconnect failed (HTTP {}).", error.status().as_u16());
+                });
                 // Even a partial refusal can remove credentials. Don't return an older discovery
                 // of the plan from before Disconnect on the subsequent Accounts read.
                 service.forget_provider_read().await;
@@ -316,6 +318,14 @@ impl SignIn {
         } else {
             self.sides(asked, dispatcher, agents_only).await
         };
+        let older_error = if !agents_only && !passive
+            && let (Some(service), Ok(plans)) = (&self.engine, &mut engine)
+            && let Err(error) = service.include_older_sign_ins(plans).await
+        {
+            Some(said(error.reply()).await.1)
+        } else {
+            None
+        };
         let ended = if agents_only { Default::default() } else {
             match self.ended_sign_ins().await {
                 Ok(ended) => ended,
@@ -351,7 +361,7 @@ impl SignIn {
         } else {
             json!({ "engine": rows(&engine, false), "agents": rows(&agents, true) })
         };
-        if let Err(why) = engine {
+        if let Some(why) = engine.err().or(older_error) {
             answer["engineDown"] = why;
         }
         if let Err(why) = agents {

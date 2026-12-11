@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { readJSON, request, until, write } from "./adapter.mjs";
+import { readJSON, relayAddress, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { hasWire, relayDesktop } from "./paired.mjs";
 import { sessionOf } from "./engine.mjs";
 import { seedAcpSession } from "./acp.mjs";
 import { stopPids } from "./claude.mjs";
@@ -972,9 +973,165 @@ test("a plan whose sign-in was refused shows Sign-in ended until a step works ag
   } finally { await box.stop(); }
 });
 
+test("Accounts disconnects current and older OpenCode plans locally, one provider at a time", { timeout: 45000, skip: noScripts }, async t => {
+  const { computer, relay } = await modelsBench(t);
+  const here = await computer("accounts-disconnect");
+  const file = path.join(here.env.HOME, ".local/share/opencode/auth.json");
+  const ids = ["opencode-go", "github-copilot", "google", "openai", "nvidia"];
+  const kept = { future: { type: "unknown", details: ["synthetic"] } };
+  const other = { id: "cred_other", integrationID: "other", active: true, value: { type: "key", key: "dummy-other" } };
+  here.engine.credentials.push(other, { id: "cred_go", integrationID: ids[0], active: true, value: { type: "key", key: "dummy-current" } });
+  for (const id of ids) {
+    const method = ["opencode-go", "nvidia"].includes(id) ? "key" : "oauth";
+    kept[id === "openai" ? "openai/" : id] = method === "key" ? { type: "api", key: "dummy-old" }
+      : { type: "oauth", access: "dummy-access", refresh: "dummy-refresh", expires: 100 };
+    if (id === "google") continue; // No longer in this computer’s v2 catalogue.
+    here.engine.integrations.push({ id, name: id, methods: [{ type: method, id: method }],
+      connections: id === ids[0] ? [{ id: "cred_go", type: "credential", method }] : [] });
+  }
+  write(file, JSON.stringify(kept));
+  const retained = path.join(here.home, "data/opencode/auth.json");
+  const privateCopy = JSON.stringify({ google: { type: "api", key: "dummy-private" } });
+  write(retained, privateCopy);
+  const box = here.start();
+  try {
+    const record = await box.ready();
+    const address = relayAddress(Buffer.from(readJSON(path.join(here.home, "run/link.json")).secret, "base64url"));
+    relay.disconnect(address);
+    await until(() => !relay.has(address), "The computer did not go offline.");
+    const route = "kuvo/settings/accounts";
+    const rows = page => page.groups.flatMap(group => group.rows);
+    for (const id of ids) {
+      const page = await request(record, "GET", route);
+      const row = rows(page.json).find(row => row.id === "account-engine-" + id);
+      assert.ok(row?.actions.some(action => action.id === "disconnect"), id);
+      const removed = await request(record, "POST", route + "/" + row.id + "/disconnect", { was: row.revision });
+      assert.equal(removed.status, 200, removed.text);
+      assert.ok(!rows(removed.json).some(each => each.id === row.id));
+      delete kept[id === "openai" ? "openai/" : id];
+      assert.equal(fs.statSync(file).mode & 0o077, 0);
+      assert.deepEqual(readJSON(file), kept);
+      assert.equal(fs.readFileSync(retained, "utf8"), privateCopy);
+      assert.deepEqual(here.engine.credentials, [other]);
+      assert.doesNotMatch(page.text + removed.text + box.log(), /dummy-/);
+    }
+  } finally { await box.stop(); }
+});
+
+test("Disconnect refuses an unreadable older store before changing a current key", { timeout: 45000, skip: noScripts }, async t => {
+  const { computer } = await modelsBench(t);
+  const here = await computer("accounts-invalid");
+  const file = path.join(here.env.HOME, ".local/share/opencode/auth.json");
+  const key = { id: "cred_go", integrationID: "opencode-go", active: true, value: { type: "key", key: "dummy-current" } };
+  here.engine.credentials.push(key);
+  here.engine.integrations.push({ id: key.integrationID, connections: [{ type: "credential", method: "key", id: key.id }] });
+  const malformed = '{"opencode-go": "dummy-old"';
+  write(file, malformed);
+  const box = here.start();
+  try {
+    const record = await box.ready();
+    const removed = await request(record, "POST", "kuvo/accounts/opencode-go/forget", {});
+    assert.equal(removed.status, 502, removed.text);
+    assert.match(removed.json.message, /auth.json/);
+    assert.deepEqual(here.engine.credentials, [key]);
+    assert.equal(fs.readFileSync(file, "utf8"), malformed);
+    for (const unsafe of [
+      '{"opencode-go":{"type":"api","key":"dummy-old"},"opencode-go/":{"type":"api","key":"dummy-2"}}',
+      '{"other":1,"other":2}',
+      '{"opencode-go":{"type":"unknown"}}',
+    ]) {
+      write(file, unsafe);
+      const refused = await request(record, "POST", "kuvo/accounts/opencode-go/forget", {});
+      assert.equal(refused.status, 502);
+      assert.match(refused.json.message, /auth.json/);
+      assert.doesNotMatch(refused.text, /dummy-/);
+      assert.equal(fs.readFileSync(file, "utf8"), unsafe);
+      assert.deepEqual(here.engine.credentials, [key]);
+    }
+    assert.match(box.log(), /OpenCode disconnect failed/);
+    assert.doesNotMatch(removed.text + box.log(), /dummy-/);
+  } finally { await box.stop(); }
+});
+
+test("Disconnect checks the saved credentials when OpenCode's provider list is still empty", { timeout: 45000, skip: noScripts }, async t => {
+  const { computer } = await modelsBench(t);
+  const here = await computer("accounts-starting");
+  const provider = "opencode-go";
+  here.engine.credentials.push({ id: "cred_go", integrationID: provider, active: true, value: { type: "key", key: "dummy-current" } });
+  const box = here.start();
+  try {
+    const record = await box.ready();
+    let entered, release;
+    const reading = new Promise(resolve => { entered = resolve; });
+    const finish = new Promise(resolve => { release = resolve; });
+    here.engine.holdIntegrationRead = { entered, finish };
+    const change = request(record, "POST", "kuvo/accounts/opencode-go/forget", {});
+    await reading;
+    here.engine.integrations = [{ id: provider, connections: [{ id: "cred_go", type: "credential", method: "key" }] }];
+    release();
+    const removed = await change;
+    assert.equal(removed.status, 200, removed.text);
+    assert.deepEqual(here.engine.credentials, []);
+  } finally { await box.stop(); }
+});
+
+test("Disconnect preserves a concurrent change to the older store and reports the partial result", { timeout: 45000, skip: noScripts }, async t => {
+  const { computer } = await modelsBench(t);
+  const here = await computer("accounts-concurrent");
+  const file = path.join(here.env.HOME, ".local/share/opencode/auth.json");
+  const key = { id: "cred_go", integrationID: "opencode-go", active: true, value: { type: "key", key: "dummy-current" } };
+  here.engine.credentials.push(key);
+  here.engine.integrations.push({ id: key.integrationID, connections: [{ type: "credential", method: "key", id: key.id }] });
+  const old = { [key.integrationID]: { type: "api", key: "dummy-old" } };
+  write(file, JSON.stringify(old));
+  const later = { ...old, added: { type: "api", key: "dummy-new" } };
+  here.engine.credentialDeleted = () => write(file, JSON.stringify(later));
+  const box = here.start();
+  try {
+    const record = await box.ready();
+    const change = () => request(record, "POST", "kuvo/accounts/opencode-go/forget", {});
+    const removed = await change();
+    assert.equal(removed.status, 502, removed.text);
+    assert.match(removed.json.message, /auth.json changed/);
+    assert.deepEqual(here.engine.credentials, []);
+    assert.deepEqual(readJSON(file), later);
+    assert.doesNotMatch(removed.text + box.log(), /dummy-/);
+    assert.equal((await change()).status, 200);
+    assert.deepEqual(readJSON(file), { added: later.added });
+  } finally { await box.stop(); }
+});
+
+test("Disconnect from a paired desktop reaches the chosen computer's older OpenCode account", {
+  timeout: 45000, skip: noScripts || (!hasWire() && "Provide the stored release wire fixture."),
+}, async t => {
+  const { computer, relay } = await modelsBench(t);
+  const here = await computer("accounts-paired");
+  here.env.XDG_DATA_HOME = path.join(here.env.HOME, "custom-data");
+  const file = path.join(here.env.XDG_DATA_HOME, "opencode/auth.json");
+  write(file, JSON.stringify({ nvidia: { type: "api", key: "dummy-nvidia" } }));
+  here.engine.integrations.push({ id: "nvidia", name: "Nvidia", connections: [], methods: [{ type: "key" }] });
+  const box = here.start();
+  try {
+    const record = await box.ready();
+    const laptop = await relayDesktop(t, relay, here, here.connect(record), Buffer.alloc(32, 47), 317, "Laptop");
+    const route = "kuvo/settings/accounts";
+    const page = await laptop.ask("GET", route);
+    const row = page.json.groups.flatMap(group => group.rows).find(row => row.id === "account-engine-nvidia");
+    assert.ok(row?.actions.some(action => action.id === "disconnect"));
+    const removed = await laptop.post(route + "/" + row.id + "/disconnect", { was: row.revision });
+    assert.equal(removed.status, 200);
+    assert.deepEqual(readJSON(file), {});
+    assert.doesNotMatch(JSON.stringify([page, removed]) + box.log(), /dummy-/);
+  } finally { await box.stop(); }
+});
+
 test("Disconnect removes only a plan's saved sign-ins and keys", { timeout: 45000, skip: noScripts }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("disconnect-plan");
+  const file = path.join(here.env.HOME, ".local/share/opencode/auth.json");
+  const old = { "github-copilot": { type: "oauth", access: "synthetic", refresh: "dummy-refresh", expires: 100 },
+    other: { type: "api", key: "dummy-other" } };
+  write(file, JSON.stringify(old));
   const provider = "github-copilot";
   const credential = { id: "cred_plan", integrationID: provider, label: "Work", active: true, value: { type: "oauth" } };
   const other = { id: "cred_other", integrationID: "other", label: "Other", active: true, value: { type: "key" } };
@@ -992,17 +1149,28 @@ test("Disconnect removes only a plan's saved sign-ins and keys", { timeout: 4500
       "the plan to be listed before disconnecting");
     const refused = await forget("other");
     assert.equal(refused.status, 404, refused.text);
+    assert.match(refused.json.message, /MCP/);
+    // The credential API deletes by ID alone. An ambiguous response must not reach it.
+    here.engine.credentials.push({ ...other, id: credential.id });
+    const ambiguous = await forget(provider);
+    assert.equal(ambiguous.status, 502, ambiguous.text);
+    assert.equal(here.engine.credentials.length, 4);
+    here.engine.credentials.pop();
+    assert.deepEqual(readJSON(file), old);
     // A partly refused Disconnect doesn't erase the failure of the sign-in still there.
     here.engine.refuseCredentialDeletes = new Set([credential.id]);
     const partial = await forget(provider);
     assert.equal(partial.status, 502, partial.text);
     assert.equal(partial.json.message, "OpenCode didn't remove a sign-in. Try again.");
     assert.deepEqual(here.engine.credentials, [credential, other]);
+    assert.deepEqual(readJSON(file), old);
     assert.deepEqual((await request(record, "GET", "kuvo/accounts/ended")).json, { providers: [provider] });
     here.engine.refuseCredentialDeletes.clear();
     const removed = await forget(provider);
     assert.equal(removed.status, 200, removed.text);
     assert.deepEqual(here.engine.credentials, [other]);
+    assert.deepEqual(readJSON(file), { other: old.other });
+    assert.doesNotMatch(refused.text + ambiguous.text + partial.text + box.log(), /dummy-/);
     assert.deepEqual((await request(record, "GET", "kuvo/accounts/ended")).json, { providers: [] });
   } finally { await box.stop(); }
 });

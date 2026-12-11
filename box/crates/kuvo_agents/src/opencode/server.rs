@@ -618,6 +618,17 @@ impl Server {
         self.0.executable()
     }
 
+    /// Resolve the same login-shell overrides used at startup. Never edit the
+    /// retained private migration source or guess a path from a database name.
+    pub fn legacy_auth(&self) -> io::Result<PathBuf> {
+        let env = crate::login_path::opencode_environment(self.0.program.env.clone());
+        let home = &self.0.root;
+        if kuvo_store::opencode::native_database(home, &env)? != kuvo_store::home::opencode_database(home) {
+            return Err(io::Error::other("OpenCode’s data folder changed."));
+        }
+        kuvo_store::opencode::native_auth(home, &env)
+    }
+
     /// Installed on PATH, or an existing private-install user awaiting the
     /// one-time official installation and migration.
     pub fn installed(&self) -> bool {

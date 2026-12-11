@@ -171,6 +171,10 @@ impl kuvo_engine::OpenCodeServer for OpenCodePort {
     // prepare an old private user's installation when they continue a chat.
     fn installed(&self) -> bool { self.0.executable().is_file() }
 
+    fn legacy_auth(&self) -> io::Result<Option<std::path::PathBuf>> {
+        self.0.legacy_auth().map(Some)
+    }
+
     fn running(&self) -> Call<'_, Option<kuvo_engine::ServerUse>> {
         Box::pin(async { self.0.use_running().await.map(Self::port) })
     }

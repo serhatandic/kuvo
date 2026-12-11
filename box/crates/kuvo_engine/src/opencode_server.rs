@@ -65,6 +65,8 @@ impl Lease {
 pub trait OpenCodeServer: Send + Sync {
     /// The computer has the agent installed (without starting it).
     fn installed(&self) -> bool { false }
+    /// Only the native server has a v1 credential file.
+    fn legacy_auth(&self) -> io::Result<Option<std::path::PathBuf>> { Ok(None) }
     /// Used while it runs, never started for it.
     fn running(&self) -> BoxFuture<'_, Option<ServerUse>>;
     /// Observed without holding it open or renewing its idle deadline.
