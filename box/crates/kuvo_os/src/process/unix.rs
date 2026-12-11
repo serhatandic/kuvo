@@ -554,12 +554,16 @@ fn start_record(pid: u32) -> io::Result<Option<(String, bool)>> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid process ID"))?;
     let mut record = MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let size = size_of::<libc::proc_bsdinfo>() as i32;
+    // PROC_PIDTBSDINFO with arg 1 also finds unreaped zombies. With arg 0
+    // Darwin returns ESRCH for them even though kill(pid, 0) still succeeds.
+    // Read their status rather than treating an exited writer as unknown.
+    const INCLUDE_ZOMBIES: u64 = 1;
     // SAFETY: the output buffer has the advertised length and type for PROC_PIDTBSDINFO.
     let read = unsafe {
         libc::proc_pidinfo(
             pid,
             libc::PROC_PIDTBSDINFO,
-            0,
+            INCLUDE_ZOMBIES,
             record.as_mut_ptr().cast(),
             size,
         )
