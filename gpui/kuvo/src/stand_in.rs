@@ -1470,6 +1470,11 @@ impl StandIn {
         self.state().areas.meters_fresh_until = Some(at);
     }
 
+    /// A box before the rings' `meter` and pins: the app draws each ring from `rows[].rings`.
+    pub fn set_before_meters(&self) {
+        self.state().areas.before_meters = true;
+    }
+
     /// The accounts pinned to their agents' rings, by agent.
     pub fn ring_pins(&self) -> std::collections::BTreeMap<String, String> {
         self.state().areas.ring_pins.clone()
@@ -1478,6 +1483,16 @@ impl StandIn {
     /// How many times a card's ↻ refreshed the limits (`limits/refresh`).
     pub fn usage_refreshes(&self) -> u32 {
         self.state().areas.usage_refreshes
+    }
+
+    /// How many times the app asked for a read on attention (`limits/attention`), answered or not.
+    pub fn usage_attentions(&self) -> u32 {
+        self.state().areas.usage_attentions
+    }
+
+    /// Whether this box has `limits/attention` (an older one answers 404).
+    pub fn set_attention_route(&self, has: bool) {
+        self.state().areas.attention_route = has;
     }
 
     /// How this computer's backups stand, as its box says its row; none: a box without backup
@@ -3757,6 +3772,9 @@ impl StandIn {
         }
         if (method, route) == ("POST", "kuvo/agents/api/kuvo/limits/refresh") {
             state.areas.usage_refreshes += 1;
+        }
+        if (method, route) == ("POST", "kuvo/agents/api/kuvo/limits/attention") {
+            state.areas.usage_attentions += 1;
         }
         // Pinning an account to its agent's ring (`limits/ring-pin`), as of the pins read.
         if (method, route) == ("PUT", "kuvo/agents/api/kuvo/limits/ring-pin") {

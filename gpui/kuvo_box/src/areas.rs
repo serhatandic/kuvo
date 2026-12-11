@@ -945,6 +945,22 @@ pub struct Ring {
     pub resets_at: Option<f64>,
     #[serde(default)]
     pub level: Level,
+    /// How its reading stands, in the box's word (`state`: `fresh`, `stale`, `expired`), and until
+    /// when a `fresh` one is current (`freshUntil`); none from a box before it said them.
+    #[serde(default, deserialize_with = "readable_one")]
+    pub state: Option<String>,
+    #[serde(default, rename = "freshUntil", deserialize_with = "readable_one")]
+    pub fresh_until: Option<f64>,
+}
+
+impl Ring {
+    /// Whether its reading is current at `now`, as the box says: one it calls `fresh` until its
+    /// `freshUntil` passes, with or without word from the box since; any other word is old. None
+    /// where the box says nothing of it.
+    pub fn current_at(&self, now: f64) -> Option<bool> {
+        let state = self.state.as_deref()?;
+        Some(state == "fresh" && self.fresh_until.is_none_or(|until| now < until))
+    }
 }
 
 /// An account's rings: the short window (a 5-hour session) outside, the long one (the week) inside;
@@ -1370,7 +1386,23 @@ impl Account {
     /// its long one (one where it says one, none where none). One whose window started over is
     /// empty, in its place, as the box says it (PROTOCOL.md, "Rings and levels").
     pub fn rings(&self) -> Vec<(f32, Level)> {
-        [&self.rings.short, &self.rings.long].into_iter().flatten().map(|ring| (ring.used, ring.level)).collect()
+        self.each_ring().map(|ring| (ring.used, ring.level)).collect()
+    }
+
+    /// The same rings, as the box says each.
+    pub fn each_ring(&self) -> impl Iterator<Item = &Ring> {
+        [&self.rings.short, &self.rings.long].into_iter().flatten()
+    }
+
+    /// Whether a ring's reading is old at `now`: as the box says of that ring, where it does (#5803);
+    /// else as it says of the whole card (`card.stale`, a box before it).
+    pub fn ring_old_at(&self, ring: &Ring, now: f64) -> bool {
+        ring.current_at(now).map_or_else(|| self.card.as_ref().is_some_and(|card| card.stale), |current| !current)
+    }
+
+    /// When the next of its rings stops being current, after `now` (its `freshUntil`).
+    pub fn next_old_at(&self, now: f64) -> Option<f64> {
+        self.each_ring().filter(|ring| ring.state.as_deref() == Some("fresh")).filter_map(|ring| ring.fresh_until).filter(|until| *until > now).min_by(f64::total_cmp)
     }
 
     /// Signed in on the computer whose box answered (one of its `boxes` is `here`).
@@ -1562,6 +1594,12 @@ impl BoxClient {
     /// the snapshot once the box has.
     pub fn refresh_limits(&self) -> Result<UsageSnapshot> {
         self.read_usage(&Request::post("kuvo/agents/api/kuvo/limits/refresh", serde_json::json!({})))
+    }
+
+    /// Asks the box for a read without starting coding agents, as the app comes to the user's
+    /// attention (`limits/attention`), answered with the snapshot. An older box has no such route.
+    pub fn attend_limits(&self) -> Result<UsageSnapshot> {
+        self.read_usage(&Request::post("kuvo/agents/api/kuvo/limits/attention", serde_json::json!({})))
     }
 
     fn read_usage(&self, request: &Request) -> Result<UsageSnapshot> {

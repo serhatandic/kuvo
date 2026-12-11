@@ -1209,6 +1209,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "rail-card-pin-pinned", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_pin_twenty) },
     Screen { slug: "rail-card-pin-waiting", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_pin_twenty) },
     Screen { slug: "rail-card-plans-week-pinned", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_pin_week) },
+    Screen { slug: "rail-rings-one-old", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "rail-card-codex-old-week", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
     Screen { slug: "settings-row-archived", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_archived) },
     // Settings › MCP Servers (`kuvo/settings/mcp`), the first flow section: its servers with how
@@ -5792,6 +5793,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 "rail-card-antigravity-as-of" | "rail-card-antigravity-reading" | "rail-card-codex-old-week" => stand_in.set_usage_sample(UsageSample::CardsAsOf),
                 "rail-card-antigravity-read" => stand_in.set_usage_sample(UsageSample::CardsRead),
+                "rail-rings-one-old" => stand_in.set_usage_sample(UsageSample::CardsOneOld),
                 slug if slug.starts_with("rail-card-") => stand_in.set_usage_sample(UsageSample::Cards),
                 _ => {}
             }

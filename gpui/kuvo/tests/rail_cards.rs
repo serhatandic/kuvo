@@ -352,11 +352,10 @@ fn a_card_whose_numbers_arent_current_keeps_them_and_says_as_of_when(cx: &mut Te
 #[gpui::test]
 fn old_readings_are_drawn_muted_and_current_ones_in_their_colour(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsAsOf);
-    // Antigravity's readings are all old: the box's meter is unknown, its arc muted, never in a
-    // level's colour.
+    // Antigravity's readings are all old, and Codex's week: the box has no figure for either
+    // (`meter.tone: unknown`), so their arcs are muted, never in a level's colour.
     assert!(shown(cx, "ring-antigravity-arc-0-muted") && !shown(cx, "ring-antigravity-arc-0-level"));
-    // Codex's meter is current: its arc in its tone.
-    assert!(shown(cx, "ring-codex-arc-0-level") && !shown(cx, "ring-codex-arc-0-muted"));
+    assert!(shown(cx, "ring-codex-arc-0-muted") && !shown(cx, "ring-codex-arc-0-level"));
 
     rest_on(cx, "ring-0");
     assert!(shown(cx, "card-antigravity-line-gemini-5h-muted") && shown(cx, "card-antigravity-line-gemini-weekly-muted"));
@@ -370,6 +369,101 @@ fn old_readings_are_drawn_muted_and_current_ones_in_their_colour(cx: &mut TestAp
     assert!(shown(cx, "card-codex-line-secondary-muted"), "its old week, muted");
     assert!(shown(cx, "card-codex-line-primary-toned") && !shown(cx, "card-codex-line-primary-muted"), "its current 5-hour in its colour");
     assert!(!shown(cx, "ring-card-aside"), "no as-of at the head of a current card");
+}
+
+/// A box before the rings' meter (79e6955c34), which says each window's ring: as of the box.
+fn before_meters(stand_in: &StandIn, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    stand_in.set_before_meters();
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+}
+
+/// "these circles keep going gray and it drives me crazy" (#5803): from a box before the meter,
+/// each ring is drawn from what the box says of it (`state`), not from its card as a whole: Codex's
+/// current 5-hour keeps its colour beside its old week, and Antigravity's old rings are muted.
+#[gpui::test]
+fn each_ring_is_drawn_from_its_own_state(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, UsageSample::CardsAsOf);
+    before_meters(&stand_in, &workspace, cx);
+    assert!(shown(cx, "ring-codex-arc-0-level"), "Codex's 5-hour is current: in its colour");
+    assert!(shown(cx, "ring-codex-arc-1-muted") && !shown(cx, "ring-codex-arc-1-level"), "its week is old: muted, though its card isn't all old");
+    assert!(shown(cx, "ring-antigravity-arc-0-muted") && shown(cx, "ring-antigravity-arc-1-muted"));
+}
+
+/// A ring the box said is current until a moment greys at that moment, with no word from the box
+/// since (a box that's away, or late): never a colour for a number that may be wrong by then.
+#[gpui::test]
+fn a_ring_greys_at_its_own_deadline_with_no_new_data(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, UsageSample::CardsAsOf);
+    before_meters(&stand_in, &workspace, cx);
+    let refreshes = stand_in.usage_refreshes();
+    // (Codex's 5-hour was read two minutes ago: current for 28 minutes more.)
+    cx.executor().advance_clock(std::time::Duration::from_secs(27 * 60));
+    cx.run_until_parked();
+    assert!(shown(cx, "ring-codex-arc-0-level"), "still current a minute before");
+    cx.executor().advance_clock(std::time::Duration::from_secs(61));
+    cx.run_until_parked();
+    assert!(shown(cx, "ring-codex-arc-0-muted") && !shown(cx, "ring-codex-arc-0-level"), "muted at its deadline");
+    assert_eq!(stand_in.usage_refreshes(), refreshes, "no ↻ asked for it");
+    rest_on(cx, "ring-1");
+    assert!(shown(cx, "card-codex-line-primary-muted"), "its card's 5-hour muted with it");
+}
+
+/// The same with the box's meter, each ring's one arc: Codex's (all its readings current, until 28
+/// minutes from now) greys at its own `freshUntil`, while Antigravity's, all old, is muted
+/// throughout; Claude's, read as Codex's, greys with it.
+#[gpui::test]
+fn a_rings_meter_greys_at_its_own_deadline_with_no_new_data(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx) = open(cx, UsageSample::CardsOneOld);
+    assert!(shown(cx, "ring-codex-arc-0-level") && !shown(cx, "ring-codex-arc-1"), "one arc, current, in its tone");
+    assert!(shown(cx, "ring-antigravity-Lab 12-arc-0-muted"), "Antigravity's, all old, muted");
+    cx.executor().advance_clock(std::time::Duration::from_secs(27 * 60));
+    cx.run_until_parked();
+    assert!(shown(cx, "ring-codex-arc-0-level"), "still current a minute before");
+    cx.executor().advance_clock(std::time::Duration::from_secs(61));
+    cx.run_until_parked();
+    assert!(shown(cx, "ring-codex-arc-0-muted") && !shown(cx, "ring-codex-arc-0-level"), "muted at its deadline");
+    assert_eq!(stand_in.usage_refreshes(), 0, "no ↻ asked for it");
+    rest_on(cx, "ring-1");
+    assert!(shown(cx, "card-codex-line-primary-muted"), "its card's 5-hour muted with it");
+}
+
+/// The app brought forward or its window focused asks the box for a read (`limits/attention`), no
+/// more often than the box reads on its own.
+#[gpui::test]
+fn coming_forward_asks_the_box_for_a_read(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx) = open(cx, UsageSample::CardsAsOf);
+    stand_in.set_attention_route(true);
+    let come_forward = |cx: &mut VisualTestContext| {
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+    };
+    cx.executor().advance_clock(kuvo::rail::ATTEND_EVERY);
+    let before = stand_in.usage_attentions();
+    come_forward(cx);
+    assert_eq!(stand_in.usage_attentions(), before + 1, "asked as it came forward");
+    come_forward(cx);
+    assert_eq!(stand_in.usage_attentions(), before + 1, "not again so soon");
+    cx.executor().advance_clock(kuvo::rail::ATTEND_EVERY);
+    come_forward(cx);
+    assert_eq!(stand_in.usage_attentions(), before + 2, "and again once the box would read again");
+    assert_eq!(stand_in.usage_refreshes(), 0, "never a ↻");
+}
+
+/// An older computer has no `limits/attention` (404): nothing is said, and no ↻ is asked in its
+/// place; the rings stay as they were.
+#[gpui::test]
+fn an_older_box_without_attention_is_left_alone(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx) = open(cx, UsageSample::CardsOneOld);
+    cx.executor().advance_clock(kuvo::rail::ATTEND_EVERY);
+    let before = stand_in.usage_attentions();
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(stand_in.usage_attentions(), before + 1, "asked, and answered 404");
+    assert_eq!(stand_in.usage_refreshes(), 0, "never a ↻ in its place");
+    assert!(shown(cx, "ring-codex-arc-0-level") && shown(cx, "ring-antigravity-Lab 12-arc-0-muted"), "the rings as they were");
 }
 
 /// A box that says nothing of old readings (before #5286): everything in its colour.

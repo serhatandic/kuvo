@@ -46,6 +46,13 @@ const RAIL_REST: f32 = 44. + 6. * 46. + 2. * 46. + 40.;
 /// this only picks up what it read), and sooner after a read that failed (a box still starting).
 const REREAD: Duration = Duration::from_secs(120);
 const RETRY: Duration = Duration::from_secs(10);
+/// At most one read asked for on attention this often: the box's own interval between rounds of
+/// reads (its `REFRESH_INTERVAL_MS`); more would only ask it to read what it just read.
+pub const ATTEND_EVERY: Duration = Duration::from_secs(5 * 60);
+/// How often the clock is checked for this computer having slept, and how much longer than that a
+/// tick must take by the clock to say it did.
+const WAKE_TICK: Duration = Duration::from_secs(30);
+const WAKE_SLEPT: Duration = Duration::from_secs(60);
 /// How the rings show while the coding agents restart: the last readings, quieter.
 const UPDATING_OPACITY: f32 = 0.5;
 /// How long the pointer rests on a ring before its card opens (one already open moves at once).
@@ -244,8 +251,6 @@ pub struct Rings {
     pin_said: Option<String>,
     /// A plan's line drawn as if the pointer were on it (shots).
     pointed: Option<String>,
-    /// Redraws the rings when the soonest arc stops being current (`meter.freshUntil`).
-    fresh: Option<Task<()>>,
     /// The account whose card asks before using a reset, the reset being used, and what the box said
     /// where it wasn't.
     confirming: Option<String>,
@@ -283,11 +288,19 @@ pub struct Rings {
     on_more: bool,
     more_closing: Option<Task<()>>,
     drawn: usize,
+    /// Redraws the rings when the next one's reading stops being current (its `freshUntil`), so it
+    /// greys then, with or without word from the box.
+    greying: Option<Task<()>>,
+    /// The last read asked for on attention (`limits/attention`), and the one under way; watching
+    /// for this computer waking from sleep.
+    attended: Option<std::time::Instant>,
+    attending: Option<Task<()>>,
+    _waking: Option<Task<()>>,
 }
 
 impl Rings {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> Rings {
-        let mut rings = Rings { client, live, accounts: None, rail: None, selected: None, plans: ScrollHandle::new(), reveal: false, tallest: Rc::default(), ring_pins_version: None, pinning: None, pin_task: None, pin_wait: None, pin_said: None, pointed: None, fresh: None, confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0 };
+        let mut rings = Rings { client, live, accounts: None, rail: None, selected: None, plans: ScrollHandle::new(), reveal: false, tallest: Rc::default(), ring_pins_version: None, pinning: None, pin_task: None, pin_wait: None, pin_said: None, pointed: None, confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0, greying: None, attended: None, attending: None, _waking: None };
         if live {
             if rings.client.streams() {
                 let follow = rings.client.follow_usage();
@@ -302,8 +315,80 @@ impl Rings {
                 }));
             }
             rings.read_again(cx);
+            rings._waking = Some(cx.spawn(async move |this, cx| {
+                // (Timers stand still while a computer sleeps; the clock doesn't. A tick that took
+                // far longer by the clock than it waited: the computer slept, and woke.)
+                let mut before = time::now_ms();
+                loop {
+                    cx.background_executor().timer(WAKE_TICK).await;
+                    let after = time::now_ms();
+                    let slept = after - before > (WAKE_TICK + WAKE_SLEPT).as_millis() as f64;
+                    before = after;
+                    if slept && this.update(cx, |this, cx| this.woke(cx)).is_err() {
+                        break;
+                    }
+                }
+            }));
         }
         rings
+    }
+
+    /// This computer woke from sleep: rings gone old while it slept grey now, and the box is asked
+    /// for a read.
+    fn woke(&mut self, cx: &mut Context<Self>) {
+        self.grey_on_time(cx);
+        self.attend(cx);
+        cx.notify();
+    }
+
+    /// The app was brought forward, its window focused or this computer woke: asks the box for a
+    /// read without starting coding agents (`limits/attention`), no more often than the box reads
+    /// on its own (`ATTEND_EVERY`). An older computer answers 404: then nothing, never a ↻.
+    pub fn attend(&mut self, cx: &mut Context<Self>) {
+        let at = cx.background_executor().now();
+        if self.attending.is_some() || self.attended.is_some_and(|then| at.saturating_duration_since(then) < ATTEND_EVERY) {
+            return;
+        }
+        self.attended = Some(at);
+        let client = self.client.clone();
+        if !self.live {
+            if let Ok(read) = client.attend_limits() {
+                self.take(Ok(read), cx);
+            }
+            return;
+        }
+        self.attending = Some(cx.spawn(async move |this, cx| {
+            let read = cx.background_executor().spawn(async move { client.attend_limits() }).await;
+            this.update(cx, |this, cx| {
+                this.attending = None;
+                if let Ok(read) = read {
+                    this.take(Ok(read), cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Redraws once the next reading stops being current, whether or not the box says anything by
+    /// then: a ring's arc (its `meter.freshUntil`; from a box before it, its rings'), or a window's
+    /// line in its card. A fixed clock (shots, tests) moves on to that moment.
+    fn grey_on_time(&mut self, cx: &mut Context<Self>) {
+        let now = self.now();
+        let arcs = self.rail.iter().flatten().filter_map(|item| item.meter.as_ref()?.fresh_until).filter(|until| *until > now);
+        let next = arcs.chain(self.accounts.iter().flatten().filter_map(|account| account.next_old_at(now))).min_by(f64::total_cmp);
+        self.greying = next.map(|until| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis((until - now).ceil() as u64)).await;
+                this.update(cx, |this, cx| {
+                    if let Some(fixed) = this.now.as_mut() {
+                        *fixed = fixed.max(until);
+                    }
+                    this.grey_on_time(cx);
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
     }
 
     /// Reads the accounts now, off this thread, and schedules a fallback if no event comes.
@@ -361,7 +446,7 @@ impl Rings {
                     self.pinning = None;
                     self.pin_wait = None;
                 }
-                self.follow_freshness(cx);
+                self.grey_on_time(cx);
             }
             Err(error) => {
                 if let Some(refusal) = error.refusal().filter(|refusal| refusal.about_agents()) {
@@ -370,27 +455,6 @@ impl Rings {
             }
         }
         cx.notify();
-    }
-
-    /// Draws the rings again once the soonest arc the box sent stops being current.
-    fn follow_freshness(&mut self, cx: &mut Context<Self>) {
-        self.fresh = None;
-        if !self.live {
-            return;
-        }
-        let now = self.now();
-        let soonest = self.rail.iter().flatten().filter_map(|item| item.meter.as_ref()?.fresh_until).filter(|until| *until > now).reduce(f64::min);
-        if let Some(until) = soonest {
-            let wait = Duration::from_millis((until - now).max(0.) as u64 + 50);
-            self.fresh = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(wait).await;
-                this.update(cx, |this, cx| {
-                    cx.notify();
-                    this.follow_freshness(cx);
-                })
-                .ok();
-            }));
-        }
     }
 
     /// Pins `row` to an agent's ring (its rail `key`), or (`None`) lets the box choose again, as of
@@ -952,10 +1016,10 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
     let hover = c.hover;
     // The box's rings (`rows[].rings`): its short window outside and its long one inside, one
     // where it says one; each filled with what's left of it (a full ring, all of it), coloured by
-    // the box's level. A plan with no window has an empty track. Readings the box says are all
-    // old (its card's `stale`) are drawn muted, never in a level's colour.
-    let rings = account.rings();
-    let stale = account.card.as_ref().is_some_and(|card| card.stale);
+    // the box's level. A plan with no window has an empty track. Each ring whose reading the box
+    // says is old (its own `state`, or past its `freshUntil` even with no word since; from a box
+    // before that, its card's `stale`) is drawn muted, never in a level's colour.
+    let rings: Vec<_> = account.each_ring().collect();
     // The box's arc (`meter`): what's left of the window that stops the account, in its tone,
     // while it's current; else unknown, a bare track. (A box before it: the account's rings.)
     let meter = shown.item.as_ref().and_then(|item| item.meter.as_ref());
@@ -984,12 +1048,13 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
         rings
             .iter()
             .enumerate()
-            .map(|(ix, (used, level))| {
+            .map(|(ix, ring)| {
+                let (used, level) = (&ring.used, &ring.level);
                 let size = RING - (STROKE + INNER_GAP) * 2. * ix as f32;
                 let inset = (STROKE + INNER_GAP) * ix as f32;
                 let selector = format!("ring-{}-arc-{ix}", account_key(account));
                 // (How it's drawn, named for tests: "…-muted" where it's old.)
-                let (color, how) = if stale { (c.text_muted, "muted") } else { (level_color(*level, cx), "level") };
+                let (color, how) = if account.ring_old_at(ring, now) { (c.text_muted, "muted") } else { (level_color(*level, cx), "level") };
                 let drawn = format!("ring-{}-arc-{ix}-{how}", account_key(account));
                 div()
                     .debug_selector(move || selector)
@@ -1479,16 +1544,18 @@ fn resets_of(line: &CardLine, now: f64) -> Option<String> {
 /// Named for tests from `prefix`: its bar "…-muted" or "…-toned", its % "…-percent-<how>".
 fn window_columns(account: &Account, line: &CardLine, prefix: &str, now: f64, cx: &App) -> Vec<AnyElement> {
     let c = cx.theme().colors.clone();
-    let bar_selector = format!("{prefix}-{}", if line.stale { "muted" } else { "toned" });
+    // (Old as the box said it, or its ring's reading went past its `freshUntil` since.)
+    let stale = line.stale || account.each_ring().any(|ring| ring.window == line.window && ring.current_at(now) == Some(false));
+    let bar_selector = format!("{prefix}-{}", if stale { "muted" } else { "toned" });
     // (Started over since it was read: the box's words in the numbers' place.)
     if account.windows.iter().any(|window| window.id == line.window && window.expired) {
         return vec![div().debug_selector(move || bar_selector).w(numbers_width()).flex_none().flex().justify_end().overflow_hidden().child(toned_words(&line.words, now, true, cx)).into_any_element()];
     }
-    let used_up = line.tone == CardTone::Danger && !line.stale;
+    let used_up = line.tone == CardTone::Danger && !stale;
     let left = line.left.clamp(0., 1.);
-    let fill = if line.stale { c.text_faint } else { tone_color(line.tone, cx).unwrap_or(c.text_faint) };
+    let fill = if stale { c.text_faint } else { tone_color(line.tone, cx).unwrap_or(c.text_faint) };
     let (percent_color, how) = match line.tone {
-        _ if line.stale => (c.text_faint, "muted"),
+        _ if stale => (c.text_faint, "muted"),
         CardTone::Danger => (c.danger, "danger"),
         CardTone::Warning => (c.warning_text, "warning"),
         _ => (c.text, "calm"),
@@ -1498,7 +1565,7 @@ fn window_columns(account: &Account, line: &CardLine, prefix: &str, now: f64, cx
     let percent = kuvo_ui::column(PERCENT_WIDTH, kuvo_ui::ColumnAlign::End).debug_selector(move || percent_selector).text_color(percent_color).child(format!("{}%", (left * 100.).round() as u32));
     let when_selector = format!("{prefix}-when");
     // (Named for tests with its words too: "…-when-2h 10m".)
-    let when = kuvo_ui::column(WHEN_WIDTH, kuvo_ui::ColumnAlign::End).debug_selector(move || when_selector).text_color(if line.stale { c.text_faint } else { c.text_muted }).children(resets_of(line, now).map(|words| {
+    let when = kuvo_ui::column(WHEN_WIDTH, kuvo_ui::ColumnAlign::End).debug_selector(move || when_selector).text_color(if stale { c.text_faint } else { c.text_muted }).children(resets_of(line, now).map(|words| {
         let selector = format!("{prefix}-when-{words}");
         div().debug_selector(move || selector).truncate().child(words)
     }));
