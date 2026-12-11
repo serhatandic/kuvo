@@ -3711,15 +3711,25 @@ test("legacy labels retain their order and ownership and a future format is not 
   const far = await connectQueue(spare, await spareProcess.ready());
   assert.equal((await far("GET", route)).status, 200);
   const newer = path.join(spare.home, "run", "work-queue");
+  // Let this build finish its migration before simulating records from a newer
+  // one. Model 3 is the current model, not a future format.
+  await until(() => itemFilesReady(newer), "The spare queue did not finish its item-file migration.", 20000);
   const futureLabelFile = path.join(newer, "labels.json");
   const futureModelFile = path.join(newer, "model.json");
+  const beforeLabels = missing(() => readFileSync(futureLabelFile), undefined);
   const future = JSON.stringify({ formatVersion: 2, labels: [], additional: ["keep me"] });
   write(futureLabelFile, future);
-  assert.notEqual((await far("POST", labels, { add: "Never" }, app)).status, 200);
+  const refusedLabel = await far("POST", labels, { add: "Never" }, app);
+  assert.notEqual(refusedLabel.status, 200, refusedLabel.text);
+  assert.match(refusedLabel.json.message, /Work Queue labels format version 2 is unsupported/);
   assert.equal(readFileSync(futureLabelFile, "utf8"), future);
-  const futureModel = JSON.stringify({ formatVersion: 1, model: 3 });
+  // Check the model fence independently of the label fence.
+  if (beforeLabels === undefined) rmSync(futureLabelFile); else write(futureLabelFile, beforeLabels);
+  const futureModel = JSON.stringify({ formatVersion: 1, model: 4, additional: ["keep me too"] });
   write(futureModelFile, futureModel);
-  assert.notEqual((await far("GET", route)).status, 200);
+  const refusedModel = await far("GET", route);
+  assert.equal(refusedModel.status, 409, refusedModel.text);
+  assert.match(refusedModel.json.message, /Work Queue status model format version 4 is unsupported/);
   assert.equal(readFileSync(futureModelFile, "utf8"), futureModel);
 });
 
@@ -5801,14 +5811,18 @@ test("a newer owner file saved during a resident edit is preserved unchanged", {
   const made = await ask("POST", route, { title: "Before a newer version", operation: "future-owner-create" }, app);
   assert.equal(made.status, 200, made.text);
   const file = path.join(studio.home, "run", "work-queue", "queues", "usr_you.json");
-  const newer = JSON.stringify({ formatVersion: 2, work: [{ id: made.json.item.id }], additional: ["preserve this"] });
+  // Format 2 is now the owner header for item files; 3 is genuinely newer.
+  const newer = JSON.stringify({ formatVersion: 3, owner: "usr_you", work: [{ id: made.json.item.id }], additional: ["preserve this"] });
   write(file, newer);
   const read = await ask("GET", route + "/" + made.json.item.id);
   assert.notEqual(read.status, 200, read.text);
+  assert.match(read.json.message, /Work Queue owner file format version 3 is unsupported/);
   const edit = await ask("PATCH", route + "/" + made.json.item.id, { title: "Do not overwrite" }, app);
   assert.notEqual(edit.status, 200, edit.text);
+  assert.match(edit.json.message, /Work Queue owner file format version 3 is unsupported/);
   const added = await ask("POST", route, { title: "Do not append", operation: "future-owner-add" }, app);
   assert.notEqual(added.status, 200, added.text);
+  assert.match(added.json.message, /Work Queue owner file format version 3 is unsupported/);
   assert.equal(readFileSync(file, "utf8"), newer);
   assert.equal(existsSync(path.join(path.dirname(file), "aside")), false);
 });
