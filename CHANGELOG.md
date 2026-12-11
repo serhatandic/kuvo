@@ -11,6 +11,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - The usage card for an agent with several plans keeps one height while it's open: each plan is one line, and clicking one shows its details underneath. The card no longer jumps or closes under the pointer.
 - The usage ring shows the limit that controls what’s left. When an agent has several accounts, its ring follows one with room or the one that comes back first. You can choose which account the ring shows with the pin at the end of its line in the usage card, and that choice follows you across computers.
 - When an agent wakes up, you can copy each reply separately. Notes that woke the agent no longer appear between replies.
+- Earlier messages stay steady as tools start and finish. Queued wake-ups stay in the queue until they enter the conversation.
+
 - Lists, conversations and wide content scroll again without bars along their edges.
 - Claude Code now lists Kuvo skills under the `kuvo` plugin name.
 - A conversation clears Working and Stop when its own turn ends, even if other sessions are busy. A lead gets the reply then, with a list of what’s still running. Claude Code’s watches on task output no longer count as separate commands.

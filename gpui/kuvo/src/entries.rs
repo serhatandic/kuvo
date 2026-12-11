@@ -2600,6 +2600,12 @@ fn quiet_line(words: String, cx: &App) -> AnyElement {
     div().flex().justify_center().text_ui(TypeSize::Caption).text_color(c.text_faint).child(words).into_any_element()
 }
 
+/// Room for Working while the last step itself shows progress. Keep the
+/// same line and bottom spacing without drawing a second spinner.
+pub(crate) fn working_space() -> gpui::Pixels {
+    TypeSize::Small.line_height().max(px(16.)) + space::S8
+}
+
 /// The words supplied for a running compaction, or the ordinary working row.
 fn working(title: &str, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;

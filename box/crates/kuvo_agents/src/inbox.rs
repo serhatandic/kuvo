@@ -249,6 +249,11 @@ impl Input {
         if self.send_now {
             listed["sendNow"] = true.into();
         }
+        // keep_for_next changes delivery to steer for recovery. While preparing
+        // a new turn this is still a queued start, not a steer into a running turn.
+        if self.start_state == Some(StartState::Preparing) {
+            listed["preparing"] = true.into();
+        }
         if self.start_state == Some(StartState::Handing)
             || self.steer_receipt.as_ref().is_some_and(|receipt| receipt.unconfirmed)
         {
@@ -656,6 +661,17 @@ mod tests {
 
     fn input(id: &str, delivery: Delivery) -> Input {
         Input::new(id.into(), id.into(), Vec::new(), delivery)
+    }
+
+    #[test]
+    fn preparing_a_queued_start_is_distinct_from_steering_in_the_inbox() {
+        let mut wake = input("msg_wake", Delivery::Queue);
+        wake.keep_for_next();
+        wake.start_state = Some(StartState::Preparing);
+        let listed = wake.listed("ses_bot");
+        assert_eq!(listed["delivery"], "steer");
+        assert_eq!(listed["preparing"], true);
+        assert!(input("msg_steer", Delivery::Steer).listed("ses_bot")["preparing"].is_null());
     }
 
     #[test]

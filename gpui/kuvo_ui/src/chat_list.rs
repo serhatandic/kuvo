@@ -16,7 +16,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnyElement, App, Context, FollowMode, InteractiveElement, IntoElement, ListAlignment,
+    AnyElement, App, Bounds, Context, Element, ElementId, FollowMode, GlobalElementId, InspectorElementId, LayoutId, InteractiveElement, IntoElement, ListAlignment,
     ListState, ParentElement, Pixels, RenderOnce, Styled, Window, canvas, div, list, px,
 };
 
@@ -61,6 +61,12 @@ impl ChatListState {
     /// that grows never covers the last message).
     pub fn floating(&self) -> impl IntoElement {
         measured_height(self.inset.clone())
+    }
+
+    /// Lay out the floating composer first so a handoff between it and the
+    /// transcript uses one frame's geometry, even when both change height.
+    pub fn docked(&self, transcript: AnyElement, composer: AnyElement) -> impl IntoElement {
+        Docked { transcript, composer, inset: self.inset.clone() }
     }
 
     /// How much of the list's bottom is under what floats over it.
@@ -200,6 +206,40 @@ pub fn measured_height(height: Rc<Cell<Pixels>>) -> impl IntoElement {
     )
 }
 
+struct Docked {
+    transcript: AnyElement,
+    composer: AnyElement,
+    inset: Rc<Cell<Pixels>>,
+}
+
+impl Element for Docked {
+    type RequestLayoutState = LayoutId;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> { None }
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> { None }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, LayoutId) {
+        let composer = self.composer.request_layout(window, cx);
+        let full = gpui::relative(1.).into();
+        let style = gpui::Style { size: gpui::size(full, full), ..Default::default() };
+        (window.request_layout(style, [composer], cx), composer)
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, composer: &mut LayoutId, window: &mut Window, cx: &mut App) {
+        // The transcript still fills the viewport and scrolls under the composer.
+        // Its list reads the inset during layout, before either is painted.
+        self.inset.set(window.layout_bounds(*composer).size.height);
+        self.transcript.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+        self.composer.prepaint(window, cx);
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut LayoutId, _: &mut (), window: &mut Window, cx: &mut App) {
+        self.transcript.paint(window, cx);
+        self.composer.paint(window, cx);
+    }
+}
+
 type RenderItem = Box<dyn FnMut(usize, &mut Window, &mut App) -> AnyElement>;
 
 /// Draws a chat list; `render` draws message `ix`.
@@ -207,13 +247,22 @@ pub fn chat_list(
     state: &ChatListState,
     render: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> ChatList {
-    ChatList { state: state.clone(), render: Box::new(render) }
+    ChatList { state: state.clone(), render: Box::new(render), bottom_space: px(0.) }
 }
 
 #[derive(IntoElement)]
 pub struct ChatList {
     state: ChatListState,
     render: RenderItem,
+    bottom_space: Pixels,
+}
+
+impl ChatList {
+    /// Room below the last row, included in the scrollable content.
+    pub fn bottom_space(mut self, space: Pixels) -> Self {
+        self.bottom_space = space;
+        self
+    }
 }
 
 impl RenderOnce for ChatList {
@@ -258,7 +307,7 @@ impl RenderOnce for ChatList {
         div()
             .relative()
             .size_full()
-            .child(list(self.state.list.clone(), self.render).size_full().pb(inset))
+            .child(list(self.state.list.clone(), self.render).size_full().pb(inset + self.bottom_space))
             .children(jump)
     }
 }

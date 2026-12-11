@@ -201,6 +201,8 @@ pub(crate) struct Inbox {
     #[serde(default)]
     revision: u32,
     #[serde(default)]
+    preparing: bool,
+    #[serde(default)]
     unconfirmed: bool,
     #[serde(rename = "sendNow", default)]
     send_now: bool,
@@ -1026,6 +1028,11 @@ async fn with_items(
                 shown["deliveryLine"] = json!("A message's delivery is not confirmed. Send Now to retry it.");
             }
             actions::item(&mut row);
+            // A queued start stays over the composer through preparation
+            // and any unconfirmed handoff, with the actions for its real state.
+            if item.preparing {
+                row["shownIn"] = json!("composer");
+            }
             row["attachments"] = crate::parts::message_files(&kuvo_store::message_files::Kept::of_home(&engine.home), item.text().unwrap_or_default(), item.files(), item.metadata()).await;
             let files = attached(engine, id, item.text().unwrap_or_default(), &words, item.files(), item.metadata()).await;
             if let Some(kept) = listed(files) {
