@@ -369,10 +369,10 @@ impl FileView {
                     }
                 });
                 div().id("file-markdown").debug_selector(|| "file-markdown".into()).min_w_0().p(space::S4)
-                    .child(Markdown::from_blocks("file-markdown", blocks.clone()).pictures(draw).wrap_code().wide_tables().selectable(Selectable::new(self.selection.clone(), ROW, &[]))).into_any_element()
+                    .child(Markdown::from_blocks("file-markdown", blocks.clone()).pictures(draw).wrap_code().selectable(Selectable::new(self.selection.clone(), ROW, &[]))).into_any_element()
             }
             Drawing::Table(blocks) if !source => div().id("file-table").debug_selector(|| "file-table".into()).min_w_0().p(space::S3)
-                .child(Markdown::from_blocks("file-table", blocks.clone()).wide_tables().selectable(Selectable::new(self.selection.clone(), ROW, &[]))).into_any_element(),
+                .child(Markdown::from_blocks("file-table", blocks.clone()).selectable(Selectable::new(self.selection.clone(), ROW, &[]))).into_any_element(),
             Drawing::Json(text) if !source => div().id("file-json").debug_selector(|| "file-json".into()).min_w_0()
                 .child(CodeBlock::new("file-json", text.clone()).language("json").flush().wrap(true).selectable(Some((self.selection.clone(), UnitId::new(ROW, &[0]))))).into_any_element(),
             Drawing::Picture(Read::Shown { thumb, width, height, .. }) => div().id("file-picture").debug_selector(|| "file-picture".into())

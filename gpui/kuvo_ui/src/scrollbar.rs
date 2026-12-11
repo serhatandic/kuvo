@@ -9,7 +9,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, DispatchPhase, InteractiveElement as _, ElementId, IntoElement, ListState, MouseButton, MouseDownEvent,
+    App, Bounds, DispatchPhase, InteractiveElement as _, StatefulInteractiveElement as _, ElementId, IntoElement, ListState, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderOnce, ScrollHandle, Styled,
     UniformListScrollHandle, Window, canvas, div, fill, point, px,
 };
@@ -114,6 +114,46 @@ impl Scrollbar {
     /// scroller would, holding both. The scroller should fill its parent (`size_full`).
     pub fn on(self, scroller: impl IntoElement) -> gpui::Div {
         div().relative().size_full().min_h_0().min_w_0().child(scroller).child(self)
+    }
+}
+
+/// Something that scrolls, with its scrollbar, for a screen or drawing that keeps no scroll handle
+/// of its own (a table in a message, a small list in a card): the area keeps the position under its
+/// id from frame to frame. Style the area as the scroller's place in its parent (`flex_1`, a width,
+/// `max_h`…); the scroller fills it, or sets its own `max_h` and the area wraps it.
+#[derive(IntoElement)]
+pub struct ScrollArea {
+    id: ElementId,
+    axis: Axis,
+    scroller: gpui::Stateful<gpui::Div>,
+    area: gpui::Div,
+}
+
+impl ScrollArea {
+    /// `scroller` scrolling up and down (it needs `overflow_y_scroll`).
+    pub fn vertical(id: impl Into<ElementId>, scroller: gpui::Stateful<gpui::Div>) -> Self {
+        Self { id: id.into(), axis: Axis::Vertical, scroller, area: div() }
+    }
+
+    /// `scroller` scrolling sideways (it needs `overflow_x_scroll`).
+    pub fn horizontal(id: impl Into<ElementId>, scroller: gpui::Stateful<gpui::Div>) -> Self {
+        Self { id: id.into(), axis: Axis::Horizontal, scroller, area: div() }
+    }
+}
+
+impl Styled for ScrollArea {
+    fn style(&mut self) -> &mut gpui::StyleRefinement {
+        self.area.style()
+    }
+}
+
+impl RenderOnce for ScrollArea {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let handle = window.use_keyed_state((self.id.clone(), "scroll-position"), cx, |_, _| ScrollHandle::new()).read(cx).clone();
+        let bar = ElementId::Name(format!("{}-scrollbar", self.id).into());
+        let scroller = self.scroller.track_scroll(&handle);
+        let scrollbar = Scrollbar { id: bar, axis: self.axis, source: Rc::new(handle) };
+        self.area.relative().flex().flex_col().min_h_0().min_w_0().child(scroller).child(scrollbar)
     }
 }
 
