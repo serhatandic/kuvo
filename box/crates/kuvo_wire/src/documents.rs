@@ -9,6 +9,11 @@ use crate::keys::{decode, decode_exact, encode};
 
 const DOMAIN: &[u8] = b"kuvo-link doc v1\0";
 pub const MAX_BYTES: usize = 512 * 1024;
+/// Only an installation library in a setup replica, snapshot or checkpoint gets
+/// this additional space. All other signed content keeps the original budget.
+pub const MARKETPLACE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SETUP_BYTES: usize = MAX_BYTES + MARKETPLACE_BYTES;
+const MAX_ENCODED: usize = (MAX_SETUP_BYTES * 4).div_ceil(3);
 pub const MAX_SEQUENCE: u64 = (1 << 53) - 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -55,7 +60,7 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Size => "signed document exceeds 512 KiB",
+            Self::Size => "signed document exceeds its size limit",
             Self::Encoding => "invalid signed document encoding",
             Self::Shape => "invalid signed document fields",
             Self::Signature => "invalid document signature",
@@ -64,6 +69,30 @@ impl std::fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+fn check_size(len: usize, kind: Kind, body: &Map<String, Value>) -> Result<(), Error> {
+    if len <= MAX_BYTES {
+        return Ok(());
+    }
+    let library = |field: &str| {
+        body.get(field)?
+            .get("marketplaceInstallations")?
+            .get("value")
+    };
+    let value = match kind {
+        Kind::SetupShared => body
+            .get("marketplaceSnapshot")
+            .or_else(|| library("replica")),
+        Kind::SetupCheckpoint => library("shared"),
+        _ => None,
+    }
+    .ok_or(Error::Size)?;
+    let size = serde_json::to_vec(value).map_err(|_| Error::Shape)?.len();
+    if size > MARKETPLACE_BYTES || len.saturating_sub(size) > MAX_BYTES {
+        return Err(Error::Size);
+    }
+    Ok(())
+}
 
 pub fn sign(
     seed: &[u8; 32],
@@ -79,9 +108,7 @@ pub fn sign(
     let bytes = crate::json::ordinary(
         &json!({ "v": 1, "kind": kind, "origin": origin, "n": n, "body": body }),
     );
-    if bytes.len() > MAX_BYTES {
-        return Err(Error::Size);
-    }
+    check_size(bytes.len(), kind, &body)?;
     let signing = [DOMAIN, bytes.as_bytes()].concat();
     Ok(Envelope {
         d: encode(bytes.as_bytes()),
@@ -90,11 +117,11 @@ pub fn sign(
 }
 
 pub fn verify(envelope: Envelope) -> Result<Document, Error> {
-    if envelope.d.len() > (MAX_BYTES * 4).div_ceil(3) {
+    if envelope.d.len() > MAX_ENCODED {
         return Err(Error::Size);
     }
     let bytes = decode(&envelope.d).ok_or(Error::Encoding)?;
-    if bytes.len() > MAX_BYTES || encode(&bytes) != envelope.d {
+    if bytes.len() > MAX_SETUP_BYTES || encode(&bytes) != envelope.d {
         return Err(Error::Encoding);
     }
     #[derive(Deserialize)]
@@ -106,6 +133,7 @@ pub fn verify(envelope: Envelope) -> Result<Document, Error> {
         body: Map<String, Value>,
     }
     let fields: Fields = serde_json::from_slice(&bytes).map_err(|_| Error::Shape)?;
+    check_size(bytes.len(), fields.kind, &fields.body)?;
     if fields.v != 1.0
         || fields.n.fract() != 0.0
         || !(1.0..=MAX_SEQUENCE as f64).contains(&fields.n)
@@ -131,7 +159,7 @@ pub fn verify(envelope: Envelope) -> Result<Document, Error> {
 }
 
 pub const PART_SIZE: usize = 40_000;
-const MAX_PARTS: usize = (MAX_BYTES * 4).div_ceil(3).div_ceil(PART_SIZE) + 1;
+const MAX_PARTS: usize = MAX_ENCODED.div_ceil(PART_SIZE);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Part {
@@ -143,7 +171,7 @@ pub struct Part {
 }
 
 pub fn split(envelope: &Envelope) -> Result<Vec<Part>, Error> {
-    if envelope.d.len() > (MAX_BYTES * 4).div_ceil(3) {
+    if envelope.d.len() > MAX_ENCODED {
         return Err(Error::Size);
     }
     if !envelope.d.is_ascii() {

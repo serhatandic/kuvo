@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Marketplace now has room to share 20 full-size skills across your computers, even if you already installed one.
 - Kuvo now leaves out 6to4 addresses from analytics because shortening them still reveals a full IPv4 address.
 - Disconnect in Accounts now removes the selected OpenCode provider’s older sign-ins and API keys too.
 
