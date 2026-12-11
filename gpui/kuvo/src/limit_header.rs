@@ -1,6 +1,6 @@
 //! What's said over the messages waiting in a conversation held at its agent's usage limit
 //! (#5631), as its box words it: "Usage limit · Claude Code · Max", how it goes on ("Goes on at
-//! 15:11 · in 2 h 18 min"), Send All Now, and a note where it waits for you. A view of its own, so
+//! 15:11 · in 2h 18m"), Send All Now, and a note where it waits for you. A view of its own, so
 //! that the countdown its box says again each minute draws only this line, not the conversation.
 
 use std::rc::Rc;

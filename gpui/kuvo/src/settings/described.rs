@@ -386,7 +386,6 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
                         said: window.words.clone().unwrap_or_else(|| format!("{}% used", (window.used * 100.).round() as u32)),
                         share: window.used.clamp(0., 1.) as f32,
                         level: window.level.unwrap_or(Level::Calm),
-                        resets_at: window.resets,
                         resets: window.reset_words.clone(),
                     })
                     .collect(),

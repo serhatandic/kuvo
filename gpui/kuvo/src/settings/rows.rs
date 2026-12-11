@@ -323,8 +323,7 @@ pub struct Meter {
     pub said: String,
     pub share: f32,
     pub level: Level,
-    pub resets_at: Option<f64>,
-    /// When it starts over, in the box's words (drawn instead of `resets_at`).
+    /// When it starts over, in the box's words.
     pub resets: Option<String>,
 }
 

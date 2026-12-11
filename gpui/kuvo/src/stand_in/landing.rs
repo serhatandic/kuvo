@@ -353,7 +353,7 @@ impl StandIn {
                 "metadata": { "kuvo": { "limit": { "scope": "plan", "said": { "title": "Usage limit reached", "account": account, "past": "went on", "live": true } } } } }),
         ]);
         drop(state);
-        let said = json!({ "title": "Usage limit", "account": account, "row": "goes on at 15:11", "status": "Goes on at 15:11", "countdown": "in 2 h 18 min" });
+        let said = json!({ "title": "Usage limit", "account": account, "row": "goes on at 15:11", "status": "Goes on at 15:11", "countdown": "in 2h 18m" });
         self.pause_queue(session, true);
         self.queue_line(session, Some("You've hit your limit. It resets at 3:11 PM."));
         self.queue_limit(session, Some(json!({ "since": now - 559_000.0, "resetsAt": now + 8_280_000.0, "goesOn": "reset", "scope": "plan", "account": account, "said": said })));

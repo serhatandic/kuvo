@@ -11,14 +11,15 @@ pub fn now_ms() -> f64 {
 }
 
 /// How long ago (`Past`) or until (`Future`) `at` is, at `now` (both ms since 1970), by the box's
-/// one rule: `short` "3h" ("now"), `words` "3h ago", "in 3h" ("just now", "due now"); both empty
-/// for a time that isn't known. The one relative time this app words itself: for a time its box
-/// doesn't word yet, or one that has to tick on screen between the box's answers (how long a
-/// computer has been away, a usage window's reset).
+/// one rule: `short` "3h" ("now"), `words` "3h ago" ("just now"); a future time is a countdown
+/// someone waits on, "2h 30m" and "in 2h 30m" ("due now"). Both empty for a time that isn't known.
+/// The one relative time this app words itself: for a time its box doesn't word yet, or one that
+/// has to tick on screen between the box's answers (how long a computer has been away, a usage
+/// window's reset).
 pub fn relative(at: f64, now: f64, direction: Direction) -> TimeWords {
     match direction {
         Direction::Past => display_words::age(at, now),
-        Direction::Future => display_words::until(at, now),
+        Direction::Future => display_words::countdown(at, now),
     }
     .unwrap_or(TimeWords { short: String::new(), words: String::new(), changes_at: None })
 }

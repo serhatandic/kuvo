@@ -199,12 +199,8 @@ pub fn row(mut row: Value) -> Value {
                 window["words"] = json!(format!("{}% used", (used * 100.).round().max(0.) as u64));
                 window["level"] = json!("calm");
             }
-            if let Some(at) = window["resets"].as_f64() {
-                let minutes = ((at - kuvo_store::now_ms() as f64) / 60_000.).max(0.).ceil() as u64;
-                let time = if minutes < 60 { format!("{} min",minutes.max(1)) }
-                    else if minutes < 1440 { if minutes % 60 == 0 { format!("{} h",minutes/60) } else { format!("{} h {} min",minutes/60, minutes%60) } }
-                    else if minutes < 2880 {"1 day".into()} else {format!("{} days", minutes/1440)};
-                window["resetWords"] = json!(format!("Resets in {time}"));
+            if let Some(time) = window["resets"].as_f64().and_then(|at| kuvo_protocol::display_words::countdown(at, kuvo_store::now_ms() as f64)) {
+                window["resetWords"] = json!(format!("Resets in {}", time.short));
             }
         }
     }

@@ -2393,7 +2393,7 @@ impl StandIn {
                 "note": "Kuvo doesn't know when this limit resets, and trying again could cost money. Send them when you're ready." })),
             "folder" => ("you", json!({ "title": "Usage limit", "account": account, "row": "waits for you", "status": "Waits for you",
                 "note": "The limit reset, but this conversation’s folder is gone, so nothing was sent. Send or remove them." })),
-            _ => ("reset", json!({ "title": "Usage limit", "account": account, "row": "goes on at 15:11", "status": "Goes on at 15:11", "countdown": "in 2 h 18 min" })),
+            _ => ("reset", json!({ "title": "Usage limit", "account": account, "row": "goes on at 15:11", "status": "Goes on at 15:11", "countdown": "in 2h 18m" })),
         };
         stand_in.pause_queue(session, true);
         stand_in.queue_line(session, Some("You've hit your limit. It resets at 3:11 PM."));
