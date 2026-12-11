@@ -144,13 +144,14 @@ fn a_new_session_starts_in_a_worktree_and_in_the_mode_picked(cx: &mut TestAppCon
     click(cx, "worktree-chip");
     click(cx, "menu-item-Worktree");
     permissions(cx);
-    click(cx, "model-permission-askFirst");
+    // (Not this computer's default, Ask First: a pick that changes the mode.)
+    click(cx, "model-permission-acceptEdits");
     workspace.update_in(cx, |workspace, window, cx| window.focus(&gpui::Focusable::focus_handle(workspace.landing().read(cx), cx), cx));
     cx.simulate_input("Fix the footer");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let starts = stand_in.starts();
-    assert_eq!(starts.last().map(|start| (start["worktree"].clone(), start["approval"].clone())), Some((json!(true), json!("askFirst"))));
+    assert_eq!(starts.last().map(|start| (start["worktree"].clone(), start["approval"].clone())), Some((json!(true), json!("acceptEdits"))));
 
     // A chat has no project to make a worktree of: nothing to pick.
     workspace.update_in(cx, |workspace, window, cx| {
