@@ -214,6 +214,7 @@ pub(super) fn advertised(
         "usage.insights",
         "usage.insights.summary",
         "usage.notices",
+        "usage.pause-caps",
     ]);
     // native tools, work and messages (kuvo_work/work, serve/agents/background.rs).
     features.extend([
