@@ -186,7 +186,15 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
   }, () => `Kuvo ${version} should run and be confirmed\n${log()}`, 120000, 50);
   /** The power goes: everything of Kuvo's is gone at once. The app's own windows stay, as a test's. */
   const powerGoes = async () => {
-    for (const pid of [keeper.child.pid, updater(), readJSON(path.join(run, "serve.json")).pid].filter(Boolean)) { try { process.kill(pid, "SIGKILL"); } catch {} }
+    // During a switch the old resident can have withdrawn its address before
+    // the new one publishes it. The keeper's worker record covers startup too.
+    const recorded = name => {
+      try { return readJSON(path.join(run, name)); }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
+    };
+    const pids = new Set([keeper.child.pid, updater(),
+      recorded("serve.json")?.pid, recorded("keeper-resident.json")?.identity?.pid].filter(Boolean));
+    for (const pid of pids) { try { process.kill(pid, "SIGKILL"); } catch {} }
     await keeper.exited;
     logs.push(keeper.log());
   };

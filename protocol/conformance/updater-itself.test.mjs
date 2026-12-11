@@ -33,7 +33,7 @@ const refused = pc => { try { return readJSON(path.join(pc.home, "rescue/keeper.
 /** The sign-in task (or the rescue task, with `--rescue`) from here on: its starter, run again whenever it ended. */
 function tasks(pc, folder, ...args) {
   const tick = () => {
-    if (fs.existsSync(path.join(pc.run, "off"))) return;
+    if (!fs.existsSync(pc.run) || fs.existsSync(path.join(pc.run, "off"))) return;
     pc.start(folder, ...args).exited.then(() => setTimeout(tick, 1000).unref());
   };
   tick();
