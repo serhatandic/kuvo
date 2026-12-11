@@ -2044,7 +2044,7 @@ impl ActivityCard {
                             let full_name = artifact.name.clone();
                             let clicked = (*artifact).clone();
                             let preview = match self.thumbnails.get(&artifact.id).and_then(|(_, img)| img.as_ref()) {
-                                Some(image) => gpui::img(image.clone())
+                                Some(image) => kuvo_ui::picture(image.clone(), cx)
                                     .size_full()
                                     .rounded(radius::NAV - px(1.))
                                     .object_fit(gpui::ObjectFit::Cover)
@@ -2925,7 +2925,7 @@ fn command_words(line: &str) -> gpui::Div {
 fn tile(selector: String, thumb: Option<std::sync::Arc<gpui::Image>>, cx: &App) -> gpui::Stateful<gpui::Div> {
     let c = &cx.theme().colors;
     let look = match thumb {
-        Some(image) => gpui::img(image).size_full().rounded(radius::SMALL - px(1.)).object_fit(gpui::ObjectFit::Cover).into_any_element(),
+        Some(image) => kuvo_ui::picture(image, cx).size_full().rounded(radius::SMALL - px(1.)).object_fit(gpui::ObjectFit::Cover).into_any_element(),
         None => div().size_full().bg(c.sunken).flex().items_center().justify_center()
             .child(Icon::new(IconName::Image).size(IconSize::Nav).color(c.icon)).into_any_element(),
     };

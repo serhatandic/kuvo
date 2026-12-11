@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, EventEmitter, Hsla, Image, IntoElement, ObjectFit, Pixels, Render,
-    SharedString, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, canvas, div, img, point,
+    SharedString, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, canvas, div, point,
     prelude::*, px, size, uniform_list,
 };
 use kuvo_box::areas::Look;
@@ -752,7 +752,7 @@ impl LibraryView {
                     .rounded(corners)
                     .bg(stage)
                     .when(item.kind != LibraryKind::Image, |d| d.p(px(8.)))
-                    .child(img(image).size_full().when(item.kind == LibraryKind::Image, |d| d.rounded(corners)).object_fit(fit))
+                    .child(kuvo_ui::picture(image, cx).size_full().when(item.kind == LibraryKind::Image, |d| d.rounded(corners)).object_fit(fit))
                     .into_any_element()
             }
             Thumb::Reading => div().size_full().rounded(corners).bg(stage_color(item.kind, hue, &thumb_colors)).into_any_element(),

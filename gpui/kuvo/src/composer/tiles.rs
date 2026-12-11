@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Image, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement, Styled, StyledImage as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::BoxClient;
 use kuvo_box::attachments::{Carried, How, Tile, TileKind};
@@ -328,7 +328,7 @@ fn preview_of(face: &Face, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
     let syntax = cx.theme().colors.syntax.clone();
     if let Some(picture) = picture {
-        return div().debug_selector(move || format!("tile-picture-{at}")).size_full().child(img(picture.clone()).size_full().object_fit(ObjectFit::Cover)).into_any_element();
+        return div().debug_selector(move || format!("tile-picture-{at}")).size_full().child(kuvo_ui::picture(picture.clone(), cx).size_full().object_fit(ObjectFit::Cover)).into_any_element();
     }
     let kind = said.map(|tile| tile.kind);
     // COMPAT: a box before `file.preview` (or one still making it) gives no picture: a picture on
@@ -337,7 +337,7 @@ fn preview_of(face: &Face, cx: &App) -> AnyElement {
         return div()
             .debug_selector(move || format!("tile-picture-{at}"))
             .size_full()
-            .child(img(path.clone()).size_full().object_fit(ObjectFit::Cover).with_fallback(|| Icon::new(IconName::Image).size(IconSize::Medium).into_any_element()))
+            .child(kuvo_ui::picture(path.clone(), cx).size_full().object_fit(ObjectFit::Cover).with_fallback(|| Icon::new(IconName::Image).size(IconSize::Medium).into_any_element()))
             .into_any_element();
     }
     if let Some(lines) = said.and_then(|tile| tile.preview.lines.as_ref()).filter(|lines| !lines.is_empty()) {

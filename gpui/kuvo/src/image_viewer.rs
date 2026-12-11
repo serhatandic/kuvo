@@ -673,7 +673,7 @@ impl Render for ImageViewer {
                                 .relative()
                                 .w(px(draw_w))
                                 .h(px(draw_h))
-                                .child(img(image.clone()).size_full().object_fit(ObjectFit::Contain)),
+                                .child(kuvo_ui::picture(image.clone(), cx).size_full().object_fit(ObjectFit::Contain)),
                         )
                         .into_any_element()
                 } else {
@@ -717,7 +717,7 @@ impl Render for ImageViewer {
                             div()
                                 .w(px(draw_w))
                                 .h(px(draw_h))
-                                .child(img(image.clone()).size_full().object_fit(ObjectFit::Contain)),
+                                .child(kuvo_ui::picture(image.clone(), cx).size_full().object_fit(ObjectFit::Contain)),
                         )
                         .into_any_element()
                 };
@@ -819,7 +819,7 @@ impl Render for ImageViewer {
                     let selected = index == active;
                     let thumb_el: AnyElement = match &entry.read {
                         Read::Shown { thumb, .. } => {
-                            img(thumb.clone()).size_full().rounded(radius::SMALL - px(2.)).object_fit(ObjectFit::Cover).into_any_element()
+                            kuvo_ui::picture(thumb.clone(), cx).size_full().rounded(radius::SMALL - px(2.)).object_fit(ObjectFit::Cover).into_any_element()
                         }
                         _ => div()
                             .size_full()
