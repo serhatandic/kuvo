@@ -9,7 +9,10 @@
 //! Two forms of the same row:
 //! - [`Notice::inline`]: one line where it belongs (under a message, in an account row, under a
 //!   turn, over the composer); its line wraps when it's long rather than hiding the box's words.
-//! - [`Notice::listed`]: title over its line, a row in a popover (the title bar's notifications).
+//! - [`Notice::listed`]: title over its line, a row in a popover (the title bar's notifications):
+//!   never more than those two lines, each cut with "…", when it happened ([`Notice::at`]) at its
+//!   line's end, never cut; what it's about ([`Notice::leading`], at [`listed_mark_size`]) beside
+//!   both lines.
 //! - [`Notice::callout`]: the inline row standing on its own on a page, over or under what it's
 //!   about rather than in a row of it, in a card's frame (no tint: the icon still says how
 //!   serious). A problem with a page as a whole, or what a flow ran into. What it's about can
@@ -84,7 +87,14 @@ pub struct Notice {
     action: Option<(SharedString, Handler, bool)>,
     trailing: Option<AnyElement>,
     below: Vec<AnyElement>,
+    at: Option<SharedString>,
     form: Form,
+}
+
+/// How big what a listed row is about is drawn ([`Notice::leading`], a coding agent's mark): as
+/// tall as its two lines, beside both.
+pub fn listed_mark_size() -> gpui::Pixels {
+    TypeSize::Small.line_height() + px(1.) + TypeSize::Caption.line_height()
 }
 
 impl Notice {
@@ -115,7 +125,14 @@ impl Notice {
     }
 
     fn new(id: SharedString, tone: Tone, title: SharedString, form: Form) -> Self {
-        Self { id, tone, icon: None, leading: None, title, detail: None, action: None, trailing: None, below: Vec::new(), form }
+        Self { id, tone, icon: None, leading: None, title, detail: None, action: None, trailing: None, below: Vec::new(), at: None, form }
+    }
+
+    /// When it happened, in the box's words ("2m ago"), at its line's end (a listed row): never
+    /// cut, the line before it is.
+    pub fn at(mut self, at: Option<impl Into<SharedString>>) -> Self {
+        self.at = at.map(Into::into);
+        self
     }
 
     /// Another icon than its tone's (a clock for a limit, a computer for one that's off).
@@ -172,16 +189,22 @@ impl RenderOnce for Notice {
         let id = self.id.clone();
         let icon_selector = SharedString::from(format!("{id}-icon"));
         let action_selector = SharedString::from(format!("{id}-action"));
+        let listed = self.form == Form::Listed;
+        let two_lines = self.detail.is_some() || self.at.is_some();
+        let slot = if listed { listed_mark_size() } else { px(16.) };
+        // (A listed row's icon box is the mark's slot for every row, so each starts in one place.)
+        let slot_h = if listed && !two_lines { TypeSize::Small.line_height() } else { slot };
         let icon = match self.leading {
-            Some(leading) => div().debug_selector(move || icon_selector.to_string()).flex_none().size(px(16.)).flex().items_center().justify_center().child(leading),
+            Some(leading) => div().debug_selector(move || icon_selector.to_string()).flex_none().w(slot).h(slot_h).flex().items_center().justify_center().child(leading),
             None => div()
                 .debug_selector(move || icon_selector.to_string())
                 .flex_none()
-                .size(px(16.))
+                .w(slot)
+                .h(slot_h)
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Icon::new(self.icon.unwrap_or_else(|| self.tone.icon())).size(IconSize::Nav).color(tone)),
+                .child(Icon::new(self.icon.unwrap_or_else(|| self.tone.icon())).size(if listed { IconSize::Large } else { IconSize::Nav }).color(tone)),
         };
         let action: Option<AnyElement> = match (self.action, self.trailing) {
             (_, Some(trailing)) => Some(div().flex_none().child(trailing).into_any_element()),
@@ -196,6 +219,7 @@ impl RenderOnce for Notice {
         };
         let title = div().text_ui(TypeSize::Small).medium().text_color(c.text).child(self.title);
         let root = self.id.clone();
+        let root_at = self.id.clone();
         let form = self.form;
         match form {
             Form::Inline | Form::Callout => div()
@@ -243,9 +267,9 @@ impl RenderOnce for Notice {
                 .flex()
                 .items_start()
                 .gap(space::S2)
-                // The icon on its title's line, in one width for every row (an agent's mark too),
-                // so the words of each row start where the heading's do.
-                .child(div().flex_none().w(px(16.)).h(TypeSize::Small.line_height()).flex().items_center().justify_center().child(icon))
+                // What it's about beside both its lines, in one width for every row, so the words of
+                // each row start in one place.
+                .child(div().flex_none().w(slot).h(slot_h).flex().items_center().justify_center().child(icon))
                 .child(
                     div()
                         .flex_1()
@@ -254,7 +278,22 @@ impl RenderOnce for Notice {
                         .flex_col()
                         .gap(px(1.))
                         .child(title.truncate())
-                        .children(self.detail.map(|detail| div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(detail)))
+                        // Its one line, cut with "…" before when it happened, which never is.
+                        .when(two_lines, |d| {
+                            let has_detail = self.detail.is_some();
+                            let at_selector = format!("{root_at}-at");
+                            d.child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex()
+                                    .gap(px(4.))
+                                    .text_ui(TypeSize::Caption)
+                                    .text_color(c.text_muted)
+                                    .children(self.detail.map(|detail| div().min_w_0().flex_shrink_1().truncate().child(detail)))
+                                    .children(self.at.map(|at| div().debug_selector(move || at_selector).flex_none().child(if has_detail { SharedString::from(format!("· {at}")) } else { at }))),
+                            )
+                        })
                         .children(self.below),
                 )
                 .children(action.map(|action| div().flex_none().self_center().child(action)))
