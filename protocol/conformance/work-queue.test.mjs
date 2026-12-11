@@ -899,11 +899,19 @@ test("the main numbers a computer's older items once they're sent to it, and eve
     assert.equal(answer.status, 200, answer.text);
     return answer.json.item.number;
   }, "An item is still waiting for its number.", 25000);
+  // Lab's older row is sent asynchronously. Wait for it to be kept on Studio
+  // before reading its detail, then wait for Lab's copied number as well.
+  await until(() => queueRows(ownQueues(studio)).some(row => row.id === first),
+    "The older item did not arrive on the main.", 25000);
   const [mainNumber, firstNumber] = await Promise.all([number(main, mainItem), number(main, first)]);
+  await until(() => queueRows(copyQueues(lab)).some(row => row.id === first && row.number === firstNumber),
+    "Lab did not take the numbered copy of its older item.", 25000);
   assert.equal(await number(member, first), firstNumber, "Lab lists its item from its copy, with the main's number");
   await until(() => existsSync(path.join(lab.home, "run", "work-queue", "moved.json")), "Lab did not set its own queue aside.");
   const made = await add(member, "lab-one", "Made on Lab");
   const madeNumber = await number(main, made);
+  await until(() => queueRows(copyQueues(lab)).some(row => row.id === made && row.number === madeNumber),
+    "Lab did not take the numbered copy of its new item.", 25000);
   assert.equal(await number(member, made), madeNumber);
   assert.equal(new Set([mainNumber, firstNumber, madeNumber]).size, 3);
   const high = leases.leaseFor(setup.json.setup).high;
