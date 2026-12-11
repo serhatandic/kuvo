@@ -1,6 +1,7 @@
 //! Claude Code's tools as the app knows them: the engine's name for each kind, with its input as
 //! the app reads it.
 
+use kuvo_store::skills::strip_claude_skill_plugin;
 use serde_json::{Map, Value};
 
 /// The app's name and input for a call to Claude Code's `name` with `input`.
@@ -85,7 +86,7 @@ pub(super) fn kuvo_tool(name: &str, input: &Value) -> (String, Value) {
                 .find(|value| !value.is_null())
             {
                 // (One of Kuvo's, from its plugin: by the name Marketplace shows.)
-                let skill = match skill.as_str().and_then(|name| name.strip_prefix("kuvo-code:")) {
+                let skill = match skill.as_str().and_then(strip_claude_skill_plugin) {
                     Some(name) => Value::String(name.to_owned()),
                     None => skill.clone(),
                 };
@@ -124,6 +125,10 @@ mod tests {
 
     #[test]
     fn a_kuvo_skill_is_used_by_the_name_marketplace_shows() {
+        assert_eq!(
+            kuvo_tool("Skill", &json!({"skill":"kuvo:ux-copy"})),
+            ("skill".into(), json!({"name":"ux-copy"}))
+        );
         assert_eq!(
             kuvo_tool("Skill", &json!({"skill":"kuvo-code:ux-copy"})),
             ("skill".into(), json!({"name":"ux-copy"}))

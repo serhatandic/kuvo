@@ -146,14 +146,19 @@ async fn a_start_names_its_skills_as_its_agent_knows_them_and_refuses_one_not_he
     super::create(&engine, &start("claude-code", json!(["ux-copy"]))).await.ok().expect("started on Claude Code");
     assert_eq!(
         agents.told.lock().unwrap().last().unwrap(),
-        "Words for this error\n\nUse this skill for this task: kuvo-code:ux-copy."
+        "Words for this error\n\nUse this skill for this task: kuvo:ux-copy."
     );
     // (Named as a lead on Claude Code lists them, for a session on Codex.)
-    super::create(&engine, &start("codex-cli", json!(["kuvo-code:ux-copy", "design-critique"]))).await.ok().expect("started on Codex");
-    assert_eq!(
-        agents.told.lock().unwrap().last().unwrap(),
-        "Words for this error\n\nUse these skills for this task: ux-copy, design-critique."
-    );
+    for name in ["kuvo:ux-copy", "kuvo-code:ux-copy"] {
+        super::create(&engine, &start("codex-cli", json!([name, "design-critique"])))
+            .await
+            .ok()
+            .expect("started on Codex");
+        assert_eq!(
+            agents.told.lock().unwrap().last().unwrap(),
+            "Words for this error\n\nUse these skills for this task: ux-copy, design-critique."
+        );
+    }
 
     let refused = |result: Result<Value, Refusal>| async move {
         let reply = result.err().expect("refused").reply();

@@ -447,7 +447,7 @@ impl Flavour for Grok {
     }
 
     fn skills(&self, set: &crate::skills::SkillSet) -> io::Result<(Option<PathBuf>, String)> {
-        let plugin = set.plugin_sync(&self.home)?;
+        let plugin = set.grok_plugin(&self.home)?;
         let key = plugin
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned())

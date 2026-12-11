@@ -36,7 +36,7 @@ instructions, the same for each: the user added these skills for work like this,
 that fits without being asked. Their names and descriptions are in the agent's own list.
 `start_session` takes `skills` (names): each must be one of this computer's (on the computer the
 session starts on), or the start is refused with the list of what is there; the task then names
-them as the new session's agent knows them (`kuvo-code:<name>` for Claude Code, the plain name
+them as the new session's agent knows them (`kuvo:<name>` for Claude Code, the plain name
 for the others). A skill an agent loads is a step in its conversation: Claude Code's and
 OpenCode's skill tools, and a read of a delivered `SKILL.md` for Grok, Cursor and Antigravity.
 Codex reads a skill with a command, so it shows as that command.
