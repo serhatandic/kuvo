@@ -3,6 +3,8 @@
     "object": {
       "id": "string",
       "at": "number",
+      "atWords?": "string",
+      "atShort?": "string",
       "computer": "string",
       "session?": "string",
       "open?": "string",

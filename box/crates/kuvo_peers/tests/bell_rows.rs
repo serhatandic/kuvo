@@ -72,3 +72,83 @@ async fn what_a_device_hides_is_left_out_of_its_bell_and_its_counts_but_updates_
     // (Its notices stay whole: this device still decides its own system notifications.)
     assert_eq!(frame["notices"].as_array().unwrap().len(), 4);
 }
+
+/// Each row says when it came, in the words every list says times in, and the bell offers Update
+/// All for the updates that can be started, naming their computers. Clear All takes away what's
+/// finished or only news: an ask stays until it's answered, an update still at work until it ends.
+#[tokio::test]
+async fn clear_all_keeps_the_asks_and_the_updates_still_at_work_and_update_all_offers_the_rest() {
+    let now: i64 = 1_800_000_000_000;
+    let (minute, hour) = (60_000, 3_600_000);
+    let home = tempfile::tempdir().unwrap();
+    let agents = home.path().join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    let update = |program: &str, name: &str, kind: &str, (version, from): (&str, &str), at: i64, progress: Option<&str>| {
+        let mut notice = json!({ "id": format!("{program}-{kind}-{version}"), "program": program, "name": name, "kind": kind,
+            "version": version, "from": from, "at": at, "provider": format!("{program}-cli"), "updates": true });
+        if let Some(state) = progress {
+            notice["progress"] = json!({ "state": state });
+        }
+        notice
+    };
+    std::fs::write(agents.join("update-notices.json"), json!({
+        "versions": { "codex": "0.174.0", "claude": "2.1.336", "opencode": "2.4.2", "grok": "1.0.106" },
+        "notices": [
+            update("claude", "Claude Code", "available", ("2.1.340", "2.1.336"), now - 3 * hour, None),
+            update("opencode", "OpenCode", "available", ("2.5.0", "2.4.2"), now - 13 * minute, None),
+            update("codex", "Codex", "available", ("0.175.0", "0.174.0"), now - 2 * minute, Some("updating")),
+            update("grok", "Grok", "updated", ("1.0.106", "1.0.104"), now - minute, Some("updated")),
+        ],
+    }).to_string()).unwrap();
+    let news = json!([
+        { "id": "ntc_ask", "at": now - 2000, "notice": { "category": "question", "title": "Fixer asks", "body": "Which one?", "data": { "session": "ses_fixer", "request": "q_1" } } },
+        { "id": "ntc_usage", "at": now - 1000, "notice": { "category": "usage", "title": "Codex is at 90%", "body": "Resets at 08:00." } },
+    ]);
+    let told = home.path().join("run/notices/told.json");
+    std::fs::create_dir_all(told.parent().unwrap()).unwrap();
+    std::fs::write(&told, news.to_string()).unwrap();
+    let roster = Roster { here: Some([42; 32]), name: "Office".into(), main: None, members: vec![] };
+    let peers = ResidentPeers::start(home.path(), roster, None, None, Arc::new(move || now)).await.unwrap();
+    let frame = |peers: &ResidentPeers| serde_json::to_value(peers.reader().view().merged_notices(now)).unwrap();
+    let titled = |frame: &Value| -> Vec<(String, String)> {
+        frame["bell"].as_array().unwrap().iter().map(|row| (row["title"].as_str().unwrap().to_owned(), row["atWords"].as_str().unwrap_or("").to_owned())).collect()
+    };
+
+    let before = frame(&peers);
+    let pairs = |rows: &[(&str, &str)]| rows.iter().map(|(title, at)| (title.to_string(), at.to_string())).collect::<Vec<_>>();
+    assert_eq!(titled(&before), pairs(&[
+        ("Codex is at 90%", "just now"),
+        ("Fixer asks", "just now"),
+        ("Grok updated to 1.0.106", "1m ago"),
+        ("Codex 0.175.0 is available", "2m ago"),
+        ("OpenCode 2.5.0 is available", "13m ago"),
+        ("Claude Code 2.1.340 is available", "3h ago"),
+    ]), "{before}");
+    assert_eq!(before["bell"][3]["atShort"], "2m");
+    // (The usage warning, the finished update and the two that can be started.)
+    assert_eq!(before["clearable"], 4, "{before}");
+    let ids = |frame: &Value, titles: &[&str]| -> Vec<Value> {
+        titles.iter().map(|title| frame["bell"].as_array().unwrap().iter().find(|row| row["title"] == *title).unwrap()["id"].clone()).collect()
+    };
+    assert_eq!(before["updateAll"], json!({
+        "title": "2 updates available", "detail": "On Office", "button": "Update All",
+        "ids": ids(&before, &["OpenCode 2.5.0 is available", "Claude Code 2.1.340 is available"]),
+    }));
+
+    let mut registry = kuvo_server::Registry::new();
+    peers.register_bell(&mut registry);
+    let dispatcher = registry.build(kuvo_server::LineTiming::default());
+    let reply = dispatcher.dispatch(kuvo_server::DispatchRequest {
+        method: http::Method::POST,
+        path: "kuvo/setup/notices/clear".into(),
+        headers: http::HeaderMap::new(),
+        body: "{}".into(),
+        caller: kuvo_server::Caller::Local(kuvo_server::Transport::Http { origin: kuvo_server::LocalOrigin::App, internal: false }),
+    }, tokio_util::sync::CancellationToken::new()).await;
+    assert_eq!(reply.status, http::StatusCode::OK);
+
+    let after = frame(&peers);
+    assert_eq!(titled(&after), pairs(&[("Fixer asks", "just now"), ("Codex 0.175.0 is available", "2m ago")]), "{after}");
+    assert_eq!(after["clearable"], 0);
+    assert!(after.get("updateAll").is_none_or(Value::is_null), "{after}");
+}

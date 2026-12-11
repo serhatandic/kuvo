@@ -143,7 +143,8 @@ pub fn register(
         None,
         None,
         None,
-        None,
+        // (Its rows' times said again as they change: "2m ago", then "3m ago".)
+        Some(crate::notices::bell_words_change),
     );
     follow::<get_kuvo_notices_events::Spec>(
         registry,
