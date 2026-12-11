@@ -20,7 +20,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let Some(Shape::Compound(Compound::Object(fields))) = route.answers.get_mut(&200) else {
         return Err("The merged notices answer is no longer an object".into());
     };
-    for name in ["bellCount", "unseenCount"] {
+    // `clearable`: how many rows Clear All takes away (an ask, and an update still at work, stay).
+    for name in ["bellCount", "unseenCount", "clearable"] {
         fields.0.to_mut().push(shape::Field {
             name: name.into(),
             optional: true,
@@ -34,6 +35,13 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         name: "bell".into(),
         optional: true,
         shape: serde_json::from_str(include_str!("bell-rows-shape.json"))?,
+    });
+    // Update All, where two or more updates can be started: its row's words, its button's, and
+    // the rows it starts, each as if its own Update were clicked.
+    fields.0.to_mut().push(shape::Field {
+        name: "updateAll".into(),
+        optional: true,
+        shape: serde_json::from_str(r#"{ "object": { "title": "string", "detail": "string", "button": "string", "ids": { "list": "string" } } }"#)?,
     });
     Ok(())
 }

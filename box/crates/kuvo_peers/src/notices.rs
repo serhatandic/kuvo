@@ -148,6 +148,7 @@ type Merged = GetKuvoSetupNoticesEventsStatus200NoticesItem;
 pub type BellRow = GetKuvoSetupNoticesEventsStatus200BellItem;
 type BellAction = GetKuvoSetupNoticesEventsStatus200BellItemAction;
 type BellProgress = GetKuvoSetupNoticesEventsStatus200BellItemProgress;
+type UpdateAll = GetKuvoSetupNoticesEventsStatus200UpdateAll;
 
 /// The kinds of bell news a device has set to show nowhere (`hide=needsYou,finished,bots`, by the
 /// names of its Notifications settings): the bell it's served, and its counts, leave them out.
@@ -181,8 +182,10 @@ fn data<'a>(entry: &'a Merged, key: &str) -> Option<&'a str> {
 /// seen, and its one button or progress, all in the box's words. An agent's update names its
 /// computer first on its second line, where a long title can't cut it off; the rest name what
 /// they're about after their title.
-fn bell_row(entry: &Merged) -> BellRow {
+fn bell_row(entry: &Merged, now: Millis) -> BellRow {
     let notice = &entry.notice;
+    // (When it came, in the words every list says times in.)
+    let age = entry.at.as_f64().and_then(|at| kuvo_protocol::display_words::age(at, now as f64));
     let update = notice.category == "update";
     let computer_named = update.then(|| data(entry, "computerName").or(notice.subtitle.as_deref().filter(|name| !name.is_empty()))).flatten();
     let title = notice.title.clone().filter(|title| !title.is_empty()).unwrap_or_else(|| "Kuvo".into());
@@ -239,6 +242,8 @@ fn bell_row(entry: &Merged) -> BellRow {
     BellRow {
         id: entry.id.clone(),
         at: entry.at.clone(),
+        at_words: age.as_ref().map(|age| age.words.clone()),
+        at_short: age.map(|age| age.short),
         computer: entry.computer.id.clone(),
         // (A group chat's ask opens the group, where it's answered, not its bot's conversation.)
         session: data(entry, "session").filter(|_| !data(entry, "open").is_some_and(|open| open.starts_with("group:"))).map(str::to_owned),
@@ -442,6 +447,53 @@ fn request_notice(category: &str, data: Option<&BTreeMap<String, String>>) -> bo
             && data.get("requestSession").or_else(|| data.get("session")).is_some_and(|id| !id.is_empty()))
 }
 
+/// Whether Clear All takes it away: an ask stays until it's answered, and an agent's update still
+/// at work until it ends; the rest is finished or only news.
+fn clears(entry: &Merged) -> bool {
+    !request_notice(&entry.notice.category, entry.notice.data.as_ref())
+        && !(entry.notice.category == "update" && data(entry, "updateState") == Some("updating"))
+}
+
+/// "On mini-local", "On mini-local and lokum", "On mini-local, lokum and This Mac".
+fn on_computers(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => format!("On {one}"),
+        [rest @ .., last] => format!("On {} and {last}", rest.join(", ")),
+    }
+}
+
+/// Update All, where two or more of the bell's rows offer Update (not one that couldn't, nor one
+/// whose computer is away, which offer Try Again): the rows it starts, and the computers they're on.
+fn update_all(rows: &[BellRow]) -> Option<UpdateAll> {
+    let offered: Vec<&BellRow> = rows.iter()
+        .filter(|row| row.action.as_ref().is_some_and(|action| action.id == "update" && action.primary == Some(true)))
+        .collect();
+    if offered.len() < 2 {
+        return None;
+    }
+    let mut computers: Vec<&str> = Vec::new();
+    for name in offered.iter().filter_map(|row| row.computer_name.as_deref()) {
+        if !computers.contains(&name) {
+            computers.push(name);
+        }
+    }
+    Some(UpdateAll {
+        title: format!("{} updates available", offered.len()),
+        detail: on_computers(&computers),
+        button: "Update All".into(),
+        ids: offered.iter().map(|row| row.id.clone()).collect(),
+    })
+}
+
+/// When the bell's time words change next (at once where a frame's are behind).
+pub(crate) fn bell_words_change(frame: &get_kuvo_setup_notices_events::Status200, now: Millis) -> Option<Millis> {
+    frame.bell.iter().flatten().filter_map(|row| {
+        let age = kuvo_protocol::display_words::age(row.at.as_f64()?, now as f64)?;
+        if row.at_short.as_deref() != Some(age.short.as_str()) { Some(now) } else { age.changes_at }
+    }).min()
+}
+
 fn recent(entry: &Notice, now: Millis) -> bool {
     if pending_update(entry) || request_notice(&entry.notice.category, entry.notice.data.as_ref()) {
         return true;
@@ -490,6 +542,7 @@ impl View {
     }
 
     pub(crate) fn marked(&self, action: Action, now: Millis) -> Marks {
+        let clear = matches!(action, Action::Clear);
         let (mark, ids) = match action {
             Action::Seen(ids) => (Mark::Seen, Some(ids.into_iter().collect::<BTreeSet<_>>())),
             Action::Dismiss(ids) => (Mark::Dismissed, Some(ids.into_iter().collect())),
@@ -504,7 +557,7 @@ impl View {
             .filter(|entry| in_bell(entry))
         {
             let request = request_notice(&entry.notice.category, entry.notice.data.as_ref());
-            if request && mark == Mark::Dismissed {
+            if (request && mark == Mark::Dismissed) || (clear && !clears(entry)) {
                 continue;
             }
             if ids.as_ref().is_none_or(|ids| ids.contains(&entry.id)) {
@@ -586,14 +639,17 @@ impl View {
                 .then(a.id.cmp(&b.id))
         });
         // The bell's own rows, newest first; its counts are of those.
-        let bell: Vec<BellRow> = notices
+        let listed: Vec<&Merged> = notices
             .iter()
             .rev()
             .filter(|entry| in_bell(entry) && !hidden.hides(&entry.notice.category))
-            .map(bell_row)
             .collect();
+        let clearable = listed.iter().filter(|entry| clears(entry)).count();
+        let bell: Vec<BellRow> = listed.into_iter().map(|entry| bell_row(entry, now)).collect();
         let unseen_count = bell.iter().filter(|row| !row.seen).count();
         get_kuvo_setup_notices_events::Status200 {
+            update_all: update_all(&bell),
+            clearable: Some(Number::from(clearable)),
             bell_count: Some(Number::from(bell.len())),
             unseen_count: Some(Number::from(unseen_count)),
             bell: Some(bell),
@@ -654,7 +710,7 @@ mod bell_tests {
             (&[("action", "update"), ("updateState", "failed"), ("updateError", "Office can’t be reached.")], "", ("Office can’t be reached.", Some(("Try Again", false)), None)),
         ];
         for (data, body, (detail, action, progress)) in cases {
-            let row = bell_row(&update(data, body));
+            let row = bell_row(&update(data, body), 1);
             assert_eq!(drawn(&row), (detail.to_owned(), action.map(|(title, primary)| (title.to_owned(), primary)), progress.map(str::to_owned)), "{data:?}");
             assert_eq!(row.title, "Codex 2.0 is available", "its computer is on its second line, not after its title");
             assert_eq!(row.computer_name.as_deref(), Some("Office"));
@@ -665,6 +721,6 @@ mod bell_tests {
             "id": "ntc_2", "at": 1, "computer": {"id": "key_office", "name": "Office"}, "away": false,
             "notice": {"category": "update", "title": "Grok 1.1 is available", "data": {}},
         })).unwrap();
-        assert_eq!(bell_row(&older).action.map(|action| action.id), Some("open".to_owned()));
+        assert_eq!(bell_row(&older, 1).action.map(|action| action.id), Some("open".to_owned()));
     }
 }

@@ -195,7 +195,7 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
         Act::Open => {
             let (id, notifier) = (id.clone(), notifier.clone());
             let open = Button::new(SharedString::from(format!("notice-open-{id}")), button("Open")).on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.open_in_kuvo(&id, cx)));
-            (notice.detail(), Some(open.into_any_element()))
+            (notice.line(), Some(open.into_any_element()))
         }
         Act::Update(Updating::Offered | Updating::Failed(_)) => {
             let (id, notifier) = (id.clone(), notifier.clone());
@@ -210,7 +210,7 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
                 _ => Button::new(SharedString::from(format!("notice-update-{id}")), "Update").primary(),
             };
             let update = button.on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.update_in_kuvo(&id, cx)));
-            (notice.detail(), Some(update.into_any_element()))
+            (notice.line(), Some(update.into_any_element()))
         }
         Act::Update(Updating::Started) => {
             let selector = format!("notice-updating-{id}");
@@ -223,7 +223,7 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
                 .text_color(c.text_muted)
                 .child(spinner(SharedString::from(format!("notice-updating-spinner-{id}")), IconSize::Nav, c.text_muted))
                 .child(words.and_then(|words| words.progress.clone().or_else(|| words.busy.clone())).unwrap_or_else(|| "Updating…".into()));
-            (notice.detail(), Some(busy.into_any_element()))
+            (notice.line(), Some(busy.into_any_element()))
         }
         Act::Update(Updating::Done(_) | Updating::Current(_)) => {
             let selector = format!("notice-updated-{id}");
@@ -241,9 +241,9 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
                 .text_color(c.text_muted)
                 .child(Icon::new(IconName::Check).size(IconSize::Nav).color(c.success))
                 .child(said);
-            (notice.detail(), Some(done.into_any_element()))
+            (notice.line(), Some(done.into_any_element()))
         }
-        Act::Nothing => (notice.detail(), None),
+        Act::Nothing => (notice.line(), None),
     };
     let mut row = kuvo_ui::Notice::listed(SharedString::from(format!("notice-{id}")), kuvo_ui::Tone::Info, notice.title.clone()).detail(detail);
     if let Some(leading) = leading {
@@ -280,12 +280,21 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
     let card = open.then(|| {
         let mut rows = crate::moves::MovesView::listed(&moves, cx);
         if let Some(notifier) = &notifier {
+            // Update All, where the box offers it, over the rows it starts: in its words.
+            if let Some(all) = notifier.read(cx).update_all() {
+                let notifier = notifier.clone();
+                let button = div().debug_selector(|| "notifications-update-all".into()).child(
+                    Button::new("notifications-update-all", all.button.clone()).primary().on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.update_all_in_kuvo(cx))),
+                );
+                rows.push(kuvo_ui::Notice::listed("notice-update-all", kuvo_ui::Tone::Info, all.title.clone()).icon(IconName::ArrowDown).detail(all.detail.clone()).trailing(button).into_any_element());
+            }
             rows.extend(notifier.read(cx).in_kuvo().iter().map(|notice| bell_row(notice, notifier, cx)));
         }
         // (The bell's rows as the box counts them, with what moved.)
         let count = moves.read(cx).notice_count() + notifier.as_ref().map_or(0, |notifier| notifier.read(cx).bell_count());
-        // Clear All, where the box keeps the bell: every computer's notices go, on all of them.
-        let clear = notifier.as_ref().filter(|notifier| notifier.read(cx).keeps() && !notifier.read(cx).in_kuvo().is_empty()).map(|notifier| {
+        // Clear All, where the box keeps the bell: every computer's notices go, on all of them, but
+        // for what the box keeps (an ask, an update still at work); none while that's all there is.
+        let clear = notifier.as_ref().filter(|notifier| notifier.read(cx).keeps() && notifier.read(cx).clearable()).map(|notifier| {
             let notifier = notifier.clone();
             div().debug_selector(|| "notifications-clear-all".into()).child(
                 Button::new("notifications-clear-all", "Clear All").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.clear_all(cx))),
