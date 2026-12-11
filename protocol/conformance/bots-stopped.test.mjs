@@ -41,6 +41,9 @@ test("a bot shows it stopped only where its own conversation did, never while it
     const atWork = state => state === "working" || state === "thinking";
     const seen = async () => assert.equal((await ask("POST", `kuvo/bots/${bot.id}/seen`, {})).status, 200);
     await harness.idles(own, 1, "It never greeted you.");
+    await until(async () => !atWork((await now())?.state), "The greeting never finished.");
+    await seen();
+    await becomes(now => now.state === "idle", "Seen greeting left the bot done");
 
     // A session it started, kept for it (`bot`), stops on an error: its row says so, the bot doesn't.
     const work = "ses_scoutWork";
@@ -52,8 +55,13 @@ test("a bot shows it stopped only where its own conversation did, never while it
     harness.script("Break the build", [...said("Trying."), result(["$UUID"], "error_during_execution", { errors: ["Something broke."] })]);
     await harness.prompt(work, "Break the build");
     await harness.idles(work, 1);
-    await until(async () => (await facts(work))?.blocked === "error", async () => `Its row never said it stopped: ${await told()}`, 30000, 100);
-    const unread = await becomes(now => now.state === "done", "A session it started that failed made it stopped, not done");
+    const failed = await until(async () => {
+      const row = await facts(work);
+      return row?.blocked === "error" && row;
+    }, async () => `Its row never said it stopped: ${await told()}`, 30000, 100);
+    // A failed child turn is not news for its bot (04eff74da4). Its own row
+    // must still show it stopped, without making the bot stopped or done.
+    const unread = await becomes(now => now.state === "idle" && now.finished >= failed.updated, "A failed child made the bot stopped or done");
     assert.equal(unread.blocked, undefined, JSON.stringify(unread));
     await seen();
     await becomes(now => now.state === "idle", "Seen, it stayed");
