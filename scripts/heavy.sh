@@ -65,7 +65,7 @@
 #   scripts/heavy.sh --holds <kind>   whether this runs inside such a job already (exit 0), for
 #                                     a script that takes its turn itself
 #
-#   KUVO_HEAVY_PRIORITY=high  go before the normal jobs waiting in line (normal, the default)
+#   KUVO_HEAVY_PRIORITY=high  release builds only, before normal jobs waiting in line
 #   KUVO_HEAVY_WAIT=0   don't wait: say what it would wait for (a job running, or one in line before
 #                       it with a slot free), and exit 75, without waiting for a job (for the
 #                       queue's guard, two seconds at most)
@@ -482,7 +482,8 @@ QUEUE="$DIR/kuvo-code-heavy-$kind-$(id -u).queue"
 # a live claim on it. The free slots go to the
 # jobs in line in order, each to the first that may take it; a job that may take either takes slot
 # 1, or slot 2 when both are free and one that may take only slot 1 waits behind it. Prints "slot
-# <n>" when one is this job's (its claim written, its entry gone), else "wait <entry>", or, told not
+# <n>" when one is this job's (its claim written, its entry gone), else "wait <entry>" (with the
+# count ahead and oldest ticket age on joining), or, told not
 # to wait, "busy" (no slot it may take is free) or "ahead" (one is, for a job in line before it).
 # shellcheck disable=SC2016 # (its own script: it expands its own arguments)
 TURN='
@@ -591,6 +592,7 @@ for n in 1 2; do
     free=$free$n
 done
 case "$slots:$free" in 2:?* | 1:*1*) open=1 ;; *) open= ;; esac
+occupied=$((slots - ${#free}))
 singles=0
 for entry in [01]-*; do
     if [ -f "$entry" ] && [ "${entry##*-}" = 1 ]; then singles=$((singles + 1)); fi
@@ -624,6 +626,23 @@ if [ -n "$mine" ]; then
 elif [ "$waits" = 0 ]; then
     rm -f "$ticket" "identity-$ticket"
     if [ -n "$open" ]; then echo ahead; else echo busy; fi
+elif [ "$4" = new ]; then
+    # Snapshot once under the guard, in the same priority and FIFO order as assignment.
+    # Count occupied slots before assignment so a free slot promised to an earlier
+    # ticket does not count twice. Ticket birth times survive heartbeat writes.
+    ahead=$occupied
+    oldest=
+    for entry in [01]-*; do
+        [ "$entry" != "$ticket" ] || break
+        [ -f "$entry" ] || continue
+        ahead=$((ahead + 1))
+        at=$(stat -f %B "$entry" 2>/dev/null) || at=$(stat -c %W "$entry" 2>/dev/null || echo 0)
+        number "$at"
+        if [ "$num" -gt 0 ] && [ "$num" -le "$now" ] && { [ -z "$oldest" ] || [ "$num" -lt "$oldest" ]; }; then
+            oldest=$num
+        fi
+    done
+    echo "wait $ticket $ahead ${oldest:+$((now - oldest))}"
 else
     echo "wait $ticket"
 fi
@@ -833,7 +852,6 @@ else
     trap 'rm -f "$QUEUE/$ticket" "$QUEUE/identity-$ticket"; exit 129' HUP
     trap 'rm -f "$QUEUE/$ticket" "$QUEUE/identity-$ticket"; exit 130' INT
     trap 'rm -f "$QUEUE/$ticket" "$QUEUE/identity-$ticket"; exit 143' TERM
-    said=
     failed=0
     while :; do
         mkdir -p "$QUEUE" 2>/dev/null || true
@@ -858,7 +876,18 @@ else
                 fi
                 KUVO_HEAVY_HOLDING="$slot:$$" exec lockf -k "$slot" /bin/sh "$0" "$kind" "$@"
                 ;;
-            "wait "*) ticket=${turn#wait } ;;
+            "wait "*)
+                if [ "$ticket" = new ]; then
+                    read -r _ ticket ahead age <<EOF
+$turn
+EOF
+                    case "$kind" in
+                        rust-box) reason="the box compile slot" ;;
+                        *) reason="another $kind job to finish" ;;
+                    esac
+                    echo "Waiting for $reason. $ahead ahead${age:+, longest wait $(ago "$age")}. This command will start automatically. No need to check." >&2
+                fi
+                ;;
             busy)
                 [ "$SLOTS" = 2 ] && cannot_wait "Another $kind job is running in each of its two slots."
                 cannot_wait "Another $kind job is running."
@@ -872,8 +901,6 @@ else
                 ;;
         esac
         [ "$turn" = "" ] || failed=0
-        [ -n "$said" ] || echo "Waiting for another $kind job to finish…" >&2
-        said=1
         # Now and then, whether a slot it may take is held by a job whose command doesn't run.
         looks=$((${looks:-0} + 1))
         [ $((looks % 30)) != 1 ] || stuck_say

@@ -198,7 +198,7 @@ class HeavyTests(unittest.TestCase):
         out, _ = second.communicate(timeout=30)
         self.assertEqual((second.returncode, out), (7, "ran\n"))
 
-    def queued(self, kind, command, cwd=None, **env):
+    def queued(self, kind, command, cwd=None, expected_wait=None, **env):
         """A job that waits in line: started, once it says it waits. Stopped with its session at the
         end of the test if it's still there."""
         job = subprocess.Popen([HEAVY, kind, *command], cwd=cwd, env=dict(self.env, **env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -209,17 +209,48 @@ class HeavyTests(unittest.TestCase):
             job.stdout.close()
             job.stderr.close()
         self.addCleanup(stop)
-        self.said_waiting(job, kind)
+        self.said_waiting(job, kind, expected_wait)
         return job
 
-    def said_waiting(self, job, kind):
+    def said_waiting(self, job, kind, expected_wait=None):
         self.assertTrue(select.select([job.stderr], [], [], 30)[0], "it said nothing")
-        self.assertIn(f"Waiting for another {kind} job", job.stderr.readline())
+        self.assertRegex(job.stderr.readline(), expected_wait or f"Waiting for another {kind} job")
 
     def queue(self, kind="mac"):
         folder = os.path.join(self.locks, f"kuvo-code-heavy-{kind}-{os.getuid()}.queue")
         os.makedirs(folder, exist_ok=True)
         return folder
+
+    def test_box_compile_wait_is_announced_once_in_ticket_order(self):
+        holder = Held([HEAVY, "rust-box"], self.env)
+        order = Path(self.locks) / "order"
+
+        def join(name, ahead, priority="normal"):
+            script = 'echo "$1" >> "$2"'
+            age = r", longest wait \d+s" if ahead > 1 else ""
+            return self.queued("rust-box", ["sh", "-c", script, "sh", name, str(order)],
+                               KUVO_HEAVY_PRIORITY=priority,
+                               expected_wait=rf"^Waiting for the box compile slot\. {ahead} ahead{age}\. "
+                                             r"This command will start automatically\. No need to check\.$")
+
+        try:
+            first = join("first", 1)
+            cancelled = join("cancelled", 2)
+            cancelled.terminate()
+            self.assertEqual(cancelled.wait(timeout=10), 143)
+            release = join("release", 1, "high")
+            last = join("last", 3)
+            self.assertFalse(order.exists())
+        finally:
+            holder.let_go()
+        for job in (release, first, last):
+            self.assertEqual(job.wait(timeout=15), 0)
+            self.assertEqual(job.stderr.read(), "")
+        self.assertEqual(order.read_text().splitlines(), ["release", "first", "last"])
+        queue = Path(self.queue("rust-box"))
+        self.assertEqual(list(queue.glob("[01]-*")) + list(queue.glob("*claim-*")) +
+                         list(queue.glob("identity-*")), [])
+        self.assertEqual(self.run_heavy("rust-box", "true"), (0, ""))
 
     def test_rust_jobs_from_two_worktrees_keep_their_turn_even_after_a_slow_poll(self):
         root = Path(self.locks)
@@ -451,7 +482,8 @@ class HeavyTests(unittest.TestCase):
         # Each says its slot and runs until both have: only together do both finish.
         meet = f'echo "$KUVO_HEAVY_SLOT" >> "{seen}"; n=0; while [ "$(wc -l < "{seen}")" -lt 2 ]; do n=$((n + 1)); [ $n -lt 300 ] || exit 3; sleep 0.05; done'
         try:
-            jobs = [self.queued("box", ["/bin/sh", "-c", meet]) for _ in range(2)]
+            jobs = [self.queued("box", ["/bin/sh", "-c", meet], expected_wait=rf"\. {ahead} ahead\b")
+                    for ahead in (2, 3)]
         finally:
             two.let_go()
             one.let_go()
