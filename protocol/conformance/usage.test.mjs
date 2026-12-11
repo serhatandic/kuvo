@@ -105,7 +105,7 @@ async function noticeFixture(t) {
   const setting=async value=>{
     const response=await request(listener,'PUT',route,value);assert.equal(response.status,200,response.text);
   };
-  return {read,sample,reset,setting,codex};
+  return {read,sample,reset,setting,codex,id};
 }
 test('a crossing of ten percent remaining is told only once in its current window (Rust correction)',async t=>{
   const {sample,reset}=await noticeFixture(t);
@@ -118,15 +118,30 @@ test('a crossing of ten percent remaining is told only once in its current windo
 });
 test('ordinary turn readings stay live without rewriting the cache, while new warnings are durable immediately',async t=>{
   const fs=await import('node:fs');
-  const {sample,codex}=await noticeFixture(t);
-  await sample(89);
-  const file=path.join(codex.home,'agents','usage','accepted-limits.json');
-  const first=fs.readFileSync(file);
-  assert.equal((await sample(90)).rows.find(r=>r.provider==='codex-cli').rings.short.used,0.90);
-  assert.deepEqual(fs.readFileSync(file),first,'Ordinary live turns do not rewrite the retained cache within 30 seconds');
-  const crossing=await sample(91);const fact=crossing.notices.find(n=>n.milestone==='underTenPercent');assert.ok(fact);
-  const saved=JSON.parse(fs.readFileSync(file,'utf8'));
-  assert.ok(Object.values(saved.entries).some(entry=>entry.notices?.some(n=>n.id===fact.id)));
+  const {read,reset,codex,id}=await noticeFixture(t);
+  // Completed turns now have an independent maker read (325ec30242), which
+  // legitimately persists its facts. Test the cadence of live samples in a single turn.
+  const event=used=>['account/rateLimits/updated',{rateLimits:{primary:{usedPercent:used,windowDurationMins:300,resetsAt:reset}}}];
+  codex.script('live readings',[event(89),{until:'live-90'},event(90),{until:'live-91'},event(91),{until:'live-finished'}]);
+  await codex.prompt(id,'live readings');
+  const sampled=used=>until(async()=>{
+    const data=(await read()).data;
+    return data.rows.find(r=>r.provider==='codex-cli')?.rings.short?.used===used/100&&data;
+  },'The in-flight turn did not publish its quota sample');
+  try{
+    await sampled(89);
+    const file=path.join(codex.home,'agents','usage','accepted-limits.json');
+    const first=fs.readFileSync(file);
+    codex.go('live-90');
+    await sampled(90);
+    assert.deepEqual(fs.readFileSync(file),first,'Ordinary live turn samples do not rewrite the retained cache within 30 seconds');
+    codex.go('live-91');
+    const crossing=await sampled(91);
+    const fact=crossing.notices.find(n=>n.milestone==='underTenPercent');assert.ok(fact);
+    const saved=JSON.parse(fs.readFileSync(file,'utf8'));
+    assert.ok(Object.values(saved.entries).some(entry=>entry.notices?.some(n=>n.id===fact.id)));
+  }finally{codex.go('live-90');codex.go('live-91');codex.go('live-finished');}
+  await codex.idles(id,1);
 });
 test('usage warnings arrive through the existing in-app notice history (Rust correction)',async t=>{
   const {sample,read}=await noticeFixture(t);
@@ -2729,7 +2744,7 @@ async function engineQuotaFixture(t,name,respond,credentials) {
     const reply=respond(req);
     const send=()=>{res.writeHead(reply.status??200,{'Content-Type':'application/json',...reply.headers});
     res.end(JSON.stringify(reply.body??{}));};
-    if(reply.delay)setTimeout(send,reply.delay);else send();
+    if(reply.wait)reply.wait.then(send);else if(reply.delay)setTimeout(send,reply.delay);else send();
   });
   await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));
   t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
@@ -2968,9 +2983,10 @@ test('a mixed provider refresh succeeds, and a wholly failed refresh retains its
 });
 
 test('a slow maker keeps the previous ring while refresh is pending and publishes completion on the existing feed',async t=>{
-  let slow=false;
-  const {refresh,call,listener}=await engineQuotaFixture(t,'SlowRefresh',()=>({
-    delay:slow?3000:0,
+  let slow=false, release;
+  const waiting=new Promise(resolve=>{release=resolve;});
+  const {refresh,call,listener,seen}=await engineQuotaFixture(t,'SlowRefresh',()=>({
+    wait:slow?waiting:undefined,
     body:{data:{limits:[{type:'TOKENS_LIMIT',unit:3,number:5,percentage:slow?40:12,nextResetTime:Date.now()+7200000}]}}
   }),[engineSign('zai-coding-plan',{type:'api',key:'fixture-zai'})]);
   const first=await refresh();
@@ -2980,11 +2996,16 @@ test('a slow maker keeps the previous ring while refresh is pending and publishe
   const line=await openLine(listener,'',base+'/events',{},15000);
   try{
     assert.equal(line.status,200);
+    // Opening the feed may start its own passive round independently of the
+    // manual one. Let that settle before holding the next maker response.
+    await until(async()=>seen.length>=2&&!(await call('GET',base)).json.data.refreshPending,'The feed did not finish its independent passive read');
+    assert.equal((await call('GET',base)).json.data.accounts[0].windows[0].used,.12);
     slow=true;
     const pending=await call('POST',base+'/refresh',{});
     assert.equal(pending.status,200,pending.text);
     assert.equal(pending.json.data.refreshPending,true);
     assert.equal(pending.json.data.accounts[0].windows[0].used,0.12);
+    release();
     let completed;
     for await(const frame of line.frames()){
       if(!frame.changed)continue;
@@ -2994,7 +3015,7 @@ test('a slow maker keeps the previous ring while refresh is pending and publishe
     assert.ok(completed,'The limits feed did not announce the completed reading');
     assert.equal(completed.refreshFailed,false);
     assert.ok(completed.refreshCompletedAt>=first.refreshCompletedAt);
-  }finally{line.close();}
+  }finally{release();line.close();}
 });
 
 test('the shared Grok corpus counts completed model turns once and keeps append-only history through restart',async t=>{
@@ -3986,8 +4007,8 @@ test('a Claude turn that hears a newer quota while refresh waits keeps its newer
   await until(()=>claude.heard().some(r=>r.request?.subtype==='get_usage'),'The maker did not start its read');
   const joined=await request(listener,'POST',base+'/refresh',{});assert.equal(joined.status,200,joined.text);
   const read=async()=>{const r=await request(listener,'GET',base);assert.equal(r.status,200,r.text);return r.json.data;};
-  claude.script('newer turn',[{type:'rate_limit_event',rate_limit_info:{status:'allowed',rateLimitType:'five_hour',utilization:.51,resetsAt:reset}},result(['$UUID'])]);
-  await claude.prompt(id,'newer turn');await claude.idles(id);
+  claude.script('newer turn',[{type:'rate_limit_event',rate_limit_info:{status:'allowed',rateLimitType:'five_hour',utilization:.51,resetsAt:reset}},{until:'newer-turn-ends'},result(['$UUID'])]);
+  await claude.prompt(id,'newer turn');
   const account=d=>d.accounts.find(a=>a.provider==='claude-code');
   const before=await until(async()=>{const d=await read();return d.refreshPending&&account(d)?.windows?.some(w=>w.used===.51)&&account(d);},'The turn reading did not arrive during the held refresh');
   const {openLine}=await import('./adapter.mjs');const line=await openLine(listener,'',base+'/events',{},15000);t.after(()=>line.close());
@@ -4004,6 +4025,14 @@ test('a Claude turn that hears a newer quota while refresh waits keeps its newer
   assert.equal(windows.find(w=>w.id==='seven_day').used,.2);
   const row=settled.rows.find(r=>r.provider==='claude-code');assert.equal(row.rings.short.used,.51);assert.equal(row.rings.long.used,.2);
   assert.equal(claude.heard().filter(r=>r.request?.subtype==='get_usage').length,1,'An overlapping refresh must not launch another read');
+  // The completed turn has its own fresh read now (325ec30242), unlike the
+  // earlier in-flight request. It must be allowed to update the accepted window.
+  write(file,JSON.stringify({subscription_type:'max',rate_limits_available:true,rate_limits:{five_hour:{utilization:52,resets_at:iso},seven_day:{utilization:20,resets_at:iso}}}));
+  claude.go('newer-turn-ends');
+  await claude.idles(id);
+  const next=await until(async()=>{const d=await read();return !d.refreshPending&&account(d)?.windows.find(w=>w.id==='five_hour')?.used===.52&&d;},'The post-turn maker reading did not arrive');
+  assert.equal(next.rows.find(r=>r.provider==='claude-code').rings.short.used,.52);
+  assert.equal(claude.heard().filter(r=>r.request?.subtype==='get_usage').length,2);
 });
 
 test('Claude’s default account uses the Terminal sign-in when there is no config folder override',async t=>{
@@ -5152,7 +5181,7 @@ test('A cold yearly Insights read and a price change do not hold the resident’
   const finished=await call('GET',base+'?period=365&zone=UTC');assert.equal(finished.json.data.totals.processed,65852);
 });
 
-for(const viewFrom of ['current','old','manual-old','remote'])test(viewFrom==='current'?'two Codex holders rejudge saved old windows and refresh stale readings while the rail is open':viewFrom==='old'?'opening the rail on the older Codex holder refreshes the accepted week':viewFrom==='manual-old'?'manual refresh on the older Codex holder refreshes the accepted week':'opening the rail refreshes a stale Codex reading from another computer',{timeout:120000},async t=>{
+for(const viewFrom of ['current','old','manual-old','remote'])test(viewFrom==='current'?'two Codex holders rejudge saved old windows and manually refresh stale readings while the rail is open':viewFrom==='old'?'opening the rail on the older Codex holder keeps the accepted week until a manual refresh':viewFrom==='manual-old'?'manual refresh on the older Codex holder refreshes the accepted week':'a manual refresh on the open rail refreshes a stale Codex reading from another computer',{timeout:120000},async t=>{
   const localHolder=viewFrom!=='remote';
   const {standInCodex}=await import('./codex.mjs');
   const {isolatedEnv,releasedStart,openLine}=await import('./adapter.mjs');
@@ -5184,10 +5213,27 @@ for(const viewFrom of ['current','old','manual-old','remote'])test(viewFrom==='c
     await t.test('the five-hour observation is more than five hours old',()=>assert.equal(row.rings.short,undefined));
     await t.test('the newer week wins over the stale earlier week',()=>{assert.equal(row.rings.long.used,.41);assert.equal(row.card.asOf[0].at,now-19*hour);assert.equal(row.usage.updatedAt,now-19*hour);});
   }
-  // The rail's demand must refresh an already-known stale account, even while Codex is idle.
-  if(viewFrom==='manual-old'){assert.equal((await main('POST',base+'/refresh',{})).status,200);}
-  else {const line=await openLine(viewFrom==='old'?mainListener:listener,'','kuvo/agents/api/kuvo/limits/events',{},30000);t.after(()=>line.close());}
-  await until(async()=>{const row=await read(other);return row?.windows.some(w=>w.id==='secondary'&&w.used===.41&&w.read>=now)&&row;},'The open rail did not refresh an idle stale Codex account',20000,100);
+  // Passive focus/rail demand must not start an idle Codex (325ec30242).
+  // A manual refresh can, including from a computer that doesn't hold the sign-in.
+  const action=viewFrom==='old'||viewFrom==='manual-old'?main:other;
+  if(viewFrom!=='manual-old'){
+    const line=await openLine(viewFrom==='old'?mainListener:listener,'',base+'/events',{},30000);t.after(()=>line.close());
+    assert.equal(line.status,200);
+    const attention=await action('POST',base+'/attention',{});
+    assert.equal(attention.status,200,attention.text);
+    await until(async()=>!(await action('GET',base)).json.data.refreshPending,'Passive demand did not settle');
+    const unchanged=await read(other);
+    assert.equal(unchanged.rings.long.used,.41);
+    assert.equal(unchanged.card.asOf[0].at,now-19*hour);
+    for(const holder of localHolder?[studio,lab]:[studio]){
+      const heard=path.join(holder.env.KUVO_CODEX_ROOT,'codex-heard.jsonl');
+      const records=fs.existsSync(heard)?fs.readFileSync(heard,'utf8').trim().split('\n').filter(Boolean).map(JSON.parse):[];
+      assert.equal(records.filter(record=>record.argv?.[0]==='app-server').length,0,'Passive rail demand started Codex');
+    }
+  }
+  const refreshed=await action('POST',base+'/refresh',{});
+  assert.equal(refreshed.status,200,refreshed.text);
+  await until(async()=>{const row=await read(other);return row?.windows.some(w=>w.id==='secondary'&&w.used===.41&&w.read>=now)&&row;},'The manual refresh did not read the idle stale Codex account',20000,100);
   await until(async()=>{const row=await read(main);return row?.windows.some(w=>w.id==='secondary'&&w.used===.41&&w.read>=now);},'Fresh Codex reading did not reach the other computer',20000,100);
 });
 
