@@ -71,6 +71,18 @@ impl Roster {
 }
 
 impl Entry {
+    pub(crate) async fn known_window(&self, id: &str) -> Option<u64> {
+        self.model_cache
+            .lock()
+            .await
+            .last
+            .as_ref()?
+            .models
+            .iter()
+            .find(|model| model.id == id || model.aliases.iter().any(|alias| alias == id))?
+            .context
+    }
+
     /// Whether its last list is every model it runs (one missing from it is gone).
     pub(crate) async fn lists_every_model(&self) -> bool {
         self.model_cache

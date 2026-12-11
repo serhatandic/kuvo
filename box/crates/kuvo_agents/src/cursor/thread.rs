@@ -804,7 +804,12 @@ impl Actor {
         }
         state.insert("cursorAgent".into(), json!(agent_id));
         if state != self.state {
-            if let Err(error) = sink.save_state(state.clone()).await {
+            let saved = if !resumed {
+                sink.save_fresh_state(state.clone()).await
+            } else {
+                sink.save_state(state.clone()).await
+            };
+            if let Err(error) = saved {
                 self.stop_worker().await;
                 return Err(error);
             }

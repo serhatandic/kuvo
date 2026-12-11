@@ -1,0 +1,322 @@
+// Real transcript, slot cursors and prompt assembly. No agent or account needed.
+use super::*;
+use crate::session::Prompt;
+
+const ID: &str = "ses_continuity";
+
+async fn conversation(home: &Path) -> SessionStore {
+    let store = SessionStore::new(home.to_owned());
+    store
+        .create(
+            json!({
+                "id":ID, "location":{"directory":home},
+                "model":{"providerID":"codex-cli","id":"test"},
+                "time":{"created":1,"updated":1}
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        )
+        .await
+        .unwrap();
+    store.write_messages(ID,vec![
+        json!({"type":"user","id":"goal","text":"Ship the migration."}),
+        json!({"type":"assistant","id":"reply","model":{"providerID":"codex-cli","id":"test"},
+            "content":[{"type":"text","text":"Decision: ship on Monday."}],
+            "tokens":{"input":93110},"time":{"completed":1}}),
+        json!({"type":"idle","id":"done","outcome":"succeeded"}),
+    ]).await.unwrap();
+    store
+}
+
+fn changes() -> Vec<Value> {
+    let mut rows = vec![
+        json!({"type":"user","id":"change","text":"Correction: ship on Friday instead of Monday. ".to_owned()+&"Migration details. ".repeat(45)}),
+        json!({"type":"assistant","id":"work","model":{"providerID":"claude-code","id":"opus"},
+            "content":[{"type":"text","text":"Completed staging. Pending: verify db.sql. ".to_owned()+&"Status details. ".repeat(45)}]}),
+    ];
+    rows.extend((0..200).map(|i|json!({"type":"shell","id":format!("cmd{i}"),"command":"ls","output":{"output":"file ".repeat(104)}})));
+    rows.extend([
+        json!({"type":"user","id":"later","text":"Check the log."}),
+        json!({"type":"assistant","id":"last","content":[{"type":"text","text":"Log checked."}]}),
+        json!({"type":"idle","id":"end","outcome":"succeeded"}),
+        json!({"type":"user","id":"now","text":"When do we ship?"}),
+    ]);
+    rows
+}
+
+#[tokio::test]
+async fn continuity_on_first_use_after_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let store = conversation(home.path()).await;
+    store.write_messages(ID, changes()).await.unwrap();
+    drop(store);
+    let store = SessionStore::new(home.path().to_owned());
+    let mut prompt = Prompt {
+        id: "now".into(),
+        text: "When do we ship?".into(),
+        files: vec![],
+        synthetic: false,
+        card_answer: None,
+    };
+    store
+        .handover(ID, "cursor", "now", true, None)
+        .await
+        .unwrap()
+        .apply(&mut prompt);
+    println!("handover bytes including request: {}", prompt.text.len());
+    assert!(prompt.text.contains("ship on Friday instead of Monday"));
+    assert!(prompt.text.contains("Pending: verify db.sql"));
+    assert!(prompt.text.contains("Log checked."));
+    assert_eq!(prompt.text.matches("When do we ship?").count(), 1);
+    assert!(prompt.text.ends_with("User message:\nWhen do we ship?"));
+}
+
+#[tokio::test]
+async fn continuity_short_then_costly_return_and_retry() {
+    let home = tempfile::tempdir().unwrap();
+    let store = conversation(home.path()).await;
+    store
+        .save_imported_state(
+            ID,
+            "codex-cli",
+            json!({"thread":"old"}).as_object().unwrap().clone(),
+        )
+        .await
+        .unwrap();
+    let mut rows = changes();
+    let rest = rows.split_off(2);
+    store.write_messages(ID, rows).await.unwrap();
+    let now = 20 * 86400000;
+    assert!(
+        !store
+            .prefer_fresh(ID, "codex-cli", "next", Some(258400), now)
+            .await
+            .unwrap()
+    );
+    let history = store
+        .handover(ID, "codex-cli", "next", false, None)
+        .await
+        .unwrap()
+        .history
+        .unwrap();
+    assert!(history.contains("ship on Friday"));
+    assert!(!history.contains("Ship the migration."));
+    store.write_messages(ID, rest).await.unwrap();
+    let store = SessionStore::new(home.path().to_owned());
+    assert!(
+        store
+            .prefer_fresh(ID, "codex-cli", "another", Some(258400), now)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .prefer_fresh(ID, "codex-cli", "next", Some(258400), now)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .prefer_fresh(ID, "codex-cli", "now", Some(258400), now)
+            .await
+            .unwrap()
+    );
+    store
+        .save_fresh_state(
+            ID,
+            "codex-cli",
+            json!({"thread":"new"}).as_object().unwrap().clone(),
+        )
+        .await
+        .unwrap();
+    let history = store
+        .handover(ID, "codex-cli", "another", true, None)
+        .await
+        .unwrap()
+        .history
+        .unwrap();
+    assert!(history.contains("Ship the migration."));
+    assert!(history.find("ship on Monday").unwrap() < history.find("ship on Friday").unwrap());
+    assert_eq!(history.matches("ship on Friday").count(), 1);
+    assert!(history.contains("Log checked."));
+    assert!(history.len() < 16000);
+    assert_eq!(
+        super::super::read_row(&home.path().join(ID), "cmd100")
+            .unwrap()
+            .unwrap()["output"]["output"],
+        "file ".repeat(104)
+    );
+}
+
+#[tokio::test]
+async fn continuity_uses_cache_and_window_estimates() {
+    let home = tempfile::tempdir().unwrap();
+    let store = conversation(home.path()).await;
+    store.write_messages(ID,vec![json!({"type":"assistant","id":"warm","model":{"providerID":"codex-cli","id":"test"},
+        "tokens":{"input":3110,"cache":{"read":90000}},"time":{"completed":1}})]).await.unwrap();
+    store
+        .save_imported_state(
+            ID,
+            "codex-cli",
+            json!({"thread":"warm"}).as_object().unwrap().clone(),
+        )
+        .await
+        .unwrap();
+    store.write_messages(ID, changes()).await.unwrap();
+    assert!(
+        !store
+            .prefer_fresh(ID, "codex-cli", "later2", Some(258400), 100)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .prefer_fresh(ID, "codex-cli", "later2", Some(100000), 100)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .prefer_fresh(ID, "codex-cli", "later2", Some(258400), 86400000)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn continuity_rebuilds_after_edits_and_survives_unavailable_summary() {
+    let home = tempfile::tempdir().unwrap();
+    let store = conversation(home.path()).await;
+    store.write_messages(ID, changes()).await.unwrap();
+    let path = home.path().join(ID).join(TRANSCRIPT);
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM continuity_v1", [], |r| r
+                .get::<_, u32>(0))
+                .unwrap(),
+            1
+        );
+        db.execute_batch("CREATE TRIGGER no_summary BEFORE INSERT ON continuity_v1 BEGIN SELECT RAISE(ABORT,'unavailable'); END;").unwrap();
+    }
+    store
+        .write_messages(
+            ID,
+            vec![
+                json!({"type":"user","id":"change","text":"Correction: ship on Saturday."}),
+                json!({"type":"idle","id":"idle2","outcome":"succeeded"}),
+            ],
+        )
+        .await
+        .unwrap();
+    let history = store
+        .handover(ID, "grok-cli", "later2", true, None)
+        .await
+        .unwrap()
+        .history
+        .unwrap();
+    assert!(history.contains("ship on Saturday"));
+    assert!(!history.contains("Friday"));
+    assert!(history.contains("Pending: verify db.sql"));
+}
+
+#[tokio::test]
+async fn continuity_preserves_a_short_gap_and_the_middle_of_a_long_report() {
+    let home = tempfile::tempdir().unwrap();
+    let store = conversation(home.path()).await;
+    let mut old = changes();
+    old.pop();
+    store.write_messages(ID, old).await.unwrap();
+    store
+        .save_imported_state(
+            ID,
+            "codex-cli",
+            json!({"codexThread":"old"}).as_object().unwrap().clone(),
+        )
+        .await
+        .unwrap();
+    let report = format!(
+        "{} Correction: ship on Sunday. {}",
+        "報告 ".repeat(190),
+        "appendix ".repeat(150)
+    );
+    let mut gap = vec![json!({"id":"update","type":"user","text":report})];
+    gap.extend(
+        (0..15).map(
+            |i| json!({"id":format!("check{i}"),"type":"shell","command":format!("check {i}")}),
+        ),
+    );
+    gap.push(json!({"id":"done2","type":"idle","outcome":"succeeded"}));
+    store.write_messages(ID, gap).await.unwrap();
+    let history = store
+        .handover(ID, "codex-cli", "next", false, None)
+        .await
+        .unwrap()
+        .history
+        .unwrap();
+    assert!(history.contains(&report));
+    assert!(!history.contains("Friday"));
+    store.write_messages(ID,vec![
+        json!({"id":"large","type":"assistant","content":[{"type":"text","text":"More logs. ".repeat(500)}]}),
+        json!({"id":"done3","type":"idle","outcome":"succeeded"}),
+        json!({"id":"unsummarized","type":"user","text":"Also check uptime."})
+    ]).await.unwrap();
+    for provider in [
+        "claude-code",
+        "codex-cli",
+        "cursor",
+        "grok-cli",
+        "antigravity",
+        "opencode-agent",
+    ] {
+        let history = store
+            .handover(ID, provider, "new", true, None)
+            .await
+            .unwrap()
+            .history
+            .unwrap();
+        assert!(history.contains("ship on Sunday"), "{provider}");
+        assert_eq!(history.matches("Also check uptime.").count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn continuity_keeps_a_turkish_correction_despite_quoted_english_output() {
+    let mut histories = Vec::new();
+    for quoted in ["approved", "xxxxxxxx"] {
+        let home = tempfile::tempdir().unwrap();
+        let store = conversation(home.path()).await;
+        let correction = "Pazartesi iptal. Cuma günü yayına alacağız.";
+        let report = format!(
+            "{}\n\n{correction}\n\n{}\n> {quoted}",
+            "önce ".repeat(250),
+            "sonra ".repeat(250)
+        );
+        let mut rows = vec![json!({"id":"change","type":"user","text":report})];
+        // Tool steps quote status text. Their wording must never give them
+        // priority over user changes or the preceding conversational answer.
+        rows.extend((0..24).map(|i| json!({
+            "type":"assistant","id":format!("step{i}"),"content":[
+                {"type":"text","text":format!("> {quoted} {i}: {}", "log ".repeat(200))},
+                {"type":"tool","name":"shell","state":{"status":"completed","input":{"command":"ls"}}}
+            ]
+        })));
+        rows.push(json!({"type":"idle","id":"end","outcome":"succeeded"}));
+        store.write_messages(ID, rows).await.unwrap();
+        drop(store);
+        let store = SessionStore::new(home.path().to_owned());
+        let history = store
+            .handover(ID, "cursor", "next", true, None)
+            .await
+            .unwrap()
+            .history
+            .unwrap();
+        println!("multilingual history bytes: {}", history.len());
+        assert_eq!(history.matches(correction).count(), 1);
+        assert!(history.find("ship on Monday").unwrap() < history.find(correction).unwrap());
+        assert!(history.len() < 16000);
+        histories.push(history.replace(quoted, "xxxxxxxx"));
+    }
+    assert_eq!(histories[0], histories[1], "quoted words changed retention");
+}

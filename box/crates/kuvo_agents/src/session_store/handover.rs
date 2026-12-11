@@ -1,5 +1,8 @@
 //! The part of a conversation not yet seen by the agent taking the next turn.
 
+pub(super) mod summary;
+mod switch;
+
 use super::{SessionStore, TRANSCRIPT, read_agent, read_header, slots};
 use crate::{accounts::Provider, roster::Roster, session::TurnResult};
 use kuvo_store::{files, sqlite};
@@ -11,6 +14,7 @@ enum Role {
     User,
     Added,
     Agent,
+    ToolStep,
     Command,
     File,
     Stopped,
@@ -22,7 +26,7 @@ impl Role {
         match self {
             Self::User => "You",
             Self::Added => "You, while it worked",
-            Self::Agent => "Agent",
+            Self::Agent | Self::ToolStep => "Agent",
             Self::Command => "Command",
             Self::File => "File change",
             Self::Stopped => "Stopped",
@@ -136,11 +140,18 @@ fn items(rows: &[Value], partway: bool, names: &Names) -> Vec<Item> {
                         });
                         (name.as_str(), model.map_or(id, |model| model.name.as_str()))
                     });
+                // A report accompanying tool calls has a separate allowance
+                // from conversational replies, even if it quotes their text.
+                let role = if list(&row["content"]).any(|part| part["type"] == "tool") {
+                    Role::ToolStep
+                } else {
+                    Role::Agent
+                };
                 let mut words = Vec::new();
                 let flush = |words: &mut Vec<&str>, out: &mut Vec<Item>| {
                     if !words.is_empty() {
                         out.push(Item(
-                            Role::Agent,
+                            role,
                             format!("({name}, {model})\n{}", words.join("\n\n")),
                         ));
                         words.clear();
@@ -248,7 +259,7 @@ fn select(items: &[Item]) -> (Vec<String>, usize) {
     let rendered = items.iter().map(Item::render).collect::<Vec<_>>();
     let priority = [
         items.iter().rposition(|item| item.0 == Role::User),
-        items.iter().rposition(|item| item.0 == Role::Agent),
+        items.iter().rposition(|item| matches!(item.0, Role::Agent | Role::ToolStep)),
         items.iter().position(|item| item.0 == Role::User),
     ];
     for i in priority.into_iter().flatten().chain((0..items.len()).rev()) {
@@ -271,7 +282,9 @@ fn handover(before: &[Value], partway: &[Value], names: &Names) -> Option<String
     let history = items(before, false, names);
     let started = items(partway, true, names);
     let mut parts = Vec::new();
-    if !history.is_empty() {
+    if history.iter().map(|item| item.1.len() + 12).sum::<usize>() > 16_000 {
+        parts.extend(summary::from_items(&history));
+    } else if !history.is_empty() {
         parts.push(if history.iter().all(|item| item.0 == Role::Shell) {
             "Since your last reply, the user ran these commands themselves; what they printed is below, for context (it isn't a new request):"
         } else {
@@ -373,7 +386,7 @@ impl SessionStore {
         let provider = Provider::slot(provider);
         let prompt = prompt.to_owned();
         let session = id.to_owned();
-        let Some((rows, at, has_prompt)) = self
+        let Some((rows, at, has_prompt, prefix)) = self
             .mutate_existing_with(id, move |folder| {
                 let header = read_header(folder, &session)?.ok_or(io::ErrorKind::NotFound)?;
                 let mut agent = read_agent(folder)?;
@@ -415,7 +428,13 @@ impl SessionStore {
                         }
                     }
                 }
-                let rows = after(folder, seen.as_deref())?
+                let prefix = if steers.is_empty() {
+                    summary::prefix(folder, seen.as_deref(), &prompt)
+                } else {
+                    None
+                };
+                let start = prefix.as_ref().map(|(id, _)| id.as_str()).or(seen.as_deref());
+                let rows = after(folder, start)?
                     .into_iter()
                     .filter(|row| !steers.contains(&row["id"]))
                     .collect::<Vec<_>>();
@@ -431,7 +450,7 @@ impl SessionStore {
                 } else {
                     false
                 };
-                Ok((rows, at, has_prompt))
+                Ok((rows, at, has_prompt, prefix))
             })
             .await?
         else {
@@ -444,7 +463,11 @@ impl SessionStore {
         };
         let names = names(&rows, roster).await;
         Ok(crate::session::Handover {
-            history: handover(before, rest, &names),
+            history: match (prefix, handover(before, rest, &names)) {
+                (Some((_, summary)), Some(recent)) => Some(format!("{summary}\n\n{recent}")),
+                (Some((_, summary)), None) => Some(summary),
+                (None, recent) => recent,
+            },
             has_prompt,
             ..Default::default()
         })
@@ -492,7 +515,7 @@ impl SessionStore {
             let header = read_header(folder, &session)?.ok_or(io::ErrorKind::NotFound)?;
             let mut agent = read_agent(folder)?;
             let slot = slots(folder, &header, &mut agent)?
-                .entry(provider)
+                .entry(provider.clone())
                 .or_insert_with(|| json!({"state":{}}));
             let Some(slot) = slot.as_object_mut() else {
                 return Ok(());
@@ -554,6 +577,12 @@ impl SessionStore {
             };
             let seen = seen.filter(|_| !untold);
             if let Some(seen) = &seen {
+                if let Some(model) = header.fields.get("contextModel")
+                    && model["providerID"].as_str().is_some_and(|id| Provider::slot(id) == provider)
+                    && let Some(context) = header.fields.get("context")
+                {
+                    slot.insert("lastContext".into(), json!({"at":seen, "model":model["id"], "context":context}));
+                }
                 slot.insert("seen".into(), json!(seen));
                 slot.remove("seenSteers");
             }
@@ -566,3 +595,6 @@ impl SessionStore {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod continuity_tests;
