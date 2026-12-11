@@ -1,5 +1,6 @@
 //! One accepted reading drives both notice transitions and the menu. Rejected observations
 //! never affect either, including the pace trail.
+use super::limits::Provider;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,6 +40,20 @@ pub struct Window {
     pub source: Source,
 }
 impl Window {
+    /// A weekly-only Codex plan can put the week in the first slot.
+    /// Match the native reader even for cached log records and older peers.
+    pub(super) fn canonicalize_codex_slot(&mut self) {
+        let slot = match self.minutes {
+            Some(300) => "primary",
+            Some(10080) => "secondary",
+            _ => return,
+        };
+        if matches!(self.id.as_str(), "primary" | "secondary") {
+            self.id = slot.into();
+        } else if let Some((prefix, "primary" | "secondary")) = self.id.rsplit_once('.') {
+            self.id = format!("{prefix}.{slot}");
+        }
+    }
     fn valid(&self) -> bool {
         !self.id.is_empty() && self.used.is_finite()
     }
@@ -297,6 +312,52 @@ impl Trail {
         trail.notice_pace = Some(trail.pace);
         Some(trail)
     }
+    /// Before first use Codex can give zero with a provisional reset one
+    /// full period away. The first use starts the actual window later.
+    /// This cannot be an early refill: no allowance was spent in the old
+    /// reading. Keep the usual checks for backwards or implausible resets.
+    fn codex_starts_window(&self, next: &Window, now: u64) -> bool {
+        let old = &self.current;
+        old.used == 0.
+            && next.read > old.read
+            && next.usable_at(now)
+            && next.limit_key() == old.limit_key()
+            && old.resets_at.zip(next.resets_at).is_some_and(|(before, after)| {
+                after > before
+                    && next.age_deadline().is_some_and(|end| after <= end.saturating_add(JITTER))
+            })
+    }
+
+    pub(super) fn observe_for(
+        &mut self,
+        provider: &Provider,
+        next: Window,
+        toggles: Option<&BTreeSet<Milestone>>,
+        now: u64,
+    ) -> Option<Vec<Milestone>> {
+        match provider {
+            Provider::Claude => self.observe_claude(next, toggles),
+            Provider::Codex if self.codex_starts_window(&next, now) => {
+                *self = Self::new(next)?;
+                if toggles.is_none() {
+                    self.hide_notice();
+                }
+                Some(vec![])
+            }
+            _ => self.observe_visible(next, toggles),
+        }
+    }
+
+    pub(super) fn merge_for(&mut self, provider: &Provider, candidate: &Self, now: u64) {
+        match provider {
+            Provider::Claude => self.merge_claude_accepted(candidate, now),
+            Provider::Codex if self.codex_starts_window(&candidate.current, now) => {
+                *self = candidate.clone();
+            }
+            _ => self.merge_accepted(candidate, now),
+        }
+    }
+
     // A reset never goes backwards. Small forward jitter is treated as belonging to
     // the same window. A large jump requires a drop and either the expected boundary
     // passing or a second consistent reading of an early refill.
