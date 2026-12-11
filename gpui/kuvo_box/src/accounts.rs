@@ -496,53 +496,15 @@ fn account_return_key(side: Side, account: &str, attempt: &str) -> String {
 }
 
 impl BoxClient {
-    /// One side's accounts on a box from before the catalog.
-    fn side_accounts(&self, side: Side) -> Result<Vec<AccountEntry>> {
-        let listed_here: Data<Vec<Value>> = self.get(&format!("{}/integration", side.api()))?;
-        let integrations: Vec<Integration> = listed_here.data.into_iter().filter_map(|value| serde_json::from_value(value).ok()).collect();
-        #[derive(Deserialize)]
-        struct Entry {
-            id: String,
-            #[serde(flatten)]
-            facts: AccountFacts,
-            /// Whether Accounts lists it, as the box decides (whatever `kind` it names).
-            #[serde(default)]
-            listed: bool,
-        }
-        #[derive(Deserialize)]
-        struct Answer {
-            #[serde(default, deserialize_with = "readable")]
-            accounts: Vec<Entry>,
-        }
-        let route = match side {
-            Side::Engine => "kuvo/sign-in/accounts",
-            Side::Agents => "kuvo/sign-in/accounts?agents=1",
-        };
-        let ways = self.get::<Answer>(route)?.accounts;
-        // Those the box says Accounts lists (`listed`), each as the box says it.
-        Ok(integrations
-            .into_iter()
-            .filter_map(|integration| {
-                let facts = ways.iter().find(|entry| entry.id == integration.id).filter(|entry| entry.listed)?.facts.clone();
-                Some(facts.entry(side, integration))
-            })
-            .collect())
-    }
-
     /// Every account on this box: the coding agents' (where their bridge runs) and the engine's.
     pub fn sign_in_accounts(&self) -> Result<Accounts> {
         self.accounts_scope(false)
     }
 
     /// Accounts' rows, as the box lists them for the page (`layout=rows`): the coding agents',
-    /// each one's accounts right under it, in `agents`; those that are no agent's in `engine`. A
-    /// box from before them lists OpenCode's providers in `engine`, each with its own Sign In
-    /// (until every box answers `layout=rows`).
+    /// each one's accounts right under it, in `agents`; those that are no agent's in `engine`.
     pub fn account_rows(&self) -> Result<Accounts> {
-        if self.has_feature(ACCOUNT_CATALOG)? {
-            return Ok(self.get::<Catalog>("kuvo/accounts/catalog?layout=rows")?.accounts());
-        }
-        self.accounts_scope(false)
+        Ok(self.get::<Catalog>("kuvo/accounts/catalog?layout=rows")?.accounts())
     }
 
     /// Coding agent update progress doesn't need OpenCode's provider list.
@@ -551,25 +513,8 @@ impl BoxClient {
     }
 
     fn accounts_scope(&self, agents_only: bool) -> Result<Accounts> {
-        if self.has_feature(ACCOUNT_CATALOG)? {
-            let route = if agents_only { "kuvo/accounts/catalog?agents=1" } else { "kuvo/accounts/catalog" };
-            let mut accounts = Accounts::from(self.get::<Catalog>(route)?);
-            // An older box may ignore the query. Keep only the requested side.
-            if agents_only {
-                accounts.engine.clear();
-                accounts.engine_down = None;
-            }
-            return Ok(accounts);
-        }
-        // Either side not running (503) leaves its accounts out, saying why; the other's stay.
-        let side = |side: Side| match self.side_accounts(side) {
-            Ok(accounts) => Ok((accounts, None)),
-            Err(Error::Refused(refusal)) if refusal.status == 503 => Ok((Vec::new(), Some(refusal))),
-            Err(error) => Err(error),
-        };
-        let (engine, engine_down) = if agents_only { (Vec::new(), None) } else { side(Side::Engine)? };
-        let (agents, agents_down) = side(Side::Agents)?;
-        Ok(Accounts { agents, engine, agents_down, engine_down })
+        let route = if agents_only { "kuvo/accounts/catalog?agents=1" } else { "kuvo/accounts/catalog" };
+        Ok(Accounts::from(self.get::<Catalog>(route)?))
     }
 
     /// An account's ways in, as the box offers them now.
@@ -634,9 +579,7 @@ impl BoxClient {
         if !self.here() && kuvo_protocol::sign_in_return::loopback(code).is_some() {
             return self.return_sign_in_address(side, account, attempt, code);
         }
-        let result = self.sign_in_action(side, account, "complete", json!({ "attempt": attempt, "code": code }), |_| {
-            Request::post(format!("{}/integration/{}/connect/oauth/{}/complete", side.api(), segment(account), segment(attempt)), json!({ "code": code }))
-        });
+        let result = self.sign_in_action(side, account, "complete", json!({ "attempt": attempt, "code": code }));
         if result.is_ok() { self.close_sign_in_return(&account_return_key(side, account, attempt)); }
         result
     }
@@ -655,13 +598,7 @@ impl BoxClient {
     /// Gives a sign-in up.
     pub fn cancel_sign_in(&self, side: Side, account: &str, attempt: &str) -> Result<()> {
         self.stop_sign_in_return(&account_return_key(side, account, attempt));
-        self.sign_in_action(side, account, "cancel", json!({ "attempt": attempt }), |_| {
-            if account == "github-work-queue" {
-                sign_in_client(Request::delete(format!("api/integration/{}/connect/oauth/{}", segment(account), segment(attempt))))
-            } else {
-                Request::delete(format!("{}/integration/{}/connect/oauth/{}", side.api(), segment(account), segment(attempt)))
-            }
-        })
+        self.sign_in_action(side, account, "cancel", json!({ "attempt": attempt }))
     }
 
     /// Signs in with a key, and what its form asked. The key goes to the engine and nowhere else.
@@ -670,9 +607,7 @@ impl BoxClient {
         if let Some(answer) = answer.filter(|answer| !answer.is_empty()) {
             body["answer"] = Value::Object(answer.clone());
         }
-        self.sign_in_action(side, account, "addKey", body, |body| {
-            Request::post(format!("{}/integration/{}/connect/key", side.api(), segment(account)), body)
-        })
+        self.sign_in_action(side, account, "addKey", body)
     }
 
     /// Signs in with credentials the computer has already (AWS's, gcloud's).
@@ -681,30 +616,13 @@ impl BoxClient {
         if let Some(answer) = answer.filter(|answer| !answer.is_empty()) {
             body["answer"] = Value::Object(answer.clone());
         }
-        self.sign_in_action(side, account, "external", body, |body| {
-            Request::post(format!("{}/integration/{}/connect/external", side.api(), segment(account)), body)
-        })
+        self.sign_in_action(side, account, "external", body)
     }
 
-    fn sign_in_action(&self, side: Side, account: &str, action: &str, body: Value, legacy: impl FnOnce(Value) -> Request) -> Result<()> {
-        if self.has_feature(SIGN_IN_ACTION)? {
-            let mut action_body = body.clone();
-            action_body["action"] = json!(action);
-            let path = format!("kuvo/sign-in/action?integration={}{}", query_value(account), side.agents_query());
-            let response = self.send(&sign_in_client(Request::post(path, action_body)))?;
-            if response.is_success() {
-                return Ok(());
-            }
-            // The beta.35 router returns 404 {} for unknown routes and a plain 403 for an
-            // unknown route with a percent-encoded account suffix. Either can come from upstream
-            // too, so only retry if a new hello confirms that the box dropped the feature.
-            let missing_route = (response.status == 404 && serde_json::from_slice::<Value>(&response.body).is_ok_and(|body| body == json!({})))
-                || (response.status == 403 && response.body == b"That isn't available over the link.");
-            if !missing_route || !self.connect().is_ok_and(|info| !info.has(SIGN_IN_ACTION)) {
-                return Err(Error::Refused(Refusal::from_answer(response.status, &response.body)));
-            }
-        }
-        self.done(&legacy(body))
+    fn sign_in_action(&self, side: Side, account: &str, action: &str, mut body: Value) -> Result<()> {
+        body["action"] = json!(action);
+        let path = format!("kuvo/sign-in/action?integration={}{}", query_value(account), side.agents_query());
+        self.done(&sign_in_client(Request::post(path, body)))
     }
 
     /// Installs a coding agent's program on this computer, with its maker's installer.
@@ -777,7 +695,6 @@ mod tests {
         use std::sync::{Arc, Mutex};
 
         struct AccountBox {
-            catalog: bool,
             asked: Arc<Mutex<Vec<String>>>,
         }
         impl Transport for AccountBox {
@@ -786,12 +703,10 @@ mod tests {
                 let value = match request.path.as_str() {
                     "kuvo/info" => {
                         let mut features = crate::gate::REQUIRED.to_vec();
-                        if self.catalog { features.push(ACCOUNT_CATALOG); }
+                        features.push(ACCOUNT_CATALOG);
                         json!({"kind": "machine", "name": "Computer", "features": features})
                     }
                     "kuvo/accounts/catalog?agents=1" => json!({"agents": [], "engine": []}),
-                    "kuvo/agents/api/integration" => json!({"data": []}),
-                    "kuvo/sign-in/accounts?agents=1" => json!({"accounts": []}),
                     route => panic!("Unexpected account poll: {route}"),
                 };
                 Ok(Response { status: 200, content_type: Some("application/json".into()), body: serde_json::to_vec(&value).unwrap() })
@@ -800,17 +715,10 @@ mod tests {
             fn streams(&self) -> bool { false }
             fn describe(&self) -> String { "Computer".into() }
         }
-        for catalog in [true, false] {
-            let asked = Arc::new(Mutex::new(Vec::new()));
-            let client = BoxClient::new(AccountBox { catalog, asked: asked.clone() });
-            client.sign_in_agent_accounts().unwrap();
-            let expected = if catalog {
-                vec!["kuvo/info", "kuvo/accounts/catalog?agents=1"]
-            } else {
-                vec!["kuvo/info", "kuvo/agents/api/integration", "kuvo/sign-in/accounts?agents=1"]
-            };
-            assert_eq!(*asked.lock().unwrap(), expected);
-        }
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let client = BoxClient::new(AccountBox { asked: asked.clone() });
+        client.sign_in_agent_accounts().unwrap();
+        assert_eq!(*asked.lock().unwrap(), ["kuvo/info", "kuvo/accounts/catalog?agents=1"]);
     }
 
     /// The box's ways in, read as `Vectors/sign-in.json` records them: each kind, its words and
