@@ -109,7 +109,7 @@ async function withQueue(run) {
   } finally {
     await box?.stop();
     await relay.close();
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
 
@@ -125,7 +125,7 @@ test("an idle Work Queue parks until a durable edit needs numbering", { timeout:
   const relay = await localRelay();
   const box = startBox({binary, home, relay, mac: true,
     env: {...isolatedEnv(root), KUVO_TEST_TIMER_REPORT: "1"}});
-  t.after(async () => { await box.stop(); await relay.close(); rmSync(root, { recursive: true, force: true }); });
+  t.after(async () => { await box.stop(); await relay.close(); rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
   const record = await box.ready();
   await queueReady((method, route) => request(record, method, route));
   const reports = path.join(home, "run", "timer-fires");
@@ -217,7 +217,7 @@ for (const [name, relative, original, message] of [
     } finally {
       await box?.stop();
       await relay.close();
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 }
@@ -488,7 +488,7 @@ test("a label removal cut short before its items is finished by the next start",
   } finally {
     await box?.stop();
     await relay.close();
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
