@@ -332,8 +332,11 @@ test("an interrupted migration uses the original copy and keeps changes made sin
       { id: own, title: "Edited after the first write", order: 0, status: "backlog" },
       { id: session, title: "Other item", order: 1, status: "backlog" },
     ]);
-    // The original copy is retired once the queue keeps a file for each item, which this start
-    // did, no update being on trial (e6bebef50).
+    // Queue reads can answer before the background item-file migration finishes.
+    // The original copy is retired only once the queue keeps a file for each item,
+    // no update being on trial (e6bebef50).
+    await until(() => itemFilesReady(queue) && !existsSync(path.join(queue, "before-statuses")),
+      "The interrupted migration did not settle back on its item files.", 20000);
     assert.equal(existsSync(path.join(queue, "before-statuses")), false);
   }));
 
