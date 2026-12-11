@@ -7,11 +7,11 @@
 use kuvo_ui::WithScrollbar as _;
 use kuvo_ui::Raised as _;
 use kuvo_ui::anchor::{Placement, Popover};
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement, Styled, Task, Window, canvas, div, prelude::FluentBuilder as _, px, relative,
 };
 use kuvo_box::areas::{Account, BotState, Waiting, Card, CardAction, CardInsight, CardLine, CardResets, CardTone, CardWord, Level, RailItem, UsageSnapshot};
 use kuvo_box::error::Offered;
@@ -230,6 +230,9 @@ pub struct Rings {
     /// An agent's plans' list, scrolled to the selected one as its card opens (`reveal`).
     plans: ScrollHandle,
     reveal: bool,
+    /// The tallest the open card has been drawn: it never grows shorter while it's open (a plan's
+    /// last reset used, a reading that comes back with less), so it never leaves the pointer.
+    tallest: Rc<Cell<Pixels>>,
     /// The account whose card asks before using a reset, the reset being used, and what the box said
     /// where it wasn't.
     confirming: Option<String>,
@@ -271,7 +274,7 @@ pub struct Rings {
 
 impl Rings {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> Rings {
-        let mut rings = Rings { client, live, accounts: None, rail: None, selected: None, plans: ScrollHandle::new(), reveal: false, confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0 };
+        let mut rings = Rings { client, live, accounts: None, rail: None, selected: None, plans: ScrollHandle::new(), reveal: false, tallest: Rc::default(), confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0 };
         if live {
             if rings.client.streams() {
                 let follow = rings.client.follow_usage();
@@ -600,6 +603,7 @@ impl Rings {
     fn forget_selection(&mut self) {
         self.selected = None;
         self.reveal = true;
+        self.tallest.set(px(0.));
     }
 
     /// Opens a ring's card as if the pointer rested on it (shots).
@@ -667,7 +671,7 @@ impl Render for Rings {
         let card = self.card;
         // (Restarting: each card says so, in the box's words, under what was last read.)
         let updating = self.agents.as_ref().filter(|_| restarting).map(|state| state.message.clone());
-        let state = CardState { selected: self.selected.clone(), plans: self.plans.clone(), reveal: std::mem::take(&mut self.reveal), confirming: self.confirming.clone(), resetting: self.resetting.is_some(), said: self.reset_said.clone(), refreshing: self.refreshing.is_some() || self.refresh_held || self.box_reading };
+        let state = CardState { selected: self.selected.clone(), plans: self.plans.clone(), reveal: std::mem::take(&mut self.reveal), tallest: self.tallest.clone(), confirming: self.confirming.clone(), resetting: self.resetting.is_some(), said: self.reset_said.clone(), refreshing: self.refreshing.is_some() || self.refresh_held || self.box_reading };
         let mut rings: Vec<AnyElement> = accounts.iter().take(most).enumerate().map(|(ix, shown)| ring_button(ix, shown, now, card == Some(ix), updating.clone(), &state, cx)).collect();
         // Past the rail's room: "+N", opening the rest beside it, laid out as the rail lays them
         // out; each opens its card as a rail ring does.
@@ -947,6 +951,23 @@ fn card_beside(shown: &Shown, now: f64, updating: Option<String>, state: &CardSt
         // A box before cards: what this app drew of its windows then.
         _ => card_frame(account_card(account, now, updating, cx), cx),
     };
+    // (Never shorter than it's been while open: measured as it's drawn, kept until it closes.)
+    let tallest = state.tallest.clone();
+    // (Measured from outside its frame, so its edge is counted too.)
+    let framed = div().relative().child(framed.min_h(state.tallest.get())).child(
+        canvas(
+            move |bounds, _, _| {
+                if bounds.size.height > tallest.get() {
+                    tallest.set(bounds.size.height);
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full(),
+    );
     let key = account_key(account);
     let content = div()
         .id(SharedString::from(format!("ring-card-{key}")))
@@ -1038,6 +1059,8 @@ struct CardState {
     /// The plans' list's scroll, and whether to bring the selected one into view (just opened).
     plans: ScrollHandle,
     reveal: bool,
+    /// The tallest the open card has been (see [`Rings`]'s).
+    tallest: Rc<Cell<Pixels>>,
     confirming: Option<String>,
     resetting: bool,
     said: Option<(String, String)>,
@@ -1106,7 +1129,7 @@ fn account_rest(account: &Account, card: &Card, now: f64, state: &CardState, act
         // the card's height.)
         let asking = state.confirming.as_deref() == Some(row.as_str());
         let both = vec![resets_footer(row.clone(), resets, now, state, false, cx), resets_footer(row, resets, now, state, true, cx)];
-        div().px(LEDGER_PAD).pt(space::S1_5).pb(space::S1).child(one_place(both, usize::from(asking), sized(LEDGER_WIDTH) - LEDGER_INSET * 2. - LEDGER_PAD * 2.)).into_any_element()
+        div().px(LEDGER_PAD).pt(space::S1_5).pb(space::S1).child(one_place(both, usize::from(asking))).into_any_element()
     });
     note.into_iter().chain(action).chain(resets).collect()
 }
@@ -1114,9 +1137,9 @@ fn account_rest(account: &Account, card: &Card, now: f64, state: &CardState, act
 /// Several things in one place, only `shown` drawn: as tall as the tallest, whichever is shown,
 /// so moving between them never changes the card's height (#5916). The others are laid out, unseen
 /// and untouchable, under it.
-fn one_place(layers: Vec<AnyElement>, shown: usize, width: Pixels) -> gpui::Div {
-    div().flex().items_start().w(width).children(layers.into_iter().enumerate().map(|(ix, layer)| {
-        div().flex_none().w(width).when(ix > 0, |d| d.ml(-width)).when(ix != shown, |d| d.invisible()).child(layer)
+fn one_place(layers: Vec<AnyElement>, shown: usize) -> gpui::Div {
+    div().flex().items_start().w_full().children(layers.into_iter().enumerate().map(|(ix, layer)| {
+        div().flex_none().w_full().when(ix > 0, |d| d.ml(relative(-1.))).when(ix != shown, |d| d.invisible()).child(layer)
     }))
 }
 
@@ -1417,8 +1440,9 @@ fn account_row(account: &Account, card: &Card, line: Option<&str>, selected: boo
     let action = card.action.as_ref().and_then(|action| action_button(&key, action));
     let shown = line.and_then(|line| card.lines.iter().find(|each| each.window == line)).filter(|_| action.is_none());
     let columns: Vec<AnyElement> = shown.map(|line| window_columns(account, line, &prefix, now, cx)).unwrap_or_default();
-    // (Nothing to count yet, or not now: the box's words for why, in the numbers' place.)
-    let note = card.note.clone().filter(|_| shown.is_none() && action.is_none());
+    // (Nothing to count yet, or not now: the box's words for why, in the numbers' place; selected,
+    // its details say them in full.)
+    let note = card.note.clone().filter(|_| !selected && shown.is_none() && action.is_none());
     let tip: Option<String> = (!card.tip.is_empty()).then(|| card.tip.iter().map(|word| written(word, now)).collect());
     let action = action.map(|button| div().w(numbers_width()).flex_none().flex().justify_end().child(button));
     let note_selector = format!("{prefix}-note");
@@ -1543,8 +1567,8 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
     let rows: Vec<AnyElement> = marked.iter().enumerate().map(|(ix, (account, card, line))| account_row(account, card, *line, ix == selected, now, cx)).collect();
     // (Just opened: from the list's top, the selected one in view.)
     if state.reveal {
-        state.plans.set_offset(gpui::point(px(0.), px(0.)));
-        state.plans.scroll_to_item(selected);
+        let past = (selected + 1).saturating_sub(MOST_PLAN_LINES as usize) as f32;
+        state.plans.set_offset(gpui::point(px(0.), -sized(ROW_HEIGHT) * past));
     }
     let details: Vec<AnyElement> = marked.iter().map(|(account, card, _)| plan_details(account, card, now, state, cx)).collect();
     let scroll = format!("ledger-rows-{}", item.key);
@@ -1566,7 +1590,7 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
                 .with_scrollbar_of(&state.plans),
         )
         .child(div().mt(space::S1).child(kuvo_ui::Divider::horizontal().strong()))
-        .child(div().debug_selector(|| "ledger-details".into()).pb(space::S1).child(one_place(details, selected, sized(LEDGER_WIDTH) - LEDGER_INSET * 2.)))
+        .child(div().debug_selector(|| "ledger-details".into()).pb(space::S1).child(one_place(details, selected)))
         .children(updating_line(updating, cx))
         .into_any_element()
 }

@@ -246,6 +246,8 @@ pub enum UsageSample {
     /// Claude's three plans behind one ring (#5916): Max on mini-local with its week used up, Max
     /// on serhat-mbp on pace to run out of its week, and Max 20x on devbox not read yet.
     CardsPlans,
+    /// The Cards sample with Antigravity's ring showing Lab 30, far down its list.
+    CardsRingLow,
 }
 
 /// A machine whose Kuvo the stand-in brings up to date (`computers.update`).
@@ -323,7 +325,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
         "kuvo/agents/api/kuvo/limits" | "kuvo/agents/api/kuvo/limits/refresh" => {
             let (rows, rail) = match areas.usage {
                 _ if areas.empty => (Vec::new(), None),
-                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::Landing | UsageSample::LandingOut => {
+                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsRingLow | UsageSample::Landing | UsageSample::LandingOut => {
                     let (mut rows, mut rail) = carded(now, areas.usage, areas.resets_used);
                     updated(&mut rows, &mut rail);
                     (rows, Some(rail))
@@ -955,7 +957,7 @@ fn accounts(now: f64, sample: UsageSample) -> Vec<Value> {
     ];
     match sample {
         // (Served with their cards, `carded`.)
-        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::Landing | UsageSample::LandingOut => {}
+        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsRingLow | UsageSample::Landing | UsageSample::LandingOut => {}
         UsageSample::Many => {
             rows.insert(4, row("antigravity", "Antigravity", Some("antigravity"), "", "Pro", vec![
                 window("gemini-5h", "Gemini · 5-hour", 0.35, 4.0 * HOUR, Some(300), None, Some("Gemini · 5-hour")),
@@ -1420,7 +1422,11 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
                 let twenties = claude["insights"].as_array().unwrap().iter().filter(|insight| insight["row"] == twenty["id"]).cloned().collect::<Vec<_>>();
                 claude["insights"] = json!(twenties);
             }
-            let rail = json!([claude, single(&codex), group(labs.clone())]);
+            let mut agy = group(labs.clone());
+            if sample == UsageSample::CardsRingLow {
+                agy["ring"] = json!("antigravity#lab-30");
+            }
+            let rail = json!([claude, single(&codex), agy]);
             let mut rows = vec![max, twenty, codex];
             rows.extend(labs);
             (rows, rail)

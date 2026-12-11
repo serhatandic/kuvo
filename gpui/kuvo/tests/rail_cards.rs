@@ -170,6 +170,19 @@ fn a_card_moved_to_a_low_ring_stays_where_it_opened(cx: &mut TestAppContext) {
     assert!(now.top() >= px(0.) && now.bottom() <= px(700.), "inside the window: {now:?}");
 }
 
+/// An agent's plans past six scroll: its card opens with the ring's plan in view, wherever it is
+/// in the list, after another ring's card too.
+#[gpui::test]
+fn the_rings_plan_is_in_view_when_its_card_opens(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsRingLow);
+    rest_on(cx, "ring-0");
+    rest_on(cx, "ring-2");
+    let line = bounds(cx, "ledger-antigravity-Lab 30-selected").expect("Lab 30, the ring's, selected");
+    let list = bounds(cx, "ledger-rows").unwrap();
+    assert!(line.top() >= list.top() && line.bottom() <= list.bottom(), "in view: {line:?} in {list:?}");
+    assert!(shown(cx, "card-antigravity-Lab 30-line-gemini-5h"), "its details under the list");
+}
+
 /// What's selected doesn't outlive the card: once it closes (the pointer gone), resting on the
 /// ring again shows the ring's plan, as at first.
 #[gpui::test]
@@ -267,6 +280,26 @@ fn use_a_reset_asks_in_place_in_the_card_then_uses_it_and_the_card_says_so(cx: &
     assert!(!shown(cx, "ring-card-confirm"));
     assert!(shown(cx, "ring-card"), "the card stays open");
     assert!(shown(cx, "ring-card-resets-1 reset left"), "and says what's left");
+}
+
+/// Using the last reset takes the resets' row away (the box offers none once there are none):
+/// the card doesn't grow shorter while it's open, so it stays under the pointer on its question.
+#[gpui::test]
+fn using_the_last_reset_never_shrinks_the_card_under_the_pointer(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
+    rest_on(cx, "ring-1");
+    let card = bounds(cx, "ring-card").unwrap();
+    for _ in 0..2 {
+        click(cx, "ring-card-use-reset");
+        let button = bounds(cx, "ring-card-confirm-use").expect("its question").center();
+        cx.simulate_mouse_move(button, None, Modifiers::default());
+        click(cx, "ring-card-confirm-use");
+    }
+    assert!(!shown(cx, "ring-card-resets"), "none left, none offered");
+    cx.executor().advance_clock(kuvo::rail::CARD_GRACE * 3);
+    cx.run_until_parked();
+    let now = bounds(cx, "ring-card").expect("still open under the pointer");
+    assert_eq!((now.top(), now.bottom()), (card.top(), card.bottom()), "the same height and place");
 }
 
 #[gpui::test]
