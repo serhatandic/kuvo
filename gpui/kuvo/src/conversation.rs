@@ -505,8 +505,9 @@ impl ConversationView {
         })
     }
 
-    pub fn set_now(&mut self, now: f64) {
+    pub fn set_now(&mut self, now: f64, cx: &mut Context<Self>) {
         self.now = Some(now);
+        self.bars.update(cx, |bars, _| bars.set_now(now));
     }
 
     fn now(&self) -> f64 {
@@ -588,12 +589,9 @@ impl ConversationView {
         }
     }
 
-    pub(crate) fn set_wakes(&mut self, wakes: Option<crate::wakes::Status>, computer: String, now: Option<f64>, cx: &mut Context<Self>) {
-        self.bars.update(cx, |bars, cx| bars.set_wakes(wakes, computer, now, cx));
-    }
-
-    pub(crate) fn tick_wakes(&self, cx: &mut Context<Self>) {
-        self.bars.update(cx, |bars, cx| bars.tick_wakes(cx));
+    /// Its wake chip, as the box words it.
+    pub(crate) fn set_wakes(&mut self, label: Option<String>, computer: String, cx: &mut Context<Self>) {
+        self.bars.update(cx, |bars, cx| bars.set_wakes(label, computer, cx));
     }
 
     pub fn composer(&self) -> &Entity<Composer> {

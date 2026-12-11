@@ -71,6 +71,11 @@ pub struct GroupMessage {
     pub text: String,
     #[serde(default)]
     pub time: f64,
+    /// When, as the box words it: "12m ago" in a chat, "12m" on a row.
+    #[serde(default, rename = "timeWords")]
+    pub time_words: Option<String>,
+    #[serde(default, rename = "timeShort")]
+    pub time_short: Option<String>,
     #[serde(default = "message_kind")]
     pub kind: String,
     #[serde(default)]

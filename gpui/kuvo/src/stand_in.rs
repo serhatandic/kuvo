@@ -40,6 +40,7 @@ pub mod queue;
 pub mod settings;
 pub mod terminals;
 pub mod work_bars;
+mod worded;
 
 use kuvo_box::Result;
 use kuvo_box::transport::{Closer, Request, Response, Socket, SocketMessage, SocketOut, Stream, Transport};
@@ -5104,7 +5105,7 @@ impl Transport for StandIn {
         if let Some(strict) = held {
             contract::request(request, strict);
         }
-        let answer = self.tabs_route(request).unwrap_or_else(|| self.route(request));
+        let answer = self.tabs_route(request).unwrap_or_else(|| self.route(request)).map(|response| self.worded(request, response));
         if let (Some(strict), Ok(response)) = (held, &answer) {
             contract::answer(request, response, strict);
         }
@@ -5164,9 +5165,13 @@ impl Transport for StandIn {
     }
 
     fn open(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> Result<Stream> {
-        let Some(strict) = self.held() else { return self.open_route(request, hold) };
-        contract::request(request, strict);
-        self.open_route(request, hold).map(|stream| contract::stream(request, stream, strict))
+        let held = self.held();
+        if let Some(strict) = held {
+            contract::request(request, strict);
+        }
+        let opened = self.open_route(request, hold).map(|stream| self.worded_lines(request, stream));
+        let Some(strict) = held else { return opened };
+        opened.map(|stream| contract::stream(request, stream, strict))
     }
 
     fn streams(&self) -> bool {
@@ -5179,6 +5184,28 @@ impl Transport for StandIn {
 }
 
 impl StandIn {
+    /// An answer with the words its box puts beside its sizes and times.
+    fn worded(&self, request: &Request, mut response: Response) -> Response {
+        let json = response.content_type.as_deref().is_some_and(|kind| kind.contains("json"));
+        if request.method == "GET" && response.status < 300 && json && let Ok(mut value) = serde_json::from_slice::<Value>(&response.body) {
+            worded::word(request.route(), &mut value, self.state().made.unwrap_or_else(now_ms));
+            response.body = value.to_string().into_bytes();
+        }
+        response
+    }
+
+    /// A followed route's lines (or events), each with the words its box puts beside its sizes and
+    /// times.
+    fn worded_lines(&self, request: &Request, stream: Stream) -> Stream {
+        let Stream { status, content_type, reader, closer } = stream;
+        if status >= 300 {
+            return Stream { status, content_type, reader, closer };
+        }
+        let (route, now) = (request.route().to_owned(), self.state().made.unwrap_or_else(now_ms));
+        let reader = Box::new(worded::Lines::new(reader, move |value: &mut Value| worded::word(&route, value, now)));
+        Stream { status, content_type, reader, closer }
+    }
+
     /// A followed route, answered as a box answers it.
     fn open_route(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> Result<Stream> {
         // The one line, carrying the routes below as a box's does.

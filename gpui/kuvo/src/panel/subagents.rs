@@ -35,7 +35,6 @@ pub struct SubagentsView {
     /// The subagent open in the tab, and its conversation.
     opened: Option<(String, Entity<Transcript>)>,
     on_screen: bool,
-    now: Option<f64>,
     focus: FocusHandle,
     _follow: Option<Follow<Followed<Subagents>>>,
     _task: Option<Task<()>>,
@@ -45,7 +44,7 @@ impl EventEmitter<SubagentsEvent> for SubagentsView {}
 
 impl SubagentsView {
     pub fn new(client: BoxClient, live: bool, session: String, cx: &mut Context<Self>) -> SubagentsView {
-        SubagentsView { client, live, session, list: Load::Loading, opened: None, on_screen: false, now: None, focus: cx.focus_handle(), _follow: None, _task: None }
+        SubagentsView { client, live, session, list: Load::Loading, opened: None, on_screen: false, focus: cx.focus_handle(), _follow: None, _task: None }
     }
 
     pub fn list(&self) -> &Load<Subagents> {
@@ -55,11 +54,6 @@ impl SubagentsView {
     /// The subagent open, by its session.
     pub fn opened(&self) -> Option<&str> {
         self.opened.as_ref().map(|(session, _)| session.as_str())
-    }
-
-    /// The clock its times are said against (tests and shots); the app's own otherwise.
-    pub fn set_now(&mut self, now: f64) {
-        self.now = Some(now);
     }
 
     /// Whether it's the tab on screen: followed while it is (the app), read as it shows (tests).
@@ -121,10 +115,6 @@ impl SubagentsView {
         cx.notify();
     }
 
-    fn ago(&self, at: f64) -> String {
-        crate::time::ago(at, self.now.unwrap_or_else(crate::time::now_ms))
-    }
-
     fn row(&self, id: String, title: &str, trailing: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let surface = cx.theme().colors.surface;
         let opened = id.clone();
@@ -175,7 +165,7 @@ impl SubagentsView {
                     .gap(space::S1_5)
                     .text_ui(TypeSize::Caption)
                     .children(word.map(|word| div().text_color(color).child(word)))
-                    .child(div().text_color(c.text_faint).child(self.ago(done.ended)))
+                    .children(done.ended_short.clone().map(|ended| div().text_color(c.text_faint).child(ended)))
                     .into_any_element();
                 self.row(done.session.clone(), &done.title, trailing, cx)
             })

@@ -30,6 +30,9 @@ pub mod folders;
 pub mod follow;
 pub mod gate;
 pub use kuvo_protocol::FEATURES;
+/// A size in the box's words ("2.5 MB"), for bytes only this app holds (a pasted picture, a tile
+/// before its box says it): the box words every size it sends by the same rule.
+pub use kuvo_protocol::display_words::file_size;
 pub mod git;
 pub mod help;
 pub mod groups;

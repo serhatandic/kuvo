@@ -6824,7 +6824,7 @@ fn main() -> anyhow::Result<()> {
                         workspace.insights_sample(screen.slug, window, cx);
                     }
                     if screen.slug.starts_with("library-") {
-                        workspace.library_sample(screen.slug, NOW, window, cx);
+                        workspace.library_sample(screen.slug, window, cx);
                     }
                     if screen.slug.starts_with("market-") {
                         workspace.marketplace_sample(screen.slug.trim_end_matches("-picker"), window, cx);

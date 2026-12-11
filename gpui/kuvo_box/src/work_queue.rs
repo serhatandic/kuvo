@@ -170,6 +170,12 @@ impl<'de> Deserialize<'de> for Who {
 pub struct Stamp {
     #[serde(default)]
     pub at: f64,
+    /// When, as the box words it: "3h ago", "just now".
+    #[serde(default, rename = "atWords")]
+    pub at_words: Option<String>,
+    /// The same, short for a row: "3h", "now".
+    #[serde(default, rename = "atShort")]
+    pub at_short: Option<String>,
     #[serde(default)]
     pub by: Who,
 }
@@ -185,6 +191,9 @@ pub struct Note {
     pub number: Option<u64>,
     #[serde(default)]
     pub at: f64,
+    /// When, as the box words it: "3h ago", "just now".
+    #[serde(default, rename = "atWords")]
+    pub at_words: Option<String>,
     #[serde(default)]
     pub by: Who,
     #[serde(default)]
@@ -201,6 +210,9 @@ pub struct Note {
 pub struct Event {
     #[serde(default)]
     pub at: f64,
+    /// When, as the box words it: "3h ago", "just now".
+    #[serde(default, rename = "atWords")]
+    pub at_words: Option<String>,
     #[serde(default)]
     pub by: Who,
     #[serde(default)]
@@ -433,6 +445,9 @@ pub struct File {
     pub anchor: Option<String>,
     #[serde(default)]
     pub size: u64,
+    /// Its size as the box words it: "1.3 MB".
+    #[serde(default, rename = "sizeWords")]
+    pub size_words: Option<String>,
     #[serde(default, rename = "type")]
     pub kind: String,
     #[serde(default)]
@@ -497,6 +512,9 @@ pub struct Whole {
 pub struct Activity {
     #[serde(default)]
     pub at: f64,
+    /// When, as the box words it: "3h ago", "just now".
+    #[serde(default, rename = "atWords")]
+    pub at_words: Option<String>,
     #[serde(default)]
     pub words: Option<String>,
     #[serde(default)]

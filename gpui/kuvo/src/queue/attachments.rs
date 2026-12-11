@@ -64,7 +64,8 @@ pub(super) enum Origin {
 pub(super) struct Attachment {
     pub name: String,
     pub image: bool,
-    pub size: Option<u64>,
+    /// Its size as the box words it.
+    pub size: Option<String>,
     pub origin: Origin,
     pub anchor: Option<String>,
 }
@@ -90,7 +91,7 @@ pub(super) fn kept(whole: &Whole) -> Vec<Attachment> {
     whole.files.iter().map(|file| Attachment {
         name: file.name.clone(),
         image: file.kind.starts_with("image/"),
-        size: Some(file.size),
+        size: file.size_words.clone(),
         origin: Origin::Kept(whole.item.id.clone(), file.at),
         anchor: file.anchor.clone(),
     }).collect()
@@ -220,11 +221,11 @@ impl Cards {
         }
         let name = file.name.clone();
         let file = file.clone();
-        let size = file.size;
+        let size = file.size.clone();
         let pending = if let Origin::Draft(key, _) = file.origin { Some(key) } else { None };
         let remove_queue = queue.clone();
         div().id(SharedString::from(format!("file-chip-{key}"))).flex().items_center().gap(space::S1)
-            .when_some(size, |d, size| d.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(super::size_words(size)).build(cx)))
+            .when_some(size, |d, size| d.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(size.clone()).build(cx)))
             .child(Button::new(SharedString::from(format!("save-{key}")), name).icon(IconName::Paperclip)
                 .pill().size(ButtonSize::Small).on_click(move |_, _, cx| {
                     queue.update(cx, |page, cx| page.save_attachment(file.clone(), cx)).ok();

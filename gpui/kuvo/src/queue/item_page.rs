@@ -76,7 +76,8 @@ pub enum Spot {
 /// One line of an item's activity: something that happened, or a comment with its replies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
-    Happened { at: f64, words: String },
+    /// What happened, at `at`, and when as the box words it ("3h ago").
+    Happened { at: f64, words: String, when: Option<String> },
     /// A comment (`ix`: its place among the item's notes) and its replies.
     Comment { ix: usize, note: Note, replies: Vec<Note> },
 }
@@ -124,7 +125,7 @@ impl QueueView {
             return said
                 .iter()
                 .filter_map(|entry| match (&entry.words, &entry.note) {
-                    (Some(words), _) => Some(Entry::Happened { at: entry.at, words: words.clone() }),
+                    (Some(words), _) => Some(Entry::Happened { at: entry.at, words: words.clone(), when: entry.at_words.clone() }),
                     (None, Some(id)) => {
                         let ix = note(id)?;
                         let replies = entry.replies.iter().filter_map(|reply| note(reply)).map(|at| whole.notes[at].clone()).collect();
@@ -138,9 +139,9 @@ impl QueueView {
         // and puts its comments among them. Goes once every box says `activity`.
         let mut entries = Vec::new();
         if whole.item.created.at > 0. {
-            entries.push(Entry::Happened { at: whole.item.created.at, words: format!("{} created it", who(&whole.item.created.by)) });
+            entries.push(Entry::Happened { at: whole.item.created.at, words: format!("{} created it", who(&whole.item.created.by)), when: whole.item.created.at_words.clone() });
         }
-        entries.extend(whole.events.iter().filter_map(|event| Some(Entry::Happened { at: event.at, words: self.event_words(event, whole)? })));
+        entries.extend(whole.events.iter().filter_map(|event| Some(Entry::Happened { at: event.at, words: self.event_words(event, whole)?, when: event.at_words.clone() })));
         let answered = |note: &Note| note.reply_to.is_some_and(|at| whole.notes.iter().any(|each| each.at == at && each.reply_to.is_none()));
         for (ix, note) in whole.notes.iter().enumerate().filter(|(_, note)| !answered(note)) {
             let replies = whole.notes.iter().filter(|reply| reply.reply_to == Some(note.at) && note.reply_to.is_none()).cloned().collect();
@@ -792,7 +793,7 @@ impl QueueView {
         let why = item.can.why.clone().filter(|why| !why.trim().is_empty());
         if let Some(removed) = &item.removed {
             let why = why.unwrap_or_else(|| "It’s kept a while, to bring back.".into());
-            return vec![("item-deleted", IconName::Trash, format!("Deleted {}. {why}", super::ago(removed.at, self.now())))];
+            return vec![("item-deleted", IconName::Trash, match &removed.at_words { Some(when) => format!("Deleted {when}. {why}"), None => format!("Deleted. {why}") })];
         }
         if let Some(handing) = &item.handing {
             return vec![("item-handing", IconName::Clock, why.unwrap_or_else(|| format!("On its way to {}.", handing.name)))];
@@ -971,7 +972,6 @@ impl QueueView {
                 .child(LoadingLabel::new("item-activity-loading-label", "Loading…").compact())
                 .into_any_element();
         };
-        let now = self.now();
         let entries = self.activity();
         let attach = whole.item.can.attach;
         let can_comment = whole.item.can.edit && !whole.told && item.removed.is_none();
@@ -984,15 +984,15 @@ impl QueueView {
         };
         for (ix, entry) in entries.into_iter().enumerate() {
             match entry {
-                Entry::Happened { at, words } => {
+                Entry::Happened { words, when, .. } => {
                     let selector = format!("activity-{ix}");
                     run.push(div().debug_selector(move || selector).flex().items_center().gap(space::S2).pl(space::S1).text_ui(TypeSize::Small).text_color(c.text_muted)
                         .child(kuvo_ui::StatusDot::new(c.border_strong).size(kuvo_ui::DotSize::Small))
-                        .child(div().flex_1().min_w_0().child(format!("{words} · {}", super::ago(at, now)))).into_any_element());
+                        .child(div().flex_1().min_w_0().child(when.map_or_else(|| words.clone(), |when| format!("{words} · {when}")))).into_any_element());
                 }
                 Entry::Comment { ix, note, replies } => {
                     flush(&mut run, &mut drawn);
-                    let card = self.comment_card(ix, &note, &replies, can_comment, attach, now, cx);
+                    let card = self.comment_card(ix, &note, &replies, can_comment, attach, cx);
                     drawn.push(card);
                 }
             }
@@ -1014,7 +1014,7 @@ impl QueueView {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn comment_card(&mut self, ix: usize, note: &Note, replies: &[Note], can_reply: bool, attach: bool, now: f64, cx: &mut Context<Self>) -> AnyElement {
+    fn comment_card(&mut self, ix: usize, note: &Note, replies: &[Note], can_reply: bool, attach: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let editable = self.notes_editable();
         let said = |this: &mut QueueView, key: String, note: &Note, cx: &mut Context<QueueView>| {
@@ -1047,7 +1047,7 @@ impl QueueView {
                 .py(space::S3)
                 .child(div().flex().items_center().gap(space::S2).min_h(px(24.))
                     .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(who(&note.by)))
-                    .child(div().flex_1().text_ui(TypeSize::Caption).text_color(c.text_faint).child(super::ago(note.at, now)))
+                    .child(div().flex_1().text_ui(TypeSize::Caption).text_color(c.text_faint).child(note.at_words.clone().unwrap_or_default()))
                     .children(actions.map(|(_, actions)| actions)))
                 .child(body);
             #[cfg(feature = "shots")]

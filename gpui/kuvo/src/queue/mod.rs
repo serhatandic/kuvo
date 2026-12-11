@@ -341,7 +341,6 @@ pub struct QueueView {
     wants_focus: Option<FocusHandle>,
     sheet_focus: FocusHandle,
     this_box: String,
-    now: Option<f64>,
     rows: Vec<Row>,
     list: ListState,
     focus: FocusHandle,
@@ -467,7 +466,6 @@ impl QueueView {
             wants_focus: None,
             sheet_focus: cx.focus_handle(),
             this_box: crate::launch::HERE.into(),
-            now: None,
             rows: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(600.)),
             focus: cx.focus_handle(),
@@ -543,19 +541,11 @@ impl QueueView {
         }
     }
 
-    pub fn set_now(&mut self, now: f64) {
-        self.now = Some(now);
-    }
-
     pub fn set_this_box(&mut self, name: &str, cx: &mut Context<Self>) {
         if self.this_box != name {
             self.this_box = name.to_owned();
             self.rebuild(cx);
         }
-    }
-
-    fn now(&self) -> f64 {
-        self.now.unwrap_or_else(time::now_ms)
     }
 
     /// The day `offset` days from today, as the box writes a day. Today is the box's (`today` on
@@ -1549,38 +1539,11 @@ fn merge(wanted: &mut ItemChange, later: &ItemChange) {
     wanted.remove_inline_images.extend(later.remove_inline_images.iter().cloned());
 }
 
-/// "3h ago", or "just now".
-fn ago(then: f64, now: f64) -> String {
-    let ago = time::ago(then, now);
-    if ago == "now" || ago.is_empty() { "just now".to_owned() } else { format!("{ago} ago") }
-}
-
 /// An outside source by name, from its kind (one this doesn't know, as the box wrote it).
 pub fn source_name(kind: &str) -> String {
     match kind {
         "github" => "GitHub issues".to_owned(),
         "github-pr" => "GitHub pull requests".to_owned(),
         other => other.to_owned(),
-    }
-}
-
-/// A file's size, in a few characters.
-fn size_words(bytes: u64) -> String {
-    match bytes {
-        0..1024 => format!("{bytes} B"),
-        1024..1_048_576 => format!("{} KB", bytes / 1024),
-        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_files_size_and_a_time_ago_read_short() {
-        assert_eq!((size_words(512), size_words(184_320), size_words(1_258_291)), ("512 B".into(), "180 KB".into(), "1.2 MB".into()));
-        let hour = 3_600_000.;
-        assert_eq!(ago(hour, 4. * hour), "3h ago");
     }
 }

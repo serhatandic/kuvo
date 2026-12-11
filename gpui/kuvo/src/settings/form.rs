@@ -880,15 +880,6 @@ impl FormSheet {
     }
 }
 
-/// A size in bytes as people read it: 1.2 KB, 640 bytes.
-fn size_words(bytes: u64) -> String {
-    match bytes {
-        0..1000 => format!("{bytes} bytes"),
-        1000..1_000_000 => format!("{} KB", (bytes as f64 / 100.0).round() / 10.0),
-        _ => format!("{} MB", (bytes as f64 / 100_000.0).round() / 10.0),
-    }
-}
-
 /// A chosen file's name, its bytes (none, for one bigger than a form sends) and its real size.
 fn read_chosen(path: &Path) -> Result<(String, Vec<u8>, u64), String> {
     use std::io::Read as _;
@@ -1330,7 +1321,7 @@ impl FormSheet {
                         .border_color(c.border)
                         .bg(c.sunken)
                         .child(div().flex().flex_none().items_center().justify_center().size(px(32.)).rounded(radius::NAV).bg(c.card).border_1().border_color(c.border).child(Icon::new(IconName::File).size(IconSize::Nav).color(c.icon)))
-                        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(name.clone())).children(size.map(|size| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(size_words(size)))))
+                        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(name.clone())).children(size.map(|size| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(kuvo_box::file_size(size)))))
                         .children(button)
                         .into_any_element(),
                     // None yet: a place to drop one, or choose it.

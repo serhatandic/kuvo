@@ -251,7 +251,7 @@ impl QueueView {
             let selector = format!("item-working-{id}");
             div().debug_selector(move || selector).flex_none().child(spinner(SharedString::from(format!("item-spin-{id}")), IconSize::Nav, c.text_muted))
         });
-        let ago = (item.updated.at > 0.).then(|| crate::time::ago(item.removed.as_ref().map_or(item.updated.at, |removed| removed.at), self.now()));
+        let ago = item.removed.as_ref().unwrap_or(&item.updated).at_short.clone();
         let (selector, title_selector) = (format!("item-{id}"), format!("item-{id}-title"));
         let mark: AnyElement = if busy {
             div().flex().flex_none().items_center().justify_center().size(px(16.)).child(spinner(SharedString::from(format!("item-busy-{id}")), IconSize::Nav, c.text_muted)).into_any_element()

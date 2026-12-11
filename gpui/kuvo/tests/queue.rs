@@ -1517,10 +1517,7 @@ mod live {
         let (host, cx) = cx.add_window_view(|_, cx| Host { page: cx.new(|cx| QueueView::new(client, true, cx)) });
         let page = host.read_with(cx, |host, _| host.page.clone());
         cx.simulate_resize(size(px(1280.), px(1600.)));
-        page.update(cx, |page, cx| {
-            page.set_now(NOW);
-            page.set_said(Reading::Ready(said), cx);
-        });
+        page.update(cx, |page, cx| page.set_said(Reading::Ready(said), cx));
         cx.run_until_parked();
         (page, cx)
     }
@@ -1543,7 +1540,6 @@ mod live {
         let (host, cx) = cx.add_window_view(|_, cx| Host { page: cx.new(|cx| QueueView::new(client, true, cx)) });
         let page = host.read_with(cx, |host, _| host.page.clone());
         cx.simulate_resize(size(px(1280.), px(900.)));
-        page.update(cx, |page, _| page.set_now(NOW));
         cx.run_until_parked();
         assert!(shown(cx, "queue-loading"));
         for control in ["queue-head", "queue-search", "queue-more", "queue-filter", "queue-new"] {

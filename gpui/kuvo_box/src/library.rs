@@ -81,6 +81,11 @@ pub struct LibraryItem {
     pub part: Option<String>,
     /// When it was handed over, in seconds since 1970.
     pub at: f64,
+    /// The same as the box words it for a list ("14m ago") and a tile ("14m").
+    #[serde(default, rename = "atWords")]
+    pub at_words: Option<String>,
+    #[serde(default, rename = "atShort")]
+    pub at_short: Option<String>,
     /// Its file is on disk, or the record keeps a copy of it.
     pub there: bool,
     /// A thumbnail can be made of it.

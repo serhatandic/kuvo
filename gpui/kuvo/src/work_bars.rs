@@ -74,7 +74,8 @@ pub struct WorkBars {
     conversation: Option<WeakEntity<crate::conversation::ConversationView>>,
     toggle: Option<ActivityToggle>,
     trigger_focus: FocusHandle,
-    wakes: Option<wakes::Status>,
+    /// Its wake chip, as the box words it.
+    wake_label: Option<String>,
     wake_computer: String,
     now: Option<f64>,
     stopping: HashSet<String>,
@@ -148,7 +149,7 @@ impl WorkBars {
             conversation: None,
             toggle: None,
             trigger_focus: cx.focus_handle(),
-            wakes: None,
+            wake_label: None,
             wake_computer: String::new(),
             now: None,
             stopping: HashSet::new(),
@@ -245,27 +246,25 @@ impl WorkBars {
         self.bot_look = Some(lookup);
     }
 
-    pub(crate) fn set_wakes(&mut self, wakes: Option<wakes::Status>, computer: String, now: Option<f64>, cx: &mut Context<Self>) {
-        if self.wakes != wakes || self.wake_computer != computer || self.now != now {
-            self.wakes = wakes;
+    pub(crate) fn set_wakes(&mut self, label: Option<String>, computer: String, cx: &mut Context<Self>) {
+        if self.wake_label != label || self.wake_computer != computer {
+            self.wake_label = label;
             self.wake_computer = computer;
-            self.now = now;
             cx.notify();
         }
     }
 
-    pub(crate) fn tick_wakes(&self, cx: &mut Context<Self>) {
-        if self.wakes.is_some() && self.shown {
-            cx.notify();
-        }
+    /// The clock its rows count from (tests and shots); the app's own otherwise.
+    pub(crate) fn set_now(&mut self, now: f64) {
+        self.now = Some(now);
     }
 
     fn wake_label(&self) -> Option<String> {
-        self.wakes.as_ref()?.chip_label(self.now.unwrap_or_else(crate::time::now_ms))
+        self.wake_label.clone()
     }
 
     fn wake_source(&self) -> wakes::Source {
-        wakes::Source { client: self.client.clone(), session: self.session.clone(), computer: self.wake_computer.clone(), live: self.live, now: self.now }
+        wakes::Source { client: self.client.clone(), session: self.session.clone(), computer: self.wake_computer.clone(), live: self.live }
     }
 
     /// The bot this conversation is (none: not a bot's). Its box says what's at work of the bot's

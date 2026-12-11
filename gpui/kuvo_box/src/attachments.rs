@@ -86,28 +86,12 @@ impl Tile {
         let amount = match self.pages {
             Some(1) => "1 page".to_owned(),
             Some(pages) => format!("{pages} pages"),
-            None => size_words(self.size),
+            None => crate::file_size(self.size),
         };
         match self.kind_label.as_deref().filter(|label| !label.is_empty()) {
             Some(label) => format!("{label} · {amount}"),
             None => amount,
         }
-    }
-}
-
-/// A size as a tile says it: "412 KB", "2.3 MB".
-pub fn size_words(bytes: u64) -> String {
-    const KB: f64 = 1024.;
-    let b = bytes as f64;
-    if b < KB {
-        format!("{bytes} B")
-    } else if b < KB * KB {
-        format!("{} KB", (b / KB).round().max(1.))
-    } else if b < KB * KB * KB {
-        let mb = b / KB / KB;
-        if mb < 10. { format!("{:.1} MB", mb) } else { format!("{} MB", mb.round()) }
-    } else {
-        format!("{:.1} GB", b / KB / KB / KB)
     }
 }
 
@@ -439,7 +423,7 @@ mod tests {
             "preview": { "lines": ["15:02 INFO started"] }, "reference": "crash.log"
         })).unwrap();
         let tile = reply.tile.unwrap();
-        assert_eq!((tile.kind, tile.detail(), tile.reference.as_deref()), (TileKind::Text, "Log · 48 KB".to_owned(), Some("crash.log")));
+        assert_eq!((tile.kind, tile.detail(), tile.reference.as_deref()), (TileKind::Text, "Log · 49.2 KB".to_owned(), Some("crash.log")));
         let later: Reply = serde_json::from_value(serde_json::json!({ "exists": true, "name": "a.blend", "size": 3, "kind": "model3d", "mime": "x" })).unwrap();
         assert_eq!(later.tile.unwrap().kind, TileKind::Other);
         let pdf: Tile = serde_json::from_value(serde_json::json!({ "name": "a.pdf", "size": 1, "kind": "pdf", "kindLabel": "PDF", "pages": 3 })).unwrap();
