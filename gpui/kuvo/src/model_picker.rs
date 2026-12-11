@@ -14,7 +14,6 @@
 //! and only the rows in sight are drawn (`uniform_list`), so it opens at once and scrolls through
 //! hundreds; what's typed is matched off the UI thread, and a newer search drops the one before it.
 
-use kuvo_ui::WithScrollbar as _;
 use kuvo_ui::Raised as _;
 use std::{
     ops::Range,
@@ -1517,7 +1516,6 @@ impl ModelPicker {
             .border_r_1()
             .border_color(c.border)
             .children(items)
-            .with_scrollbar()
             .into_any_element()
     }
 
@@ -1665,7 +1663,7 @@ impl ModelPicker {
                         .child(div().flex_1())
                         .children(entry.map(|entry| div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_faint).child(entry.name))),
                 )
-                .child(div().id("model-efforts").flex().flex_col().p(space::S1).px(space::S1_5).overflow_y_scroll().children(rows).with_scrollbar())
+                .child(div().id("model-efforts").flex().flex_col().p(space::S1).px(space::S1_5).overflow_y_scroll().children(rows))
                 .into_any_element(),
         )
     }
@@ -1866,11 +1864,12 @@ impl Render for ModelPicker {
         } else if rows == 0 {
             div().h(height).p(space::S2).child(kuvo_ui::Empty::new("model-picker-empty", self.empty_words()).dense()).into_any_element()
         } else {
-            let list = uniform_list("model-rows", rows, cx.processor(|this, range: Range<usize>, _, cx| this.rows_in(range, cx)))
+            uniform_list("model-rows", rows, cx.processor(|this, range: Range<usize>, _, cx| this.rows_in(range, cx)))
                 .track_scroll(&self.scroll)
-                .size_full()
-                .p(space::S1);
-            div().relative().w_full().h(height).child(list).child(kuvo_ui::Scrollbar::vertical("model-rows-scrollbar", self.scroll.clone())).into_any_element()
+                .w_full()
+                .h(height)
+                .p(space::S1)
+                .into_any_element()
         };
         let searching = !self.query.trim().is_empty();
         // (The line in the accent while it's searching every provider's.)

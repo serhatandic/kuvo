@@ -828,12 +828,11 @@ impl Render for InsightsView {
                 parts
             }
         };
-        let page = div().id("insights").debug_selector(|| "insights".into()).size_full()
+        div().id("insights").debug_selector(|| "insights".into()).size_full().bg(c.surface)
             .text_ui(TypeSize::Small).text_color(c.text).overflow_y_scroll().track_scroll(&self.scroll)
             .child(div().w_full().max_w(px(860.)).mx_auto().px(px(40.)).py(px(32.)).flex().flex_col().gap(px(28.))
                 .child(self.header(cx))
-                .children(content));
-        kuvo_ui::Scrollbar::vertical("insights-scrollbar", self.scroll.clone()).on(page).bg(c.surface)
+                .children(content))
     }
 }
 

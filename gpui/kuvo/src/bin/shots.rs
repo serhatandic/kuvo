@@ -664,7 +664,7 @@ const SCREENS: &[Screen] = &[
     // Unified From / To agent message cards: received message, sent mid-turn outside the step
     // group, sent with waited reply, and a failed send.
     Screen { slug: "agent-messages", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    // (A reply with a table wider than the chat: it scrolls sideways under its scrollbar.)
+    // (A reply with a table wider than the chat: it scrolls sideways.)
     Screen { slug: "chat-wide-table", width: 1080., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // A bot's conversation with every kind of message line, collapsed but a question still
     // waiting; and the same with one opened.

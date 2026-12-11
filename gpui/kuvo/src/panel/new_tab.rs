@@ -1,7 +1,6 @@
 //! The New tab page: a search for the folder's files or a page to open, and the tools to open as
 //! tabs, each a tile. A tile shows only where its tool works for this conversation.
 
-use kuvo_ui::WithScrollbar as _;
 use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px};
 use kuvo_box::BoxClient;
 use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize, theme::{radius, space}};
@@ -102,7 +101,6 @@ pub(super) fn render(panel: &SidePanel, computer: &BoxClient, place: Option<&Pla
                         .child(div().debug_selector(|| "new-tab-tiles".into()).w_full().grid().grid_cols(2).gap(space::S2).children(rows))
                 }),
         )
-        .with_scrollbar()
         .into_any_element()
 }
 

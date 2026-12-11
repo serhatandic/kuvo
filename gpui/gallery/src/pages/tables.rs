@@ -1,6 +1,6 @@
 use gpui::{AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, StatefulInteractiveElement as _, Styled, Window, div, px};
 use kuvo_ui::{
-    ActiveTheme, ColumnAlign, ColumnRowHeight, Icon, IconName, IconSize, Meter, StyledType, TypeSize, WithScrollbar as _, column, column_row,
+    ActiveTheme, ColumnAlign, ColumnRowHeight, Icon, IconName, IconSize, Meter, StyledType, TypeSize, column, column_row,
     pressable_column_row, pressable_column_row_of,
     theme::{radius, space},
 };
@@ -10,7 +10,7 @@ use crate::{Gallery, page as frame, section};
 pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
     frame(
         "Tables",
-        "A table's rows: the first cell takes the room left, each column after it keeps its width so the figures line up from row to row. Rows that lead a group stand taller. What runs past its room scrolls under the shared scrollbar.",
+        "A table's rows: the first cell takes the room left, each column after it keeps its width so the figures line up from row to row. Rows that lead a group stand taller. What runs past its room scrolls.",
         vec![
             section("Column rows: an account's limits", limits(cx), cx),
             section("Tall rows that open, with a share bar, and their sessions under them", usage(cx), cx),
@@ -96,8 +96,7 @@ fn scrolling(cx: &App) -> impl IntoElement {
                 .child(div().flex_1().min_w_0().truncate().text_color(c.text).child(*name))
                 .child(column(COST, ColumnAlign::End).text_color(c.text_muted).child(format!("${}.{:02}", 40 - ix * 3, (ix * 17) % 100)))
                 .child(column(WHEN, ColumnAlign::End).text_color(c.text_faint).child(format!("{} m ago", ix * 7 + 2)))
-        }))
-        .with_scrollbar();
+        }));
     let wide = div().id("tables-wide").w_full().overflow_x_scroll().restrict_scroll_to_axis()
         .child(div().w(px(900.)).flex().flex_col()
             .child(column_row().text_ui(TypeSize::Caption).text_color(c.text_faint)
@@ -105,8 +104,7 @@ fn scrolling(cx: &App) -> impl IntoElement {
                 .children(["Light", "Dark", "Width", "Height", "Kept in"].map(|h| column(px(120.), ColumnAlign::End).child(h))))
             .child(column_row().text_color(c.text)
                 .child(div().flex_1().child("insights"))
-                .children(["yes", "yes", "1280", "960", "gpui/shots"].map(|v| column(px(120.), ColumnAlign::End).child(v)))))
-        .with_sideways_scrollbar();
+                .children(["yes", "yes", "1280", "960", "gpui/shots"].map(|v| column(px(120.), ColumnAlign::End).child(v)))));
     div().flex().gap(space::S6).items_start()
         .child(frame_card(cx).w(px(300.)).child(list))
         .child(frame_card(cx).w(px(420.)).child(wide))

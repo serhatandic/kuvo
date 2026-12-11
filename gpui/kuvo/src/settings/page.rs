@@ -3,7 +3,6 @@
 //! labels, a card of rows for each group, each row's name and line on the left and its control on
 //! the right), with what the box refused over it, a confirm, or the sign-in sheet.
 
-use kuvo_ui::WithScrollbar as _;
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Focusable as _, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
@@ -109,11 +108,7 @@ impl SettingsView {
                         div().mx(space::S1).child(kuvo_ui::SearchField::new("settings-search", &self.search).filled()),
                     ),
             )
-            .child(
-                div().relative().flex_1().min_h_0().flex().flex_col()
-                    .child(div().id("settings-sections").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sections_scroll).px(space::S2).pb(space::S4).children(rows))
-                    .child(kuvo_ui::Scrollbar::vertical("settings-sections-scrollbar", self.sections_scroll.clone())),
-            )
+            .child(div().id("settings-sections").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sections_scroll).px(space::S2).pb(space::S4).children(rows))
             .into_any_element()
     }
 
@@ -993,7 +988,7 @@ impl Render for SettingsView {
         });
         let page = match loading {
             Some(words) => div().size_full().flex().items_center().justify_center().child(kuvo_ui::small::LoadingLabel::new("page-loading", words)).into_any_element(),
-            None => kuvo_ui::Scrollbar::vertical("settings-scrollbar", self.list.clone()).on(list(self.list.clone(), cx.processor(move |this, ix, _, cx| this.item(ix, cx))).size_full()).into_any_element(),
+            None => list(self.list.clone(), cx.processor(move |this, ix, _, cx| this.item(ix, cx))).size_full().into_any_element(),
         };
         let problem = self.problem.clone().map(|problem| {
             // Over the page, which starts under it: never over its title.
@@ -1218,7 +1213,7 @@ impl Render for SettingsView {
                     }
                 }))
                 .title(if count == 1 { "1 Sign-in Stayed in the Keychain".to_owned() } else { format!("{count} Sign-ins Stayed in the Keychain") })
-                .child(div().id("settings-why-skipped-list").max_h(px(320.)).overflow_y_scroll().flex().flex_col().children(rows).with_scrollbar())
+                .child(div().id("settings-why-skipped-list").max_h(px(320.)).overflow_y_scroll().flex().flex_col().children(rows))
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Nothing was taken out of the Keychain for these. Add them by hand if you need them."))
                 .button(Button::new("settings-why-skipped-done", "Done").primary().on_click(cx.listener(move |this, _, _, cx| close(this, cx))))
                 .into_any_element();

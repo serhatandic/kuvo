@@ -734,7 +734,7 @@ impl Render for BotsView {
         }
         let page = match loading {
             Some(words) => div().size_full().flex().items_center().justify_center().child(kuvo_ui::small::LoadingLabel::new("page-loading", words)).into_any_element(),
-            None => kuvo_ui::Scrollbar::vertical("bot-page-scrollbar", self.list.clone()).on(list(self.list.clone(), cx.processor(|this, ix, _, cx| this.item(ix, cx))).size_full()).into_any_element(),
+            None => list(self.list.clone(), cx.processor(|this, ix, _, cx| this.item(ix, cx))).size_full().into_any_element(),
         };
         let problem = self.problem.clone().map(|problem| {
             div().absolute().top(space::S4).left_0().right_0().flex().justify_center().px(space::S8).child(

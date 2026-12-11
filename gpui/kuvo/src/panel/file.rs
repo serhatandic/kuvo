@@ -419,7 +419,6 @@ impl FileView {
                 .px(space::S4).py(space::S2).text_ui(TypeSize::Caption).text_color(c.text_muted)
                 .child("This file is too large to show in full.")))
             .child(body);
-        let scrolled = kuvo_ui::Scrollbar::vertical("file-scrollbar", self.scroll.clone()).on(scrolled);
         // Selected in as a conversation is: held past its top or bottom, it scrolls on.
         let scroll = self.scroll.clone();
         div().flex().flex_col().flex_1().min_h_0().min_w_0()

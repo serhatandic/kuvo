@@ -16,7 +16,6 @@
 //! #5629), one row each ([`crate::agent_rows`]): Sign In and Install there run the same sign-in
 //! and install as the agents' step, the row changing in place.
 
-use kuvo_ui::WithScrollbar as _;
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
@@ -1241,7 +1240,7 @@ impl FirstRun {
 
     /// The scrolling middle of a card: what a step lists, however long.
     fn body(&self, children: Vec<AnyElement>) -> AnyElement {
-        div().id("first-run-body").debug_selector(|| "first-run-body".into()).min_h_0().flex().flex_col().gap(space::S4).overflow_y_scroll().track_scroll(&self.scroll).children(children).with_scrollbar_of(&self.scroll).into_any_element()
+        div().id("first-run-body").debug_selector(|| "first-run-body".into()).min_h_0().flex().flex_col().gap(space::S4).overflow_y_scroll().track_scroll(&self.scroll).children(children).into_any_element()
     }
 
     // MARK: In-card bot import (drafts 09b–09d)

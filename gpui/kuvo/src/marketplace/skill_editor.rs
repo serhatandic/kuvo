@@ -7,7 +7,6 @@
 //!
 //! The Marketplace's list stays beside it: the page takes the Marketplace's place in the window.
 
-use kuvo_ui::WithScrollbar as _;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1260,8 +1259,7 @@ impl Render for SkillEditorView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(div().w_full().flex().justify_center().px(space::S8).pt(space::S6).pb(px(48.)).child(body))
-                    .with_scrollbar(),
+                    .child(div().w_full().flex().justify_center().px(space::S8).pt(space::S6).pb(px(48.)).child(body)),
             )
             .children(sheet)
             .into_any_element()
