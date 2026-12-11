@@ -562,6 +562,9 @@ impl<'a> Context<'a> {
         params["targetId"] = json!(self.p.target);
         if let Some(caller) = self.caller {
             params["session"] = json!(caller);
+            if let Some(group) = finder.turn_group(caller).await {
+                params["group"] = json!(group.id);
+            }
         }
         self.pause().await;
         let answer = self.live.asks.ask(params, self.cancel).await;

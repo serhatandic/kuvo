@@ -47,6 +47,8 @@ pub struct VaultWaiting {
     pub need: VaultNeed,
     pub title: String,
     pub why: Option<String>,
+    pub group: Option<String>,
+    pub group_name: Option<String>,
 }
 
 /// Whether an ask is for an item to be given (`vault_ask`) or for using one it may ask about.
@@ -139,7 +141,7 @@ impl Resident {
             reply.item.map(str::to_owned),
         );
         let (request, cancel) = (reply.request.clone(), reply.cancel.clone());
-        self.on_lane(move |resident| resident.with(|local| {
+        let result = self.on_lane(move |resident| resident.with(|local| {
             let reply = VaultAskReply {
                 session: &session,
                 id: &id,
@@ -183,21 +185,63 @@ impl Resident {
             if reply.cancel.is_cancelled() {
                 return Err(stopped());
             }
-            if !resident.broker.asks.answer_for(
-                reply.session,
-                reply.id,
-                Answer {
-                    decision,
-                    item: reply.item.map(str::to_owned),
-                    by: Some(by),
-                },
-            ) {
-                return Err(gone());
-            }
-            Ok(())
+            resident.broker.asks.reply(reply.id, Some(reply.session), Answer {
+                decision, item: reply.item.map(str::to_owned), by: Some(by), ..Answer::default()
+            })
         }))
-        .await
-        .map_err(Into::into)
+        .await?;
+        self.finish_reply(result).await.map_err(Into::into)
+    }
+
+    // The answer was authenticated and validated while the card was still open.
+    // A late answer notifies the original conversation; it never runs an old command.
+    pub(super) async fn finish_reply(&self, reply: super::asks::Reply) -> Result<(), Error> {
+        let super::asks::Reply::Detached(question, answer, _claim) = reply else { return Ok(()); };
+        let id = question.id.clone();
+        let result = async {
+            let resident = self.me.upgrade().ok_or_else(stopped)?;
+            let session = question.session.as_deref().ok_or_else(gone)?;
+            let caller = self.broker.reader.caller(session).await;
+            // Don't turn stored names into authority: identify the live conversation again.
+            if caller.root != session || caller.bot.as_ref().map(|bot| bot.id.as_str()) != question.bot.as_deref()
+                || caller.group.as_ref().is_some_and(|group| question.group.as_ref() != Some(group)) {
+                return Err(Error::refused(409, "Couldn't confirm who asked for this yet."));
+            }
+            let transient = question.kind == AskKind::Use && answer.decision != Decision::No
+                || question.kind == AskKind::Item && answer.decision == Decision::Once;
+            let mut retry = None;
+            let mut once_item = None;
+            let response = match question.kind {
+                AskKind::Item => {
+                    let (response, once) = resident.give_item(&caller, answer).await?;
+                    once_item = once;
+                    response.text
+                },
+                AskKind::Use => {
+                    let response = if answer.decision == Decision::No {
+                        "The user declined the request. Do not retry it unless the user asks.".to_owned()
+                    } else {
+                        let retry = if question.context.is_some() {
+                            "Repeat the identical invocation if you still need it; the box will check the current rules and use the answer if it still matches."
+                        } else {
+                            "The original invocation is no longer running. Ask again if you still need it."
+                        };
+                        format!("The user approved the request, but the original invocation is no longer running. {retry}")
+                    };
+                    retry = Some(answer);
+                    response
+                }
+            };
+            let purpose = question.why.as_deref().map(|why| format!(" It was for: {why}.")).unwrap_or_default();
+            let caveat = if transient || once_item.is_some() {
+                " One-use consent may no longer be available if this computer restarts again or the conversation stays stopped; check it before continuing, and request fresh consent if necessary."
+            } else { "" };
+            self.broker.asks.finish(&id, format!("Vault request {id} ({}) was answered.{purpose} {response}{caveat}", title(&question)), || {
+                if let Some(answer) = retry { self.broker.asks.approve_retry(question, answer); }
+                if let Some(item) = once_item { self.broker.allow_once(&caller, &item); }
+            })
+        }.await;
+        result
     }
 
     /// Why `item`, which an ask's card no longer offers, can't be given: the vault locked
@@ -216,10 +260,14 @@ impl Resident {
         .map(Into::into)
     }
 
-    /// Use when the owning session ends, in addition to the originating
-    /// tool's ordinary cancellation. An ask from another session stays open.
+    /// Explicit withdrawal: an ask from another session stays open.
     pub fn cancel_session_ask(&self, session: &str, id: &str) -> bool {
         self.broker.asks.cancel_for(session, id)
+    }
+
+    /// A completed bot deletion also withdraws its requests and pending replies.
+    pub fn withdraw_bot(&self, id: &str) -> Result<(), Error> {
+        self.broker.asks.withdraw_bot(id)
     }
 
     /// A watch snapshot lets consumers compute additions and removals even if
@@ -286,7 +334,7 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
                 choices.push(choice(
                     ChoiceAnswer::Once,
                     "Allow Once",
-                    format!("Runs this command with {items}, this once"),
+                    if ask.detached { format!("Lets it retry this command with {items}, this once") } else { format!("Runs this command with {items}, this once") },
                     Some(format!("Allow once: run it with {items}")),
                     None,
                 ));
@@ -295,7 +343,7 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
                     choices.push(choice(
                         ChoiceAnswer::Always,
                         "Always Allow",
-                        format!("Runs it, and lets {who} use {items} from now on without asking for them. Commands are still asked about."),
+                        if ask.detached { format!("Lets it retry, and lets {who} use {items} from now on without asking for them once it retries. Commands are still asked about.") } else { format!("Runs it, and lets {who} use {items} from now on without asking for them. Commands are still asked about.") },
                         Some(format!("Always allow {who} to use {items}")),
                         None,
                     ));
@@ -380,7 +428,7 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
         // (Said as the conversation's asks are read: the answers its keys give, where it is.)
         keys: None,
         of: None,
-        group: None,
+        group: ask.group.clone(),
     }
 }
 
@@ -534,7 +582,9 @@ mod tests {
                 .await
                 .is_ok()
         );
-        assert!(answer.await.unwrap().unwrap().decision == Decision::Once);
+        let mut delivered = answer.await.unwrap().unwrap();
+        assert!(delivered.decision == Decision::Once);
+        delivered.acknowledge().unwrap();
         waiting.changed().await.unwrap();
         assert!(waiting.borrow_and_update().is_empty());
 

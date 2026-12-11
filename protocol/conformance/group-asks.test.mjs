@@ -52,11 +52,11 @@ const token = [
 
 /** A group "Team" on Studio with Ada there and Ben on Lab, whose turn plays `steps` then answers;
  * once the user writes, Ben's turn asks. */
-async function team(t, steps) {
+async function team(t, steps, otherSteps = []) {
   const { computer, leases } = await bench(t, { agents: true, presenceEvents: true });
   const studio = await computer("Studio"), lab = await computer("Lab");
-  bot(studio, "bot_ada", "Ada");
-  studio.agents.script("Check the release", said("Looks ready to me."));
+  const ada = bot(studio, "bot_ada", "Ada");
+  studio.agents.script("Check the release", [...otherSteps, ...said("Looks ready to me.")]);
   const studioRun = studio.start(), studioRecord = await studioRun.ready();
   const ask = (method, route, body) => request(studioRecord, method, route, body, headers, 30000);
   const setup = await ask("GET", "kuvo/setup");
@@ -129,7 +129,7 @@ async function team(t, steps) {
     for (const run of [studioRun, labRun]) assert.ok(!run.log().includes(secret), "no log holds the value");
     assert.equal((await ask("DELETE", route)).status, 200);
   }
-  return { lab, labRecord, there, ben, asked, settled };
+  return { studio, studioRecord, ask, ada, group, route, lab, labRun, labRecord, there, ben, asked, settled };
 }
 
 test("a bot's permission in a group's turn is the group's, on both computers, until it's answered", { timeout: 200000 }, async t => {
@@ -154,6 +154,88 @@ test("a bot's Vault request in a group's turn is the group's, and no value reach
   assert.equal((await waiting).json.isError, false);
   lab.agents.go("vault-given");
   await settled(["Ben got"]);
+});
+
+test("a detached Vault request still belongs to the group after the turn and computer restart", { timeout: 240000 }, async t => {
+  const { lab, labRun, labRecord, there, ben, group, route, ask, studioRecord } = await team(t, token);
+  await until(async () => (await lab.agents.rows(labRecord, ben)).some(row => row.content?.some(part => part.name === "kuvo_vault_ask" && part.state?.status === "running")),
+    "Ben's Vault request never ran in its turn.", 90000, 200);
+  const waiting = there("POST", "kuvo/vault/tools", { session: ben, name: "vault_ask", arguments: vaultArgs });
+  waiting.catch(() => {});
+  const cardRoute = `kuvo/sessions/${ben}/asks`;
+  const card = await until(async () => (await there("GET", cardRoute)).json?.asks?.find(card => card.kind === "vault"), "Ben's request didn't arrive.");
+  assert.equal(card.group, group);
+  lab.agents.go("vault-given");
+  await until(async () => (await ask("GET", route)).json?.messages?.some(message => message.author === "bot_ben" && message.text === "Deployed to staging."),
+    "The originating group turn did not end.", 60000);
+  await labRun.stop();
+  const record = await lab.start().ready();
+  const resumed = (method, route, body) => request(record, method, route, body, headers, 30000);
+  const restored = await until(async () => (await resumed("GET", cardRoute)).json?.asks?.find(each => each.id === card.id), "The group request did not survive its owner restarting.");
+  assert.equal(restored.group, group);
+  for (const computer of [record, studioRecord]) {
+    const entry = await until(async () => told(await bell(computer), card.id), "The request left a computer's bell.");
+    assert.equal(entry.notice.data.open, `group:${group}`);
+  }
+  assert.equal((await ask("GET", "kuvo/groups")).json.groups.find(each => each.id === group).asking, true);
+  const item = restored.choices.find(choice => choice.answer === "once" && choice.item)?.item;
+  assert.ok(item);
+  const given = await resumed("POST", `${cardRoute}/${card.id}`, { answer: "once", item });
+  assert.equal(given.status, 200, given.text);
+  await until(() => lab.agents.prompts().some(prompt => prompt.includes(card.id) && prompt.includes("STAGING_TOKEN")), "The late answer never reached Ben.", 30000);
+  await until(async () => !(await ask("GET", "kuvo/groups")).json.groups.find(each => each.id === group)?.asking, "The group still waits after its request was answered.");
+});
+
+test("two bots asking in one group stay independent on both computers", { timeout: 200000 }, async t => {
+  const { studio, lab, ask, there, ada, ben, group, studioRecord, labRecord } = await team(t, token, token);
+  const members = [
+    {box: studio, record: studioRecord, call: ask, session: ada},
+    {box: lab, record: labRecord, call: there, session: ben},
+  ];
+  const running = async member => (await member.box.agents.rows(member.record, member.session)).some(row =>
+    row.content?.some(part => part.name === "kuvo_vault_ask" && part.state?.status === "running"));
+  // The group speaks one at a time. Once the first turn has gone on without
+  // its item, the second can ask while the first request is still waiting.
+  const first = await until(async () => {
+    for (const member of members) if (await running(member)) return member;
+  }, "Neither group bot reached its Vault request.", 90000);
+  const open = async member => {
+    await until(() => running(member), "The next bot did not reach its Vault request.", 90000);
+    const waiting = member.call("POST", "kuvo/vault/tools", {session: member.session, name: "vault_ask", arguments: vaultArgs});
+    waiting.catch(() => {});
+    const route = `kuvo/sessions/${member.session}/asks`;
+    const card = await until(async () => (await member.call("GET", route)).json?.asks?.find(each => each.kind === "vault"), "A bot didn't ask its group.");
+    assert.equal(card.group, group);
+    return { ...member, route, card, waiting };
+  };
+  const one = await open(first);
+  first.box.agents.go("vault-given");
+  const two = await open(members.find(each => each !== first));
+  const rows = [one, two];
+  assert.notEqual(one.card.session, two.card.session);
+  const forCard = (frame, card) => frame.notices.find(entry => entry.notice.data?.request === card.id
+    && (entry.notice.data.requestSession ?? entry.notice.data.session) === card.session);
+  for (const record of [studioRecord, labRecord]) {
+    await until(async () => {
+      const frame = await bell(record);
+      return rows.every(({card}) => forCard(frame, card));
+    }, "A computer's bell missed one of the asks.", 30000);
+  }
+  const answer = async ({call, route, card}) => {
+    const response = await call("POST", `${route}/${card.id}`, { answer: "reject" });
+    assert.equal(response.status, 200, response.text);
+  };
+  await answer(one);
+  for (const record of [studioRecord, labRecord]) {
+    await until(async () => {
+      const frame = await bell(record);
+      return !forCard(frame, one.card) && forCard(frame, two.card);
+    }, "Answering one bot took the other bot's question away.", 30000);
+  }
+  assert.equal((await ask("GET", "kuvo/groups")).json.groups.find(each => each.id === group).asking, true);
+  await answer(two);
+  two.box.agents.go("vault-given");
+  await until(async () => !(await ask("GET", "kuvo/groups")).json.groups.find(each => each.id === group)?.asking, "The group kept its mark after both answers.");
 });
 
 test("what a bot asks in its own work, outside a group's turn, is never the group's", { timeout: 60000 }, async t => {

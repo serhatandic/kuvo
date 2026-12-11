@@ -725,6 +725,9 @@ impl Bots {
             // A later restore or move brought it back. Its conversation now belongs to it.
             return kuvo_store::files::remove_file_synced(&self.intent_file(&intent.id));
         }
+        if let Some(vault) = files.vault.get() {
+            vault.withdraw_bot(&intent.id).map_err(io::Error::other)?;
+        }
         let mut left = json!({"id": intent.id, "session": intent.session,
             "groups": intent.groups, "conversation": intent.conversation});
         let still = self.leave_behind(&mut left).await;

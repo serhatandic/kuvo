@@ -497,7 +497,15 @@ impl News<'_> {
             VaultNeed::Item => "question",
             VaultNeed::Use => "permission",
         };
-        Some(self.in_group(self.about(&shown, category, body, extra, false, "Kuvo Code")).await)
+        let mut notice = self.about(&shown, category, body, extra, false, "Kuvo Code");
+        if let Some(group) = &ask.group {
+            if let Some(name) = &ask.group_name {
+                notice.subtitle = Some(name.clone());
+            }
+            notice.data.insert("group".into(), json!(group));
+            notice.data.insert("open".into(), json!(format!("group:{group}")));
+        }
+        Some(notice)
     }
 
     /// The notice for an event, or none for one that isn't news.

@@ -31,7 +31,7 @@ pub struct View {
     pub(crate) notices: Arc<History>,
     pub(crate) bell_marks: Arc<notices::Marks>,
     pub(crate) live_requests: Option<Arc<notices::LiveRequests>>,
-    pub(super) awaiting_live_requests: bool,
+    pub(crate) awaiting_live_requests: bool,
     pub(crate) move_notices: Arc<crate::moves::Notices>,
     pub(crate) move_waiting: Arc<BTreeSet<String>>,
     pub(crate) activities: BTreeMap<ComputerKey, Arc<activity::Saved>>,

@@ -32,7 +32,6 @@ use super::{
 
 const MOST_KEPT: usize = 4 * 1024 * 1024;
 const MOST_OUTPUT: usize = 64 * 1024;
-const CALL_BUDGET: Duration = Duration::from_secs(15 * 60 + 30);
 /// The longest value a variable takes (one environment string on Linux is at most 128 KB; all of
 /// Windows' together at most 32,767 characters): a longer one goes in `files`.
 const MOST_VARIABLE: usize = if cfg!(windows) { 30_000 } else { 120_000 };
@@ -77,7 +76,6 @@ impl Resident {
             return Ok(Answer::failure("Name at least one variable and the item it gets."));
         }
 
-        let started = Instant::now();
         let program = program_of(command);
         let place = Where {
             program: Some(program),
@@ -147,7 +145,7 @@ impl Resident {
             if let Some(why) = unshowable(command) {
                 return Ok(Answer::failure(why));
             }
-            let mut question = self.broker.question(AskKind::Use, caller);
+            let mut question = self.broker.question(AskKind::Use, caller).await;
             question.asking_names = asking.iter().map(|item| item.name.clone()).collect();
             question.always &= !asking.is_empty();
             let named = asking.first().or(items.first());
@@ -155,11 +153,16 @@ impl Resident {
             question.item_name = named.map(|item| item.name.clone());
             question.item_names = items.iter().map(|item| item.name.clone()).collect();
             question.command = Some(command.to_owned());
+            // The exact invocation, project and item revisions must match a retry.
+            question.context = Some(super::asks::context(&serde_json::json!([
+                args, caller.folder, wanted.iter().map(|w| (&w.variable, &w.item.id, w.item.changed, &w.item.revision, &w.field, w.as_file)).collect::<Vec<_>>()
+            ])));
             question.why = place.why.clone();
-            let answer = self.broker.wait(question, cancel).await?;
+            let mut answer = self.broker.wait(question, cancel).await?;
             if answer.decision == Decision::No && asking.is_empty() {
                 let (items, user, place, by) = (items.clone(), caller.clone(), place.clone(), answer.by.clone());
                 self.block(move |local| items.iter().try_for_each(|item| local.note_agent(Action::Declined, Some(item), &user, &place, None, by.as_deref()))).await?;
+                answer.acknowledge()?;
                 return Ok(Answer::failure("The user didn't let this command run."));
             }
             match self.settle(&asking, caller, &place, answer).await? {
@@ -186,8 +189,7 @@ impl Resident {
             })
             .filter(|n| !n.is_nan() && *n != 0.0)
             .unwrap_or(300.0);
-        let left = CALL_BUDGET.saturating_sub(started.elapsed()).as_secs() as f64;
-        let seconds = timeout.min(600.0).min(left).max(1.0);
+        let seconds = timeout.min(600.0).max(1.0);
         let (scratch_root, user, command) =
             (self.broker.home.join("run/vault-run"), caller.clone(), command.to_owned());
         let (used, used_place) = (allowed.clone(), place.clone());

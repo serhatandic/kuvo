@@ -110,6 +110,7 @@ impl Marks {
 
     fn apply(&self, mut entry: Notice) -> Option<Notice> {
         match self.0.get(&entry.id).map(|decision| decision.state) {
+            Some(Mark::Dismissed) if request_notice(&entry.notice.category, entry.notice.data.as_ref()) => Some(entry),
             Some(Mark::Dismissed) => None,
             Some(Mark::Seen) => {
                 let data = entry.notice.data.get_or_insert_with(Default::default);
@@ -434,8 +435,14 @@ fn destination(mut entry: Notice) -> Notice {
     entry
 }
 
+fn request_notice(category: &str, data: Option<&BTreeMap<String, String>>) -> bool {
+    matches!(category, "question" | "permission")
+        && data.is_some_and(|data| data.get("request").is_some_and(|id| !id.is_empty())
+            && data.get("requestSession").or_else(|| data.get("session")).is_some_and(|id| !id.is_empty()))
+}
+
 fn recent(entry: &Notice, now: Millis) -> bool {
-    if pending_update(entry) {
+    if pending_update(entry) || request_notice(&entry.notice.category, entry.notice.data.as_ref()) {
         return true;
     }
     let at = entry.at.as_f64().unwrap_or_default();
@@ -494,8 +501,12 @@ impl View {
             .iter()
             .filter(|entry| in_bell(entry))
         {
+            let request = request_notice(&entry.notice.category, entry.notice.data.as_ref());
+            if request && mark == Mark::Dismissed {
+                continue;
+            }
             if ids.as_ref().is_none_or(|ids| ids.contains(&entry.id)) {
-                let expires = (entry.notice.category != "update").then(|| {
+                let expires = (!request && entry.notice.category != "update").then(|| {
                     now.max(entry.at.as_i64().unwrap_or(now))
                         .saturating_add(24 * 60 * 60_000)
                 });
@@ -520,7 +531,7 @@ impl View {
         let here = GetKuvoSetupNoticesEventsStatus200OriginsItem {
             computer: self.roster.local(),
             away: false,
-            telling: self.notices.telling,
+            telling: self.notices.telling && !self.awaiting_live_requests,
             last_seen: None,
         };
         let local_id = here.computer.id.clone();
@@ -596,6 +607,22 @@ impl View {
 #[cfg(test)]
 mod bell_tests {
     use super::*;
+
+    #[test]
+    fn waiting_request_is_news_until_the_owner_says_it_has_closed() {
+        let notice: Notice = serde_json::from_value(serde_json::json!({
+            "id": "ntc_long", "at": 1, "notice": {
+                "category": "question", "data": {"session": "ses_scout", "request": "q_long"}
+            }
+        })).unwrap();
+        let now = 24 * 60 * 60_000;
+        assert!(recent(&notice, now));
+        let mut live = LiveRequests::default();
+        live.0.insert("ses_scout".into(), BTreeSet::from(["q_long".into()]));
+        assert!(live.keeps(&notice));
+        live.0.clear();
+        assert!(!live.keeps(&notice));
+    }
 
     fn update(data: &[(&str, &str)], body: &str) -> Merged {
         let mut fields: BTreeMap<String, String> = [("service", "codex"), ("provider", "codex-cli"), ("computerName", "Office")]

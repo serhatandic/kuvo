@@ -33,7 +33,7 @@ A bot that needs a sign-in, a key, a file or a note it can't use asks you for it
 - in the bell, with a notification, like the other things that need you;
 - on the Vault page, under **Waiting for You**.
 
-Each says which bot asks, what for, and why. Open it and pick the item to give, once or from now on, or click **Don't Allow**. If what it needs isn't in the Vault yet, click **Give…** to add it: only that bot gets it. Answer it in one place and it's answered everywhere, on all your computers. A request nobody answers ends after 15 minutes, and the bot goes on without it.
+Each says which bot asks, what for, and why. Open it and pick the item to give, once or from now on, or click **Don't Allow**. If what it needs isn't in the Vault yet, click **Give…** to add it: only that bot gets it. Answer it in one place and it's answered everywhere, on all your computers. A bot may go on with other work while it waits, but its request stays here, even when the computer restarts. Answer it later and the bot is told what you chose. The request goes only when you answer it, the bot takes it back, or the bot is deleted.
 
 A notice and a notification name the bot and the item, never a value.
 

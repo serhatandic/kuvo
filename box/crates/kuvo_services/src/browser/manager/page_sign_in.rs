@@ -209,7 +209,7 @@ pub(super) async fn sign_in(
     let mut kept_name = None;
     let answer=match vault {
         Some((200,vault))=>{kept_name=vault["item"]["name"].as_str().map(str::to_owned);json!({"type":"signIn","username":vault["username"],"password":vault["values"]["password"]})},
-        Some((status,error)) if status==403||(args["item"].is_string()&&status!=423)=>return Ok(text(error["message"].as_str().unwrap_or("The vault didn't fill that."),status!=403)),
+        Some((status,error)) if status==403||status==409||(args["item"].is_string()&&status!=423)=>return Ok(text(error["message"].as_str().unwrap_or("The vault didn't fill that."),status!=403)),
         _=>ctx.ask_user(json!({"kind":"signIn","host":host,"origin":url::Url::parse(&address).ok().map(|url| url.origin().ascii_serialization()),"username":username.is_some(),"password":password.is_some()})).await?,
     };
     if answer["type"] != "signIn" {

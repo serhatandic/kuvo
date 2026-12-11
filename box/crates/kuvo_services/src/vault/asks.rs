@@ -1,6 +1,7 @@
 //! The resident owns each wait until a client answers or the tool goes away.
 use std::{
     collections::BTreeMap,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -18,7 +19,7 @@ use super::{
 
 const PATIENCE: Duration = Duration::from_secs(15 * 60);
 
-#[derive(Clone, Default, Serialize)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Question {
     pub id: String,
@@ -41,11 +42,15 @@ pub(super) struct Question {
     /// A command's ask (`vault_run`): the whole command, and the names of every item it gets.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub item_names: Vec<String>,
     /// Of those, the ones that ask themselves: what Always Allow lets it use from now on.
     #[serde(skip)]
     pub asking_names: Vec<String>,
+    #[serde(skip)]
+    pub context: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub detached: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub need: Option<String>,
     /// What kind of item it asked for (`vault_ask`'s `kind`: `api-key`, `sign-in`, `ssh-key`,
@@ -63,10 +68,12 @@ pub(super) struct Question {
     pub machine: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    #[serde(skip)]
+    pub group_name: Option<String>,
     pub always: bool,
 }
 
-#[derive(Clone, Copy, Default, Serialize)]
+#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum AskKind {
     #[default]
@@ -88,27 +95,99 @@ pub(super) struct Answer {
     pub decision: Decision,
     pub item: Option<String>,
     pub by: Option<String>,
+    pub receipt: Option<Receipt>,
+}
+
+/// Only the open request and the informational result of an answer go on disk. In
+/// particular, restored bytes never authorize a command or grant access to a secret.
+#[derive(Clone, Serialize, Deserialize)]
+struct Kept {
+    question: Question,
+    #[serde(default)]
+    caller_session: Option<String>,
+    #[serde(default)]
+    asking_names: Vec<String>,
+    #[serde(default)]
+    told: Option<String>,
+    #[serde(default)]
+    context: Option<String>,
+    #[serde(default)]
+    group_name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Disk {
+    version: u32,
+    entries: Vec<Kept>,
 }
 
 pub(super) struct Book {
     open: Mutex<BTreeMap<String, Open>>,
+    file: Option<PathBuf>,
+    approved: Mutex<Vec<(Question, Answer)>>,
     changes: watch::Sender<Vec<Question>>,
     waiting: watch::Sender<Arc<Vec<VaultWaiting>>>,
 }
 
 struct Open {
     question: Question,
-    sender: oneshot::Sender<Answer>,
+    sender: Option<oneshot::Sender<Answer>>,
+    answering: bool,
+    live_receipt: bool,
+    told: Option<String>,
+}
+
+pub(super) enum Reply {
+    Live,
+    Detached(Question, Answer, Claim),
+}
+
+pub(super) struct Claim {
+    book: Arc<Book>,
+    id: String,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.book.release(&self.id);
+    }
+}
+
+pub(super) struct Receipt {
+    book: Arc<Book>,
+    id: String,
+    settled: bool,
+}
+
+impl Drop for Receipt {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.book.detach(&self.id);
+        }
+    }
+}
+
+impl Answer {
+    pub fn acknowledge(&mut self) -> Result<()> {
+        if let Some(mut receipt) = self.receipt.take() {
+            receipt.book.remove(&receipt.id, None)?;
+            receipt.settled = true;
+        }
+        Ok(())
+    }
 }
 
 struct Waiting {
     book: Arc<Book>,
     id: String,
+    armed: bool,
 }
 
 impl Drop for Waiting {
     fn drop(&mut self) {
-        self.book.take(&self.id);
+        if self.armed {
+            self.book.detach(&self.id);
+        }
     }
 }
 
@@ -116,13 +195,105 @@ impl Default for Book {
     fn default() -> Self {
         Self {
             open: Mutex::default(),
+            file: None,
+            approved: Mutex::default(),
             changes: watch::channel(Vec::new()).0,
             waiting: watch::channel(Arc::new(Vec::new())).0,
         }
     }
 }
 
+impl Question {
+    fn durable(&self) -> bool {
+        self.bot.is_some() && self.session.is_some()
+    }
+
+    fn same_request(&self, other: &Self) -> bool {
+        let mut one = self.clone();
+        one.id = other.id.clone();
+        one.at = other.at;
+        one.detached = other.detached;
+        one.group_name = other.group_name.clone();
+        // A child and its owning conversation share the same bot request.
+        one.caller_session = other.caller_session.clone();
+        &one == other
+    }
+}
+
 impl Book {
+    pub fn new(home: &Path) -> Self {
+        let file = home.join("run/vault-asks.json");
+        let book = Self {
+            file: Some(file.clone()),
+            ..Self::default()
+        };
+        if let Ok(Some(disk)) = kuvo_store::files::read_json::<Disk>(&file)
+            && disk.version == 1
+        {
+            let mut open = book.open.lock().expect("vault asks");
+            for kept in disk.entries {
+                let mut question = kept.question;
+                question.caller_session = kept.caller_session;
+                question.asking_names = kept.asking_names;
+                question.context = kept.context;
+                question.group_name = kept.group_name;
+                if question.durable()
+                    && question.id.strip_prefix("q_").is_some_and(|id| {
+                        id.len() == 10 && id.bytes().all(|ch| ch.is_ascii_alphanumeric())
+                    })
+                {
+                    open.insert(
+                        question.id.clone(),
+                        Open {
+                            question,
+                            sender: None,
+                            answering: false,
+                            live_receipt: false,
+                            told: kept.told,
+                        },
+                    );
+                }
+            }
+            book.publish(&open);
+        }
+        book
+    }
+
+    fn save(&self, open: &BTreeMap<String, Open>) -> Result<()> {
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
+        // Don't overwrite damaged or future records.
+        if kuvo_store::files::read_json::<Disk>(file)
+            .map_err(|error| Error::disk("Couldn't read the vault's requests.", error))?
+            .is_some_and(|disk| disk.version != 1)
+        {
+            return Err(Error::refused(
+                503,
+                "The vault's requests belong to a newer version.",
+            ));
+        }
+        let entries = open
+            .values()
+            .filter(|entry| entry.question.durable())
+            .map(|entry| Kept {
+                question: entry.question.clone(),
+                caller_session: entry.question.caller_session.clone(),
+                asking_names: entry.question.asking_names.clone(),
+                told: entry.told.clone(),
+                context: entry.question.context.clone(),
+                group_name: entry.question.group_name.clone(),
+            })
+            .collect();
+        let bytes = serde_json::to_vec(&Disk {
+            version: 1,
+            entries,
+        })
+        .expect("vault asks serialize");
+        kuvo_store::files::write_secret(file, &bytes)
+            .map_err(|error| Error::disk("Couldn't keep the vault's requests.", error))
+    }
+
     pub fn list(&self) -> Vec<Question> {
         self.changes.borrow().clone()
     }
@@ -151,60 +322,239 @@ impl Book {
         {
             *value = one_line(value, 300);
         }
-        let waiting = Waiting {
-            book: self.clone(),
-            id: question.id.clone(),
-        };
-        let (sender, receiver) = oneshot::channel();
+        let durable = question.durable();
+        if let Ok(mut approved) = self.approved.lock()
+            && let Some(index) = approved
+                .iter()
+                .position(|(saved, _)| saved.same_request(&question))
         {
-            let mut open = self
-                .open
-                .lock()
-                .map_err(|_| Error::refused(503, "The vault's asks stopped."))?;
-            open.insert(question.id.clone(), Open { question, sender });
+            return Ok(approved.swap_remove(index).1);
+        }
+        let (sender, receiver) = oneshot::channel();
+        let id = {
+            let mut open = self.open.lock().map_err(|_| stopped())?;
+            if let Some((id, entry)) = open.iter_mut().find(|(_, entry)| {
+                entry.sender.is_none()
+                    && !entry.answering
+                    && entry.told.is_none()
+                    && entry.question.same_request(&question)
+            }) {
+                entry.sender = Some(sender);
+                let id = id.clone();
+                self.publish(&open);
+                id
+            } else {
+                let id = question.id.clone();
+                let durable = question.durable();
+                open.insert(
+                    id.clone(),
+                    Open {
+                        question,
+                        sender: Some(sender),
+                        answering: false,
+                        live_receipt: false,
+                        told: None,
+                    },
+                );
+                if durable && let Err(error) = self.save(&open) {
+                    open.remove(&id);
+                    return Err(error);
+                }
+                self.publish(&open);
+                id
+            }
+        };
+        let mut waiting = Waiting {
+            book: self.clone(),
+            id: id.clone(),
+            armed: true,
+        };
+        tokio::select! {
+            biased;
+            value = receiver => match value {
+                Ok(mut answer) => {
+                    // The waiter has the answer, but the request remains on disk
+                    // until the tool has applied it. A dropped receipt reopens it.
+                    answer.receipt = Some(Receipt { book: self.clone(), id: id.clone(), settled: false });
+                    waiting.armed = false;
+                    Ok(answer)
+                }
+                Err(_) => Ok(Answer::default()),
+            },
+            _ = cancel.cancelled() => if durable { Err(pending(&id)) } else { Ok(Answer::default()) },
+            _ = tokio::time::sleep(PATIENCE), if durable => Err(pending(&id)),
+        }
+    }
+
+    pub fn reply(
+        self: &Arc<Self>,
+        id: &str,
+        session: Option<&str>,
+        answer: Answer,
+    ) -> Result<Reply> {
+        let mut open = self.open.lock().map_err(|_| stopped())?;
+        let claim = || Claim {
+            book: self.clone(),
+            id: id.to_owned(),
+        };
+        let entry = open
+            .get_mut(id)
+            .filter(|entry| {
+                !entry.answering
+                    && entry.told.is_none()
+                    && session
+                        .is_none_or(|session| entry.question.session.as_deref() == Some(session))
+            })
+            .ok_or_else(gone)?;
+        if let Some(sender) = entry.sender.take() {
+            entry.answering = true;
+            entry.live_receipt = true;
+            match sender.send(answer) {
+                Ok(()) => return Ok(Reply::Live),
+                Err(answer) if entry.question.durable() => {
+                    entry.live_receipt = false;
+                    return Ok(Reply::Detached(entry.question.clone(), answer, claim()));
+                }
+                Err(_) => {
+                    open.remove(id);
+                    self.publish(&open);
+                    return Err(gone());
+                }
+            }
+        }
+        entry.answering = true;
+        Ok(Reply::Detached(entry.question.clone(), answer, claim()))
+    }
+
+    pub fn finish(&self, id: &str, text: String, after_save: impl FnOnce()) -> Result<()> {
+        let mut open = self.open.lock().map_err(|_| stopped())?;
+        let entry = open.get_mut(id).ok_or_else(gone)?;
+        entry.told = Some(text);
+        if let Err(error) = self.save(&open) {
+            if let Some(entry) = open.get_mut(id) {
+                entry.told = None;
+            }
+            return Err(error);
+        }
+        // No worker can read the delivery before its transient consent is installed.
+        after_save();
+        self.publish(&open);
+        Ok(())
+    }
+
+    // Consents for a later, identical invocation are deliberately only in memory.
+    // A restored question can be answered by a real client, but a disk record
+    // can never be turned into a permission by itself.
+    pub fn approve_retry(&self, question: Question, answer: Answer) {
+        if question.context.is_some()
+            && let Ok(mut approved) = self.approved.lock()
+        {
+            approved.retain(|(previous, _)| !previous.same_request(&question));
+            approved.push((question, answer));
+        }
+    }
+
+    pub fn release(&self, id: &str) {
+        if let Ok(mut open) = self.open.lock()
+            && let Some(entry) = open.get_mut(id)
+        {
+            entry.answering = false;
+        }
+    }
+
+    pub fn deliveries(&self) -> Vec<(Question, String)> {
+        self.open
+            .lock()
+            .map(|open| {
+                open.values()
+                    .filter_map(|entry| Some((entry.question.clone(), entry.told.clone()?)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Called by the bot deletion journal, not by a turn's cancellation or
+    /// an uncertain directory reading (a bot may also be moving between computers).
+    pub fn withdraw_bot(&self, bot: &str) -> Result<()> {
+        let mut open = self.open.lock().map_err(|_| stopped())?;
+        let ids: Vec<_> = open
+            .iter()
+            .filter(|(_, entry)| entry.question.bot.as_deref() == Some(bot))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let removed: Vec<_> = ids
+            .into_iter()
+            .filter_map(|id| open.remove_entry(&id))
+            .collect();
+        if !removed.is_empty() {
+            if let Err(error) = self.save(&open) {
+                open.extend(removed);
+                return Err(error);
+            }
             self.publish(&open);
         }
-        let answer = tokio::select! {
-            value = receiver => value.unwrap_or_default(),
-            _ = cancel.cancelled() => Answer::default(),
-            _ = tokio::time::sleep(PATIENCE) => Answer::default(),
-        };
-        drop(waiting);
-        Ok(answer)
-    }
-
-    pub fn answer(&self, id: &str, answer: Answer) -> bool {
-        self.take_matching(id, None)
-            .is_some_and(|open| open.sender.send(answer).is_ok())
-    }
-
-    pub(crate) fn answer_for(&self, session: &str, id: &str, answer: Answer) -> bool {
-        self.take_matching(id, Some(session))
-            .is_some_and(|open| open.sender.send(answer).is_ok())
-    }
-
-    pub(crate) fn cancel_for(&self, session: &str, id: &str) -> bool {
-        self.take_matching(id, Some(session)).is_some()
-    }
-
-    fn take(&self, id: &str) -> Option<Open> {
-        self.take_matching(id, None)
-    }
-
-    fn take_matching(&self, id: &str, session: Option<&str>) -> Option<Open> {
-        let mut open = self.open.lock().ok()?;
-        if session.is_some_and(|session| {
-            open.get(id).and_then(|ask| ask.question.session.as_deref()) != Some(session)
-        }) {
-            return None;
+        if let Ok(mut approved) = self.approved.lock() {
+            approved.retain(|(question, _)| question.bot.as_deref() != Some(bot));
         }
-        let found = open.remove(id)?;
+        Ok(())
+    }
+
+    pub fn cancel_for(&self, session: &str, id: &str) -> bool {
+        self.remove(id, Some(session)).is_ok()
+    }
+
+    pub fn remove(&self, id: &str, session: Option<&str>) -> Result<()> {
+        let mut open = self.open.lock().map_err(|_| stopped())?;
+        if !open.get(id).is_some_and(|entry| {
+            session.is_none_or(|session| {
+                entry.question.session.as_deref() == Some(session)
+                    && !entry.answering
+                    && entry.told.is_none()
+            })
+        }) {
+            return Err(gone());
+        }
+        let entry = open.remove(id).expect("checked");
+        if entry.question.durable()
+            && let Err(error) = self.save(&open)
+        {
+            open.insert(id.into(), entry);
+            return Err(error);
+        }
         self.publish(&open);
-        Some(found)
+        Ok(())
+    }
+
+    fn detach(&self, id: &str) {
+        let Ok(mut open) = self.open.lock() else {
+            return;
+        };
+        let Some(entry) = open.get_mut(id) else {
+            return;
+        };
+        if entry.question.durable() {
+            entry.sender = None;
+            if entry.live_receipt {
+                entry.live_receipt = false;
+                entry.answering = false;
+            }
+            self.publish(&open);
+        } else {
+            open.remove(id);
+            self.publish(&open);
+        }
     }
 
     fn publish(&self, open: &BTreeMap<String, Open>) {
-        let mut list: Vec<_> = open.values().map(|open| open.question.clone()).collect();
+        let mut list: Vec<_> = open
+            .values()
+            .filter(|entry| entry.told.is_none())
+            .map(|entry| {
+                let mut question = entry.question.clone();
+                question.detached = entry.sender.is_none() && !entry.live_receipt;
+                question
+            })
+            .collect();
         list.sort_by_key(|question| question.at);
         self.waiting.send_replace(Arc::new(
             list.iter()
@@ -219,10 +569,221 @@ impl Book {
                         },
                         title: super::session_asks::title(ask),
                         why: ask.why.clone(),
+                        group: ask.group.clone(),
+                        group_name: ask.group_name.clone(),
                     })
                 })
                 .collect(),
         ));
         self.changes.send_replace(list);
+    }
+}
+
+pub(super) fn context(value: &serde_json::Value) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(super::signed::stringify(value).as_bytes()))
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn stopped() -> Error {
+    Error::refused(503, "The vault's asks stopped.")
+}
+fn gone() -> Error {
+    Error::refused(404, "That vault ask is no longer waiting.")
+}
+fn pending(id: &str) -> Error {
+    Error::refused(
+        409,
+        format!(
+            "Still waiting for the user (request {id}). You can carry on with other work; if you no longer need this, use vault_withdraw."
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn bot_item_request_survives_the_wait_and_resident_restart() {
+        let home = tempfile::tempdir().unwrap();
+        let book = Arc::new(Book::new(home.path()));
+        let mut changes = book.events();
+        let waiting = tokio::spawn({
+            let book = book.clone();
+            async move {
+                book.ask(
+                    Question {
+                        kind: AskKind::Item,
+                        session: Some("ses_root".into()),
+                        caller_session: Some("ses_child".into()),
+                        bot: Some("bot_scout".into()),
+                        need: Some("a key".into()),
+                        group: Some("grp_fixture".into()),
+                        group_name: Some("Team".into()),
+                        ..Question::default()
+                    },
+                    &CancellationToken::new(),
+                )
+                .await
+            }
+        });
+        changes.changed().await.unwrap();
+        let id = book.list()[0].id.clone();
+        tokio::time::advance(Duration::from_secs(16 * 60)).await;
+        assert!(waiting.await.unwrap().is_err());
+        assert_eq!(book.list()[0].id, id);
+        drop(changes);
+        drop(book);
+        let book = Book::new(home.path());
+        assert_eq!(book.list()[0].caller_session.as_deref(), Some("ses_child"));
+        assert_eq!(book.list()[0].group.as_deref(), Some("grp_fixture"));
+        assert_eq!(book.list()[0].group_name.as_deref(), Some("Team"));
+        assert!(!book.cancel_for("ses_other", &id));
+        assert!(book.cancel_for("ses_root", &id));
+        assert!(Book::new(home.path()).list().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deleting_one_bot_withdraws_only_its_requests() {
+        let home = tempfile::tempdir().unwrap();
+        let book = Arc::new(Book::new(home.path()));
+        let mut changes = book.events();
+        let task = |bot: &'static str, session: &'static str| {
+            tokio::spawn({
+                let book = book.clone();
+                async move {
+                    book.ask(
+                        Question {
+                            bot: Some(bot.into()),
+                            session: Some(session.into()),
+                            group: Some("grp_team".into()),
+                            kind: AskKind::Item,
+                            ..Question::default()
+                        },
+                        &CancellationToken::new(),
+                    )
+                    .await
+                }
+            })
+        };
+        let first = task("bot_first", "ses_first");
+        changes.changed().await.unwrap();
+        let second = task("bot_second", "ses_second");
+        changes.changed().await.unwrap();
+        book.withdraw_bot("bot_first").unwrap();
+        assert!(first.await.unwrap().unwrap().decision == Decision::No);
+        assert_eq!(book.list()[0].bot.as_deref(), Some("bot_second"));
+        second.abort();
+        let _ = second.await;
+        drop(book);
+        assert_eq!(
+            Book::new(home.path()).list()[0].bot.as_deref(),
+            Some("bot_second")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn live_answer_does_not_remove_a_request_until_the_tool_acknowledges_it() {
+        let home = tempfile::tempdir().unwrap();
+        let book = Arc::new(Book::new(home.path()));
+        let mut changes = book.events();
+        let task = tokio::spawn({
+            let book = book.clone();
+            async move {
+                book.ask(
+                    Question {
+                        bot: Some("bot_scout".into()),
+                        session: Some("ses_root".into()),
+                        kind: AskKind::Item,
+                        ..Question::default()
+                    },
+                    &CancellationToken::new(),
+                )
+                .await
+            }
+        });
+        changes.changed().await.unwrap();
+        let id = book.list()[0].id.clone();
+        assert!(matches!(
+            book.reply(&id, None, Answer::default()).unwrap(),
+            Reply::Live
+        ));
+        let mut received = task.await.unwrap().unwrap();
+        let reopened = Book::new(home.path());
+        assert_eq!(reopened.list()[0].id, id);
+        drop(reopened);
+        received.acknowledge().unwrap();
+        assert!(Book::new(home.path()).list().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn restored_request_can_record_a_late_answer_until_delivery() {
+        let home = tempfile::tempdir().unwrap();
+        let book = Arc::new(Book::new(home.path()));
+        let mut changes = book.events();
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn({
+            let book = book.clone();
+            let cancel = cancel.clone();
+            async move {
+                book.ask(
+                    Question {
+                        bot: Some("bot_scout".into()),
+                        session: Some("ses_root".into()),
+                        kind: AskKind::Item,
+                        ..Question::default()
+                    },
+                    &cancel,
+                )
+                .await
+            }
+        });
+        changes.changed().await.unwrap();
+        let id = book.list()[0].id.clone();
+        cancel.cancel();
+        assert!(task.await.unwrap().is_err());
+        drop(book);
+        let book = Arc::new(Book::new(home.path()));
+        let reply = book
+            .reply(
+                &id,
+                Some("ses_root"),
+                Answer {
+                    decision: Decision::No,
+                    ..Answer::default()
+                },
+            )
+            .unwrap();
+        assert!(matches!(reply, Reply::Detached(..)));
+        assert!(
+            book.reply(&id, Some("ses_root"), Answer::default())
+                .is_err()
+        );
+        // Failed durable closure must not publish transient consent or hide the request.
+        let file = home.path().join("run/vault-asks.json");
+        let before = std::fs::read(&file).unwrap();
+        kuvo_store::files::write_secret(&file, br#"{"version":2,"entries":[]}"#).unwrap();
+        let installed = std::cell::Cell::new(false);
+        assert!(
+            book.finish(&id, "Not saved".into(), || installed.set(true))
+                .is_err()
+        );
+        assert!(!installed.get());
+        assert_eq!(book.list()[0].id, id);
+        kuvo_store::files::write_secret(&file, &before).unwrap();
+        book.finish(&id, "The user declined.".into(), || {})
+            .unwrap();
+        drop(reply);
+        assert!(book.list().is_empty());
+        drop(book);
+        let book = Book::new(home.path());
+        assert_eq!(book.deliveries()[0].0.id, id);
+        assert_eq!(book.deliveries()[0].1, "The user declined.");
+        book.remove(&id, None).unwrap();
+        assert!(Book::new(home.path()).deliveries().is_empty());
     }
 }

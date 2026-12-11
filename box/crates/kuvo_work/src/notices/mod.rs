@@ -70,7 +70,14 @@ const MOST: usize = 300;
 
 pub use kuvo_store::now_ms as now;
 
+fn is_request(entry: &Told) -> bool {
+    matches!(entry.notice.category.as_str(), "question" | "permission")
+        && entry.notice.data.get("request").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+        && entry.notice.data.get("requestSession").or_else(|| entry.notice.data.get("session")).and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+}
+
 fn kept_still(entry: &Told, now: i64) -> bool {
+    if is_request(entry) { return true; }
     let kept = if entry.by.as_deref() == Some("agent") {
         SENT_KEPT
     } else {
@@ -164,19 +171,35 @@ impl Notices {
             &lock,
             Duration::from_secs(10),
             Duration::from_secs(3),
-            OnBusy::Proceed,
-        );
+            OnBusy::Refuse,
+        ).ok()??;
         let mut kept: Vec<Told> = self
             .read()
             .into_iter()
             .filter(|each| kept_still(each, now))
             .collect();
+        if is_request(&entry)
+            && let Some(before) = kept.iter().find(|before| {
+                is_request(before)
+                    && before.notice.data.get("request") == entry.notice.data.get("request")
+                    && before.notice.data.get("requestSession").or_else(|| before.notice.data.get("session"))
+                       == entry.notice.data.get("requestSession").or_else(|| entry.notice.data.get("session"))
+            })
+        {
+            return Some(Ok(before.clone()));
+        }
         if let Some(why) = unless(&kept) {
             return Some(Err(why));
         }
         kept.push(entry.clone());
-        let from = kept.len().saturating_sub(MOST);
-        let bytes = serde_json::to_vec(&kept[from..]).ok()?;
+        let mut transient = kept.iter().filter(|entry| !is_request(entry)).count().saturating_sub(MOST);
+        kept.retain(|entry| {
+            if !is_request(entry) && transient > 0 {
+                transient -= 1;
+                false
+            } else { true }
+        });
+        let bytes = serde_json::to_vec(&kept).ok()?;
         let written = kuvo_store::files::write_secret(&self.folder.join("told.json"), &bytes);
         sent(&entry.notice.category, written.is_ok());
         if let Err(error) = &written {
@@ -187,6 +210,25 @@ impl Notices {
             told();
         }
         Some(Ok(entry))
+    }
+
+    /// The holder has confirmed that one request is no longer outstanding.
+    /// Keep other requests, including ones whose notices arrived much earlier.
+    pub(crate) fn retire_request(&self, session: &str, request: &str) {
+        let lock = self.folder.join("told.lock");
+        let Ok(Some(_lock)) = StaleLock::acquire(&lock, Duration::from_secs(10), Duration::from_secs(3), OnBusy::Refuse) else { return; };
+        let mut kept = self.read();
+        let before = kept.len();
+        kept.retain(|entry| !is_request(entry)
+            || entry.notice.data.get("request").and_then(Value::as_str) != Some(request)
+            || entry.notice.data.get("requestSession").or_else(|| entry.notice.data.get("session")).and_then(Value::as_str) != Some(session));
+        if kept.len() != before
+            && let Ok(bytes) = serde_json::to_vec(&kept)
+            && kuvo_store::files::write_secret(&self.folder.join("told.json"), &bytes).is_ok()
+            && let Some(told) = self.told.get()
+        {
+            told();
+        }
     }
 
     /// `notice` kept as news.
@@ -201,4 +243,25 @@ fn sent(category: &str, shown: bool) {
     let kind = kuvo_telemetry::classify::notification(category);
     let result = if shown { NotificationResult::Shown } else { NotificationResult::Failed };
     kuvo_telemetry::record(NotificationSent { kind: Some(kind), result: Some(result) });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_old_request_is_kept_until_its_holder_retires_it() {
+        let home = tempfile::tempdir().unwrap();
+        let notices = Notices::new(home.path());
+        let notice = |id: &str| Notice { category: "question".into(), data: Map::from_iter([
+            ("session".into(), json!("ses_scout")), ("request".into(), json!(id))
+        ]), ..Notice::default() };
+        let first = notices.keep_at(notice("one"), false, 1, |_| None).unwrap().unwrap();
+        let again = notices.keep(notice("one"), false, |_| None).unwrap().unwrap();
+        assert_eq!(first.id, again.id);
+        let second = notices.keep_at(notice("two"), false, 1, |_| None).unwrap().unwrap();
+        notices.retire_request("ses_scout", "one");
+        assert_eq!(notices.read().iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), vec![second.id.as_str()]);
+    }
 }
