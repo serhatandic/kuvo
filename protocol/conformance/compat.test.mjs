@@ -302,9 +302,19 @@ test("a rename on a beta.1 machine is handed to the Mac that keeps its records",
       const told = path.join(home, "run/peer-agents.json");
       return existsSync(told) && readJSON(told)[key]?.features?.includes("computers.manage");
     }, "the Mac's features did not arrive");
+    // The received announcement is saved before the in-memory view is
+    // published. The route exposes that view's list of advertised features.
+    await until(async () => {
+      const answer = await request(server, "GET", "kuvo/computers");
+      assert.equal(answer.status, 200, answer.text);
+      return answer.json.computers.find(row => row.key === key)?.features?.includes("computers.manage");
+    }, "The Mac's rename capability was not published");
     const renamed = rename(roster.second.key, "  Bench  ");
     let act;
-    while (!act) act = open(await mac.next(20000)).workQueue?.act;
+    while (!act) act = open(await Promise.race([
+      mac.next(20000),
+      renamed.then(answer => assert.fail("The rename answered without forwarding: " + answer.text)),
+    ])).workQueue?.act;
     assert.deepEqual({ area: act.area, item: act.item, method: act.method, body: act.body },
       { area: "computers", item: roster.second.key, method: "PATCH", body: { name: "Bench" } });
     mac.send(recipient, seal({ at: at + 21, workQueue: { acted: { id: act.id, status: 200, value: { name: "Bench" } } } }));
