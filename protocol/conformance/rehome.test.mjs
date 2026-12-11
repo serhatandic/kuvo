@@ -449,14 +449,39 @@ const keeper = createServer((request, response) => {
 });
 keeper.listen(0, "127.0.0.1", () => console.log(keeper.address().port));
 `);
-    const keeper = launch(process.execPath, [server, "--box"], env, app.home, "pipe");
+    // Keep the server under an actual native program in the old app's bundle,
+    // as the released Swift keeper ran, rather than a Node process with a path
+    // to a script in its arguments.
+    const oldBundle = path.join(app.home, "Applications", "Earlier Kuvo.app");
+    const program = path.join(oldBundle, "Contents/MacOS/Kuvo Code");
+    const plist = fs.readFileSync(path.join(app.bundle, "Contents/Info.plist"), "utf8")
+      .replace(/<key>CFBundleExecutable<\/key>\s*<string>[^<]+<\/string>/, "<key>CFBundleExecutable</key><string>Kuvo Code</string>");
+    write(path.join(oldBundle, "Contents/Info.plist"), plist);
+    fs.mkdirSync(path.dirname(program), { recursive: true });
+    fs.copyFileSync("/bin/zsh", program);
+    const signed = spawnSync("/usr/bin/codesign", ["--force", "--sign", "-", program], { env, encoding: "utf8" });
+    assert.equal(signed.status, 0, signed.stderr);
+    const keeper = launch(program, ["-c", `"$1" "$2" & child=$!
+trap 'kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; exit 1' TERM HUP INT
+wait "$child"`, "Kuvo Code", process.execPath, server, "--box"], env, app.home, "pipe");
     try {
       const [ready] = await once(keeper.child.stdout, "data");
       write(path.join(app.S, "box/run/keeper.json"), JSON.stringify({
         pid: keeper.child.pid, url: "http://127.0.0.1:" + String(ready).trim(),
         password: "test-password",
       }));
-      assert.equal(move(0).result, "done");
+      // launchd reaps the released keeper as it exits. Keep this Node test's
+      // event loop running too, so its stand-in doesn't stay a zombie.
+      const moving = launch(binary.file, ["rehome", ".kuvo-code", "--run", "--app", app.bundle,
+        "--release", app.release, "--engine", app.engine], env, app.home, "pipe");
+      let output = "";
+      moving.child.stdout.on("data", chunk => { output += chunk; });
+      try {
+        assert.equal((await moving.exited).code, 0, output + moving.log());
+        assert.equal(JSON.parse(output).result, "done");
+      } finally {
+        await moving.stop();
+      }
       assert.equal((await keeper.exited).code, 0);
       assert.equal(fs.existsSync(path.join(app.K, "run/keeper.json")), false);
       assert.deepEqual(fs.readFileSync(note), original);
