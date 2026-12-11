@@ -6274,7 +6274,8 @@ test("an unreadable waiting Work Queue change isn't silently forgotten while oth
     const answer = await read();
     return !queueOpening(answer) && answer;
   }, "The unreadable waiting change never left the opening state", 20000);
-  assert.notEqual(failed.status, 200, "A missing waiting change cannot be shown as an empty queue");
+  assert.equal(failed.status, 500, "A missing waiting change cannot be shown as an empty queue: " + failed.text);
+  assert.match(failed.json.message, /EOF while parsing a value/);
   assert.equal(readFileSync(file, "utf8"), broken);
   // Explicit recovery of the file, not rewriting it from a mistaken empty read.
   rmSync(file);
