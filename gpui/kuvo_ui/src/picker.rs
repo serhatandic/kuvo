@@ -183,9 +183,13 @@ impl RenderOnce for PickerItem {
         // (Where its owner doesn't move the highlight with the pointer, the pointer gets the wash.)
         let washes = item.on_hover.is_none() && item.on_click.is_some() && !on;
         let two_lines = item.line.is_some();
+        // (As wide as its words, and the room left where there's no detail; beside one, its words
+        // stay whole up to 60% of the row and the detail gives way.)
+        let detailed = item.detail.is_some();
         let words = div()
-            .flex_1()
+            .flex_initial()
             .min_w_0()
+            .map(|d| if detailed { d.flex_shrink_0().max_w(relative(0.6)) } else { d.flex_grow(1.) })
             .child(div().truncate().when_some(item.label_selector, |d, selector| d.debug_selector(move || selector.to_string())).child(item.label));
         let words = match item.line {
             Some(line) => words.flex().flex_col().child(div().truncate().text_ui(TypeSize::Caption).text_color(muted_color).child(line)),
@@ -214,7 +218,7 @@ impl RenderOnce for PickerItem {
             .children(item.detail.map(|detail| {
                 let selector = item.detail_selector.clone();
                 // (A long detail gives way before the label: it shrinks and is cut short.)
-                div().flex_shrink(1.).min_w_0().max_w(relative(0.5)).truncate().when_some(selector, |d, selector| d.debug_selector(move || selector.to_string())).text_ui(TypeSize::Caption).text_color(faint_color).child(detail)
+                div().ml_auto().flex_shrink(1.).min_w_0().max_w(relative(0.5)).truncate().when_some(selector, |d, selector| d.debug_selector(move || selector.to_string())).text_ui(TypeSize::Caption).text_color(faint_color).child(detail)
             }))
             .when(item.checked, |d| {
                 let selector = item.checked_selector.clone();
