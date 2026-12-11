@@ -223,7 +223,7 @@ fn a_new_bot_is_made_on_the_computer_picked_in_runs_on(cx: &mut TestAppContext) 
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
     let devbox = stand_in.peer_box("key_devbox").unwrap();
-    let (_, cx) = open(cx, stand_in.clone());
+    let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     click(cx, "new-bot");
     click(cx, "new-runs-on-menu");
@@ -231,9 +231,23 @@ fn a_new_bot_is_made_on_the_computer_picked_in_runs_on(cx: &mut TestAppContext) 
     assert!(!devbox.seen_at("GET", "kuvo/bots/templates").is_empty(), "what a bot can be there is devbox's to say");
     click(cx, "new-name-field");
     cx.simulate_input("Watcher");
+    click(cx, "new-job-field");
+    cx.simulate_input("Check the build logs.");
     let here_before = stand_in.seen_at("POST", "kuvo/bots").len();
+    devbox.bots_changeable(false);
     click(cx, "new-create");
-    assert_eq!(devbox.seen_at("POST", "kuvo/bots").len(), 1, "made on devbox's box");
+    assert!(shown(cx, "new-error"));
+    // A late list between attempts must not switch the retry to this computer.
+    let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(kuvo::area::Area::Bots).unwrap().read(cx).page().unwrap().clone());
+    page.update(cx, |page, cx| page.set_runs_on(Vec::new(), NOW, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "new-runs-on-value-devbox"));
+    devbox.bots_changeable(true);
+    click(cx, "new-create");
+    assert_eq!(devbox.seen_at("POST", "kuvo/bots").len(), 2, "both attempts on devbox");
+    let bots = BoxClient::new(devbox.clone()).bots_said().unwrap();
+    let watcher = bots.bots.iter().find(|bot| bot.name == "Watcher").unwrap();
+    assert_eq!(devbox.messages_of(&watcher.session)[0]["text"], "Check the build logs.");
     assert_eq!(stand_in.seen_at("POST", "kuvo/bots").len(), here_before, "not on this computer");
 }
 

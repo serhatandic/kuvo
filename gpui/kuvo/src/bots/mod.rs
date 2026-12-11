@@ -187,6 +187,8 @@ struct Form {
     model: Option<ModelRef>,
     /// Runs on: the computer it's made on, by its key (none: this one).
     on: Option<String>,
+    /// Keep the chosen computer's name while it is missing from the list.
+    on_name: Option<String>,
     /// This New Bot's own id: a retry sends it again, so the bot is made once.
     request: String,
     creating: bool,
@@ -426,16 +428,13 @@ impl BotsView {
         }
     }
 
-    /// Runs on, as the nearest box says it, `now`. The computer picked going away: this one again.
+    /// A change in reachability must never redirect a Create Bot retry to this computer.
     pub fn set_runs_on(&mut self, computers: Vec<kuvo_box::models::RunsOnComputer>, now: f64, cx: &mut Context<Self>) {
         self.runs_on_now = now;
         if self.runs_on == computers {
             return;
         }
         self.runs_on = computers;
-        if self.form.on.as_ref().is_some_and(|on| !self.pickable(on)) {
-            self.pick_runs_on(None, cx);
-        }
         self.rebuild(cx);
     }
 
@@ -451,13 +450,17 @@ impl BotsView {
 
     /// The box New Bot makes its bot on: the computer picked in Runs on's, else this one's.
     fn form_client(&self) -> BoxClient {
-        self.form.on.as_ref().and_then(|on| self.client.peer(on)).unwrap_or_else(|| self.client.clone())
+        match self.form.on.as_deref() {
+            Some(key) => self.client.peer_for_owner(key, &self.runs_on_name(Some(key))),
+            None => self.client.clone(),
+        }
     }
 
     /// A computer as Runs on names it: "This Mac" for this window's own.
     fn runs_on_name(&self, key: Option<&str>) -> String {
         match key.and_then(|key| self.runs_on.iter().find(|row| row.computer.id == key)) {
             Some(row) => row.computer.name.clone(),
+            None if key.is_some() => self.form.on_name.clone().unwrap_or_default(),
             None if self.client.here() => crate::launch::HERE.to_owned(),
             None => self.this_box.clone(),
         }
@@ -468,6 +471,7 @@ impl BotsView {
         if self.form.on == on || on.as_ref().is_some_and(|on| !self.pickable(on)) {
             return;
         }
+        self.form.on_name = on.as_deref().map(|key| self.runs_on_name(Some(key)));
         self.form.on = on;
         self.form.model = None;
         self.starting = Reading::NotYet;
@@ -517,9 +521,8 @@ impl BotsView {
             self.all_sessions = false;
             self.work = Reading::NotYet;
             self.list.scroll_to(gpui::ListOffset::default());
-            // New Bot starts empty, unless one's still being made: that form stays, so a second
-            // Create can't make another.
-            if self.shown == Shown::New && !self.form.creating {
+            // Keep the request and its fields if creation is still pending or failed while away.
+            if self.shown == Shown::New && !self.form.creating && self.form.error.is_none() {
                 self.start_form(cx);
             }
         }
@@ -1131,9 +1134,8 @@ impl BotsView {
                             this.form = Form::default();
                             this.new_job.update(cx, |field, cx| field.set_text("", cx));
                         }
-                        // On to its conversation (from a template its job waits in the composer,
-                        // to edit and send; otherwise it writes first), unless you've gone
-                        // elsewhere meanwhile: then it's in the list, and nothing moves.
+                        // Only an unsent message comes back as a draft. Leave navigation alone
+                        // if the user went elsewhere while the bot was being made.
                         if its_form && this.shown == Shown::New {
                             cx.emit(BotsEvent::Chat { bot: made.bot.id.clone(), session: made.bot.session.clone(), draft: made.first_message.filter(|draft| !draft.is_empty()) });
                         }
@@ -1230,7 +1232,10 @@ impl BotsView {
             Act::FormRunsOn(on) => self.pick_runs_on(on, cx),
             Act::Create => self.create(cx),
             // (As Back: to where New Bot was opened from, never an empty page.)
-            Act::CancelNew => cx.emit(BotsEvent::Back),
+            Act::CancelNew => {
+                self.form.error = None;
+                cx.emit(BotsEvent::Back);
+            }
             Act::Marketplace => cx.emit(BotsEvent::Marketplace),
             // (Its area reads the list and this page again.)
             Act::TryAgain => cx.emit(BotsEvent::Changed),

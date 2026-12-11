@@ -257,7 +257,7 @@ impl BotsView {
                 })
                 .collect()
         } else {
-            vec![(self.runs_on_name(None), String::new(), Act::FormRunsOn(None), true)]
+            vec![(self.runs_on_name(None), String::new(), Act::FormRunsOn(None), self.form.on.is_none())]
         };
         let elsewhere = self.form.on.is_some();
         let computer_name = self.runs_on_name(self.form.on.as_deref());

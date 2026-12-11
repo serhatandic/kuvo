@@ -175,7 +175,7 @@
     },
     "POST kuvo/bots": {
       "area": "bots",
-      "description": "Makes a bot here, as New Bot does; the same `request` id gets the same answer for an hour. With `bots.make.job`: `job: {line?: string, details?: string}` (or a string) overrides the template's job, is kept on the bot and fills firstMessage. An empty entered job clears it. A named `personality` overrides the template's, null means default tone, omitted inherits."
+      "description": "Makes a bot here, as New Bot does; the same `request` id gets the same answer for an hour. With `bots.make.job`: `job: {line?: string, details?: string}` (or a string) overrides the template's job, is kept on the bot and fills firstMessage. With `startJob: true`, a nonempty explicit job starts the first turn once. firstMessage is null on delivery and holds the unsent draft otherwise. An empty entered job clears it. A named `personality` overrides the template's, null means default tone, omitted inherits."
     },
     "GET kuvo/bots/templates": {
       "area": "bots",
