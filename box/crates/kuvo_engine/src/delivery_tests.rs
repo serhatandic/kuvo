@@ -300,6 +300,10 @@ enum Answers {
     NotNowOnceLet,
     /// Held while the conversation's owner changes, in words other than this computer's own.
     Moving,
+    /// An earlier owner only has a conflict status and human words.
+    LegacyMove,
+    /// Another conflict whose words happen to be the old move refusal's words.
+    OtherConflict,
 }
 
 /// The conversation's computer, answering each try as it's told (the last answer from then on),
@@ -315,6 +319,7 @@ struct Answering {
     setup: tokio::sync::broadcast::Sender<()>,
     /// How many tries it took.
     took: AtomicUsize,
+    features: Vec<String>,
 }
 
 impl Answering {
@@ -327,7 +332,14 @@ impl Answering {
             gate: tokio::sync::Notify::new(),
             setup: tokio::sync::broadcast::channel(16).0,
             took: AtomicUsize::new(0),
+            features: vec![crate::OWNER_REQUESTS.into(), crate::session_move::REFUSAL_REASON_FEATURE.into()],
         })
+    }
+
+    fn legacy(answers: &[Answers]) -> Arc<Self> {
+        let mut other = Self::new(answers);
+        Arc::get_mut(&mut other).unwrap().features.pop();
+        other
     }
 
     /// From now on, answers each try with `answer`.
@@ -345,7 +357,7 @@ impl Answering {
     }
 
     fn owner(&self) -> crate::SessionOwner {
-        crate::SessionOwner { key: Some([9; 32]), name: "mini-local".into(), local: false, reachable: true, features: Vec::new() }
+        crate::SessionOwner { key: Some([9; 32]), name: "mini-local".into(), local: false, reachable: true, features: self.features.clone() }
     }
 }
 
@@ -399,6 +411,14 @@ impl crate::SessionOwnership for Answering {
                 Answers::Moving => Ok(crate::OwnedReply {
                     status: 409,
                     body: json!({ "message": "Wait until it has moved.", "reason": "held" }),
+                }),
+                Answers::LegacyMove => Ok(crate::OwnedReply {
+                    status: 409,
+                    body: json!({ "message": "Wait until it has moved." }),
+                }),
+                Answers::OtherConflict => Ok(crate::OwnedReply {
+                    status: 409,
+                    body: json!({ "message": "This record is held while its owner changes." }),
                 }),
                 Answers::Custody => Err(crate::Unanswered::Custody),
                 Answers::Never => std::future::pending().await,
@@ -524,31 +544,68 @@ async fn a_conversations_messages_go_in_order_through_its_lane() {
     }
 }
 
-/// Its computer holds the conversation while its owner changes: the message isn't failed, it
-/// waits and goes once that computer takes it. The refusal is known by its reason, whatever
-/// words that computer said it in (#5232).
+/// The receiving box writes the refusal's reason at both its admission and action boundaries.
 #[tokio::test]
-async fn a_message_held_while_its_conversation_moves_waits_and_goes_after() {
-    let other = Answering::new(&[Answers::Moving, Answers::Takes]);
+async fn a_held_conversation_refuses_writes_with_a_reason() {
+    let home = tempfile::tempdir().unwrap();
+    let moves = home.path().join("run/moves");
+    std::fs::create_dir_all(&moves).unwrap();
+    std::fs::write(moves.join("mov_held.json"), json!({
+        "formatVersion": 1, "id": "mov_held", "thing": SESSION,
+        "role": "to", "stage": "copying", "sessions": [SESSION]
+    }).to_string()).unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(Arc::new(LostAnswers::default()));
+    let mut routes = Registry::new();
+    engine.register(&mut routes);
+    let dispatcher = routes.build(LineTiming::default());
+    for (suffix, body) in [
+        ("send", json!({"id": "msg_held", "words": "Wait for the move"})),
+        ("rename", json!({"title": "New name"})),
+    ] {
+        let (status, body) = request(&dispatcher, Method::POST, &format!("kuvo/sessions/{SESSION}/{suffix}"), body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{suffix}: {body}");
+        assert_eq!(body, json!({"message": "This record is held while its owner changes.", "reason": "held"}));
+    }
+}
+
+async fn refused_then_taken(other: Arc<Answering>) {
     let (_home, dispatcher) = held_for(other.clone());
     let operation = hold(&dispatcher, "msg_whileMoving", "After the move").await;
-    for _ in 0..1600 {
-        if other.asked().len() >= 2 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    let mut receipt = Followed::open(&dispatcher, &format!("kuvo/data/messages/{operation}/events")).await;
+    // The move's end is announced only after the first refusal.
+    tokio::time::timeout(Duration::from_secs(5), other.change.notified()).await.unwrap();
+    other.computers_changed();
+    let settled = receipt.until("the message settled", |line| line["status"] != "pending").await;
+    assert_eq!(settled["status"], "committed", "{settled}");
     assert_eq!(other.asked(), ["msg_whileMoving", "msg_whileMoving"]);
-    let receipt = format!("kuvo/data/messages/{operation}");
-    for _ in 0..400 {
-        let (_, read) = request(&dispatcher, Method::GET, &receipt, json!({})).await;
-        if read["status"] == "committed" {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    let (_, read) = request(&dispatcher, Method::GET, &receipt, json!({})).await;
-    panic!("not sent after the move: {read}");
+    assert_eq!(other.took.load(Ordering::SeqCst), 1);
+}
+
+/// The message isn't failed: it waits and goes once its computer takes it, whatever words
+/// the move refusal used.
+#[tokio::test]
+async fn a_message_held_while_its_conversation_moves_waits_and_goes_after() {
+    refused_then_taken(Answering::new(&[Answers::Moving, Answers::Takes])).await;
+}
+
+/// An older owner cannot identify a move refusal. Keep the draft while that conflict is unknown.
+#[tokio::test]
+async fn a_message_refused_by_an_older_owner_waits_until_it_can_take_it() {
+    refused_then_taken(Answering::legacy(&[Answers::LegacyMove, Answers::Takes])).await;
+}
+
+/// The same words alone from a current owner do not mean that a draft should be retried.
+#[tokio::test]
+async fn a_different_refusal_is_not_treated_as_a_move_because_of_its_words() {
+    let other = Answering::new(&[Answers::OtherConflict]);
+    let (_home, dispatcher) = held_for(other.clone());
+    let operation = hold(&dispatcher, "msg_otherConflict", "Draft").await;
+    let mut receipt = Followed::open(&dispatcher, &format!("kuvo/data/messages/{operation}/events")).await;
+    let settled = receipt.until("the message settled", |line| line["status"] != "pending").await;
+    assert_eq!(settled["status"], "interrupted", "{settled}");
+    assert_eq!(settled["message"], "This record is held while its owner changes.");
+    assert_eq!(other.asked(), ["msg_otherConflict"]);
 }
 
 /// A lane is woken when its messages change; not by the outbox's other writes (its lanes' own,

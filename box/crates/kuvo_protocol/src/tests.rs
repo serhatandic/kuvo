@@ -332,6 +332,28 @@ fn rust_box_fields_are_in_the_route_contract() {
     }
 }
 
+// A held move's reason must survive the same contract that reads an owner answer.
+#[test]
+fn a_move_fence_can_identify_its_refusal_without_changing_the_words() {
+    for (method, path) in [
+        ("POST", "kuvo/sessions/ses_a/send"),
+        ("POST", "kuvo/sessions/ses_a/draft"),
+        ("POST", "kuvo/sessions/ses_a/queue/resume"),
+        ("POST", "kuvo/sessions/ses_a/rename"),
+        ("POST", "kuvo/agents/api/session/ses_a/prompt"),
+        ("PATCH", "kuvo/agents/api/session/ses_a/summarize"),
+    ] {
+        let mut body = json!({"message": "Wait until the move ends.", "reason": "held"});
+        let expected = body.clone();
+        check_answer(method, path, 409, "application/json", body.to_string().as_bytes()).unwrap();
+        crate::conform_answer(method, path, 409, &mut body, &[]).unwrap();
+        assert_eq!(body, expected, "{path}");
+        // A released box's response without the additive field is also valid.
+        body.as_object_mut().unwrap().remove("reason");
+        check_answer(method, path, 409, "application/json", body.to_string().as_bytes()).unwrap();
+    }
+}
+
 #[test]
 fn conforming_leaves_every_matching_value_as_it_was() {
     let cases: Cases<Value> = serde_json::from_str(SHAPES).unwrap();

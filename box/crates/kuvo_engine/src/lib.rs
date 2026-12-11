@@ -62,6 +62,7 @@ pub const FEATURES: &[&str] = &[
     SEND_RESULT_FEATURE,
     "models.speed",
     "models.starred",
+    session_move::REFUSAL_REASON_FEATURE,
     "search",
     "search.setup",
     "sessions.models",

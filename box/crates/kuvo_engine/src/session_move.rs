@@ -29,6 +29,8 @@ const HELD: &str = "This record is held while its owner changes.";
 /// The `reason` a refusal carries while the conversation's owner changes. Retries and other
 /// computers recognise the refusal by it, never by its words.
 const HELD_REASON: &str = "held";
+/// Computers with this capability send a reason for a move fence.
+pub(crate) const REFUSAL_REASON_FEATURE: &str = "moves.refusal-reason";
 pub(crate) const MOVING: &str = "It’s moving to another computer. Try again once it’s there.";
 
 pub(crate) struct ActionFence {
@@ -71,7 +73,10 @@ pub(crate) fn moved_elsewhere(computer: &str, name: &str) -> Refusal {
 
 /// The refusal while the conversation's owner changes: `{"message", "reason": "held"}`.
 fn held() -> Refusal {
-    Refusal::json(StatusCode::CONFLICT, json!({ "message": HELD, "reason": HELD_REASON }))
+    Refusal::json(
+        StatusCode::CONFLICT,
+        json!({ "message": HELD, "reason": HELD_REASON }),
+    )
 }
 
 pub(crate) fn check_action(fence: &ActionFence) -> Result<(), Refusal> {
