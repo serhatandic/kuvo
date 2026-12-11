@@ -163,11 +163,13 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
   const env = { ...(agents ? claudeEnvironment(binary, home, here.env, { turns: true }) : here.env), KUVO_SANDBOX: "off",
     KUVO_TEST_RELEASE_FEED: `${feed.url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_APP_FOLDER: folder,
     KUVO_TEST_APP_PROVES: "4000", KUVO_TEST_APP_RETRIES: "600000", KUVO_TEST_APP_SETTLES: "0", KUVO_TEST_UPDATER_STAYS: "1000", ...more, HOME: here.env.HOME, KUVO_HOME: home };
-  let keeper, itsFirst;
-  const residents = new Set(), opened = [], logs = [];
+  let keeper, itsFirst, closing = false;
+  const keepers = new Set(), residents = new Set(), opened = [], logs = [];
   // (A test starts it as the sign-in task does, or the rescue task.)
   const start = (folder = "bin", ...args) => {
+    assert.equal(closing, false, "The test computer has stopped.");
     keeper = starts ? runs(path.join(home, folder, starter), args, { ...env, KUVO_TEST_STARTER: "1", KUVO_TEST_RELAY: relay.url, KUVO_RELAY_URL: relay.url }, home) : boxCommand(binary, home, env, relay, ["keep"], {}, "pipe");
+    keepers.add(keeper);
     return keeper;
   };
   const updater = () => { try { return readJSON(path.join(run, rescues && fs.existsSync(path.join(run, "keeper-updater-owner")) ? "keeper-updater-owner" : "keeper-owner")).pid; } catch { return undefined; } };
@@ -192,10 +194,12 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
       try { return readJSON(path.join(run, name)); }
       catch (error) { if (error.code !== "ENOENT") throw error; }
     };
-    const pids = new Set([keeper.child.pid, updater(),
+    const liveKeepers = [...keepers].filter(each => each.child.pid
+      && each.child.exitCode === null && each.child.signalCode === null);
+    const pids = new Set([...liveKeepers.map(each => each.child.pid), updater(),
       recorded("serve.json")?.pid, recorded("keeper-resident.json")?.identity?.pid].filter(Boolean));
     for (const pid of pids) { try { process.kill(pid, "SIGKILL"); } catch {} }
-    await keeper.exited;
+    await Promise.all(liveKeepers.map(each => each.exited));
     logs.push(keeper.log());
   };
   /** Opens the app as its launcher does; it's read from the same files. */
@@ -221,13 +225,14 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
   };
   const look = () => write(path.join(run, "keeper-check-now"), "");
   ends = async () => {
+    closing = true; // Stop the fixture's recurring tasks before removing their stop marker.
     write(path.join(run, "off"), "");
     for (const child of opened) {
       if (child.exitCode !== null || child.signalCode !== null) continue;
       child.kill("SIGKILL");
       await once(child, "exit");
     }
-    await keeper?.stop();
+    await Promise.all([...keepers].map(each => each.stop()));
     await itsFirst?.stop();
     await stopPids([...residents, ...(starts || rescues ? [updater()].filter(Boolean) : [])]);
     await stopFixtureHolders(home);
@@ -238,7 +243,7 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
   }
   start();
   await on(version);
-  return { home, first: itsFirst, run, env, app, feed, offer, look, on, open, say, tell, updater, start, powerGoes, log, signed, relay,
+  return { home, first: itsFirst, run, env, app, feed, offer, look, on, open, say, tell, updater, start, powerGoes, log, signed, relay, closing: () => closing,
     app_: async record => (await request(record, "GET", "kuvo/box/app")).json?.update,
     becomes: (version, why = "") => until(() => app.current() === `v_${version}`, () => `the app should open as ${version} ${why}\n${log()}`, 60000) };
 }
