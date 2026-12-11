@@ -268,13 +268,29 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
     let at = At::of(drawing.section, described);
     let change = |value: Value| Act::Change { at: at.clone(), value, asked: false };
     let mut why = why;
-    let busy = described.busy.clone().or_else(|| drawing.busy.iter().find(|(busy, _)| *busy == key).map(|(_, words)| words.clone()));
+    // (A change on its way from here, and what the box says the row is doing itself.)
+    let sending = drawing.busy.iter().find(|(busy, _)| *busy == key).map(|(_, words)| words.clone());
+    let busy = described.busy.clone().or_else(|| sending.clone());
+    // An account's actions as the box places them (`settings.tabs`): buttons, and the rest in its
+    // "…" menu; what the row itself is doing (Updating…) beside them, its buttons kept.
+    let placed = described.kind == Kind::Actions && described.actions.iter().any(|action| action.placement.is_some());
     // (A field keeps what's typed while its change goes, and a whole by its parts its bar: each
     // says it's busy in itself. A choice or a switch stays as it is until the box answers: drawn
     // as a spinner meanwhile, the row would flicker at each pick.)
     let keeps = matches!(described.kind, Kind::Text | Kind::Number | Kind::Folder | Kind::Secret | Kind::Meter | Kind::Choice) && (described.can == Some(Can::Yes) || described.kind == Kind::Meter)
         || described.kind == Kind::Switch && described.actions.is_empty() && described.can == Some(Can::Yes);
-    let control = if let Some(words) = busy.clone().filter(|_| !keeps) {
+    let control = if let Some(words) = sending.clone().filter(|_| placed) {
+        Control::Busy(words)
+    } else if placed {
+        let (menu, buttons): (Vec<&Action>, Vec<&Action>) = described.actions.iter().partition(|action| action.placement.as_deref() == Some("menu"));
+        let buttons: Vec<Push> = buttons.into_iter().map(|action| push(described, action, drawing)).collect();
+        let menu: Vec<Push> = menu.into_iter().map(|action| push(described, action, drawing)).collect();
+        match (buttons.is_empty(), menu.is_empty(), described.busy.clone()) {
+            (true, true, None) => Control::None,
+            (false, true, None) => Control::Buttons(buttons),
+            (_, _, busy) => Control::Thing { buttons, menu, switch: None, busy },
+        }
+    } else if let Some(words) = busy.clone().filter(|_| !keeps) {
         Control::Busy(words)
     } else {
         match described.kind {
@@ -291,8 +307,11 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
             }
             Kind::Switch => Control::Switch { on: described.is_on(), act: can.then(|| change(json!(!described.is_on()))) },
             Kind::Choice => {
-                let shown = described.chosen().map(|choice| choice.title.clone()).or_else(|| described.words().map(str::to_owned)).unwrap_or_default();
-                if can && segmented(described) {
+                // (The box's words where it gives them: a model with its thinking.)
+                let shown = described.shown.clone().or_else(|| described.chosen().map(|choice| choice.title.clone())).or_else(|| described.words().map(str::to_owned)).unwrap_or_default();
+                if can && described.choices.iter().any(|choice| choice.model.is_some()) {
+                    Control::ModelChoice { shown, choices: described.choices.clone(), chosen: described.words().unwrap_or_default().to_owned(), at: at.clone() }
+                } else if can && segmented(described) {
                     Control::Segments(described.choices.iter().map(|choice| (choice.title.clone(), Some(change(json!(choice.id))), Some(choice.id.as_str()) == described.words())).collect())
                 } else if can {
                     Control::Menu { shown: Some(shown), choices: described.choices.iter().map(|choice| (choice.title.clone(), choice.line.clone(), choice.mark.clone(), Some(change(json!(choice.id))), Some(choice.id.as_str()) == described.words())).collect() }
@@ -331,12 +350,13 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
             Kind::Secret => {
                 let replacing = drawing.replacing.contains(&described.id);
                 let save = Act::Save { at: at.clone(), number: false };
+                let said = described.secret_words.clone().unwrap_or_else(|| kuvo_box::settings_pages::SecretWords { replace: "Replace".into(), remove: "Remove".into(), cancel: "Cancel".into() });
                 let field = |more: Vec<Push>| Control::Field { unit: None, lines: None, masked: true, value: String::new(), placeholder: described.placeholder.clone().unwrap_or_default(), revision: described.revision.clone(), save: save.clone(), more, browse: None, picks: Vec::new(), busy: busy.clone() };
                 match (can, described.set, replacing) {
-                    (false, set, _) => Control::Text(if set { "Set".into() } else { "Not set".into() }),
+                    (false, set, _) => Control::Text(described.shown.clone().unwrap_or_else(|| if set { "Set".into() } else { "Not set".into() })),
                     (true, false, _) => field(Vec::new()),
-                    (true, true, true) => field(vec![Push::new("Cancel", Act::Replacing { row: described.id.clone(), on: false })]),
-                    (true, true, false) => Control::Buttons(vec![Push::new("Replace", Act::Replacing { row: described.id.clone(), on: true }), Push::new("Remove", change(Value::Null))]),
+                    (true, true, true) => field(vec![Push::new(said.cancel, Act::Replacing { row: described.id.clone(), on: false })]),
+                    (true, true, false) => Control::Buttons(vec![Push::new(said.replace, Act::Replacing { row: described.id.clone(), on: true }), Push::new(said.remove, change(Value::Null))]),
                 }
             }
             Kind::Actions => {
@@ -360,7 +380,15 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
                 described
                     .windows
                     .iter()
-                    .map(|window| Meter { title: window.title.clone(), said: format!("{}% used", (window.used * 100.).round() as u32), share: window.used.clamp(0., 1.) as f32, level: Level::Calm, resets_at: window.resets })
+                    .map(|window| Meter {
+                        title: window.title.clone(),
+                        // (An older box's words aren't sent: this app's then.)
+                        said: window.words.clone().unwrap_or_else(|| format!("{}% used", (window.used * 100.).round() as u32)),
+                        share: window.used.clamp(0., 1.) as f32,
+                        level: window.level.unwrap_or(Level::Calm),
+                        resets_at: window.resets,
+                        resets: window.reset_words.clone(),
+                    })
                     .collect(),
             ),
             // A whole by its parts (none yet while it's first measured).
@@ -409,16 +437,23 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
         drawn.aside = Some(unit.display(value));
     }
     drawn.badge = described.badge.as_ref().map(|badge| (badge.words.clone(), badge.tone));
-    if let Some(route) = &described.logo {
+    if let Some(mark) = &described.mark {
+        drawn = drawn.leading(Leading::Mark(mark.clone()));
+    } else if let Some(route) = &described.logo {
         drawn = drawn.leading(Leading::Logo { route: route.clone(), name: described.title.clone() });
     } else if let Some(face) = &described.face {
         drawn = drawn.leading(Leading::Face { bot: face.bot.clone(), look: face.look.clone() });
     } else if let Some(icon) = &described.icon {
         drawn = drawn.leading(Leading::Icon(super::rows::icon_named(icon)));
+    } else if drawing.section == "accounts" && described.kind == Kind::Actions {
+        // (An account whose service has no mark: its name's first letter, so the rows line up.)
+        drawn = drawn.leading(Leading::Initial(described.title.clone()));
     }
     drawn.tags = described.tags.clone();
+    // A program's version (or that it's being checked) in its own slot beside the row: the row
+    // never grows a line as it comes.
     if drawn.aside.is_none() {
-        drawn.aside = described.aside.clone();
+        drawn.aside = described.version_words.clone().or_else(|| described.aside.clone());
     }
     drawn.notice = described.notice.as_ref().map(|notice| (notice.words.clone(), if notice.tone == Said::Warning { Tone::Warning } else { Tone::Quiet }));
     drawn.flow = described.flow.as_ref().map(|flow| {
@@ -462,6 +497,7 @@ fn push(described: &Described, action: &Action, drawing: &Drawing) -> Push {
         _ if action.verified && !drawing.confirms => None,
         (_, Some(_)) => None,
         (Some(address), None) => opens(address, drawing.here).then(|| Act::Open(address.clone())),
+        (None, None) if let Some(account) = &action.account_action => Some(account_act(account, &action.title)),
         (None, None) if action.copies.is_some() => action.copies.clone().map(Act::Copy),
         (None, None) if action.sheet.as_deref() == Some("remove-kuvo") => Some(Act::RemoveKuvo),
         (None, None) if action.sheet.as_deref() == Some("cancel-sandbox") => Some(Act::CancelSandbox),
@@ -472,6 +508,18 @@ fn push(described: &Described, action: &Action, drawing: &Drawing) -> Push {
         }),
     };
     Push { label: action.title.clone(), act, removes: action.style.as_deref() == Some("destructive") }
+}
+
+/// An account's Sign In or Add Another Account: this app's own sheets, for the account the box names.
+pub(super) fn account_act(account: &kuvo_box::settings_pages::AccountAction, title: &str) -> Act {
+    let side = if account.side == "engine" { kuvo_box::accounts::Side::Engine } else { kuvo_box::accounts::Side::Agents };
+    let sheet_title = account.sheet_title.clone().unwrap_or_else(|| title.trim_end_matches('…').to_owned());
+    let (id, name) = (account.account.clone(), account.name.clone());
+    if account.kind == "addAccount" {
+        Act::AddAgent { account: id, name, sheet_title }
+    } else {
+        Act::SignIn { side, account: id, name, sheet_title }
+    }
 }
 
 fn shown_value(row: &Described) -> String {
