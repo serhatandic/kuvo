@@ -568,6 +568,11 @@ impl QueueView {
             if !self.narrowing().is_empty() {
                 self.search(cx);
             }
+            // The box words ages anew on the list as they change: the item shown is read again
+            // with them, at the same moment, so its page never keeps an age that's passed.
+            if self.whole().is_some_and(|whole| self.queue().and_then(|list| list.items.iter().find(|each| each.id == whole.item.id)).is_some_and(|listed| listed.updated.at == whole.item.updated.at && listed.updated.at_words != whole.item.updated.at_words)) {
+                self.read(cx);
+            }
             self.rebuild(cx);
         }
     }
