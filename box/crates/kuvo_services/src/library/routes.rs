@@ -1,6 +1,7 @@
 //! HTTP and line routes for the Library (`kuvo/library…`, `kuvo/setup/library/events`),
 //! matching `box/src/link/library/routes.ts` and `box/src/link/areas/library.ts`.
 
+use kuvo_protocol::display_words::{Direction, TimestampUnit};
 use kuvo_os::timer_fires::{self, Timer};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
@@ -144,7 +145,9 @@ pub fn register(registry: &mut Registry, handle: LibraryHandle, peers: Option<Ar
             let query = list_query_string(&params);
             let mut all = vec![own_part(&h, p.as_deref(), filter_of(&params).ok().as_ref())];
             if let Some(peers) = p.as_deref() { all.extend(peers.ask_peers(&query).await); }
-            Ok(RouteReply::json_as_kept::<200>(merged(&all)))
+            let mut value = merged(&all);
+            word_list(&mut value);
+            Ok(RouteReply::json_as_kept::<200>(value))
         }
     });
 
@@ -173,7 +176,8 @@ pub fn register(registry: &mut Registry, handle: LibraryHandle, peers: Option<Ar
                     let mut all = vec![own_part(&h, p.as_deref(), filter.as_ref())];
                     all.extend(there.iter().filter(|part| !legacy.iter().any(|old| old.computer.key == part.computer.key)).cloned());
                     all.extend(legacy.clone());
-                    let state = merged(&all);
+                    let mut state = merged(&all);
+                    let age = word_list(&mut state);
                     let (paths, roots) = library_sources(&h, &state);
                     sources.set_files_at_roots(paths, roots);
                     let line = serde_json::to_string(&state).unwrap_or_default();
@@ -181,7 +185,8 @@ pub fn register(registry: &mut Registry, handle: LibraryHandle, peers: Option<Ar
                         last = Some(line);
                         yield JsonLine::<GetLibraryEvents, 200>::new(state)?;
                     }
-                    let due = p.as_deref().and_then(|peers| peers.next_change(&query));
+                    let due = age.map(|at| Duration::from_millis(at.saturating_sub(kuvo_store::now_ms()).max(1) as u64))
+                        .into_iter().chain(p.as_deref().and_then(|peers| peers.next_change(&query))).min();
                     let refresh_legacy = tokio::select! {
                         () = cancel.cancelled() => break,
                         _ = recv_broadcast_opt(&mut local_rx) => false,
@@ -233,6 +238,7 @@ pub fn register(registry: &mut Registry, handle: LibraryHandle, peers: Option<Ar
                     let (paths, roots) = library_sources(&sources, state);
                     watch.set_files_at_roots(paths, roots);
                 },
+                Some(word_list),
             ))
         }
     });
@@ -245,7 +251,9 @@ pub fn register(registry: &mut Registry, handle: LibraryHandle, peers: Option<Ar
                 return forward_json(p.as_deref(), computer, "GET", &id, None).await;
             }
             let (service, item) = h.item(&id)?;
-            Ok(RouteReply::json_as_kept::<200>(service.client_item(&item)))
+            let mut item = service.client_item(&item);
+            word_item(&mut item, kuvo_store::now_ms() as f64);
+            Ok(RouteReply::json_as_kept::<200>(item))
         }
     });
 
@@ -301,9 +309,23 @@ pub fn register(registry: &mut Registry, handle: LibraryHandle, peers: Option<Ar
             };
             let updated = service.store().hide(&item.id, hidden)
                 .ok_or_else(|| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't save the Library change."))?;
-            Ok(RouteReply::json_as_kept::<200>(service.client_item(&updated)))
+            let mut item = service.client_item(&updated);
+            word_item(&mut item, kuvo_store::now_ms() as f64);
+            Ok(RouteReply::json_as_kept::<200>(item))
         }
     });
+}
+
+/// Word the known facts at the reading computer, including older peer copies.
+fn word_item(item: &mut Value, now: f64) -> Option<i64> {
+    kuvo_protocol::display_words::size_fields(item);
+    kuvo_protocol::display_words::time_fields(item, "at", TimestampUnit::Seconds, now, Direction::Past)
+}
+
+fn word_list(state: &mut Value) -> Option<i64> {
+    let now = kuvo_store::now_ms() as f64;
+    state.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten()
+        .filter_map(|item| word_item(item, now)).min()
 }
 
 async fn build_merged_library(handle: &LibraryHandle, peers: Option<&dyn LibraryPeers>, filter: &Filter, query: &str) -> Option<Value> {
@@ -353,7 +375,9 @@ async fn forward_json<R: JsonStatus<200>>(
     item: &str,
     body: Option<Map<String, Value>>,
 ) -> Result<RouteReply<R>, Refusal> {
-    Ok(RouteReply::json_as_kept::<200>(ask_remote(peers, computer, method, item, body).await?))
+    let mut item = ask_remote(peers, computer, method, item, body).await?;
+    word_item(&mut item, kuvo_store::now_ms() as f64);
+    Ok(RouteReply::json_as_kept::<200>(item))
 }
 
 async fn forward_bytes<R: ByteStatus<200>>(

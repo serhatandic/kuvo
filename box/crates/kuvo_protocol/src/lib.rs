@@ -2,6 +2,7 @@
 
 pub mod approval;
 mod check;
+pub mod display_words;
 pub mod gate;
 #[doc(hidden)]
 pub mod json;

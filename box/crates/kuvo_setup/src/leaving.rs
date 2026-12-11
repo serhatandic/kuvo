@@ -340,18 +340,7 @@ pub fn size_of(path: &Path) -> u64 {
 
 /// A size as people read it: "1.4 GB", "820 MB".
 pub fn size_words(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1000. && unit + 1 < UNITS.len() {
-        value /= 1000.;
-        unit += 1;
-    }
-    match unit {
-        0 => format!("{bytes} bytes"),
-        _ if value < 10. => format!("{value:.1} {}", UNITS[unit]),
-        _ => format!("{value:.0} {}", UNITS[unit]),
-    }
+    kuvo_protocol::display_words::file_size(bytes)
 }
 
 /// How the removal went: what it removed, what it left, and what it couldn't do.

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 mod bell_notices;
 mod reply_fields;
+mod worded_facts;
 mod bot_import;
 mod file_previews;
 mod message_files;
@@ -311,6 +312,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     setup_update::extend(&mut answers)?;
     skill_editor::extend(&mut answers)?;
     stale_lines::extend(&mut answers)?;
+    worded_facts::extend(&mut answers)?;
 
     let required = read(&protocol.join("gate-required.txt"), false)?;
     let baseline: Vec<_> = required

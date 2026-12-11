@@ -617,6 +617,28 @@ fn save_refusal(error: std::io::Error) -> Refusal {
     refused(StatusCode::SERVICE_UNAVAILABLE, format!("Couldn't keep the wake-up change: {error}"))
 }
 
+fn word_schedule(value: &mut Value, now: f64) -> Option<i64> {
+    use kuvo_protocol::display_words::{Direction, TimestampUnit, time_fields};
+    let mut next = time_fields(value, "next", TimestampUnit::Seconds, now, Direction::Future);
+    for (key, raw) in [("wakes", "due"), ("watches", "next")] {
+        for row in value.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+            next = next.into_iter().chain(time_fields(row, raw, TimestampUnit::Seconds, now, Direction::Future)).min();
+        }
+    }
+    next
+}
+
+fn worded(value: impl Serialize) -> (Value, Option<i64>) {
+    let mut value = json!(value);
+    let now = kuvo_store::now_ms() as f64;
+    let next = if let Some(rows) = value.get_mut("sessions").and_then(Value::as_array_mut) {
+        rows.iter_mut().filter_map(|row| word_schedule(row, now)).min()
+    } else {
+        word_schedule(&mut value, now)
+    };
+    (value, next)
+}
+
 pub(super) fn register(wakes: Wakes, routes: &mut Registry) {
     let here = wakes.clone();
     routes.register::<list::Spec, _, _>(Access::Any, move |_| {
@@ -626,7 +648,7 @@ pub(super) fn register(wakes: Wakes, routes: &mut Registry) {
                 .await
                 .unwrap_or_default();
             Ok(RouteReply::json::<200>(typed(
-                json!({ "sessions": sessions }),
+                worded(json!({ "sessions": sessions })).0,
             )?))
         }
     });
@@ -646,7 +668,7 @@ pub(super) fn register(wakes: Wakes, routes: &mut Registry) {
         let wakes = here.clone();
         async move {
             let session = session_of(&call)?;
-            Ok(RouteReply::json::<200>(typed(wakes.listed(&session))?))
+            Ok(RouteReply::json::<200>(typed(worded(wakes.listed(&session)).0)?))
         }
     });
     let here = wakes.clone();
@@ -678,7 +700,7 @@ pub(super) fn register(wakes: Wakes, routes: &mut Registry) {
             let listing = wakes
                 .post_add(&session, given(&call), &call.request.caller)
                 .await?;
-            Ok(RouteReply::json::<200>(typed(listing)?))
+            Ok(RouteReply::json::<200>(typed(worded(listing).0)?))
         }
     });
     let here = wakes.clone();
@@ -687,7 +709,7 @@ pub(super) fn register(wakes: Wakes, routes: &mut Registry) {
         async move {
             let session = posted(&wakes, &call)?;
             let listing = wakes.post_watch(&session, given(&call)).await?;
-            Ok(RouteReply::json::<200>(typed(listing)?))
+            Ok(RouteReply::json::<200>(typed(worded(listing).0)?))
         }
     });
     let here = wakes.clone();
@@ -705,7 +727,7 @@ pub(super) fn register(wakes: Wakes, routes: &mut Registry) {
             }
             let session = posted(&wakes, &call)?;
             let listing = wakes.post_pause(&session, given(&call)).await?;
-            Ok(RouteReply::json::<200>(typed(listing)?))
+            Ok(RouteReply::json::<200>(typed(worded(listing).0)?))
         }
     });
     let here = wakes.clone();
@@ -780,7 +802,7 @@ where
         loop {
             changes.borrow_and_update();
             let (looked, said) = (wakes.clone(), said.clone());
-            let value = tokio::task::spawn_blocking(move || said(&looked)).await.map_err(std::io::Error::other)?;
+            let (value, deadline) = tokio::task::spawn_blocking(move || worded(said(&looked))).await.map_err(std::io::Error::other)?;
             if previous.as_ref() != Some(&value) {
                 let line = JsonLine::new(serde_json::from_value(value.clone())?)?;
                 previous = Some(value);
@@ -792,6 +814,12 @@ where
                 _ = bots.changed() => {},
                 _ = sessions.changed() => {},
                 _ = moves.changed() => {},
+                () = async {
+                    match deadline {
+                        Some(at) => kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::WakesFollow, Duration::from_millis(at.saturating_sub(kuvo_store::now_ms()).max(1) as u64)).await,
+                        None => std::future::pending().await,
+                    }
+                } => {},
             }
         }
     }

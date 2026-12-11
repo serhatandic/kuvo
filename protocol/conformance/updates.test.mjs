@@ -4995,7 +4995,8 @@ test("the Helper menu uses authenticated peer facts, and omits unknown and away 
   assert.deepEqual(known[1].sessions, []);
   assert.deepEqual(known[1].asking, []);
   assert.equal(known[2].reach, "connecting");
-  peer.announce({ working: 2, atWork: [{ id: "ses_one", title: "Ship\n release" }, { id: "bad id" }], waiting: 12,
+  const since = Date.now() - 3.5 * 3600000;
+  peer.announce({ working: 2, atWork: [{ id: "ses_one", title: "Ship\n release", since }, { id: "bad id" }], waiting: 12,
     asking: [{ id: "bad id" }, ...Array.from({ length: 11 }, (_, n) => ({ id: `ses_ask${n}`, title: `Ask ${n}`, asks: "asks\n a question" }))] });
   const told = await until(async () => (await read()).find(row => row.key === member.key && row.waiting === 12), "the peer should say its current facts");
   assert.equal(told.working, 2);
@@ -5025,6 +5026,8 @@ test("the Helper menu uses authenticated peer facts, and omits unknown and away 
     return row?.reach === "away" && {computers, row};
   }, "the Computers list must hear the relay departure");
   assert.ok(Number.isFinite(row.lastSeen));
+  assert.deepEqual([row.lastSeenWords, row.lastSeenShort], ["just now", "now"]);
+  assert.deepEqual([row.atWork[0].since, row.atWork[0].sinceWords, row.atWork[0].sinceShort], [since, "3h ago", "3h"]);
   assert.equal(row.atWork[0].id, "ses_one");
   assert.equal(row.atWork[0].waiting, true);
   assert.ok(computers.setupUpdate.away.some(row => row.key === member.key));

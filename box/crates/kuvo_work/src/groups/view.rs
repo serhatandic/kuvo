@@ -1,5 +1,6 @@
 //! Client projections of a group and its transcript. Dates are seconds on the wire;
 //! the on-disk transcript keeps its original dates and private naming context.
+use kuvo_protocol::display_words::{Direction, TimestampUnit};
 use super::store::{Kept, Kind, Meeting, Message, Task, TaskState};
 use crate::bots::here::BotHere;
 use jiff::Timestamp;
@@ -138,6 +139,7 @@ pub fn message(
 ) -> Value {
     let mut value = json!({"id": message.id, "text":message.text,"kind":message.kind});
     date_field(&mut value, "time", &message.time);
+    kuvo_protocol::display_words::time_fields(&mut value, "time", TimestampUnit::Seconds, kuvo_store::now_ms() as f64, Direction::Past);
     if let Some(author) = &message.author {
         value["author"] = json!(author);
     }
@@ -159,6 +161,7 @@ pub fn message(
 fn meeting(meeting: &Meeting) -> Value {
     let mut value = json!({"topic":meeting.topic});
     date_field(&mut value, "next", &meeting.next);
+    kuvo_protocol::display_words::time_fields(&mut value, "next", TimestampUnit::Seconds, kuvo_store::now_ms() as f64, Direction::Future);
     if let Some(every) = &meeting.every {
         value["every"] = json!(every);
     }

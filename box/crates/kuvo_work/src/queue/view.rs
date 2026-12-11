@@ -16,6 +16,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 
+pub(super) mod worded;
 mod history;
 mod nesting;
 mod related;

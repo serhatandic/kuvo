@@ -652,6 +652,8 @@ fn active_session(value: &Value) -> Option<AtWork> {
         bot_id: value.get("botId").and_then(Value::as_str).filter(|id| record_id(id, "bot_")).map(str::to_owned),
         agent: value.get("agent").and_then(Value::as_str).and_then(work_title),
         since: value.get("since").and_then(Value::as_number).cloned(),
+        since_words: None,
+        since_short: None,
         waiting: None,
     })
 }

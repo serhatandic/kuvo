@@ -38,7 +38,7 @@ fn at<'a>(value: &'a mut Shape, path: &[&str]) -> Option<&'a mut Shape> {
     at(child, rest)
 }
 
-fn add(
+pub(super) fn add(
     value: &mut Shape,
     path: &[&str],
     name: &'static str,

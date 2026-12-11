@@ -340,7 +340,10 @@ test("a group moves between computers with its Work Queue still listed, while it
   await until(()=>!fs.existsSync(file),log,20000,300);
   const after=await ask(dest,"GET",route);
   assert.equal(after.status,200,after.text);
-  assert.deepEqual(after.json.messages,before);
+  // A move preserves the transcript, not the age at which we read it.
+  const raw = rows => rows.map(({ timeWords, timeShort, ...message }) => message);
+  assert.deepEqual(raw(after.json.messages),raw(before));
+  assert.ok(after.json.messages.every(message => typeof message.timeWords === "string"));
   // The second computer, the chat's home now, has the marks with the message.
   assert.deepEqual(after.json.messages[0].pasted,marked);
   const record=readJSON(path.join(target.home,"groups",id,"group.json"));

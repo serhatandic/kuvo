@@ -111,7 +111,7 @@
     },
     "GET kuvo/setup/outputs": {
       "area": "artifacts",
-      "description": "Outputs of the conversation and delegated sessions on this setup (`session`), or every output with the words in its path (`q`), or both; page with `before`. Each other computer is asked for its page as it is now (`outputs.pages`); nothing is copied ahead. With `outputs.kind`, optional `kind` (one of KIND; `picture` or `image` includes image downloads and filenames) filters before paging, newest first, with optional `limit` (up to 200). Computers without the feature contribute matching rows from their usual page."
+      "description": "Outputs of the conversation and delegated sessions on this setup (`session`), or every output with the words in its path (`q`), or both; page with `before`. Each other computer is asked for its page as it is now (`outputs.pages`); nothing is copied ahead. With `outputs.kind`, optional `kind` (one of KIND; `picture` or `image` includes image downloads and filenames) filters before paging, newest first, with optional `limit` (up to 200). Computers without the feature contribute matching rows from their usual page. Known latest.size bytes carry latest.sizeWords."
     },
     "GET kuvo/setup/outputs/events": {
       "area": "artifacts"
@@ -167,7 +167,8 @@
       "description": "Answers one (`signIn`, `code`, `done`, `declined`); what's typed goes only to the page, never the agent."
     },
     "GET kuvo/bots": {
-      "area": "bots"
+      "area": "bots",
+      "description": "Bots here and elsewhere carry wakesWords and wakesShort when their next wake (wakes, seconds) is known; wakeChip and wakeScheduled are the conversation chip and its scheduled fallback when waking status is no longer fresh. Away rows also carry lastSeenWords and lastSeenShort."
     },
     "GET kuvo/bots/events": {
       "area": "bots"
@@ -249,7 +250,7 @@
     },
     "GET kuvo/computers": {
       "area": "box",
-      "description": "Your computers as one list, from any box: this one first, then its peers, with reach and actions."
+      "description": "Your computers as one list, from any box: this one first, then its peers, with reach and actions. A known lastSeen (ms) has lastSeenWords and lastSeenShort; atWork rows have sinceWords and sinceShort when since is known."
     },
     "GET kuvo/computers/events": {
       "area": "box"
@@ -374,7 +375,7 @@
     },
     "GET kuvo/file/info": {
       "area": "box",
-      "description": "A file's name, size and kind (picture, PDF, text, other), or that it isn't there."
+      "description": "A file's name, size and kind (picture, PDF, text, other), or that it isn't there. A known byte count (size) has sizeWords; no words for a missing file."
     },
     "GET kuvo/file/text": {
       "area": "box",
@@ -687,7 +688,8 @@
       "area": "custom-auto"
     },
     "GET kuvo/groups": {
-      "area": "groups"
+      "area": "groups",
+      "description": "Each group's last message carries timeWords and timeShort beside time (seconds); a meeting carries nextWords and nextShort."
     },
     "GET kuvo/groups/events": {
       "area": "groups"
@@ -702,7 +704,7 @@
     },
     "GET kuvo/groups/:id": {
       "area": "groups",
-      "description": "One chat's latest messages, who's talking and what they're doing."
+      "description": "One chat's latest messages, who's talking and what they're doing. Each message has timeWords and timeShort beside time (seconds)."
     },
     "GET kuvo/groups/:id/events": {
       "area": "groups",
@@ -756,15 +758,15 @@
     },
     "GET kuvo/setup/library/events": {
       "area": "library",
-      "description": "The Library on the line: kept copies of every computer's part, filtered on the box; away rows keep `seen`."
+      "description": "The Library on the line: kept copies of every computer's part, filtered on the box; away rows keep `seen`. Same worded fields as GET kuvo/library, refreshed at their time boundary while followed."
     },
     "GET kuvo/library": {
       "area": "library",
-      "description": "The newest 1,000 items across your computers, each with its computer (`source`, `kind`, `q`, `hidden`)."
+      "description": "The newest 1,000 items across your computers, each with its computer (`source`, `kind`, `q`, `hidden`). Each item has atWords and atShort beside at (seconds), and size and sizeWords when its file size is known."
     },
     "GET kuvo/library/:id": {
       "area": "library",
-      "description": "One item; `computer=<key>` for one on another computer, asked by mail."
+      "description": "One item; `computer=<key>` for one on another computer, asked by mail. Same atWords, atShort and known size/sizeWords as the list."
     },
     "GET kuvo/library/:id/file": {
       "area": "library",
@@ -1721,13 +1723,14 @@
     },
     "GET kuvo/wakes": {
       "area": "wakes",
-      "description": "Every conversation here with wake-ups or watches: its soonest, and its wake-ups, watches and pause."
+      "description": "Every conversation here with wake-ups or watches: its soonest, and its wake-ups, watches and pause. Known next, due (seconds) have corresponding Words and Short fields."
     },
     "GET kuvo/wakes/events": {
       "area": "wakes"
     },
     "GET kuvo/wakes/:session": {
-      "area": "wakes"
+      "area": "wakes",
+      "description": "A conversation's schedule: wakes have dueWords and dueShort; watches have nextWords and nextShort when next is known (seconds)."
     },
     "GET kuvo/wakes/:session/events": {
       "area": "wakes"
@@ -1754,7 +1757,7 @@
     },
     "GET kuvo/work-queue": {
       "area": "work-queue",
-      "description": "An owner's view (`owner=ses_…|grp_…|usr_you|all`), across your computers; `q`, filters and `counts=1`. `empty`: what it says when it lists nothing; `counts.badge`: the rail's count."
+      "description": "An owner's view (`owner=ses_…|grp_…|usr_you|all`), across your computers; `q`, filters and `counts=1`. `empty`: what it says when it lists nothing; `counts.badge`: the rail's count. Item timestamps (created, updated, removed, lastNote) have atWords and atShort beside at (ms)."
     },
     "POST kuvo/work-queue/seen": {
       "area": "work-queue",
@@ -1817,7 +1820,7 @@
     },
     "GET kuvo/work-queue/items/:item": {
       "area": "work-queue",
-      "description": "One item whole, by id or number; one on another computer is read from there (`told: false`) when it can be. `activity`: its history in words with its comments, oldest first; `finish`: its page's main button."
+      "description": "One item whole, by id or number; one on another computer is read from there (`told: false`) when it can be. `activity`: its history in words with its comments, oldest first; `finish`: its page's main button. Timestamps on stamps, notes, events, activity, handed and files have atWords and atShort; files have sizeWords beside raw size."
     },
     "GET kuvo/work-queue/items/:item/files/:name": {
       "area": "work-queue",
@@ -1867,7 +1870,7 @@
     },
     "GET kuvo/work/subagents/:session": {
       "area": "work",
-      "description": "A conversation's subagents: those at work, and those done (three deep, the latest 100). Each optionally carries provider, its resolved mark key."
+      "description": "A conversation's subagents: those at work, and those done (three deep, the latest 100). Each optionally carries provider, its resolved mark key. Active since and done started/ended (ms) have corresponding Words and Short fields."
     },
     "GET kuvo/work/subagents/:session/events": {
       "area": "work"

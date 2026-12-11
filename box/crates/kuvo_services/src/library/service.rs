@@ -137,6 +137,13 @@ impl LibraryService {
             obj.insert("stored".into(), json!(item.original_path.is_some() && Path::new(&item.path).is_file()));
         }
         obj.insert("thumbnail".into(), json!(there && self.thumbnailable(item)));
+        if let Ok(meta) = fs::metadata(&item.path) && meta.is_file() {
+            obj.insert("size".into(), json!(meta.len()));
+        } else if item.original_path.is_none()
+            && let Some(artifact) = self.artifacts.as_ref().and_then(|store| store.at(&item.path))
+            && let Some(version) = artifact.versions.iter().rev().find(|v| v.kept) {
+            obj.insert("size".into(), json!(version.size));
+        }
         val
     }
 

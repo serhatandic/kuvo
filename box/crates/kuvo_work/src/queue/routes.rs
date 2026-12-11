@@ -180,7 +180,13 @@ pub async fn register(
         let here = here.clone();
         let name = decode(call.param("item"));
         let client = work_queue_client(&call.request.caller);
-        async move { typed(here.item(name, client).await?) }
+        async move {
+            let mut answer = here.item(name, client).await?;
+            if let Some(item) = answer.get_mut("item") {
+                view::worded::item(item, kuvo_store::now_ms() as f64);
+            }
+            typed(answer)
+        }
     });
 
     // The Work Queue opened on this computer: its rail's count starts again from now (#5622).
@@ -379,7 +385,7 @@ impl Views {
             .roster
             .here
             .map_or_else(String::new, |key| kuvo_wire::keys::encode(&key));
-        let value = blocking(move || {
+        let mut value = blocking(move || {
             view::list(
                 &here.store,
                 &query,
@@ -391,7 +397,8 @@ impl Views {
             )
         })
         .await?;
-        Ok((value, next))
+        let words = view::worded::list(&mut value, kuvo_store::now_ms() as f64);
+        Ok((value, next.into_iter().chain(words).min()))
     }
 }
 

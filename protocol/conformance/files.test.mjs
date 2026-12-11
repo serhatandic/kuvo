@@ -34,7 +34,7 @@ test("a file's info, text and bytes", async t => {
       const file = path.join(root, name);
       writeFileSync(file, "ş");
       const reply = await ask("GET", at(file));
-      assert.deepEqual([reply.status, reply.json], [200, { exists: true, name, size: 2, kind, mime }], name);
+      assert.deepEqual([reply.status, reply.json], [200, { exists: true, name, size: 2, sizeWords: "2 bytes", kind, mime }], name);
     }
     const big = path.join(root, "big.pdf");
     writeFileSync(big, "");

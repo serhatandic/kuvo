@@ -144,6 +144,12 @@ test("artifacts routes: scopes, versions, bytes, prose/code diffs, pin, restore,
     assert.deepEqual(listed.json.artifacts.map(a => a.name), ["shot.png", "notes.md"]);
     assert.equal(listed.json.next, null);
     assert.equal(listed.json.artifacts[1].restorable, true);
+    const image = listed.json.artifacts[0].latest;
+    assert.deepEqual([image.size, image.sizeWords], [png.length, "12 bytes"]);
+    const merged = await ask("GET", "kuvo/setup/outputs?session=ses_code");
+    assert.equal(merged.status, 200, merged.text);
+    const output = merged.json.artifacts.find(row => row.name === "shot.png").latest;
+    assert.deepEqual([output.size, output.sizeWords], [png.length, "12 bytes"]);
   });
 
   await t.test("detail, version bytes, prose changes and image pair changes", async () => {
@@ -482,6 +488,7 @@ test("merged Library and Outputs views include away peers' kept copies and pendi
   const { main, member, spare, save } = seedPeerSetup(near.home, relay.url, 1, 3);
   seedPeerSetup(livePeer.home, relay.url, 3, 3);
   const seen = 1_700_000_000_000;
+  const now = Date.now();
 
   // Local library item for bot_ada
   const project = path.join(realpathSync(near.home), "project");
@@ -489,7 +496,7 @@ test("merged Library and Outputs views include away peers' kept copies and pendi
   const localBrief = path.join(project, "brief.pdf");
   writeFileSync(localBrief, "%PDF-1.4 local");
   seedLibrary(near.home, [
-    { id: libId(localBrief), path: localBrief, name: "brief.pdf", kind: "document", type: "application/pdf", how: "shown", bot: "bot_ada", session: "ses_near", at: "2026-10-26T10:00:00.000Z" },
+    { id: libId(localBrief), path: localBrief, name: "brief.pdf", kind: "document", type: "application/pdf", how: "shown", bot: "bot_ada", session: "ses_near", at: new Date(now - 3.75 * 3600000).toISOString() },
   ]);
 
   // Lab (member) is away with kept library-v1.json, outputs-v1.json, and lists-v1.json (delegated session);
@@ -510,7 +517,7 @@ test("merged Library and Outputs views include away peers' kept copies and pendi
     items: [{
       id: "lib_" + "a".repeat(24), name: "brief.pdf", kind: "document", type: "application/pdf",
       how: "shown", path: "/far/brief.pdf", bot: "bot_ada", session: "ses_far",
-      at: Date.parse("2026-10-26T10:05:00.000Z") / 1000, there: true, thumbnail: false,
+      at: (now - 3.5 * 3600000) / 1000, there: true, thumbnail: false,
     }],
     sources: { bots: [{ id: "bot_ada", name: "Ada" }], you: false },
     botNames: { bot_ada: "Ada" },
@@ -549,6 +556,13 @@ test("merged Library and Outputs views include away peers' kept copies and pendi
       { name: "brief.pdf", there: true, computer: main.name },
     ],
   );
+  // The reading box words the old peer's raw timestamp. Its unknown size is
+  // not fabricated; the local file has both its count and its words.
+  const [far, local] = libFrame.d.items;
+  assert.deepEqual([far.at, far.atWords, far.atShort], [(now - 3.5 * 3600000) / 1000, "3h ago", "3h"]);
+  assert.equal(far.size, undefined);
+  assert.equal(far.sizeWords, undefined);
+  assert.deepEqual([local.atWords, local.size, local.sizeWords], ["3h ago", 14, "14 bytes"]);
   const labComp = libFrame.d.computers.find(c => c.key === member.key);
   assert.equal(labComp.state, "away");
   assert.equal(typeof labComp.seen, "number");

@@ -141,9 +141,5 @@ pub(crate) use command::command_environment;
 
 /// A file's size as people say it: "812 bytes", "34 KB", "1.2 MB".
 pub(crate) fn size_words(bytes: u64) -> String {
-    match bytes {
-        0..1000 => format!("{bytes} bytes"),
-        1000..1_000_000 => format!("{} KB", bytes.div_ceil(1000)),
-        _ => format!("{:.1} MB", bytes as f64 / 1e6),
-    }
+    kuvo_protocol::display_words::file_size(bytes)
 }

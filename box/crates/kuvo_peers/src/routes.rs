@@ -142,6 +142,7 @@ pub fn register(
         None,
         None,
         None,
+        None,
     );
     follow::<get_kuvo_notices_events::Spec>(
         registry,
@@ -161,6 +162,7 @@ pub fn register(
         None,
         limits.as_ref().map(|source| source.changes.clone()),
         poll,
+        Some(computer_words_change),
     );
     read::<get_kuvo_notices::Spec>(registry, &peers, |view, now| Some(view.notices(now)));
     let state = peers.clone();
@@ -336,7 +338,7 @@ pub(crate) fn follow<R>(
     R: JsonStatus<200> + kuvo_protocol::RouteSpec<Body = ()> + 'static,
     <R as JsonStatus<200>>::Body: Clone + PartialEq + Send + 'static,
 {
-    follow_with_changes::<R>(registry, peers, snapshot, refuse_initial, None, None);
+    follow_with_changes::<R>(registry, peers, snapshot, refuse_initial, None, None, None);
 }
 
 /// The merged list's line for one follower (`lists::MergedList`): the list whole the first time,
@@ -418,11 +420,12 @@ fn follow_with_changes<R>(
     refuse_initial: Option<&'static str>,
     changes: Option<tokio::sync::watch::Receiver<u64>>,
     poll: Option<std::time::Duration>,
+    words_change: Option<fn(&<R as JsonStatus<200>>::Body, Millis) -> Option<Millis>>,
 ) where
     R: JsonStatus<200> + kuvo_protocol::RouteSpec<Body = ()> + 'static,
     <R as JsonStatus<200>>::Body: Clone + PartialEq + Send + 'static,
 {
-    follow_asked::<R, _>(registry, peers, move |_| snapshot.clone(), refuse_initial, changes, poll);
+    follow_asked::<R, _>(registry, peers, move |_| snapshot.clone(), refuse_initial, changes, poll, words_change);
 }
 
 /// The same, each follower's snapshot made for what it asked (its request's path and query).
@@ -433,6 +436,7 @@ fn follow_asked<R, S>(
     refuse_initial: Option<&'static str>,
     changes: Option<tokio::sync::watch::Receiver<u64>>,
     poll: Option<std::time::Duration>,
+    words_change: Option<fn(&<R as JsonStatus<200>>::Body, Millis) -> Option<Millis>>,
 ) where
     R: JsonStatus<200> + kuvo_protocol::RouteSpec<Body = ()> + 'static,
     <R as JsonStatus<200>>::Body: Clone + PartialEq + Send + 'static,
@@ -459,8 +463,9 @@ fn follow_asked<R, S>(
                                 // (What's shown judges the other computers by the clock too: the
                                 // view isn't told again for that, only when it changes.)
                                 let now = peers.now();
-                                let due = peers.view().next_shown_change(now)
-                                    .map(|at| std::time::Duration::from_millis(at.saturating_sub(now).max(1) as u64));
+                                let due = peers.view().next_shown_change(now).into_iter()
+                                    .chain(before.as_ref().and_then(|value| words_change.and_then(|change| change(value, now))))
+                                    .min().map(|at| std::time::Duration::from_millis(at.saturating_sub(now).max(1) as u64));
                                 tokio::select! {
                                     result = peers.changed() => if result.is_err() { return None; },
                                     result = async {
@@ -1024,6 +1029,20 @@ fn computers(
             rows.push(row);
         }
     }
+    for row in &mut rows {
+        if let Some(age) = row.last_seen.as_ref().and_then(|at| at.as_f64())
+            .and_then(|at| kuvo_protocol::display_words::age(at, now as f64)) {
+            row.last_seen_words = Some(age.words);
+            row.last_seen_short = Some(age.short);
+        }
+        for work in row.at_work.iter_mut().flatten() {
+            if let Some(age) = work.since.as_ref().and_then(|at| at.as_f64())
+                .and_then(|at| kuvo_protocol::display_words::age(at, now as f64)) {
+                work.since_words = Some(age.words);
+                work.since_short = Some(age.short);
+            }
+        }
+    }
     let offer_sandbox = rentals.is_some() && !rows.iter().any(|row| row.sandbox.is_some())
         && rows.iter().any(|row| row.reach == Reach::Away && row.at_work.as_ref().is_some_and(|work| !work.is_empty()));
     get_kuvo_computers::Status200 {
@@ -1036,6 +1055,17 @@ fn computers(
         wipe_pending: (!pending_wipes.is_empty()).then_some(pending_wipes),
     }
 }
+
+fn computer_words_change(rows: &get_kuvo_computers_events::Status200, now: Millis) -> Option<Millis> {
+    rows.computers.iter().flat_map(|row| {
+        row.last_seen.iter().map(|at| (at, row.last_seen_short.as_deref())).chain(
+            row.at_work.iter().flatten().filter_map(|work| Some((work.since.as_ref()?, work.since_short.as_deref()))))
+    }).filter_map(|(at, previous)| {
+        let age = kuvo_protocol::display_words::age(at.as_f64()?, now as f64)?;
+        if previous != Some(age.short.as_str()) { Some(now) } else { age.changes_at }
+    }).min()
+}
+
 
 /// A rented computer stopped while idle, on its row and its page.
 const STANDBY_ROW: &str = "Available";
@@ -1189,6 +1219,8 @@ fn computer_row(
         wsl: None,
         system_type: None,
         last_seen: None,
+        last_seen_words: None,
+        last_seen_short: None,
         sandbox: None,
     }
 }

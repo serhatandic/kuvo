@@ -252,6 +252,8 @@ enum Info {
         exists: bool,
         name: String,
         size: u64,
+        #[serde(rename = "sizeWords")]
+        size_words: String,
         kind: FileKind,
         mime: &'static str,
     },
@@ -270,6 +272,7 @@ struct Described {
     exists: bool,
     name: String,
     size: u64,
+    size_words: String,
     kind: Kind,
     mime: &'static str,
     kind_label: String,
@@ -294,6 +297,7 @@ fn described(query: &Query, previews: &Previews, file: &Path, opened: &Opened) -
         reference: reference(&name, &query.all("taken")),
         name,
         size,
+        size_words: kuvo_protocol::display_words::file_size(size),
         kind: kinded.kind,
         mime: mime_of(file),
         kind_label: kinded.label,
@@ -315,6 +319,7 @@ fn info(query: &Query, previews: &Previews) -> Result<RouteReply<get_kuvo_file_i
                 exists: true,
                 name,
                 size: metadata.len(),
+                size_words: kuvo_protocol::display_words::file_size(metadata.len()),
                 kind: FileKind::of(mime),
                 mime,
             }
