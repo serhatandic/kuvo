@@ -200,7 +200,7 @@ pub fn every_kind() -> (Value, Value) {
             { "id": "reads", "title": "This month", "line": "What its plan allows.", "kind": "meter", "windows": [{ "title": "Requests", "used": 0.42, "resets": 1_794_900_000_000.0_f64 }] },
             { "id": "rules", "title": "Rules", "line": "For particular commands.", "kind": "open", "section": "permissions" },
             { "id": "docs", "title": "How it works", "kind": "open", "address": "https://www.kuvo.run/code/docs/settings/" },
-            { "id": "pair", "title": "Pair a phone", "line": "Scan a code with Kuvo Code for iPhone.", "kind": "steps", "start": { "id": "start", "title": "Pair…" } },
+            { "id": "check-proxy", "title": "Test the proxy", "line": "Check that agents can reach the registry.", "kind": "steps", "start": { "id": "start", "title": "Test…" } },
             { "id": "background", "title": "Keep working with the app closed", "kind": "custom", "name": "background-work", "can": { "why": "Only a Mac keeps working with the app closed." } },
             { "id": "later", "title": "Something newer", "line": "From a newer version of Kuvo.", "kind": "hologram" },
             { "id": "cache", "title": "Cache", "line": "1.2 GB of builds.", "kind": "actions", "actions": [{ "id": "clear", "title": "Clear…", "style": "destructive", "confirm": { "title": "Clear the cache?", "body": "The next build takes longer.", "button": "Clear" } }, { "id": "show", "title": "Show", "can": { "why": "A build is using it now." } }] },
