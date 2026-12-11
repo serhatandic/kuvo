@@ -109,6 +109,25 @@ async function revisionQueueReady(ask, ref, app) {
   }, "The main did not confirm the revision's owner.", 20000);
 }
 
+// Publish the simulated older writer's complete directory just as a real
+// writer does. Creating a marker in the live lock path can race the
+// resident's release (it may remove the folder between mkdir and write).
+async function placeMarker(lock, pid) {
+  const stage = lock + ".fixture-" + pid;
+  write(path.join(stage, `owner-${pid}-ee00ee00ee00ee00`), "");
+  try {
+    await until(() => {
+      try { renameSync(stage, lock); return true; }
+      catch (error) {
+        if (["EEXIST", "ENOTEMPTY", "EPERM", "EACCES"].includes(error.code)) return false;
+        throw error;
+      }
+    }, () => `Could not publish the older writer marker: ${existsSync(lock) ? readdirSync(lock).join(", ") : "lock absent"}`, 10000);
+  } finally {
+    rmSync(stage, {recursive:true, force:true});
+  }
+}
+
 async function withQueue(run) {
   const root = scratch();
   const home = path.join(root, "box");
@@ -432,19 +451,28 @@ test("a queue follower sees a saved change by another writer", { timeout: 30000 
     const frames = line.frames();
     try {
       assert.deepEqual((await frames.next()).value.items.map(item => item.title), ["First title"]);
-      if (process.platform === "win32") {
-        // Node's rename uses the legacy Windows replace operation, which can
-        // refuse an open destination. Another Rust writer uses the store's
-        // actual POSIX rename seam; exercise that same writer here.
-        const home = path.dirname(path.dirname(queue));
-        const writer = spawnSync(boxBinary().file, ["fixture-write", path.relative(home, file)], {
-          cwd: home, env: { ...isolatedEnv(path.dirname(home)), KUVO_HOME: home },
-          input: record("Changed title"), encoding: "utf8",
-        });
-        assert.equal(writer.status, 0, writer.error?.message ?? writer.stderr);
-      } else {
-        write(file + ".stage", record("Changed title"));
-        renameSync(file + ".stage", file);
+      // Another queue writer takes the same lock as the resident. In
+      // particular it cannot replace an item while the resident trusts the
+      // file stamps it checked under its own lock.
+      const lock = path.join(queue, ".lock");
+      await placeMarker(lock, process.pid);
+      try {
+        if (process.platform === "win32") {
+          // Node's rename uses the legacy Windows replace operation, which can
+          // refuse an open destination. Another Rust writer uses the store's
+          // actual POSIX rename seam; exercise that same writer here.
+          const home = path.dirname(path.dirname(queue));
+          const writer = spawnSync(boxBinary().file, ["fixture-write", path.relative(home, file)], {
+            cwd: home, env: { ...isolatedEnv(path.dirname(home)), KUVO_HOME: home },
+            input: record("Changed title"), encoding: "utf8",
+          });
+          assert.equal(writer.status, 0, writer.error?.message ?? writer.stderr);
+        } else {
+          write(file + ".stage", record("Changed title"));
+          renameSync(file + ".stage", file);
+        }
+      } finally {
+        rmSync(lock, { recursive: true, force: true });
       }
       // An unrelated view update can arrive first. The follower must still see
       // the new title without reconnecting.
@@ -458,6 +486,10 @@ test("a queue follower sees a saved change by another writer", { timeout: 30000 
         }
         assert.deepEqual(titles, ["First title"]);
       }
+    } catch (error) {
+      const saved = readFileSync(file, "utf8");
+      const current = await ask("kuvo/work-queue?owner=all&glance=1");
+      throw new Error(`Follower did not see the saved edit: file=${saved}, list=${current.text}`, { cause: error });
     } finally {
       await frames.return();
       line.close();
@@ -2932,24 +2964,6 @@ test("queue writers use the resident PID to reclaim a dead owner and wait for a 
     child.once("error", reject);
     child.once("exit", code => code === 0 ? resolve(child.pid) : reject(new Error("The marker fixture did not exit.")));
   });
-  // Publish the simulated older writer's complete directory just as a real
-  // writer does. Creating a marker in the live lock path can race the
-  // resident's release (it may remove the folder between mkdir and write).
-  const placeMarker = async (lock, pid) => {
-    const stage = lock + ".fixture-" + pid;
-    write(path.join(stage, `owner-${pid}-ee00ee00ee00ee00`), "");
-    try {
-      await until(() => {
-        try { renameSync(stage, lock); return true; }
-        catch (error) {
-          if (["EEXIST", "ENOTEMPTY", "EPERM", "EACCES"].includes(error.code)) return false;
-          throw error;
-        }
-      }, () => `Could not publish the older writer marker: ${existsSync(lock) ? readdirSync(lock).join(", ") : "lock absent"}`, 10000);
-    } finally {
-      rmSync(stage, {recursive:true, force:true});
-    }
-  };
   const writer = path.join(queue, ".lock");
   await placeMarker(writer, dead);
   const replaced = await add("replace-dead-queue-writer");
