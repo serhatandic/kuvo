@@ -31,9 +31,8 @@ client secret, and OpenPanel itself listens only on the server's private network
   spread events across years;
 - forwards each event to OpenPanel's Track with `profileId` set to the setup ID and a shortened
   client address (IPv4 `/24` with the last part zeroed, IPv6 `/48`, or `0.0.0.0` for private,
-  loopback, Tailscale `100.64.0.0/10` or unreadable addresses) in `__ip` and `x-client-ip`, used for
-  the country and roughly the region and kept with the events for 30 days; the full address never
-  leaves the account service and is never stored;
+  loopback, Tailscale `100.64.0.0/10`, 6to4 `2002::/16` or unreadable addresses) in `__ip` and
+  `x-client-ip`. IPv4-mapped addresses follow the IPv4 rule.
 - answers `202` when the batch is taken (even if some events were dropped), `400` when it can't
   be read, `413` when too big, and `429` with `Retry-After` when over a limit. The box counts
   only `200` and `202` as sent and backs off on anything else.
@@ -47,12 +46,28 @@ client secret, and OpenPanel itself listens only on the server's private network
 What this can't stop: someone sending well-formed fake events under fresh IDs, within the
 limits. That costs us some noise in the totals, never anyone's data. The server side lives in `account/src/analytics.ts`.
 
+## Addresses and retention
+
+<!-- retention:start -->
+Cloudflare sees your full IP address as it passes the request to our server. We never store or
+log the full address. Our server keeps at most the first 24 bits of an IPv4 address or the first
+48 bits of an IPv6 address. For 6to4 addresses it uses `0.0.0.0` because those 48 bits include
+a whole IPv4 address.
+
+OpenPanel uses the shortened address to estimate the country and roughly the region or city.
+We keep each event, its shortened address and the estimate for 30 days.
+
+For 13 months we keep daily totals and a list of which events arrived, when and how many.
+Neither includes IDs, addresses or other details.
+<!-- retention:end -->
+
 ## In the box
 
 - **The list** is `kuvo_telemetry::catalog`: an enum of events whose properties are typed
   (fixed word lists, capped numbers, registrable domains, Kuvo's own IDs). `catalog::check` runs
   on every event before it's kept, from the box or the app, so nothing unlisted can go; a test
-  holds `docs/telemetry.md` to the list (`KUVO_TEST_WRITE_TELEMETRY_DOC=1` rewrites it).
+  keeps the event list in `docs/telemetry.md` in sync with the code and its retention text in sync
+  with this page (`KUVO_TEST_WRITE_TELEMETRY_DOC=1` rewrites both sections).
 - **Words into the list:** `kuvo_telemetry::classify` turns what the box knows (an error's kind,
   status and text, a tool's name, a provider's id, an integration's name) into a listed word,
   here; the input never leaves. A turn's model comes from what its agent reported alongside its

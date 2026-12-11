@@ -17,10 +17,8 @@ event or a property that isn't here.
   else, and no account IDs of any kind, hashed or not.
 - **Names you chose:** your own agents, providers, MCP servers, skills and commands go out only as
   `custom` or `other`.
-- **Your address:** our server sees the address a computer sends from, cuts off its last part
-  (zeroing the last octet of IPv4, `/24`, or keeping only the first `/48` of IPv6), uses that
-  shortened address for the country and roughly the region, and keeps it with the events for 30
-  days. The full address is never stored.
+- **Your address:** Kuvo puts no IP address in an event. [How it's sent and kept](#how-its-sent-and-kept)
+  explains what our server sees and adds.
 
 Each computer gets a random ID of its own, tied to nothing, and your computers share one more
 random ID so we can count setups rather than computers. These are the only IDs Kuvo sends.
@@ -51,7 +49,18 @@ over HTTPS to our own server, which runs [OpenPanel](https://openpanel.dev). No 
 analytics code is in Kuvo. Most events are kept in memory until they're sent and may be lost if
 Kuvo stops; only failures and crashes wait on disk (at most 1,000 events or 1 MiB, for 7 days).
 
-Raw events are kept for 30 days, and daily totals for 13 months.
+<!-- retention:start -->
+Cloudflare sees your full IP address as it passes the request to our server. We never store or
+log the full address. Our server keeps at most the first 24 bits of an IPv4 address or the first
+48 bits of an IPv6 address. For 6to4 addresses it uses `0.0.0.0` because those 48 bits include
+a whole IPv4 address.
+
+OpenPanel uses the shortened address to estimate the country and roughly the region or city.
+We keep each event, its shortened address and the estimate for 30 days.
+
+For 13 months we keep daily totals and a list of which events arrived, when and how many.
+Neither includes IDs, addresses or other details.
+<!-- retention:end -->
 
 ## The events
 
