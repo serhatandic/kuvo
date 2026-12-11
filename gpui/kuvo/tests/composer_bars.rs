@@ -983,7 +983,7 @@ fn activity_shows_the_boxs_context_with_its_summarize_mark(cx: &mut TestAppConte
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "activity-context-words-382k of 1M"));
     let bar = bounds(cx, "activity-context-bar").unwrap();
-    let tick = bounds(cx, "activity-context-tick").unwrap();
+    let tick = bounds(cx, "activity-context-bar-tick").unwrap();
     let at = (tick.left() - bar.left()) / bar.size.width;
     assert!((at - 0.4).abs() < 0.01, "the mark sits at 400k of 1M, not {at}");
     assert!(shown(cx, "activity-context-near"), "382k is near 400k: it says it summarizes there");
