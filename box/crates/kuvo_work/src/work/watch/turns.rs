@@ -210,7 +210,13 @@ fn began_by(turn: &[Value]) -> Began {
         let timer = first["text"]
             .as_str()
             .is_some_and(|text| text.starts_with(kuvo_engine::WAKE_MARKER));
-        if timer { BeganBy::Timer } else { BeganBy::Word }
+        if first.pointer("/metadata/kuvo/nativeCompletion") == Some(&Value::Bool(true)) {
+            BeganBy::Left
+        } else if timer {
+            BeganBy::Timer
+        } else {
+            BeganBy::Word
+        }
     } else {
         let source = first["metadata"]["source"].as_str().unwrap_or_default();
         if ["shell", "subagent", "agent"].contains(&source) {

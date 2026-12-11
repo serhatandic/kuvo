@@ -5,7 +5,10 @@ use crate::inbox::Input;
 use kuvo_store::files;
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use std::io::{self, ErrorKind};
+use std::{
+    collections::BTreeSet,
+    io::{self, ErrorKind},
+};
 
 /// The saved line and what goes with it, read and written together.
 pub struct Line {
@@ -18,6 +21,8 @@ pub struct Line {
     /// Handoff tokens whose late POST must not arrive (`cancelledPromptHandoffs`).
     pub cancelled_handoffs: Map<String, Value>,
     seen: Vec<(String, String)>,
+    /// Stable native completions admitted by this line, even if already selected or canceled.
+    completion_admissions: BTreeSet<String>,
 }
 
 impl Line {
@@ -116,6 +121,82 @@ impl SessionStore {
         self.lines.subscribe()
     }
 
+    /// Admit a provider completion before acknowledging its holder. This deliberately
+    /// writes through the same conversation lock as the line actor, without waiting on
+    /// that actor (it may itself be waiting for the native thread to start a user turn).
+    pub(crate) async fn admit_completion(&self, session: &str, input: Input) -> io::Result<()> {
+        let saved = input.clone();
+        let waiting = self
+            .edit_line(session, move |line| {
+                if !line.completion_admissions.insert(saved.id.clone()) {
+                    // Sync the receipt again if an earlier write's answer was lost.
+                    return (
+                        line.inputs
+                            .iter()
+                            .find(|item| item.acknowledges(&saved.id))
+                            .cloned(),
+                        true,
+                    );
+                }
+                let at = crate::inbox::place_in_line(&line.inputs, &saved);
+                line.inputs.insert(at, saved.clone());
+                (Some(saved), true)
+            })
+            .await?
+            .ok_or(ErrorKind::NotFound)?;
+        if let Some(waiting) = waiting {
+            self.own_turns.routine_admitted(session, waiting);
+        }
+        Ok(())
+    }
+
+    /// A holder may reconnect without having recorded the admission response.
+    pub(crate) async fn confirm_completion(&self, session: &str, id: &str) -> io::Result<bool> {
+        let id = id.to_owned();
+        let (admitted, waiting) = self
+            .edit_line(session, move |line| {
+                let admitted = line.completion_admissions.contains(&id);
+                let waiting = line
+                    .inputs
+                    .iter()
+                    .find(|item| item.acknowledges(&id))
+                    .cloned();
+                ((admitted, waiting), admitted)
+            })
+            .await?
+            .ok_or(ErrorKind::NotFound)?;
+        if admitted && let Some(waiting) = waiting {
+            self.own_turns.routine_admitted(session, waiting);
+        }
+        Ok(admitted)
+    }
+
+    /// Native delivery can overtake the fallback while it is gathering. Only retract
+    /// a still separate, unselected message; a selected aggregate belongs to its turn.
+    pub(crate) async fn retract_completion(&self, session: &str, id: &str) -> io::Result<bool> {
+        let wanted = id.to_owned();
+        let removed = self
+            .edit_line(session, move |line| {
+                let id = wanted;
+                let removable = line.find(&id).is_some_and(|input| {
+                    input.is_routine()
+                        && input.start_state.is_none()
+                        && !input.send_now
+                        && input.routine_aliases().next().is_none()
+                });
+                if removable {
+                    line.take(&id);
+                }
+                (removable, removable)
+            })
+            .await?
+            .unwrap_or(false);
+        if removed {
+            self.own_turns.routine_retracted(session, id);
+        }
+        Ok(removed)
+    }
+
     /// Change the saved line of a conversation that still exists, and write
     /// it to disk before returning when `change` says it changed.
     pub async fn edit_line<T: Send + 'static>(
@@ -149,16 +230,22 @@ impl SessionStore {
                 .map(str::to_owned)
                 .collect();
             let in_turn = agent.get("inboxInTurn") == Some(&Value::Bool(true));
+            let completion_admissions = agent.get("nativeCompletionAdmissions")
+                .cloned().map(serde_json::from_value).transpose()?.unwrap_or_default();
             let mut line = Line {
                 inputs,
                 held,
                 in_turn,
                 cancelled_handoffs,
                 seen: Vec::new(),
+                completion_admissions,
             };
             let (value, changed) = change(&mut line);
             if changed {
                 agent.insert("inbox".into(), serde_json::to_value(&line.inputs)?);
+                if !line.completion_admissions.is_empty() {
+                    agent.insert("nativeCompletionAdmissions".into(), serde_json::to_value(&line.completion_admissions)?);
+                }
                 if line.held.is_empty() {
                     agent.remove("inboxHeld");
                 } else {

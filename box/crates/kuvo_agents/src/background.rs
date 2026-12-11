@@ -126,6 +126,9 @@ struct State {
     commands: HashMap<String, Kept>,
     /// Each session's tasks, by the agent thread that keeps them.
     tasks: HashMap<String, Vec<Helper>>,
+    /// Native results still awaiting either native delivery or durable inbox admission.
+    pending_completions: BTreeSet<String>,
+    routed_completions: BTreeSet<String>,
     children: HashMap<String, ChildWork>,
 }
 
@@ -436,6 +439,32 @@ impl Background {
                     .get(session)
                     .is_some_and(|tasks| !tasks.is_empty())
         })
+    }
+
+    pub(crate) fn completion_pending(&self, session: &str) -> bool {
+        self.read(|state| state.pending_completions.contains(session))
+    }
+
+    pub(crate) fn completion_routed(&self, session: &str) -> bool {
+        self.read(|state| state.routed_completions.contains(session))
+    }
+
+    pub(crate) fn set_completions(&self, session: &str, pending: bool, routed: bool) {
+        if self.completion_pending(session) == pending && self.completion_routed(session) == routed {
+            return;
+        }
+        self.change(|state| {
+            for (sessions, present) in [
+                (&mut state.pending_completions, pending),
+                (&mut state.routed_completions, routed),
+            ] {
+                if present {
+                    sessions.insert(session.into());
+                } else {
+                    sessions.remove(session);
+                }
+            }
+        });
     }
 
     /// The tasks an agent keeps going for `session` now (neither commands nor subagents).

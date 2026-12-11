@@ -153,6 +153,14 @@ enum Command {
     Revoked { session: String },
     /// The first message steered goes now if nothing runs (`Service::wake`).
     Wake { session: String },
+    RoutineAdmitted {
+        session: String,
+        input: Box<Input>,
+    },
+    RoutineRetracted {
+        session: String,
+        id: String,
+    },
     RoutineDue { session: String, at: u64 },
     RoutineJudged { session: String, candidates: Vec<routine::Candidate>, wake: bool },
     /// What waits goes on, once a change to the conversation's files ended or a turn failed to
@@ -190,6 +198,8 @@ impl Command {
             | Self::Stopped { session }
             | Self::Revoked { session }
             | Self::Wake { session }
+            | Self::RoutineAdmitted { session, .. }
+            | Self::RoutineRetracted { session, .. }
             | Self::RoutineDue { session, .. }
             | Self::RoutineJudged { session, .. }
             | Self::GoOn { session, .. }
@@ -394,7 +404,31 @@ impl SessionRuns {
         let (commands, requests) = mpsc::channel(32);
         // Turns agents begin on their own come here, as line requests.
         let (offers, mut offered) = mpsc::unbounded_channel::<crate::session::OwnTurn>();
-        let store = store.with_own_turns(offers);
+        let (routines, mut admitted) =
+            mpsc::unbounded_channel::<crate::session::RoutineAdmission>();
+        let store = store.with_own_turns(offers, routines);
+        let routine_line = commands.downgrade();
+        tokio::spawn(async move {
+            while let Some(notice) = admitted.recv().await {
+                let Some(commands) = routine_line.upgrade() else {
+                    return;
+                };
+                let command = match notice {
+                    crate::session::RoutineAdmission::Admitted { session, input } => {
+                        Command::RoutineAdmitted {
+                            session,
+                            input: Box::new(input),
+                        }
+                    }
+                    crate::session::RoutineAdmission::Retracted { session, id } => {
+                        Command::RoutineRetracted { session, id }
+                    }
+                };
+                if commands.send(command).await.is_err() {
+                    return;
+                }
+            }
+        });
         let line = commands.downgrade();
         tokio::spawn(async move {
             while let Some(offer) = offered.recv().await {
@@ -1508,6 +1542,28 @@ impl Service {
                 }
             }
             Command::Wake { session } => self.wake(state, &session).await,
+            Command::RoutineAdmitted { session, input } => {
+                if let Some(at) = input.routine_at() {
+                    self.arm_routine(state, &session, at);
+                }
+                if let Ok(Some(line)) = self.store.line(&session).await
+                    && let Some(waiting) = line.iter().find(|waiting| waiting.id == input.id)
+                {
+                    let _ = self.events.send(InboxEvent::Enqueued {
+                        session,
+                        input: Box::new(waiting.clone()),
+                    });
+                }
+            }
+            Command::RoutineRetracted { session, id } => {
+                let _ = self.events.send(InboxEvent::Cancelled {
+                    session: session.clone(),
+                    id,
+                });
+                // A timer could have selected the retracted input just before the write.
+                // Look at the remaining routine line again instead of losing its deadline.
+                self.arm_routine(state, &session, kuvo_store::now_ms_u64());
+            }
             Command::RoutineDue { session, at } => {
                 let conversation = state.conversation(&session);
                 if conversation.routine_timer == Some(at) {
