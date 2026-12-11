@@ -1441,15 +1441,10 @@ impl StandIn {
         self.state().areas.usage_refreshes
     }
 
-    /// How this computer's backups stand, as its box says its row; none: a box without backup
-    /// status.
+    /// A computer from before backups to another computer were retired, still saying its backup row (none: one
+    /// from after, which says nothing of backups). The app never draws it.
     pub fn set_backup_sample(&self, sample: Option<areas::BackupSample>) {
         self.state().areas.backup = sample;
-    }
-
-    /// How this computer's backups stand now (after Back Up Now: running).
-    pub fn backup_sample(&self) -> Option<areas::BackupSample> {
-        self.state().areas.backup
     }
 
     /// A ↻ the box is still reading after it answered (`refreshPending`), as Antigravity opened
@@ -3719,14 +3714,6 @@ impl StandIn {
         if (method, route) == ("POST", "kuvo/agents/api/kuvo/limits/refresh") {
             state.areas.usage_refreshes += 1;
         }
-        // Back Up Now, as a computer's row offers it: started, and its row says so.
-        if (method, route) == ("POST", "kuvo/box/backups/now") && state.areas.backup.is_some() {
-            let started = state.areas.backup != Some(areas::BackupSample::Off);
-            if started {
-                state.areas.backup = Some(areas::BackupSample::Running);
-            }
-            return answer(200, json!({ "started": started }));
-        }
         if (method, route) == ("POST", "kuvo/agents/api/kuvo/limits/refresh") && !state.areas.usage_refresh_failed {
             state.areas.usage_refresh_pending = state.areas.usage_refresh_delayed;
             state.areas.usage_refresh_completed = !state.areas.usage_refresh_pending;
@@ -4034,7 +4021,7 @@ impl StandIn {
                 if !state.before_previews { features.push(kuvo_box::attachments::PREVIEW_FEATURE); }
                 if state.areas.fleet.is_some() { features.push(crate::fleet::FEATURE); }
                 if state.areas.cloud.is_some() { features.push(kuvo_box::plans::FEATURE); }
-                if state.areas.backup.is_some() { features.extend([kuvo_box::backups::BACKUP_STATUS, "box.backups"]); }
+                if state.areas.backup.is_some() { features.extend(["box.backups.status", "box.backups"]); }
                 // (A machine's box shows its browser live; a Mac's has none of its own.)
                 if state.elsewhere { features.push(kuvo_box::browser_view::FEATURE); }
                 if state.delivery_enabled { features.push(kuvo_box::queue::DELIVERY_FEATURE); }

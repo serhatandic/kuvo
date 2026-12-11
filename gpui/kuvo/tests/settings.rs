@@ -3478,8 +3478,8 @@ fn an_edit_on_another_computers_old_data_is_refused_and_the_page_refreshes(cx: &
 }
 
 // MARK: The Vault page (#5656): one list of items, Add… for each kind with who may use it chosen
-// as it's added, and import, backup and restore in sheets of their own on the computer whose Vault
-// it is. The box says what each row shows; these tests look at what the app draws and sends.
+// as it's added, and import and export in sheets of their own on the computer whose Vault it
+// is. The box says what each row shows; these tests look at what the app draws and sends.
 
 /// A computer whose box draws the whole Vault page, as `which` (`three`, `many`, `empty`).
 fn vault_page<'a>(cx: &'a mut TestAppContext, which: &str) -> (StandIn, Entity<Workspace>, &'a mut VisualTestContext, Entity<SettingsView>) {
@@ -3512,9 +3512,9 @@ fn the_vault_lists_its_items_in_one_list_with_only_what_isnt_the_default(cx: &mu
     assert!(shown(cx, "row-integration-tokens") && !shown(cx, "row-integration-github-k1"));
     click(cx, "row-integration-tokens");
     assert!(shown(cx, "row-integration-github-k1"));
-    // Backup: under its heading, one row saying when, its two buttons.
-    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-backup")).as_deref(), Some("Last backup: Nov 28"));
-    assert!(shown(cx, "row-backup-restore") && shown(cx, "row-backup-back-up"));
+    // Export: under its heading, one row and its button; no backup row.
+    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-export")).as_deref(), Some("Export Items"));
+    assert!(shown(cx, "row-export-export") && !shown(cx, "row-backup"));
     // Add…: a menu of the kinds, then importing.
     click(cx, "row-items-heading-add");
     for kind in ["Sign-in", "API Key", "SSH Key", "File", "Note", "Import from a Password Manager…"] {
@@ -3523,13 +3523,13 @@ fn the_vault_lists_its_items_in_one_list_with_only_what_isnt_the_default(cx: &mu
 }
 
 /// Every card on the Vault page is under a heading (#5799): the integration tokens are the Items
-/// card's last row, Pause Agents' Use is under Agents' Access, Backup under its own.
+/// card's last row, Pause Agents' Use is under Agents' Access, Export under its own.
 #[gpui::test]
 fn every_card_on_the_vault_page_has_its_heading(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx, view) = vault_page(cx, "three");
     let cards = view.read_with(cx, |view, _| view.page_cards());
     let headings: Vec<&str> = cards.iter().map(|(heading, _)| heading.as_str()).collect();
-    assert_eq!(headings, ["Items", "Agents’ Access", "Backup", "Activity"]);
+    assert_eq!(headings, ["Items", "Agents’ Access", "Export", "Activity"]);
     assert_eq!(cards[0].1.last().map(String::as_str), Some("row-integration-tokens"));
     assert!(cards[0].1.iter().any(|key| key == "row-item-v_github0001"));
     assert_eq!(cards[1].1, ["row-pause"]);
@@ -3557,11 +3557,11 @@ fn many_items_are_counted_filtered_and_searched_and_what_waits_shows_its_bot(cx:
 }
 
 #[gpui::test]
-fn an_empty_vault_says_what_its_for_and_offers_add_import_and_restore(cx: &mut TestAppContext) {
+fn an_empty_vault_says_what_its_for_and_offers_add_and_import(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx, view) = vault_page(cx, "empty");
     assert!(view.read_with(cx, |view, _| view.row_detail("row-items-empty")).is_some_and(|words| words.starts_with("Keep website sign-ins, API keys")));
-    assert!(shown(cx, "row-items-empty-add") && shown(cx, "row-items-empty-import-from-a-password-manager") && shown(cx, "row-items-empty-restore-a-backup"));
-    assert!(!shown(cx, "row-backup"), "nothing to back up yet");
+    assert!(shown(cx, "row-items-empty-add") && shown(cx, "row-items-empty-import-from-a-password-manager") && !shown(cx, "row-items-empty-restore-a-backup"));
+    assert!(!shown(cx, "row-export"), "nothing to export yet");
     assert!(!shown(cx, "row-items-heading-add"), "one Add…: the first step's");
 }
 
@@ -3708,8 +3708,43 @@ fn an_import_picks_sign_ins_adds_them_for_who_was_chosen_and_says_what_couldnt_b
     let add = calls.iter().find(|(route, _)| route == "POST kuvo/vault/import/add").expect("added");
     assert_eq!(add.1["ids"].as_array().unwrap().len(), 7, "GitHub is in the Vault already");
     assert_eq!(add.1["who"], json!([{ "bot": "bot_mira" }]), "who may use them goes with the add");
-    assert!(shown(cx, "vault-import-failed") && shown(cx, "vault-import-trash"));
+    // Some failed and most weren't picked: the file isn't offered to the Trash.
+    assert!(shown(cx, "vault-import-failed") && !shown(cx, "vault-import-trash") && shown(cx, "vault-import-show"));
     assert_eq!(view.read_with(cx, |view, cx| view.vault_sheet().map(|sheet| sheet.read(cx).step_name())), Some("imported"));
+}
+
+/// Kuvo's own export read back (Bitwarden's JSON): each item says what it becomes here (an API or
+/// SSH key, a note, a card kept as a note), what it keeps of its rules, and what's like one in the
+/// Vault; what isn't brought in is said, and a file not wholly in the Vault isn't offered to the Trash.
+#[gpui::test]
+fn an_import_of_bitwarden_json_says_each_kind_and_what_it_leaves_out(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx, view) = vault_page(cx, "three");
+    view.update(cx, |view, cx| view.open_vault_sheet("vault-import", cx));
+    let sheet = view.read_with(cx, |view, _| view.vault_sheet().cloned()).unwrap();
+    sheet.update(cx, |sheet, cx| sheet.read_export("/made-up/bitwarden-export.json".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "pick");
+    let listed = |id: &str, cx: &mut VisualTestContext| sheet.read_with(cx, |sheet, _| sheet.listed(id)).unwrap_or_else(|| panic!("{id} listed"));
+    assert_eq!(listed("i_openai", cx), ("API key".to_owned(), Some("Added with a number")));
+    assert_eq!(listed("i_deploy", cx), ("SSH key".to_owned(), None));
+    assert_eq!(listed("i_contact", cx), ("Note · Bots may read it".to_owned(), None));
+    assert_eq!(listed("i_card", cx), ("Card, as a note".to_owned(), None));
+    assert_eq!(listed("i_gitlab", cx), ("Not only for signing in · gitlab.com · octo@example.com".to_owned(), None));
+    assert_eq!(listed("i_github2", cx).1, Some("Same site and username as another"));
+    assert_eq!(listed("i_github", cx).1, Some("Already in your Vault"));
+    assert!(shown(cx, "vault-import-item-i_card") && shown(cx, "vault-import-left-out"));
+    // All of it ticked and added: still two details weren't brought in, so the file is kept.
+    sheet.update(cx, |sheet, cx| {
+        for id in ["i_gitlab", "i_github2", "i_openai", "i_deploy", "i_recovery", "i_contact", "i_card"] {
+            sheet.tick(id, cx);
+        }
+    });
+    cx.run_until_parked();
+    click(cx, "vault-import-add");
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "imported");
+    let calls = stand_in.with_vault(|vault| vault.calls.clone());
+    assert_eq!(calls.iter().find(|(route, _)| route == "POST kuvo/vault/import/add").unwrap().1["ids"].as_array().unwrap().len(), 7);
+    assert!(!shown(cx, "vault-import-trash") && shown(cx, "vault-import-show"));
 }
 
 #[gpui::test]
@@ -3728,76 +3763,36 @@ fn closing_an_import_forgets_what_was_read_and_an_encrypted_export_says_how_to_e
     assert!(stand_in.with_vault(|vault| vault.calls.iter().any(|(route, body)| route == "POST kuvo/vault/import/forget" && body["token"] == json!("t_import0001"))));
 }
 
+/// Export…: asked of you first (Touch ID), then a sheet that says plainly the file holds the
+/// passwords readable and leaves files out; the box writes it, and what it left out is said. A
+/// file already there is refused in the box's words, and the sheet stays to choose another.
 #[gpui::test]
-fn a_backup_asks_its_you_first_wants_its_password_twice_and_never_keeps_it(cx: &mut TestAppContext) {
+fn an_export_asks_its_you_first_warns_the_file_is_readable_and_says_what_it_left_out(cx: &mut TestAppContext) {
     let (stand_in, _workspace, cx, view) = vault_page(cx, "three");
     let asked = seeing(cx, kuvo::confirm_you::Answer::No);
-    click(cx, "row-backup-back-up");
-    assert_eq!(asked.lock().unwrap().as_slice(), ["back up the Vault"]);
+    click(cx, "row-export-export");
+    assert_eq!(asked.lock().unwrap().as_slice(), ["export the Vault"]);
     assert!(view.read_with(cx, |view, _| view.vault_sheet().is_none()), "not you: no sheet");
     seeing(cx, kuvo::confirm_you::Answer::Yes);
-    click(cx, "row-backup-back-up");
-    let sheet = view.read_with(cx, |view, _| view.vault_sheet().cloned()).expect("the backup sheet");
-    // Keyboard only: typed in the first, Tab past its eye to the second.
-    click(cx, "vault-backup-password");
-    cx.simulate_input("made-up");
-    cx.simulate_keystrokes("tab tab");
-    cx.simulate_input("x");
-    assert!(shown(cx, "vault-backup-mismatch"), "Tab went to the second field");
-    // One typed, the other not: Return gets nowhere.
-    sheet.update(cx, |sheet, cx| {
-        sheet.type_in("password", "made-up backup pass", cx);
-        sheet.type_in("confirm", "", cx);
-        sheet.press(cx);
-    });
+    click(cx, "row-export-export");
+    let sheet = view.read_with(cx, |view, _| view.vault_sheet().cloned()).expect("the export sheet");
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "export");
+    assert!(shown(cx, "vault-export-readable") && shown(cx, "vault-export-files") && shown(cx, "vault-export-save"));
+    // A name already taken: the box's words, and the sheet stays.
+    sheet.update(cx, |sheet, cx| sheet.export_to("/made-up/Documents/exists.json".into(), cx));
     cx.run_until_parked();
-    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "password");
-    // One eye shows both.
-    assert!(shown(cx, "vault-password-show"));
-    // A second that can't become the first is said as it's typed; Return gets nowhere.
-    sheet.update(cx, |sheet, cx| sheet.type_in("confirm", "made-up backup pax", cx));
+    assert_eq!(sheet.read_with(cx, |sheet, _| (sheet.step_name(), sheet.problem())), ("export", Some("That file already exists. Choose a new name.".to_owned())));
+    assert!(shown(cx, "vault-export-problem"));
+    sheet.update(cx, |sheet, cx| sheet.export_to("/made-up/Documents/kuvo-vault-2026-12-11.json".into(), cx));
     cx.run_until_parked();
-    assert!(shown(cx, "vault-backup-mismatch"), "said as it's typed");
-    sheet.update(cx, |sheet, cx| {
-        sheet.type_in("confirm", "made-up backup pas", cx);
-        sheet.press(cx);
-    });
-    cx.run_until_parked();
-    assert!(shown(cx, "vault-backup-mismatch"));
-    sheet.update(cx, |sheet, cx| {
-        sheet.type_in("confirm", "made-up backup pass", cx);
-        sheet.save_at("/made-up/kuvo-vault-2026-12-07.kuvobackup".into(), "made-up backup pass".into(), cx);
-    });
-    cx.run_until_parked();
-    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "saved");
-    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-backup")).as_deref(), Some("Last backup: today"), "the page behind says so at once");
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "exported");
     let calls = stand_in.with_vault(|vault| vault.calls.clone());
-    let backup = calls.iter().find(|(route, _)| route == "POST kuvo/vault/backup").unwrap();
-    assert_eq!(backup.1["password"], json!(19), "the stand-in keeps its length, as the test reads it");
-}
-
-#[gpui::test]
-fn a_restore_with_a_wrong_password_keeps_its_file_then_says_what_it_adds_and_adds_it(cx: &mut TestAppContext) {
-    let (stand_in, _workspace, cx, view) = vault_page(cx, "three");
-    let client = view.read_with(cx, |view, _| view.client().cloned()).unwrap();
-    view.update(cx, |view, cx| view.show_vault_sheet(client, kuvo::settings::vault_sheets::Which::Restore, Some("/made-up/kuvo-vault-2026-12-07.kuvobackup".into()), cx));
-    let sheet = view.read_with(cx, |view, _| view.vault_sheet().cloned()).unwrap();
-    sheet.update(cx, |sheet, cx| {
-        sheet.type_in("password", "not it", cx);
-        sheet.press(cx);
-    });
-    cx.run_until_parked();
-    assert_eq!(sheet.read_with(cx, |sheet, _| (sheet.step_name(), sheet.problem())), ("restore", Some("That password didn’t open this backup. Try again.".to_owned())));
-    assert!(shown(cx, "vault-restore-wrong") && shown(cx, "vault-restore-file"), "said under the field; the file stays chosen");
-    sheet.update(cx, |sheet, cx| {
-        sheet.type_in("password", kuvo::stand_in::settings::vault::BACKUP_PASSWORD, cx);
-        sheet.press(cx);
-    });
-    cx.run_until_parked();
-    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "preview");
-    assert!(shown(cx, "vault-restore-what"));
-    sheet.update(cx, |sheet, cx| sheet.press(cx));
-    cx.run_until_parked();
-    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "restored");
-    assert!(stand_in.with_vault(|vault| vault.calls.iter().any(|(route, _)| route == "POST kuvo/vault/backup/restore")));
+    let exported = calls.iter().filter(|(route, _)| route == "POST kuvo/vault/export").map(|(_, body)| body.clone()).collect::<Vec<_>>();
+    assert_eq!(exported.last(), Some(&json!({ "path": "/made-up/Documents/kuvo-vault-2026-12-11.json" })), "only where to write it goes");
+    assert!(shown(cx, "vault-export-file") && shown(cx, "vault-export-show"));
+    assert!(!shown(cx, "vault-export-excluded-list"));
+    click(cx, "vault-export-excluded");
+    assert!(shown(cx, "vault-export-excluded-list"), "what it left out, and why, opened");
+    click(cx, "vault-sheet-done");
+    assert!(view.read_with(cx, |view, _| view.vault_sheet().is_none()));
 }

@@ -1016,12 +1016,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "computers-versions", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "computers-many", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "computer-this", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
-    // A computer's backups, one row on its page as its box says them (#5067): backed up, the last
-    // try failed, never set up.
-    Screen { slug: "computer-backup-healthy", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
-    Screen { slug: "computer-backup-due", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
-    Screen { slug: "computer-backup-failed", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
-    Screen { slug: "computer-backup-off", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
+    // A computer from before backups to another computer were retired, still saying its backup row: not drawn.
+    Screen { slug: "computer-backups-retired", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "computer-page", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers) },
     Screen { slug: "computer-away", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_away) },
     Screen { slug: "computer-older", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_older) },
@@ -1266,19 +1262,14 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "vault6-11-import-pick", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-12-import-done", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-13-import-encrypted", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
-    Screen { slug: "vault6-14-backup-password", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
-    Screen { slug: "vault6-15-backup-done", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
-    Screen { slug: "vault6-16-restore-password-wrong", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
-    Screen { slug: "vault6-17-restore-preview", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
-    Screen { slug: "vault6-18-restore-done", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-14-export", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-15-export-done", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-two-hundred", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-narrow", width: 760.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-long-names", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-file-too-big", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-file-empty", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-import-refused", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
-    Screen { slug: "vault6-x-backup-shown", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
-    Screen { slug: "vault6-x-mismatch", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "market-servers-narrow", width: 760., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_list) },
     // Settings › Agents (`kuvo/settings/agents`), as the real box answered it: the built-in agents
     // and yours with how each is used, Claude Code's to import, one's editor and New Agent's.
@@ -3266,21 +3257,12 @@ fn vault6_form(w: &mut Workspace, row: &str, action: &str, window: &mut Window, 
     view.read(cx).form().cloned()
 }
 
-/// The Vault's own sheet, opened on this computer (import, backup, restore).
+/// The Vault's own sheet, opened on this computer (import, export).
 fn vault6_sheet(w: &mut Workspace, which: Option<kuvo::settings::vault_sheets::Which>, window: &mut Window, cx: &mut Context<Workspace>) -> Option<gpui::Entity<kuvo::settings::vault_sheets::VaultSheet>> {
     let view = settings(w, "vault", window, cx);
     if let Some(which) = which {
         let client = view.read(cx).client().cloned()?;
-        // (A made-up backup of 24 KB in a Documents folder of the shots' own, read for its size.)
-        let chosen = matches!(which, kuvo::settings::vault_sheets::Which::Restore).then(|| {
-            let path = std::env::temp_dir().join("kuvo-shots-vault6/Documents/kuvo-vault-2026-12-07.kuvobackup");
-            if let Some(folder) = path.parent() {
-                let _ = std::fs::create_dir_all(folder);
-            }
-            let _ = std::fs::write(&path, vec![7u8; 24 * 1024]);
-            path
-        });
-        view.update(cx, |view, cx| view.show_vault_sheet(client, which, chosen, cx));
+        view.update(cx, |view, cx| view.show_vault_sheet(client, which, cx));
     }
     view.read(cx).vault_sheet().cloned()
 }
@@ -3330,7 +3312,7 @@ fn vault6_then(shot: &str, step: usize, w: &mut Workspace, window: &mut Window, 
             }
             false
         }
-        ("10" | "11" | "12" | "13" | "x", 1) if !matches!(shot, "x-two-hundred" | "x-narrow" | "x-long-names" | "x-mismatch" | "x-backup-shown") => {
+        ("10" | "11" | "12" | "13" | "x", 1) if !matches!(shot, "x-two-hundred" | "x-narrow" | "x-long-names") => {
             vault6_sheet(w, Some(Which::Import), window, cx);
             shot != "10-import-choose"
         }
@@ -3361,44 +3343,13 @@ fn vault6_then(shot: &str, step: usize, w: &mut Workspace, window: &mut Window, 
             }
             false
         }
-        ("14" | "15" | "x", 1) if matches!(shot, "14-backup-password" | "15-backup-done" | "x-mismatch" | "x-backup-shown") => {
-            if let Some(sheet) = vault6_sheet(w, Some(Which::Backup), window, cx) {
-                sheet.update(cx, |sheet, cx| {
-                    sheet.type_in("password", "made-up horse battery", cx);
-                    sheet.type_in("confirm", if shot == "x-mismatch" { "made-up horse batter" } else { "made-up horse battery" }, cx);
-                    if shot == "x-mismatch" {
-                        sheet.press(cx);
-                    }
-                    if shot == "x-backup-shown" {
-                        sheet.show_or_hide(cx);
-                    }
-                });
-            }
+        ("14" | "15", 1) => {
+            vault6_sheet(w, Some(Which::Export), window, cx);
             n == "15"
         }
         ("15", 2) => {
             if let Some(sheet) = vault6_sheet(w, None, window, cx) {
-                sheet.update(cx, |sheet, cx| sheet.save_at("/made-up/Documents/kuvo-vault-2026-12-07.kuvobackup".into(), "made-up horse battery".into(), cx));
-            }
-            false
-        }
-        ("16" | "17" | "18", 1) => {
-            vault6_sheet(w, Some(Which::Restore), window, cx);
-            true
-        }
-        ("16" | "17" | "18", 2) => {
-            if let Some(sheet) = vault6_sheet(w, None, window, cx) {
-                let password = if n == "16" { "made-up horse batery" } else { kuvo::stand_in::settings::vault::BACKUP_PASSWORD };
-                sheet.update(cx, |sheet, cx| {
-                    sheet.type_in("password", password, cx);
-                    sheet.press(cx);
-                });
-            }
-            n == "18"
-        }
-        ("18", 3) => {
-            if let Some(sheet) = vault6_sheet(w, None, window, cx) {
-                sheet.update(cx, |sheet, cx| sheet.press(cx));
+                sheet.update(cx, |sheet, cx| sheet.export_to("/made-up/Documents/kuvo-vault-2026-12-11.json".into(), cx));
             }
             false
         }
@@ -6007,15 +5958,8 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "computers-alone" {
                 stand_in.computers_alone();
             }
-            let backup = match screen.slug {
-                "computer-backup-healthy" => Some(kuvo::stand_in::areas::BackupSample::Healthy),
-                "computer-backup-due" => Some(kuvo::stand_in::areas::BackupSample::Due),
-                "computer-backup-failed" => Some(kuvo::stand_in::areas::BackupSample::Failed),
-                "computer-backup-off" => Some(kuvo::stand_in::areas::BackupSample::Off),
-                _ => None,
-            };
-            if backup.is_some() {
-                stand_in.set_backup_sample(backup);
+            if screen.slug == "computer-backups-retired" {
+                stand_in.set_backup_sample(Some(kuvo::stand_in::areas::BackupSample::Failed));
             }
             if matches!(screen.slug, "computers-roles" | "computer-roles" | "computer-rename" | "computers-handover" | "computer-remove" | "computer-remove-away" | "computer-remove-last" | "computers-removed") {
                 stand_in.setup_roles();
