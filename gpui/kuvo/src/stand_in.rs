@@ -81,6 +81,8 @@ pub struct StandIn {
 struct Inner {
     state: Mutex<State>,
     replies: Replies,
+    /// Whole Settings tabs: on or off, and answers held back (`settings/tabs.rs`).
+    gate: settings::tabs::Gate,
 }
 
 #[derive(Default)]
@@ -301,7 +303,7 @@ impl StandIn {
     }
 
     pub fn at(replies: Replies, now: f64) -> StandIn {
-        let stand_in = StandIn { inner: Arc::new(Inner { state: Mutex::new(State { at: 1, next: 1, ..State::default() }), replies }) };
+        let stand_in = StandIn { inner: Arc::new(Inner { state: Mutex::new(State { at: 1, next: 1, ..State::default() }), replies, gate: Default::default() }) };
         stand_in.fill(now);
         let devbox = StandIn::machine(replies, "devbox");
         devbox.fill_machine(now);
@@ -626,7 +628,7 @@ impl StandIn {
     /// An empty box: no projects, no sessions.
     pub fn empty(replies: Replies) -> StandIn {
         let areas = areas::Areas { empty: true, ..areas::Areas::default() };
-        StandIn { inner: Arc::new(Inner { state: Mutex::new(State { at: 1, next: 1, areas, queue: queue::Queue::none(), ..State::default() }), replies }) }
+        StandIn { inner: Arc::new(Inner { state: Mutex::new(State { at: 1, next: 1, areas, queue: queue::Queue::none(), ..State::default() }), replies, gate: Default::default() }) }
     }
 
     /// A box whose first run hasn't been had (`welcomed: false`), standing as `scenario` says: a
@@ -4040,6 +4042,7 @@ impl StandIn {
                 features.push(kuvo_box::bots::MAKE_JOB);
                 features.push(kuvo_box::vault::RUN);
                 if state.settings.vault.on { features.push(kuvo_box::vault::SSH_KEY_CHECK); }
+                if self.inner.gate.tabs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).on { features.push(kuvo_box::settings_pages::TABS); }
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));
                 if state.older { features.clear(); }
                 // (As a box says it of itself, by the list the app draws.)
@@ -5096,7 +5099,7 @@ impl Transport for StandIn {
         if let Some(strict) = held {
             contract::request(request, strict);
         }
-        let answer = self.route(request);
+        let answer = self.tabs_route(request).unwrap_or_else(|| self.route(request));
         if let (Some(strict), Ok(response)) = (held, &answer) {
             contract::answer(request, response, strict);
         }

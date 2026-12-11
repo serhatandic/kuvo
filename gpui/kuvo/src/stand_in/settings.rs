@@ -13,6 +13,7 @@ pub mod agents;
 pub mod mcp;
 pub mod skills;
 mod pages;
+pub mod tabs;
 pub use pages::DIAGNOSTICS;
 pub mod vault;
 
