@@ -1237,6 +1237,194 @@ fn staged_release(home: &Path) -> App {
     app
 }
 
+// The old Swift app was launched with a bare executable name and --box. A
+// disposable native program in the same bundle layout stands in for it.
+fn previous_keeper(app: &App) -> PathBuf {
+    let bundle = app.home.join("Applications/Earlier Kuvo.app");
+    let plist = fs::read_to_string(app.bundle.join("Contents/Info.plist"))
+        .unwrap()
+        .replace("</dict>", "<key>CFBundleExecutable</key><string>Kuvo Code</string><key>CFBundlePackageType</key><string>APPL</string></dict>");
+    put(&bundle.join("Contents/Info.plist"), plist.as_bytes());
+    let program = bundle.join("Contents/MacOS/Kuvo Code");
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    // Copy no system file attributes into the disposable bundle.
+    let copied = Command::new("/bin/cp")
+        .args(["-X", "/bin/zsh"])
+        .arg(&program)
+        .output()
+        .unwrap();
+    assert!(
+        copied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&copied.stderr)
+    );
+    let signed = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(&program)
+        .output()
+        .unwrap();
+    assert!(
+        signed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&signed.stderr)
+    );
+    program
+}
+
+fn keeper_process(program: &Path, argv0: &str, arguments: &[&str]) -> ChildGuard {
+    use std::os::unix::process::CommandExt;
+
+    let mut child = ChildGuard(
+        Command::new(program)
+            .arg0(argv0)
+            .args(["-c", "echo ready; read -r line; exit 0"])
+            .args(arguments)
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut ready = String::new();
+    BufReader::new(child.0.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert_eq!(ready.trim(), "ready");
+    child
+}
+
+// Only the authenticated stop command closes the fixture keeper's input. A
+// sentinel from the test ends the listener when the move leaves it alone.
+fn move_with_keeper(app: &App, child: &mut ChildGuard) -> (kuvo_move::mac::Outcome, bool) {
+    use std::net::{TcpListener, TcpStream};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    put(
+        &app.source.join("box/run/keeper.json"),
+        &serde_json::to_vec(&serde_json::json!({
+            "pid":child.0.id(), "url":format!("http://{address}"), "password":"fixture-password"
+        }))
+        .unwrap(),
+    );
+    struct FinishControl(std::net::SocketAddr);
+    impl Drop for FinishControl {
+        fn drop(&mut self) {
+            if let Ok(mut sentinel) = TcpStream::connect(self.0) {
+                let _ = sentinel.write_all(b"GET /finished HTTP/1.1\r\n\r\n");
+            }
+        }
+    }
+    std::thread::scope(|scope| {
+        let finish = FinishControl(address);
+        let fixture = scope.spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = String::new();
+            let mut reader = BufReader::new(&mut stream);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                request.push_str(&line);
+            }
+            let stopped = request.starts_with("POST /stop HTTP/1.1\r\n")
+                && request.lines().any(|line| {
+                    line.eq_ignore_ascii_case("authorization: Bearer fixture-password")
+                });
+            if stopped {
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .unwrap();
+                drop(child.0.stdin.take());
+                // Reap the child just as launchd reaps a released keeper.
+                assert!(child.0.wait().unwrap().success());
+            }
+            stopped
+        });
+        let outcome = publish(app, |_| {});
+        drop(finish);
+        (outcome, fixture.join().unwrap())
+    })
+}
+
+#[test]
+fn the_previous_mac_keeper_is_stopped_using_its_actual_executable() {
+    let root = tempfile::tempdir().unwrap();
+    let app = staged_release(root.path());
+    let program = previous_keeper(&app);
+    let mut keeper = keeper_process(&program, "Kuvo Code", &["--box"]);
+    let (outcome, stopped) = move_with_keeper(&app, &mut keeper);
+    assert_eq!(
+        outcome.exit_code(),
+        0,
+        "{:?}",
+        serde_json::to_value(outcome)
+    );
+    assert!(
+        stopped,
+        "the old keeper never received its authenticated stop"
+    );
+    assert!(keeper.0.wait().unwrap().success());
+}
+
+#[test]
+fn a_stale_keeper_pid_does_not_stop_a_process_with_lookalike_arguments() {
+    for exact_flag in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let app = staged_release(root.path());
+        let program = app
+            .home
+            .join("Applications/Earlier Kuvo.app/Contents/MacOS/Kuvo Code");
+        put(&program, b"not the running program");
+        let lookalike = app.home.join("notes --box with spaces");
+        let arguments = if exact_flag {
+            "--box"
+        } else {
+            lookalike.to_str().unwrap()
+        };
+        // The claimed argv[0] names the real fixture bundle, but this process
+        // actually runs /bin/zsh outside it.
+        let mut unrelated = keeper_process(
+            Path::new("/bin/zsh"),
+            program.to_str().unwrap(),
+            &[arguments],
+        );
+        let (outcome, stopped) = move_with_keeper(&app, &mut unrelated);
+        assert_eq!(
+            outcome.exit_code(),
+            0,
+            "{:?}",
+            serde_json::to_value(outcome)
+        );
+        assert!(
+            !stopped,
+            "the saved keeper control was called for an unrelated process"
+        );
+        assert!(unrelated.0.try_wait().unwrap().is_none());
+    }
+}
+
+#[test]
+fn the_old_app_is_not_a_keeper_when_box_is_only_part_of_an_argument() {
+    let root = tempfile::tempdir().unwrap();
+    let app = staged_release(root.path());
+    let program = previous_keeper(&app);
+    let file = app.home.join("notes --box with spaces");
+    let mut old_app = keeper_process(&program, "Kuvo Code", &[file.to_str().unwrap()]);
+    let (outcome, stopped) = move_with_keeper(&app, &mut old_app);
+    assert_eq!(
+        outcome.exit_code(),
+        0,
+        "{:?}",
+        serde_json::to_value(outcome)
+    );
+    assert!(!stopped, "the old app was mistaken for its keeper");
+}
+
 fn claude_service(folder: &Path) -> String {
     use sha2::{Digest, Sha256};
     use unicode_normalization::UnicodeNormalization;

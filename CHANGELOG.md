@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Moving an earlier Mac installation now checks that its recorded background keeper is really Kuvo before asking it to stop.
 - Moving an earlier Mac installation no longer mistakes folder names for running workers or password handovers.
 - Computers now provide consistent file-size and relative-time wording for the Library, Work Queue, group chats, subagents, wake-ups and file cards.
 

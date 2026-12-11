@@ -185,7 +185,7 @@ fn plist(bundle: &Path, key: &str) -> Option<String> {
 
 pub(super) fn quiesce(source: &Path, bundle: &Path, id: &str, real: bool) -> Result<(), Error> {
     let discovery = Discovery::new(source)?;
-    stop_keeper(&discovery, real)?;
+    stop_keeper(&discovery, id, real)?;
     let mover = bundle.canonicalize()?;
     let executable = plist(&mover, "CFBundleExecutable");
     let active = discovery.scan()?;
@@ -263,12 +263,47 @@ struct Keeper {
     password: Option<String>,
 }
 
-fn stop_keeper(discovery: &Discovery<'_>, real: bool) -> Result<(), Error> {
+// The old launch agent ran the Swift app's own executable with --box. Its
+// argv[0] could be just "Kuvo Code"; the kernel's executable path identifies
+// the bundle even then. The bundle may already contain the replacement app.
+fn previous_keeper(
+    identity: &ProcessIdentity,
+    id: &str,
+    account: Option<&Path>,
+) -> Result<bool, Error> {
+    let Some(line) = identity.command_line()? else {
+        return Ok(false);
+    };
+    if !line.args().iter().skip(1).any(|arg| arg == "--box") {
+        return Ok(false);
+    }
+    let Some(executable) = identity.executable_path()? else {
+        return Ok(false);
+    };
+    let executable = executable.canonicalize().unwrap_or(executable);
+    let Some(bundle) = app_of(&executable) else {
+        return Ok(false);
+    };
+    if executable != bundle.join("Contents/MacOS/Kuvo Code")
+        || account.is_some_and(|account| !bundle.starts_with(account))
+        || plist(&bundle, "CFBundleIdentifier").as_deref() != Some(id)
+    {
+        return Ok(false);
+    }
+    Ok(identity.state() == ProcessState::Live)
+}
+
+fn stop_keeper(discovery: &Discovery<'_>, id: &str, real: bool) -> Result<(), Error> {
     let account = discovery
         .source
         .ancestors()
         .nth(3)
         .ok_or_else(|| super::invalid("The app folder needs an account."))?;
+    let account = if real {
+        None
+    } else {
+        Some(account.canonicalize()?)
+    };
     let file = crate::Disk(discovery.source.into()).path("box/run/keeper.json")?;
     if !crate::metadata(&file)?.is_some_and(|entry| entry.is_file()) {
         return Ok(());
@@ -282,17 +317,8 @@ fn stop_keeper(discovery: &Discovery<'_>, real: bool) -> Result<(), Error> {
     let Some(identity) = ProcessIdentity::read(keeper.pid)? else {
         return Ok(());
     };
-    let command = command_line(keeper.pid)?;
-    let predecessor = if real {
-        command.contains("/Contents/MacOS/Kuvo Code")
-            || command.contains(&*discovery.source.to_string_lossy())
-    } else {
-        command.contains(&*account.to_string_lossy())
-    };
-    if !command.split_ascii_whitespace().any(|arg| arg == "--box")
-        || !predecessor
-        || identity.state() != ProcessState::Live
-    {
+    let is_keeper = || previous_keeper(&identity, id, account.as_deref());
+    if !is_keeper()? {
         return Ok(());
     }
     if let Some((url, password)) = keeper
@@ -307,23 +333,38 @@ fn stop_keeper(discovery: &Discovery<'_>, real: bool) -> Result<(), Error> {
             .timeout(Duration::from_secs(20))
             .build()
             .map_err(std::io::Error::other)?;
+        if !is_keeper()? {
+            return Ok(());
+        }
         let _ = client.post(url).bearer_auth(password).send();
     }
     let wait = |duration: Duration| {
         let began = Instant::now();
-        while began.elapsed() < duration && identity.state() == ProcessState::Live {
+        // A process exiting can briefly be unreadable before the kernel
+        // confirms it is gone. Keep waiting, never signal on that observation.
+        loop {
+            if identity.state() == ProcessState::Stale {
+                return true;
+            }
+            if began.elapsed() >= duration {
+                return false;
+            }
             thread::sleep(Duration::from_millis(100));
         }
     };
-    wait(Duration::from_secs(30));
-    if identity.state() == ProcessState::Live {
+    if wait(Duration::from_secs(30)) {
+        return Ok(());
+    }
+    if is_keeper()? {
         let _ = Command::new("/bin/kill")
             .env_clear()
             .args(["-TERM", &keeper.pid.to_string()])
             .output();
-        wait(Duration::from_secs(15));
+        if wait(Duration::from_secs(15)) {
+            return Ok(());
+        }
     }
-    if identity.state() == ProcessState::Live {
+    if identity.state() != ProcessState::Stale {
         return Err(super::invalid(
             "An earlier Kuvo Code is still running in the background on this Mac and didn't stop. Restart this Mac, then try again.",
         ));
@@ -367,14 +408,6 @@ pub(crate) fn entrypoint_args<'a>(line: &'a CommandLine, names: &[&str]) -> Opti
     names
         .contains(&Path::new(script).file_name()?.to_str()?)
         .then_some(args)
-}
-
-fn command_line(pid: u32) -> std::io::Result<String> {
-    let output = Command::new("/bin/ps")
-        .env_clear()
-        .args(["-ww", "-o", "command=", "-p", &pid.to_string()])
-        .output()?;
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 pub(super) fn no_open_writers(source: &Path) -> Result<(), Error> {
