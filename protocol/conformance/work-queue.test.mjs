@@ -5639,7 +5639,14 @@ test("the work history records the complete attributed sequence and a different 
   const added=async(who,title,working=false)=>{await call(who,"queue_add",{title,working});const view=await ask("GET","kuvo/work-queue?owner=all&glance=1");return view.json.items.find(row=>row.title===title).id;};
   const before=Date.now(), id=await added(lead,"Write the tests",true), second=await added(lead,"Other work");
   const history=async item=>(await ask("GET",route+item)).json.item.events;
-  const kinds=async item=>(await history(item)).map(({at,...event})=>event);
+  const kinds=async item=>(await history(item)).map(({at,atWords,atShort,...event})=>{
+    // The route now words the timestamp at reply time, not in the saved event.
+    // All these events are created in this scenario; retain the exact history
+    // comparison for every other field and check the two time words separately.
+    assert.match(atShort,/^(now|[1-9]\d*m)$/);
+    assert.equal(atWords,atShort==="now"?"just now":atShort+" ago");
+    return event;
+  });
   const author={session:lead.id,name:lead.title}, user={user:true};
   assert.deepEqual(await kinds(id),[{by:author,kind:"started"}]);
   assert.deepEqual(await kinds(second),[]);
