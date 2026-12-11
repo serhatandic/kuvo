@@ -2001,13 +2001,30 @@ test("GitHub device sign-in keeps the same located attempt for its client", { ti
   assert.match(attemptID, /^att_[A-Za-z0-9]+$/);
   assert.equal(time.expires - time.created, 900_000);
   assert.deepEqual((await ask("POST", oauth, given, client)).json, started.json);
+  // Accounts and the legacy Work Queue integration must use the same device-code attempt.
+  const account = "integration=github-work-queue";
+  const fromSettings = await ask("POST", "kuvo/sign-in/start?" + account, given, client);
+  assert.equal(fromSettings.status, 200, fromSettings.text);
+  assert.deepEqual(fromSettings.json, started.json.data);
   assert.equal((await ask("POST", oauth, given, other)).status, 409);
+  assert.equal((await ask("POST", "kuvo/sign-in/start?" + account, given, other)).status, 409);
   assert.deepEqual((await ask("GET", oauth + "/" + attemptID, undefined, client)).json, {
     location: integration.location,
     data: { status: "pending", userCode: "ABCD-1234", url: "https://github.com/login/device" },
   });
-  assert.equal((await ask("DELETE", oauth + "/" + attemptID, undefined, client)).status, 200);
+  const status = await ask("GET", "kuvo/sign-in/status?" + account + "&attempt=" + attemptID, undefined, client);
+  assert.equal(status.status, 200, status.text);
+  assert.deepEqual(status.json, { status: "pending", userCode: "ABCD-1234", url: "https://github.com/login/device" });
+  const cancelled = await ask("POST", "kuvo/sign-in/action?" + account, { action: "cancel", attempt: attemptID }, client);
+  assert.equal(cancelled.status, 200, cancelled.text);
   assert.equal((await ask("GET", oauth + "/" + attemptID, undefined, client)).json.data.status, "expired");
+  const next = await ask("POST", "kuvo/sign-in/start?" + account, given, client);
+  assert.equal(next.status, 200, next.text);
+  assert.notEqual(next.json.attemptID, attemptID);
+  assert.equal((await ask("DELETE", oauth + "/" + next.json.attemptID, undefined, client)).status, 200);
+  const ended = await ask("GET", "kuvo/sign-in/status?" + account + "&attempt=" + next.json.attemptID, undefined, client);
+  assert.equal(ended.status, 200, ended.text);
+  assert.equal(ended.json.status, "expired");
 });
 
 
