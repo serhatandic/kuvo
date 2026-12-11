@@ -6,7 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- New Bot and Marketplace use one list of ready-made bots. The previous suggestions have been removed ahead of a new curated list; bots you already made stay as they are.
+- New Bot and Marketplace use one list of ready-made bots. Marketplace’s Agents section is now called Bots. The previous suggestions have been removed ahead of a new curated list; bots you already made stay as they are.
 
 - A conversation on another computer no longer goes back to Working just after its finished reply is read.
 - A message handed to an agent that never starts it no longer keeps the conversation working forever. It ends with a retryable failure and Send Now does not report a queue-save error.

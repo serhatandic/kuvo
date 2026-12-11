@@ -32,6 +32,7 @@ test("New Bot and Marketplace both use the newest catalog, with no bundled agent
     const expected = revision === fixtureRevision ? [fixtureAgent.id] : [];
     assert.deepEqual(templates.json.templates.map(each => each.id), expected);
     assert.deepEqual(area.items.map(each => each.id), expected);
+    assert.equal(area.title, "Bots");
     assert.equal(area.count, expected.length);
     if (!expected.length) assert.equal(area.empty, "No ready-made bots yet.");
     if (revision === fixtureRevision) {
@@ -41,6 +42,12 @@ test("New Bot and Marketplace both use the newest catalog, with no bundled agent
         personality: fixtureAgent.personality, wantsProject: fixtureAgent.wantsProject,
       }]);
       assert.equal(offShape("GET", "kuvo/bots/templates", templates), null);
+      const filtered = await ask(`kuvo/marketplace?category=${encodeURIComponent(fixtureAgent.category)}`);
+      assert.equal(filtered.status, 200, filtered.text);
+      assert.equal(filtered.json.areas.find(each => each.id === "agents").filteredLine, `1 bot in ${fixtureAgent.category}`);
+      const searched = await ask("kuvo/marketplace?q=not-a-matching-bot");
+      assert.equal(searched.status, 200, searched.text);
+      assert.equal(searched.json.areas.find(each => each.id === "agents").empty, "No bots match your search.");
     }
     await box.stop();
   }
@@ -102,6 +109,7 @@ test("Add Agent offers the models that run here and makes its bot once, with its
 
   const details = await ask("GET", agent);
   assert.equal(details.status, 200, details.text);
+  assert.deepEqual(details.json.actions, [{ id: "add", title: "Add Bot" }]);
   const here = details.json.computers[0].key;
   const options = await ask("GET", `${agent}/options?computer=${encodeURIComponent(here)}`);
   assert.equal(options.status, 200, options.text);
@@ -132,6 +140,7 @@ test("Add Agent offers the models that run here and makes its bot once, with its
   for (const [given, status] of refusals) {
     const refused = await ask("POST", `${agent}/add`, given);
     assert.equal(refused.status, status, `${JSON.stringify(given)}: ${refused.text}`);
+    if (status === 409) assert.equal(refused.json.message, "Review the current version before adding this bot.");
   }
   assert.ok(!fs.existsSync(path.join(home, "bots")) || fs.readdirSync(path.join(home, "bots")).every(name => !name.startsWith("bot_")), "nothing was made for those");
 

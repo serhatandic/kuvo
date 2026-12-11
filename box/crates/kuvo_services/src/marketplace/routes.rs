@@ -511,7 +511,7 @@ impl MarketplaceService {
                         { "id": "input", "title": "Link or command", "placeholder": "https://example.com/mcp" },
                     ] }
                 }])),
-                build_area("agents", "Agents", agents, query, json!([])),
+                build_area("agents", "Bots", agents, query, json!([])),
                 skills_area,
             ],
         });
@@ -595,11 +595,11 @@ impl MarketplaceService {
                 let (id, ver) = (str_at(body, "id"), str_at(body, "version"));
                 let cat = self.catalog.catalog();
                 let Some(agent) = cat.offered_agents().find(|a| a.id == id && a.version == ver) else {
-                    return Err(no(409, "This agent changed. Read it again before adding it."));
+                    return Err(no(409, "This bot changed. Read it again before adding it."));
                 };
                 let add: Vec<InstalledSkill> = agent.skills.iter().filter(|sid| !state.skills.iter().any(|s| s.name == **sid))
                     .filter_map(|sid| cat.skills.iter().find(|s| s.id == *sid).map(Self::offer_skill)).collect();
-                if add.iter().any(|s| self.files_on_this_box(&s.name)) { return Err(no(409, "A skill required by this agent already exists as a local skill on the main computer.")); }
+                if add.iter().any(|s| self.files_on_this_box(&s.name)) { return Err(no(409, "A skill required by this bot already exists as a local skill on the main computer.")); }
                 if add.is_empty() { return Err((200, json!({ "installed": true }))); }
                 if let Some(rems) = &mut state.removed_skills { rems.retain(|r| !add.iter().any(|a| a.name == r.name)); }
                 state.skills.extend(add);
@@ -835,7 +835,7 @@ impl MarketplaceService {
 
     /// The one path for installing a catalog bot, independent of which screen started it.
     async fn add_agent(&self, agent: &CatalogAgent, comp: &MarketplaceComputer, body: Value) -> (u16, Value) {
-        if opt(&body, "version") != Some(agent.version.as_str()) { return no(409, "Review the current version before adding this agent."); }
+        if opt(&body, "version") != Some(agent.version.as_str()) { return no(409, "Review the current version before adding this bot."); }
         // Marketplace scopes are private to a bot's workspace, never another project's files.
         if body.get("project").is_some_and(|p| !p.is_null()) {
             return no(400, "A Marketplace bot starts in its own folder.");
@@ -863,7 +863,7 @@ impl MarketplaceService {
             return no(400, "Choose a model and account, and send the original Add request ID.");
         }
         if opt(body, "version") != Some(agent.version.as_str()) {
-            return no(409, "This agent changed. Open its details and review the new version.");
+            return no(409, "This bot changed. Open its details and review the new version.");
         }
         let Some(bots) = self.agent_bots.get() else {
             return no(503, "This computer’s bots aren’t ready yet. Try again in a moment.");
@@ -874,10 +874,10 @@ impl MarketplaceService {
             .filter(|id| id.starts_with("bot_"))
             .find_map(|id| marketplace_scope(&self.bots_dir.join(&id).join("workspace")).filter(|scope| scope.request == request).map(|scope| (id, scope)));
         if let Some((id, scope)) = made {
-            if scope.agent != agent.id { return no(409, "Use a new request ID for another agent."); }
+            if scope.agent != agent.id { return no(409, "Use a new request ID for another bot."); }
             return match bots.listed(&id) {
                 Some(bot) => (201, json!({ "bot": bot, "firstMessage": null })),
-                None => no(409, "Use a new request ID for another agent."),
+                None => no(409, "Use a new request ID for another bot."),
             };
         }
         let state = match self.read_state() { Ok(s) => s, Err(e) => return e };
@@ -891,7 +891,7 @@ impl MarketplaceService {
             if !ready { all_ready = false; break; }
         }
         if !all_ready {
-            return no(409, &format!("Connect the required apps on {here} before adding this agent."));
+            return no(409, &format!("Connect the required apps on {here} before adding this bot."));
         }
         if agent.skills.iter().any(|id| !state.skills.iter().any(|s| s.name == *id)) {
             return no(409, "This computer is still receiving the required skills. Try again shortly.");
@@ -1264,11 +1264,11 @@ fn build_area(id: &str, title: &str, items: Vec<Value>, query: &HashMap<String, 
     let line = match id { "apps" => "Tools your agents can use across your computers.", "agents" => "Ready-made bots, with their instructions, skills and the apps they need.", "skills" => "Instructions that teach an agent a task.", _ => "" };
     let mut out = json!({
         "id": id, "title": title, "line": line, "count": total, "categories": categories, "items": results,
-        "actions": actions, "empty": if id == "agents" && total == 0 { "No ready-made bots yet." } else if search.is_empty() { "There’s nothing here yet." } else { "No items match your search." },
+        "actions": actions, "empty": if id == "agents" && total == 0 { "No ready-made bots yet." } else if search.is_empty() { "There’s nothing here yet." } else if id == "agents" { "No bots match your search." } else { "No items match your search." },
     });
     if cat_f.is_some() || added_filter || missing_filter {
         let count = results.len();
-        let noun = match id { "apps" => "integration", "agents" => "agent", _ => "skill" };
+        let noun = match id { "apps" => "integration", "agents" => "bot", _ => "skill" };
         let added = if added_filter { "added " } else { "" };
         let mut words = format!("{count} {added}{noun}{}", if count == 1 { "" } else { "s" });
         if missing_filter { words.push_str(" not signed in everywhere"); }
@@ -1494,7 +1494,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
             });
             if !agent.skills.is_empty() { labels["skills"] = json!(format!("Includes {}: {}", plural(agent.skills.len(), "skill"), agent.skills.join(", "))); }
             val["bots"] = json!(s.all_agent_bots().remove(&id).unwrap_or_default());
-            val["actions"] = json!([{ "id": "add", "title": "Add Agent" }]);
+            val["actions"] = json!([{ "id": "add", "title": "Add Bot" }]);
             val["computers"] = Value::Array(s.computers_json());
             val["labels"] = labels;
             (200, val)
