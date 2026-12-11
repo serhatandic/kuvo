@@ -674,7 +674,7 @@ impl QueueView {
             .bg(c.sidebar)
             .text_ui(TypeSize::Small)
             .child(back)
-            .when(here.is_some(), |d| d.child(Icon::new(IconName::ChevronRight).color(c.text_faint)))
+            .when(here.is_some(), |d| d.child(kuvo_ui::OpensMark::new()))
             .children(here)
             .children(more)
             .child(div().flex_1())

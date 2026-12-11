@@ -2040,7 +2040,7 @@ impl MarketplaceView {
                 .hover(|s| s.text_color(c.text))
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_category(Some(picked.clone()), cx)))
                 .child("See all")
-                .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint))
+                .child(kuvo_ui::OpensMark::new().small())
         });
         let header = ListHeader::new(SharedString::from(format!("market-group-header-{key}")), title)
             .when_some(count, |header, count| header.count(count.to_string()))

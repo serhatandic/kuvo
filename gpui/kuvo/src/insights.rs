@@ -514,7 +514,7 @@ impl InsightsView {
         let place = match self.narrowing.split_last() {
             None => title(false).child("Insights").into_any_element(),
             Some((last, before)) => {
-                let chevron = || Icon::new(IconName::ChevronRight).size(IconSize::Nav).color(c.text_faint);
+                let chevron = kuvo_ui::OpensMark::new;
                 div().flex().items_center().gap(space::S2).min_w_0()
                     .child(title(true).id("insights-crumb-root").debug_selector(|| "insights-crumb-root".into()).flex_none().cursor_pointer()
                         .hover(|d| d.text_color(c.text)).on_click(cx.listener(|this, _, _, cx| this.back_to(0, cx))).child("Insights"))

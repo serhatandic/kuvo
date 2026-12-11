@@ -811,7 +811,6 @@ impl SignIn {
     /// The accounts to choose from: a search first, then the first few it finds, each with its
     /// mark and line; the others are found by typing.
     fn choices(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let c = cx.theme().colors.clone();
         let found = self.found(cx);
         let items: Vec<kuvo_ui::PickerItem> = found
             .iter()
@@ -826,7 +825,7 @@ impl SignIn {
                 kuvo_ui::PickerItem::new(SharedString::from(format!("sign-in-choice-{ix}")), choice.name.clone())
                     .leading(mark)
                     .line(choice.line.clone())
-                    .trailing(Icon::new(IconName::ChevronRight).size(IconSize::Nav).color(c.text_muted))
+                    .trailing(kuvo_ui::OpensMark::new())
                     .on_click(cx.listener(move |this, _, _, cx| this.choose_account(chosen.clone(), cx)))
             })
             .collect();

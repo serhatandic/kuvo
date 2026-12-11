@@ -108,7 +108,7 @@ impl BotsView {
                         .text_color(c.text)
                         .hover(|s| s.underline())
                         .child("Bring your bots over")
-                        .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint))
+                        .child(kuvo_ui::OpensMark::new().small())
                         .on_click(cx.listener(|this, _, _, cx| this.act(Act::ImportBots, cx))),
                 )
                 .into_any_element(),
@@ -328,7 +328,7 @@ impl BotsView {
         let more = (total > FIRST_SUGGESTIONS).then(|| {
             if self.form.all_suggestions { link("new-show-all", "Show Fewer".into(), Act::AllSuggestions(false)) } else { link("new-show-all", format!("Show All ({total})"), Act::AllSuggestions(true)) }
         });
-        let market = marketplace.then(|| link("new-marketplace", "Browse Marketplace".into(), Act::Marketplace).child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint)));
+        let market = marketplace.then(|| link("new-marketplace", "Browse Marketplace".into(), Act::Marketplace).child(kuvo_ui::OpensMark::new().small()));
         let measured = self.suggestions_width.clone();
         Some(
             div()

@@ -2133,7 +2133,7 @@ fn from_agents_with(message: &str, letters: &[Letter], body: Option<AnyElement>,
                     }
                 })
                 .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("Open").build(cx))
-                .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint))
+                .child(kuvo_ui::OpensMark::new().small())
         });
         let group = SharedString::from(format!("{id}-head"));
         let line = div()

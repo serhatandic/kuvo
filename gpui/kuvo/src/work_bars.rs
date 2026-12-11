@@ -1221,7 +1221,7 @@ impl ActivityCard {
             .text_ui(TypeSize::Small)
             .text_color(c.text_faint)
             .child(format!("Show all {count}"))
-            .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint))
+            .child(kuvo_ui::OpensMark::new().small())
             .on_click(cx.listener(move |this, _, window, cx| this.show_all(listed, window, cx)))
             .into_any_element())
     }
@@ -1308,7 +1308,7 @@ impl ActivityCard {
                 div().debug_selector(move || selector).flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text)
                     .child(kuvo_ui::small::status_words(label, attention, cx))
             })
-            .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint))
+            .child(kuvo_ui::OpensMark::new().small())
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_in_panel(crate::panel::Arrival::Subagents(None), window, cx);
             }))
@@ -2442,7 +2442,7 @@ impl ActivityCard {
                         .when(failed > 0, |d| {
                             d.child(div().text_ui(TypeSize::Caption).text_color(c.danger).child(format!("{failed} failed")))
                         })
-                        .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint)),
+                        .child(kuvo_ui::OpensMark::new().small()),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| this.show_finished_sessions(window, cx)))
                 .into_any_element()

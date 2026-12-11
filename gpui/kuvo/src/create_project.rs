@@ -361,7 +361,7 @@ impl CreateProject {
                 let path = named.path.clone();
                 PickerItem::new(format!("create-project-browse-{}", named.name), named.name.clone())
                     .leading_icon(if named.repository { IconName::Branch } else { IconName::Folder })
-                    .trailing(Icon::new(IconName::ChevronRight).size(IconSize::Nav).color(c.text_faint))
+                    .trailing(kuvo_ui::OpensMark::new())
                     .on_click(cx.listener(move |this, _, _, cx| this.browse(path.clone(), cx)))
             }))
             .empty("No folders in here.")
