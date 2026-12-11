@@ -30,6 +30,10 @@ pub struct Areas {
     pub resets_used: u32,
     /// How many times the limits were refreshed (`limits/refresh`, a card's ↻).
     pub usage_refreshes: u32,
+    /// How many times the app asked for a read on attention (`limits/attention`), answered or not;
+    /// `attention_route`: this box has the route (an older one answers 404).
+    pub usage_attentions: u32,
+    pub attention_route: bool,
     /// How this computer's backups stand, where its box serves backup status.
     pub backup: Option<BackupSample>,
     pub usage_refresh_delayed: bool,
@@ -287,7 +291,11 @@ fn update_said(updating: &Updating, name: &str) -> (Value, Option<Value>) {
 /// Its answer to `method route`, if it's one of the areas' routes. `needing`: how many of its
 /// sessions "Needs you" lists.
 pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize, bots_asking: usize) -> Option<(u16, Value)> {
-    let refresh = (method, route) == ("POST", "kuvo/agents/api/kuvo/limits/refresh");
+    let attention = (method, route) == ("POST", "kuvo/agents/api/kuvo/limits/attention");
+    if attention && !areas.attention_route {
+        return Some((404, json!({ "message": "Not found." })));
+    }
+    let refresh = (method, route) == ("POST", "kuvo/agents/api/kuvo/limits/refresh") || attention;
     if refresh && areas.usage_refresh_failed {
         return Some((503, json!({ "message": "Usage could not be refreshed." })));
     }
@@ -317,7 +325,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
             }
             list
         }
-        "kuvo/agents/api/kuvo/limits" | "kuvo/agents/api/kuvo/limits/refresh" => {
+        "kuvo/agents/api/kuvo/limits" | "kuvo/agents/api/kuvo/limits/refresh" | "kuvo/agents/api/kuvo/limits/attention" => {
             let (rows, rail) = match areas.usage {
                 _ if areas.empty => (Vec::new(), None),
                 UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::Landing | UsageSample::LandingOut => {
@@ -987,6 +995,21 @@ fn accounts(now: f64, sample: UsageSample) -> Vec<Value> {
 }
 
 /// The stand-in supplies display facts the same way the live route does.
+/// Each ring's own state, as a box that says it does (`rings.*.state`, `readAt`, `freshUntil`):
+/// current until 30 minutes after its window was read, old from then.
+fn say_ring_states(row: &mut Value, now: f64) {
+    let windows = row["windows"].as_array().cloned().unwrap_or_default();
+    for ring in row["rings"].as_object_mut().into_iter().flat_map(|rings| rings.values_mut()) {
+        let Some(read) = windows.iter().find(|window| window["id"] == ring["window"]).and_then(|window| window["read"].as_f64()) else { continue };
+        let until = read + 30.0 * MINUTE;
+        ring["readAt"] = json!(read);
+        ring["state"] = json!(if until > now { "fresh" } else { "stale" });
+        if until > now {
+            ring["freshUntil"] = json!(until);
+        }
+    }
+}
+
 fn usage_display(row: &Value, now: f64) -> Value {
     let windows = row["windows"].as_array().unwrap();
     let title = row["title"].as_str().unwrap_or_default();
@@ -1316,6 +1339,9 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             let week = &mut codex["card"]["lines"][1];
             week["stale"] = json!(true);
             week["words"].as_array_mut().unwrap().extend([sep.clone(), json!({ "text": "as of ", "at": read, "as": "time", "tone": "muted" })]);
+            // (And each ring's own state, as a box from #5803 says it: Codex's 5-hour current, its week old.)
+            say_ring_states(&mut only, now);
+            say_ring_states(&mut codex, now);
             let rail = json!([single(&only), single(&codex)]);
             (vec![only, codex], rail)
         }

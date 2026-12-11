@@ -1441,6 +1441,16 @@ impl StandIn {
         self.state().areas.usage_refreshes
     }
 
+    /// How many times the app asked for a read on attention (`limits/attention`), answered or not.
+    pub fn usage_attentions(&self) -> u32 {
+        self.state().areas.usage_attentions
+    }
+
+    /// Whether this box has `limits/attention` (an older one answers 404).
+    pub fn set_attention_route(&self, has: bool) {
+        self.state().areas.attention_route = has;
+    }
+
     /// How this computer's backups stand, as its box says its row; none: a box without backup
     /// status.
     pub fn set_backup_sample(&self, sample: Option<areas::BackupSample>) {
@@ -3718,6 +3728,9 @@ impl StandIn {
         }
         if (method, route) == ("POST", "kuvo/agents/api/kuvo/limits/refresh") {
             state.areas.usage_refreshes += 1;
+        }
+        if (method, route) == ("POST", "kuvo/agents/api/kuvo/limits/attention") {
+            state.areas.usage_attentions += 1;
         }
         // Back Up Now, as a computer's row offers it: started, and its row says so.
         if (method, route) == ("POST", "kuvo/box/backups/now") && state.areas.backup.is_some() {
