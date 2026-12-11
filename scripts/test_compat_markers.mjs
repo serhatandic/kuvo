@@ -18,7 +18,8 @@ const known = new Set(listed);
 const retained = [
   "0.7 engine-passthrough", "0.7 engine-stop", "0.7 files", "0.7 keeper",
   "0.7 keeper-number", "0.7 kuvo-keys", "0.7 pages-addresses", "0.7 settings",
-  "beta.1 deleted-bots", "beta.30 helper-handover", "beta.30 old-code", "beta.30 rollback-data",
+  "beta.1 deleted-bots", "beta.30 helper-handover",
+  // The released TypeScript keeper alone retains beta.30 old-code and rollback-data.
 ];
 
 const roots = ["box/crates", "box/resources", "mac/helper/Sources", "scripts"];

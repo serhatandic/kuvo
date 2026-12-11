@@ -50,11 +50,13 @@ test("native packs sign together with a separately signed stored bridge", t => {
     const programName = path.basename(executable);
     assert.deepEqual(fs.readFileSync(path.join(extracted, "bin", programName)), fs.readFileSync(executable));
     const resource = name => fs.readFileSync(path.join(repo, "box/resources", name));
-    for (const name of ["kuvo-link.js", ".kuvo-start-keeper", "kuvo-start", "kuvo-npx", "runtime/node"]) {
+    for (const name of ["kuvo-link.js", ".kuvo-start-keeper", "kuvo-start", "kuvo-switch-from-beta", "kuvo-npx", "runtime/node"]) {
       const file = path.join(extracted, "bin", name);
       const mode = fs.statSync(file).mode & 0o777;
       assert.equal(mode, name === "kuvo-link.js" ? 0o600 : ["kuvo-npx", "runtime/node"].includes(name) ? 0o755 : 0o700);
     }
+    assert.equal(manifest.files["bin/kuvo-switch-from-beta"], sum(path.join(extracted, "bin/kuvo-switch-from-beta")));
+    assert.deepEqual(fs.readFileSync(path.join(extracted, "bin/kuvo-switch-from-beta")), resource("keeper/kuvo-switch-from-beta"));
     assert.deepEqual(fs.readFileSync(path.join(extracted, "bin/kuvo-link.js")), resource("keeper/legacy-link.js"));
     assert.deepEqual(fs.readFileSync(path.join(extracted, "bin/.kuvo-start-keeper")), fs.readFileSync(path.join(extracted, "bin/kuvo-start")));
     assert.ok(!fs.existsSync(path.join(extracted, "bin/kuvo-agents.js")));

@@ -1,0 +1,125 @@
+# COMPAT(2027-03-11): sourced only by the staged Rust keeper for stop --switch
+# when the selected release is the TypeScript beta. The beta's own keeper
+# handles its ordinary starts and stops. Remove with direct beta-to-Rust updates.
+engine() { sed -n 's/^{"pid":\([0-9]*\),.*/\1/p' "$R/engine.json" 2>/dev/null; }
+is_holder() { is "$1" "kuvo-hold-[0-9a-f]*\.js .* $2 "; }
+held_owners() {
+  for record in "$R"/agents/hold/*.json; do
+    [ -f "$record" ] || continue
+    id=$(basename "$record" .json)
+    case "$id" in ''|*[!0-9a-f]*) continue ;; esac
+    pid=$(sed -n 's/^{"proto":"hold\/1","holder":[^,]*,"id":"'"$id"'","kind":"[a-z]*","pid":\([0-9]*\),.*/\1/p' "$record" 2>/dev/null)
+    is_holder "$pid" "$id" && printf '%s:%s\n' "$pid" "$id"
+  done
+}
+# The coding agents' processes under holders (kuvo-agents' hold/), which outlive a bridge that
+# crashes: each holder stopped by its own pid (never by a name), stopping its agent as the bridge
+# would (its stdin closed, then told, then made to after 15 s), and waited for, 20 s at most.
+halt_held() {
+  # A holder removes its record as it exits. Wait for the recorded process itself, including
+  # holders that began to exit when the bridge was signalled. After signalling, wait for the
+  # PID to be reaped even when its command line is already gone.
+  holders="$1 $(held_owners)"
+  for owner in $holders; do
+    pid=${owner%%:*}; id=${owner#*:}
+    is_holder "$pid" "$id" && kill "$pid" 2>/dev/null
+  done
+  n=0
+  while [ $n -lt 200 ]; do
+    left=
+    for owner in $holders; do
+      kill -0 "${owner%%:*}" 2>/dev/null && left=1
+    done
+    [ -z "$left" ] && break
+    sleep 0.1; n=$((n + 1))
+  done
+}
+ancestors() {
+  local p=$$
+  while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do
+    printf '%s\n' "$p"
+    if [ -r "/proc/$p/stat" ]; then p=$(sed 's/^.*) [A-Za-z] \([0-9]*\) .*/\1/' "/proc/$p/stat")
+    else p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' '); fi
+  done
+}
+# Processes running this home's TypeScript link bundle, but this one's own line. Once bin names
+# the Rust release that path is its delegate, which runs briefly and hands its verb to kuvo-box,
+# so a beta process found then began before the switch.
+beta_requests() {
+  local bundle mine pid
+  bundle=$(printf '%s ' "$K/bin/kuvo-link.js" | tr -s /)
+  mine=" $(ancestors | tr '\n' ' ')"
+  if [ -d /proc/self ]; then
+    for pid in /proc/[0-9]*; do
+      pid=${pid#/proc/}
+      tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | tr -s / | grep -Fq -- "$bundle" && printf '%s\n' "$pid"
+    done
+  else
+    ps -ax -ww -o pid=,command= 2>/dev/null | sed 's/$/ /' | tr -s / | grep -F -- "$bundle" | awk '{print $1}'
+  fi | while read -r pid; do
+    case "$mine" in *" $pid "*) ;; *) printf '%s\n' "$pid" ;; esac
+  done
+}
+# The beta's requests still running at the switch, each ended by its own pid (told, then made to).
+retire_beta() {
+  local pid
+  for pid in $(beta_requests); do
+    stop_worker "$pid" "$K/bin/kuvo-link.js" || return 1
+  done
+}
+stop_beta_workers() {
+  disposition=TERM
+  if grep -q '^// Kuvo release switch v1$' "$K/bin/kuvo-agents.js" 2>/dev/null; then
+    disposition=USR2
+  elif grep -Fq 'kuvo-live-handover/1' "$K/bin/kuvo-agents.js" 2>/dev/null; then
+    # A previous bridge can adopt holders after a crash. Its normal stop closes them.
+    disposition=KILL
+  fi
+  for a in "$(cat "$R/agents.pid" 2>/dev/null)" \
+    "$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$R/bridge.json" 2>/dev/null)"; do
+    stop_worker "$a" kuvo-agents.js "$disposition" || return 1
+  done
+  rm -f "$R/agents.pid"
+  # Keep the signed helper supervising on macOS. Its serve child is restarted through bin.
+  stop_beta_clients || return 1
+  for p in "$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$R/box-services.json" 2>/dev/null)" \
+    "$(cat "$R/.browser-installing/pid" 2>/dev/null)" "$(cat "$R/repair.pid" 2>/dev/null)"; do
+    stop_worker "$p" "$K/bin/kuvo-link.js" || return 1
+  done
+  stop_worker "$(cat "$R/browser.pid" 2>/dev/null)" "$K/bin/kuvo-browser.js" || return 1
+  stop_worker "$(cat "$R/wake.pid" 2>/dev/null)" "$K/bin/kuvo-wake" || return 1
+  p=$(engine)
+  stop_worker "$p" "$K/engine/" || return 1
+  [ -z "$p" ] || rm -f "$R/engines/$p"
+  rm -f "$R/engine.json"
+}
+stop_beta_clients() {
+  local pid
+  for pid in $(client_pids); do
+    if is "$pid" 'kuvo-link.js run' || is "$pid" 'kuvo-link.js serve'; then
+      stop_worker "$pid" "$K/bin/kuvo-link.js" || return 1
+    fi
+  done
+}
+# The old updater supplies the intended mode. Rust cannot keep a split engine.
+# Save the beta as it lies and only then stop its writers and select Rust.
+switch_from_beta() {
+  if [ -z "$1" ] && [ -f "$R/update-engine-hold.json" ]; then
+    rm -f "$R/previous"
+    echo "Kuvo couldn’t stop its workers for the release. Let the running engine turns finish, then try again." >&2
+    return 1
+  fi
+  if ! KUVO_HOME="$K" "$K/$target/kuvo-box" preserve-before-rust --check ||
+     ! KUVO_HOME="$K" "$K/$target/kuvo-box" preserve-before-rust --prepare; then
+    rm -f "$R/previous"
+    return 1
+  fi
+  owners=$(held_owners)
+  trap switch_failed EXIT
+  if ! stop_beta_workers || ! halt_held "$owners" ||
+     ! KUVO_HOME="$K" "$K/$target/kuvo-box" preserve-before-rust; then
+    switch_failed
+  fi
+  select_bin "$target" || switch_failed
+  retire_beta || echo "Kuvo couldn’t stop an earlier request on this computer." >&2
+}
