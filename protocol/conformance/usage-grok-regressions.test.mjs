@@ -16,8 +16,12 @@ test('a renewed X subscription restores Grok usage without restarting, independe
   const token=['e30',Buffer.from(JSON.stringify({sub:'workos|fixture-x-subscriber',exp:Math.floor(now/1000)+3600})).toString('base64url'),'fixture'].join('.');
   const grokToken=['e30',Buffer.from(JSON.stringify({sub:'fixture-x-subscriber'})).toString('base64url'),'fixture'].join('.');
   let renewed=false;
+  const heard=[];
   const provider=http.createServer((req,res)=>{
+    heard.push(req.url);
     const replies={
+      // The passive reader uses the maker's HTTP billing endpoint, not the CLI (325ec30242).
+      '/grok':renewed?{subscription_tier:'x_premium_plus',config:{currentPeriod:period}}:{config:{isUnifiedBillingUser:true}},
       '/cursor/exchange':{accessToken:token},
       '/cursor/GetPlanInfo':{planInfo:{planName:'Plus'}},
       '/cursor/GetCurrentPeriodUsage':renewed?{enabled:true,billingCycleStart:now,billingCycleEnd:end,planUsage:{limit:100,totalPercentUsed:0,autoPercentUsed:0}}:{enabled:false},
@@ -35,6 +39,7 @@ test('a renewed X subscription restores Grok usage without restarting, independe
 const fs=require('node:fs'),path=require('node:path'),readline=require('node:readline');
 readline.createInterface({input:process.stdin}).on('line',line=>{
   const request=JSON.parse(line);
+  fs.appendFileSync(path.join(process.env.GROK_HOME,'heard.jsonl'),JSON.stringify(request)+'\n');
   const result=request.method==='_x.ai/billing'?JSON.parse(fs.readFileSync(path.join(process.env.GROK_HOME,'billing.json'),'utf8')):{protocolVersion:1};
   console.log(JSON.stringify({jsonrpc:'2.0',id:request.id,result}));
 });
@@ -60,6 +65,8 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     assert.equal(accounts(expired)['grok-cli']?.problem?.kind,'ended','The first passive read must find the ended Grok plan');
     assert.equal(accounts(expired).cursor.problem.kind,'ended');
     assert.deepEqual(expired.rail,[]);
+    assert.equal(heard.filter(url=>url==='/grok').length,1);
+    assert.equal(fs.existsSync(path.join(box.env.GROK_HOME,'heard.jsonl')),false,'A passive reading launched Grok');
   });
   // A renewed subscription retains the same sign-ins. Grok's protobuf billing answer leaves
   // the default numeric zero out, while Cursor reports its own dashboard percentages explicitly.
@@ -70,6 +77,8 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   await t.test('a renewed paid tier with default zero restores both circles',()=>{
     const paid=accounts(active);
     assert.equal(paid['grok-cli'].plan,'X Premium+');
+    const native=fs.readFileSync(path.join(box.env.GROK_HOME,'heard.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
+    assert.ok(native.some(request=>request.method==='_x.ai/billing'),'The manual refresh did not ask Grok itself');
     assert.equal(paid['grok-cli'].problem,undefined);
     assert.deepEqual(paid['grok-cli'].windows.map(w=>[w.id,w.used,w.resetsAt]),[['weekly',0,end]]);
     assert.notEqual(paid['grok-cli'].identity,paid.cursor.identity,'The two providers name their accounts independently');

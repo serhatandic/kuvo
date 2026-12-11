@@ -170,10 +170,11 @@ test("a fresh accepted reading releases an unknown-reset Claude plan stop once i
   fs.mkdirSync(own, { recursive: true });
   fs.writeFileSync(path.join(own, ".claude.json"), JSON.stringify({ oauthAccount: { accountUuid: "fixture-refill", organizationUuid: "fixture-org" } }));
   fs.writeFileSync(path.join(own, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "fixture-refill", expiresAt: Date.now() + 3600000 } }));
-  const reset = new Date(Date.now() + 3600000).toISOString();
+  // This scenario is specifically about an unavailable reset, even in the
+  // complete maker read now made after each turn (325ec30242).
   const meter = used => fs.writeFileSync(path.join(own, "claude-usage.json"), JSON.stringify({
     subscription_type: "max", rate_limits_available: true,
-    rate_limits: { five_hour: { utilization: used, resets_at: reset }, seven_day: { utilization: used, resets_at: reset } },
+    rate_limits: { five_hour: { utilization: used }, seven_day: { utilization: used } },
   }));
   meter(10);
   const id = "ses_refilled", starter = "ses_refillLead";

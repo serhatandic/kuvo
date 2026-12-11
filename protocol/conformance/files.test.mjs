@@ -404,7 +404,7 @@ test("a file through the computer's own route command, its mode with its bytes w
   };
   const info = await routed(at(report));
   assert.equal(info.status, 200);
-  assert.deepEqual(JSON.parse(info.body), { exists: true, name: "report.txt", size: 11, kind: "text", mime: "text/plain" });
+  assert.deepEqual(JSON.parse(info.body), { exists: true, name: "report.txt", size: 11, sizeWords: "11 bytes", kind: "text", mime: "text/plain" });
   for (const [file, executable, body] of [[launchFile, "1", "echo extensionless"], [report, "0", "normal text"]]) {
     const answer = await routed(at(file, "") + "&withMode=1");
     assert.equal(answer.status, 200);

@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { bench } from "./bench.mjs";
-import { readJSON, until, write } from "./adapter.mjs";
+import { queueReady, readJSON, until, write } from "./adapter.mjs";
 import { sessionOf } from "./engine.mjs";
 
 const operationKey = nonce => crypto.createHash("sha256").update(JSON.stringify([JSON.stringify(["tool", "kuvo/agent-tools", "ses_lead"]), nonce])).digest("base64url");
@@ -43,6 +43,7 @@ test("a start cut short and sent again makes one session, given its task once; s
   const lab = await labWith(t, [["ses_lead", "Lead"]]);
   const record = await lab.start().ready();
   const ask = lab.connect(record);
+  await queueReady(ask);
   const args = { chat: true, title: "One", task: "Do it." };
   // Linking a real Work Queue item is between saving the new conversation
   // and delivering its task. Hold the writer lock at that durable boundary.

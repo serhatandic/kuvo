@@ -49,6 +49,13 @@ for (const [name, provider] of Object.entries(providers)) {
     assert.equal(acp.sent("session/cancel").length, 0);
     const rows = await acp.idles(target, 2);
     assert.ok(texts(rows).join("").includes("First finished"), "The first task was cut short");
+    // The transcript's end row can precede the resident's turn-end admission.
+    // Wait for the conversation's own running state before sending as idle.
+    await until(async () => {
+      const state = await request(acp.listener, "GET", `kuvo/sessions/${target}/location`, undefined, headers);
+      assert.equal(state.status, 200, state.text);
+      return state.json.running === false;
+    }, "The conversation did not become idle");
     acp.script("Idle letter", [acpWords("Heard the idle letter")]);
     const idle = await sendLetter(acp, "Idle letter");
     assert.equal(idle.status, 200, idle.text);

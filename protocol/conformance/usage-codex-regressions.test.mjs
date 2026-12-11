@@ -65,7 +65,8 @@ test('Codex provenance: two accounts cannot share an unattributed native quota l
   assert.equal(personal.rings.long.used,.01);
   assert.equal(pro.rings.long.used,.78);
   assert.equal(pro.windows[0].resetsAt,realReset*1000);
-  assert.equal(pro.card.title,'Codex · Prolite');
+  // The maker didn't supply a plan; Prolite is the user's label (116d670d3a).
+  assert.equal(pro.card.title,'Codex · Plan not checked · Prolite');
   // (Two accounts: one ring, a row each.)
   const shared=settled.rail.filter(r=>r.key==='codex');
   assert.equal(shared.length,1);
@@ -89,7 +90,7 @@ test('Codex provenance: a reading on a named account keeps its name even if anot
   const railed=data.rail.filter(r=>r.key==='codex');
   assert.equal(railed.length,1);
   assert.deepEqual([railed[0].count,railed[0].rows.length],[undefined,1]);
-  assert.equal(rows(data).find(r=>r.provider==='codex-cli').card.title,'Codex · Prolite');
+  assert.equal(rows(data).find(r=>r.provider==='codex-cli').card.title,'Codex · Prolite · Terminal account');
 });
 
 test('Codex provenance: old peer mail without a maker identity cannot add a 100% circle', {timeout:90000}, async t => {

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
 import { existsSync, readFileSync } from "node:fs";
-import { until, write, readJSON, openLine } from "./adapter.mjs";
+import { until, write, readJSON, openLine, queueReady } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
 const app = { "x-kuvo-from": "app" };
@@ -17,6 +17,7 @@ for (const existingMember of [false, true]) {
     const c = await computer("Lab");
     const mainRecord = await a.start().ready();
     const main = a.connect(mainRecord);
+    await queueReady(main);
     const initial = (await main("GET", "kuvo/setup")).json;
     const invite = async () => {
       const code = await main("POST", "kuvo/computers/add/code", {}, app);
@@ -74,6 +75,7 @@ for (const existingMember of [false, true]) {
     write(path.join(folder, "MEMORY.md"), "My own work");
     let running = c.start();
     let local = c.connect(await running.ready());
+    await queueReady(local);
     const labLabel = await label(local, { add: "Lab label", color: "mint" });
     await label(local, { change: labLabel.id, name: "Shared" });
     const ownLabel = await label(local, { add: "Only Lab" });
@@ -97,6 +99,7 @@ for (const existingMember of [false, true]) {
       assert.equal(refused.code, 1, refused.log);
       running = c.start();
       local = c.connect(await running.ready());
+      await queueReady(local);
       assert.equal((await get(local, first.id)).number, first.number);
       assert.ok((await local("GET", labels)).json.labels.some(row => row.id === labLabel.id));
       assert.equal((await local("GET", "kuvo/personalities")).json.personalities.find(row => row.id === labPersonality).description, "Lab's words");
@@ -106,6 +109,7 @@ for (const existingMember of [false, true]) {
     assert.equal(joined.code, 0, joined.log);
     running = c.start();
     local = c.connect(await running.ready());
+    await queueReady(local);
     const moved = await numbered(main, first.id);
     const movedSecond = await numbered(main, second.id);
     assert.notEqual(moved.number, original.number);

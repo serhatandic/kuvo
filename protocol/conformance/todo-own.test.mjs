@@ -30,7 +30,10 @@ test("an agent's to-do list is never said back to it, and its step is an ordinar
     claude.script("Start", [...streams("$UUID", [{ type: "tool_use", id: "toolu_t1", name: "TodoWrite", input: { todos } }]),
       toolResult("toolu_t1", "Todos have been modified successfully."), ...streams("$UUID", [{ type: "text", text: "On it." }]), result(["$UUID"])]);
     claude.script("Next", [...streams("$UUID", [{ type: "text", text: "Still on it." }]), result(["$UUID"])]);
-    claude.script("From the lead", [...Array.from({ length: 21 }, (_, n) => command(n)).flat(), { until: "long-turn-ends" },
+    const projects = { name: "list_projects", arguments: {} };
+    claude.script("From the lead", [...Array.from({ length: 21 }, (_, n) => command(n)).flat(),
+      ...streams("$UUID", [{ type: "tool_use", id: "toolu_projects", name: "mcp__kuvo__call_tool", input: projects }]),
+      { until: "long-turn-ends" }, toolResult("toolu_projects", "Projects read."),
       ...streams("$UUID", [{ type: "text", text: "Heard." }]), result(["$UUID"])]);
     const said = () => claude.heard().filter(line => line.type === "user" && !line.isSynthetic && !line.isMeta)
       .map(line => typeof line.message.content === "string" ? line.message.content : line.message.content.filter(part => part.type === "text").map(part => part.text).join("\n"));
@@ -48,7 +51,7 @@ test("an agent's to-do list is never said back to it, and its step is an ordinar
     let steps = [];
     await until(async () => {
       steps = (await claude.rows(id)).filter(row => row.type === "assistant").flatMap(row => row.content.filter(part => part.type === "tool"));
-      return steps.length >= 22;
+      return steps.length >= 23 && steps.some(step => step.name === "kuvo_list_projects" && step.state?.status === "running");
     }, () => `The long turn's steps never came: ${steps.length}`, 30000, 100);
     assert.ok(said().at(-1).includes("From the lead") && !said().at(-1).includes("to-do list"), said().at(-1));
 
@@ -65,10 +68,21 @@ test("an agent's to-do list is never said back to it, and its step is an ordinar
       return JSON.parse(text.startsWith("{") ? text : text.split("\n").find(line => line.startsWith("data:")).slice(5)).result;
     };
     try {
-      const answered = await mcp("tools/call", { name: "list_projects", arguments: {} });
+      const answered = await mcp("tools/call", { name: "call_tool", arguments: projects });
+      assert.equal(answered.isError ?? false, false, JSON.stringify(answered));
       assert.ok(!JSON.stringify(answered.content).includes("to-do list"), JSON.stringify(answered.content));
       const tools = (await mcp("tools/list", {})).tools.map(tool => tool.name);
-      assert.ok(tools.includes("list_projects"), tools.join(", "));
+      // Native tools/list is deliberately sparse; find_tools describes the rest (a315065e3a).
+      assert.ok(tools.includes("find_tools") && tools.includes("call_tool"), tools.join(", "));
+      assert.ok(!tools.includes("list_projects"), tools.join(", "));
+      const found = await mcp("tools/call", { name: "find_tools", arguments: { query: "list_projects" } });
+      assert.equal(found.isError ?? false, false, JSON.stringify(found));
+      assert.ok(JSON.parse(found.content[0].text.split("\n")[0]).some(tool => tool.name === "list_projects"), JSON.stringify(found));
+      const catalog = await mcp("tools/call", { name: "find_tools", arguments: {} });
+      assert.equal(catalog.isError ?? false, false, JSON.stringify(catalog));
+      const names = catalog.content[0].text.split("\n").map(line => line.split(":")[0]);
+      assert.ok(names.includes("list_projects"), JSON.stringify(catalog));
+      assert.ok(!names.some(name => name.includes("todo")), JSON.stringify(catalog));
       assert.ok(!tools.some(name => name.includes("todo")), tools.join(", "));
     } finally {
       claude.go("long-turn-ends");

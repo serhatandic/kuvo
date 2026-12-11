@@ -10,7 +10,7 @@ import { offShape } from "./match.mjs";
 
 const app = { "x-kuvo-from": "app" };
 
-test("work names known accounts by the provider's short title and retains an unknown provider's name", async t => {
+test("work names native accounts by plan and sign-in and retains an unknown provider's name", async t => {
   const { computer } = await bench(t, { agents: true });
   const here = await computer("Names");
   const bot = "bot_names", folder = path.join(here.home, "bots", bot), starter = "ses_names";
@@ -42,7 +42,7 @@ test("work names known accounts by the provider's short title and retains an unk
   });
   const accounts = Object.fromEntries(answer.json.sessions.map(row => [row.session, row.account]));
   assert.deepEqual(accounts, {
-    ses_groknamed: { name:"Grok", title:"Grok" },
+    ses_groknamed: { name:"Grok", title:"Grok · Plan not checked · Terminal account" },
     ses_named0: { name: "GitHub Copilot", title: "Copilot" },
     ses_named1: { name: "Constructor Account", title: "Constructor Account" },
     ses_named2: { name: "New Provider", title: "New Provider · Work", label: "Work" },
