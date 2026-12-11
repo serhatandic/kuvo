@@ -9,6 +9,7 @@ import test from "node:test";
 import { openLine, readJSON, request, until, write } from "./adapter.mjs";
 import { provider as claude, scriptedClaude } from "./claude.mjs";
 import { provider as codex, scriptedCodex } from "./codex.mjs";
+import { fixtureAgent, seedCatalog } from "./marketplace-fixture.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
@@ -22,6 +23,7 @@ for (const [name, providerID, id, scripted] of agents) {
   test(`a bot on ${name}'s model is made, changed, told again, woken and deleted with it; Add Agent makes one too`, { timeout: 120000 }, async () => {
     const harness = await scripted({});
     try {
+      seedCatalog(harness.home);
       write(path.join(harness.home, "bin", "bot-words.json"), fs.readFileSync(words));
       write(path.join(harness.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
       // (Codex's own cached catalog, which the picker reads without starting it.)
@@ -135,17 +137,18 @@ for (const [name, providerID, id, scripted] of agents) {
       await until(() => fs.readdirSync(path.join(folder, "wakes")).length === 0, "Its due wake-up stayed.", 15000, 100);
 
       // Add Agent in the Marketplace, on the same model.
-      const details = await ask("GET", "kuvo/marketplace/agents/coding-reviewer");
+      const catalogAgent = `kuvo/marketplace/agents/${fixtureAgent.id}`;
+      const details = await ask("GET", catalogAgent);
       assert.equal(details.status, 200, details.text);
       const here = details.json.computers[0].key;
-      const options = await ask("GET", `kuvo/marketplace/agents/coding-reviewer/options?computer=${encodeURIComponent(here)}`);
+      const options = await ask("GET", `${catalogAgent}/options?computer=${encodeURIComponent(here)}`);
       assert.ok(options.json.models.some(each => each.providerID === providerID && each.id === id), JSON.stringify(options.json.models));
-      const added = await ask("POST", "kuvo/marketplace/agents/coding-reviewer/add", { computer: here, version: "1.0.0", request: `agents-add-${providerID}-request`, model });
+      const added = await ask("POST", `${catalogAgent}/add`, { computer: here, version: fixtureAgent.version, request: `agents-add-${providerID}-request`, model });
       assert.equal(added.status, 201, added.text);
       assert.equal(added.json.bot.agents, true);
-      assert.equal(added.json.bot.job, "Review changes for regressions and summarize findings for the author.");
+      assert.equal(added.json.bot.job, fixtureAgent.summary);
       const reviewer = readJSON(path.join(harness.home, "agents", "sessions", added.json.bot.session, "agent.json"));
-      assert.match(reviewer.kuvoInstructions["kuvo.bot"], /Review a selected diff/);
+      assert.ok(reviewer.kuvoInstructions["kuvo.bot"].includes(fixtureAgent.instructions));
 
       // Deleted: its conversation goes with it.
       const deleted = await ask("DELETE", `kuvo/bots/${bot.id}`);
@@ -169,6 +172,7 @@ test("New Bot saves the edited job and clears a suggestion's personality", {
 }, async () => {
   const harness = await scriptedClaude({});
   try {
+    seedCatalog(harness.home);
     write(path.join(harness.home, "bin", "bot-words.json"), fs.readFileSync(words));
     write(path.join(harness.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
     const listener = await harness.start();
@@ -176,9 +180,11 @@ test("New Bot saves the edited job and clears a suggestion's personality", {
     const model = { providerID: claude, id: "opus" };
     const templates = await ask("GET", "kuvo/bots/templates");
     assert.equal(templates.status, 200, templates.text);
-    const template = templates.json.templates.find(each => each.id === "news");
-    assert.equal(template.instructions, JSON.parse(fs.readFileSync(words, "utf8")).templates.find(each => each.id === "news").instructions);
-    assert.equal(template.personality, "preset.straight");
+    const template = templates.json.templates.find(each => each.id === fixtureAgent.id);
+    assert.equal(template.instructions, fixtureAgent.instructions);
+    assert.equal(template.personality, fixtureAgent.personality);
+    await until(async () => (await ask("GET", "kuvo/models/offered")).json?.models?.some(each => each.providerID === model.providerID && each.id === model.id),
+      "Claude Code's model was never offered.", 45000);
     for (const job of [{ details: "x".repeat(8001) }, { line: "x".repeat(201) }]) {
       const refused = await ask("POST", "kuvo/bots", { name: "Too long", model, job });
       assert.equal(refused.status, 400, refused.text);
@@ -204,7 +210,7 @@ test("New Bot saves the edited job and clears a suggestion's personality", {
     assert.ok(!instructions.includes(template.instructions));
     assert.ok(!instructions.includes("Your personality: Straight Shooter."));
 
-    const inherited = await ask("POST", "kuvo/bots", { name: "Herald", model, template: template.id });
+    const inherited = await ask("POST", "kuvo/bots", { name: fixtureAgent.title, model, template: template.id });
     assert.equal(inherited.status, 201, inherited.text);
     assert.equal(inherited.json.bot.personality, template.personality);
     assert.ok(inherited.json.firstMessage.includes(template.instructions));
