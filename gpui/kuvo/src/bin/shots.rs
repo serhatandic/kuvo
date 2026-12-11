@@ -30,6 +30,10 @@ use kuvo_ui::{Appearance, Assets, Theme};
 #[path = "shots/pieces.rs"]
 mod pieces;
 
+/// Drafts of the rail's usage card at one height (`usage-card-*`).
+#[path = "shots/usage_card.rs"]
+mod usage_card;
+
 /// The moment the stand-in's sessions are seen at, so the times read the same in every shot.
 const NOW: f64 = 1_794_650_000_000.0;
 
@@ -7476,6 +7480,7 @@ fn main() -> anyhow::Result<()> {
     home_shots(&mut cx, &only, &out)?;
     dots_shots(&mut cx, &only, &out)?;
     pieces::shots(&mut cx, &only, &out)?;
+    usage_card::shots(&mut cx, &only, &out)?;
     group_faces_shots(&mut cx, &only, &out)?;
     let later = StandIn::drift_since(said);
     if !later.is_empty() {
