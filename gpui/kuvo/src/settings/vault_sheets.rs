@@ -413,7 +413,7 @@ fn listed_words(item: &Found) -> (String, Option<&'static str>) {
 /// What's said beside an item that's added beside one like it.
 fn conflict_words(item: &Found) -> Option<&'static str> {
     if item.credential_conflict == Some(true) {
-        Some("Same site and username as another")
+        Some("Same sign-in as another")
     } else if item.name_conflict == Some(true) {
         Some("Added with a number")
     } else {

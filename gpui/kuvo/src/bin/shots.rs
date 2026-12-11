@@ -1270,6 +1270,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "vault6-x-file-too-big", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-file-empty", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-import-refused", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-x-import-kinds", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "market-servers-narrow", width: 760., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_list) },
     // Settings › Agents (`kuvo/settings/agents`), as the real box answered it: the built-in agents
     // and yours with how each is used, Claude Code's to import, one's editor and New Agent's.
@@ -3320,6 +3321,7 @@ fn vault6_then(shot: &str, step: usize, w: &mut Workspace, window: &mut Window, 
             let path = match shot {
                 "13-import-encrypted" => "/made-up/bitwarden-encrypted.json",
                 "x-import-refused" => "/made-up/broken-export.txt",
+                "x-import-kinds" => "/made-up/bitwarden-export.json",
                 _ => "/made-up/1Password-export.1pux",
             };
             if let Some(sheet) = vault6_sheet(w, None, window, cx) {

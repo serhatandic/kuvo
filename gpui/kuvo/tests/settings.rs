@@ -3730,7 +3730,7 @@ fn an_import_of_bitwarden_json_says_each_kind_and_what_it_leaves_out(cx: &mut Te
     assert_eq!(listed("i_contact", cx), ("Note · Bots may read it".to_owned(), None));
     assert_eq!(listed("i_card", cx), ("Card, as a note".to_owned(), None));
     assert_eq!(listed("i_gitlab", cx), ("Not only for signing in · gitlab.com · octo@example.com".to_owned(), None));
-    assert_eq!(listed("i_github2", cx).1, Some("Same site and username as another"));
+    assert_eq!(listed("i_github2", cx).1, Some("Same sign-in as another"));
     assert_eq!(listed("i_github", cx).1, Some("Already in your Vault"));
     assert!(shown(cx, "vault-import-item-i_card") && shown(cx, "vault-import-left-out"));
     // All of it ticked and added: still two details weren't brought in, so the file is kept.
