@@ -3963,7 +3963,7 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
   const unpack = (packet, peer, secret) =>
     packet.payload[0] === Frame.mail && JSON.parse(openOneWay(packet.payload.subarray(5), Buffer.alloc(32, secret),
       Buffer.from(peer.key, "base64url")).payload);
-  let first, retry, lastReceipt, announced = false, blockAccepted = true;
+  let first, retry, lastReceipt, acceptedReceipts = 0, announced = false, blockAccepted = true;
   t.after(relay.intercept(from, to, packet => {
     if (unpack(packet, main, 2)?.letter?.id === id) first = packet;
     return false;
@@ -3975,7 +3975,10 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
     if (receipt?.id === id) {
       lastReceipt = receipt;
       if (receipt.retry) retry = receipt;
-      if (receipt.ok && blockAccepted) return true;
+      if (receipt.ok) {
+        acceptedReceipts++;
+        if (blockAccepted) return true;
+      }
     }
     return false;
   }));
@@ -4021,24 +4024,21 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
   await targetProcess.stop();
   await until(() => !relay.has(to), "The stopped destination stayed on the relay");
   announced = false;
-  blockAccepted = false;
   const restarted = there.start();
   await restarted.ready();
   await until(() => announced, () => "The restarted destination did not announce its conversation\n" + restarted.log(), 15000);
+  assert.ok(fs.existsSync(pending), "The successful receipt stays blocked until the destination is back");
+  const beforeReplay = acceptedReceipts;
+  blockAccepted = false;
   relay.replay(first);
-  await until(() => !fs.existsSync(pending), () => "The retried letter was not acknowledged " + JSON.stringify(lastReceipt)
+  await until(() => acceptedReceipts > beforeReplay && !fs.existsSync(pending), () => "The retried letter was not acknowledged " + JSON.stringify(lastReceipt)
     + "\n" + restarted.log(), 15000);
   const after = await agentUsers(there, recipient);
   assert.deepEqual(after.map(row => row.id), [conversation[0].id]);
   // Replaying the same letter after restart cannot give the agent a second prompt.
-  await until(() => there.agents.prompts().some(text => text.endsWith("Check the live build.")), () => [
-    "The accepted letter never reached the restarted agent.",
-    JSON.stringify(there.agents.heard()), targetProcess.log(), restarted.log(),
-    fs.readFileSync(path.join(agentFolder(there), recipient, "agent.json"), "utf8"),
-    fs.readFileSync(path.join(agentFolder(there), recipient, "session.json"), "utf8"),
-  ].join("\n"), 15000);
   await new Promise(resolve => setTimeout(resolve, 500)); // (and no second copy follows)
-  assert.equal(there.agents.prompts().filter(text => text.endsWith("Check the live build.")).length, 1);
+  assert.equal(there.agents.prompts().filter(text => text.endsWith("Check the live build.")).length, 1,
+    "The acknowledged replay must not rerun the prompt:\n" + JSON.stringify(there.agents.heard()) + "\n" + restarted.log());
 });
 
 test("temporary refusals leave a peer's letter allowance intact", {
