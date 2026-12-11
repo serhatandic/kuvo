@@ -2864,29 +2864,15 @@ impl QueueEvents {
     }
 }
 
-/// Older messages used these prefixes before automated notes carried their mark.
+/// A steer from the person, excluding messages Kuvo writes or passes on.
 fn own_steer(item: &Value) -> bool {
-    const AUTOMATED: &[&str] = &[
-        "[Message from ",
-        "[Wake-up]",
-        "[Work from ",
-        "[Session ",
-        "[Goal started]",
-        "[Goal changed]",
-        "[Goal's end]",
-        "[Goal resumed]",
-        "[Goal] Nothing of the goal is at work now.",
-        "[Not now]",
-        "[Limit reset]",
-        "[The user answered]",
-    ];
     let text = item["payload"]["text"].as_str().unwrap_or_default();
     item["type"] == "user"
         && item["delivery"] == "steer"
         && !item
             .pointer("/payload/metadata/kuvo/note")
             .is_some_and(Value::is_object)
-        && !AUTOMATED.iter().any(|prefix| text.starts_with(prefix))
+        && !kuvo_store::message_origin::has_automated_opening(text)
 }
 
 pub(crate) fn watch_limits(
