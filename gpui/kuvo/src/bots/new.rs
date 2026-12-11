@@ -17,7 +17,7 @@ use kuvo_ui::{
     theme::{radius, space},
 };
 
-use super::{Act, BotsView};
+use super::{Act, BotsView, Reading};
 use super::page::profile_face;
 
 /// How wide the form is, and the suggestions under it, at most.
@@ -234,17 +234,7 @@ impl BotsView {
         let c = cx.theme().colors.clone();
         let icon = |name: IconName, picked: bool| Icon::new(name).size(IconSize::XSmall).color(if picked { c.icon_on } else { c.icon }).into_any_element();
 
-        // Model: the box's starting model unless another's picked.
-        let starting = templates.starting().cloned();
-        let model = self.form.model.clone().or_else(|| starting.clone());
-        let model_name = |model: &kuvo_box::typed::ModelRef| self.model_name(model).unwrap_or_else(|| model.id.clone());
-        let shown = model.as_ref().map(model_name).unwrap_or_else(|| "Picked for you".into());
-        let mark = model.as_ref().and_then(|model| super::page::model_mark(&model.provider_id, IconSize::XSmall)).unwrap_or_else(|| icon(IconName::Bot, false));
-        // (Its first row, the box's own: "Default · Opus", its provider's mark, nothing crowding it.)
-        let unset = (starting.as_ref().map(|starting| format!("Default · {}", model_name(starting))).unwrap_or_else(|| "Picked for you".into()), String::new());
-        let open = self.model_opener(self.form.model.clone(), Some(unset), cx);
-        let model = PopoverMenu::view("new-model-popover", pill("new-model", mark, shown, true), open);
-        let model = crate::shot_points::capture("new-model-menu".into(), div().child(model));
+        let model = crate::shot_points::capture("new-model-menu".into(), div().child(self.new_model(cx)));
 
         // Personality: the default tone, or one of the box's, each with its whole description.
         let personality = self.form_personality();
@@ -270,8 +260,13 @@ impl BotsView {
             vec![(self.runs_on_name(None), String::new(), Act::FormRunsOn(None), true)]
         };
         let elsewhere = self.form.on.is_some();
-        let trigger = pill("new-runs-on", icon(IconName::Computer, elsewhere), self.runs_on_name(self.form.on.as_deref()), elsewhere);
-        let computer = self.menu_popover("new-runs-on-popover".into(), trigger, computers, false, cx);
+        let computer_name = self.runs_on_name(self.form.on.as_deref());
+        let trigger = pill("new-runs-on", icon(IconName::Computer, elsewhere), computer_name.clone(), elsewhere)
+            .min_width(px(120.)).max_width(px(120.)).tooltip(computer_name);
+        // Keep the tab stop from taking the caret before the menu records where to return it.
+        let computer = div()
+            .capture_any_mouse_down(|_, window, _| window.prevent_default())
+            .child(self.menu_popover("new-runs-on-popover".into(), trigger, computers, false, cx));
 
         div()
             .debug_selector(|| "new-pickers".into())
@@ -285,6 +280,31 @@ impl BotsView {
             .child(personality)
             .child(computer)
             .into_any_element()
+    }
+
+    fn new_model(&self, cx: &mut Context<Self>) -> AnyElement {
+        let color = cx.theme().colors.icon;
+        let icon = || Icon::new(IconName::Bot).size(IconSize::XSmall).color(color).into_any_element();
+        // Model: the box's starting model unless another's picked.
+        let width = px(168.);
+        let unavailable = |label: &str| {
+            pill("new-model", icon(), label.into(), false)
+                .min_width(width).max_width(width).disabled(true)
+        };
+        let starting = match (&self.starting, &self.offered) {
+            (Reading::Failed(why), _) | (_, Reading::Failed(why)) => return unavailable("Models unavailable").tooltip(why.clone()).into_any_element(),
+            (Reading::NotYet, _) | (_, Reading::NotYet) => return unavailable("Reading…").into_any_element(),
+            (Reading::Ready(starting), Reading::Ready(_)) => starting,
+        };
+        let model = self.form.model.clone().or_else(|| starting.clone());
+        let model_name = |model: &kuvo_box::typed::ModelRef| self.model_name(model).unwrap_or_else(|| model.id.clone());
+        let shown = model.as_ref().map(model_name).unwrap_or_else(|| "Picked for you".into());
+        let mark = model.as_ref().and_then(|model| super::page::model_mark(&model.provider_id, IconSize::XSmall)).unwrap_or_else(icon);
+        // (Its first row, the box's own: "Default · Opus", its provider's mark, nothing crowding it.)
+        let unset = (starting.as_ref().map(|starting| format!("Default · {}", model_name(starting))).unwrap_or_else(|| "Picked for you".into()), String::new());
+        let open = self.model_opener(self.form.model.clone(), Some(unset), cx);
+        let trigger = pill("new-model", mark, shown.clone(), true).min_width(width).max_width(width).tooltip(shown);
+        PopoverMenu::view("new-model-popover", trigger, open).into_any_element()
     }
 
     /// The box's suggestions as cards, the first few unless all are asked for, and the way to the

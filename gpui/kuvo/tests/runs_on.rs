@@ -236,3 +236,65 @@ fn a_new_bot_is_made_on_the_computer_picked_in_runs_on(cx: &mut TestAppContext) 
     assert_eq!(devbox.seen_at("POST", "kuvo/bots").len(), 1, "made on devbox's box");
     assert_eq!(stand_in.seen_at("POST", "kuvo/bots").len(), here_before, "not on this computer");
 }
+
+#[gpui::test]
+fn switching_computers_keeps_new_bot_in_place_while_models_arrive(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    devbox.set_offered_answer(json!({
+        "models": [{"providerID":"anthropic", "id":"claude-opus-5-5", "name":"Dev Opus", "side":"engine", "efforts":["high"], "aliases":[]}],
+        "known":{"engine":true,"agents":true}, "scoped":true
+    }));
+    let (workspace, cx) = open(cx, stand_in);
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(kuvo::area::Area::Bots).unwrap().read(cx).page().unwrap().clone());
+    click(cx, "new-name-field");
+    cx.simulate_input("Watcher");
+    click(cx, "new-job-field");
+    cx.simulate_input("Check builds");
+    cx.run_until_parked();
+    let layout = |cx: &mut VisualTestContext| {
+        ["new-face", "new-name-field", "new-job-field", "new-model-menu", "new-personality-menu", "new-runs-on-menu", "new-create", "new-suggestions"].map(|key| bounds(cx, key).unwrap_or_else(|| panic!("missing {key}")))
+    };
+    let before = layout(cx);
+    let switch = |cx: &mut VisualTestContext, computer: &str| {
+        let held = page.update(cx, |page, _| page.hold_offers());
+        click(cx, "new-runs-on-menu");
+        click(cx, &format!("menu-item-{computer}"));
+        assert!(!shown(cx, "page-loading"), "the form disappeared during the switch");
+        assert_eq!(layout(cx), before);
+        cx.update(|window, cx| assert!(page.read(cx).new_fields().1.focus_handle(cx).is_focused(window), "job lost focus on {computer}"));
+        assert!(shown(cx, &format!("new-runs-on-value-{computer}")));
+        assert!(shown(cx, "new-model-value-Reading…"));
+        held
+    };
+    let [early, old] = switch(cx, "devbox");
+    drop(early);
+    cx.run_until_parked();
+    assert!(shown(cx, "new-model-value-Reading…"));
+    assert_eq!(layout(cx), before);
+    let local = switch(cx, "This Mac");
+    let [starting, catalog] = switch(cx, "devbox");
+    drop(old);
+    cx.run_until_parked();
+    assert!(shown(cx, "new-model-value-Reading…"));
+    drop(catalog);
+    cx.run_until_parked();
+    assert!(shown(cx, "new-model-value-Reading…"));
+    cx.simulate_input(" daily");
+    drop(starting);
+    cx.run_until_parked();
+    assert!(shown(cx, "new-model-value-Dev Opus"));
+    drop(local);
+    cx.run_until_parked();
+    assert!(shown(cx, "new-model-value-Dev Opus"));
+    assert_eq!(layout(cx), before);
+    cx.simulate_input(".");
+    page.read_with(cx, |page, cx| {
+        let (name, job) = page.new_fields();
+        assert_eq!(name.read(cx).text(), "Watcher");
+        assert_eq!(job.read(cx).text(), "Check builds daily.");
+    });
+}
