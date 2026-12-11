@@ -193,13 +193,6 @@ fn stopped_machine(
             "Kuvo Code couldn’t confirm it had stopped this Mac’s background work.",
         ));
     }
-    if let Some(backup) = files.read::<Value>("backup/configuration.json")?
-        && backup["enabled"] != false
-    {
-        return Ok(refusal(
-            "The verified pre-wipe backup could not be confirmed.",
-        ));
-    }
     // Fence periodic rescue before removing startup entries. An already-started
     // updater sees this marker and drops ownership before startup removal.
     // If they can't all be removed, Kuvo stays installed and startable: a mark

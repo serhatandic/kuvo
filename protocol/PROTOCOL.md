@@ -378,17 +378,10 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
 - **Unlink and wipe** (`computers.removal`). The main commits the removal without contacting the
   target. When the target comes back, it checks the main's signed instruction before it acts. It
   acknowledges only once its engine, its agents' sign-ins and its integration keys are cleared. A
-  wipe runs and checks any configured backup first.
-- **Backups.** Each computer's box says its own backup row (`kuvo/box/backups/status` `row`, asked
-  of that computer): `tone` (`calm`, `warning`, `off`), its `words` (a word with `as: "day"` is the
-  last backup, "Today at 04:00", in the client's time), `running` while one is under way, and
-  `action` (Back Up Now, Try Again) only where one can start: today's isn't made yet, or the last
-  try failed (one made today is never replaced). A client draws it, then sends `POST
-  kuvo/box/backups/now {"start": true}` (paired devices too: it carries no paths or keys), answered
-  at once with `{started}`, and reads the row again while it's `running`. After two missed days in
-  a row (counted from the last backup, or from turning backups on or onto somewhere new) the box
-  tells the bell once, after its own try (category `backup`, `system: "0"`); a new backup starts
-  the count again.
+  wipe still verifies an already journaled backup or removal plan before erasing.
+- **Retired daily backups.** New computers no longer offer daily backup or Vault backup routes.
+  Older computers may still advertise them; new clients should not offer them. Existing files
+  and the safety copies before format changes and moves remain untouched.
 - **Reaching a computer.** The app uses the local connection on its own computer and the paired
   relay for every other computer. SSH is for setup and recovery of computers, not app requests.
   So `kuvo/computers` rows no longer say `via`; a client treats a missing one as nothing to show.

@@ -78,12 +78,6 @@ async fn stop_live_here(home: &Home) -> io::Result<()> {
     {
         return Ok(());
     }
-    if crate::backup::pre_wipe_backup_enabled(kept.root()).map_err(io::Error::other)? {
-        return Err(io::Error::other(
-            "The verified pre-wipe backup could not be confirmed.",
-        ));
-    }
-
     let position = original
         .as_ref()
         .and_then(|link| link.setup().ok())

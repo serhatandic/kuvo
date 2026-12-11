@@ -43,7 +43,6 @@ pub struct View {
     pub(super) agent_moves: bool,
     pub(super) submission_recovery: bool,
     pub(super) conversation_search: bool,
-    pub(super) backup_receiver: bool,
     /// What this computer's `kuvo/info` serves (none for a peer resident started on its own).
     pub(super) served: Arc<[&'static str]>,
     pub(crate) endpoint: Option<Arc<relay::Endpoint>>,
@@ -76,7 +75,7 @@ impl View {
             roster, local, queue_waiting, local_lists, reach, announced, lists, notice_copies, local_archives,
             archive_copies, notices, bell_marks, live_requests, awaiting_live_requests, move_notices, move_waiting, activities, relay_connected, bridge,
             update, work_calls, transfers, agent_moves, submission_recovery, conversation_search,
-            backup_receiver, served, endpoint, system, versions, legacy_macs, reaching,
+            served, endpoint, system, versions, legacy_macs, reaching,
         } = self;
         same(roster, &before.roster) && same(local, &before.local)
             && same(queue_waiting, &before.queue_waiting)
@@ -94,7 +93,7 @@ impl View {
             && *work_calls == before.work_calls && *transfers == before.transfers
             && *agent_moves == before.agent_moves && *submission_recovery == before.submission_recovery
             && *conversation_search == before.conversation_search
-            && *backup_receiver == before.backup_receiver && same(served, &before.served)
+            && same(served, &before.served)
             && same_maybe(endpoint, &before.endpoint) && same_maybe(system, &before.system)
             && *versions == before.versions && same(legacy_macs, &before.legacy_macs)
             && same(reaching, &before.reaching)
@@ -529,8 +528,7 @@ impl View {
     /// What this computer offers, as its other computers and its own Computers row judge it:
     /// everything its `kuvo/info` serves, with the peer capabilities only once they're ready.
     pub(crate) fn features(&self) -> Vec<&'static str> {
-        let gated: [(&[&'static str], bool); 7] = [
-            (&["box.backups.relay"], self.backup_receiver),
+        let gated: [(&[&'static str], bool); 6] = [
             (&[crate::calls::FEATURE, "work.elsewhere.start"], self.work_calls),
             (
                 &[

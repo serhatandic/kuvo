@@ -417,8 +417,8 @@ pub fn give_up(home: &Path, job: &Job, problem: &str) -> bool {
 
 /// Carries the removal out once nothing of Kuvo's runs here: the startup entries first (by
 /// `startup`), then the sign-ins outside the folder, then the folder kept (Keep) or erased with
-/// what's beside it (All), and last, on Windows and Linux, the app. `backup`: the verified pre-wipe backup
-/// point, where backups are on.
+/// what's beside it (All), and last, on Windows and Linux, the app. `backup`: an already
+/// journaled pre-wipe backup point from a released computer.
 pub fn finish(places: &Places, choice: Choice, backup: Option<&Value>, startup: Startup) -> io::Result<Report> {
     #[cfg(unix)]
     let in_keyring = linux_app::in_keyring(places);
@@ -825,22 +825,6 @@ fn output(tool: &Path, args: &[&str]) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Why All Data waits on this computer's backups, where it does: backups turned on go to another
-/// computer (through the relay, which a removal leaves, or over SSH), and the backup made before
-/// an erase is made only on a disk.
-pub fn backup_why(home: &Path) -> Option<&'static str> {
-    match crate::backup::pre_wipe_backup_on_disk(home) {
-        Ok(None | Some(true)) => None,
-        Ok(Some(false)) => Some("Backups here go to another computer, and the backup made before erasing is made only on a disk. Choose a disk for backups in Storage, or turn backups off, first."),
-        Err(_) => Some("This computer’s backup settings couldn’t be read, so All Data waits. Check Storage, then try again."),
-    }
-}
-
-/// Whether backups are on here, or it can't be told that they're off.
-pub fn backup_on(home: &Path) -> bool {
-    !matches!(crate::backup::pre_wipe_backup_on_disk(home), Ok(None))
-}
-
 /// Whether the Kuvo in `home` has other computers in its setup, as it last noted them.
 pub fn in_a_setup(home: &Path) -> bool {
     let link: Option<crate::model::Link> = Files::new(home.to_owned()).read(crate::actor::LINK).ok().flatten();
@@ -945,17 +929,6 @@ pub fn note_asked(home: &Path, choice: Option<Choice>) -> io::Result<()> {
         Some(choice) => Files::new(home.to_owned()).write(ASKED, &serde_json::json!({"choice": choice})).map_err(io::Error::other),
         None => files::remove_file_synced(&home.join(ASKED)),
     }
-}
-
-/// The pre-wipe backup, where backups are on, made and checked while the setup can still be
-/// read; what the worker verifies again before it erases anything.
-pub async fn prepare_backup(home: &Path, authority: crate::SetupHandle) -> io::Result<Option<Value>> {
-    let home = home.to_owned();
-    let point = tokio::task::spawn_blocking(move || crate::backup::prepare_configured_disk(&home, &home, authority))
-        .await
-        .map_err(io::Error::other)?
-        .map_err(io::Error::other)?;
-    point.map(|point| serde_json::to_value(point).map_err(io::Error::other)).transpose()
 }
 
 /// Hands the removal to a worker outside this resident (`kuvo-box remove-kuvo`), which starts

@@ -10,10 +10,8 @@ mod projects;
 mod receipts;
 mod recovery;
 pub mod relay;
-pub mod routes;
 mod sqlite;
 mod switch_copy;
-pub mod vault;
 mod wipe;
 
 use std::{
@@ -34,8 +32,7 @@ pub use recovery::{Authority, RecoveryResult, Standalone};
 pub use switch_copy::ready_for_rust;
 pub use wipe::WipeExport;
 pub(crate) use wipe::{
-    ConfiguredPoint, pre_wipe_backup_enabled, pre_wipe_backup_on_disk, prepare_configured_disk, uses_automatic_relay_backup,
-    with_verified_configured_disk,
+    ConfiguredPoint, with_verified_configured_disk,
 };
 
 #[derive(Debug, thiserror::Error)]

@@ -55,10 +55,16 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                                 "object": {
                                     "id": "string",
                                     "name": "string",
+                                    "kind?": {"oneOf":[{"literal":"login"},{"literal":"key"},{"literal":"note"},{"literal":"file"}]},
+                                    "sourceKind?":"string",
+                                    "signInOnly?":"bool",
+                                    "readable?":"bool",
                                     "site?": "string",
                                     "sites": { "list": "string" },
                                     "username?": "string",
                                     "alreadyInVault": "bool",
+                                    "nameConflict?":"bool",
+                                    "credentialConflict?":"bool",
                                     "duplicateInFile": "bool"
                                 }
                             }
@@ -77,7 +83,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                             "object": {
                                 "totp": "number",
                                 "notes": "number",
-                                "customFields": "number"
+                                "customFields": "number",
+                                "other?":"number"
                             }
                         }
                     }
@@ -85,6 +92,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 "400": refusal,
                 "403": refusal,
                 "404": refusal,
+                "409": refusal,
                 "413": refusal,
                 "423": refusal,
                 "503": refusal

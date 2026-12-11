@@ -48,7 +48,6 @@ pub struct Resident {
     /// Marketplace, which seals it in this vault as if it had been entered here.
     token_keeper: OnceLock<TokenKeeper>,
     pub(super) imports: Arc<super::import::Imports>,
-    pub(super) backups: Arc<super::backup::Backups>,
 }
 
 /// Keeps a token another computer sent for integration `app` (its credential `name`), answering
@@ -173,7 +172,6 @@ impl Resident {
             peers: OnceLock::new(),
             token_keeper: OnceLock::new(),
             imports: super::import::Imports::new(),
-            backups: super::backup::Backups::new(),
         })
     }
 
@@ -390,7 +388,7 @@ impl Resident {
 
     pub fn register(self: &Arc<Self>, routes: &mut Registry) {
         super::ask_routes::register(self, routes);
-        super::backup::register(self, routes);
+        super::bitwarden::register(self, routes);
         super::fill::register(self, routes);
         super::import::register(self, routes);
         super::tools::register(self, routes);
@@ -790,80 +788,4 @@ impl Local {
         self.activity
             .note(Entry::client(what, item, bot, how, by, millis())?)
     }
-}
-
-impl kuvo_setup::backup::vault::VaultBackend for Resident {
-    fn holds_vault(&self) -> bool {
-        true
-    }
-
-    fn state(&self) -> kuvo_setup::backup::Result<kuvo_setup::backup::vault::VaultState> {
-        let state = self
-            .with(|local| {
-                local.vault.items()?;
-                local.vault.grants()?;
-                local.state()
-            })
-            .map_err(backup_error)?;
-        Ok(kuvo_setup::backup::vault::VaultState {
-            made: state.made,
-            locked: state.locked,
-            tampered: state.tampered,
-            generations: state.generations,
-        })
-    }
-
-    fn items(&self) -> kuvo_setup::backup::Result<Vec<kuvo_setup::backup::vault::VaultItem>> {
-        self.with(|local| local.vault.items())
-            .map_err(backup_error)?
-            .into_iter()
-            .map(|item| {
-                let mut metadata = serde_json::to_value(&item)?
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default();
-                for field in ["id", "name", "fields", "fleetSetup", "revision", "localOriginal"] {
-                    metadata.remove(field);
-                }
-                Ok(kuvo_setup::backup::vault::VaultItem {
-                    id: item.id,
-                    name: item.name,
-                    fields: item.fields,
-                    metadata,
-                })
-            })
-            .collect()
-    }
-
-    fn values(
-        &self,
-        id: &str,
-    ) -> kuvo_setup::backup::Result<std::collections::BTreeMap<String, String>> {
-        Ok(self
-            .with(|local| local.vault.values(id))
-            .map_err(backup_error)?
-            .into_iter()
-            .map(|(field, value)| (field, value.expose().to_owned()))
-            .collect())
-    }
-
-    fn import_item(
-        &self,
-        item: kuvo_setup::backup::vault::VaultExportItem,
-    ) -> kuvo_setup::backup::Result<()> {
-        let mut given = item.metadata;
-        if given.get("onlyOnComputer").is_some_and(Value::is_string) { given.insert("onlyHere".into(), Value::Bool(true)); }
-        given.insert("name".into(), Value::String(item.name));
-        given.insert("values".into(), serde_json::to_value(item.values)?);
-        self.with(|local| {
-            if !local.vault.made() { local.vault.make()?; }
-            local.vault.add(given, millis()).map(|_| ())
-        }).map_err(backup_error)?;
-        self.vault_changed();
-        Ok(())
-    }
-}
-
-fn backup_error(error: Error) -> kuvo_setup::backup::Error {
-    kuvo_setup::backup::Error::Detail(error.to_string())
 }

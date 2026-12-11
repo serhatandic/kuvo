@@ -440,18 +440,35 @@ fn a_removal_whose_startup_entries_stay_leaves_kuvo_able_to_start() {
     assert!(scratch.asked().is_empty(), "nothing was signed out");
 }
 
-/// All Data whose backup can't be checked any more (its disk unplugged since, say) stops before its
-/// startup entries and the added accounts' keys go: Kuvo starts with the computer as before.
+/// An old daily-backup configuration cannot block a new removal.
 #[test]
-fn all_data_whose_backup_cant_be_checked_removes_nothing() {
+fn retired_daily_configuration_does_not_block_removal() {
     let scratch = Scratch::new();
-    write(&scratch.home().join("backup/configuration.json"), r#"{"enabled":true}"#);
+    let config = scratch.home().join("backup/configuration.json");
+    write(&config, r#"{"enabled":true}"#);
     let startup = std::cell::Cell::new(false);
-    let refused = leaving::finish(&scratch.places(Platform::Linux), Choice::All, None, &mut startup_noted(&startup));
-    assert!(refused.is_err());
-    assert!(!startup.get(), "its startup entries stay");
-    assert!(scratch.asked().is_empty(), "nothing was signed out");
-    assert!(!scratch.home().join("run/off").exists(), "Kuvo can start again and say why");
+    let result = leaving::finish(&scratch.places(Platform::Linux), Choice::All, None, &mut startup_noted(&startup));
+    assert!(result.is_ok());
+    assert!(startup.get());
+}
+
+/// An already journaled point remains a binding verification requirement.
+#[test]
+fn retired_daily_configuration_does_not_bypass_an_existing_removal_proof() {
+    use kuvo_setup::backup::{PointId, Reason, Source};
+    let scratch = Scratch::new();
+    let now = 1_770_000_000_000;
+    let point = serde_json::json!({
+        "source":Source::generate().unwrap(),"id":PointId::generate(Reason::Wipe,now).unwrap(),"at":now
+    });
+    let config = scratch.home().join("backup/configuration.json");
+    write(&config, r#"{"enabled":true}"#);
+    let startup = std::cell::Cell::new(false);
+    let result = leaving::finish(&scratch.places(Platform::Linux), Choice::All, Some(&point), &mut startup_noted(&startup));
+    assert!(result.is_err());
+    assert!(!startup.get());
+    assert!(scratch.home().join("data/opencode/auth.json").is_file());
+    assert!(config.is_file());
 }
 
 /// Kuvo keeps what its coding agents' ended holders leave (their last output, their log, the record

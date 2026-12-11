@@ -18,8 +18,6 @@ use super::{
     DestinationStore, Error, PointId, Result, Source, archive, inventory::stat, recovery::output,
 };
 
-pub mod mail;
-
 const CHUNK: usize = 256 * 1024;
 const MAX_ARCHIVE: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_STORED: u64 = 32 * 1024 * 1024 * 1024;

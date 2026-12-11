@@ -173,7 +173,6 @@ enum Change {
     AgentMoves,
     SubmissionRecovery,
     ConversationSearch,
-    BackupReceiver,
     SetupRosters(watch::Receiver<Option<Arc<Roster>>>),
     ReachAgain(ComputerKey, oneshot::Sender<bool>),
 }
@@ -360,10 +359,6 @@ impl ResidentPeers {
 
     pub fn reach_again(&self) -> ReachAgain {
         ReachAgain(self.changes.clone())
-    }
-
-    pub async fn advertise_backup_receiver(&self) {
-        let _ = self.changes.send(Change::BackupReceiver).await;
     }
 
     pub fn reader(&self) -> Reader {
@@ -619,7 +614,6 @@ impl Resident {
             agent_moves: false,
             submission_recovery: false,
             conversation_search: false,
-            backup_receiver: false,
             served: Arc::default(),
             endpoint,
             system: system_name(),
@@ -821,10 +815,6 @@ impl Resident {
                         if let Some(publisher) = &mut publisher {
                             publisher.request(self.view.clone(), clock(), Refresh::All);
                         }
-                    }
-                    Some(Change::BackupReceiver) => {
-                        self.view.backup_receiver = true;
-                        hand_over(&publish, &self.view);
                     }
                     Some(Change::SetupRosters(mut rosters)) => {
                         if let Some(roster) = rosters.borrow_and_update().clone() {

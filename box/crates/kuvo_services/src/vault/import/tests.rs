@@ -577,6 +577,7 @@ fn staged_imports_expire_after_ten_minutes() {
     items.insert(
         "i_1".into(),
         StagedLogin {
+            extra: None,
             name: "Example".into(),
             sites: vec!["example.test".into()],
             had_app_uri: false,
@@ -676,12 +677,14 @@ async fn routes_handle_partial_failures_duplicates_grants_concurrent_reads_and_n
     }
     let items = r1["items"].as_array().unwrap();
     assert_eq!(items.len(), 8);
-    assert_eq!(items[0]["alreadyInVault"], true);
+    assert_eq!(items[0]["alreadyInVault"], false);
+    assert_eq!(items[0]["credentialConflict"], true);
     assert_eq!(items[1]["alreadyInVault"], false);
     assert!(items[3].get("site").is_none());
     assert!(items[4].get("site").is_none());
     assert_eq!(items[5]["duplicateInFile"], false);
-    assert_eq!(items[6]["duplicateInFile"], true);
+    assert_eq!(items[6]["duplicateInFile"], false);
+    assert_eq!(items[6]["credentialConflict"], true);
     assert_eq!(items[7]["alreadyInVault"], false);
 
     let (s2, r2, _) = call_checked(
@@ -926,4 +929,189 @@ async fn an_encrypted_export_says_its_app_and_how_to_export_one_that_works() {
     std::fs::write(&empty, "").unwrap();
     let (_, body, _) = call_checked(&dispatcher, app_request(Method::POST, "kuvo/vault/import/read", json!({ "path": empty }))).await;
     assert!(body.get("help").is_none() && body.get("sourceName").is_none());
+}
+
+// The client exports to a local file, reads it on a fresh resident, selects all
+// exportable kinds, and exports again. No genuine secrets or home folders used.
+#[tokio::test]
+async fn bitwarden_round_trip_keeps_all_exportable_kinds_and_never_overwrites() {
+    let source = TempDir::new().unwrap();
+    let target = TempDir::new().unwrap();
+    let (source_vault, src) = dispatch_with(source.path());
+    let (_, dst) = dispatch_with(target.path());
+    let inputs = [
+        json!({"kind":"login","name":"Fixture login","sites":["www.example.test","example.test"],"username":"fixture-user","signInOnly":false,"values":{"password":"  fake-pw 🔐 ","extra":"fake-extra"}}),
+        json!({"kind":"key","name":"Fixture API","values":{"value":"fake-api-key","another":"fake-other"}}),
+        json!({"kind":"key","name":"Fixture SSH","generate":"ed25519"}),
+        json!({"kind":"note","name":"Fixture note","readable":true,"values":{"text":" line one\nline two ","other":"fake note value"}}),
+        json!({"kind":"file","name":"Fixture file","fileName":"fixture.txt","values":{"file":"ZmFrZS1maWxl"}}),
+    ];
+    for input in inputs {
+        let (status, _, _) =
+            call_checked(&src, app_request(Method::POST, "kuvo/vault/items", input)).await;
+        assert_eq!(status, 200);
+    }
+    let path = source.path().join("export.json");
+    let export = |path: &Path| app_request(Method::POST, "kuvo/vault/export", json!({"path":path}));
+    let denied = source.path().join("denied.json");
+    for caller in [
+        Caller::Paired {
+            transport: Transport::Relay,
+            pairing: Pairing::verified(
+                [7u8; 32],
+                "fixture".into(),
+                "Other computer".into(),
+                true,
+                || true,
+            ),
+        },
+        Caller::Local(Transport::Ssh { internal: false }),
+    ] {
+        let mut req = export(&denied);
+        req.caller = caller;
+        assert_eq!(call_checked(&src, req).await.0, 403);
+        assert!(!denied.exists());
+    }
+    let (status, result, text) = call_checked(&src, export(&path)).await;
+    assert_eq!(status, 200);
+    assert_eq!(result["items"], 4);
+    assert_eq!(
+        result["excluded"],
+        json!([{"name":"Fixture file","reason":"Files are not included in this format"}])
+    );
+    assert!(!text.contains("fake-api-key"));
+    let original = std::fs::read(&path).unwrap();
+    assert_eq!(call_checked(&src, export(&path)).await.0, 409);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    let read = || app_request(Method::POST, "kuvo/vault/import/read", json!({"path":path}));
+    let (status, preview, text) = call_checked(&dst, read()).await;
+    assert_eq!(status, 200);
+    assert!(!text.contains("fake-api-key"));
+    assert_eq!(preview["items"].as_array().unwrap().len(), 4);
+    let add = |preview: &Value| {
+        app_request(
+            Method::POST,
+            "kuvo/vault/import/add",
+            json!({
+                "token":preview["token"],"ids":preview["items"].as_array().unwrap().iter().map(|i|i["id"].clone()).collect::<Vec<_>>(),"who":[]
+            }),
+        )
+    };
+    let (status, added, _) = call_checked(&dst, add(&preview)).await;
+    assert_eq!(status, 200);
+    assert_eq!(added["added"].as_array().unwrap().len(), 4);
+    assert_eq!(added["failed"], json!([]));
+    let second = target.path().join("export-again.json");
+    assert_eq!(call_checked(&dst, export(&second)).await.0, 200);
+    assert_eq!(std::fs::read(&second).unwrap(), original);
+    let (_, preview, _) = call_checked(&dst, read()).await;
+    assert!(
+        preview["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["alreadyInVault"] == true)
+    );
+    let (_, retry, _) = call_checked(&dst, add(&preview)).await;
+    assert_eq!(retry["added"], json!([]));
+    assert_eq!(retry["failed"].as_array().unwrap().len(), 4);
+    // Local data and the original file were left untouched.
+    assert_eq!(source_vault.with_vault_now(|v| v.items()).unwrap().len(), 5);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn bitwarden_external_non_login_kinds_are_read_as_notes_or_keys() {
+    let parsed = formats::parse_bytes(
+        json!({"encrypted":false,"items":[
+            {"type":2,"name":"Note","notes":"fixture note","secureNote":{"type":0}},
+            {"type":3,"name":"Card","card":{"number":"fixture card number"}},
+            {"type":4,"name":"Identity","identity":{"firstName":"Fixture"}},
+            {"type":5,"name":"SSH","sshKey":{"privateKey":"fixture key text"}},
+            {"type":6,"name":"Bank","bankAccount":{"accountNumber":"fixture account number"}},
+            {"type":7,"name":"License","driversLicense":{"number":"fixture license number"}},
+            {"type":8,"name":"Passport","passport":{"number":"fixture passport number"}},
+            {"type":99,"name":"Unknown"}
+        ]})
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(parsed.logins.len(), 7);
+    assert_eq!(parsed.skipped.other, 1);
+    assert_eq!(
+        parsed.logins[0].extra.as_ref().unwrap().values["text"].expose(),
+        "fixture note"
+    );
+    assert!(
+        parsed.logins[1].extra.as_ref().unwrap().values["text"]
+            .expose()
+            .contains("fixture card number")
+    );
+    assert!(
+        parsed.logins[2].extra.as_ref().unwrap().values["text"]
+            .expose()
+            .contains("Fixture")
+    );
+    assert_eq!(
+        parsed.logins[3].extra.as_ref().unwrap().values["private_key"].expose(),
+        "fixture key text"
+    );
+    for (index, kind, value) in [(4,"bank-account","fixture account number"),(5,"drivers-license","fixture license number"),(6,"passport","fixture passport number")] {
+        let extra = parsed.logins[index].extra.as_ref().unwrap();
+        assert_eq!(extra.source_kind,Some(kind));
+        assert!(extra.values["text"].expose().contains(value));
+    }
+
+}
+
+#[tokio::test]
+async fn bitwarden_same_name_different_item_is_a_conflict_not_a_duplicate() {
+    let dir = TempDir::new().unwrap();
+    let (resident, dispatcher) = dispatch_with(dir.path());
+    let (status, initial, _) = call_checked(
+        &dispatcher,
+        app_request(
+            Method::POST,
+            "kuvo/vault/items",
+            json!({"kind":"key","name":"Same name","values":{"value":"fixture original"}}),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let path = dir.path().join("other.json");
+    std::fs::write(&path,json!({"encrypted":false,"items":[{"type":2,"name":"Same name","notes":"fixture different note","secureNote":{"type":0}}]}).to_string()).unwrap();
+    let (status, preview, _) = call_checked(
+        &dispatcher,
+        app_request(Method::POST, "kuvo/vault/import/read", json!({"path":path})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(preview["items"][0]["alreadyInVault"], false);
+    assert_eq!(preview["items"][0]["nameConflict"], true);
+    let (status, added, _) = call_checked(
+        &dispatcher,
+        app_request(
+            Method::POST,
+            "kuvo/vault/import/add",
+            json!({"token":preview["token"],"ids":[preview["items"][0]["id"].clone()],"who":[]}),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(added["added"], json!([]));
+    assert_eq!(added["failed"].as_array().unwrap().len(), 1);
+    let values = resident
+        .with_vault_now(|v| v.values(initial["item"]["id"].as_str().unwrap()))
+        .unwrap();
+    assert_eq!(values["value"].expose(), "fixture original");
 }
