@@ -682,13 +682,24 @@ pub(super) fn cursor_extras_are_from_the_newest_successful_read_and_ended_plan_h
     );
 }
 
+fn rail(rows: &[Value]) -> Vec<Value> {
+    super::rail(rows, &serde_json::Map::new())
+}
+
 fn railed_row(id: &str, name: &str, left: f64, ringed: bool) -> Value {
     let rings = if ringed {
         json!({"short":{"used":1.0-left}})
     } else {
         json!({})
     };
-    json!({"id":id,"agent":"claude","windows":[{"id":"five_hour"}],"boxes":[{"here":true}],"rings":rings,"card":{"title":format!("Claude · {name}"),"name":name,"tone":"calm","left":left}})
+    let mut row = json!({"id":id,"agent":"claude","windows":[{"id":"five_hour"}],"boxes":[{"here":true}],"rings":rings,"card":{"title":format!("Claude · {name}"),"name":name}});
+    if ringed {
+        row["card"]["tone"] = json!("calm");
+        row["card"]["left"] = json!(left);
+    } else {
+        row["card"]["tone"] = json!("unknown");
+    }
+    row
 }
 
 #[test]
@@ -733,7 +744,8 @@ pub(super) fn an_agent_with_two_or_more_accounts_shares_one_ring_led_by_the_clos
         unread[0]["ring"], "b",
         "an account with no ring yet doesn't lead it"
     );
-    assert_eq!(unread[0]["strip"][0]["row"], "a");
+    assert_eq!(unread[0]["strip"][1]["row"], "a");
+    assert_eq!(unread[0]["summary"], "1 of 2 fine");
 }
 
 #[test]
@@ -938,8 +950,7 @@ fn a_card_names_what_needs_you_at_its_foot_most_pressing_first_and_at_most_two()
     // A closed row shows the most pressing.
     assert_eq!(card["line"], "opus");
 
-    // Nothing pressing: no foot, and the row shows the window closest to its limit, of those read
-    // lately (an old reading of the 5-hour, closer, isn't it).
+    // A fresh weekly reading leaves the account's room unknown while the 5-hour reading is old.
     let calm = member(
         "Studio",
         vec![
@@ -951,7 +962,9 @@ fn a_card_names_what_needs_you_at_its_foot_most_pressing_first_and_at_most_two()
     );
     let card = card_of(&calm, json!([]));
     assert!(card.get("insights").is_none(), "{card}");
-    assert_eq!(card["line"], "weekly");
+    assert!(card.get("line").is_none(), "{card}");
+    assert_eq!(card["tone"], "unknown");
+    assert_eq!(card["note"], "Waiting for a current reading.");
 
     // An old reading predicts nothing, so names nothing.
     let mut old = member(
@@ -1212,4 +1225,148 @@ fn account_titles_follow_the_plan_and_distinguish_the_login() {
     assert_eq!(row["title"], "Claude Code · Ultra · one@example.test");
     let (_, row) = super::super::project(&m.entry, "studio", "Studio", NOW + 60 * MINUTE);
     assert_eq!(row["title"], "Claude Code · Plan not checked · one@example.test");
+}
+
+fn max_account(
+    login: &str,
+    used_five_hour: f64,
+    used_week: f64,
+    resets_week: u64,
+    read_week: u64,
+) -> Value {
+    let mut m = member(
+        login,
+        vec![
+            window("five_hour", 300, used_five_hour, NOW, Some(NOW + 60 * MINUTE)),
+            window("seven_day", 10080, used_week, read_week, Some(resets_week)),
+        ],
+        Facts {
+            plan: Some("Max".into()),
+            checked: Some(NOW),
+            ..Default::default()
+        },
+    );
+    m.entry.account.login = Some(login.into());
+    let (_, mut row) = super::super::project(&m.entry, login, login, NOW);
+    row["id"] = json!(login);
+    row["usage"] = usage(&m, NOW);
+    row["card"] = card(&m.entry, &row, NOW, 2, 1);
+    row
+}
+
+#[test]
+fn claudes_shared_ring_shows_the_max_account_with_twelve_percent_of_its_week_left() {
+    let reset = NOW + 2 * DAY;
+    let blocked = max_account("mini-local", 0., 1., reset, NOW);
+    let available = max_account("Serhat", 0., 0.88, reset, NOW);
+    let items = rail(&[blocked, available]);
+    let item = &items[0];
+    assert_eq!(items.len(), 1);
+    assert_eq!(item["ring"], "Serhat");
+    assert_eq!(item["meter"]["window"], "seven_day");
+    assert_eq!((item["meter"]["left"].as_f64().unwrap() * 100.).round(), 12.);
+    assert_eq!(item["meter"]["tone"], "calm");
+    assert_eq!(item["strip"][0]["row"], "mini-local");
+    assert_eq!(item["strip"][0]["line"], "seven_day");
+    assert_eq!(item["strip"][0]["left"], 0.);
+    assert_eq!(item["strip"][0]["tone"], "danger");
+    assert_eq!(item["insights"][0]["row"], "mini-local");
+    assert_eq!(item["insights"][0]["window"], "seven_day");
+    assert_eq!(
+        item["insights"][0]["words"],
+        json!([
+            {"text":"Max · mini-local · ","tone":"muted"},
+            {"text":"Weekly used up · ","tone":"muted"},
+            {"text":"back at ","at":reset,"as":"time","tone":"danger"}
+        ])
+    );
+}
+
+#[test]
+fn when_all_max_accounts_are_used_up_the_ring_shows_the_one_back_first() {
+    let later = max_account("mini-local", 1., 1., NOW + 3 * DAY, NOW);
+    let sooner = max_account("Serhat", 0., 1., NOW + 2 * DAY, NOW);
+    assert_eq!(later["card"]["line"], "seven_day");
+    assert_eq!(later["card"]["insights"][0]["words"][1]["at"], NOW + 3 * DAY);
+    let items = rail(&[later, sooner]);
+    let item = &items[0];
+    assert_eq!(items.len(), 1);
+    assert_eq!(item["ring"], "Serhat");
+    assert_eq!(item["meter"], json!({"window":"seven_day","left":0.,"tone":"danger","freshUntil":NOW+CURRENT}));
+    assert_eq!(item["insights"][0]["row"], "Serhat");
+    assert_eq!(item["insights"][0]["words"][2]["at"], NOW + 2 * DAY);
+}
+
+#[test]
+fn a_single_max_account_with_an_untouched_five_hour_window_shows_its_used_up_week() {
+    let reset = NOW + 2 * DAY;
+    let row = max_account("mini-local", 0., 1., reset, NOW);
+    let items = rail(std::slice::from_ref(&row));
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["ring"], "mini-local");
+    assert_eq!(items[0]["meter"], json!({"window":"seven_day","left":0.,"tone":"danger","freshUntil":NOW+CURRENT}));
+    assert_eq!(row["card"]["line"], "seven_day");
+    assert_eq!(row["card"]["insights"][0]["window"], "seven_day");
+    assert_eq!(row["card"]["insights"][0]["words"][1]["at"], reset);
+}
+
+#[test]
+fn a_week_waiting_for_a_reading_does_not_count_as_room() {
+    let reset = NOW + 2 * DAY;
+    let blocked = max_account("mini-local", 0., 1., reset, NOW);
+    for (read, reset) in [(NOW - CURRENT, reset), (NOW, NOW)] {
+        let unknown = max_account("Serhat", 0., 0.99, reset, read);
+        let items = rail(std::slice::from_ref(&unknown));
+        assert_eq!(items[0]["meter"], json!({"tone":"unknown"}));
+        assert!(unknown["card"].get("left").is_none(), "{unknown}");
+        let items = rail(&[unknown, blocked.clone()]);
+        assert_eq!(items[0]["ring"], "mini-local");
+        assert_eq!(items[0]["summary"], "0 of 2 fine");
+    }
+}
+
+#[test]
+fn the_account_figure_follows_the_tightest_window_even_if_another_might_run_out_soon() {
+    let mut m = member(
+        "Studio",
+        vec![
+            window("five", 300, 0.8, NOW, Some(NOW + 120 * MINUTE)),
+            window("weekly", 10080, 0.88, NOW, Some(NOW + 3 * DAY)),
+        ],
+        Facts::default(),
+    );
+    m.entry.trails.insert(
+        "five".into(),
+        paced("five", 300, [0.5, 0.6, 0.7, 0.8], NOW + 120 * MINUTE),
+    );
+    let card = card_of(&m, json!([]));
+    assert_eq!(card["line"], "weekly");
+    assert_eq!((card["left"].as_f64().unwrap() * 100.).round(), 12.);
+    assert_eq!(card["tone"], "calm");
+    assert_eq!(card["insights"][0]["window"], "five");
+}
+
+
+#[test]
+fn a_pin_keeps_an_unread_or_stale_account_on_the_rail_without_guessing_its_room() {
+    let reset = NOW + 2 * DAY;
+    let available = max_account("mini-local", 0., 0.65, reset, NOW);
+    let stale = max_account("Serhat", 0., 0.99, reset, NOW - CURRENT);
+    let m = member("Serhat", vec![], Facts::default());
+    let (_, mut unread) = super::super::project(&m.entry, "Serhat", "Serhat", NOW);
+    unread["id"] = json!("Serhat");
+    unread["card"] = card(&m.entry, &unread, NOW, 2, 1);
+    let pins = serde_json::Map::from_iter([("claude".into(), json!("Serhat"))]);
+    for unknown in [stale, unread] {
+        assert!(pin_allowed(&unknown));
+        let mut available = available.clone();
+        available["card"]["ringPin"] = pin_control(&available, Some(&pins));
+        let mut unknown = unknown;
+        unknown["card"]["ringPin"] = pin_control(&unknown, Some(&pins));
+        let items = super::rail(&[available, unknown], &pins);
+        assert_eq!(items[0]["pinned"], "Serhat");
+        assert_eq!(items[0]["ring"], "Serhat");
+        assert_eq!(items[0]["pinOptions"], json!(["mini-local", "Serhat"]));
+        assert_eq!(items[0]["meter"], json!({"tone":"unknown"}));
+    }
 }

@@ -605,7 +605,7 @@ pub(crate) enum Command {
     },
     DeviceChange(device_access::Mutation),
     ModelStar(model_stars::Change),
-    ReadEdit(edits::Target),
+    ReadEdit(edits::Target, Option<UsageSetup>),
     SubmitEdit(edits::Edit, edits::Submitter),
     EditReceipt(String),
     EditOutbox,
@@ -1051,7 +1051,20 @@ impl Owner {
                 identity,
                 computer,
             } => self.bring_machine(&destination, &identity, computer).await,
-            Command::ReadEdit(target) => {
+            Command::ReadEdit(target, based) => {
+                if let Some(based) = based {
+                    if UsageSetup::accepted(&self.link).is_none_or(|accepted| {
+                        (accepted.id.as_str(), accepted.epoch, accepted.sequence) != (based.id.as_str(), based.epoch, based.sequence)
+                    }) {
+                        return Ok(Response {
+                            status: 409,
+                            value: json!({"message": "Usage preferences changed. Read the usage card and try again."}),
+                        });
+                    }
+                    if based.primary {
+                        self.seed_ring_pin_preferences().await?;
+                    }
+                }
                 let setup = self.link.setup()?;
                 let stale = setup.role == Role::Member && !self.lease.holds(&self.link);
                 Ok(Response::ok(edits::view(

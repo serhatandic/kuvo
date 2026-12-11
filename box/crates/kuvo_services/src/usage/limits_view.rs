@@ -6,7 +6,10 @@ use crate::usage::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+};
 const MINUTE: u64 = 60_000;
 const DAY: u64 = 24 * 60 * MINUTE;
 const CURRENT: u64 = crate::usage::readings::FRESH_WINDOW_MS;
@@ -148,10 +151,11 @@ struct Insight {
     #[serde(skip)]
     urgency: Urgency,
 }
-/// How pressing what needs you is: used up before running out, then the soonest (its moment).
+/// A used-up window keeps an account blocked until it resets. Of those windows the last
+/// reset (or an unknown reset) sets the account's return. Forecasts still sort soonest first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Urgency {
-    UsedUp(u64),
+    UsedUp(Reverse<u64>),
     RunsOut(u64),
 }
 /// What a card offers to do about an account: Sign In where its sign-in has expired (a client opens
@@ -198,12 +202,11 @@ struct Card {
     in_use: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     resets: Option<Resets>,
-    /// What needs you, at most two windows, the most pressing first: used up, then the soonest to
-    /// run out. None where nothing does (and on a stale reading, which predicts nothing).
+    /// Where a current reading shows trouble: the blocking limit first, then the soonest
+    /// forecast. At most two windows.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     insights: Vec<Insight>,
-    /// The window a closed row of this account shows: the first that needs you, else the one
-    /// closest to its limit.
+    /// The window a closed row of this account shows: the one blocking it, else the tightest.
     #[serde(skip_serializing_if = "Option::is_none")]
     line: Option<String>,
     /// Its row's tooltip: the computers it's signed in on, the window it shows (or why none), and
@@ -427,7 +430,8 @@ fn meter(
     let share = if expired { 0. } else { used.clamp(0., 1.) };
     let fresh = member
         .filter(|m| {
-            !m.away
+            read <= now
+                && !m.away
                 && reading_holds(
                     m.entry.facts.problem.as_ref(),
                     m.entry.facts.checked,
@@ -723,6 +727,7 @@ fn resets(row: &Value) -> Option<Resets> {
 pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number: usize) -> Value {
     use crate::usage::readings::CardPrediction;
     let mut trails = ordered_trails(entry);
+    let has_aged_out = trails.iter().any(|t| t.current.aged_out(now));
     trails.retain(|t| !t.current.aged_out(now));
     let newest = trails
         .iter()
@@ -761,8 +766,8 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
                     window: w.id.clone(),
                     title,
                     left: 1.,
-                    tone: Tone::Calm,
-                    stale,
+                    tone: Tone::Unknown,
+                    stale: true,
                     words: vec![Word::text(
                         "Started over, not read since",
                         Some(WordTone::Muted),
@@ -781,7 +786,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
             match prediction.as_ref().filter(|_| !stale) {
                 Some(CardPrediction::UsedUp) => insights.push(Insight {
                     window: w.id.clone(),
-                    urgency: Urgency::UsedUp(w.resets_at.unwrap_or(u64::MAX)),
+                    urgency: Urgency::UsedUp(Reverse(w.resets_at.unwrap_or(u64::MAX))),
                     words: match w.resets_at {
                         Some(at) => vec![
                             Word::text(format!("{title} used up · "), Some(WordTone::Muted)),
@@ -890,12 +895,16 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
     }
     name_parts(&mut lines);
     insights.sort_by_key(|insight| insight.urgency);
+    // Name the reset the account actually waits for. Its other used-up windows still have rows.
+    if danger {
+        insights.drain(1..insights.partition_point(|i| matches!(i.urgency, Urgency::UsedUp(_))));
+    }
     insights.truncate(INSIGHTS_MOST);
-    // (Else the closest to its limit, of the current readings where there are any.)
-    let closest = |current: bool, include_expired: bool| {
+    let all_current = !lines.is_empty() && !has_aged_out && lines.iter().all(|line| !line.stale);
+    let all_stale = !lines.is_empty() && lines.iter().all(|line| line.stale);
+    let closest = |include_expired: bool| {
         lines
             .iter()
-            .filter(|line| !current || !line.stale)
             .filter(|line| {
                 include_expired
                     || !entry
@@ -905,36 +914,19 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
             })
             .min_by(|a, b| a.left.total_cmp(&b.left))
     };
-    let shown = insights
-        .first()
-        .and_then(|insight| lines.iter().find(|line| line.window == insight.window))
-        .or_else(|| closest(true, false))
-        .or_else(|| closest(false, false))
-        .or_else(|| closest(false, true));
+    let shown = if danger {
+        lines.iter().find(|line| line.window == insights[0].window)
+    } else if all_current || all_stale {
+        closest(false).or_else(|| closest(true))
+    } else {
+        None
+    };
     let shown_line = shown.map(|line| line.window.clone());
     let shown_title = shown.map(|line| line.title.clone());
-    let spans = row["windows"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|w| w["span"].is_string())
-        .filter_map(|w| w["id"].as_str())
-        .collect::<BTreeSet<_>>();
-    let left = lines
-        .iter()
-        .filter(|l| spans.is_empty() || spans.contains(l.window.as_str()))
-        .map(|l| l.left)
-        .reduce(f64::min);
-    let tone = if danger {
-        Tone::Danger
-    } else if warning {
-        Tone::Warning
-    } else if left.is_none() {
-        Tone::Unknown
-    } else {
-        Tone::Calm
-    };
-    let as_of = (newest > 0 && row["ended"] != true && lines.iter().all(|l| l.stale)).then(|| {
+    let (left, tone) = shown
+        .filter(|_| danger || all_current)
+        .map_or((None, Tone::Unknown), |line| (Some(line.left), line.tone));
+    let as_of = (newest > 0 && all_stale).then(|| {
         vec![Word::time(
             "as of ",
             newest,
@@ -982,7 +974,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
                 .map(|s| s.words)
             })
     } else if !lines.is_empty() {
-        None
+        shown.is_none().then(|| "Waiting for a current reading.".into())
     } else if entry.facts.checked.is_none() {
         Some("Fills in once a session runs on this account".into())
     } else {
@@ -1163,23 +1155,112 @@ fn newest_turn(row: &Value) -> u64 {
 fn tone(row: &Value) -> Tone {
     serde_json::from_value(row["card"]["tone"].clone()).unwrap_or(Tone::Unknown)
 }
-pub(super) fn rail(rows: &[Value]) -> Vec<Value> {
-    let shown = rows.iter().filter(|r| railed(r)).collect::<Vec<_>>();
+/// Keep the existing preference among accounts with room: the tightest of the old ring
+/// windows, then a prediction warning, then the original account order.
+fn ring_left(row: &Value) -> f64 {
+    ["short", "long"]
+        .into_iter()
+        .filter_map(|span| row["rings"][span]["used"].as_f64())
+        .map(|used| 1. - used)
+        .reduce(f64::min)
+        .or_else(|| row["card"]["left"].as_f64())
+        .unwrap_or(1.)
+}
+fn rail_ring<'a>(members: &[&'a Value], fallback: &'a Value) -> &'a Value {
+    members
+        .iter()
+        .copied()
+        .filter(|row| matches!(tone(row), Tone::Calm | Tone::Warning))
+        .min_by(|a, b| {
+            ring_left(a).total_cmp(&ring_left(b)).then_with(|| {
+                (b["card"]["dot"] == "warning").cmp(&(a["card"]["dot"] == "warning"))
+            })
+        })
+        .or_else(|| {
+            members
+                .iter()
+                .copied()
+                .filter(|row| tone(row) == Tone::Danger)
+                .min_by_key(|row| insight_rank(&row["card"]["insights"][0]))
+        })
+        .unwrap_or(fallback)
+}
+/// The arc is the account's current figure. Positive room lasts only as long as every
+/// reading it depends on. A blocker is known while its own reading holds.
+fn rail_meter(row: &Value) -> Value {
+    let card = &row["card"];
+    let mut meter = json!({"tone":tone(row)});
+    if let Some(left) = card.get("left") {
+        meter["left"] = left.clone();
+        if let Some(window) = card.get("line") {
+            meter["window"] = window.clone();
+        }
+        let fresh_until = row["usage"]["meters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["window"].is_string())
+            .filter(|m| card["tone"] != "danger" || m["window"] == card["line"])
+            .filter_map(|m| m["freshUntil"].as_u64())
+            .min();
+        if let Some(until) = fresh_until {
+            meter["freshUntil"] = json!(until);
+        }
+    }
+    meter
+}
+pub(super) fn ring_agent(name: &str) -> bool {
+    kuvo_agents::accounts::AgentKind::ALL.iter().any(|kind| kind.name() == name)
+}
+
+pub(super) fn pin_allowed(row: &Value) -> bool {
+    row["agent"].as_str().is_some_and(ring_agent)
+        && row["identity"].is_string()
+        && row["ended"] != true
+        && row["card"]["action"]["id"] != "sign-in"
+}
+
+/// The account identifier follows the sign-in across computers. A slot alone could name a
+/// replacement sign-in after the original disappears.
+fn pinned(row: &Value, pins: &serde_json::Map<String, Value>) -> bool {
+    pin_allowed(row) && pins.get(rail_key(row)).is_some_and(|id| *id == row["id"])
+}
+
+pub(super) fn pin_control(
+    row: &Value,
+    pins: Option<&serde_json::Map<String, Value>>,
+) -> Value {
+    if let Some(pins) = pins.filter(|_| pin_allowed(row)) {
+        if pinned(row, pins) {
+            json!({"allowed":true,"label":"Choose automatically","status":"Shown on ring"})
+        } else {
+            json!({"allowed":true,"label":"Show on ring"})
+        }
+    } else {
+        json!({"allowed":false})
+    }
+}
+
+pub(super) fn rail(rows: &[Value], pins: &serde_json::Map<String, Value>) -> Vec<Value> {
     let mut groups = BTreeMap::<&str, Vec<&Value>>::new();
-    for row in &shown {
+    for row in rows.iter().filter(|r| railed(r) || pin_allowed(r)) {
         groups.entry(rail_key(row)).or_default().push(row);
     }
     let mut placed = BTreeSet::new();
     let mut items = vec![];
-    for row in shown {
+    for row in rows.iter().filter(|r| railed(r) || pinned(r, pins)) {
         let key = rail_key(row);
-        let Some(members) = groups.get(key) else {
-            continue;
-        };
-        // One account has its own ring; from two they share one, led by the account closest to its
-        // limit, with every account a row in its card (its strip).
+        let candidates = &groups[key];
+        let pin = candidates.iter().copied().find(|row| pinned(row, pins));
+        let pinned_id = pin.map(|row| &row["id"]);
+        let pin_options = candidates.iter().filter(|row| row["card"]["ringPin"]["allowed"] == true)
+            .map(|row| &row["id"]).collect::<Vec<_>>();
+        let automatic = candidates.iter().copied().filter(|row| railed(row)).collect::<Vec<_>>();
+        let members = candidates.iter().copied()
+            .filter(|row| railed(row) || pinned(row, pins)).collect::<Vec<_>>();
+        // One account has its own ring; from two they share one, with every account a row.
         if members.len() < GROUP_FROM {
-            let mut item = json!({"key":key,"rows":[row["id"]],"ring":row["id"],"selected":row["id"],"title":row["card"]["title"]});
+            let mut item = json!({"key":key,"rows":[row["id"]],"ring":row["id"],"selected":row["id"],"title":row["card"]["title"],"meter":rail_meter(row),"pinned":pinned_id,"pinOptions":pin_options});
             if let Some(dot) = row["card"].get("dot") {
                 item["dot"] = dot.clone();
             }
@@ -1201,7 +1282,7 @@ pub(super) fn rail(rows: &[Value]) -> Vec<Value> {
             },
         );
         let mut in_use: Option<&Value> = None;
-        for member in members {
+        for &member in &members {
             if member["card"]["inUse"] == true
                 && in_use.is_none_or(|old| newest_turn(member) > newest_turn(old))
             {
@@ -1209,13 +1290,42 @@ pub(super) fn rail(rows: &[Value]) -> Vec<Value> {
             }
         }
         let selected = in_use.unwrap_or(strip[0]);
-        let ring = strip
+        let ring = pin.unwrap_or_else(|| rail_ring(&automatic, strip[0]));
+        let fine = members
             .iter()
-            .copied()
-            .find(|m| m["rings"]["short"].is_object() || m["rings"]["long"].is_object())
-            .unwrap_or(strip[0]);
-        let fine = members.iter().filter(|m| tone(m) == Tone::Calm).count();
-        let mut item = json!({"key":key,"rows":strip.iter().map(|m|m["id"].clone()).collect::<Vec<_>>(),"ring":ring["id"],"selected":selected["id"],"title":base_title(row),"count":members.len(),"summary":format!("{fine} of {} fine",members.len()),"strip":strip.iter().map(|m|{let mut heading=vec![json!({"text":m["card"]["name"],"strong":true})];if in_use.is_some_and(|u|u["id"]==m["id"]){heading.push(json!({"text":" · ","tone":"faint"}));heading.push(json!({"text":"in use","tone":"muted"}));}let mut mark=json!({"row":m["id"],"name":m["card"]["name"],"tone":m["card"]["tone"],"heading":heading});if let Some(left)=m["card"].get("left"){mark["left"]=left.clone();}if let Some(line)=m["card"].get("line"){mark["line"]=line.clone();}mark}).collect::<Vec<_>>()});
+            .filter(|m| tone(m) == Tone::Calm && m["card"].get("dot").is_none())
+            .count();
+        let marks = strip.iter().map(|member| {
+            let card = &member["card"];
+            let mut heading = vec![json!({"text":card["name"],"strong":true})];
+            if in_use.is_some_and(|current| current["id"] == member["id"]) {
+                heading.push(json!({"text":" · ","tone":"faint"}));
+                heading.push(json!({"text":"in use","tone":"muted"}));
+            }
+            let mut mark = json!({
+                "row":member["id"], "name":card["name"], "tone":card["tone"], "heading":heading,
+            });
+            if let Some(left) = card.get("left") {
+                mark["left"] = left.clone();
+            }
+            if let Some(line) = card.get("line") {
+                mark["line"] = line.clone();
+            }
+            mark
+        }).collect::<Vec<_>>();
+        let mut item = json!({
+            "key":key,
+            "rows":strip.iter().map(|member| &member["id"]).collect::<Vec<_>>(),
+            "ring":ring["id"],
+            "meter":rail_meter(ring),
+            "pinned":pinned_id,
+            "pinOptions":pin_options,
+            "selected":selected["id"],
+            "title":base_title(row),
+            "count":members.len(),
+            "summary":format!("{fine} of {} fine",members.len()),
+            "strip":marks,
+        });
         // What needs you across them, each named by its account: at most two, the most pressing
         // first.
         let mut insights = strip
@@ -1243,7 +1353,7 @@ pub(super) fn rail(rows: &[Value]) -> Vec<Value> {
         }
         // (Read most lately among them, where every one is current; none where one says `asOf`.)
         let newest = members.iter().filter_map(|m| m["card"]["updated"][0]["at"].as_u64()).max();
-        if let Some(at) = newest.filter(|_| members.iter().all(|m| m["card"].get("asOf").is_none())) {
+        if let Some(at) = newest.filter(|_| members.iter().all(|m| tone(m) != Tone::Unknown)) {
             item["updated"] = json!(updated_words(at));
         }
         if members.iter().any(|m| m["card"]["dot"] == "danger") {

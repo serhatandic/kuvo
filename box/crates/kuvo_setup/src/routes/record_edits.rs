@@ -83,7 +83,7 @@ impl SetupHandle {
                     serde_json::from_value(json!({"kind": kind})).map_err(|_| {
                         Refusal::new(StatusCode::BAD_REQUEST, "Name the record to edit.")
                     })?;
-                respond(setup.request(Command::ReadEdit(target)).await?)
+                respond(setup.request(Command::ReadEdit(target, None)).await?)
             }
         });
 

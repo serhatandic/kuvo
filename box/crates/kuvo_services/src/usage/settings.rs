@@ -21,6 +21,7 @@ const PARTS: &[&str] = &[
     "notifications",
     "pauseCaps",
     kuvo_setup::activity_card::UNIT,
+    kuvo_setup::ring_pins::UNIT,
 ];
 const LAYOUT: &[&str] = &[
     "placed",
@@ -161,6 +162,9 @@ fn checked(name: &str, value: &Value) -> Option<Value> {
     if name == kuvo_setup::activity_card::UNIT {
         return kuvo_setup::activity_card::checked(value);
     }
+    if name == kuvo_setup::ring_pins::UNIT {
+        return kuvo_setup::ring_pins::checked(value);
+    }
     if name == "pauseCaps" {
         let caps: super::caps::Caps = serde_json::from_value(value.clone()).ok()?;
         return caps.valid().then(|| serde_json::to_value(caps).expect("serializable caps"));
@@ -253,6 +257,9 @@ fn put_back(list: &Value, previous: &Value, known: &[Value]) -> Value {
     json!(next)
 }
 fn preserving(name: &str, mut value: Value, previous: &Value, knows: &Value) -> Value {
+    if name == kuvo_setup::ring_pins::UNIT {
+        return value;
+    }
     let (Some(fields), Some(old)) = (value.as_object_mut(), previous.as_object()) else {
         return value;
     };
@@ -360,7 +367,7 @@ impl Service {
             self.route(Some(json!({ kuvo_setup::activity_card::UNIT: value })), false).await?;
             return Ok(());
         }
-        let (status, _) = self.setup.edit_usage_unit(kuvo_setup::activity_card::UNIT, value.clone()).await?;
+        let (status, _) = self.setup.edit_usage_unit(kuvo_setup::activity_card::UNIT, value.clone(), None).await?;
         if status == 202 {
             *self.pending_card.lock().expect("pending card") = Some(value);
         }
@@ -388,6 +395,53 @@ impl Service {
             Some(unit) => serde_json::from_value(unit.value.clone()).map_err(internal),
             None => Ok(Default::default()),
         }
+    }
+
+    pub(super) fn setup_handle(&self) -> kuvo_setup::SetupHandle {
+        self.setup.clone()
+    }
+
+    pub(super) fn ring_pins(&self) -> Result<(Map<String, Value>, Option<String>), Refusal> {
+        Ok(Self::ring_pins_in(&self.read(self.shared().as_ref())?))
+    }
+
+    fn ring_pins_in(settings: &Settings) -> (Map<String, Value>, Option<String>) {
+        settings.units.get(kuvo_setup::ring_pins::UNIT).map_or_else(
+            || (Map::new(), None),
+            |unit| (unit.value.as_object().cloned().unwrap_or_default(), Some(unit.stamp.version())),
+        )
+    }
+
+    pub(super) async fn set_ring_pin(
+        &self,
+        agent: &str,
+        row: Option<&str>,
+        based: &Value,
+    ) -> Result<Option<Value>, Refusal> {
+        let shared = self.shared();
+        let (mut pins, version) = Self::ring_pins_in(&self.read(shared.as_ref())?);
+        if *based != json!(version) {
+            return Err(stale_ring_pins());
+        }
+        if pins.get(agent).and_then(Value::as_str) == row {
+            return Ok(None);
+        }
+        if let Some(row) = row {
+            pins.insert(agent.to_owned(), json!(row));
+        } else {
+            pins.shift_remove(agent);
+        }
+        let unit = kuvo_setup::ring_pins::UNIT;
+        let pins = Value::Object(pins);
+        if let Some(shared) = shared {
+            let (status, receipt) = self.setup.edit_usage_unit(unit, pins, Some(shared)).await?;
+            return Ok((status == 202).then_some(receipt));
+        }
+        let answer = self.route(Some(json!({unit:pins,"based":{unit:based}})), false).await?;
+        if answer["data"]["stale"].as_array().is_some_and(|parts| parts.iter().any(|part| part == unit)) {
+            return Err(stale_ring_pins());
+        }
+        Ok(None)
     }
 
     pub fn codex_fallback(&self) -> (Option<String>, bool) {
@@ -432,8 +486,7 @@ impl Service {
             return Ok(Settings::default());
         };
         if let Some(shared) = shared
-            && let Some(previous) = value.get("setup").filter(|v| v.is_null() || v.is_string())
-            && previous.as_str() != Some(shared.id.as_str())
+            && !kuvo_setup::ring_pins::settings_scope_matches(&value, &shared.id)
         {
             return Ok(Settings::default());
         }
@@ -527,7 +580,7 @@ impl Service {
                     if ["based", "knows"].contains(&name.as_str()) && !import {
                         continue;
                     }
-                    if import && settings.units.contains_key(name) {
+                    if import && (settings.units.contains_key(name) || name == kuvo_setup::ring_pins::UNIT) {
                         continue;
                     }
                     if !PARTS.contains(&name.as_str()) {
@@ -535,6 +588,9 @@ impl Service {
                             continue;
                         }
                         return Err(bad(&format!("There's no usage setting called {name}.")));
+                    }
+                    if !import && name == kuvo_setup::ring_pins::UNIT && body["based"].get(name).is_none() {
+                        return Err(bad("Read the usage card before changing its ring."));
                     }
                     if name == "codexFallback"
                         && !value.is_null()
@@ -651,6 +707,10 @@ fn fallback_allowed(value: &Value, folder: Option<&std::path::Path>) -> bool {
         .is_some_and(|pricing| pricing.fallback_rates(model, "codex").is_some())
 }
 
+fn stale_ring_pins() -> Refusal {
+    Refusal::new(StatusCode::CONFLICT, "The account shown on the ring changed. Read the usage card and try again.")
+}
+
 fn bad(message: &str) -> Refusal {
     Refusal::new(StatusCode::BAD_REQUEST, message)
 }
@@ -742,6 +802,9 @@ pub fn register(routes: &mut Registry, service: Service) {
     routes.register::<Put, _, _>(Access::Any, move |call| {
         let service = put.clone();
         async move {
+            if call.body.get(kuvo_setup::ring_pins::UNIT).is_some() {
+                return Err(bad("Choose the account from the usage card."));
+            }
             if let Some(conversation) = conversation_query(&call.request.path)? {
                 let read = service.route(None, false).await?;
                 let based = call.body.get("based").ok_or_else(|| bad("Send the cap’s version as read."))?;

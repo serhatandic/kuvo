@@ -167,3 +167,102 @@ test('usage cards: a sign-in notification does not stop the current Codex accoun
   await event(d => d?.type === 'kuvo.agent.account.changed' && d.data?.integrationID === 'codex-cli');
   assert.equal(await refresh(), first, 'A display-name change must not stop the current account server');
 });
+
+test('usage cards: a saved pin keeps a used-up account on the ring until cleared or removed', async t => {
+  const codex = await scriptedCodex({released:true});
+  t.after(() => codex.close());
+  seed(codex.home,codex.root,[{id:'default',used:.6},{id:'a1',label:'Work',used:1}]);
+  let listener = await codex.start();
+  const call = (method,path,body) => request(listener,method,path,body);
+  const limits = await read(call);
+  const available = limits.rows.find(row => row.provider === 'codex-cli').id;
+  const blocked = limits.rows.find(row => row.provider === 'codex-cli@a1').id;
+  const ring = data => data.rail.find(item => item.key === 'codex');
+  const pin = (row,based) => call('PUT',route+'/ring-pin',{agent:'codex',row,based});
+  assert.equal(ring(limits).ring,available);
+  assert.equal(ring(limits).pinned,null);
+  assert.deepEqual(limits.rows.find(row => row.id === blocked).card.ringPin,{allowed:true,label:'Show on ring'});
+
+  const pinned = await pin(blocked,limits.ringPinsVersion);
+  assert.equal(pinned.status,200,pinned.text);
+  assert.equal(ring(pinned.json.data).ring,blocked);
+  assert.equal(ring(pinned.json.data).pinned,blocked);
+  assert.equal(ring(pinned.json.data).meter.tone,'danger');
+  assert.equal(ring(pinned.json.data).meter.left,0);
+  const bypass = await call('PUT','kuvo/agents/api/kuvo/usage/settings',{
+    ringPins:{}, based:{ringPins:pinned.json.data.ringPinsVersion},
+  });
+  assert.equal(bypass.status,400,bypass.text);
+  assert.deepEqual(pinned.json.data.rows.find(row => row.id === blocked).card.ringPin,
+    {allowed:true,label:'Choose automatically',status:'Shown on ring'});
+
+  await codex.stop();
+  listener = await codex.start();
+  const saved = await read(call);
+  assert.equal(ring(saved).pinned,blocked);
+  const stale = await pin(null,limits.ringPinsVersion);
+  assert.equal(stale.status,409,stale.text);
+  assert.equal(ring(await read(call)).pinned,blocked);
+
+  const cleared = await pin(null,saved.ringPinsVersion);
+  assert.equal(cleared.status,200,cleared.text);
+  assert.equal(ring(cleared.json.data).pinned,null);
+  assert.equal(ring(cleared.json.data).ring,available);
+  const pinnedAgain = await pin(blocked,cleared.json.data.ringPinsVersion);
+  assert.equal(pinnedAgain.status,200,pinnedAgain.text);
+
+  const removed = await call('DELETE','kuvo/agents/api/kuvo/accounts/codex-cli%40a1');
+  assert.equal(removed.status,200,removed.text);
+  const after = await read(call);
+  assert.ok(!after.rows.some(row => row.id === blocked));
+  assert.equal(ring(after).pinned,null);
+  assert.equal(ring(after).ring,available);
+});
+
+test('usage cards: a pin changed on another computer follows the account on both', {timeout:120000}, async t => {
+  const {computer,leases} = await bench(t);
+  const configure = folder => {
+    const env = isolatedEnv(folder), bin = standInCodex(env.HOME,{signedIn:false});
+    return {...env, KUVO_CODEX_ROOT:env.HOME, PATH:[bin,process.platform === 'win32' ? path.join(env.SystemRoot,'System32') : '/usr/bin:/bin'].join(path.delimiter)};
+  };
+  const main = await computer('PinStudio',undefined,configure), other = await computer('PinMini',undefined,configure);
+  seed(main.home,main.env.HOME,[{id:'default',used:.6},{id:'a1',label:'Work',used:.2}]);
+  const notifications = {underTenPercent:true,healthyToClose:false,closeToRunningOut:false};
+  write(path.join(main.home,'agents','usage','settings.json'),JSON.stringify({
+    kuvo:1, imported:true, units:{notifications:{value:notifications,stamp:{v:1000,by:'fixture'}}},
+  }));
+  const local = main.connect(await main.start(undefined,releasedStart(main.home,main.env)).ready());
+  const setup = await local('GET','kuvo/setup');
+  const invite = await local('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});
+  assert.equal(invite.status,201,invite.text);
+  await until(() => leases.leaseFor(setup.json.setup),'PinStudio lease missing');
+  const joined = await other.join(invite.json.code);
+  assert.equal(joined.code,0,joined.log);
+  const remote = other.connect(await other.start(undefined,releasedStart(other.home,other.env)).ready());
+  const before = await read(local);
+  const personal = before.rows.find(row => row.provider === 'codex-cli').id;
+  const first = await local('PUT',route+'/ring-pin',{agent:'codex',row:personal,based:before.ringPinsVersion});
+  assert.equal(first.status,200,first.text);
+  assert.equal(first.json.data.rail.find(item => item.key === 'codex').pinned,personal);
+  const initial = await until(async () => {
+    const data = await read(remote);
+    return data.rows.some(row => row.provider === 'codex-cli@a1')
+      && data.rail.find(item => item.key === 'codex')?.pinned === personal && data;
+  },'The accounts and first pin did not reach the other computer');
+  const settingsRoute = 'kuvo/agents/api/kuvo/usage/settings';
+  for (const call of [local,remote]) {
+    const settings = await call('GET',settingsRoute);
+    assert.equal(settings.status,200,settings.text);
+    assert.deepEqual(settings.json.data.settings.notifications,notifications);
+    assert.equal(settings.json.data.imported,true);
+  }
+  const work = initial.rows.find(row => row.provider === 'codex-cli@a1').id;
+  const reply = await remote('PUT',route+'/ring-pin',{agent:'codex',row:work,based:initial.ringPinsVersion});
+  assert.ok([200,202].includes(reply.status),reply.text);
+  for (const call of [local,remote]) await until(async () => {
+    const item = (await read(call)).rail.find(item => item.key === 'codex');
+    return item?.pinned === work && item.ring === work;
+  },'The saved ring pin did not reach both computers');
+  const stale = await remote('PUT',route+'/ring-pin',{agent:'codex',row:null,based:initial.ringPinsVersion});
+  assert.equal(stale.status,409,stale.text);
+});
