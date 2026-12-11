@@ -3,6 +3,7 @@
 //! labels, a card of rows for each group, each row's name and line on the left and its control on
 //! the right), with what the box refused over it, a confirm, or the sign-in sheet.
 
+use kuvo_ui::WithScrollbar as _;
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Focusable as _, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
@@ -1174,7 +1175,7 @@ impl Render for SettingsView {
                     }
                 }))
                 .title(if count == 1 { "1 Sign-in Stayed in the Keychain".to_owned() } else { format!("{count} Sign-ins Stayed in the Keychain") })
-                .child(div().id("settings-why-skipped-list").max_h(px(320.)).overflow_y_scroll().flex().flex_col().children(rows))
+                .child(div().id("settings-why-skipped-list").max_h(px(320.)).overflow_y_scroll().flex().flex_col().children(rows).with_scrollbar())
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Nothing was taken out of the Keychain for these. Add them by hand if you need them."))
                 .button(Button::new("settings-why-skipped-done", "Done").primary().on_click(cx.listener(move |this, _, _, cx| close(this, cx))))
                 .into_any_element();

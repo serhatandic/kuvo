@@ -7,6 +7,7 @@
 pub mod avatars;
 pub mod chat;
 
+use kuvo_ui::WithScrollbar as _;
 use std::collections::HashMap;
 
 use gpui::{
@@ -617,6 +618,7 @@ impl GroupsView {
                         .children(delete),
                 ),
             )
+            .with_scrollbar_of(&self.form_scroll)
             .into_any_element()
     }
 }

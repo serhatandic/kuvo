@@ -3,6 +3,7 @@
 //! computer's page in Computers and Settings; and on Windows the window Installed apps opens to
 //! uninstall Kuvo (`crate::uninstall`). Everything decided here is the box's: this draws it.
 
+use kuvo_ui::WithScrollbar as _;
 use std::sync::Arc;
 
 use gpui::{AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px};
@@ -488,6 +489,7 @@ impl Render for RemoveKuvo {
             }))
             .overflow_y_scroll()
             .child(card)
+            .with_scrollbar()
             .into_any_element()
     }
 }

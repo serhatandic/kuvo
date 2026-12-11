@@ -8,6 +8,7 @@
 //! Vault checks. Adding a key opens an inline modal sheet over the page and returns to
 //! the same place; pressing Open goes straight to the bot's chat.
 
+use kuvo_ui::WithScrollbar as _;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -1887,6 +1888,7 @@ impl Render for BotImport {
                 .justify_center()
                 .px(space::S6)
                 .child(column)
+                .with_scrollbar_of(&self.scroll)
                 .into_any_element()
         };
 

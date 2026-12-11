@@ -2,6 +2,7 @@
 //! filters as chips to take off, and a line saying what narrows it), its items as rows in raised cards under each status, an item's page with its
 //! chips, and the sheets over them (a new item, an item rewritten, a label made, changed, removed).
 
+use kuvo_ui::WithScrollbar as _;
 use kuvo_ui::anchor::{Placement, Popover};
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{
@@ -553,7 +554,7 @@ impl QueueView {
         }
         div().id("item-property-chips").debug_selector(|| "item-chips".into()).flex()
             .when(in_sheet, |d| d.w_full().overflow_x_scroll().items_center().gap(space::S2))
-            .when(!in_sheet, |d| d.flex_col().items_start().gap(space::S1)).children(chips).into_any_element()
+            .when(!in_sheet, |d| d.flex_col().items_start().gap(space::S1)).children(chips).with_sideways_scrollbar().into_any_element()
     }
 
     pub(super) fn item_description(&mut self, text: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -644,7 +645,7 @@ impl QueueView {
             self.chips_scroll.scroll_to_item(on_at);
         }
         // One row, never wrapped: sideways, with the wheel or the trackpad, when it's wider than the list.
-        div().id("queue-chips").debug_selector(|| "queue-chips".into()).w_full().min_w_0().flex().flex_nowrap().items_center().gap(GAP_PILLS).overflow_x_scroll().track_scroll(&self.chips_scroll).children(chips).into_any_element()
+        div().id("queue-chips").debug_selector(|| "queue-chips".into()).w_full().min_w_0().flex().flex_nowrap().items_center().gap(GAP_PILLS).overflow_x_scroll().track_scroll(&self.chips_scroll).children(chips).with_sideways_scrollbar_of(&self.chips_scroll).into_any_element()
     }
 
     /// The line over the list, only while something narrows it: how many it lists, as the box
@@ -799,7 +800,7 @@ impl QueueView {
             .child(div().debug_selector(|| "sheet-body-field".into()).child(self.body_composer.clone()))
             .when(!suggestions.is_empty(), |d| d.child(self.suggestions_menu(suggestions, cx)))
             .when(!extras.is_empty(), |d| d.child(div().id("edit-kept-files")
-                .max_h(px(84.)).overflow_y_scroll().flex().flex_wrap().gap(space::S2).children(extras)))
+                .max_h(px(84.)).overflow_y_scroll().flex().flex_wrap().gap(space::S2).children(extras).with_scrollbar()))
             .child(chips)
             // Why the box turned it down, in its words.
             .children(self.sheet_error.clone().map(|error| kuvo_ui::Notice::said("sheet-error", kuvo_ui::Tone::Error, error)))

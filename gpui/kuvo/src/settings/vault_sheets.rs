@@ -123,6 +123,8 @@ struct Previewed {
 
 pub struct VaultSheet {
     client: BoxClient,
+    /// Where the list of sign-ins to bring in is scrolled.
+    import_scroll: gpui::UniformListScrollHandle,
     live: bool,
     step: Step,
     bots: Bots,
@@ -178,7 +180,7 @@ fn to_trash(path: &str) -> Result<(), String> {
 impl VaultSheet {
     pub fn new(client: BoxClient, live: bool, which: Which, bots: Bots, cx: &mut Context<Self>) -> VaultSheet {
         let here = if cfg!(target_os = "macos") { "this Mac" } else { "this computer" };
-        let mut sheet = VaultSheet { client, live, step: Step::Choose { problem: None }, bots, here, focus: cx.focus_handle(), wants_focus: true, work: None, subscriptions: Vec::new(), revealed: false };
+        let mut sheet = VaultSheet { client, live, step: Step::Choose { problem: None }, bots, here, focus: cx.focus_handle(), wants_focus: true, work: None, subscriptions: Vec::new(), revealed: false, import_scroll: gpui::UniformListScrollHandle::new() };
         if which == Which::Backup {
             sheet.step = Step::Password(Box::new(sheet.passwords(cx)));
         }
@@ -766,7 +768,8 @@ impl VaultSheet {
                             .when(quiet, |d| d.child(div().flex_none().text_ui(TypeSize::Small).text_color(c.text_faint).child("Already in your Vault")))
                             .into_any_element()
                     }).collect()
-                })).w_full().h(px(((count.max(1)) as f32 * 44.).min(352.)));
+                })).track_scroll(&self.import_scroll).size_full();
+                let rows = div().relative().w_full().h(px(((count.max(1)) as f32 * 44.).min(352.))).child(rows).child(kuvo_ui::Scrollbar::vertical("vault-import-scrollbar", self.import_scroll.clone()));
                 let who_words = match picking.who.as_str() {
                     "bots" => "My Bots".to_owned(),
                     "nobody" => "Nobody for Now".to_owned(),

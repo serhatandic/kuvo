@@ -2,6 +2,7 @@
 //! them (`kuvo/work/subagents/<session>`, followed); one opens in the tab to its own conversation,
 //! read as it goes (with a way back to the list).
 
+use kuvo_ui::WithScrollbar as _;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -192,6 +193,7 @@ impl SubagentsView {
             .when(active.is_empty(), |d| d.child(kuvo_ui::Empty::new("subagents-none-active", "No subagents at work now.").dense()))
             .children(active)
             .when(done_count > 0, |d| d.child(div().mt(space::S3).child(Self::heading("Done", done_count))).children(done))
+            .with_scrollbar()
             .into_any_element()
     }
 
@@ -356,7 +358,7 @@ impl Render for Transcript {
             Load::Ready(()) => {
                 let start = self.entries.len().saturating_sub(ROWS_MOST);
                 let rows: Vec<AnyElement> = (start..self.entries.len()).map(|ix| self.row(ix, &view, cx)).collect();
-                div().id("transcript-rows").track_scroll(&self.scroll).size_full().overflow_y_scroll().pt(space::S3).children(rows).into_any_element()
+                div().id("transcript-rows").track_scroll(&self.scroll).size_full().overflow_y_scroll().pt(space::S3).children(rows).with_scrollbar_of(&self.scroll).into_any_element()
             }
         };
         div().debug_selector(|| "subagent-transcript".into()).size_full().flex().flex_col().child(body)

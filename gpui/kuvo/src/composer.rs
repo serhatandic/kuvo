@@ -6,6 +6,7 @@
 //! In a new conversation (the landing view) Send starts it on the box, in the project picked, then
 //! sends the same way.
 
+use kuvo_ui::WithScrollbar as _;
 use kuvo_ui::Raised as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -2685,7 +2686,7 @@ impl Composer {
                 .gap(space::S1)
                 .mr(space::S1)
                 .children(header)
-                .child(div().id("quote-list").max_h(px(200.)).overflow_y_scroll().flex().flex_col().gap(space::S1_5).children(chips))
+                .child(div().id("quote-list").max_h(px(200.)).overflow_y_scroll().flex().flex_col().gap(space::S1_5).children(chips).with_scrollbar())
                 .into_any_element(),
         )
     }

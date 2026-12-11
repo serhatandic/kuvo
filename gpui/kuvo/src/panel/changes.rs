@@ -4,6 +4,7 @@
 //! commit takes what's staged, or everything when nothing is, as the box says. The branch it's on
 //! opens Branches in a tab of its own.
 
+use kuvo_ui::WithScrollbar as _;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -680,6 +681,7 @@ impl ChangesView {
                 .when(push, |d| {
                     d.child(div().child(Button::new("push-again", "Push").size(ButtonSize::Small).loading(self.committing).on_click(cx.listener(|this, _, _, cx| this.push(cx)))))
                 })
+                .with_scrollbar()
         });
         let push = self.push;
         let has_files = !files.files.is_empty();

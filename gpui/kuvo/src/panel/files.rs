@@ -3,6 +3,7 @@
 //! Again. Above it, "Filter files…" asks the box for the files whose path has what's typed
 //! (`kuvo/files/find`), best first as it ranks them. A file picked opens in a tab of its own.
 
+use kuvo_ui::WithScrollbar as _;
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
@@ -445,6 +446,7 @@ impl FilesView {
                                 .when(!selected && hover_faint != faint_color, |line| line.group_hover(row_group, hover_faint)),
                         ))
                 }))
+                .with_scrollbar()
                 .into_any_element(),
         }
     }

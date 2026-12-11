@@ -4,6 +4,7 @@
 //! always gets a folder of its own: where it works is changed later, not chosen here.
 //! Everything offered is the box's (`kuvo/bots/templates`, the models offered, Runs on).
 
+use kuvo_ui::WithScrollbar as _;
 use gpui::{
     AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div,
     prelude::FluentBuilder as _, px,
@@ -76,6 +77,7 @@ impl BotsView {
                     .children(self.new_suggestions(templates, cx))
                     .children(self.new_import(cx)),
             )
+            .with_scrollbar_of(&self.new_scroll)
             .into_any_element()
     }
 

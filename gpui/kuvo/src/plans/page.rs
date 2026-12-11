@@ -4,6 +4,7 @@
 //! sandbox, it changes that sandbox's plan instead. Plans, prices, sizes, their words, the licence
 //! and every refusal are the box's.
 
+use kuvo_ui::WithScrollbar as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription,
     Task, Window, div, px,
@@ -545,7 +546,7 @@ impl Render for PlansView {
                         .size_full()
                         .flex()
                         .flex_col()
-                        .child(div().id("plans-scroll").w_full().flex_shrink(1.).min_h_0().overflow_y_scroll().child(div().w_full().flex().justify_center().px(space::S8).pb(space::S5).child(div().w_full().max_w(px(1000.)).child(page))))
+                        .child(div().id("plans-scroll").w_full().flex_shrink(1.).min_h_0().overflow_y_scroll().child(div().w_full().flex().justify_center().px(space::S8).pb(space::S5).child(div().w_full().max_w(px(1000.)).child(page))).with_scrollbar())
                         .children(bar)
                         .children(footer)
                         .into_any_element()
