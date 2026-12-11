@@ -21,6 +21,7 @@ use crate::{
 };
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type HoverHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
 /// How a row is shown without the pointer, for the gallery and tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +49,12 @@ pub struct NavRow {
     shown: Option<RowState>,
     surface: Option<Hsla>,
     on_click: Option<ClickHandler>,
+    on_hover: Option<HoverHandler>,
+    /// A second line under the label (search's words around a match, what a session asks).
+    detail: Option<(SharedString, usize)>,
+    hovered: bool,
+    inert: bool,
+    tight_end: bool,
 }
 
 impl NavRow {
@@ -67,7 +74,44 @@ impl NavRow {
             shown: None,
             surface: None,
             on_click: None,
+            on_hover: None,
+            detail: None,
+            hovered: false,
+            inert: false,
+            tight_end: false,
         }
+    }
+
+    /// A second line under the label, in the detail's colour, up to `lines` lines: the row grows
+    /// to two (or more) lines and its leading mark sits by the first.
+    pub fn detail(mut self, detail: impl Into<SharedString>, lines: usize) -> Self {
+        self.detail = Some((detail.into(), lines.max(1)));
+        self
+    }
+
+    /// Washed as under the pointer while something of the row's is open (its menu, a popover, its
+    /// buttons), and still pressable.
+    pub fn hovered(mut self, hovered: bool) -> Self {
+        self.hovered = hovered;
+        self
+    }
+
+    /// Called as the pointer comes onto the row and leaves it.
+    pub fn on_hover(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_hover = Some(Rc::new(handler));
+        self
+    }
+
+    /// Shown as it is, but nothing opens from it (another computer's session while it's away).
+    pub fn inert(mut self, inert: bool) -> Self {
+        self.inert = inert;
+        self
+    }
+
+    /// Less room after its end, for buttons that bring their own (a row's hover actions).
+    pub fn tight_end(mut self, tight: bool) -> Self {
+        self.tight_end = tight;
+        self
     }
 
     pub fn icon(mut self, icon: IconName) -> Self {
@@ -150,7 +194,7 @@ impl RenderOnce for NavRow {
             Some(base.blend(selected_bg))
         } else if self.shown == Some(RowState::Pressed) {
             Some(base.blend(pressed))
-        } else if self.cursor || self.shown == Some(RowState::Hovered) {
+        } else if self.cursor || self.hovered || self.shown == Some(RowState::Hovered) {
             Some(base.blend(hover))
         } else {
             None
@@ -168,7 +212,8 @@ impl RenderOnce for NavRow {
         };
         let text = on_row(raw_text, text_floor);
         let hover_text = ensure_minimum_contrast(raw_text, base.blend(hover), text_floor);
-        let lift_hover = !self.disabled && !self.selected && !self.cursor && self.shown.is_none() && hover_text != text;
+        let lift_hover = !self.disabled && !self.selected && !self.cursor && !self.hovered && self.shown.is_none() && hover_text != text;
+        let detail_color = on_row(c.text_muted, APCA_MUTED);
         // Selected is told by the row's wash, not a heavier icon: its icon only steps up
         // (`icon_on`), never to the text's near-black.
         let icon_color = on_row(
@@ -192,9 +237,10 @@ impl RenderOnce for NavRow {
             .flex()
             .items_center()
             .gap(space::S2)
-            .h(NAV_ROW_HEIGHT)
+            .when(self.detail.is_none(), |r| r.h(NAV_ROW_HEIGHT))
+            .when(self.detail.is_some(), |r| r.items_start().py(space::S1_5))
             .pl(space::S2 + space::S4 * self.indent as f32)
-            .pr(space::S2)
+            .pr(if self.tight_end { space::S1 } else { space::S2 })
             .rounded(radius::NAV)
             .border_1()
             .border_color(gpui::transparent_black())
@@ -208,6 +254,12 @@ impl RenderOnce for NavRow {
                 row = row.bg(hover);
             }
         }
+        if self.hovered && !self.selected {
+            row = row.bg(hover);
+        }
+        if let Some(handler) = self.on_hover {
+            row = row.on_hover(move |hovered, window, cx| handler(hovered, window, cx));
+        }
         match self.shown {
             Some(RowState::Hovered) => row = row.bg(hover),
             Some(RowState::Pressed) => row = row.bg(pressed),
@@ -220,7 +272,9 @@ impl RenderOnce for NavRow {
                 .when_selected_or(self.selected, selected_bg, hover)
                 .when(!self.selected, |row| row.active(move |s| s.bg(pressed)))
                 .focus_visible(move |s| s.border_color(accent).bg(hover));
-            if let Some(handler) = self.on_click {
+            if self.inert {
+                row = row.cursor_default();
+            } else if let Some(handler) = self.on_click {
                 row = row.on_click(move |event, window, cx| handler(event, window, cx));
             }
         }
@@ -266,10 +320,30 @@ impl RenderOnce for NavRow {
         };
         // Leading things narrower than an icon (status dots) are centred in an icon's width, so
         // every label in a list starts at the same place.
-        let leading = leading.map(|l| div().flex().flex_none().justify_center().min_w(IconSize::Nav.pixels()).child(l));
-        row.children(leading)
-            .child(div().flex_1().min_w_0().truncate().child(self.label))
-            .children(end)
+        let two_lines = self.detail.is_some();
+        let leading = leading.map(|l| {
+            div().flex().flex_none().justify_center().items_center().min_w(IconSize::Nav.pixels()).when(two_lines, |d| d.pt(px(5.))).child(l)
+        });
+        let words = match self.detail {
+            None => div().flex_1().min_w_0().truncate().child(self.label),
+            Some((detail, lines)) => div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(space::S0_5)
+                .child(div().min_w_0().truncate().text_role(TextRole::RowTitle).child(self.label))
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_role(TextRole::RowDetail)
+                        .text_color(detail_color)
+                        .when(lines == 1, |d| d.truncate())
+                        .when(lines > 1, |d| d.line_clamp(lines))
+                        .child(detail),
+                ),
+        };
+        row.children(leading).child(words).children(end)
     }
 }
 
