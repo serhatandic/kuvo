@@ -37,6 +37,8 @@ pub enum Block {
     /// Popovers, dropdowns and dialogs.
     Overlays,
     Rows,
+    /// Column rows and scrolling.
+    Tables,
     SmallPieces,
     /// Loading, couldn't load, and nothing there.
     States,
@@ -58,6 +60,7 @@ impl Block {
         Block::Menus,
         Block::Overlays,
         Block::Rows,
+        Block::Tables,
         Block::SmallPieces,
         Block::States,
         Block::SidebarDrafts,
@@ -77,6 +80,7 @@ impl Block {
             Block::Menus => "Menus and popovers",
             Block::Overlays => "Popovers, dropdowns and dialogs",
             Block::Rows => "Rows and lists",
+            Block::Tables => "Tables",
             Block::SmallPieces => "Small pieces",
             Block::States => "Data states",
             Block::SidebarDrafts => "Sidebar drafts",
@@ -98,6 +102,7 @@ impl Block {
             Block::Menus => "menus",
             Block::Overlays => "overlays",
             Block::Rows => "rows",
+            Block::Tables => "tables",
             Block::SmallPieces => "small-pieces",
             Block::States => "states",
             Block::SidebarDrafts => "sidebar",
@@ -118,6 +123,7 @@ impl Block {
             Block::Menus => IconName::More,
             Block::Overlays => IconName::Sidebar,
             Block::Rows => IconName::Sidebar,
+            Block::Tables => IconName::List,
             Block::SmallPieces => IconName::Sliders,
             Block::States => IconName::Refresh,
             Block::SidebarDrafts => IconName::Sidebar,

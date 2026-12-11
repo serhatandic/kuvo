@@ -27,7 +27,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `NavRow`: a sidebar row (an icon or mark, a label, an end), selected, under the keyboard, with a second line (`detail`) where a search or "Needs you" says more.
 - `SectionHeader`: a sidebar section's header, its actions under the pointer.
 - `ListRow`: a row of a page or a card (its start, title, description, end, toggle, opens).
-- `column_row`, `pressable_column_row`, `column`: a table's row, its first cell taking the room left and fixed-width columns lining up row to row (an account's limits, the Work Queue).
+- `column_row`, `pressable_column_row`, `column`: a table's row, its first cell taking the room left and fixed-width columns lining up row to row (an account's limits, the Work Queue); `column_row_of`/`pressable_column_row_of` with `ColumnRowHeight::Tall` for a row that leads a group with a mark or a meter (Insights). Shown on the gallery's Tables page.
 - `TextRow`: words in a row that never spill out of it (truncated or wrapped).
 - `card_piece`, `card_hairline`, `CardCorners`: a card drawn a row at a time, in a long list.
 - `PickerItem`, `PickerList`: choices in a popover, searched and walked by the keyboard (and a mention list).
@@ -69,7 +69,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 ## Scrolling
 
-- `Scrollbar`: the thumb along the edge of anything that scrolls (lists, the conversation, panels, dialogs, and code, output and diffs sideways); it reads the same `ScrollHandle`, `ListState` or `UniformListScrollHandle` the scroller tracks. `Scrollbar::on` wraps a scroller with one.
+- `Scrollbar`: the thumb along the edge of anything that scrolls (lists, the conversation, panels, dialogs, and code, output and diffs sideways); it reads the same `ScrollHandle`, `ListState` or `UniformListScrollHandle` the scroller tracks. `Scrollbar::on` wraps a scroller with one. `WithScrollbar` (`.with_scrollbar()`, `.with_sideways_scrollbar()`, and the `_of(handle)` forms for a scroller that already tracks a handle) gives any `overflow_*_scroll` div its scrollbar in place, as a `ScrollArea` that keeps its position. Every scroll area has one.
 - `ScrollFade`: a fade over an edge that's cut short.
 
 ## States

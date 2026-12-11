@@ -12,6 +12,7 @@ mod rows;
 mod selection;
 mod small;
 mod states;
+mod tables;
 mod text_field;
 mod theme;
 
@@ -54,6 +55,7 @@ pub(crate) fn shot_height(block: Block) -> f32 {
         Block::Menus => 1180.,
         Block::Overlays => 3300.,
         Block::Rows => 1560.,
+        Block::Tables => 1010.,
         Block::SmallPieces => 2480.,
         Block::States => 6100.,
         Block::SidebarDrafts => 1000.,
@@ -79,6 +81,7 @@ pub(crate) fn render(
         Block::Menus => menus::page(&demos.menus, window, cx),
         Block::Overlays => overlays::page(window, cx),
         Block::Rows => rows::page(window, cx),
+        Block::Tables => tables::page(window, cx),
         Block::SmallPieces => small::page(&demos.settings, window, cx),
         Block::States => states::page(window, cx),
         Block::SidebarDrafts => demos.drafts.clone().into_any_element(),
