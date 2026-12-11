@@ -324,6 +324,8 @@ pub struct Meter {
     pub share: f32,
     pub level: Level,
     pub resets_at: Option<f64>,
+    /// When it starts over, in the box's words (drawn instead of `resets_at`).
+    pub resets: Option<String>,
 }
 
 /// A row's control, on its right.
@@ -345,6 +347,9 @@ pub enum Control {
     /// `provider/model`): what's shown, the model now, what leaving it unset means, and where it's
     /// set.
     Model { shown: String, current: Option<kuvo_box::typed::ModelRef>, unset: String, path: &'static [&'static str], was: Option<String>, levels: Option<Levels> },
+    /// A choice among models the box describes (`settings.tabs`), from the model picker: what's
+    /// shown (the box's words), its choices, the one chosen, and where a pick goes.
+    ModelChoice { shown: String, choices: Vec<kuvo_box::settings_pages::Choice>, chosen: String, at: At },
     /// Buttons, in order.
     Buttons(Vec<Push>),
     /// A field (kept by the view under the row's key), saved as Return is pressed or it's left
@@ -561,7 +566,7 @@ impl Row {
                 choices.iter_mut().for_each(|choice| off(&mut choice.3));
                 Control::Menu { shown, choices }
             }
-            Control::Model { shown, .. } => Control::Text(shown),
+            Control::Model { shown, .. } | Control::ModelChoice { shown, .. } => Control::Text(shown),
             Control::Buttons(mut buttons) => {
                 pushes(&mut buttons);
                 Control::Buttons(buttons)
@@ -610,7 +615,7 @@ impl Row {
         let control = match &self.control {
             Control::Switch { act, .. } => on(act),
             Control::Menu { choices, .. } => choices.iter().any(|choice| on(&choice.3)),
-            Control::Model { .. } => true,
+            Control::Model { .. } | Control::ModelChoice { .. } => true,
             Control::Buttons(buttons) => any(buttons),
             Control::Field { save, .. } => save.changes_computer(),
             Control::Segments(choices) => choices.iter().any(|choice| on(&choice.1)),

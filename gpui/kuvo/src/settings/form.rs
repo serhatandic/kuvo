@@ -184,7 +184,7 @@ const PRIVATE_KEY: &str = "private_key";
 
 impl EventEmitter<FormEvent> for FormSheet {}
 
-fn choice_catalog(choices: &[Choice], chosen: &str) -> crate::model_picker::Catalog {
+pub(super) fn choice_catalog(choices: &[Choice], chosen: &str) -> crate::model_picker::Catalog {
     let offered = kuvo_box::models::Offered {
         models: choices.iter().filter_map(|choice| {
             let model = choice.model.as_ref()?;

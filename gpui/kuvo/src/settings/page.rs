@@ -11,7 +11,7 @@ use gpui::{
 };
 use kuvo_box::areas::Level;
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, IconSize, StyledType, TextRole, TypeSize,
+    ActiveTheme, CouldntLoad, Icon, IconName, IconSize, StyledType, TextRole, TypeSize,
     button::{Button, ButtonSize},
     menu::{Menu, MenuEntry, PopoverMenu},
     group::{Empty, ListHeader},
@@ -148,6 +148,12 @@ impl SettingsView {
                 .child(Empty::new(key, title).icon(icon).then(words).whole())
                 .into_any_element(),
             Item::Unreached(line) => crate::stale::unreached("settings-unreached", &line, self.fresh_retrying(), cx.listener(|this, _, _, cx| this.try_again(cx)), cx),
+            Item::Unanswered { title, words } => div()
+                .h(px(560.))
+                .flex()
+                .items_center()
+                .child(CouldntLoad::new("settings-tab-unanswered", title).selector("settings-tab-unanswered").icon(IconName::Computer).then(words).on_retry(cx.listener(|this, _, _, cx| this.try_again_tab(cx))).whole())
+                .into_any_element(),
             Item::End => div().h(space::S10).into_any_element(),
         };
         div().w_full().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(body)).into_any_element()
@@ -599,6 +605,42 @@ impl SettingsView {
                     cx,
                 )
             }
+            // A model the box describes: the model picker over its choices (one that isn't a
+            // model, the box's "automatic", ahead of them); a pick goes as the row's change.
+            Control::ModelChoice { shown, choices, chosen, at } => {
+                let this = cx.entity().downgrade();
+                crate::model_picker::setting_button(
+                    key,
+                    shown,
+                    move |window, cx| {
+                        let catalog = super::form::choice_catalog(&choices, &chosen);
+                        let current = choices.iter().find(|choice| choice.id == chosen).and_then(|choice| choice.model.clone()).map(|model| kuvo_box::typed::ModelRef { provider_id: model.provider_id, id: model.id, variant: None });
+                        let (this, choices, chosen, at) = (this.clone(), choices.clone(), chosen.clone(), at.clone());
+                        cx.new(|cx| {
+                            crate::model_picker::ModelPicker::new(
+                                std::sync::Arc::new(catalog),
+                                None,
+                                current,
+                                None,
+                                std::rc::Rc::new(move |picked: Option<kuvo_box::typed::ModelRef>, _, cx| {
+                                    let pick = choices.iter().find(|choice| match (&choice.model, &picked) {
+                                        (Some(model), Some(picked)) => model.provider_id == picked.provider_id && model.id == picked.id,
+                                        (None, None) => true,
+                                        _ => false,
+                                    });
+                                    if let Some(pick) = pick.filter(|pick| pick.id != chosen) {
+                                        let value = serde_json::json!(pick.id);
+                                        this.update(cx, |this, cx| this.act(Act::Change { at: at.clone(), value, asked: false }, cx)).ok();
+                                    }
+                                }),
+                                window,
+                                cx,
+                            )
+                        })
+                    },
+                    cx,
+                )
+            }
             // (More than fit beside the row's words go on under each other, from its end.)
             Control::Buttons(buttons) => div().flex().flex_wrap().justify_end().gap(space::S2).children(self.buttons(key, buttons, cx)).into_any_element(),
             Control::Field { more, lines, unit, save, browse, picks, busy, .. } => {
@@ -903,7 +945,8 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
             let color = crate::rail::level_color(meter.level, cx);
             let words = crate::rail::level_words_color(meter.level, cx);
             let calm = matches!(meter.level, Level::Calm | Level::Unknown);
-            let resets = meter.resets_at.map(|at| format!("Resets in {}", time::until(at, now)));
+            // (The box's words; an older box's time, in this app's.)
+            let resets = meter.resets.clone().or_else(|| meter.resets_at.map(|at| format!("Resets in {}", time::until(at, now))));
             div()
                 .debug_selector(move || selector)
                 .flex()

@@ -198,6 +198,18 @@ pub struct SettingsView {
     /// They're being asked for now.
     reading_sections: bool,
     pages: HashMap<String, Reading<Page>>,
+    /// Its box answers each tab whole (`settings.tabs`): a tab is drawn only once it's read whole,
+    /// from that answer alone. An older box's sections are read one by one.
+    // COMPAT (2026-12-11): boxes before settings.tabs; keep the per-section reads until they're gone.
+    whole_tabs: bool,
+    /// The tabs read whole from the computer shown, by id: each shown as it was read, never half.
+    tabs_read: std::collections::HashSet<String>,
+    /// The tab open that hasn't been read yet, and how its wait stands.
+    tab_wait: Option<(String, Waiting)>,
+    /// The tab open, followed while it's shown (where the box streams).
+    tab_follow: Option<(String, Follow<Followed<kuvo_box::settings_pages::Tab>>)>,
+    /// Rows whose change was answered, busy until the whole tab is read again.
+    awaiting_tab: Vec<String>,
     /// How what's shown of another computer stands while it isn't answering (#994): when it was
     /// read, the box's quiet line, Try Again.
     fresh: crate::stale::Fresh,
@@ -329,6 +341,8 @@ struct Left {
     section: String,
     sections: Reading<Vec<Section>>,
     pages: HashMap<String, Reading<Page>>,
+    whole_tabs: bool,
+    tabs_read: std::collections::HashSet<String>,
     fresh: crate::stale::Fresh,
     accounts: Reading<Accounts>,
     config: Reading<Config>,
@@ -383,6 +397,20 @@ pub(crate) struct Head {
     pub line: Option<(crate::stale::Line, bool)>,
 }
 
+/// A tab not read yet: one quiet "Reading…" (kuvo_ui's `LoadingLabel`, which shows nothing for
+/// its first moment: most tabs come before it would), then (no answer) Try Again.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Waiting {
+    Reading,
+    /// No answer past [`UNANSWERED`].
+    Unanswered,
+    /// The box answered with a no, in its words.
+    Failed(String),
+}
+
+/// How long a tab waits for its answer before it offers Try Again.
+pub const UNANSWERED: Duration = Duration::from_secs(8);
+
 /// One of the page list's items.
 #[derive(Clone, Debug, PartialEq)]
 enum Item {
@@ -396,6 +424,8 @@ enum Item {
     Aside { key: &'static str, icon: IconName, title: String, words: String },
     /// Nothing read from the computer shown to show here: the box's empty state, with Try Again.
     Unreached(crate::stale::Line),
+    /// A tab its computer didn't answer for (or refused): what, why, and Try Again.
+    Unanswered { title: String, words: String },
     Nothing(String),
     End,
 }
@@ -453,6 +483,11 @@ impl SettingsView {
             sections: Reading::NotYet,
             reading_sections: false,
             pages: HashMap::new(),
+            whole_tabs: false,
+            tabs_read: Default::default(),
+            tab_wait: None,
+            tab_follow: None,
+            awaiting_tab: Vec::new(),
             fresh: Default::default(),
             waiting_since: None,
             pending: Default::default(),
@@ -658,6 +693,7 @@ impl SettingsView {
             if !same {
                 self.client = client;
                 self.follow.clear();
+                self.stop_tab();
                 self.tasks.clear();
                 self.pending.clear();
                 self.waiting_since = None;
@@ -796,6 +832,7 @@ impl SettingsView {
         self.replacing.clear();
         self.tasks.clear();
         self.follow.clear();
+        self.stop_tab();
         self.problem = None;
         self.confirm = None;
         self.rename_account = None;
@@ -817,6 +854,8 @@ impl SettingsView {
             section: self.section.clone(),
             sections: std::mem::replace(&mut self.sections, Reading::NotYet),
             pages: std::mem::take(&mut self.pages),
+            whole_tabs: std::mem::take(&mut self.whole_tabs),
+            tabs_read: std::mem::take(&mut self.tabs_read),
             fresh: std::mem::take(&mut self.fresh),
             accounts: std::mem::replace(&mut self.accounts, Reading::NotYet),
             config: std::mem::replace(&mut self.config, Reading::NotYet),
@@ -836,10 +875,14 @@ impl SettingsView {
         let left = self.left.remove(&key);
         self.sections = Reading::NotYet;
         self.fresh = Default::default();
+        self.whole_tabs = false;
+        self.tabs_read.clear();
         (self.accounts, self.config, self.offered, self.usage) = (Reading::NotYet, Reading::NotYet, Reading::NotYet, Reading::NotYet);
         if let Some(left) = left {
             self.sections = left.sections;
             self.pages = left.pages;
+            self.whole_tabs = left.whole_tabs;
+            self.tabs_read = left.tabs_read;
             self.fresh = left.fresh;
             // (Its line asked for again: one asked as it was left may not have come.)
             self.fresh.ask_again();
@@ -1015,9 +1058,11 @@ impl SettingsView {
         if !self.kept_page() {
             return Vec::new();
         }
-        // (What this app still draws itself stays its own until its page moves to the box.)
-        let own = rows::OWN.iter().map(|listed| Entry::of(listed, Drawn::Own));
-        let drawn: Vec<Entry> = sections.iter().filter(|section| !rows::OWN.iter().any(|own| own.id == section.id) && !layout::off_tabs(&section.id)).map(described).chain(own).collect();
+        // (What this app still draws itself stays its own where the box doesn't describe it: a box
+        // that answers whole tabs describes them all.)
+        let described_here = |id: &str| self.whole_tabs && sections.iter().any(|section| section.id == id);
+        let own = rows::OWN.iter().filter(|listed| !described_here(listed.id)).map(|listed| Entry::of(listed, Drawn::Own));
+        let drawn: Vec<Entry> = sections.iter().filter(|section| (self.whole_tabs || !rows::OWN.iter().any(|own| own.id == section.id)) && !layout::off_tabs(&section.id)).map(described).chain(own).collect();
         layout::TABS
             .iter()
             .filter_map(|tab| {
@@ -1281,6 +1326,13 @@ impl SettingsView {
             (Standing::Reading(words), _) if self.side == Side::Computer && !self.shows_page() => items.push(Item::Note { key: "settings-reading-computers".into(), words: words.clone(), busy: true, warning: false }),
             (Standing::Not { title, words, .. }, _) if self.side == Side::Computer && !self.shows_page() => items.push(Item::Aside { key: "settings-away", icon: IconName::Computer, title: title.clone(), words: words.clone() }),
             (_, Some(_)) if let Some(line) = unreached.clone() => items.push(Item::Unreached(line)),
+            // A tab read whole, not read yet: one quiet line (nothing its first moment); no answer,
+            // Try Again. Never part of it.
+            (_, Some(entry)) if let Some(waiting) = self.tab_waiting(&entry.id) => match waiting {
+                Waiting::Reading => items.push(Item::Note { key: "settings-tab-reading".into(), words: "Reading…".into(), busy: true, warning: false }),
+                Waiting::Unanswered => items.push(Item::Unanswered { title: format!("{name} didn’t answer"), words: format!("Its {} settings couldn’t be read in time.", entry.title) }),
+                Waiting::Failed(why) => items.push(Item::Unanswered { title: format!("{}’s {} couldn’t be read", name, entry.title), words: why }),
+            },
             (_, Some(entry)) => {
                 if self.side == Side::Yours {
                     items.push(Item::Title(entry.title.clone()));
@@ -1565,6 +1617,9 @@ impl SettingsView {
 
     /// The open tab has something read to show.
     fn open_has_data(&self) -> bool {
+        if self.whole_tabs && self.side == Side::Computer && self.only.is_none() {
+            return self.tabs_read.contains(&self.section);
+        }
         let Some(entry) = self.entries(Side::Computer).into_iter().find(|entry| entry.id == self.section) else { return false };
         entry.sections.iter().any(|section| match (section.drawn, section.id.as_str()) {
             (Drawn::Described, id) => matches!(self.pages.get(id), Some(Reading::Ready(_))),
@@ -1659,6 +1714,7 @@ impl SettingsView {
     /// Reads the computer shown again, afresh (a follow under way is started again).
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.follow.clear();
+        self.stop_tab();
         self.tasks.retain(|name, _| !name.starts_with("follow-"));
         self.reading_sections = false;
         if matches!(self.sections, Reading::Ready(_)) {
@@ -1839,11 +1895,20 @@ impl SettingsView {
                 if other {
                     client.connect()?;
                 }
-                client.settings_sections()
+                let sections = client.settings_sections()?;
+                Ok((sections, client.has_settings_tabs().unwrap_or(false)))
             },
-            move |this, read, cx| {
+            move |this, read: kuvo_box::Result<(Vec<Section>, bool)>, cx| {
                 this.reading_sections = false;
                 this.heard(&read, cx);
+                if let Ok((_, whole)) = &read
+                    && this.whole_tabs != *whole
+                {
+                    // (A box that answers whole tabs now, or no longer: what was read goes with how.)
+                    this.whole_tabs = *whole;
+                    this.tabs_read.clear();
+                }
+                let read = read.map(|(sections, _)| sections);
                 this.sections = match (read, &this.sections) {
                     (Ok(sections), _) => Reading::Ready(sections),
                     (Err(_), Reading::Ready(sections)) => Reading::Ready(sections.clone()),
@@ -1901,6 +1966,9 @@ impl SettingsView {
     fn read_shown(&mut self, cx: &mut Context<Self>) {
         self.stop_unshown_follows();
         let open = self.section().to_owned();
+        if self.reads_whole_tabs() {
+            return self.read_tab(open, cx);
+        }
 
         if let Some(entry) = self.entries(self.side).into_iter().find(|entry| entry.id == open) {
             for section in entry.sections {
@@ -1918,6 +1986,12 @@ impl SettingsView {
     /// Don't keep a follow whose section is no longer shown, including after its box relists
     /// the sections on this tab.
     fn stop_unshown_follows(&mut self) {
+        // (A tab followed whole that isn't the one open now, and what waited for it.)
+        if self.tab_follow.as_ref().is_some_and(|(tab, _)| !self.reads_whole_tabs() || *tab != self.section)
+            || self.tab_wait.as_ref().is_some_and(|(tab, _)| !self.reads_whole_tabs() || *tab != self.section)
+        {
+            self.stop_tab();
+        }
         let followed = self.followed();
         let tasks = &mut self.tasks;
         self.follow.retain(|section, _| {
@@ -1971,6 +2045,10 @@ impl SettingsView {
         if std::mem::take(&mut self.accounts_visible) {
             self.stop_account_refresh();
         }
+        // (A tab is followed only while it's on screen.)
+        self.tab_follow = None;
+        self.tasks.remove("tab-follow");
+        self.tasks.remove("tab-again");
     }
 
     fn refreshing_accounts(&self) -> bool {
@@ -2029,6 +2107,203 @@ impl SettingsView {
             _ => Duration::from_secs(30),
         };
         self.read_again("accounts", self.refreshing_accounts(), delay, cx);
+    }
+
+    // MARK: Whole tabs (`settings.tabs`)
+
+    /// The page open is a computer's tab its box answers whole.
+    fn reads_whole_tabs(&self) -> bool {
+        self.whole_tabs && self.side == Side::Computer && self.only.is_none()
+    }
+
+    /// A change to `section` is drawn once its whole tab is read again.
+    fn reads_whole(&self, section: &str) -> bool {
+        self.reads_whole_tabs() && !layout::off_tabs(section)
+    }
+
+    /// How the tab open waits, where it's one read whole that hasn't been read yet.
+    fn tab_waiting(&self, tab: &str) -> Option<Waiting> {
+        if !self.reads_whole_tabs() || self.tabs_read.contains(tab) {
+            return None;
+        }
+        Some(self.tab_wait.as_ref().filter(|(waiting, _)| waiting == tab).map_or(Waiting::Reading, |(_, wait)| wait.clone()))
+    }
+
+    /// Reads the tab open whole: followed while it's shown where the box streams, else asked once
+    /// (and again after the box's `retryAfter` while it's shown).
+    fn read_tab(&mut self, tab: String, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else { return };
+        if !(self.live && client.streams()) {
+            return self.ask_tab(tab, cx);
+        }
+        if self.tab_follow.as_ref().is_some_and(|(followed, _)| *followed == tab) {
+            return;
+        }
+        self.start_waiting(&tab, cx);
+        let follow = client.follow_settings_tab(&tab);
+        let updates = follow.updates().clone();
+        self.tab_follow = Some((tab.clone(), follow));
+        let task = cx.spawn(async move |this, cx| {
+            while let Ok(update) = updates.recv().await {
+                let read = match update {
+                    Followed::Now(answer) => Ok(answer),
+                    Followed::Failed(error) => Err(error),
+                };
+                if this.update(cx, |this, cx| {
+                    this.take_tab(&tab, read, cx);
+                    this.rebuild(cx);
+                }).is_err() {
+                    break;
+                }
+            }
+        });
+        self.tasks.insert("tab-follow".into(), task);
+    }
+
+    /// Asks for the tab whole, once: on a thread of its own, so a computer that's slow to answer
+    /// holds nothing up (the page draws its wait meanwhile).
+    fn ask_tab(&mut self, tab: String, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else { return };
+        self.start_waiting(&tab, cx);
+        let name = format!("tab-{tab}");
+        if self.elsewhere() {
+            self.pending.insert(name.clone());
+            self.watch_slow(cx);
+        }
+        let (sender, answer) = async_channel::bounded(1);
+        let asked = tab.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send_blocking(client.settings_tab(&asked));
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let Ok(read) = answer.recv().await else { return };
+            this.update(cx, |this, cx| {
+                if this.pending.remove(&name) && this.pending.is_empty() {
+                    this.waiting_since = None;
+                    this.fresh.settled();
+                }
+                this.take_tab(&tab, read, cx);
+                this.rebuild(cx);
+            })
+            .ok();
+        });
+        self.tasks.insert("tab-read".into(), task);
+    }
+
+    /// A tab not read yet is asked for: "Reading…" (quiet its first moment), then past
+    /// [`UNANSWERED`], Try Again.
+    fn start_waiting(&mut self, tab: &str, cx: &mut Context<Self>) {
+        if self.tabs_read.contains(tab) || self.tab_wait.as_ref().is_some_and(|(waiting, wait)| waiting == tab && *wait == Waiting::Reading) {
+            return;
+        }
+        self.tab_wait = Some((tab.to_owned(), Waiting::Reading));
+        let tab = tab.to_owned();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(UNANSWERED).await;
+            this.update(cx, |this, cx| {
+                if let Some((waiting, wait)) = &mut this.tab_wait
+                    && *waiting == tab
+                    && *wait == Waiting::Reading
+                    && !this.tabs_read.contains(&tab)
+                {
+                    *wait = Waiting::Unanswered;
+                    this.rebuild(cx);
+                }
+            })
+            .ok();
+        });
+        self.tasks.insert("tab-unanswered".into(), task);
+    }
+
+    /// What reading a tab whole came to: every section it has, drawn at once; or what's said in
+    /// place of it.
+    fn take_tab(&mut self, tab: &str, read: kuvo_box::Result<kuvo_box::settings_pages::Tab>, cx: &mut Context<Self>) {
+        self.heard(&read, cx);
+        // (Rows whose change waited for it are done with, however it came out.)
+        for key in std::mem::take(&mut self.awaiting_tab) {
+            self.done(&key);
+        }
+        match read {
+            Ok(answer) => {
+                self.page_stamp += 1;
+                for page in answer.sections {
+                    self.pages.insert(page.id.clone(), Reading::Ready(page));
+                }
+                self.tabs_read.insert(tab.to_owned());
+                if self.tab_wait.as_ref().is_some_and(|(waiting, _)| waiting == tab) {
+                    self.tab_wait = None;
+                    self.tasks.remove("tab-unanswered");
+                }
+                // Without streaming, read again when the box says, while it's on screen.
+                let following = self.tab_follow.as_ref().is_some_and(|(followed, _)| followed == tab);
+                if let (false, true, Some(after)) = (following, self.live, answer.retry_after) {
+                    let tab = tab.to_owned();
+                    let task = cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_millis(after.max(1000))).await;
+                        this.update(cx, |this, cx| {
+                            if this.accounts_visible && this.reads_whole_tabs() && this.section == tab {
+                                this.ask_tab(tab, cx);
+                            }
+                        })
+                        .ok();
+                    });
+                    self.tasks.insert("tab-again".into(), task);
+                }
+            }
+            // Read before: it stays as it was (another computer's says how old it is).
+            Err(_) if self.tabs_read.contains(tab) => {}
+            // No answer yet: still waiting, Try Again once it's been long enough.
+            Err(error) if unanswered(&error) => {}
+            Err(error) => {
+                if self.tab_wait.as_ref().is_some_and(|(waiting, _)| waiting == tab) {
+                    self.tab_wait = Some((tab.to_owned(), Waiting::Failed(said(&error))));
+                    self.tasks.remove("tab-unanswered");
+                }
+            }
+        }
+    }
+
+    /// Stops reading the tab open (another computer, another tab, or off screen).
+    fn stop_tab(&mut self) {
+        self.tab_follow = None;
+        self.tab_wait = None;
+        for name in ["tab-follow", "tab-read", "tab-again", "tab-unanswered"] {
+            self.tasks.remove(name);
+        }
+        for key in std::mem::take(&mut self.awaiting_tab) {
+            self.done(&key);
+        }
+    }
+
+    /// Try Again, on a tab its computer didn't answer for.
+    pub fn try_again_tab(&mut self, cx: &mut Context<Self>) {
+        if !self.reads_whole_tabs() {
+            return;
+        }
+        let tab = self.section.clone();
+        self.tab_wait = None;
+        self.tab_follow = None;
+        self.tasks.remove("tab-follow");
+        self.read_tab(tab, cx);
+        self.rebuild(cx);
+    }
+
+    /// A change to a row was answered: where its tab is read whole, the row stays busy until the
+    /// whole tab is read again; else it's done.
+    fn done_at(&mut self, key: &str, section: &str) {
+        if self.reads_whole(section) {
+            if !self.awaiting_tab.iter().any(|waiting| waiting == key) {
+                self.awaiting_tab.push(key.to_owned());
+            }
+        } else {
+            self.done(key);
+        }
+    }
+
+    /// What the box says an action on the page `section` is, as read.
+    fn action_said(&self, section: &str, row: &str, action: &str) -> Option<&kuvo_box::settings_pages::Action> {
+        let Some(Reading::Ready(page)) = self.pages.get(section) else { return None };
+        page.row(row)?.find_action(action)
     }
 
     /// Reads a page its box describes. The one open is followed as it changes instead (another
@@ -2090,6 +2365,25 @@ impl SettingsView {
     /// What the box made of a change to a row it describes: the page as it is now; where the row
     /// had changed since it was read, that page with the box's words over it; else its refusal.
     fn take_changed(&mut self, section: &str, row: &str, done: kuvo_box::Result<Changed>, cx: &mut Context<Self>) {
+        // A tab read whole is drawn from its next whole answer alone, never this section's.
+        if self.reads_whole(section) {
+            match done {
+                Ok(Changed::Done(_)) => {
+                    self.replacing.retain(|id| id != row);
+                    let key = described::key(row);
+                    let secret = self.items.iter().any(|item| matches!(item, Item::Row { row, .. } if row.key == key && matches!(row.control, Control::Field { masked: true, .. })));
+                    if secret {
+                        self.fields.remove(&key);
+                    } else if let Some((_, shown, _)) = self.fields.get_mut(&key) {
+                        *shown = None;
+                    }
+                }
+                Ok(Changed::Stale { message, .. }) => self.problem = Some(message),
+                Err(error) => self.problem = Some(said(&error)),
+            }
+            let tab = self.section.clone();
+            return self.ask_tab(tab, cx);
+        }
         match done {
             Ok(Changed::Done(page)) => {
                 self.replacing.retain(|id| id != row);
@@ -2135,7 +2429,7 @@ impl SettingsView {
                         key.clone(),
                         move |client| client.change_setting_confirmed_at(&to.section, &to.row, &to.revision, value, confirmed),
                         move |this, done, cx| {
-                            this.done(&key);
+                            this.done_at(&key, &at.section);
                             this.take_changed(&at.section, &at.row, done, cx);
                         },
                         cx,
@@ -2150,8 +2444,12 @@ impl SettingsView {
                     // What lets something use what's yours from now on: Touch ID, or the
                     // computer's password, first; not it, nothing's sent.
                     let verify = self.verified_action(&at.section, &at.row, &action).map(|title| (title, crate::confirm_you::ConfirmYou::of(cx)));
-                    self.set_busy(&key, "Working…");
-                    let to = at.clone();
+                    // (In the box's words, and from the revision it gives the action, where it does.)
+                    let said = self.action_said(&at.section, &at.row, &action);
+                    let words = said.and_then(|said| said.busy_words.clone()).unwrap_or_else(|| "Working…".into());
+                    let was = said.and_then(|said| said.was.clone()).unwrap_or_else(|| at.revision.clone());
+                    self.set_busy(&key, &words);
+                    let to = At { revision: was, ..at.clone() };
                     let flow_before = self.flow_of(&at.section, &at.row);
                     self.run(
                         key.clone(),
@@ -2164,7 +2462,15 @@ impl SettingsView {
                             client.setting_action_at(&to.section, &to.row, &to.revision, &action)
                         },
                         move |this, done, cx| {
-                            this.done(&key);
+                            this.done_at(&key, &at.section);
+                            // What it leads on to, as the box says (an install's sign-in).
+                            if let Ok(Changed::Done(page)) = &done
+                                && let Some(next) = &page.next_action
+                                && let Some((_, action)) = page.action(&next.row, &next.action)
+                                && let Some(account) = &action.account_action
+                            {
+                                this.act(described::account_act(account, &action.title), cx);
+                            }
                             // A flow this started: its page opened here, once (any other client
                             // shows its button).
                             if let Ok(Changed::Done(page)) = &done
@@ -2197,7 +2503,7 @@ impl SettingsView {
                         client.setting_form_at(&to.section, &to.row, &to.revision, &action, &values)
                     },
                     move |this, done, cx| {
-                        this.done(&key);
+                        this.done_at(&key, &at.section);
                         let done = match done {
                             Ok(kuvo_box::settings_pages::Sent::Changed(changed)) => Ok(changed),
                             Ok(kuvo_box::settings_pages::Sent::Refused { message, .. }) => {
@@ -2838,8 +3144,10 @@ impl SettingsView {
     fn open_sign_in_titled(&mut self, side: AccountSide, account: &str, name: &str, title: String, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
         // (Its agent's mark beside the title, as the box gives it for the account's row.)
-        let mark = match &self.accounts {
-            Reading::Ready(accounts) => accounts.find(side, account).and_then(|entry| entry.service.clone()),
+        let mark = match (&self.accounts, self.pages.get("accounts")) {
+            (Reading::Ready(accounts), _) => accounts.find(side, account).and_then(|entry| entry.service.clone()),
+            // (A box that describes Accounts: the mark on the account's row.)
+            (_, Some(Reading::Ready(page))) => page.rows().find(|row| row.value.as_ref().and_then(|value| value.get("id")).and_then(Value::as_str) == Some(account)).and_then(|row| row.mark.clone()),
             _ => None,
         };
         let sheet = cx.new(|cx| SignIn::new(client, self.live, side, account, name, cx).sheet_title(title).mark(mark));
@@ -2848,6 +3156,19 @@ impl SettingsView {
             this.sign_in = None;
             this.sign_in_closed = None;
             let remove = this.added_sign_in.take().filter(|_| !closed.signed_in);
+            if this.reads_whole("accounts") {
+                // (Its whole tab again, the unfinished account it added let go first.)
+                this.run("sign-in-closed", move |client| match remove {
+                    Some(account) => client.remove_unfinished_agent_account(&account),
+                    None => Ok(()),
+                }, |this, done, cx| {
+                    if let Err(error) = &done { this.problem = Some(said(error)); }
+                    let tab = this.section.clone();
+                    this.ask_tab(tab, cx);
+                }, cx);
+                cx.notify();
+                return;
+            }
             this.run("read-accounts", move |client| {
                 if let Some(account) = remove { client.remove_unfinished_agent_account(&account)?; }
                 client.account_rows()

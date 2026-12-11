@@ -49,6 +49,57 @@ pub struct Page {
     pub groups: Vec<Group>,
     #[serde(default, deserialize_with = "crate::accounts::readable")]
     pub notes: Vec<Note>,
+    /// It didn't answer in time inside a whole tab (`settings.tabs`): its heading says so, and it
+    /// has nothing to change.
+    #[serde(default, rename = "timedOut")]
+    pub timed_out: bool,
+    /// What an action that was just done leads on to (an install's sign-in), by row and action.
+    #[serde(default, rename = "nextAction")]
+    pub next_action: Option<NextAction>,
+}
+
+/// What an action leads on to, on the page it answered with.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct NextAction {
+    pub row: String,
+    pub action: String,
+}
+
+/// The feature a box has where it answers a computer's Settings tab whole.
+pub const TABS: &str = "settings.tabs";
+
+/// One of a computer's Settings tabs, whole (`kuvo/settings/tabs/:tab`): its sections' pages in
+/// order, and how soon a client without streaming reads it again.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Tab {
+    pub id: String,
+    #[serde(default, deserialize_with = "crate::accounts::readable")]
+    pub sections: Vec<Page>,
+    #[serde(default, rename = "retryAfter")]
+    pub retry_after: Option<u64>,
+}
+
+/// An action that opens this client's own sign-in sheets (Accounts' Sign In, Add Another Account).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AccountAction {
+    /// `signIn` or `addAccount`.
+    pub kind: String,
+    pub account: String,
+    /// `agents` or `engine`.
+    pub side: String,
+    pub name: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default, rename = "sheetTitle")]
+    pub sheet_title: Option<String>,
+}
+
+/// A secret row's buttons, in the box's words.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SecretWords {
+    pub replace: String,
+    pub remove: String,
+    pub cancel: String,
 }
 
 /// A card of rows, with its heading and the words under it.
@@ -173,6 +224,18 @@ pub struct Action {
     /// In a menu: a line drawn above it, setting it apart.
     #[serde(default)]
     pub divider: bool,
+    /// Where it's drawn on its row: `button`, or `menu` (the row's "…").
+    #[serde(default)]
+    pub placement: Option<String>,
+    /// What its row says while it's done.
+    #[serde(default, rename = "busyWords")]
+    pub busy_words: Option<String>,
+    /// The revision it's sent with, where the box gives it (a whole tab's).
+    #[serde(default)]
+    pub was: Option<String>,
+    /// It opens this client's sign-in sheet instead of being sent.
+    #[serde(default, rename = "accountAction")]
+    pub account_action: Option<AccountAction>,
 }
 
 /// A bot as a row or a choice draws it: its id, and how it looks (its face).
@@ -571,6 +634,14 @@ pub struct Window {
     /// When it starts over (ms since 1970).
     #[serde(default)]
     pub resets: Option<f64>,
+    /// How much is used, in the box's words ("40% used").
+    #[serde(default)]
+    pub words: Option<String>,
+    #[serde(default)]
+    pub level: Option<crate::areas::Level>,
+    /// When it starts over, in the box's words.
+    #[serde(default, rename = "resetWords")]
+    pub reset_words: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -733,6 +804,18 @@ pub struct Row {
     /// A list's: what it offers while it has nothing, under its `empty` words.
     #[serde(default, rename = "emptyActions", deserialize_with = "crate::accounts::readable")]
     pub empty_actions: Vec<Action>,
+    /// The service it's for, by the box's id: its mark drawn before its title (an account's).
+    #[serde(default)]
+    pub mark: Option<String>,
+    /// A program's version, or that it's being checked: a slot of its own beside the row, never
+    /// part of its line.
+    #[serde(default, rename = "versionWords")]
+    pub version_words: Option<String>,
+    /// What a choice shows, in the box's words (a model with its thinking).
+    #[serde(default, rename = "words")]
+    pub shown: Option<String>,
+    #[serde(default, rename = "secretWords")]
+    pub secret_words: Option<SecretWords>,
 }
 
 impl Row {
@@ -888,6 +971,22 @@ impl BoxClient {
             .and_then(|action| action.form.as_ref())
             .and_then(|form| form.fields.iter().find(|each| each.id == field))
             .map(|field| field.choices.clone()))
+    }
+
+    /// Whether this box answers a computer's Settings tabs whole (else its sections are read one by
+    /// one, as an older box's are).
+    pub fn has_settings_tabs(&self) -> Result<bool> {
+        self.has_feature(TABS)
+    }
+
+    /// A computer's Settings tab, whole: each of its sections' pages, read together by the box.
+    pub fn settings_tab(&self, tab: &str) -> Result<Tab> {
+        self.get(&format!("kuvo/settings/tabs/{}", segment(tab)))
+    }
+
+    /// Follows a computer's Settings tab: whole as it is now, then whole again as it changes.
+    pub fn follow_settings_tab(&self, tab: &str) -> Follow<Followed<Tab>> {
+        follow_lines(self, format!("kuvo/settings/tabs/{}/events", segment(tab)))
     }
 
     /// Follows a section's page: as it is now, and again as it changes.
