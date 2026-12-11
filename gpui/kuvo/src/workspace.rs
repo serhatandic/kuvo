@@ -319,9 +319,6 @@ pub struct Workspace {
     /// The conversation open in Sessions as last told read on its computer, and up to which
     /// turn end (`tell_read`).
     read_told: Option<(Option<String>, String, f64)>,
-    /// Read receipts from older computers, until their inventories catch up. The computer's
-    /// reply, not an optimistic UI change, covers exactly the unread turn we asked it to read.
-    read_confirmed: HashMap<(Option<String>, String), f64>,
     lists: Lists,
     open: Open,
     landing: Entity<Composer>,
@@ -691,7 +688,6 @@ impl Workspace {
             box_state: BoxState::Connecting,
             listing: Listing::new(),
             read_told: None,
-            read_confirmed: HashMap::new(),
             lists: Lists::Loading,
             open: Open::Landing,
             landing,
@@ -1239,8 +1235,7 @@ impl Workspace {
     /// What the box's session lists say, shown.
     pub fn take_list(&mut self, update: ListUpdate, cx: &mut Context<Self>) {
         match update {
-            ListUpdate::Listing(mut listing) => {
-                self.read_confirmed.retain(|(computer, session), unread| listing.confirm_read(session, computer.as_deref(), *unread));
+            ListUpdate::Listing(listing) => {
                 // (The box updated meanwhile, its server new: what it is now, read again.)
                 // (Not before the first read is back: that one's still on its way.)
                 if self.gate_seen != kuvo_box::gate::Gate::Unknown && self.client.gate() != self.gate_seen && self.client.gate() != kuvo_box::gate::Gate::Unknown {
@@ -2196,23 +2191,17 @@ impl Workspace {
         }
         let Some(unread) = self.listing.facts(session).and_then(|facts| facts.unread) else { return };
         let computer = self.listing.computer_of(session).map(|on| on.id.clone());
-        let told = (computer.clone(), session.clone(), unread);
+        let told = (computer, session.clone(), unread);
         if self.read_told.as_ref() == Some(&told) {
             return;
         }
         let Some(client) = self.client_for(session) else { return };
         self.read_told = Some(told.clone());
         let id = told.1.clone();
-        let read = move || {
-            client.read_session(&id)?;
-            Ok::<bool, kuvo_box::Error>(!client.advertises(kuvo_box::session_actions::READ_ALL))
-        };
-        let done = move |this: &mut Self, answer: kuvo_box::Result<bool>, cx: &mut Context<Self>| {
-            match answer {
-                Ok(true) => this.confirm_read(computer, told.1, told.2, cx),
-                Ok(false) => {}
-                Err(_) if this.read_told.as_ref() == Some(&told) => this.read_told = None,
-                Err(_) => {}
+        let read = move || client.read_session(&id);
+        let done = move |this: &mut Self, answer: kuvo_box::Result<bool>, _: &mut Context<Self>| {
+            if answer.is_err() && this.read_told.as_ref() == Some(&told) {
+                this.read_told = None;
             }
         };
         if !self.live {
@@ -2225,15 +2214,6 @@ impl Workspace {
             this.update(cx, |this, cx| done(this, answer, cx)).ok();
         })
         .detach();
-    }
-
-    /// Draw a confirmed read from an older computer. Keep the receipt only while its latest
-    /// inventory still shows the exact same unread turn; later turns still show their own marks.
-    pub(crate) fn confirm_read(&mut self, computer: Option<String>, session: String, unread: f64, cx: &mut Context<Self>) {
-        if self.listing.confirm_read(&session, computer.as_deref(), unread) {
-            self.read_confirmed.insert((computer, session), unread);
-            cx.notify();
-        }
     }
 
     /// Keeps where `session`'s conversation is read up to as it's scrolled: once it's moved on a

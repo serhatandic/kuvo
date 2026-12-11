@@ -3789,9 +3789,6 @@ impl StandIn {
         // Mark All as Read (`sessions.read`): every conversation here read, or one project's
         // (`?project=`, `sessions.read.project`); asks still wait.
         if (method, route) == ("POST", "kuvo/sessions/read") {
-            if state.lacks.iter().any(|name| name == "sessions.read") {
-                return answer(405, json!({}));
-            }
             if let Some(refusal) = &state.reads_refused {
                 return Ok(refusal.clone());
             }

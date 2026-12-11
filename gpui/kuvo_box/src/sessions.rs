@@ -518,20 +518,6 @@ impl Listing {
         self.sessions.get(id).or_else(|| self.former.get(id))
     }
 
-    /// Apply an older computer's successful read response to the matching unread turn in its list.
-    /// A later turn, a moved session and a missing row are not covered by this confirmation.
-    pub fn confirm_read(&mut self, session: &str, computer: Option<&str>, unread: f64) -> bool {
-        let Some(facts) = self.sessions.get_mut(session) else { return false };
-        if facts.on.as_ref().map(|on| on.id.as_str()) != computer || facts.unread != Some(unread) {
-            return false;
-        }
-        facts.unread = None;
-        if let Some(targets) = &mut self.unread_sessions {
-            targets.retain(|target| target.session != session || target.unread != unread);
-        }
-        true
-    }
-
     /// Which unread marks belong in Sessions, ordered by the box. Older boxes omit it.
     pub fn unread_sessions(&self) -> Option<&[UnreadTarget]> {
         self.unread_sessions.as_deref()
