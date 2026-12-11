@@ -609,10 +609,10 @@ fn antigravity_window(id: &str, name: &str, minutes: u32, used: f64, at: u64) ->
 }
 
 /// #5770: Antigravity is read from agy's own local server, which runs only while agy works. A
-/// reading it took stays current for its ten minutes, in its level's colour, even once the reader
+/// reading it took stays current for thirty minutes, in its level's colour, even once the reader
 /// finds nothing to read; then it greys, saying why, and never "isn't readable" beside a current one.
 #[tokio::test]
-async fn a_reading_taken_while_antigravity_ran_stays_current_for_its_ten_minutes() {
+async fn a_reading_taken_while_antigravity_ran_stays_current_for_its_thirty_minutes() {
     use kuvo_services::usage::{
         limits::{Account, Provider},
         plan_facts::{Facts, Problem, ProblemReason},
@@ -671,7 +671,7 @@ async fn a_reading_taken_while_antigravity_ran_stays_current_for_its_ten_minutes
             .cloned()
             .unwrap_or_else(|| panic!("no Antigravity row: {answer}"))
     };
-    let current = row(read + 7 * MIN);
+    let current = row(read + 29 * MIN);
     let card = &current["card"];
     assert!(card.get("stale").is_none(), "{card}");
     assert!(card.get("asOf").is_none(), "{card}");
@@ -690,19 +690,19 @@ async fn a_reading_taken_while_antigravity_ran_stays_current_for_its_ten_minutes
         .find(|m| m["window"] == "gemini-weekly")
         .unwrap();
     assert_eq!(gemini["level"], "over");
-    assert_eq!(gemini["freshUntil"], read + 10 * MIN);
+    assert_eq!(gemini["freshUntil"], read + 30 * MIN);
     for ring in current["rings"].as_object().unwrap().values() {
         assert_eq!(ring["state"], "fresh", "{ring}");
     }
     assert!(!current.to_string().contains("isn't readable"));
     // (What an agent's plan_limits tool says: when it was read, and why it isn't read again now.)
-    let words = service.describe_at(Some("UTC"), read + 7 * MIN);
+    let words = service.describe_at(Some("UTC"), read + 29 * MIN);
     assert!(words.contains("Gemini · Weekly: 90% used"), "{words}");
-    assert!(words.contains("as of 7m ago"), "{words}");
+    assert!(words.contains("as of 29m ago"), "{words}");
     assert!(words.contains("  - Antigravity's usage is read only while it runs."), "{words}");
     assert!(!words.contains("Not read just now"), "{words}");
 
-    let old = row(read + 10 * MIN);
+    let old = row(read + 30 * MIN);
     let card = &old["card"];
     assert_eq!(card["stale"], true, "{card}");
     assert_eq!(card["asOf"][0]["at"], read, "{card}");
@@ -755,10 +755,11 @@ async fn a_turns_reading_stays_current_when_the_reader_fails_after_it() {
             after,
         )
         .unwrap();
-    let answer = service.answer(read + 7 * MIN);
+    let answer = service.answer(read + 29 * MIN);
     let row = &answer["data"]["rows"][0];
     assert_eq!(row["usage"]["meters"][0]["state"], "fresh", "{row}");
+    assert_eq!(row["usage"]["meters"][0]["freshUntil"], read + 30 * MIN);
     assert!(row["card"].get("stale").is_none(), "{row}");
-    let answer = service.answer(read + 10 * MIN);
+    let answer = service.answer(read + 30 * MIN);
     assert_eq!(answer["data"]["rows"][0]["usage"]["meters"][0]["state"], "stale");
 }

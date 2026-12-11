@@ -137,9 +137,25 @@ pub fn message(
     stopped: &[String],
     name: &impl Fn(&str) -> String,
 ) -> Value {
+    message_at(message, with_steps, stopped, name, kuvo_store::now_ms())
+}
+
+fn message_at(
+    message: &Message,
+    with_steps: bool,
+    stopped: &[String],
+    name: &impl Fn(&str) -> String,
+    now: i64,
+) -> Value {
     let mut value = json!({"id": message.id, "text":message.text,"kind":message.kind});
     date_field(&mut value, "time", &message.time);
-    kuvo_protocol::display_words::time_fields(&mut value, "time", TimestampUnit::Seconds, kuvo_store::now_ms() as f64, Direction::Past);
+    kuvo_protocol::display_words::time_fields(
+        &mut value,
+        "time",
+        TimestampUnit::Seconds,
+        now as f64,
+        Direction::Past,
+    );
     if let Some(author) = &message.author {
         value["author"] = json!(author);
     }
@@ -158,10 +174,16 @@ pub fn message(
     value
 }
 
-fn meeting(meeting: &Meeting) -> Value {
+fn meeting(meeting: &Meeting, now: i64) -> Value {
     let mut value = json!({"topic":meeting.topic});
     date_field(&mut value, "next", &meeting.next);
-    kuvo_protocol::display_words::time_fields(&mut value, "next", TimestampUnit::Seconds, kuvo_store::now_ms() as f64, Direction::Future);
+    kuvo_protocol::display_words::time_fields(
+        &mut value,
+        "next",
+        TimestampUnit::Seconds,
+        now as f64,
+        Direction::Future,
+    );
     if let Some(every) = &meeting.every {
         value["every"] = json!(every);
     }
@@ -194,6 +216,10 @@ fn name_of(members: &[Member], id: &str) -> String {
 }
 
 pub fn listed(kept: &Kept, bots: &[Member], state: &State) -> Option<Value> {
+    listed_at(kept, bots, state, kuvo_store::now_ms())
+}
+
+fn listed_at(kept: &Kept, bots: &[Member], state: &State, now: i64) -> Option<Value> {
     if !kept.record.visible() {
         return None;
     }
@@ -235,15 +261,25 @@ pub fn listed(kept: &Kept, bots: &[Member], state: &State) -> Option<Value> {
         value["restoreReview"] = json!(true);
     }
     if let Some(last) = last {
-        value["last"] = message(last, false, &state.stopped, &|id| name_of(bots, id));
+        value["last"] = message_at(last, false, &state.stopped, &|id| name_of(bots, id), now);
     }
     if let Some(when) = &group.meeting {
-        value["meeting"] = meeting(when);
+        value["meeting"] = meeting(when, now);
     }
     Some(value)
 }
 
 pub fn chat(kept: &Kept, bots: &[Member], state: &State, with_messages: bool) -> Option<Value> {
+    chat_at(kept, bots, state, with_messages, kuvo_store::now_ms())
+}
+
+fn chat_at(
+    kept: &Kept,
+    bots: &[Member],
+    state: &State,
+    with_messages: bool,
+    now: i64,
+) -> Option<Value> {
     if !kept.record.visible() {
         return None;
     }
@@ -254,7 +290,7 @@ pub fn chat(kept: &Kept, bots: &[Member], state: &State, with_messages: bool) ->
         value["messages"] = Value::Array(
             recent
                 .iter()
-                .map(|each| message(each, true, &state.stopped, &|id| name_of(bots, id)))
+                .map(|each| message_at(each, true, &state.stopped, &|id| name_of(bots, id), now))
                 .collect(),
         );
     }
@@ -283,9 +319,13 @@ mod tests {
 
     #[test]
     fn a_chat_as_clients_read_it() {
+        let now = "2026-10-22T08:05:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_millisecond();
         let group = serde_json::from_value(json!({"id":"grp_a","name":"Chat","members":[], "seats":{},"heard":{},
             "created":"2026-10-22T08:00:00Z","viewed":"2026-10-22T08:00:00Z","purpose":null,
-            "meeting":{"next":"2030-10-23T06:00:00Z","every":null,"topic":"Plan","at":null,"weekday":null}})).unwrap();
+            "meeting":{"next":"2026-10-22T10:05:00Z","every":null,"topic":"Plan","at":null,"weekday":null}})).unwrap();
         let messages = serde_json::from_value(json!([
             {"id":"gm_a","text":"Hello","time":"2026-10-22T08:00:00Z","kind":"message","named":"private context","author":null},
             {"id":"gm_b","text":"Hi","time":"2026-10-22T08:01:00Z","kind":"message","author":"bot_a","steps":[{"id":"step"}],
@@ -299,12 +339,18 @@ mod tests {
             stopped: vec!["bot_a".into()],
             ..State::default()
         };
-        let listed = listed(&kept, &[], &state).unwrap();
+        let listed = listed_at(&kept, &[], &state, now).unwrap();
         assert_eq!(listed["last"]["id"], "gm_b");
+        assert_eq!(
+            listed["last"]["time"],
+            seconds("2026-10-22T08:01:00Z").unwrap()
+        );
+        assert_eq!(listed["last"]["timeWords"], "4m ago");
+        assert_eq!(listed["last"]["timeShort"], "4m");
         assert_eq!(listed["unread"], true);
         assert_eq!(
             listed["meeting"],
-            json!({"next":seconds("2030-10-23T06:00:00Z"),"topic":"Plan"})
+            json!({"next":seconds("2026-10-22T10:05:00Z"),"topic":"Plan","nextWords":"in 2h","nextShort":"2h"})
         );
         assert!(listed.get("purpose").is_none());
         assert!(listed["last"].get("steps").is_none());
@@ -313,20 +359,26 @@ mod tests {
             listed["last"]["tasks"][0]["title"],
             "Waiting: A bot’s conversation is stopped"
         );
-        let shown = chat(&kept, &[], &state, true).unwrap();
+        let shown = chat_at(&kept, &[], &state, true, now).unwrap();
         assert_eq!(shown["messages"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            shown["messages"][0]["time"],
+            seconds("2026-10-22T08:00:00Z").unwrap()
+        );
+        assert_eq!(shown["messages"][0]["timeWords"], "5m ago");
+        assert_eq!(shown["messages"][0]["timeShort"], "5m");
         assert!(shown["messages"][0].get("named").is_none());
         assert!(shown["messages"][0].get("author").is_none());
         assert_eq!(shown["messages"][1]["steps"][0]["id"], "step");
         assert!(
-            chat(&kept, &[], &state, false)
+            chat_at(&kept, &[], &state, false, now)
                 .unwrap()
                 .get("messages")
                 .is_none()
         );
         kept.record.status = Status::Held;
-        assert!(chat(&kept, &[], &state, true).is_none());
+        assert!(chat_at(&kept, &[], &state, true, now).is_none());
         kept.record.restore_review = true;
-        assert_eq!(chat(&kept, &[], &state, true).unwrap()["paused"], true);
+        assert_eq!(chat_at(&kept, &[], &state, true, now).unwrap()["paused"], true);
     }
 }

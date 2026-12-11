@@ -465,6 +465,8 @@ async fn an_exit_watch_waits_for_the_exact_child_without_reaping_it() {
         .unwrap()
         .unwrap()
         .unwrap();
+    bounded(|| child.has_exited().unwrap(), "the child has not exited yet");
+    assert_eq!(identity.state(), ProcessState::Stale, "an exited, unreaped child is no longer live");
     assert!(child.wait().unwrap().success());
     let stale = identity.watch_exit().unwrap();
     tokio::time::timeout(LIMIT, stale)
@@ -472,6 +474,21 @@ async fn an_exit_watch_waits_for_the_exact_child_without_reaping_it() {
         .unwrap()
         .unwrap()
         .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn an_exited_process_is_stale_even_before_its_parent_reaps_it() {
+    let mut child = child_spec("environment").spawn().unwrap();
+    let _ = read_field(&mut child, "RESULT=");
+    let identity = child.identity().clone();
+    child.stdin.as_mut().unwrap().write_all(b"q").unwrap();
+    bounded(|| child.has_exited().unwrap(), "child did not exit");
+    // The child still owns its PID, but all of its descriptors are gone.
+    // An adopter must be able to recognize its exit without reaping it.
+    assert_eq!(identity.state(), ProcessState::Stale);
+    assert_eq!(ProcessIdentity::read(identity.pid).unwrap(), None);
+    assert!(child.wait().unwrap().success());
 }
 
 #[cfg(unix)]

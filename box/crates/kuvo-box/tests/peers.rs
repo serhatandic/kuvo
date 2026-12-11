@@ -212,6 +212,20 @@ async fn request(
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 
+/// Health can answer before the Work Queue's saved data has opened. A dependent
+/// read must report its explicit not-ready state until it can return its facts.
+async fn get_after_loading(record: &Value, path: &str, app: bool, not_ready: &str) -> Value {
+    loop {
+        let (status, value) = request(record, "GET", path, None, app).await;
+        if status == 200 {
+            return value;
+        }
+        assert_eq!(status, 503, "{value}");
+        assert_eq!(value["message"], not_ready, "{value}");
+        tokio::task::yield_now().await;
+    }
+}
+
 /// The merged list followed with only the rows changed (`changes=rows`), put together line by
 /// line as an app does, until it's the list as it is whole now (read anew after each line, so
 /// it's never behind the line): a row told wrong, or not told, never comes right, and the
@@ -1033,6 +1047,10 @@ async fn menu_bar_shows_peer_projects_and_bots_and_accepts_older_announcements()
         }}});
         older.sender.mail(host(1), Envelope(mail.as_object().unwrap().clone())).await.unwrap();
         older.sender.mail(host(2), Envelope(mail.as_object().unwrap().clone())).await.unwrap();
+        // The menu includes the Work Queue's waiting count: subscribe once the
+        // box can answer it, rather than expecting a count during startup.
+        get_after_loading(&record, "kuvo/box/at-work", false,
+            "The Work Queue is still starting. Try again in a moment.").await;
         let (status, mut states) = request_start(&record, "GET", "kuvo/box/at-work/events", None, false).await;
         assert_eq!(status, 200);
         loop {
@@ -2595,7 +2613,8 @@ async fn kept_activity_and_notices_keep_their_origin_and_dock_deduplicates_a_bot
             "away":true,"lastSeen":seen,
         }]));
         assert_eq!(first["origins"][1]["telling"], false);
-        let (_, counts) = request(&record, "GET", "kuvo/setup/waiting/counts", None, false).await;
+        let counts = get_after_loading(&record, "kuvo/setup/waiting/counts", false,
+            "The waiting counts aren’t ready yet.").await;
         // A bot's own asking conversation counts under Bots, not Sessions,
         // and is counted only once in the dock.
         assert_eq!((counts["sessions"].as_u64(), counts["bots"].as_u64(), counts["dock"].as_u64()), (Some(0), Some(1), Some(1)));
@@ -4913,8 +4932,8 @@ async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart()
         }
         // While recovery cannot commit, a read shows the queue as its pending copy
         // makes it: the whole item, never a partial queue or a refusal.
-        let (code, shown) = request(&a, "GET", &item, None, true).await;
-        assert_eq!(code, 200, "{shown}");
+        let shown = get_after_loading(&a, &item, true,
+            "The Work Queue is still starting. Try again in a moment.").await;
         assert_eq!((&shown["item"]["title"], &shown["item"]["status"]), (&json!("Before restart"), &json!("todo")), "{shown}");
         // The main answers a request it cannot yet take, not an away computer.
         // A relation edit cannot be staged as an offline draft.
@@ -4979,7 +4998,15 @@ async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart()
             if code == 200 && shown["item"]["status"] == "in-progress" { break; }
             tokio::task::yield_now().await;
         }
-        assert!(!member.join("run/work-queue/copy-transition.json").exists());
+        // A read can already present the journal's complete logical copy; that
+        // is not evidence that the background writer has replayed it to disk.
+        let transition = member.join("run/work-queue/copy-transition.json");
+        let mut recovery = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+        recovery.set_files(vec![transition.clone()]);
+        while transition.exists() {
+            recovery.changed().await;
+        }
+        assert!(!transition.exists());
         let (code, shown) = request(&b, "PATCH", &item,
             Some(json!({"status":"in-review"})), true).await;
         assert_eq!(code, 200, "{shown}");
@@ -5226,6 +5253,19 @@ async fn remove_project_on_another_computer() {
         let endpoint = destinations.lock().await[&host(2).address].clone();
         b_process.kill().await.unwrap();
         endpoint.closed().await;
+        // The real relay tells computers that sent to B that its connection
+        // is gone. This stand-in only reports failed sends; deliver that notice
+        // and wait for A to know B is away before asking it for an offline
+        // removal. A lost receipt during removal is a different state.
+        let (status, mut computers) = request_start(&app, "GET", "kuvo/computers/events", None, true).await;
+        assert_eq!(status, 200);
+        destinations.lock().await[&host(1).address]
+            .send([&[7_u8][..], &host(2).address, &[1]].concat()).unwrap();
+        loop {
+            let state = next_line(&mut computers).await;
+            if state["computers"].as_array().is_some_and(|rows| rows.iter().any(|row|
+                row["key"] == key && row["reach"] == "away")) { break; }
+        }
         for (method, route) in [("GET", "kuvo/projects/remove"), ("DELETE", "kuvo/projects")] {
             let body = (method == "DELETE").then(|| json!({"deleteFolder":later}));
             let (status, words) = request(&app, method, &path(route, &later), body, true).await;
