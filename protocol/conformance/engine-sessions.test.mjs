@@ -759,6 +759,91 @@ test("Stop holds a steer ahead of the queue until Resume", { timeout: 45000 }, a
   assert.equal(here.agents.prompts()[1], "Next.");
 });
 
+for (const action of ["Resume", "Steer", "Send Now"]) {
+  test(`Stop and ${action} drain several held messages in the displayed order, once each`, { timeout: 60000 }, async t => {
+    const session = "ses_stopSeveral";
+    const { here, record } = await busyOnAgents(t, "stop-several-inbox", session);
+    const base = `kuvo/sessions/${session}`;
+    const send = (id, delivery) => request(record, "POST", base + "/send", { id, words: id, delivery }, desktop);
+    for (const [id, delivery] of [["msg_next", "steer"], ["msg_second", "steer"], ["msg_later", "queue"]]) {
+      const sent = await send(id, delivery);
+      assert.equal(sent.status, 200, sent.text);
+    }
+    const stopped = await request(record, "POST", base + "/stop", undefined, desktop);
+    assert.equal(stopped.status, 200, stopped.text);
+    assert.deepEqual(stopped.json.held, ["msg_next", "msg_second"]);
+    await until(async () => (await here.agents.rows(record, session)).some(row =>
+      row.type === "idle" && row.outcome === "interrupted"), "The stopped turn never ended.", 20000);
+    const expected = ["msg_next", "msg_second", "msg_later"];
+    assert.deepEqual((await queueItems(record, session)).map(row => row.id), expected);
+    assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy")]);
+    const route = action === "Resume" ? "/queue/resume" : "/queue/msg_second/" + (action === "Steer" ? "steer" : "now");
+    const resumed = await request(record, "POST", base + route, undefined, desktop);
+    assert.equal(resumed.status, 200, resumed.text);
+    await until(() => here.agents.prompts().length >= 4,
+      () => "Not every message reached the agent: " + JSON.stringify(here.agents.prompts()), 30000);
+    // The explicit selection goes first; all other messages retain their relative order.
+    const delivered = action === "Resume" ? expected : ["msg_second", "msg_next", "msg_later"];
+    assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy"), ...delivered]);
+    await until(async () => (await queueItems(record, session)).length === 0, "The queue did not empty.", 20000);
+    assert.deepEqual(await here.agents.users(record, session), ["msg_keepBusy", ...delivered]);
+  });
+}
+
+test("a restart finishes draining a resumed inbox-only queue in its saved order", { timeout: 60000 }, async t => {
+  const session = "ses_restartHeld";
+  const { here, record, box } = await busyOnAgents(t, "restart-held-inbox", session);
+  const base = `kuvo/sessions/${session}`;
+  const expected = ["msg_next", "msg_second", "msg_later"];
+  for (const id of expected) {
+    const sent = await request(record, "POST", base + "/send", {
+      id, words: id, delivery: id === "msg_later" ? "queue" : "steer",
+    }, desktop);
+    assert.equal(sent.status, 200, sent.text);
+  }
+  const stopped = await request(record, "POST", base + "/stop", undefined, desktop);
+  assert.equal(stopped.status, 200, stopped.text);
+  assert.deepEqual(stopped.json.held, expected.slice(0, 2));
+  await until(async () => (await here.agents.rows(record, session)).some(row =>
+    row.type === "idle" && row.outcome === "interrupted"), "The stopped turn never ended.", 20000);
+  await box.stop();
+  // The resident stopped just after committing Resume, before advancing the first item.
+  const index = path.join(here.home, "run", "queues.json");
+  const saved = readJSON(index);
+  saved[session].paused = false;
+  delete saved[session].userPaused;
+  saved[session].resumed = Date.now();
+  write(index, JSON.stringify(saved));
+  const after = await here.start().ready();
+  await until(() => here.agents.prompts().length >= 4,
+    () => "Not every message reached the agent: " + JSON.stringify(here.agents.prompts()), 30000);
+  assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy"), ...expected]);
+  await until(async () => (await queueItems(after, session)).length === 0, "The queue did not empty.", 20000);
+  assert.deepEqual(await here.agents.users(after, session), ["msg_keepBusy", ...expected]);
+});
+
+test("a queue reordered during a turn drains in the displayed order without a Stop", { timeout: 60000 }, async t => {
+  const session = "ses_reorderRunning";
+  const { here } = await onAgents(t, "reorder-running-inbox", [session], { start: false });
+  here.agents.script("Keep busy", [said("Working"), { until: "busy-done" }, said("Finished naturally")]);
+  const record = await here.start().ready();
+  const base = `kuvo/sessions/${session}`;
+  const send = (id, words, delivery) => request(record, "POST", base + "/send", { id, words, delivery }, desktop);
+  assert.equal((await send("msg_keepBusy", "Keep busy", "steer")).status, 200);
+  await until(() => here.agents.prompts().length === 1, "Its turn never started.", 20000);
+  for (const id of ["msg_a", "msg_b", "msg_c"]) assert.equal((await send(id, id, "queue")).status, 200);
+  const ordered = await request(record, "POST", base + "/queue/reorder", { item: "msg_c", anchor: "msg_a", before: true }, desktop);
+  assert.equal(ordered.status, 200, ordered.text);
+  const expected = ["msg_c", "msg_a", "msg_b"];
+  assert.deepEqual(ordered.json.items.map(item => item.id), expected);
+  here.agents.go("busy-done");
+  await until(() => here.agents.prompts().length >= 4,
+    () => "Not every message reached the agent: " + JSON.stringify(here.agents.prompts()), 30000);
+  assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy"), ...expected]);
+  await until(async () => (await queueItems(record, session)).length === 0, "The queue did not empty.", 20000);
+  assert.deepEqual(await here.agents.users(record, session), ["msg_keepBusy", ...expected]);
+});
+
 test("the global queue line starts with a snapshot and reports holds and resumes", { timeout: 45000 }, async t => {
   const session = "ses_queueLine";
   // (A Hold holds what waits for a conversation at work.)

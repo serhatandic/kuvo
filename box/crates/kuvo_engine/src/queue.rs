@@ -377,12 +377,12 @@ impl QueueStore {
         if before.as_ref() == index.get(session) {
             disk::seal(path).await?;
             if let Some(agents) = self.agents.get() {
-                agents.hold_line(session, result.held.clone(), !result.waiting.is_empty()).await?;
+                agents.hold_line(session, result.held.clone(), result.in_turn()).await?;
             }
             return Ok(result);
         }
         let store = self.clone();
-        let line = |queue: &Queue| (queue.held.clone(), !queue.waiting.is_empty());
+        let line = |queue: &Queue| (queue.held.clone(), queue.in_turn());
         let held_changed = before.as_ref().map(line) != Some(line(&result));
         let old_limit = before.as_ref().and_then(|queue| queue.limit_stop.as_ref());
         let limit_changed = old_limit != result.limit_stop.as_ref()
@@ -399,7 +399,7 @@ impl QueueStore {
         // The agent consults this canonical index on selection. Its old mirror is only a
         // compatibility projection; settle it before reporting success.
         if held_changed && let Some(agents) = self.agents.get() {
-            agents.hold_line(session, result.held.clone(), !result.waiting.is_empty()).await?;
+            agents.hold_line(session, result.held.clone(), result.in_turn()).await?;
         }
         drop(edit_guard);
         Ok(result)
@@ -692,6 +692,12 @@ impl Queue {
         !self.held.is_empty() || !self.waiting.is_empty()
             || self.arriving.values().any(|until| *until > disk::now())
             || !self.inbox_moved.is_empty() || !self.handoffs.is_empty()
+    }
+
+    /// The agent must leave queued messages for this queue to select whenever it
+    /// owns a message or an ordering that the agent's inbox alone cannot see.
+    fn in_turn(&self) -> bool {
+        !self.waiting.is_empty() || !self.held.is_empty() || !self.order.is_empty()
     }
 
     fn shown_in_overview(&self) -> bool {
@@ -2921,7 +2927,7 @@ async fn scan_agents(engine: &Engine) {
         }
         if state.paused
             || state.limit_stop.is_some()
-            || state.waiting.is_empty()
+            || !state.in_turn()
             || !state.inbox_moved.is_empty()
             || !matches!(engine.agent_session(&session).await, Ok(Some(_)))
         {
@@ -2997,7 +3003,7 @@ async fn react(engine: &Engine, session: &str, operation: QueueEvent, at: u64) -
         QueueEvent::Stopped => QueueEvent::Hold(None),
         operation => operation,
     };
-    if matches!(operation, QueueEvent::Prune) && saved.held.is_empty() {
+    if matches!(operation, QueueEvent::Prune) && saved.held.is_empty() && saved.order.is_empty() {
         return Ok(());
     }
     if matches!(operation, QueueEvent::Drain)
@@ -3066,10 +3072,12 @@ async fn react(engine: &Engine, session: &str, operation: QueueEvent, at: u64) -
             engine
                 .queues
                 .put(session, |state| {
-                    state.held.retain(|id| {
+                    let present = |id: &String| {
                         state.waiting.iter().any(|row| row.id == *id)
                             || waiting.iter().any(|row| row.id == *id)
-                    })
+                    };
+                    state.held.retain(present);
+                    state.order.retain(present);
                 })
                 .await?;
         }
