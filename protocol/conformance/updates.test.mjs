@@ -4401,7 +4401,11 @@ test("the Mac installer waits for a live move", async t => {
   const bundle = macInstallerBundle(env.HOME, "run.kuvo.code.wait-fixture");
   const home = path.join(env.HOME, ".kuvo-code");
   const lock = path.join(home, "updates/rehome/lock/pid");
-  const holder = launch(process.execPath, ["-e", "console.log('ready');process.stdin.resume()", "rehome"], env, env.HOME, "pipe");
+  // A released move worker's actual entrypoint and arguments, not just the word
+  // "rehome" somewhere in an unrelated process's command line.
+  const worker = path.join(env.HOME, "kuvo-link.js");
+  write(worker, "console.log('ready');process.stdin.resume()");
+  const holder = launch(process.execPath, [worker, "rehome", home], env, env.HOME, "pipe");
   const ask = verb => macInstallerRequest(fixture, bundle, verb);
   try {
     await once(holder.child.stdout, "data");

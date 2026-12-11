@@ -20,7 +20,6 @@ function fixture(t, binary, mode) {
   const helper = path.join(bundle, "Contents/MacOS/Kuvo Helper");
   const log = path.join(env.HOME, "helpers.log");
   const operations = path.join(env.HOME, "launchctl.log");
-  const pidFile = path.join(env.HOME, "helper.pid");
   const run = path.join(home, "run");
   const record = path.join(run, "helper-handover.json");
   const bundleApp = "run.kuvo.code.fixture";
@@ -62,42 +61,65 @@ echo "$#" >"$HOME/opened"
 "$KUVO_TEST_UNINSTALL_TOOLS/start-helper" </dev/null >/dev/null 2>&1 &
 `, { mode: 0o700 });
 
+  // Use Bash with a native Helper's exact argv (Helper, keep, --home, ...).
+  // A Node shebang instead exposes argv as (node, Helper, keep, ...), which
+  // the production Helper must never mistake for the signed app.
+  write(path.join(home, "keep"), `#!/bin/bash
+renews=0
+[ "$KUVO_FIXTURE_RENEWS" = 1 ] && [ -z "$KUVO_FIXTURE_OLD" ] && renews=1
+echo "$$ $renews" >>"$HOME/helpers.log"
+echo "$$" >"$HOME/helper.pid"
+stopping=0
+child=
+stop() {
+  stopping=1
+  if [ "$KUVO_FIXTURE_MODE" = stop-during ]; then : >"$KUVO_HOME/run/paused"; fi
+  exec 3>&-
+  [ -z "$child" ] || wait "$child"
+  rm -f "$HOME/helper-pipe.$$"
+  exit 0
+}
+trap stop TERM
+trap '[ -z "$child" ] || kill -TERM "$child" 2>/dev/null' USR1
+while [ "$stopping" = 0 ]; do
+  # The child is the real resident, as when the Helper owns its stdin.
+  # A fresh FIFO gives the resident its own pipe for this start.
+  pipe="$HOME/helper-pipe.$$"
+  mkfifo "$pipe"
+  exec 3<>"$pipe"
+  /bin/sh "$KUVO_HOME/bin/kuvo-start" serve --resident <"$pipe" 3>&- >/dev/null 2>&1 &
+  child=$!
+  if [ "$renews" = 1 ]; then value=true; else value=false; fi
+  printf '{"password":"fixture-helper","renews":%s}\n' "$value" >&3
+  # SIGUSR1 interrupts wait before the child necessarily exits.
+  while kill -0 "$child" 2>/dev/null; do wait "$child"; done
+  # The real Helper withdraws its exited resident's address. In particular,
+  # Stop leaves no new resident to replace the old record.
+  record="$KUVO_HOME/run/serve.json"
+  if [ -f "$record" ]; then
+    ${JSON.stringify(process.execPath)} -e '
+      const fs = require("node:fs"), [file, pid] = process.argv.slice(1);
+      try { if (JSON.parse(fs.readFileSync(file, "utf8")).pid === Number(pid)) fs.rmSync(file); } catch {}
+    ' "$record" "$child"
+  fi
+  exec 3>&-
+  rm -f "$pipe"
+  child=
+  sleep 0.1
+done
+`, { mode: 0o700 });
+
   function replace(renews) {
     // Replace the entry instead of changing the bytes of the already running Helper.
     const fresh = bundle + ".new";
     write(path.join(fresh, "Contents/Info.plist"), `<plist><dict>${renews ? "<key>KuvoHelperRenews</key><true/>" : ""}</dict></plist>`);
     write(path.join(fresh, "Contents/_CodeSignature/CodeResources"), renews ? "future" : "original");
-    write(path.join(fresh, "Contents/MacOS/Kuvo Helper"), `#!${process.execPath}
-const fs = require("node:fs");
-const cp = require("node:child_process");
-const renews = ${renews} && !process.env.KUVO_FIXTURE_OLD;
-fs.appendFileSync(${JSON.stringify(log)}, process.pid + " " + Number(renews) + "\\n");
-fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-let serve, stopping = false;
-function start() {
-  if (stopping) return;
-  serve = cp.spawn("/bin/sh", [${JSON.stringify(keeper)}, "serve", "--resident"], { stdio:["pipe","ignore","ignore"] });
-  serve.stdin.on("error", () => {});
-  serve.stdin.write(JSON.stringify({ password:"fixture-helper", renews }) + "\\n");
-  const child = serve;
-  serve.once("exit", () => {
-    const record = ${JSON.stringify(path.join(run, "serve.json"))};
-    try {
-      if (JSON.parse(fs.readFileSync(record, "utf8")).pid === child.pid) fs.rmSync(record);
-    } catch {}
-    setTimeout(start, 100);
-  });
-}
-process.on("SIGUSR1", () => serve.kill("SIGTERM"));
-process.on("SIGTERM", () => {
-  stopping = true;
-  if (process.env.KUVO_FIXTURE_MODE === "stop-during") fs.writeFileSync(${JSON.stringify(path.join(run, "paused"))}, "");
-  if (serve.exitCode !== null || serve.signalCode !== null) return process.exit(0);
-  serve.once("exit", () => process.exit(0));
-  serve.stdin.end();
-});
-start();
-setInterval(() => {}, 60000);
+    write(path.join(fresh, "Contents/MacOS/Kuvo Helper"), `#!/bin/bash
+export KUVO_FIXTURE_RENEWS=${Number(renews)}
+cd "$KUVO_HOME" || exit 1
+[ "$1" = keep ] || exit 1
+shift
+exec -a "$0" /bin/bash keep "$@"
 `, { mode: 0o700 });
     fs.rmSync(bundle, { recursive: true, force: true });
     fs.renameSync(fresh, bundle);
@@ -140,7 +162,10 @@ test("the Mac keeper hands over a disposable Helper only when its release is set
       await until(box.resident, "the original Helper should start Rust", 15000);
       let updater;
       if (mode === "deferred") {
-        updater = launch(process.execPath, ["-e", "process.stdin.resume()", "kuvo-link-updating"], box.env, box.home);
+        const script = path.join(box.home, "kuvo-link.js");
+        write(script, 'console.log("ready"); process.stdin.resume();');
+        updater = launch(process.execPath, [script, "update"], box.env, box.home, "pipe");
+        await new Promise(resolve => updater.child.stdout.once("data", resolve));
         t.after(() => updater.stop());
         write(path.join(box.run, ".updating/pid"), String(updater.child.pid));
       }
