@@ -2609,7 +2609,8 @@ async fn kept_activity_and_notices_keep_their_origin_and_dock_deduplicates_a_bot
             "away":true,"lastSeen":seen,
         }]));
         assert_eq!(first["origins"][1]["telling"], false);
-        let (_, counts) = request(&record, "GET", "kuvo/setup/waiting/counts", None, false).await;
+        let counts = get_after_loading(&record, "kuvo/setup/waiting/counts", false,
+            "The waiting counts aren’t ready yet.").await;
         // A bot's own asking conversation counts under Bots, not Sessions,
         // and is counted only once in the dock.
         assert_eq!((counts["sessions"].as_u64(), counts["bots"].as_u64(), counts["dock"].as_u64()), (Some(0), Some(1), Some(1)));
