@@ -95,6 +95,9 @@ pub struct PeerOutputRow {
 pub struct PeerOutputLatest {
     pub n: u64,
     pub hash: Option<String>,
+    /// None from a computer that didn't send the recorded size of this version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -247,6 +250,7 @@ pub(crate) fn merged_ndjson<R, T, F, Fut>(
     read: F,
     deadline: impl Fn() -> Option<Duration> + Send + 'static,
     source_paths: impl Fn(&mut kuvo_os::watch::FileSet, &Value) + Send + 'static,
+    reword: Option<fn(&mut Value) -> Option<i64>>,
 ) -> RouteReply<R>
 where
     R: JsonStatus<200>,
@@ -257,37 +261,55 @@ where
 {
     let sources = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
     let stream = stream::unfold(
-        (read, deadline, source_paths, sources, local_rx, peer_rx, cancel, None::<String>, true),
-        |(read, deadline, source_paths, mut sources, mut local_rx, mut peer_rx, cancel, mut last, mut first)| async move {
+        (read, deadline, source_paths, sources, local_rx, peer_rx, cancel, None::<Value>, None::<i64>, true),
+        move |(read, deadline, source_paths, mut sources, mut local_rx, mut peer_rx, cancel, mut last, mut words_at, mut first)| async move {
             loop {
                 if cancel.is_cancelled() { return None; }
-                if !first {
+                let only_words = if first {
+                    first = false;
+                    false
+                } else {
                     let due = deadline();
                     tokio::select! {
+                        biased;
                         () = cancel.cancelled() => return None,
-                        _ = async { match due { Some(delay) => timer_fires::sleep(Timer::ArtifactsFollow, delay).await, None => std::future::pending().await } } => {},
-                        _ = sources.changed() => {},
-                        _ = recv_broadcast_opt(&mut local_rx) => {}
-                        _ = watch_opt(&mut peer_rx) => {}
+                        _ = sources.changed() => false,
+                        _ = recv_broadcast_opt(&mut local_rx) => false,
+                        _ = watch_opt(&mut peer_rx) => false,
+                        _ = async { match due { Some(delay) => timer_fires::sleep(Timer::ArtifactsFollow, delay).await, None => std::future::pending().await } } => false,
+                        _ = async {
+                            match words_at {
+                                Some(at) => timer_fires::sleep(Timer::LibraryFollow, Duration::from_millis(at.saturating_sub(kuvo_store::now_ms()).max(1) as u64)).await,
+                                None => std::future::pending().await,
+                            }
+                        } => true,
                     }
+                };
+                let state = if only_words {
+                    // A time label changing doesn't make a file or a peer's search result new.
+                    last.clone()
+                } else {
                     // These are invalidations, not individual rows. A backfill may
                     // have emitted hundreds while the previous snapshot was read;
                     // reread once for the whole pending batch.
                     if let Some(rx) = &mut local_rx {
                         while matches!(rx.try_recv(), Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_))) {}
                     }
-                }
-                first = false;
-                if let Some(state) = read().await {
-                    source_paths(&mut sources, &state);
-                    let line = serde_json::to_string(&state).unwrap_or_default();
-                    if last.as_deref() != Some(line.as_str()) {
-                        last = Some(line);
+                    let state = read().await;
+                    if let Some(state) = &state { source_paths(&mut sources, state); }
+                    state
+                };
+                if let Some(mut state) = state {
+                    words_at = reword.and_then(|word| word(&mut state));
+                    if last.as_ref() != Some(&state) {
+                        last = Some(state.clone());
                         let item = serde_json::from_value(state)
                             .map_err(std::io::Error::other)
                             .and_then(JsonLine::<R, 200>::new);
-                        return Some((item, (read, deadline, source_paths, sources, local_rx, peer_rx, cancel, last, false)));
+                        return Some((item, (read, deadline, source_paths, sources, local_rx, peer_rx, cancel, last, words_at, false)));
                     }
+                } else {
+                    words_at = None;
                 }
             }
         },
@@ -568,6 +590,7 @@ pub fn register(registry: &mut Registry, handle: ArtifactHandle, peers: Option<A
                         sources.set_targets(Vec::new(), vec![(store.attachment_root(), true)]);
                     }
                 },
+                None,
             ))
         }
     });
@@ -631,6 +654,7 @@ fn row_of(s: Summary) -> PeerOutputRow {
         latest: PeerOutputLatest {
             n: s.latest.n,
             hash: s.latest.hash,
+            size: Some(s.latest.size),
             reason: s.latest.reason.map(|r| serde_json::to_value(r).unwrap().as_str().unwrap().to_owned()),
         },
         sessions: s.header.where_.sessions,
@@ -786,10 +810,12 @@ async fn build_setup_outputs(handle: &ArtifactHandle, peers: Option<&dyn Outputs
             let mut computer = json!({ "id": id, "name": name });
             if here { computer["here"] = json!(true); }
             let ord = order_of(row, id, shown.kind);
+            let mut latest = json!(row.latest);
+            kuvo_protocol::display_words::size_fields(&mut latest);
             rows.push((ord.clone(), json!({
                 "id": ord.2, "artifactId": row.id, "path": row.path, "name": row.name,
                 "kind": row.kind, "shelf": shelf_of(row.kind, &row.name), "type": row.mime, "gone": row.gone,
-                "updated": row.updated, "pinned": row.pinned, "latest": row.latest, "computer": computer, "away": false,
+                "updated": row.updated, "pinned": row.pinned, "latest": latest, "computer": computer, "away": false,
             })));
         }
     };
@@ -861,6 +887,7 @@ fn scope_of(query: &BTreeMap<String, String>) -> Result<Scope, Refusal> {
 fn client_version(version: &Version) -> Value {
     let mut val = serde_json::to_value(version).unwrap();
     val["at"] = parse_seconds(&version.at).map_or(Value::Null, Value::from);
+    kuvo_protocol::display_words::size_fields(&mut val);
     val
 }
 

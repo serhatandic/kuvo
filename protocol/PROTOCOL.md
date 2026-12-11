@@ -15,7 +15,10 @@ are in `vectors/`.
 **Principles.**
 - **A box decides, a client draws.** A box answers facts in its own words: labels, confirmations,
   why something can't be done, and the actions a row offers. A client shows them. It works nothing
-  out that another client would need too.
+  out that another client would need too. For worded sizes and relative timestamps, the raw field
+  stays beside its optional Words (and Short for compact times) field. These are display words
+  made at the reading box, never sorted or saved in place of the original. A missing raw fact or
+  a box from before these fields may have no words.
 - **Equal computers.** Each box works with no client and no hub. Lists merge across computers.
   Each row names its computer (`computer: {id, name}`), and a client sends a row's actions to that
   computer's own box.

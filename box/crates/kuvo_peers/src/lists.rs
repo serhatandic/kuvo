@@ -325,6 +325,8 @@ impl LocalList {
             bot_id: None,
             agent: None,
             since: None,
+            since_words: None,
+            since_short: None,
             waiting: None,
         }
     }

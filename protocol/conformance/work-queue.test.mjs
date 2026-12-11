@@ -217,7 +217,7 @@ test("existing item details, history, saved mentions and links reopen together",
     const target = "wqi_abcdefghijklmnopqrst";
     const origin = "wqi_ABCDEFGHIJKLMNOPQRST";
     const retained = "wqi_12345678901234567890";
-    const stamp = { at: 1760000000000, by: { user: true } };
+    const stamp = { at: Date.now() - 3.5 * 3600000, by: { user: true } };
     const mention = { start: 4, end: 6, number: 7, item: target };
     const alias = { setup: "set_abcdefghijklmnopqrstuv", name: "Earlier setup", number: 12 };
     write(path.join(queue, "model.json"), '{"formatVersion":1,"model":2}');
@@ -240,7 +240,7 @@ test("existing item details, history, saved mentions and links reopen together",
     assert.equal(detail.status, 200, detail.text);
     assert.equal(detail.json.item.id, origin);
     assert.deepEqual(detail.json.item.bodyMentions, [mention]);
-    assert.deepEqual(detail.json.item.notes, [{ ...stamp, id: "note-1", number:1, text: "See #7", mentions: [mention] }]);
+    assert.deepEqual(detail.json.item.notes, [{ ...stamp, atWords: "3h ago", atShort: "3h", id: "note-1", number:1, text: "See #7", mentions: [mention] }]);
     // (The Rust box lists an item once: a mention of one that's linked too is left out, #5247.)
     assert.deepEqual(detail.json.item.itemRelations, [
       { id: target, title: "Fix startup", number: 7, kind: "blocks" },

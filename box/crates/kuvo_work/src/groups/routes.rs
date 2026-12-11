@@ -29,6 +29,32 @@ fn id(call: &kuvo_server::RouteCall<()>) -> Result<String, Refusal> {
         .ok_or_else(missing)
 }
 
+fn next_words(value: &Value, list: bool) -> Option<i64> {
+    use kuvo_protocol::display_words::{age, until};
+    let now = kuvo_store::now_ms() as f64;
+    let age_at = |value: &Value| {
+        let age = age(value["time"].as_f64()? * 1000., now)?;
+        if value["timeShort"].as_str() != Some(age.short.as_str()) { Some(now as i64) } else { age.changes_at }
+    };
+    if list {
+        value["groups"].as_array().into_iter().flatten().flat_map(|row| {
+            [age_at(&row["last"]), row["meeting"]["next"].as_f64().and_then(|at| {
+                let due = until(at * 1000., now)?;
+                if row["meeting"]["nextShort"].as_str() != Some(due.short.as_str()) { Some(now as i64) } else { due.changes_at }
+            })]
+        }).flatten().min()
+    } else {
+        value.as_array().into_iter().flatten().filter_map(age_at).min()
+    }
+}
+
+async fn wait_words(at: Option<i64>) {
+    match at {
+        Some(at) => tokio::time::sleep(std::time::Duration::from_millis(at.saturating_sub(kuvo_store::now_ms()).max(1) as u64)).await,
+        None => std::future::pending().await,
+    }
+}
+
 fn line(value: &Value) -> std::io::Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec(value)?;
     bytes.push(b'\n');
@@ -210,6 +236,7 @@ pub fn register(routes: &mut Registry, groups: Groups) {
                     let mut previous=None;
                     loop {
                         let value=here.list().await;
+                        let words=next_words(&value,true);
                         if previous.as_ref()!=Some(&value) {
                             yield line(&value)?.into();
                             previous=Some(value);
@@ -217,6 +244,7 @@ pub fn register(routes: &mut Registry, groups: Groups) {
                         tokio::select! {
                             _=call.cancel.cancelled()=>break,
                             outcome=changed.changed()=>if outcome.is_err(){break},
+                            _=wait_words(words)=>{},
                         }
                     }
                 },
@@ -263,9 +291,10 @@ pub fn register(routes: &mut Registry, groups: Groups) {
                 let mut previous_state=None::<Value>;
                 let mut previous_messages=None::<Value>;
                 let mut prior=None::<std::sync::Arc<super::runner::Snapshot>>;
+                let mut refresh_words=false;
                 loop {
                     let snapshot=changes.borrow_and_update().clone();
-                    let read=prior.as_ref().is_none_or(|old|!std::sync::Arc::ptr_eq(&old.kept,&snapshot.kept)||old.state.stopped!=snapshot.state.stopped);
+                    let read=refresh_words || prior.as_ref().is_none_or(|old|!std::sync::Arc::ptr_eq(&old.kept,&snapshot.kept)||old.state.stopped!=snapshot.state.stopped);
                     let members=if read{here.members()}else{Vec::new()};
                     let Some(mut state)=view::chat(&snapshot.kept,&members,&snapshot.state,read) else{break};
                     let messages=state.as_object_mut().and_then(|state|state.remove("messages"));
@@ -277,11 +306,13 @@ pub fn register(routes: &mut Registry, groups: Groups) {
                         previous_state=Some(state);
                     }
                     prior=Some(snapshot);
-                    tokio::select! {
+                    let words=previous_messages.as_ref().and_then(|value|next_words(value,false));
+                    refresh_words=tokio::select! {
                         _=call.cancel.cancelled()=>break,
-                        outcome=changes.changed()=>if outcome.is_err(){break},
-                        outcome=catalog.changed()=>if outcome.is_err(){break},
-                    }
+                        outcome=changes.changed()=>if outcome.is_err(){break}else{false},
+                        outcome=catalog.changed()=>if outcome.is_err(){break}else{false},
+                        _=wait_words(words)=>true,
+                    };
                 }
             })))
         }

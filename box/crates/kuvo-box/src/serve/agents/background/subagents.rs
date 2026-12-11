@@ -192,13 +192,15 @@ impl Listed {
     pub(super) fn subagents(&self, file: &Path, session: &str) -> io::Result<(panel::Status200, Option<u64>)> {
         let list = self.sessions.catalog();
         let models = Models::read(self.bots.parent().unwrap_or(&self.bots));
-        Ok(listed(
+        let now = super::now();
+        let (panel, due) = listed(
             |id| list.row(id).map(|row| row.record()),
             &models,
             session,
             helpers(file),
-            super::now(),
-        ))
+            now,
+        );
+        Ok(worded(panel, due, now))
     }
 }
 
@@ -246,6 +248,8 @@ fn listed(
         session: id.to_owned(),
         title: row.map_or_else(|| "Subagent".into(), |row| row.facts.title()),
         since: since.into(),
+        since_words: None,
+        since_short: None,
         asking: row.is_some_and(|row| row.facts.asked.is_some() || row.facts.own_ask),
         model: models.shown(row.and_then(|row| row.work.as_ref())),
         provider: row.and_then(Row::provider),
@@ -300,7 +304,11 @@ fn listed(
                     session: id.clone(),
                     title: facts.title(),
                     started: facts.created.into(),
+                    started_words: None,
+                    started_short: None,
                     ended: row.idle().unwrap_or(facts.updated).into(),
+                    ended_words: None,
+                    ended_short: None,
                     state,
                     model: models.shown(row.work.as_ref()),
                     provider: row.provider(),
@@ -331,6 +339,32 @@ fn listed(
     });
     done.truncate(DONE_MOST);
     (panel::Status200 { active, done }, due)
+}
+
+/// Only the client's read needs the wording deadline; at-work decisions do not.
+fn worded(mut panel: panel::Status200, mut due: Option<u64>, now: u64) -> (panel::Status200, Option<u64>) {
+    let mut age = |at: &serde_json::Number| {
+        let said = kuvo_protocol::display_words::age(at.as_f64()?, now as f64)?;
+        due = due.into_iter().chain(said.changes_at.and_then(|at| u64::try_from(at).ok())).min();
+        Some(said)
+    };
+    for row in &mut panel.active {
+        if let Some(said) = age(&row.since) {
+            row.since_words = Some(said.words);
+            row.since_short = Some(said.short);
+        }
+    }
+    for row in &mut panel.done {
+        if let Some(said) = age(&row.started) {
+            row.started_words = Some(said.words);
+            row.started_short = Some(said.short);
+        }
+        if let Some(said) = age(&row.ended) {
+            row.ended_words = Some(said.words);
+            row.ended_short = Some(said.short);
+        }
+    }
+    (panel, due)
 }
 
 #[cfg(test)]

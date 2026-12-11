@@ -320,7 +320,8 @@ async fn a_code_file_shows_its_first_eight_lines_and_its_language() {
                 "lines": ["use std::io;", "", "fn main() {", "    let x = 1;", "    println!(\"{x}\");", "}", "// 7", "// 8"]
             },
             "reference": "main.rs",
-            "size": source.len()
+            "size": source.len(),
+            "sizeWords": format!("{} bytes", source.len())
         })
     );
 }
@@ -405,7 +406,8 @@ async fn a_pdf_says_its_pages() {
             "name": "report.pdf",
             "pages": 3,
             "reference": "report.pdf",
-            "size": pdf(3).len()
+            "size": pdf(3).len(),
+            "sizeWords": kuvo_protocol::display_words::file_size(pdf(3).len() as u64)
         })
     );
 }
@@ -424,7 +426,8 @@ async fn an_archive_has_no_preview() {
             "mime": "application/octet-stream",
             "name": "site.zip",
             "reference": "site.zip",
-            "size": 22
+            "size": 22,
+            "sizeWords": "22 bytes"
         })
     );
     let refused = computer.ask(&preview_address(&file)).await;
@@ -455,10 +458,10 @@ async fn a_name_another_attachment_took_gets_the_next_number() {
 async fn an_older_app_gets_todays_answer_without_preview() {
     let computer = Box::on(Platform::Mac);
     for (name, contents, today) in [
-        ("main.rs", &b"fn main() {}\n"[..], r#"{"exists":true,"kind":"text","mime":"text/plain","name":"main.rs","size":13}"#),
-        ("data.csv", b"a,b\n", r#"{"exists":true,"kind":"text","mime":"text/csv","name":"data.csv","size":4}"#),
-        ("site.zip", b"PK", r#"{"exists":true,"kind":"other","mime":"application/octet-stream","name":"site.zip","size":2}"#),
-        ("photo.png", b"x", r#"{"exists":true,"kind":"picture","mime":"image/png","name":"photo.png","size":1}"#),
+        ("main.rs", &b"fn main() {}\n"[..], r#"{"exists":true,"kind":"text","mime":"text/plain","name":"main.rs","size":13,"sizeWords":"13 bytes"}"#),
+        ("data.csv", b"a,b\n", r#"{"exists":true,"kind":"text","mime":"text/csv","name":"data.csv","size":4,"sizeWords":"4 bytes"}"#),
+        ("site.zip", b"PK", r#"{"exists":true,"kind":"other","mime":"application/octet-stream","name":"site.zip","size":2,"sizeWords":"2 bytes"}"#),
+        ("photo.png", b"x", r#"{"exists":true,"kind":"picture","mime":"image/png","name":"photo.png","size":1,"sizeWords":"1 bytes"}"#),
     ] {
         let file = computer.file(name, contents);
         let answer = computer.info(&file, false, &[]).await;
@@ -597,4 +600,17 @@ async fn on_a_mac_a_pdf_shows_its_first_page() {
     let made = computer.ask(&preview_address(&file)).await;
     assert_eq!((made.status, made.content_type.as_str()), (StatusCode::OK, "image/png"));
     assert_eq!(png_size(&made.bytes), (176, 120));
+}
+
+#[tokio::test]
+async fn a_file_has_the_same_size_words_with_or_without_a_preview() {
+    let computer = Box::on(Platform::Linux);
+    let file = computer.file("notes.txt", vec![b'a'; 1500]);
+    for preview in [false, true] {
+        let answer = computer.info(&file, preview, &[]).await.json();
+        assert_eq!(answer["size"], 1500);
+        assert_eq!(answer["sizeWords"], "1.5 KB");
+    }
+    let missing = computer.info(&computer.folder.path().join("missing"), false, &[]).await.json();
+    assert_eq!(missing.get("sizeWords"), None);
 }

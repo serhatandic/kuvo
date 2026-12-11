@@ -36,6 +36,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             "exists": {"literal": true}, "name": "string", "size": "number",
             "kind": kinds(&["picture", "pdf", "text", "code", "markdown", "sheet", "archive", "other"]),
             "mime": "string",
+            "sizeWords?": "string",
             "kindLabel?": "string",
             "pages?": "number",
             "preview?": {"object": {

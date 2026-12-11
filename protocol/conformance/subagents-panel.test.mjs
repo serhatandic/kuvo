@@ -15,7 +15,10 @@ test("the subagent panel lists active and finished work and follows it as a chil
   t.after(() => claude.close());
   const parent = "ses_main";
   const sonnet = { providerID: "claude-code", id: "claude-sonnet-4-5" };
+  const base = Date.now() - 3.5 * 3600000;
   const session = (id, title, parentID, created, updated, outcome, model, metadata) => {
+    created += base;
+    updated += base;
     // Native saved history for already-finished children, not an engine list.
     claude.seed(id);
     const file = path.join(claude.home, "agents/sessions", id, "session.json");
@@ -66,13 +69,14 @@ test("the subagent panel lists active and finished work and follows it as a chil
   }, "The real background watcher did not list the running child");
   const since = first.json.active.find(row => row.session === active).since;
   assert.ok(since > 0);
+  const oldWords = { startedWords: "3h ago", startedShort: "3h", endedWords: "3h ago", endedShort: "3h" };
   const expected = {
-    active: [{ session: active, title: "Write the migration", since, asking: false, model: "Sonnet", provider: "claude" }],
+    active: [{ session: active, title: "Write the migration", since, sinceWords: "just now", sinceShort: "now", asking: false, model: "Sonnet", provider: "claude" }],
     done: [
-      { session: "ses_nested", title: "Read the failing test", started: 410, ended: 450, state: "finished", model: "Gemini Flash (requested)", provider: "google" },
-      { session: "ses_tests", title: "Run the tests", started: 200, ended: 400, state: "failed" },
-      { session: "ses_explore", title: "Explore the auth code", started: 100, ended: 300, state: "finished", model: "Claude Sonnet 4.5", provider: "claude" },
-      { session: "ses_stopped", title: "Look for flaky tests", started: 150, ended: 250, state: "stopped" },
+      { session: "ses_nested", title: "Read the failing test", started: base + 410, ended: base + 450, ...oldWords, state: "finished", model: "Gemini Flash (requested)", provider: "google" },
+      { session: "ses_tests", title: "Run the tests", started: base + 200, ended: base + 400, ...oldWords, state: "failed" },
+      { session: "ses_explore", title: "Explore the auth code", started: base + 100, ended: base + 300, ...oldWords, state: "finished", model: "Claude Sonnet 4.5", provider: "claude" },
+      { session: "ses_stopped", title: "Look for flaky tests", started: base + 150, ended: base + 250, ...oldWords, state: "stopped" },
     ],
   };
   const reply = await request(record, "GET", route, undefined, headers);
@@ -92,7 +96,7 @@ test("the subagent panel lists active and finished work and follows it as a chil
     const child = claude.saved(active);
     const ended = child.time.idle ?? child.time.updated;
     assert.ok(ended >= final.at(-1).time.created);
-    assert.deepEqual(line.done[0], { session: active, title: "Write the migration", started: child.time.created, ended, state: "finished", model: "Sonnet", provider: "claude" });
+    assert.deepEqual(line.done[0], { session: active, title: "Write the migration", started: child.time.created, startedWords: "just now", startedShort: "now", ended, endedWords: "just now", endedShort: "now", state: "finished", model: "Sonnet", provider: "claude" });
     return;
   }
   assert.fail("The followed panel closed before the child ended");

@@ -787,11 +787,7 @@ const FILTERED_FROM: usize = 8;
 
 /// A size in bytes as people read it: 1.2 KB, 640 bytes.
 fn size_words(bytes: u64) -> String {
-    match bytes {
-        0..1000 => format!("{bytes} bytes"),
-        1000..1_000_000 => format!("{:.1} KB", bytes as f64 / 1000.0).replace(".0 KB", " KB"),
-        _ => format!("{:.1} MB", bytes as f64 / 1_000_000.0).replace(".0 MB", " MB"),
-    }
+    kuvo_protocol::display_words::file_size(bytes)
 }
 /// An item's one quiet line: where it signs in and as whom, what kind of key, a file's name and
 /// size.

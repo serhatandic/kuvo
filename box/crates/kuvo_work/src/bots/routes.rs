@@ -1,5 +1,6 @@
 //! `kuvo/bots` and its events: this box's bots, each with what it's doing now.
 
+use kuvo_protocol::display_words::{Direction, TimestampUnit};
 use kuvo_os::timer_fires::{self, Timer};
 use std::time::Duration;
 
@@ -20,9 +21,50 @@ const SETTLES: Duration = Duration::from_millis(250);
 
 async fn said(bots: &Bots) -> Result<(Value, Option<i64>), Refusal> {
     let bots = bots.clone();
-    tokio::task::spawn_blocking(move || bots.said())
+    tokio::task::spawn_blocking(move || {
+        let (mut value, mut next) = bots.said();
+        let now = kuvo_store::now_ms() as f64;
+        for key in ["bots", "elsewhere"] {
+            for row in value.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+                let due = kuvo_protocol::display_words::time_fields(row, "wakes", TimestampUnit::Seconds, now, Direction::Future);
+                // Paused wake-ups stay paused, and do not need a timer for their badge.
+                if row["paused"] != true {
+                    next = next.into_iter().chain(due).min();
+                }
+                word_wake_chip(row);
+                if key == "elsewhere" {
+                    next = next.into_iter().chain(kuvo_protocol::display_words::time_fields(row, "lastSeen", TimestampUnit::Milliseconds, now, Direction::Past)).min();
+                }
+            }
+        }
+        (value, next)
+    })
         .await
         .map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
+}
+
+/// The chip in a bot's conversation is said by the same reading as its schedule.
+fn word_wake_chip(row: &mut Value) {
+    let due = row["wakesWords"].as_str();
+    let watching = row["watching"].as_u64().is_some_and(|count| count > 0);
+    let scheduled = if due.is_none() && !watching {
+        None
+    } else if row["paused"] == true {
+        Some("Wake-ups paused".to_owned())
+    } else {
+        Some(match due {
+            Some("due now") => "Wake-up due".into(),
+            Some(words) => format!("Wakes {words}"),
+            None => "Watches".into(),
+        })
+    };
+    let chip = if row["now"]["waking"] == true { Some("Waking up…".into()) } else { scheduled.clone() };
+    if let Some(scheduled) = scheduled {
+        row["wakeScheduled"] = scheduled.into();
+    }
+    if let Some(chip) = chip {
+        row["wakeChip"] = chip.into();
+    }
 }
 
 fn refused((status, message): (u16, String)) -> Refusal {
