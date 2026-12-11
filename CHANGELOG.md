@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo now leaves out 6to4 addresses from analytics because shortening them still reveals a full IPv4 address.
 - Disconnect in Accounts now removes the selected OpenCode provider’s older sign-ins and API keys too.
 
 - The usage card for an agent with several plans keeps one height while it's open: each plan is one line, and clicking one shows its details underneath. The card no longer jumps or closes under the pointer.

@@ -145,6 +145,10 @@ test("shortens client addresses for country lookup and never forwards or logs fu
     ["::ffff:93.184.216.34", "93.184.216.0"],
     ["2001:db8:85a3:1234:5678:8a2e:370:7334", "2001:db8:85a3::"],
     ["2606:4700:0:abcd::1", "2606:4700::"],
+    ["2002::1", "0.0.0.0"],
+    ["2002:CB00:712A:0000:0000:0000:0000:0001", "0.0.0.0"],
+    ["2001:0:c000:201::1", "2001:0:c000::"], // Teredo: only half the server address survives.
+    ["64:ff9b::192.0.2.1", "64:ff9b::"], // NAT64: the IPv4 address is in the tail.
     ["10.1.2.3", "0.0.0.0"],
     ["172.16.5.6", "0.0.0.0"],
     ["172.31.255.254", "0.0.0.0"],
@@ -192,6 +196,8 @@ test("shortens client addresses for country lookup and never forwards or logs fu
     const wireCases: { ip: string; want: string; forbidden: string }[] = [
       { ip: "93.184.216.34", want: "93.184.216.0", forbidden: "93.184.216.34" },
       { ip: "2001:db8:85a3:1234:5678:8a2e:370:7334", want: "2001:db8:85a3::", forbidden: "5678:8a2e" },
+      // 6to4 embeds all of 203.0.113.42 in the first 48 bits.
+      { ip: "2002:cb00:712a:1::7", want: "0.0.0.0", forbidden: "cb00:712a" },
       { ip: "::ffff:1.2.3.4", want: "1.2.3.0", forbidden: "1.2.3.4" },
       { ip: "192.168.1.42", want: "0.0.0.0", forbidden: "192.168.1" },
       { ip: "127.0.0.2", want: "0.0.0.0", forbidden: "127.0.0.2" },

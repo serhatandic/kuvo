@@ -82,7 +82,7 @@ function shortenIpv4([a, b, c]: [number, number, number, number]): string {
   return `${a}.${b}.${c}.0`;
 }
 
-/** Shorten a client address to /24 (IPv4) or /48 (IPv6); private, loopback, Tailscale or unreadable addresses get the placeholder. */
+/** Shorten a client address to /24 (IPv4) or /48 (IPv6), or use the placeholder. */
 export function shortenIp(raw: string): string {
   const trimmed = raw.trim();
   const kind = isIP(trimmed);
@@ -101,6 +101,7 @@ export function shortenIp(raw: string): string {
     const g1 = g[1]!;
     const g2 = g[2]!;
     if (
+      g0 === 0x2002 || // A 6to4 /48 contains the entire IPv4 address in the next two groups.
       (g0 === 0 && g1 === 0 && g2 === 0) ||
       (g0 & 0xfe00) === 0xfc00 ||
       (g0 & 0xffc0) === 0xfe80 ||

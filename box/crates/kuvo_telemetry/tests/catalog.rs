@@ -8,26 +8,30 @@ use kuvo_telemetry::{
 };
 use serde_json::json;
 
-const START: &str = "<!-- events:start -->\n";
-const END: &str = "<!-- events:end -->";
-
-fn doc() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../docs/telemetry.md")
+fn section<'a>(text: &'a str, name: &str) -> (&'a str, &'a str, &'a str) {
+    let start = format!("<!-- {name}:start -->\n");
+    let end = format!("<!-- {name}:end -->");
+    let (head, rest) = text.split_at(text.find(&start).expect("start marker") + start.len());
+    let (body, tail) = rest.split_at(rest.find(&end).expect("end marker"));
+    (head, body, tail)
 }
 
 #[test]
 fn the_published_page_lists_exactly_the_events_in_the_code() {
-    let path = doc();
+    let docs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../docs");
+    let path = docs.join("telemetry.md");
     let text = std::fs::read_to_string(&path).expect("docs/telemetry.md");
-    let (head, rest) = text.split_once(START).expect("events start marker");
-    let (listed, tail) = rest.split_once(END).expect("events end marker");
-    let wanted = catalog::render();
-    if listed != wanted {
+    let architecture = std::fs::read_to_string(docs.join("architecture/telemetry.md")).unwrap();
+    let (_, retention, _) = section(&architecture, "retention");
+    let (head, _, rest) = section(&text, "retention");
+    let (middle, _, tail) = section(rest, "events");
+    let wanted = format!("{head}{retention}{middle}{}{tail}", catalog::render());
+    if text != wanted {
         if std::env::var_os("KUVO_TEST_WRITE_TELEMETRY_DOC").is_some() {
-            std::fs::write(&path, format!("{head}{START}{wanted}{END}{tail}")).unwrap();
+            std::fs::write(&path, wanted).unwrap();
             return;
         }
-        panic!("docs/telemetry.md differs from the code's list; rerun with KUVO_TEST_WRITE_TELEMETRY_DOC=1");
+        panic!("docs/telemetry.md has stale events or retention text. Rerun with KUVO_TEST_WRITE_TELEMETRY_DOC=1");
     }
 }
 
