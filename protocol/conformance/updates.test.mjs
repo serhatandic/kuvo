@@ -2261,11 +2261,13 @@ for (const legacy of [true, false]) test(legacy
   assert.equal(spawnSync("tar", ["cf", archive, "-C", source, "box.json", "bin"], { timeout: 90000 }).status, 0);
   const offer = await fixtureReleaseFeed(t, gzipSync(fs.readFileSync(archive), { level: 1 }));
   // The returning computer's own channel initially names nothing newer.
-  let feedAvailable = false, feedChecks = 0;
+  let feedAvailable = false, feedChecks = 0, firstMemberOfferDownloads;
   const empty = createServer((_req, res) => {
     feedChecks++;
-    if (feedAvailable) res.end(offer.signed);
-    else res.writeHead(404).end();
+    if (feedAvailable) {
+      firstMemberOfferDownloads ??= offer.downloaded();
+      res.end(offer.signed);
+    } else res.writeHead(404).end();
   });
   empty.listen(0, "127.0.0.1");
   await once(empty, "listening");
@@ -2319,6 +2321,8 @@ for (const legacy of [true, false]) test(legacy
       write(path.join(member.home, "run/keeper-check-now"), "");
     }
     await until(() => confirmed(member), diagnostics, releaseReturnMs);
+    if (!legacy) assert.equal(firstMemberOfferDownloads, initialDownloads,
+      "the member received its own signed manifest before downloading its pack");
     t.diagnostic(`the returning computer updated in ${Math.round(performance.now() - back)} ms`);
     assert.ok(offer.downloaded() > initialDownloads, "each computer fetched the signed pack itself");
     const serving = readJSON(path.join(member.home, "run/serve.json"));
