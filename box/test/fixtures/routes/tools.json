@@ -553,7 +553,7 @@
       "status": 200,
       "json": {
        "isError": true,
-       "text": "The user set you to 1 session at once at most, and that many are working. Wait for one to finish, or ask the user to raise it (Edit Bot › Work)."
+       "text": "The user set you to 1 session at once at most, and that many are working. Wait for one to finish, or ask the user to raise it."
       }
      }
     }

@@ -683,14 +683,14 @@ impl Owner {
         }
         if forget && rows.iter().any(|row| tree.contains(row)) {
             return Err(conflict(format!(
-                "A session works in the worktree of {}, so it stays. Remove it with the session, or in Settings › Worktrees.",
+                "A session works in the worktree of {}, so it stays. Remove it with the session, or under Projects in this computer’s settings.",
                 tree.branch
             )));
         }
         let gone = !tree.root.exists();
         if !discard && !keep && !gone && dirty(&tree).await != Some(false) {
             return Err(conflict(format!(
-                "The worktree of {} has changes that aren’t committed, so it stays. Commit them, or remove it in Settings › Worktrees, which throws them away.",
+                "The worktree of {} has changes that aren’t committed, so it stays. Commit them, or remove it under Projects in this computer’s settings, which throws them away.",
                 tree.branch
             )));
         }

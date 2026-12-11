@@ -7,12 +7,7 @@ use serde_json::{Map, Value};
 use url::Url;
 
 pub const FROM_PHONE_HEADING: &str = "The user sent this from Kuvo Code on their iPhone.";
-pub const ATTACHED_HEADINGS: [&str; 3] = [
-    "The attached files are on disk here (what's in them is in this message already):",
-    "Open these attached files with your tools if you need them:",
-    "These attached files stayed on the user's Mac (they couldn't be read, or copied to this machine):",
-];
-pub const UNSENT_SUFFIX: &str = " (on the user's Mac: it couldn't be copied to this machine)";
+pub use kuvo_store::message_files::{ATTACHED_HEADINGS, UNSENT_SUFFIX};
 
 pub struct MessageBlock {
     pub start: &'static str,
@@ -82,7 +77,7 @@ fn map_note(text: &str, resolve: &mut impl FnMut(AttachmentReference) -> Option<
         let mut stayed = false;
         lines.iter().map(|&line| {
             if ATTACHED_HEADINGS.contains(&line) {
-                stayed = line == ATTACHED_HEADINGS[2];
+                stayed = ATTACHED_HEADINGS[2..].contains(&line);
                 return line.to_owned();
             }
             let (file, unsent) = match line.strip_suffix(UNSENT_SUFFIX) {
@@ -370,6 +365,12 @@ mod tests {
         let text = format!("{quote}\n\n{block}\n \n{phone}\n \t");
         let relocated = text.replace(&block, &block.replace(from, to));
 
+        for heading in &ATTACHED_HEADINGS[2..] {
+            let note = block.replace(ATTACHED_HEADINGS[1], heading);
+            let files = attachment_note(&note);
+            assert_eq!(files.len(), 1);
+            assert!(files[0].stayed);
+        }
         let stayed = block.replace(from, &format!("{from}{UNSENT_SUFFIX}"));
         let escaped = block.replace("<attached-files>", "<attached-files> ");
         let waiting = json!([

@@ -895,7 +895,7 @@ fn failing(status: u16) -> bool {
 /// is told it.
 fn why_not(name: &str, status: u16, started: Option<&str>) -> String {
     if status == 401 {
-        return format!("The {name} server turned down its sign-in, so its tools aren't available for now. If the user asks for something from it, tell them to sign in to it again in Kuvo Code (Marketplace › Apps, or its key in Settings › MCP Servers), and carry on with the rest");
+        return format!("The {name} server turned down its sign-in, so its tools aren't available for now. If the user asks for something from it, tell them to sign in to it again in Marketplace › Integrations, and carry on with the rest");
     }
     if status == 403 {
         return format!("The {name} server turned this down (HTTP 403): its sign-in or key may not be allowed to do it");

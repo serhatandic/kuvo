@@ -222,7 +222,7 @@ impl Bots {
             return no(
                 400,
                 &format!(
-                    "This Mac makes only bots that live on it. To make one on “{}”, pick it in Runs on.",
+                    "This computer makes only bots that live on it. To make one on “{}”, pick it in Runs on.",
                     plain_name_of(given.get("machine"))
                 ),
             );
