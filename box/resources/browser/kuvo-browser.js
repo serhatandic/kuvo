@@ -1504,7 +1504,7 @@ async function host() {
         const file = finishDownload(message.params.guid, name);
         if (file) broadcast({ method: "Kuvo.downloaded", params: { name: path.basename(file), path: file, size: message.params.totalBytes, session } });
         else broadcast({ method: "Kuvo.downloadFailed", params: { name, session } });
-        // Kept in the record of what agents made, as that conversation's (none running: not kept).
+        // Kept in the record of outputs, as that conversation's (none running: not kept).
         if (file && session) engine("POST", "api/kuvo/artifacts/noted", { path: file, session, via: "download" }, "bridge").catch(() => {});
       } else if (name) {
         broadcast({ method: "Kuvo.downloadFailed", params: { name, session } });

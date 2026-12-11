@@ -1,5 +1,5 @@
 {
-  "about": "What a box's agents made (kuvo/artifacts): its record, kept by Box services, which receive the client's route and query.",
+  "about": "Outputs, what a box's agents write or change (kuvo/artifacts): its record, kept by Box services, which receive the client's route and query.",
   "scenarios": [
     {
       "name": "a list says whose, and an artifact the record doesn't have isn't there",
