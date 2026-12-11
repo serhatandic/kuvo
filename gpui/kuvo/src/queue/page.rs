@@ -9,7 +9,7 @@ use gpui::{
     div, list, point, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::work_queue::{Item, ItemChange};
-use kuvo_ui::{
+use kuvo_ui::{ColumnAlign, column as cell, 
     ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
     button::{Button, ButtonSize},
     menu::{Menu, MenuEntry, PopoverMenu, Tooltip},
@@ -418,13 +418,13 @@ impl QueueView {
                 div().flex_none().text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group.clone(), move |s| s.text_color(hover_faint)).child(words)
             }))
             // The columns: each its own width, so they line up row to row.
-            .child(div().flex_none().w(px(if narrow { 180. } else { 290. })).flex().justify_end().gap(space::S1).overflow_hidden().children(chips))
-            .child(div().flex_none().w(px(22.)).flex().justify_center().children(who))
-            .child(div().flex_none().w(px(72.)).flex().justify_end().children(due))
-            .child(div().flex_none().w(px(30.)).text_right().text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group, move |s| s.text_color(hover_faint)).children(ago))
+            .child(cell(px(if narrow { 180. } else { 290. }), ColumnAlign::End).gap(space::S1).children(chips))
+            .child(cell(px(22.), ColumnAlign::Center).children(who))
+            .child(cell(px(72.), ColumnAlign::End).children(due))
+            .child(cell(px(30.), ColumnAlign::End).text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group, move |s| s.text_color(hover_faint)).children(ago))
             // (Its place is kept where nothing may be done, so the rows' ends line up.)
             // (Its own presses: they never open the item.)
-            .child(div().flex_none().w(px(32.)).flex().justify_end().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).children(trailing).when(deleted, |d| d.w_auto()))
+            .child(cell(px(32.), ColumnAlign::End).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).children(trailing).when(deleted, |d| d.w_auto()))
             .into_any_element()
     }
 
