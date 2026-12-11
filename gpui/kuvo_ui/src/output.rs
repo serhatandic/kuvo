@@ -6,6 +6,7 @@
 //! The view that draws them owns whether each is shown whole, as it owns a thinking block's being
 //! open: these hold no state.
 
+use crate::WithScrollbar as _;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -706,10 +707,11 @@ impl RenderOnce for DiffView {
                             .overflow_x_scroll()
                             .restrict_scroll_to_axis()
                             .track_scroll(&across)
-                            .child(div().flex().flex_col().flex_none().min_w_full().py(space::S1).children(codes)),
+                            .child(div().flex().flex_col().flex_none().min_w_full().py(space::S1).children(codes))
+                            // (Its scrollbar under the code, not the numbers.)
+                            .with_sideways_scrollbar_of(&across),
                     ),
             )
-            .child(crate::Scrollbar::horizontal((self.id.clone(), "scrollbar"), across))
             .children(more)
             .children(fold_button(self.id, button, self.on_toggle, cx))
     }
@@ -800,6 +802,9 @@ mod tests {
         assert!(scrolled.x <= px(320.) && scrolled.x < end.x, "scrolled to its end: {scrolled:?}");
         assert!(at(cx, "diff", &[1], 0).x < start.x, "its code moved");
         assert_eq!(cx.debug_bounds("diff-gutter"), Some(numbers), "its numbers stayed put");
+        // Its scrollbar runs under the code, beside the numbers, not along the whole card's foot.
+        let bar = cx.debug_bounds("diff-scrollbar").expect("its scrollbar");
+        assert!(bar.left() >= numbers.right(), "the scrollbar starts where the code does: {bar:?}, numbers {numbers:?}");
     }
 
     #[test]

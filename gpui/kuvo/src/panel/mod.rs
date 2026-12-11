@@ -1205,7 +1205,7 @@ impl SidePanel {
                     .gap(px(2.))
                     .overflow_x_scroll()
                     .children(tabs)
-                    .with_sideways_scrollbar(),
+                    .with_sideways_scrollbar_of(&self.tab_scroll),
             )
             .when(!fresh, |d| d.child(button("panel-new-tab", IconName::Plus, IconSize::Nav, "New Tab").on_click(cx.listener(|this, _, _, cx| this.open_new(cx)))))
             .child(div().flex_1())
