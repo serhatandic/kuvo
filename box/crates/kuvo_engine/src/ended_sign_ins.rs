@@ -68,6 +68,47 @@ async fn list(engine: &Engine, lease: &Lease, path: &str) -> Result<Vec<Value>, 
         .ok_or_else(unavailable)
 }
 
+fn unconfirmed() -> Refusal {
+    Refusal::new(
+        StatusCode::BAD_GATEWAY,
+        "OpenCode couldn’t confirm which sign-ins belong to this provider. Refresh Accounts and try again.",
+    )
+}
+
+// Deserialize just the identity fields. An ambiguous ID must never be sent
+// to DELETE, even when one of its rows matches the selected provider.
+async fn credential_ids(lease: &Lease, provider: &str) -> Result<Vec<String>, Refusal> {
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        id: String,
+        #[serde(rename = "integrationID")]
+        integration: Option<String>,
+    }
+    let credentials: Vec<Entry> = lease
+        .get_data("api/credential", &http::HeaderMap::new(), api::WAIT)
+        .await
+        .map_err(|_| unconfirmed())?;
+    let mut seen = BTreeSet::new();
+    let mut ids = Vec::new();
+    for row in credentials {
+        if !seen.insert(row.id.clone()) {
+            return Err(unconfirmed());
+        }
+        if row.integration.as_deref() == Some(provider) {
+            if row.id.is_empty()
+                || !row
+                    .id
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'-'))
+            {
+                return Err(unconfirmed());
+            }
+            ids.push(row.id);
+        }
+    }
+    Ok(ids)
+}
+
 impl Engine {
     /// Used by both Accounts and first run. Unknown newer formats are never overwritten
     /// or presented as if there were no ended sign-ins.
@@ -153,53 +194,98 @@ impl Engine {
     /// so OpenCode starts for it where it has stopped since its plans were read.
     pub async fn forget_plan(&self, provider: &str) -> Result<(), Refusal> {
         let _turn = self.turn("provider-credentials").await;
-        let lease = self
-            .opencode(Demand::Start)
-            .await
-            .ok_or_else(not_running)?;
-        let (plans, credentials) = tokio::try_join!(
-            list(self, &lease, "api/integration"),
-            list(self, &lease, "api/credential"),
-        )?;
-        if !plans
-            .iter()
-            .any(|plan| plan["id"] == provider && plan["metadata"]["source"] != "mcp")
-        {
-            return Err(Refusal::json(StatusCode::NOT_FOUND, json!({})));
-        }
+        let lease = self.opencode(Demand::Start).await.ok_or_else(not_running)?;
         self.ended_sign_ins().await?;
-        let mut refused = 0;
-        for credential in credentials
-            .iter()
-            .filter(|row| row["integrationID"] == provider)
-        {
-            let Some(id) = credential["id"].as_str() else {
-                continue;
-            };
-            let answer = lease
-                .request(
-                    Method::DELETE,
-                    &format!("api/credential/{}", api::segment(id)),
+        let legacy = self.legacy_sign_ins().await?;
+        let remove_old = legacy
+            .as_ref()
+            .map(|old| old.check(provider))
+            .transpose()?
+            .unwrap_or(false);
+        // The HTTP listener can be ready before the provider plugins, especially
+        // after idle shutdown. A missing provider then isn't a definitive 404.
+        let until = tokio::time::Instant::now() + Duration::from_secs(3);
+        let plan = loop {
+            let plans = list(self, &lease, "api/integration").await?;
+            if let Some(plan) = plans.into_iter().find(|plan| plan["id"] == provider) {
+                if plan["metadata"]["source"] == "mcp" {
+                    return Err(Refusal::new(
+                        StatusCode::NOT_FOUND,
+                        "This sign-in belongs to an MCP server. Disconnect it in MCP settings.",
+                    ));
+                }
+                break Some(plan);
+            }
+            if tokio::time::Instant::now() >= until {
+                if remove_old
+                    && crate::legacy_sign_ins::OLDER_PROVIDERS
+                        .iter()
+                        .any(|&(id, _)| id == provider)
+                {
+                    break None;
+                }
+                return Err(Refusal::new(
+                    StatusCode::NOT_FOUND,
+                    "OpenCode couldn’t find this provider. Refresh Accounts and try again.",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+        let ids = credential_ids(&lease, provider).await?;
+        // A missing plugin may only be used to forget an older entry.
+        // Conversely a live connection must have an identifiable v2 row.
+        let reports_credential = plan.as_ref().is_some_and(|plan| {
+            plan["connections"].as_array().is_some_and(|rows| {
+                rows.iter().any(|row| row["type"] == "credential")
+            })
+        });
+        if (plan.is_none() && !ids.is_empty()) || (ids.is_empty() && (!remove_old || reports_credential)) {
+            return Err(unconfirmed());
+        }
+        if !ids.is_empty() {
+            for id in ids {
+                // Never forward a credential API error body. Even after a transport
+                // failure the server may have applied the change. Verify below.
+                let result = lease
+                    .request(
+                        Method::DELETE,
+                        &format!("api/credential/{}", api::segment(&id)),
+                    )
+                    .timeout(api::WAIT)
+                    .send()
+                    .await;
+                match result {
+                    Err(_) => eprintln!("OpenCode didn’t answer a credential deletion request."),
+                    Ok(reply) if !reply.status().is_success() => eprintln!(
+                        "OpenCode credential deletion returned HTTP {}.",
+                        reply.status().as_u16()
+                    ),
+                    Ok(_) => {}
+                }
+            }
+            self.provider_credentials_changed().await;
+            let remaining = credential_ids(&lease, provider).await.map_err(|_| {
+                Refusal::new(
+                    StatusCode::BAD_GATEWAY,
+                    "OpenCode couldn’t confirm the disconnect. Check Accounts before trying again.",
                 )
-                .timeout(api::WAIT)
-                .send()
-                .await;
-            if !answer.is_ok_and(|answer| {
-                answer.status().is_success() || answer.status() == StatusCode::NOT_FOUND
-            }) {
-                refused += 1;
+            })?;
+            if !remaining.is_empty() {
+                return Err(Refusal::new(
+                    StatusCode::BAD_GATEWAY,
+                    if remaining.len() == 1 {
+                        "OpenCode didn't remove a sign-in. Try again.".into()
+                    } else {
+                        format!(
+                            "OpenCode didn't remove {} sign-ins. Try again.",
+                            remaining.len()
+                        )
+                    },
+                ));
             }
         }
-        self.provider_credentials_changed().await;
-        if refused != 0 {
-            return Err(Refusal::new(
-                StatusCode::BAD_GATEWAY,
-                if refused == 1 {
-                    "OpenCode didn't remove a sign-in. Try again.".into()
-                } else {
-                    format!("OpenCode didn't remove {refused} sign-ins. Try again.")
-                },
-            ));
+        if let Some(old) = legacy.filter(|_| remove_old) {
+            old.remove(provider).await?;
         }
         self.change_ended_sign_in(provider.to_owned(), None).await
     }

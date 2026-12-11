@@ -149,8 +149,16 @@ ${box.log()}`, 30000, 200);
   const terminalKeys = async () => (await terminalCall("GET", "api/credential")).json?.data?.filter(row => row.integrationID === model.providerID);
   await until(async () => (await terminalKeys())?.some(row => row.active && row.value?.key === fakeKey),
     "The terminal did not see the key added in Kuvo.", 30000);
-  const removed = await call("POST", `kuvo/accounts/${model.providerID}/forget`, {});
+  // An older OpenCode also kept a key for this provider, after the one-time import.
+  const legacy = path.join(path.dirname(openCodeDatabase(root, home)), "auth.json");
+  const other = { untouched: { type: "api", key: "synthetic-other" } };
+  write(legacy, JSON.stringify({ ...other, [model.providerID]: { type: "api", key: "synthetic-old" } }));
+  const page = await call("GET", "kuvo/settings/accounts");
+  const row = page.json.groups.flatMap(group => group.rows).find(row => row.id === "account-engine-" + model.providerID);
+  assert.ok(row?.actions.some(action => action.id === "disconnect"));
+  const removed = await call("POST", `kuvo/settings/accounts/${row.id}/disconnect`, { was: row.revision });
   assert.equal(removed.status, 200, removed.text);
+  assert.deepEqual(JSON.parse(fs.readFileSync(legacy, "utf8")), other);
   assert.equal((await account("signedOut")).section, "addProvider");
   await until(async () => !(await pick()), "The disconnected provider's model stayed in the picker.", 30000, 200);
   const after = new DatabaseSync(openCodeDatabase(root, home), { readOnly: true });

@@ -202,6 +202,71 @@ pub fn has_private_store(home: &Path, inherited: &Environment) -> io::Result<boo
         || home.join("data/opencode-migration/private.db").try_exists()?)
 }
 
+/// The v1 file is in OpenCode's native data directory even with an OPENCODE_DB override.
+pub fn native_auth(home: &Path, inherited: &Environment) -> io::Result<PathBuf> {
+    let account =
+        kuvo_os::platform::Account::current()?.home_folder(Platform::current(), inherited)?;
+    Ok(native_xdg(home, &account, inherited, "DATA", ".local/share")?.join("auth.json"))
+}
+
+/// Publish only against the v1 file Disconnect checked before changing v2.
+/// Stage and sync first. The lock covers the final read through publication.
+/// Compare the *name* as well, since a rename can bypass a file lock.
+pub fn replace_legacy_auth(path: &Path, original: &[u8], bytes: &[u8]) -> io::Result<bool> {
+    use kuvo_os::files::{open_payload, opened_file_stamp};
+    use std::io::{Read, Write};
+
+    crate::fence::check()?;
+    let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut staged = tempfile::Builder::new()
+        .prefix(crate::files::DRAFT_PREFIX)
+        .tempfile_in(folder)?;
+    kuvo_os::files::private_file(staged.as_file())?;
+    staged.write_all(bytes)?;
+    staged.as_file().sync_all()?;
+    #[cfg(unix)]
+    let replacement = opened_file_stamp(staged.as_file())?;
+    let draft = staged.into_temp_path();
+    let mut file = open_payload(path)?;
+    file.try_lock().map_err(io::Error::from)?;
+    let mut current = Vec::new();
+    file.read_to_end(&mut current)?;
+    let locked = opened_file_stamp(&file)?;
+    if current != original || opened_file_stamp(&open_payload(path)?)? != locked {
+        return Ok(false);
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        // Keep a racing replacement recoverable even if it landed in the
+        // interval between the comparison and exchange.
+        kuvo_os::files::exchange(&draft, path)?;
+        let matches = |name: &Path, expected: &kuvo_os::files::FileStamp| {
+            open_payload(name)
+                .and_then(|file| opened_file_stamp(&file))
+                .is_ok_and(|actual| {
+                    actual.device == expected.device && actual.file == expected.file
+                })
+        };
+        // Also catch an older writer updating the same inode without locking.
+        if !matches(&draft, &locked) || !fs::read(&draft).is_ok_and(|bytes| bytes == original) {
+            let saved = draft.keep().map_err(|e| e.error)?;
+            if matches(path, &replacement) {
+                kuvo_os::files::exchange(&saved, path)?;
+                if matches(&saved, &replacement) {
+                    crate::files::remove_file_synced(&saved)?;
+                }
+            }
+            return Ok(false);
+        }
+    }
+    #[cfg(windows)]
+    kuvo_os::files::replace(&draft, path)?;
+    #[cfg(unix)]
+    draft.close()?;
+    crate::files::sync_parent(path)?;
+    Ok(true)
+}
+
 /// Resolve a native database for a read without creating any directories.
 pub fn native_database(home: &Path, inherited: &Environment) -> io::Result<PathBuf> {
     let platform = Platform::current();

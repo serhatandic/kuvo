@@ -83,7 +83,10 @@ background command's prefix from its `agents` flag. The app never calls `kuvo/en
 - **Terminals.** The box has its own PTY: `kuvo_os::pty`, with `openpty` on Unix and ConPTY on
   Windows. `kuvo_services` serves `api/pty`.
 - **Sign-in and models.** API keys, OAuth providers and OpenCode Go are OpenCode's accounts,
-  handled by its adapter. Connecting and disconnecting start OpenCode; listing does not. The model
+  handled by its adapter. Accounts asks the local OpenCode server for its providers. Disconnect
+  removes a provider’s credentials through that server and checks the result. OpenCode imports
+  its older `auth.json` only once, so Disconnect also removes that provider’s saved sign-in
+  from the native file. It leaves the private migration source alone. The model
   list stays `kuvo/models/offered`, merged from each agent's catalog (`AgentModelSource`,
   `kuvo_engine/src/agent_models.rs`). OpenCode's catalog is a cache the adapter writes whenever
   OpenCode runs, from `session/new`'s model choices and after a sign-in. On a computer where it

@@ -537,7 +537,20 @@ async fn mutate(
     action_id: Option<String>,
     given: Value,
 ) -> Result<Value, Refusal> {
-    match changed(&ctx, section, id, action_id, given).await {
+    let account_action = (section == Section::Accounts).then(|| match action_id.as_deref() {
+        Some("disconnect") => "Disconnect",
+        Some("signOut") => "Sign out",
+        Some("install") => "Install",
+        Some("update") => "Update",
+        Some("rename") => "Rename",
+        Some("remove") => "Remove",
+        _ => "Change",
+    });
+    match changed(&ctx, section, id, action_id, given).await.inspect_err(|error| {
+        if let Some(action) = account_action {
+            eprintln!("Accounts {action} failed (HTTP {}).", error.status().as_u16());
+        }
+    }) {
         Ok(page) => Ok(page),
         Err(error) => Err(worded(&ctx, error).await),
     }
