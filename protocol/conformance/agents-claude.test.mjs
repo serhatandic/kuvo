@@ -436,9 +436,10 @@ test("the saved Claude Console account keeps its own directory and model access"
     const claude = offered.json.models.filter(model => model.providerID.startsWith(provider));
     assert.ok(claude.length > 0);
     assert.ok(claude.every(model => model.providerID === `${provider}@${row.id}`));
+    const name = "Claude Code · Anthropic API key · Anthropic Console";
     assert.deepEqual(offered.json.providers.find(entry => entry.id === `${provider}@${row.id}`), {
-      id: `${provider}@${row.id}`, label: "Anthropic Console", name: "Claude Code · Anthropic Console",
-      account: { agent: "claude", id: row.id, agentName: "Claude Code", name: "Anthropic Console" },
+      id: `${provider}@${row.id}`, label: "Anthropic Console", name,
+      account: { agent: "claude", id: row.id, agentName: "Claude Code", name },
     });
     assert.equal(fs.readFileSync(path.join(home, "agents/claude/console/projects/kept"), "utf8"), "fixture transcript");
   }, home => {
