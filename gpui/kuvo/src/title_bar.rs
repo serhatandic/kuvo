@@ -180,9 +180,10 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
     let c = cx.theme().colors.clone();
     let id = notice.id.clone();
     let selector = format!("notifications-notice-{id}");
-    // The agent's mark itself, on the row (no tile under it), at an icon's size in the icon's
-    // place; a notice about no agent has the info icon there, so every row's words line up.
+    // The agent's mark itself, on the row (no tile under it), as tall as its two lines, in the
+    // icon's place; a notice about no agent has the info icon there, so every row's words line up.
     let leading = notice.service.as_deref().and_then(kuvo_ui::icon::Mark::of_service).map(|mark| {
+        let mark = mark.size(kuvo_ui::notice::listed_mark_size());
         let selector = format!("notice-mark-{id}");
         div().debug_selector(move || selector).flex().flex_none().items_center().justify_center().child(mark)
     });
@@ -195,7 +196,7 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
         Act::Open => {
             let (id, notifier) = (id.clone(), notifier.clone());
             let open = Button::new(SharedString::from(format!("notice-open-{id}")), button("Open")).on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.open_in_kuvo(&id, cx)));
-            (notice.line(), Some(open.into_any_element()))
+            (notice.detail(), Some(open.into_any_element()))
         }
         Act::Update(Updating::Offered | Updating::Failed(_)) => {
             let (id, notifier) = (id.clone(), notifier.clone());
@@ -210,7 +211,7 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
                 _ => Button::new(SharedString::from(format!("notice-update-{id}")), "Update").primary(),
             };
             let update = button.on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.update_in_kuvo(&id, cx)));
-            (notice.line(), Some(update.into_any_element()))
+            (notice.detail(), Some(update.into_any_element()))
         }
         Act::Update(Updating::Started) => {
             let selector = format!("notice-updating-{id}");
@@ -223,7 +224,7 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
                 .text_color(c.text_muted)
                 .child(spinner(SharedString::from(format!("notice-updating-spinner-{id}")), IconSize::Nav, c.text_muted))
                 .child(words.and_then(|words| words.progress.clone().or_else(|| words.busy.clone())).unwrap_or_else(|| "Updating…".into()));
-            (notice.line(), Some(busy.into_any_element()))
+            (notice.detail(), Some(busy.into_any_element()))
         }
         Act::Update(Updating::Done(_) | Updating::Current(_)) => {
             let selector = format!("notice-updated-{id}");
@@ -241,11 +242,11 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
                 .text_color(c.text_muted)
                 .child(Icon::new(IconName::Check).size(IconSize::Nav).color(c.success))
                 .child(said);
-            (notice.line(), Some(done.into_any_element()))
+            (notice.detail(), Some(done.into_any_element()))
         }
-        Act::Nothing => (notice.line(), None),
+        Act::Nothing => (notice.detail(), None),
     };
-    let mut row = kuvo_ui::Notice::listed(SharedString::from(format!("notice-{id}")), kuvo_ui::Tone::Info, notice.title.clone()).detail(detail);
+    let mut row = kuvo_ui::Notice::listed(SharedString::from(format!("notice-{id}")), kuvo_ui::Tone::Info, notice.title.clone()).detail(detail).at(notice.at.clone());
     if let Some(leading) = leading {
         row = row.leading(leading);
     }

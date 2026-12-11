@@ -974,10 +974,10 @@ fn opening_the_bell_keeps_its_notices_and_clear_all_takes_them_away(cx: &mut Tes
     for (icon, id) in icons.iter().zip(["ntc_claude", "ntc_codex", "ntc_limit"]) {
         let row = bounds(cx, &format!("notice-{id}")).expect("its row");
         assert!((icon.left() - heading.left()).abs() <= px(2.), "{id}'s icon starts with the heading: {:?} vs {:?}", icon.left(), heading.left());
-        assert!((icon.center().y - (row.top() + px(7.) + px(9.))).abs() <= px(1.), "{id}'s icon is on its title's line");
+        assert!((icon.center().y - (row.center().y)).abs() <= px(1.), "{id}'s icon is beside both its lines");
     }
     let mark = bounds(cx, "notice-mark-ntc_claude").expect("Claude Code's mark");
-    assert!(mark.size.width <= px(16.) && (mark.center().x - icons[0].center().x).abs() <= px(1.), "the mark sits in the icon's place, at an icon's size");
+    assert!((mark.size.height - kuvo_ui::notice::listed_mark_size()).abs() <= px(1.) && (mark.center().x - icons[0].center().x).abs() <= px(1.), "the mark sits in the icon's place, as tall as the two lines");
     assert_eq!(icons[0].size.width, icons[2].size.width);
     assert!(shown(cx, "notifications-count"));
     // Closed and opened again (and the box saying the same, seen now): all still there.
@@ -1143,6 +1143,32 @@ fn the_bell_says_when_each_came_updates_all_at_once_and_clear_all_leaves_what_is
         click(cx, "notifications");
     }
     assert!(shown(cx, "notifications-notice-ntc_ask") && !shown(cx, "notifications-clear-all"));
+}
+
+/// A bell row is never more than two lines: its line cut with "…" before when it came, which is
+/// never cut; and its agent's mark is as tall as both lines, beside them.
+#[gpui::test]
+fn a_bell_row_is_two_lines_its_time_whole_beside_its_agents_mark(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.keep_bell(kept_bell());
+    stand_in.list_bell(vec![json!({ "id": "ntc_grok", "at": 1.0, "computer": "here", "title": "Grok updated to 1.0.106", "atWords": "16h ago", "seen": true,
+        "detail": "Serhat MacBook Pro · It was 1.0.104, and before that 1.0.99, as the box says it at length", "service": "grok", "provider": "grok-cli",
+        "progress": { "state": "updated", "title": "Updated" } })]);
+    let (notifier, cx) = home_over(cx, stand_in.clone());
+    cx.update(|window, _| window.activate_window());
+    let keeper = BoxClient::new(stand_in.clone());
+    let told = serde_json::from_value::<kuvo_box::notices::SetupTold>(stand_in.bell_frame()).unwrap();
+    notifier.update(cx, |notifier, cx| notifier.take_setup(told, Some(keeper), cx));
+    cx.run_until_parked();
+    click(cx, "notifications");
+    let row = bounds(cx, "notice-ntc_grok").expect("its row");
+    let two_lines = kuvo_ui::TypeSize::Small.line_height() + px(1.) + kuvo_ui::TypeSize::Caption.line_height();
+    assert!(row.size.height <= two_lines + px(14.) + px(1.), "two lines and its padding, no more: {:?}", row.size.height);
+    let at = bounds(cx, "notice-ntc_grok-at").expect("when it came");
+    let done = bounds(cx, "notice-updated-ntc_grok").expect("its Updated");
+    assert!(at.right() <= done.left() && at.top() >= row.top() + px(7.) + kuvo_ui::TypeSize::Small.line_height(), "on its second line, whole, before Updated: {at:?}");
+    let mark = bounds(cx, "notice-mark-ntc_grok").expect("Grok's mark");
+    assert!((mark.size.height - two_lines).abs() <= px(1.) && (mark.center().y - row.center().y).abs() <= px(1.), "beside both lines: {mark:?} {row:?}");
 }
 
 /// An update row the box words, for an agent the stand-in doesn't have: Update there fails.
