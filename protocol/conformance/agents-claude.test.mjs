@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { seedClaudeAuth } from "./stand-ins/claude-stand-in.mjs";
 import {
-  claudeEnvironment, headers, heldClaude, keptListener, provider, result, seedSession,
+  assertPreservedParentTranscript, claudeEnvironment, headers, heldClaude, keptListener, provider, result, seedSession,
   stopFixtureHolders, stopPids, streams, texts, toolCalls, toolResult, transcript, twoReleases,
 } from "./claude.mjs";
 import {
@@ -793,7 +793,7 @@ for (const idle of [false,true]) test(idle?"a Claude child outliving its parent 
       {background:[...childText("After update."),{type:"system",subtype:"task_notification",task_id:native,tool_use_id:call,status:"completed",summary:"Done."}],afterFile:"claude-child-after-update"},
       ...(idle?[]:[{until:"claude-parent-after-update"}]),...streams("$UUID",[{type:"text",text:"Parent finished."}]),result(["$UUID"])
     ]}));
-    const {old,next,control}=twoReleases(binary,home,env,relay);
+    const {old,next,control,sameProgram}=twoReleases(binary,home,env,relay);
     try{
       await control(["select",old]);keeper=boxCommand(binary,home,env,relay,["keep"]);
       const first=await keptListener(home,keeper);residents.push(first.pid);
@@ -819,7 +819,7 @@ for (const idle of [false,true]) test(idle?"a Claude child outliving its parent 
       assert.equal(final.filter(row=>row.type==="idle").length,1);assert.equal(final.filter(row=>row.type==="user").length,1);
       write(path.join(env.HOME,"claude-parent-after-update"),"");
       const parentRows=await until(async()=>{const rows=await transcript(second,route);return rows.at(-1)?.outcome==="succeeded"&&rows;},()=>keeper.log(),30000);
-      if(saved)assert.deepEqual(parentRows,saved);
+      if(saved)assertPreservedParentTranscript(parentRows,saved,sameProgram);
       assert.equal(toolCalls(parentRows).filter(tool=>tool.name==="subagent").length,1);
       const after=heldClaude(home,parent);assert.deepEqual([after.pid,after.child],[initial.pid,initial.child]);assert.ok(after.generation>initial.generation);
     }finally{await control(["off"]);}

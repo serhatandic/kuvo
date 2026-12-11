@@ -8,7 +8,7 @@ import {
   boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, request, scratch, toldHeader, until, write, yourInstructions,
 } from "./adapter.mjs";
 import {
-  answerSessionAsk, assertCommandCard, assertMatch, askFirst, idles, sessionAsks, keptListener, steps, stopFixtureHolders, stopPids, texts, toolCalls,
+  answerSessionAsk, assertCommandCard, assertMatch, assertPreservedParentTranscript, askFirst, idles, sessionAsks, keptListener, steps, stopFixtureHolders, stopPids, texts, toolCalls,
   transcript, twoReleases,
 } from "./claude.mjs";
 import { provider, scriptedCodex, seedCodexAuth, seedCodexSession, standInCodex } from "./codex.mjs";
@@ -2272,7 +2272,7 @@ test("a Codex child outliving its parent keeps running through a resident replac
       {background:[["item/completed",{threadId:native,turnId:"child-kept-turn",item:{type:"agentMessage",id:"child-after",text:"After update."}}],["turn/completed",{threadId:native,turn:{id:"child-kept-turn",status:"completed"}}]],afterFile:"child-after-update"},
       ["item/completed",{item:{type:"agentMessage",id:"parent-after",text:"Parent finished."}}]
     ]}));
-    const {old,next,control}=twoReleases(binary,home,env,relay);
+    const {old,next,control,sameProgram}=twoReleases(binary,home,env,relay);
     try{
       await control(["select",old]);keeper=boxCommand(binary,home,env,relay,["keep"]);
       const first=await keptListener(home,keeper);residents.push(first.pid);
@@ -2300,7 +2300,7 @@ test("a Codex child outliving its parent keeps running through a resident replac
       assert.deepEqual(texts(final),["Before update.","After update."]);
       assert.equal(final.filter(row=>row.type==="user").length,1);
       assert.equal(final.filter(row=>row.type==="idle").length,1);
-      assert.deepEqual(await transcript(second,route),parentRows);
+      assertPreservedParentTranscript(await transcript(second,route),parentRows,sameProgram);
       assert.deepEqual(texts(parentRows),["Parent finished."]);
       await assertHolderAfterTurn(home, initial);
       const heard=fs.readFileSync(path.join(base.HOME,"codex-heard.jsonl"),"utf8").trim().split("\n").map(JSON.parse);
@@ -2330,7 +2330,7 @@ test("a Codex background child keeps its pending ask and remembered permission t
       {background:[["item/completed",{threadId:native,turnId:"child-kept-turn",item:{type:"agentMessage",id:"child-after",text:"After update."}}],["turn/completed",{threadId:native,turn:{id:"child-kept-turn",status:"completed"}}]],afterFile:"child-after-update"},
       ["item/completed",{item:{type:"agentMessage",id:"parent-after",text:"Parent finished."}}]
     ]}));
-    const {old,next,control}=twoReleases(binary,home,env,relay);
+    const {old,next,control,sameProgram}=twoReleases(binary,home,env,relay);
     try{
       await control(["select",old]);keeper=boxCommand(binary,home,env,relay,["keep"]);
       const first=await keptListener(home,keeper);residents.push(first.pid);
@@ -2365,7 +2365,7 @@ test("a Codex background child keeps its pending ask and remembered permission t
       assert.deepEqual(texts(final),["Before update.","After update."]);
       assert.equal(final.filter(row=>row.type==="user").length,1);
       assert.equal(final.filter(row=>row.type==="idle").length,1);
-      assert.deepEqual(await transcript(second,route),parentRows);
+      assertPreservedParentTranscript(await transcript(second,route),parentRows,sameProgram);
       assert.deepEqual(texts(parentRows),["Parent finished."]);
       await assertHolderAfterTurn(home, initial);
       assert.equal(heard().filter(row=>row.message?.method==="turn/start").length,1);
