@@ -217,6 +217,34 @@ cd account
 docker compose build account && docker compose up -d --no-deps --force-recreate --wait account
 ```
 
+### Marketplace list
+
+Every Kuvo can read `https://api.kuvo.run/v1/marketplace` without an account. nginx serves
+the file `/root/projects/edge-proxy/nginx/marketplace/index.json` on the VPS directly (the
+edge mounts the directory read-only at `/opt/edge/nginx/marketplace`). It uses ETags, a
+five-minute cache, noindex and no request address logging. A missing file answers 404.
+Install the updated `nginx/kuvo-account.conf` in the edge proxy, validate its configuration
+and reload as usual; publishing the list needs no reload or account service rebuild.
+
+From the repository checkout on the VPS, install the publish command and make the catalog
+available:
+
+```sh
+git sparse-checkout add catalog
+install -m 755 account/scripts/kuvo-marketplace /usr/local/sbin/kuvo-marketplace
+kuvo-marketplace check catalog/index.json     # validate without publishing
+kuvo-marketplace publish catalog/index.json   # save the current file and publish the new one
+kuvo-marketplace status                       # current and previous files, HTTP status and ETag
+kuvo-marketplace rollback                     # restore the previous file (again to swap back)
+kuvo-marketplace unpublish                    # return 404, keeping the removed file for rollback
+```
+
+On the VPS the command uses Python 3, `flock`, standard Linux file utilities and `curl`.
+It checks JSON up to 5 MiB, a whole-number `format` of at least 1, and
+`apps`, `agents` and `skills` arrays with unique non-empty string IDs within each array.
+Empty arrays are allowed. `MARKETPLACE_DIR` overrides the directory above and
+`MARKETPLACE_URL` overrides the address reported by `status`.
+
 ### Anonymous analytics
 
 The published event list is [docs/telemetry.md](../docs/telemetry.md), checked against

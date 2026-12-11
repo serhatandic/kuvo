@@ -1,0 +1,105 @@
+#!/bin/sh
+# kuvo-marketplace: publish the Marketplace list that https://api.kuvo.run/v1/marketplace serves.
+#
+# The edge (edge-proxy-nginx) serves the file below as-is: ETag + 304, Cache-Control max-age=300,
+# X-Robots-Tag noindex, no access or error log. Publishing needs no reload and no rebuild.
+#
+#   kuvo-marketplace publish <file.json>   check the file, keep the current one as the one before, publish it
+#   kuvo-marketplace rollback              go back to the one before (run again to go forward)
+#   kuvo-marketplace status                what is published now and before, and what the address answers
+#   kuvo-marketplace unpublish             stop serving (the address answers 404); the current one becomes the one before
+#
+# The check: valid JSON, at most 5 MB, an object with "format" (a whole number >= 1) and "apps", "agents",
+# "skills" (lists; empty is allowed), each entry an object with a non-empty string "id", unique per list.
+# Other top-level keys (such as a date) are allowed.
+
+set -eu
+MARKETPLACE_DIR=${MARKETPLACE_DIR:-/root/projects/edge-proxy/nginx/marketplace}   # mounted read-only in the edge as /opt/edge/nginx/marketplace
+CUR="$MARKETPLACE_DIR/index.json"
+PREV="$MARKETPLACE_DIR/index.json.prev"
+MARKETPLACE_URL=${MARKETPLACE_URL:-https://api.kuvo.run/v1/marketplace}
+
+check() {
+  python3 -I - "$1" <<'PY'
+import json, sys, os
+path = sys.argv[1]
+size = os.path.getsize(path)
+if size > 5 * 1024 * 1024: sys.exit(f"too big: {size} bytes (max 5 MB)")
+try:
+    with open(path, "rb") as f: data = json.loads(f.read().decode("utf-8"))
+except Exception as e:
+    sys.exit(f"not valid JSON: {e}")
+if not isinstance(data, dict): sys.exit("the top level must be an object")
+fmt = data.get("format")
+if not isinstance(fmt, int) or isinstance(fmt, bool) or fmt < 1: sys.exit('"format" must be a whole number >= 1')
+counts = []
+for key in ("apps", "agents", "skills"):
+    items = data.get(key)
+    if not isinstance(items, list): sys.exit(f'"{key}" must be a list')
+    seen = set()
+    for i, item in enumerate(items):
+        if not isinstance(item, dict): sys.exit(f'{key}[{i}] must be an object')
+        ident = item.get("id")
+        if not isinstance(ident, str) or not ident.strip(): sys.exit(f'{key}[{i}] has no "id"')
+        if ident in seen: sys.exit(f'{key}: "{ident}" appears twice')
+        seen.add(ident)
+    counts.append(f"{key} {len(items)}")
+extra = sorted(set(data) - {"format", "apps", "agents", "skills"})
+print(f"ok: format {fmt}, " + ", ".join(counts) + (f"; other keys: {', '.join(extra)}" if extra else "") + f"; {size} bytes")
+PY
+}
+
+describe() {
+  if [ -f "$1" ]; then
+    printf '%s  %s  %s\n' "$(sha256sum "$1" | cut -c1-16)" "$(date -u -r "$1" +%FT%TZ)" "$(check "$1" 2>&1 || true)"
+  else
+    echo "none"
+  fi
+}
+
+lock() { exec 9>"$MARKETPLACE_DIR/.lock"; flock -n 9 || { echo "another publish is running" >&2; exit 1; }; }
+
+cmd=${1:-status}
+mkdir -p "$MARKETPLACE_DIR"; chmod 755 "$MARKETPLACE_DIR"
+case "$cmd" in
+  publish)
+    [ $# -eq 2 ] || { echo "usage: kuvo-marketplace publish <file.json>" >&2; exit 2; }
+    [ -f "$2" ] || { echo "no such file: $2" >&2; exit 2; }
+    lock
+    check "$2"
+    tmp="$MARKETPLACE_DIR/.index.json.new"
+    cp "$2" "$tmp"; chmod 644 "$tmp"
+    check "$tmp" >/dev/null
+    if [ -f "$CUR" ]; then cp -p "$CUR" "$PREV.new" && mv -f "$PREV.new" "$PREV"; fi
+    mv -f "$tmp" "$CUR"
+    echo "published: $(describe "$CUR")"
+    ;;
+  rollback)
+    lock
+    [ -f "$PREV" ] || { echo "nothing to go back to ($PREV is missing)" >&2; exit 1; }
+    check "$PREV" >/dev/null || { echo "the one before fails the check; not restoring it" >&2; exit 1; }
+    if [ -f "$CUR" ]; then cp -p "$CUR" "$MARKETPLACE_DIR/.swap"; fi
+    cp -p "$PREV" "$MARKETPLACE_DIR/.index.json.new" && mv -f "$MARKETPLACE_DIR/.index.json.new" "$CUR"
+    if [ -f "$MARKETPLACE_DIR/.swap" ]; then mv -f "$MARKETPLACE_DIR/.swap" "$PREV"; else rm -f "$PREV"; fi
+    echo "now published: $(describe "$CUR")"
+    echo "the one before: $(describe "$PREV")"
+    ;;
+  unpublish)
+    lock
+    [ -f "$CUR" ] || { echo "nothing is published"; exit 0; }
+    mv -f "$CUR" "$PREV"
+    echo "unpublished; the one before is now: $(describe "$PREV")"
+    ;;
+  status)
+    echo "published:      $(describe "$CUR")"
+    echo "the one before: $(describe "$PREV")"
+    echo "address:        $(curl -s -o /dev/null -m 10 -w '%{http_code} etag=%header{etag}' "$MARKETPLACE_URL" 2>/dev/null || echo unreachable)"
+    ;;
+  check)
+    [ $# -eq 2 ] || { echo "usage: kuvo-marketplace check <file.json>" >&2; exit 2; }
+    check "$2"
+    ;;
+  *)
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2
+    ;;
+esac
