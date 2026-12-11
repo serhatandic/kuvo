@@ -962,6 +962,18 @@ test("an unreadable Library index never reclaims confirmed image copies", {timeo
   assert.deepEqual(readFileSync(kept),bytes);
 });
 
+// serve.json and a relay hello can both arrive before the resident serves peer reads. These
+// scenarios exercise paging, not startup: wait for both residents to see the other computer.
+async function waitForConnectedOutputPeers(ask, theirs, main, member) {
+  for (const [here, peer] of [[ask, member], [theirs, main]]) {
+    await until(async () => {
+      const listed = await here("GET", "kuvo/computers");
+      assert.equal(listed.status, 200, listed.text);
+      return listed.json.computers.some(row => row.key === peer.key && row.reach === "connected");
+    }, `${peer.name} was never listed as connected.`);
+  }
+}
+
 // The outputs answer still pages all kinds by default. Asking for images must find them even
 // behind a full page of newer documents, and merge the answer of the computer that made them.
 test("recent pictures are not buried by newer documents on either computer", {timeout:60000}, async t => {
@@ -982,8 +994,8 @@ test("recent pictures are not buried by newer documents on either computer", {ti
   remotePictures[0].a.kind = "download";
   seedArtifacts(b.home, [...remotePictures, ...seed(b,Array.from({length:300},(_,i)=>i+310),"document")]);
   const ask = a.connect(await a.start().ready());
-  await b.start().ready();
-  await until(()=>relay.has(Buffer.from(main.address,"base64url")) && relay.has(Buffer.from(member.address,"base64url")),"Both computers never connected.");
+  const theirs = b.connect(await b.start().ready());
+  await waitForConnectedOutputPeers(ask, theirs, main, member);
   const route = "kuvo/setup/outputs?session=ses_pictures";
   const mixed = await until(async () => {
     const res = await ask("GET", route);
@@ -1038,7 +1050,7 @@ test("recent pictures include matching rows from an older computer's page", {
   const ask = a.connect(await a.start().ready());
   const old = b.connect(await b.start().ready());
   if ((await old("GET","kuvo/info")).json.features.includes("outputs.kind")) return t.skip("The previous executable already supports the kind filter.");
-  await until(()=>relay.has(Buffer.from(main.address,"base64url")) && relay.has(Buffer.from(member.address,"base64url")),"Both computers never connected.");
+  await waitForConnectedOutputPeers(ask, old, main, member);
   const route = "kuvo/setup/outputs?session=ses_pictures";
   await until(async () => (await ask("GET",route)).json?.artifacts?.some(row=>row.name==="notes-249.md"),"The older page never arrived.");
   const pics = await ask("GET",route+"&kind=picture");
