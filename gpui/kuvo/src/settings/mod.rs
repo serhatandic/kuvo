@@ -1198,6 +1198,11 @@ impl SettingsView {
         self.items.iter().flat_map(Item::rows).find(|row| row.key == key).map(|row| row.detail.clone())
     }
 
+    /// The quiet words at a row's end on the page open (a size), as drawn.
+    pub fn row_aside(&self, key: &str) -> Option<String> {
+        self.items.iter().flat_map(Item::rows).find(|row| row.key == key).and_then(|row| row.aside.clone())
+    }
+
     /// What a menu row on the page open shows as picked.
     pub fn row_shown(&self, key: &str) -> Option<String> {
         self.items.iter().find_map(|item| match item {

@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Settings › Storage frees space right where you look: Clean Up removes the worktrees that are safe to remove and deletes archived sessions, each with its size. Outputs has its own card, with Clear… for older versions and how much of them to keep, and the rows that only sent you to another page are gone.
 - A computer's Settings tabs no longer shift while they load: each tab appears whole, with a quiet "Reading…" if it takes a moment and Try Again if the computer doesn't answer. Versions and sizes still being checked fill in beside their rows.
 - Mac updates, short-lived commands and interrupted OpenCode service cleanup no longer wait on processes that have already exited just because macOS has kept their exit records.
 - Keyboard shortcuts such as ⌘⇧L work again right after you pick an option in a set of buttons, like Light or Dark in Appearance.
