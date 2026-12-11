@@ -11,7 +11,7 @@ use std::rc::Rc;
 use gpui::{
     App, Bounds, DispatchPhase, InteractiveElement as _, StatefulInteractiveElement as _, ElementId, IntoElement, ListState, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderOnce, ScrollHandle, Styled,
-    UniformListScrollHandle, Window, canvas, div, fill, point, px,
+    UniformListScrollHandle, Window, canvas, div, fill, point, prelude::FluentBuilder as _, px,
 };
 
 use crate::theme::ActiveTheme;
@@ -117,43 +117,91 @@ impl Scrollbar {
     }
 }
 
-/// Something that scrolls, with its scrollbar, for a screen or drawing that keeps no scroll handle
-/// of its own (a table in a message, a small list in a card): the area keeps the position under its
-/// id from frame to frame. Style the area as the scroller's place in its parent (`flex_1`, a width,
-/// `max_h`…); the scroller fills it, or sets its own `max_h` and the area wraps it.
+/// Something that scrolls, with its scrollbar (made by [`WithScrollbar`]). It takes the
+/// scroller's place in its parent (its size, its share of a flex row or column, its margins and
+/// where it's placed), so a scroller gains a scrollbar without being laid out again. It keeps the
+/// position under the scroller's id from frame to frame, or reads the handle the screen keeps.
 #[derive(IntoElement)]
 pub struct ScrollArea {
     id: ElementId,
     axis: Axis,
     scroller: gpui::Stateful<gpui::Div>,
-    area: gpui::Div,
+    handle: Option<ScrollHandle>,
+}
+
+/// A scrollbar for a scroller (a `Stateful<Div>` with `overflow_*_scroll`).
+pub trait WithScrollbar {
+    /// Up and down, the position kept by the scroll area.
+    fn with_scrollbar(self) -> ScrollArea;
+    /// Sideways, the position kept by the scroll area.
+    fn with_sideways_scrollbar(self) -> ScrollArea;
+    /// Up and down, reading the handle the scroller already tracks.
+    fn with_scrollbar_of(self, handle: &ScrollHandle) -> ScrollArea;
+    /// Sideways, reading the handle the scroller already tracks.
+    fn with_sideways_scrollbar_of(self, handle: &ScrollHandle) -> ScrollArea;
+}
+
+impl WithScrollbar for gpui::Stateful<gpui::Div> {
+    fn with_scrollbar(self) -> ScrollArea {
+        ScrollArea::new(Axis::Vertical, self, None)
+    }
+    fn with_sideways_scrollbar(self) -> ScrollArea {
+        ScrollArea::new(Axis::Horizontal, self, None)
+    }
+    fn with_scrollbar_of(self, handle: &ScrollHandle) -> ScrollArea {
+        ScrollArea::new(Axis::Vertical, self, Some(handle.clone()))
+    }
+    fn with_sideways_scrollbar_of(self, handle: &ScrollHandle) -> ScrollArea {
+        ScrollArea::new(Axis::Horizontal, self, Some(handle.clone()))
+    }
 }
 
 impl ScrollArea {
-    /// `scroller` scrolling up and down (it needs `overflow_y_scroll`).
-    pub fn vertical(id: impl Into<ElementId>, scroller: gpui::Stateful<gpui::Div>) -> Self {
-        Self { id: id.into(), axis: Axis::Vertical, scroller, area: div() }
-    }
-
-    /// `scroller` scrolling sideways (it needs `overflow_x_scroll`).
-    pub fn horizontal(id: impl Into<ElementId>, scroller: gpui::Stateful<gpui::Div>) -> Self {
-        Self { id: id.into(), axis: Axis::Horizontal, scroller, area: div() }
-    }
-}
-
-impl Styled for ScrollArea {
-    fn style(&mut self) -> &mut gpui::StyleRefinement {
-        self.area.style()
+    fn new(axis: Axis, mut scroller: gpui::Stateful<gpui::Div>, handle: Option<ScrollHandle>) -> Self {
+        let id = scroller.interactivity().element_id.clone().expect("a scroller has an id");
+        Self { id, axis, scroller, handle }
     }
 }
 
 impl RenderOnce for ScrollArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let handle = window.use_keyed_state((self.id.clone(), "scroll-position"), cx, |_, _| ScrollHandle::new()).read(cx).clone();
+        let mut scroller = self.scroller;
+        let handle = match self.handle {
+            Some(handle) => handle,
+            None => {
+                let handle = window.use_keyed_state((self.id.clone(), "scroll-position"), cx, |_, _| ScrollHandle::new()).read(cx).clone();
+                scroller = scroller.track_scroll(&handle);
+                handle
+            }
+        };
+        // The area stands where the scroller stood: its size and share of the room (kept on the
+        // scroller too, to fill the area), its margins and its place (moved). Inside, the scroller
+        // may shrink to the area, so a cap on the area (`max_h_full`) makes it scroll.
+        let mut area = div();
+        {
+            let (from, to) = (scroller.style(), area.style());
+            to.size = from.size.clone();
+            to.min_size = from.min_size.clone();
+            to.max_size = from.max_size.clone();
+            to.flex_grow = from.flex_grow;
+            to.flex_shrink = from.flex_shrink;
+            to.flex_basis = from.flex_basis;
+            to.align_self = from.align_self;
+            to.margin = std::mem::take(&mut from.margin);
+            to.inset = std::mem::take(&mut from.inset);
+            to.position = from.position.take();
+            from.flex_shrink = Some(1.);
+            if from.min_size.height.is_none() {
+                from.min_size.height = Some(px(0.).into());
+            }
+            if from.min_size.width.is_none() {
+                from.min_size.width = Some(px(0.).into());
+            }
+        }
         let bar = ElementId::Name(format!("{}-scrollbar", self.id).into());
-        let scroller = self.scroller.track_scroll(&handle);
         let scrollbar = Scrollbar { id: bar, axis: self.axis, source: Rc::new(handle) };
-        self.area.relative().flex().flex_col().min_h_0().min_w_0().child(scroller).child(scrollbar)
+        let placed = area.style().position.is_some();
+        area.when(!placed, |area| area.relative()).flex().flex_col().child(scroller).child(scrollbar)
     }
 }
 

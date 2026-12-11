@@ -15,6 +15,7 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, T
 
 use crate::{
     code_block::CodeBlock,
+    scrollbar::WithScrollbar as _,
     selection::{ItemOverlay, Lead, Path, SelectableText, SelectionState, Unit, UnitId},
     icon::{Icon, IconName},
     theme::{ActiveTheme, Colors, MEDIUM, MONO_FONT, REGULAR, StyledType, TypeSize, UI_FONT, radius, space},
@@ -826,14 +827,10 @@ fn block(d: &Draw, path: &mut Vec<u32>, block: &Block, level: TextLevel, first: 
             }
             // Each column keeps a readable width; past the room there is, the table scrolls
             // sideways under its own scrollbar, and any room left is shared out by the columns.
-            let scroll = element_id(id, path);
-            crate::ScrollArea::horizontal(
-                scroll.clone(),
-                div().id((scroll, "scroll")).w_full().min_w_0().overflow_x_scroll().restrict_scroll_to_axis()
-                    .child(table.w_full().min_w(px(columns as f32 * TABLE_COLUMN))),
-            )
-            .w_full()
-            .into_any_element()
+            div().id((element_id(id, path), "scroll")).w_full().min_w_0().overflow_x_scroll().restrict_scroll_to_axis()
+                .child(table.w_full().min_w(px(columns as f32 * TABLE_COLUMN)))
+                .with_sideways_scrollbar()
+                .into_any_element()
         }
     }
 }

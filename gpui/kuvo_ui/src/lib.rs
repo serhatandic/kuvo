@@ -57,7 +57,7 @@ pub use input::{SearchField, SearchStyle, TextInput};
 pub use option_card::{OptionCard, OptionMark, option_list};
 pub use notice::{Notice, NoticeSlot, Said, Tone};
 pub use segmented::{Segment, Segmented, SegmentedSize};
-pub use scrollbar::{ScrollArea, ScrollSource, Scrollbar};
+pub use scrollbar::{ScrollArea, ScrollSource, Scrollbar, WithScrollbar};
 pub use row::{ColumnAlign, ColumnRowHeight, ListRow, NavRow, column, column_row, column_row_of, pressable_column_row, pressable_column_row_of, RowSpacing, SectionHeader, TextRow, TextRowMode};
 pub use marks::{Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, FadeEdge, Meter, OpensMark, ScrollFade, StatusDot, StatusKind, StatusMark, status_dot};
 pub use keys::{KeyCap, Keystrokes};
