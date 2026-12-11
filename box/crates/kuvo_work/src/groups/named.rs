@@ -327,6 +327,7 @@ mod tests {
             agents: true,
             look: None,
             computer: computer.map(str::to_owned),
+            key: None,
             joinable: true,
         };
         let members = [

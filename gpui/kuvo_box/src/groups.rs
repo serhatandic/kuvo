@@ -34,6 +34,9 @@ pub struct GroupMember {
     pub agents: bool,
     #[serde(default)]
     pub computer: Option<String>,
+    /// That computer's key, where its box names it: how its conversation and asks are reached.
+    #[serde(default, rename = "box")]
+    pub key: Option<String>,
 }
 
 impl GroupMember {
