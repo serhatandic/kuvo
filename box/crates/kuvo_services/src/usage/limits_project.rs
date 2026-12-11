@@ -350,11 +350,9 @@ impl Service {
                 || group.candidates.values().any(|c| c.len() > 1)
             {
                 let agreed = book.groups.entry(id.clone()).or_default();
-                if group.entry.account.service == Provider::Claude {
-                    reconcile_claude_trails(agreed, &mut group.candidates, now);
-                } else {
-                    reconcile_account_trails(agreed, &mut group.candidates, now);
-                }
+                reconcile_account_trails(
+                    &group.entry.account.service, agreed, &mut group.candidates, now,
+                );
                 if group.entry.account.service == Provider::Codex {
                     recover_empty_codex_week(agreed, &group.members, now);
                 }
@@ -370,21 +368,7 @@ impl Service {
                     };
                     let mut trail = trail.clone();
                     if group.entry.account.service == Provider::Codex {
-                        let id = trail.current.id.as_str();
-                        let canonical = match trail.current.minutes {
-                            Some(300) => Some("primary"),
-                            Some(10080) => Some("secondary"),
-                            _ => None,
-                        };
-                        if let Some(slot) = canonical {
-                            if matches!(id, "primary" | "secondary") {
-                                trail.current.id = slot.into();
-                            } else if let Some((prefix, old)) = id.rsplit_once('.')
-                                && matches!(old, "primary" | "secondary")
-                            {
-                                trail.current.id = format!("{prefix}.{slot}");
-                            }
-                        }
+                        trail.current.canonicalize_codex_slot();
                     }
                     if group.entry.trails.contains_key(&trail.current.id) {
                         trail.current.id = format!("{}:{}", trail.current.id, semantic);
@@ -617,6 +601,7 @@ pub(super) fn shown(window: &Window, now: u64) -> Value {
     value
 }
 pub(super) fn reconcile_account_trails(
+    provider: &Provider,
     agreed: &mut BTreeMap<String, Trail>,
     candidates: &mut BTreeMap<String, Vec<Trail>>,
     now: u64,
@@ -626,25 +611,7 @@ pub(super) fn reconcile_account_trails(
         candidates.sort_by_key(|t| t.current.read);
         for candidate in candidates {
             if let Some(current) = agreed.get_mut(id) {
-                current.merge_accepted(candidate, now);
-            } else {
-                agreed.insert(id.clone(), candidate.clone());
-            }
-        }
-    }
-}
-/// Claude turn events are a fallback, not a newer full maker snapshot.
-fn reconcile_claude_trails(
-    agreed: &mut BTreeMap<String, Trail>,
-    candidates: &mut BTreeMap<String, Vec<Trail>>,
-    now: u64,
-) {
-    agreed.retain(|id, _| candidates.contains_key(id));
-    for (id, candidates) in candidates {
-        candidates.sort_by_key(|t| t.current.read);
-        for candidate in candidates {
-            if let Some(current) = agreed.get_mut(id) {
-                current.merge_claude_accepted(candidate, now);
+                current.merge_for(provider, candidate, now);
             } else {
                 agreed.insert(id.clone(), candidate.clone());
             }

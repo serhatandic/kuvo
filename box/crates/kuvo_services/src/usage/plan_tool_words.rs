@@ -41,6 +41,7 @@ struct Row {
     #[serde(default)]
     extras: Vec<Value>,
     problem: Option<Problem>,
+    usage: Option<Value>,
 }
 fn title<'a>(service: &'a str, agent: Option<&'a str>) -> &'a str {
     match (agent, service) {
@@ -138,7 +139,7 @@ pub fn describe(name: &str, given: &Value, now: u64, zone: Option<&str>) -> Stri
         .collect::<Vec<_>>();
     if rows.is_empty() {
         return format!(
-            "No plan limits are known on {name}: no coding agent here is signed in to a plan whose limits can be read."
+            "No plan readings are available on {name} yet."
         );
     }
     let zone = zone
@@ -200,6 +201,20 @@ pub fn describe(name: &str, given: &Value, now: u64, zone: Option<&str>) -> Stri
                 lines.push(format!(
                     "  - {title}: started over at {}, not read since",
                     absolute(at, now, &zone)
+                ));
+                continue;
+            }
+            // Use the card's verdict, including an offline holder or a
+            // failed read. A recent account check can still have old windows.
+            let current = row.usage.as_ref()
+                .and_then(|usage| usage["meters"].as_array())
+                .is_some_and(|meters| meters.iter().any(|meter| {
+                    meter["window"] == w.id && meter["state"] == "fresh"
+                }));
+            if !current || !w.fresh(now) {
+                lines.push(format!(
+                    "  - {title}: current usage unknown, last read {}",
+                    since(w.read, now)
                 ));
                 continue;
             }

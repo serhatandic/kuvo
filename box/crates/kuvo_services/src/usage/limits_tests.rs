@@ -318,6 +318,7 @@ mod notice_and_peer_tests {
                 candidates.remove(0);
             }
             reconcile_account_trails(
+                &Provider::Codex,
                 &mut agreed,
                 &mut BTreeMap::from([(key.clone(), candidates.clone())]),
                 START + hour * 60 * MIN,
@@ -329,6 +330,7 @@ mod notice_and_peer_tests {
             Some(CardPrediction::Lasts)
         );
         reconcile_account_trails(
+            &Provider::Codex,
             &mut agreed,
             &mut BTreeMap::from([(
                 key.clone(),
@@ -355,6 +357,83 @@ mod notice_and_peer_tests {
             Some(CardPrediction::Lasts)
         );
     }
+    async fn codex_fixture() -> (tempfile::TempDir, Service, Account) {
+        let home = tempfile::tempdir().unwrap();
+        let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Mini".into(), false, None)
+            .await.unwrap().start(None).unwrap();
+        let service = Service::new(home.path().to_owned(),
+            settings::Service::new(home.path().to_owned(), setup.handle()),
+            Default::default(), "Mini".into(), "mini".into());
+        let codex = Account { service: Provider::Codex, provider: "codex-cli".into(), ..account() };
+        (home, service, codex)
+    }
+
+    #[tokio::test]
+    async fn codex_prolite_turn_starts_the_week_after_an_idle_read() {
+        let (_home, service, codex) = codex_fixture().await;
+        let idle = Window { id: "secondary".into(), source: Source::Usage, ..weekly(START, 0.) };
+        service.observe(codex.clone(), vec![idle.clone()], START).unwrap();
+        let now = START + 36 * 60 * MIN;
+        let reset = START + WEEK + 125 * MIN;
+        let active = Window {
+            id: "secondary".into(), resets_at: Some(reset), ..weekly(now, 0.37)
+        };
+        service.observe(codex.clone(), vec![active], now).unwrap();
+        service.observe(codex.clone(), vec![idle], now + MIN).unwrap();
+        let row = &service.answer(now + MIN)["data"]["rows"][0];
+        assert_eq!(row["windows"].as_array().unwrap().len(), 1);
+        assert_eq!(row["rings"]["long"]["used"], 0.37);
+        assert_eq!(row["rings"]["long"]["state"], "fresh");
+        assert_eq!(row["windows"][0]["resetsAt"], reset);
+        assert_eq!(row["card"]["left"], 0.63);
+        let words = service.describe_at(None, now + MIN);
+        assert!(words.contains("weekly limit: 37% used") && words.contains("as of 1m ago"));
+        assert!(!words.contains("5-hour"));
+    }
+
+    #[tokio::test]
+    async fn codex_prolite_tool_withholds_old_percentages_even_after_a_recent_check() {
+        let (_home, service, codex) = codex_fixture().await;
+        assert_eq!(service.describe_at(None, START), "No plan readings are available on Mini yet.");
+        let now = START + 36 * 60 * MIN;
+        service.observe_facts(codex, vec![weekly(START, 0.), Window {
+            id: "primary".into(), minutes: Some(300), resets_at: Some(now + 60 * MIN),
+            ..weekly(now, 0.22)
+        }], Some(crate::usage::plan_facts::Facts {
+            checked: Some(now), plan: Some("Prolite".into()), ..Default::default()
+        }), now).unwrap();
+        let words = service.describe_at(None, now);
+        assert!(words.contains("5-hour window: 22% used"), "{words}");
+        assert!(words.contains("weekly limit: current usage unknown") && words.contains("36h ago"), "{words}");
+        assert!(!words.contains("0% used"));
+        let later = now + 40 * MIN;
+        assert_eq!(service.answer(later)["data"]["rows"][0]["card"]["stale"], true);
+        assert!(!service.describe_at(None, later).contains("% used"));
+    }
+
+    #[tokio::test]
+    async fn codex_prolite_week_in_the_primary_log_slot_keeps_a_five_hour_reading() {
+        use crate::usage::native_logs::{Kind, read};
+        let (home, service, codex) = codex_fixture().await;
+        service.confirm_accounts(&[codex.clone()], START);
+        service.observe(codex.clone(), vec![Window {
+            id: "primary".into(), minutes: Some(300), resets_at: Some(START + 300 * MIN),
+            ..weekly(START, 0.22)
+        }], START).unwrap();
+        let now = START + MIN;
+        let log = home.path().join("session.jsonl");
+        let event = json!({"timestamp": jiff::Timestamp::from_millisecond(now as i64).unwrap().to_string(),
+            "type":"event_msg","payload":{"type":"token_count","rate_limits":{
+                "limit_id":"codex","plan_type":"prolite","primary":{"used_percent":37.0,
+                    "window_minutes":10080,"resets_at":(now + WEEK)/1000},"secondary":null}}});
+        std::fs::write(&log, format!("{event}\n")).unwrap();
+        let changes = read(&log, Kind::Codex, &Default::default(), 0).unwrap().unwrap();
+        service.observe_logged(&codex.provider, changes.limits, now);
+        let words = service.describe_at(None, now);
+        assert!(words.contains("weekly limit: 37% used"), "{words}");
+        assert!(words.contains("5-hour window: 22% used"), "{words}");
+    }
+
     // A holder can return after a rollback with a real, already accepted reading.
     // The receiving computer must not pin its stale account-wide snapshot.
     #[tokio::test]
@@ -426,6 +505,11 @@ mod notice_and_peer_tests {
             assert!((row["card"]["left"].as_f64().unwrap() - 0.82).abs() < 1e-9);
             assert_eq!(row["usage"]["meters"][0]["value"], "18%");
         }
+        // The peer goes away while its reading is still young enough by age.
+        let offline = at + AWAY + 1;
+        assert!(old.describe_at(None, at).contains("18% used"));
+        assert_eq!(old.answer(offline)["data"]["rows"][0]["card"]["stale"], true);
+        assert!(old.describe_at(None, offline).contains("weekly limit: current usage unknown"));
     }
     #[test]
     fn a_stale_same_window_correction_rearms_the_next_limit_warning() {
@@ -441,6 +525,7 @@ mod notice_and_peer_tests {
         let key = candidate.current.limit_key();
         let mut agreed = BTreeMap::from([(key.clone(), previous)]);
         reconcile_account_trails(
+            &Provider::Codex,
             &mut agreed,
             &mut BTreeMap::from([(key.clone(), vec![candidate])]),
             at,
@@ -536,6 +621,7 @@ mod notice_and_peer_tests {
         let key = old.limit_key();
         let mut agreed = BTreeMap::new();
         reconcile_account_trails(
+            &Provider::Codex,
             &mut agreed,
             &mut BTreeMap::from([(
                 key.clone(),
@@ -845,6 +931,7 @@ mod notice_and_peer_tests {
             // Every answer goes over every holder's reading again.
             for _ in 0..3 {
                 reconcile_account_trails(
+                    &Provider::Codex,
                     &mut agreed,
                     &mut BTreeMap::from([(key.clone(), candidates.clone())]),
                     at + 300 * MIN,

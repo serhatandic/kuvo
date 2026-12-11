@@ -47,7 +47,8 @@ impl Service {
         let Some(account) = account else {
             return;
         };
-        for window in windows {
+        for mut window in windows {
+            window.canonicalize_codex_slot();
             let fresh = self.state.lock().is_ok_and(|state| {
                 state.entries.get(provider).is_some_and(|entry| {
                     same_sign_in(&account, &entry.account)
@@ -545,11 +546,9 @@ impl Service {
             let prior_id = equivalent_trail(&entry.trails, &window);
             let mut local = prior_id.as_ref().and_then(|id| entry.trails.remove(id));
             if let Some(trail) = local.as_mut() {
-                let observed = if entry.account.service == Provider::Claude {
-                    trail.observe_claude(window.clone(), local_toggles.as_ref())
-                } else {
-                    trail.observe_visible(window.clone(), local_toggles.as_ref())
-                };
+                let observed = trail.observe_for(
+                    &entry.account.service, window.clone(), local_toggles.as_ref(), now,
+                );
                 if let Some(fired) = observed {
                     trail.codex_account_proven =
                         entry.account.service == Provider::Codex && heard && !require_current;
@@ -589,11 +588,9 @@ impl Service {
                 if let Some(local) = local.as_ref() {
                     shared.merge_fired(local);
                 }
-                let observed = if entry.account.service == Provider::Claude {
-                    shared.observe_claude(window, toggles.as_ref())
-                } else {
-                    shared.observe_visible(window, toggles.as_ref())
-                };
+                let observed = shared.observe_for(
+                    &entry.account.service, window, toggles.as_ref(), now,
+                );
                 if let Some(fired) = observed {
                     for m in fired {
                         if let Some(local) = local.as_mut() {
