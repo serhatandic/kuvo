@@ -4515,6 +4515,11 @@ test("a temporarily unreadable owner file remains in place without losing its wo
     try { return await connected(...args); }
     catch (error) { throw new Error(`Request ${args[0]} ${args[1]} failed:\n${child.log()}`, { cause: error }); }
   };
+  // Applying permissions during the item-file migration can change the old
+  // inode just before the migration publishes its new header. Deny the read
+  // of the actual, settled owner file instead.
+  await until(() => itemFilesReady(root) && !existsSync(path.join(root, ".lock")),
+    "The owner file did not finish its migration.", 20000);
   chmodSync(file, 0o000);
   try {
     const refused = await ask("POST", "kuvo/work-queue/items", { operation: "temporarily-unreadable", title: "New" }, { "x-kuvo-from": "app" });
