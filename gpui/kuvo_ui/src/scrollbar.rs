@@ -11,7 +11,7 @@ use std::rc::Rc;
 use gpui::{
     App, Bounds, DispatchPhase, InteractiveElement as _, ElementId, IntoElement, ListState, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderOnce, ScrollHandle, Styled,
-    UniformListScrollHandle, Window, canvas, div, fill, point, prelude::FluentBuilder as _, px,
+    UniformListScrollHandle, Window, canvas, div, fill, point, px,
 };
 
 use crate::theme::ActiveTheme;
@@ -92,8 +92,8 @@ struct Grip {
     over: bool,
 }
 
-/// A scrollbar for what `source` scrolls. Its selector is its id, with `-thumb` while a thumb is
-/// drawn.
+/// A scrollbar for what `source` scrolls. Its selector is its id. Whether there's more than fits
+/// is read as it's painted, after what scrolls is laid out, so it's right from the first frame.
 #[derive(IntoElement)]
 pub struct Scrollbar {
     id: ElementId,
@@ -137,21 +137,18 @@ impl RenderOnce for Scrollbar {
         let source = self.source;
         let selector = self.id.to_string();
         let along = move |p: Point<Pixels>| if axis == Axis::Vertical { p.y } else { p.x };
-        let max = along(source.max_offset());
-        let shown = max > px(0.5);
-        let thumb_selector = format!("{selector}-thumb");
         div()
             .debug_selector(move || selector)
             .absolute()
             .top_0()
             .left_0()
             .size_full()
-            .when(shown, |d| d.child(div().debug_selector(move || thumb_selector)))
             .child(
                 canvas(
                     |_, _, _| (),
                     move |bounds: Bounds<Pixels>, _, window, _| {
-                        if !shown {
+                        let max = along(source.max_offset());
+                        if max <= px(0.5) {
                             return;
                         }
                         let (track_start, track_len) = match axis {
