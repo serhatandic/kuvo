@@ -20,7 +20,7 @@ pub(super) const NOT_TOLD: [&str; 1] = ["vault.system-key"];
 pub struct View {
     pub roster: Arc<Roster>,
     pub local: Arc<Local>,
-    pub(crate) queue_waiting: Arc<lists::QueueWaiting>,
+    pub(crate) queue_waiting: Option<Arc<lists::QueueWaiting>>,
     pub(crate) local_lists: Option<Arc<Lists>>,
     pub(crate) reach: Arc<Reach>,
     pub(crate) announced: Arc<Announcements>,
@@ -79,7 +79,7 @@ impl View {
             served, endpoint, system, versions, legacy_macs, reaching,
         } = self;
         same(roster, &before.roster) && same(local, &before.local)
-            && same(queue_waiting, &before.queue_waiting)
+            && same_maybe(queue_waiting, &before.queue_waiting)
             && same_maybe(local_lists, &before.local_lists) && same(reach, &before.reach)
             && same(announced, &before.announced) && same_each(lists, &before.lists)
             && same_each(notice_copies, &before.notice_copies)

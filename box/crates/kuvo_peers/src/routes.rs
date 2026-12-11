@@ -60,6 +60,7 @@ pub const FEATURES: &[&str] = &[
 ];
 
 const NOT_READY: &str = "The session list isn’t ready.";
+const WAITING_NOT_READY: &str = "The waiting counts aren’t ready yet.";
 const ENGINE_NOT_READY: &str = "The coding agents on this computer aren’t ready yet.";
 const CONVERSATION_NOT_READY: &str = "The conversation’s engine isn’t answering.";
 const CONVERSATION_GONE: &str = "That conversation isn’t there any more.";
@@ -125,7 +126,7 @@ pub fn register(
         |view, now| Some(view.runs_on(now)),
         None,
     );
-    follow_merged::<get_kuvo_setup_waiting_counts_events::Spec>(registry, &peers, None, true, |merged, view, now, _| {
+    follow_merged::<get_kuvo_setup_waiting_counts_events::Spec>(registry, &peers, Some(WAITING_NOT_READY), true, |merged, view, now, _| {
         match merged.next(view, now) {
             lists::Next::Unlisted => None,
             _ => merged.waiting_counts(view, now),
@@ -164,7 +165,7 @@ pub fn register(
         poll,
         Some(computer_words_change),
     );
-    read::<get_kuvo_notices::Spec>(registry, &peers, |view, now| Some(view.notices(now)));
+    read::<get_kuvo_notices::Spec>(registry, &peers, NOT_READY, |view, now| Some(view.notices(now)));
     let state = peers.clone();
     let reach_again = follows.clone();
     registry.register::<post_kuvo_computers_key_connect::Spec, _, _>(
@@ -191,10 +192,10 @@ pub fn register(
         std::future::ready(stale_lines(&call.request.path, &rows, now).map(RouteReply::json_as_kept::<200>))
     });
     let wake = follows.clone();
-    read::<get_kuvo_computers::Spec>(registry, &peers, move |view, now| {
+    read::<get_kuvo_computers::Spec>(registry, &peers, NOT_READY, move |view, now| {
         Some(computers(view, now, listing(), &ComputerLimits::listed(limits.as_ref()), read_rentals(rentals.as_ref()).as_deref(), &wake))
     });
-    read::<get_kuvo_setup_waiting_counts::Spec>(registry, &peers, View::waiting_counts);
+    read::<get_kuvo_setup_waiting_counts::Spec>(registry, &peers, WAITING_NOT_READY, View::waiting_counts);
 
     let state = peers.clone();
     registry.register::<get_kuvo_sessions_session_location::Spec, _, _>(Access::Any, move |call| {
@@ -307,6 +308,7 @@ pub(crate) fn query(path: &str, key: &str) -> Option<String> {
 fn read<R>(
     registry: &mut Registry,
     peers: &Reader,
+    not_ready: &'static str,
     snapshot: impl Fn(&View, Millis) -> Option<<R as JsonStatus<200>>::Body> + Send + Sync + 'static,
 ) where
     R: JsonStatus<200> + kuvo_protocol::RouteSpec<Body = ()> + 'static,
@@ -316,7 +318,7 @@ fn read<R>(
         std::future::ready(
             snapshot(&peers.view(), peers.now())
                 .map(RouteReply::json::<200>)
-                .ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, NOT_READY)),
+                .ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, not_ready)),
         )
     });
 }

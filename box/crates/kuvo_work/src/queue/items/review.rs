@@ -7,6 +7,7 @@ impl QueueReview for Writer {
         let Some(item) = recovered(item) else {
             return Ok(false);
         };
+        self.store.check_ready().map_err(|error| backup_error(storage_refusal(error)))?;
         self.settled();
         self.reviewable(&item).map_err(backup_error)
     }
@@ -15,6 +16,7 @@ impl QueueReview for Writer {
         let item = recovered(&given).ok_or(BackupError::Message(
             "That item is unavailable in this restore point.",
         ))?;
+        self.store.check_ready().map_err(|error| backup_error(storage_refusal(error)))?;
         self.settled();
         self.settle_review(item, root, marker, keep)
             .map_err(backup_error)

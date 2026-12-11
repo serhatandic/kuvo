@@ -81,6 +81,9 @@ fn read(
 pub(super) struct Kept(pub Store);
 
 impl kuvo_engine::QueueItems for Kept {
+    fn ready(&self) -> Result<(), kuvo_server::Refusal> {
+        self.0.check_ready().map_err(super::routes::storage_refusal)
+    }
     fn waiting(&self, asking: &dyn Fn(&str) -> bool) -> Option<usize> {
         let items = self.0.shared_items().ok()?;
         Some(
@@ -113,6 +116,7 @@ pub(super) fn follow(
     peers: Arc<ResidentPeers>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
+        if store.wait_ready().await.is_err() { return; }
         let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
         files.set_targets(
             Vec::new(),

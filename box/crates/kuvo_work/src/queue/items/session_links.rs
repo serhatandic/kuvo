@@ -158,6 +158,7 @@ impl StartLink {
                 None => return,
             },
         };
+        if writer.store.wait_ready().await.is_err() { return; }
         if writer.link_on_main(item, task, &starter, session).await {
             if let Ok(Some(id)) = writer.item_id(Some(&reference)).await {
                 self.1.lock().unwrap_or_else(|error| error.into_inner())
@@ -286,6 +287,7 @@ impl StartLink {
     /// Recover the automatic waiting state after a restart, including an ask
     /// that was answered just before the previous resident stopped.
     pub(crate) async fn waiting_sessions(&self) -> HashSet<String> {
+        if self.0.store.wait_ready().await.is_err() { return HashSet::new(); }
         let store = self.0.store.clone();
         blocking(move || {
             Ok(store.items()?.iter()
@@ -295,6 +297,7 @@ impl StartLink {
     }
 
     pub(crate) async fn session_idle(&self, session: &str) {
+        if self.0.store.wait_ready().await.is_err() { return; }
         let known = self.1.lock().unwrap_or_else(|error| error.into_inner()).get(session).cloned();
         let Some(known) = known else { return; };
         let store = self.0.store.clone();
@@ -314,6 +317,7 @@ impl StartLink {
     /// Use the ordinary queue write path, including forwarding and the offline outbox.
     pub(crate) async fn session_activity(&self, session: &str, title: &str, activity: Activity) {
         let writer = &self.0;
+        if writer.store.wait_ready().await.is_err() { return; }
         let home = writer.store.root.parent().and_then(Path::parent).expect("Work Queue under home");
         let known = self.1.lock().unwrap_or_else(|error| error.into_inner()).get(session).cloned().unwrap_or_default();
         if !kuvo_store::queue_preferences::enabled(home)

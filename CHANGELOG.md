@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Computers answer sooner after a restart or update, even with a large Work Queue. Its items and counts wait for the saved work to be read instead of showing an empty queue.
+
 - Kuvo Help puts the Windows Accounts menu ahead of unrelated plan controls when you ask where to see your accounts.
 - A message sent directly to a conversation during a move now says it is held, rather than that its computer is unavailable.
 - Moving an earlier Mac installation now checks that its recorded background keeper is really Kuvo before asking it to stop.

@@ -70,8 +70,8 @@ impl Menu {
         &self,
         sessions: &mut LocalSessions,
         cancel: &CancellationToken,
-    ) -> (read::Status200, Option<u64>) {
-        let (catalog, waiting) = self.engine.waiting_snapshot(sessions, cancel).await;
+    ) -> Result<(read::Status200, Option<u64>), kuvo_server::Refusal> {
+        let (catalog, waiting) = self.engine.waiting_snapshot(sessions, cancel).await?;
         let list = {
             let mut followed = self.followed.lock().expect("the list followed");
             *followed = LocalList::follow(followed.as_ref(), &catalog);
@@ -156,7 +156,7 @@ impl Menu {
                 .map(|row| row.rings.clone())
                 .collect();
         }
-        (read::Status200 {
+        Ok((read::Status200 {
             applies: self.applies,
             working: working_count.into(),
             sessions,
@@ -170,7 +170,7 @@ impl Menu {
             busy: working_count != 0 || background != 0,
             rings: rings.iter().map(|row| row.rings.clone()).collect(),
             computers: Some(computers),
-        }, background_due)
+        }, background_due))
     }
 }
 
@@ -203,8 +203,9 @@ pub fn register(
         let menu = here.clone();
         let mut list = source.clone();
         async move {
+            menu.engine.queue_items_ready()?;
             Ok(RouteReply::json::<200>(
-                menu.read(&mut list, &call.cancel).await.0,
+                menu.read(&mut list, &call.cancel).await?.0,
             ))
         }
     });
@@ -214,6 +215,7 @@ pub fn register(
         let mut peers = menu.peers.clone();
         let mut limits = menu.limits.subscribe();
         async move {
+            menu.engine.queue_items_ready()?;
             menu.limits.requested();
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                 let mut last = None;
@@ -224,7 +226,7 @@ pub fn register(
                 let mut bots = kuvo_os::watch::FileSet::new(hub);
                 bots.set_child_files(menu.home.join("bots"), ["bot.json", "session"]);
                 loop {
-                    let (current, background_due) = menu.read(&mut list, &call.cancel).await;
+                    let Ok((current, background_due)) = menu.read(&mut list, &call.cancel).await else { break };
                     if last.as_ref() != Some(&current) {
                         yield JsonLine::new(current.clone())?;
                         last = Some(current);

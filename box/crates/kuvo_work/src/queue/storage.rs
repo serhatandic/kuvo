@@ -179,6 +179,19 @@ fn header_on_disk(path: &Path, owner: &str) -> Result<Option<kuvo_store::format:
     Ok(Some(record))
 }
 
+/// The layout fence and the owner headers are small enough to check before the server
+/// answers (older releases refused to boot with an unsupported owner). Item bodies are
+/// opened by the background reader, before any Work Queue request can be admitted.
+pub(super) fn check_headers(folder: &Path) -> Result<(), Error> {
+    for path in owner_paths(store::queue_files_checked(folder)?)? {
+        let owner = path.file_stem().unwrap().to_str().unwrap();
+        if let Err(error @ Error::Format(kuvo_store::format::Error::Unsupported { .. })) = header_on_disk(&path, owner) {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 /// An item's row as saved, with the item it reads as, made once for as long as it's kept.
 pub(super) struct Row {
     pub value: Value,

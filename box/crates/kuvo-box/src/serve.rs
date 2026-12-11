@@ -50,6 +50,11 @@ pub async fn run(
         .then(|| kuvo_keeper::mac_helper::Renewal::observe(home))
         .flatten();
     let began = std::time::Instant::now();
+    let stamp = |name: &str| {
+        if cfg!(debug_assertions) && std::env::var_os("KUVO_TEST_STARTUP_TIMINGS").is_some() {
+            eprintln!("START {:>6.0} ms {name}", began.elapsed().as_secs_f64() * 1000.0);
+        }
+    };
     let Some(mut resident) =
         Resident::bind_with_password(home, vault_launch.take_password()).await?
     else {
@@ -70,6 +75,7 @@ pub async fn run(
     let analytics = analytics::start(home);
     let mut steps = vec![("home", std::time::Instant::now())];
     let generation = resident.record().generation;
+    stamp("Tidying saved projects");
     kuvo_keeper::note_startup(home, generation, "Tidying saved projects");
     tidy_projects(home).await;
     // What Claude Code saved for each bot on its own, brought into the bot's memory once: before
@@ -109,6 +115,7 @@ pub async fn run(
         (home == Path::new(&account).join(".kuvo-code"))
             .then(|| kuvo_setup::DEFAULT_RELAY.into())
     });
+    stamp("Opening the setup and link");
     kuvo_keeper::note_startup(home, generation, "Opening the setup and link");
     let prepared =
         kuvo_setup::SetupRuntime::prepare(home, name.clone(), kind == ComputerKind::Mac, relay)
@@ -159,6 +166,7 @@ pub async fn run(
     } else {
         bootstrap.devices
     };
+    stamp("Taking up coding agents and their held turns");
     kuvo_keeper::note_startup(home, generation, "Taking up coding agents and their held turns");
     let factories = agents::factories(home, &tools, &feed, opencode.clone()).await;
     let resident_agents = if factories.is_empty() {
@@ -217,6 +225,7 @@ pub async fn run(
     )?;
     let update_home = kuvo_store::home::Home::new(home.to_owned())?;
     let bridge = crate::updates::installed_bridge(&update_home, &account);
+    stamp("Opening the peer connection");
     kuvo_keeper::note_startup(home, generation, "Opening the peer connection");
     let mut peers = ResidentPeers::start_with_bridge(
         home,
@@ -229,6 +238,7 @@ pub async fn run(
         resident_agents.is_some(),
     )
     .await?;
+    stamp("peers started");
     let authority = setup.handle();
     let ownership_events = authority.clone();
     let owners = kuvo_peers::ownership::Handle::new(
@@ -315,6 +325,7 @@ pub async fn run(
     let engine_turns = opencode.as_ref().map(|server| {
         usage::follow_engine_turns(limits.clone(), home.to_owned(), server)
     });
+    stamp("Checking coding-agent accounts");
     kuvo_keeper::note_startup(home, generation, "Checking coding-agent accounts");
     let standalone_plans = kuvo_services::usage::standalone::Readers::for_home(home, &account);
     if let Some(readers) = &standalone_plans {
@@ -361,6 +372,7 @@ pub async fn run(
     if let Err(error) = engine.reconcile_attachments().await {
         eprintln!("Kuvo could not reconcile conversation attachments: {error}");
     }
+    stamp("attachments reconciled");
     let agent_background = sessions.background().clone();
     let shell_commands = agent_background.clone();
     let engine = if let Some((runtime, accounts)) = resident_agents {
@@ -552,6 +564,7 @@ pub async fn run(
         kuvo_peers::memory_read::Handle::new(peers.reader(), peers.relay_handle(), move || {
             accepted.ownership_state().id
         });
+    stamp("Opening the Work Queue");
     kuvo_keeper::note_startup(home, generation, "Opening the Work Queue");
     let work_queue = kuvo_work::queue::register(
         &mut routes,
@@ -585,6 +598,7 @@ pub async fn run(
         engine.clone(),
     );
     read_owner.register(&mut routes);
+    stamp("Opening the Library and Outputs");
     kuvo_keeper::note_startup(home, generation, "Opening the Library and Outputs");
     let library_artifacts = Arc::new(
         library_artifacts::ResidentLibraryArtifacts::start(
@@ -607,6 +621,7 @@ pub async fn run(
         }),
         &mut routes,
     );
+    stamp("Library registered");
     let setup_routes = setup.handle().with_peers(peers.reader());
     // COMPAT(2027-03-11): Outside a setup, a released beta.1 Mac that enrolled this machine can be let go here.
     // Goes once no supported upgrade, repair or rollback can reach this older installation.
@@ -778,6 +793,7 @@ pub async fn run(
         Some(engine.clone()),
     );
     let skills = kuvo_services::skills::ResidentSkills::start(&mut routes, home, &account, Some(engine.clone()));
+    stamp("Restoring Marketplace integrations and skills");
     kuvo_keeper::note_startup(home, generation, "Restoring Marketplace integrations and skills");
     let resident_marketplace = kuvo_services::marketplace::ResidentMarketplace::start(
         &mut routes,
@@ -797,6 +813,7 @@ pub async fn run(
         )),
     )
     .await;
+    stamp("marketplace started");
     let _ = marketplace_reader.set(resident_marketplace.service.clone());
     resident_marketplace.service.give_tool_relay(tools.clone());
     if let Some(native) = browser_tools.as_ref() {
@@ -953,7 +970,9 @@ pub async fn run(
         None
     };
     kuvo_work::read_all::register(&mut routes, engine.clone(), sessions.clone(), bots.clone(), groups);
+    stamp("groups registered");
     bots.finish_joined_primaries().await;
+    stamp("joined primaries finished");
     // Creation runs before the resident publishes its routes, so Delete cannot race its receipt.
     if let Some((id, setup_id)) = primary_bot_origin {
         // Once a complete guide exists, seal its receipt before allowing moves or deletion.
@@ -975,6 +994,7 @@ pub async fn run(
     let work_watch = work.watch();
     let work_rows = work_calls.map(|calls| elsewhere.serve(work.clone(), calls));
     kuvo_services::usage::settings::register(&mut routes, usage_settings.clone());
+    stamp("Checking saved plan sign-ins");
     kuvo_keeper::note_startup(home, generation, "Checking saved plan sign-ins");
     usage::verify_sign_ins(
         &limits,
@@ -1007,6 +1027,7 @@ pub async fn run(
         }
     };
     kuvo_services::usage::limits::register(&mut routes, limits.clone(), verify_limits.clone());
+    stamp("Opening usage history");
     kuvo_keeper::note_startup(home, generation, "Opening usage history");
     let insights = kuvo_services::usage::insights::Service::new(
         home.to_owned(),
@@ -1032,6 +1053,7 @@ pub async fn run(
     )) {
         eprintln!("Couldn't keep usage roster: {error}");
     }
+    stamp("insights roster");
     let cursor_watch = insights.follow_cursor(routes.client_activity());
     let price_watch = insights.follow_prices(&account);
     let usage_watch = kuvo_os::watch::WatchHub::default();
@@ -1116,6 +1138,7 @@ pub async fn run(
             setup.handle(),
         ))
     });
+    stamp("insights watchers");
     let _ = limits.answer(kuvo_services::usage::limits::now());
     crate::box_at_work::register(
         &mut routes,
@@ -1229,6 +1252,7 @@ pub async fn run(
     });
     let mut timing = LineTiming::default();
     if account_plans::is_rental(home) { timing.retention = std::time::Duration::from_secs(60); }
+    stamp("routes registered");
     let dispatcher = routes.build(timing);
     #[cfg(debug_assertions)]
     if std::env::var("KUVO_TEST_ROUTE_INVENTORY").as_deref() == Ok("1")
@@ -1244,6 +1268,7 @@ pub async fn run(
     }
     // Its routes, bots, Marketplace and skill editor are known: Kuvo's own tools answer from now on.
     tools.started();
+    stamp("Connecting the routes to the peers");
     kuvo_keeper::note_startup(home, generation, "Connecting the routes to the peers");
     peers.dispatch_with(dispatcher.clone()).await;
     // What other computers follow of this one's conversations, answered while they keep it.
@@ -1313,6 +1338,7 @@ pub async fn run(
             }
         }
     });
+    stamp("Starting the vault socket");
     kuvo_keeper::note_startup(home, generation, "Starting the vault socket");
     let vault_holder =
         match kuvo_services::vault::Holder::start(home, vault, dispatcher.clone()).await {
@@ -1358,7 +1384,10 @@ pub async fn run(
         steps.push(("server", std::time::Instant::now()));
         analytics::started(analytics, &steps, began);
     }
+    stamp("Serving local health requests");
     kuvo_keeper::note_startup(home, generation, "Serving local health requests");
+    let queue_stop = tokio_util::sync::CancellationToken::new();
+    let queue_load = work_queue.load(queue_stop.clone());
     let result = resident
         .serve(dispatcher, Arc::new(devices), async {
             let helper = kuvo_keeper::wait_for_helper(home, helper_ended, || {
@@ -1378,6 +1407,7 @@ pub async fn run(
             }
         })
         .await;
+    queue_stop.cancel();
     // (The list is kept every few seconds as it changes: kept as it is now, for the next start.)
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), list_kept.flush()).await;
     if let Some(analytics) = &analytics {
@@ -1493,6 +1523,11 @@ pub async fn run(
     skills.stop();
     resident_marketplace.stop().await;
     let _ = session_source.await;
+    // The opener may still be reading or publishing a migration it already
+    // began. Keep the home lock until it finishes, but never delay the held
+    // agents' handover while waiting for the queue.
+    drop(work_queue);
+    let _ = queue_load.await;
     drop(setup);
     result?;
     Ok(())

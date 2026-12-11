@@ -49,6 +49,10 @@ impl Reads {
     /// Another computer's read of this one (the shared memory transport only calls this for a GET
     /// from an accepted computer): a label restore's preview, or, on the main, an attachment.
     pub async fn answer(&self, read: Read) -> Answer {
+        if let Err(error) = self.store.check_ready() {
+            return Answer { status: super::routes::storage_refusal(error).status().as_u16(),
+                value: json!({"message":"The Work Queue can't be read yet. Try again in a moment."}) };
+        }
         if self.serves_ownership(&read) {
             return self.restore_labels.answer_peer(read).await;
         }
