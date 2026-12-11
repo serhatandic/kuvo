@@ -70,6 +70,13 @@ const ownerless = (queues) => {
   const names = readdirSync(queues).filter(name => name.endsWith(".json"));
   return names.filter(name => name.includes("~") && !names.includes(name.split("~")[0] + ".json"));
 };
+// Events have words for the age of their timestamp added at reply time. Check
+// them separately from the exact event sequence, whose timestamps may differ.
+function recentEvent({ at, atWords, atShort, ...event }) {
+  assert.match(atShort, /^(now|[1-9]\d*m)$/);
+  assert.equal(atWords, atShort === "now" ? "just now" : atShort + " ago");
+  return event;
+}
 // These manual-history scenarios hold a fresh turn for each tool call. Keep
 // that artificial turn boundary from inserting automatic review moves between
 // the explicit tool operations under test.
@@ -2527,7 +2534,8 @@ test("an agent hands an item to another conversation on the same computer", { ti
   assert.equal(detail.json.item.sessions.find(row => row.session === recipient.id)?.title, recipient.title);
   assert.deepEqual(detail.json.item.updated.by, { session: author.id, name: author.title });
   assert.deepEqual(detail.json.item.events.at(-1), {
-    at: detail.json.item.updated.at, by: { session: author.id, name: author.title }, kind: "handed", to: recipient.id,
+    at: detail.json.item.updated.at, atWords: detail.json.item.updated.atWords, atShort: detail.json.item.updated.atShort,
+    by: { session: author.id, name: author.title }, kind: "handed", to: recipient.id,
   });
   const folder = path.join(lab.home, "run", "work-queue", "queues");
   assert.equal(existsSync(itemFile(folder, author.id, item)), false);
@@ -4009,7 +4017,7 @@ test("queue history folds only consecutive reorders by the same author and prese
     assert.equal(answer.status, 200, answer.text);
     assert.equal(answer.json.isError, false, answer.text);
   };
-  const history = async number => (await detail(number)).events.map(({ at, ...event }) => event);
+  const history = async number => (await detail(number)).events.map(recentEvent);
   const move = { by: { user: true }, kind: "moved", from: "todo", to: "todo" };
   await patch(1, { after: 2 });
   await patch(1, { after: 3 });
@@ -5668,14 +5676,7 @@ test("the work history records the complete attributed sequence and a different 
   const added=async(who,title,working=false)=>{await call(who,"queue_add",{title,working});const view=await ask("GET","kuvo/work-queue?owner=all&glance=1");return view.json.items.find(row=>row.title===title).id;};
   const before=Date.now(), id=await added(lead,"Write the tests",true), second=await added(lead,"Other work");
   const history=async item=>(await ask("GET",route+item)).json.item.events;
-  const kinds=async item=>(await history(item)).map(({at,atWords,atShort,...event})=>{
-    // The route now words the timestamp at reply time, not in the saved event.
-    // All these events are created in this scenario; retain the exact history
-    // comparison for every other field and check the two time words separately.
-    assert.match(atShort,/^(now|[1-9]\d*m)$/);
-    assert.equal(atWords,atShort==="now"?"just now":atShort+" ago");
-    return event;
-  });
+  const kinds=async item=>(await history(item)).map(recentEvent);
   const author={session:lead.id,name:lead.title}, user={user:true};
   assert.deepEqual(await kinds(id),[{by:author,kind:"started"}]);
   assert.deepEqual(await kinds(second),[]);
