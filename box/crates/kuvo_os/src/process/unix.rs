@@ -497,7 +497,17 @@ fn linux_stat(pid: u32) -> io::Result<Option<LinuxStat>> {
             if error.kind() == io::ErrorKind::NotFound
                 || error.raw_os_error() == Some(libc::ESRCH) =>
         {
-            return Ok(None);
+            // A procfs with hidepid can answer ENOENT for a live process as well.
+            // SAFETY: signal 0 only checks existence, never signals the process.
+            if let Ok(pid) = i32::try_from(pid) {
+                if pid > 0
+                    && unsafe { libc::kill(pid, 0) } == -1
+                    && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+                {
+                    return Ok(None);
+                }
+            }
+            return Err(error);
         }
         Err(error) => return Err(error),
     };
@@ -556,9 +566,6 @@ fn start_record(pid: u32) -> io::Result<Option<(String, bool)>> {
     };
     if read != size {
         let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::ESRCH) {
-            return Ok(None);
-        }
         // SAFETY: signal 0 only checks existence.
         let exists = unsafe { libc::kill(pid, 0) };
         return if exists == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
@@ -600,13 +607,19 @@ pub(super) fn executable(pid: u32) -> io::Result<PathBuf> {
 /// The arguments a process was started with, as the system keeps them (not as `ps` prints them).
 #[cfg(target_os = "linux")]
 pub(super) fn arguments(pid: u32) -> io::Result<Vec<OsString>> {
+    linux_arguments(&std::fs::read(format!("/proc/{pid}/cmdline"))?)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_arguments(bytes: &[u8]) -> io::Result<Vec<OsString>> {
     use std::os::unix::ffi::OsStrExt;
-    let bytes = std::fs::read(format!("/proc/{pid}/cmdline"))?;
-    let bytes = bytes.strip_suffix(&[0]).unwrap_or(&bytes);
-    if bytes.is_empty() {
-        return Ok(Vec::new());
-    }
-    Ok(bytes.split(|byte| *byte == 0).map(|arg| OsStr::from_bytes(arg).to_owned()).collect())
+    let bytes = bytes.strip_suffix(&[0]).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, "unreadable process arguments")
+    })?;
+    Ok(bytes
+        .split(|byte| *byte == 0)
+        .map(|arg| OsStr::from_bytes(arg).to_owned())
+        .collect())
 }
 
 /// The arguments a process of this account was started with (`KERN_PROCARGS2`): another
@@ -639,8 +652,22 @@ fn procargs(bytes: &[u8]) -> Option<Vec<OsString>> {
     use std::os::unix::ffi::OsStrExt;
     let (count, rest) = bytes.split_first_chunk::<4>()?;
     let count = usize::try_from(i32::from_ne_bytes(*count)).ok()?;
-    let rest = &rest[rest.iter().position(|byte| *byte == 0)?..];
-    let mut rest = &rest[rest.iter().position(|byte| *byte != 0).unwrap_or(rest.len())..];
+    if count == 0 {
+        return None;
+    }
+    // The executable path occupies whole user-address-sized words (both supported Mac
+    // architectures are 64-bit). Skipping all zero bytes would also skip an empty argv[0]
+    // and shift the remaining arguments, possibly reading an environment word as the last.
+    let path_end = rest.iter().position(|byte| *byte == 0)? + 1;
+    let arguments_start = path_end.next_multiple_of(8);
+    if rest
+        .get(path_end..arguments_start)?
+        .iter()
+        .any(|byte| *byte != 0)
+    {
+        return None;
+    }
+    let mut rest = rest.get(arguments_start..)?;
     let mut arguments = Vec::with_capacity(count.min(256));
     for _ in 0..count {
         let end = rest.iter().position(|byte| *byte == 0)?;
@@ -805,9 +832,20 @@ mod tests {
     }
 
     #[test]
+    fn a_linux_record_without_complete_arguments_is_unreadable_not_empty() {
+        assert!(super::linux_arguments(b"").is_err());
+        assert!(super::linux_arguments(b"kuvo-box\0upda").is_err());
+        assert_eq!(super::linux_arguments(b"\0").unwrap(), [""]);
+        assert_eq!(
+            super::linux_arguments(b"\0update\0a b\0").unwrap(),
+            ["", "update", "a b"]
+        );
+    }
+
+    #[test]
     fn the_kernels_argument_record_reads_as_its_arguments_with_spaces_kept() {
         let mut record = 2_i32.to_ne_bytes().to_vec();
-        record.extend(b"/bin/sh\0\0\0\0sh\0a b\0HOME=/x\0");
+        record.extend(b"/bin/bash\0\0\0\0\0\0\0sh\0a b\0HOME=/x\0");
         assert_eq!(super::procargs(&record).unwrap(), ["sh", "a b"]);
         assert_eq!(super::procargs(&record[..record.len() - 12]), None, "a cut-off record isn't read");
     }

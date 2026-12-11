@@ -1128,8 +1128,9 @@ fn a_child_starts_with_the_default_broken_pipe_signal() {
 #[cfg(unix)]
 fn waiting_shell(args: &[&str]) -> std::process::Child {
     std::process::Command::new("/bin/sh")
-        .args(["-c", "sleep 30; exit 0", "sh"])
+        .args(["-c", "read -r line", "sh"])
         .args(args)
+        .stdin(std::process::Stdio::piped())
         .spawn()
         .unwrap()
 }
@@ -1143,7 +1144,14 @@ fn a_process_is_known_by_its_arguments_not_by_text_that_looks_like_them() {
     let line = ProcessIdentity::read(alike.id()).unwrap().unwrap().command_line().unwrap().unwrap();
     assert_eq!(
         line.args(),
-        ["/bin/sh", "-c", "sleep 30; exit 0", "sh", "echo /k/bin/kuvo-link.js update", "kuvo-linker"]
+        [
+            "/bin/sh",
+            "-c",
+            "read -r line",
+            "sh",
+            "echo /k/bin/kuvo-link.js update",
+            "kuvo-linker"
+        ]
     );
     assert!(kuvo_os::process::legacy_process_runs(real.id(), "kuvo-link"));
     assert!(!kuvo_os::process::legacy_process_runs(alike.id(), "kuvo-link"));
@@ -1151,4 +1159,50 @@ fn a_process_is_known_by_its_arguments_not_by_text_that_looks_like_them() {
         child.kill().unwrap();
         child.wait().unwrap();
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_process_whose_identity_cant_be_confirmed_is_not_taken_for_gone() {
+    let current = ProcessIdentity::read(std::process::id()).unwrap().unwrap();
+    let unknown = ProcessIdentity {
+        start_identity: String::new(),
+        ..current.clone()
+    };
+    assert_eq!(unknown.state(), ProcessState::Unknown);
+    assert!(unknown.command_line().is_err());
+    assert!(unknown.executable_path().is_err());
+    let stale = ProcessIdentity {
+        start_identity: "a different process".into(),
+        ..current
+    };
+    assert_eq!(stale.state(), ProcessState::Stale);
+    assert_eq!(stale.command_line().unwrap(), None);
+    assert_eq!(stale.executable_path().unwrap(), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_programs_empty_first_argument_does_not_shift_the_rest_of_its_arguments() {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("/bin/sh")
+        .arg0("")
+        .args(["-c", "read -r line", "", "keep"])
+        .stdin(Stdio::piped())
+        .env_clear()
+        .env("TEST", "not an argument")
+        .spawn()
+        .unwrap();
+    let line = ProcessIdentity::read(child.id())
+        .unwrap()
+        .unwrap()
+        .command_line();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(
+        line.unwrap().unwrap().args(),
+        ["", "-c", "read -r line", "", "keep"]
+    );
 }
