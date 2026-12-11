@@ -567,7 +567,7 @@ impl Render for ImageViewer {
             Read::Shown { width, height, .. } => {
                 let dims = format!("{width} \u{00d7} {height}");
                 let meta = match item.byte_size() {
-                    Some(bytes) => format!("{dims} \u{00b7} {}", kuvo_box::file_size(bytes as u64)),
+                    Some(bytes) => format!("{dims} \u{00b7} {}", kuvo_box::display_words::file_size(bytes as u64)),
                     None => dims,
                 };
                 Some((meta, format!("picture-dimensions-{width}x{height}")))

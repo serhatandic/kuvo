@@ -926,10 +926,10 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         None => leading,
     };
     // How long it's been still; at work it says no time (its spinner says it works).
-    let still = facts.as_ref().and_then(Facts::still_since).map(|since| time::ago(since, workspace.now()));
+    let still = facts.as_ref().and_then(Facts::still_since).map(|since| time::relative(since, workspace.now(), time::Direction::Past).short);
     let when = match &on {
         Some(on) if on.updating => "Updating…".to_owned(),
-        Some(on) if on.away => on.last_seen.map(|seen| format!("seen {}", time::ago(seen, workspace.now()))).unwrap_or_default(),
+        Some(on) if on.away => on.last_seen.map(|seen| format!("seen {}", time::relative(seen, workspace.now(), time::Direction::Past).short)).unwrap_or_default(),
         // (In Chats, where nothing else says which computer it's on.)
         Some(on) if section == "chat" => match still {
             Some(still) => format!("{} · {still}", on.name),
@@ -967,7 +967,7 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
     };
     // The card the row shows once the pointer rests on it, beside the sidebar.
     let card = (on.is_none() && is_hovered && !menu_open && popover.is_none() && workspace.card().shows(&row_key)).then(|| {
-        let still = facts.as_ref().and_then(Facts::still_since).map(|since| time::ago(since, workspace.now()));
+        let still = facts.as_ref().and_then(Facts::still_since).map(|since| time::relative(since, workspace.now(), time::Direction::Past).short);
         let folder = facts.as_ref().filter(|facts| !facts.kind.is_chat()).map(|facts| workspace.card().folder(&facts.directory));
         let branch = facts.as_ref().and_then(|facts| facts.branch.clone().or_else(|| facts.pull.as_ref().and_then(|pull| pull.branch.clone())));
         let model = workspace.card().model(id).cloned();
@@ -1096,7 +1096,7 @@ fn needs_row(workspace: &mut Workspace, id: &str, asks: &str, cursor: bool, cx: 
         Some(project) => project,
         None => asks.to_owned(),
     };
-    let when = facts.as_ref().and_then(|facts| facts.asked).map(|asked| time::ago(asked, workspace.now())).unwrap_or_default();
+    let when = facts.as_ref().and_then(|facts| facts.asked).map(|asked| time::relative(asked, workspace.now(), time::Direction::Past).short).unwrap_or_default();
     let selected = workspace.opened() == Some(id);
     let (hover, selected_bg) = (c.hover, c.selected);
     let open = id.to_owned();
@@ -1209,7 +1209,7 @@ fn not_there_now(workspace: &Workspace, directory: &str) -> Option<String> {
         Some(row) if !row.away => None,
         Some(row) if row.updating => Some(format!("{name} is updating")),
         Some(row) => Some(match row.last_seen {
-            Some(seen) => format!("{name} isn’t answering · seen {}", crate::time::ago(seen, workspace.now())),
+            Some(seen) => format!("{name} isn’t answering · seen {}", crate::time::relative(seen, workspace.now(), crate::time::Direction::Past).short),
             None => format!("{name} isn’t answering"),
         }),
         None => Some(format!("{name} can’t be reached now")),

@@ -468,7 +468,7 @@ impl AreaView {
         if listed.updating && !listed.away {
             return Some("Updating…".into());
         }
-        listed.away.then(|| listed.last_seen.map(|seen| format!("seen {}", crate::time::ago(seen, self.now()))).unwrap_or_default())
+        listed.away.then(|| listed.last_seen.map(|seen| format!("seen {}", crate::time::relative(seen, self.now(), crate::time::Direction::Past).short)).unwrap_or_default())
     }
 
     pub(crate) fn reachability(&self) -> Reachability {
@@ -1677,7 +1677,7 @@ pub(crate) fn doing_parts(now: &BotNow, at: f64) -> Option<Doing> {
         (None, Some(waiting)) => Doing { waiting: Some(0..waiting.len()), words: waiting },
         (Some(at_work), None) => Doing { words: at_work, waiting: None },
         (None, None) => Doing {
-            words: match time::ago(now.finished?, at).as_str() {
+            words: match time::relative(now.finished?, at, time::Direction::Past).short.as_str() {
                 "now" => "Last active just now".to_owned(),
                 ago => format!("Last active {ago} ago"),
             },

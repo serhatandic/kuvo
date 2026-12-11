@@ -390,7 +390,7 @@ fn a_rows_tooltip_and_its_resets_are_the_boxs_words(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(shown(cx, "tooltip-This Mac · Weekly"), "the box's tooltip");
     click(cx, "ledger-claude-Max");
-    assert!(shown(cx, "card-claude-Max-line-five_hour-when-2h 30m"), "how long until it resets, as the box says to write it");
+    assert!(shown(cx, "card-claude-Max-line-five_hour-when-2h"), "how long until it resets, as the box says to write it");
 }
 
 /// #5305: a ↻ the box is still reading after it answered (Antigravity, opened just to read it,

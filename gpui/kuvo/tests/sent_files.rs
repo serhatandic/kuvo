@@ -80,7 +80,7 @@ fn a_sent_pdf_and_picture_are_the_composers_tiles_over_the_bubble_with_no_folder
     assert!(bounds(cx, "attached-name-dd13b45d/kasım.pdf").is_none(), "never the folder it is kept in");
     let detail = format!("attached-detail-{}-PDF · 1 page", (ix + 1) * 1000);
     assert!(bounds(cx, &detail).is_some(), "the PDF's kind and pages: {detail}");
-    let detail = format!("attached-detail-{}-PNG · {}", (ix + 1) * 1000 + 1, kuvo_box::file_size(png.len() as u64));
+    let detail = format!("attached-detail-{}-PNG · {}", (ix + 1) * 1000 + 1, kuvo_box::display_words::file_size(png.len() as u64));
     assert!(bounds(cx, &detail).is_some(), "the picture's kind and size: {detail}");
     assert!(bounds(cx, &format!("tile-picture-{}", (ix + 1) * 1000 + 1)).is_some(), "the picture's preview");
 

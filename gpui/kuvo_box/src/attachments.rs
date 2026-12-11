@@ -86,7 +86,7 @@ impl Tile {
         let amount = match self.pages {
             Some(1) => "1 page".to_owned(),
             Some(pages) => format!("{pages} pages"),
-            None => crate::file_size(self.size),
+            None => crate::display_words::file_size(self.size),
         };
         match self.kind_label.as_deref().filter(|label| !label.is_empty()) {
             Some(label) => format!("{label} · {amount}"),

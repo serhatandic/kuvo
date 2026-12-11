@@ -1809,7 +1809,7 @@ impl FirstRun {
             for (ix, folder) in suggested.iter().enumerate() {
                 let path = from_home(&folder.path, &home);
                 let detail = match folder.seen {
-                    Some(seen) => match time::ago(seen as f64, now).as_str() {
+                    Some(seen) => match time::relative(seen as f64, now, time::Direction::Past).short.as_str() {
                         "now" => format!("{path} · just now"),
                         ago => format!("{path} · {ago} ago"),
                     },

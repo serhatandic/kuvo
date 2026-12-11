@@ -24,7 +24,6 @@ use super::rows::{Act, Chip, Control, FlowDrawn, Layout, Leading, Levels, Meter,
 use kuvo_box::settings_pages::{BadgeTone, FlowState};
 use super::{AddMachine, Item, PAGE_WIDTH, Pick, SettingsView, Side, box_key, yours_key};
 use crate::areas::Reading;
-use crate::time;
 
 
 impl SettingsView {
@@ -767,7 +766,7 @@ impl SettingsView {
                 .align_right()
                 .into_any_element()
             }
-            Control::Windows(meters) => windows(key, &meters, self.now.unwrap_or_else(time::now_ms), cx),
+            Control::Windows(meters) => windows(key, &meters, cx),
             Control::Thing { buttons, menu, switch, busy } => {
                 let menu = (!menu.is_empty()).then(|| self.control(key, Control::Menu { shown: None, choices: menu.into_iter().map(|push| (push.label, None, None, push.act, false)).collect() }, cx));
                 let switch = switch.map(|(on, act)| self.control(key, Control::Switch { on, act }, cx));
@@ -932,7 +931,7 @@ fn initial(name: &str) -> AnyElement {
 
 /// Windows of use, as the rail's hover card shows them: each one's name, share and meter, and
 /// when it starts over.
-fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
+fn windows(key: &str, meters: &[Meter], cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
     div()
         .w(px(260.))
@@ -945,8 +944,7 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
             let color = crate::rail::level_color(meter.level, cx);
             let words = crate::rail::level_words_color(meter.level, cx);
             let calm = matches!(meter.level, Level::Calm | Level::Unknown);
-            // (The box's words; an older box's time, in this app's.)
-            let resets = meter.resets.clone().or_else(|| meter.resets_at.map(|at| format!("Resets in {}", time::until(at, now))));
+            let resets = meter.resets.clone();
             div()
                 .debug_selector(move || selector)
                 .flex()

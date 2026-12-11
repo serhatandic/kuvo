@@ -996,7 +996,7 @@ fn account_card(account: &Account, now: f64, updating: Option<String>, cx: &App)
         let calm = matches!(window.level, Level::Calm | Level::Unknown);
         let left = 1. - window.used.clamp(0., 1.);
         let said = if over { "Not read since it reset".to_owned() } else { format!("{}% left", (left * 100.).round() as u32) };
-        let resets = window.resets_at.filter(|_| !over).map(|at| format!("Resets in {}", time::until(at, now)));
+        let resets = window.resets_at.filter(|_| !over).map(|at| format!("Resets in {}", time::relative(at, now, time::Direction::Future).short));
         div()
             .flex()
             .flex_col()
@@ -1077,8 +1077,8 @@ fn tone_color(tone: CardTone, cx: &App) -> Option<Hsla> {
 pub(crate) fn written(word: &CardWord, now: f64) -> String {
     match word.at {
         Some(at) if word.written_as.as_deref() == Some("date") => format!("{}{}", word.text, time::date(at, now)),
-        Some(at) if word.written_as.as_deref() == Some("in") => format!("{}{}", word.text, time::span(at, now)),
-        Some(at) if word.written_as.as_deref() == Some("ago") => format!("{}{}", word.text, time::ago_words(at, now)),
+        Some(at) if word.written_as.as_deref() == Some("in") => format!("{}{}", word.text, time::relative(at, now, time::Direction::Future).short),
+        Some(at) if word.written_as.as_deref() == Some("ago") => format!("{}{}", word.text, time::relative(at, now, time::Direction::Past).words),
         Some(at) if word.written_as.as_deref() == Some("day") => format!("{}{}", word.text, time::day_at(at, now)),
         Some(at) => format!("{}{}", word.text, time::moment(at, now)),
         None => word.text.clone(),

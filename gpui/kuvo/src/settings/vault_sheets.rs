@@ -457,7 +457,7 @@ impl VaultSheet {
 
     /// A backup file chosen: its password next.
     pub fn chose_backup(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let size = std::fs::metadata(&path).ok().map(|meta| kuvo_box::file_size(meta.len()));
+        let size = std::fs::metadata(&path).ok().map(|meta| kuvo_box::display_words::file_size(meta.len()));
         let path = path.to_string_lossy().into_owned();
         let (file, folder) = named(&path);
         let password = match &self.step {

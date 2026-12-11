@@ -217,7 +217,7 @@ fn every_attachment_is_one_kind_of_tile_drawn_from_what_its_box_says(cx: &mut Te
     assert!(shown(cx, "tile-cells-3"), "the sheet's first cells");
     assert!(shown(cx, "tile-mark-4"), "nothing to show: its kind's mark");
     for (tile, (name, bytes, label)) in files.iter().enumerate() {
-        let detail = format!("{label} · {} B", bytes.len());
+        let detail = format!("{label} · {}", kuvo_box::display_words::file_size(bytes.len() as u64));
         assert!(shown(cx, &format!("attached-name-{name}")), "{name} under its tile");
         assert!(shown(cx, &format!("attached-detail-{tile}-{detail}")), "{name}: {detail}");
     }

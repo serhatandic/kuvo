@@ -493,13 +493,13 @@ impl ConversationView {
         Some(if away.updating {
             // (When it should be back, as its box reckons from its last switch; past that, said so.)
             match away.back_at {
-                Some(back) if back > self.now() => format!("{name} is updating · back in about {}", crate::time::until(back, self.now())),
+                Some(back) if back > self.now() => format!("{name} is updating · back in about {}", crate::time::relative(back, self.now(), crate::time::Direction::Future).short),
                 Some(_) => format!("{name} is updating · taking longer than last time"),
                 None => format!("{name} is updating"),
             }
         } else {
             match away.last_seen {
-                Some(seen) => format!("{name} isn’t answering · seen {}", crate::time::ago(seen, self.now())),
+                Some(seen) => format!("{name} isn’t answering · seen {}", crate::time::relative(seen, self.now(), crate::time::Direction::Past).short),
                 None => format!("{name} isn’t answering"),
             }
         })
