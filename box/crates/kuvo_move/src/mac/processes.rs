@@ -3,11 +3,12 @@
 use crate::Error;
 use kuvo_os::{
     platform::Account,
-    process::{ProcessIdentity, ProcessState},
+    process::{CommandLine, ProcessIdentity, ProcessState},
 };
 use serde::Deserialize;
 use std::{
     collections::{BTreeSet, HashMap},
+    ffi::OsString,
     path::{Path, PathBuf},
     process::Command,
     thread,
@@ -338,7 +339,37 @@ fn keeper_control(address: &str) -> Option<String> {
     Some(format!("http://127.0.0.1:{port}/stop"))
 }
 
-pub(crate) fn command_line(pid: u32) -> std::io::Result<String> {
+// The released commands are either native programs or scripts passed to their
+// interpreter. Only the entry point has a role; later arguments may name any file.
+pub(crate) fn entrypoint_args<'a>(line: &'a CommandLine, names: &[&str]) -> Option<&'a [OsString]> {
+    let (program, args) = line.args().split_first()?;
+    let program = Path::new(program).file_name()?.to_str()?;
+    if names.contains(&program) {
+        return Some(args);
+    }
+    let args = match program {
+        "bun" | "opencode" => {
+            let flags = args
+                .iter()
+                .take_while(|arg| *arg == "--config=/dev/null" || *arg == "--no-env-file")
+                .count();
+            let args = &args[flags..];
+            if args.first().is_some_and(|arg| arg == "run") {
+                &args[1..]
+            } else {
+                args
+            }
+        }
+        "sh" | "bash" | "zsh" | "node" => args,
+        _ => return None,
+    };
+    let (script, args) = args.split_first()?;
+    names
+        .contains(&Path::new(script).file_name()?.to_str()?)
+        .then_some(args)
+}
+
+fn command_line(pid: u32) -> std::io::Result<String> {
     let output = Command::new("/bin/ps")
         .env_clear()
         .args(["-ww", "-o", "command=", "-p", &pid.to_string()])

@@ -87,7 +87,10 @@ test("a released Mac move refuses unsafe inputs and can be tried again", {
     assert.match(refused.message, /can't tell how far it got/);
     fs.rmSync(journal);
 
-    const holder = launch(process.execPath, ["-e", "console.log('ready');process.stdin.resume()", "rehome"], env, app.home, "pipe");
+    // Represent the actual old command shape, without running the old mover.
+    const worker = path.join(app.home, "old box", "kuvo-link.js");
+    write(worker, "console.log('ready');process.stdin.resume()");
+    const holder = launch(process.execPath, [worker, "rehome", ".kuvo-code"], env, app.home, "pipe");
     try {
       await once(holder.child.stdout, "data");
       write(path.join(app.K, "updates/rehome/lock/pid"), String(holder.child.pid));
@@ -116,7 +119,7 @@ test("a released Mac move refuses unsafe inputs and can be tried again", {
     write(state, '{"state":"done","way":"move","owed":["keychain","passwords"]}');
     judge("ours", null);
     for (const verb of ["--sign-ins", "--settle"]) {
-      const leftover = launch(process.execPath, ["-e", "console.log('ready');process.stdin.resume()", "rehome", ".kuvo-code", verb], env, app.home, "pipe");
+      const leftover = launch(process.execPath, [worker, "rehome", ".kuvo-code", verb], env, app.home, "pipe");
       try {
         await once(leftover.child.stdout, "data");
         write(path.join(app.K, "updates/rehome/lock/pid"), String(leftover.child.pid));

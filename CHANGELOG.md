@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Moving an earlier Mac installation no longer mistakes folder names for running workers or password handovers.
 - Using a found OpenCode key now answers if OpenCode is missing or slow to start, instead of leaving the request waiting.
 - A bot’s Vault request stays open when its turn stops waiting or its computer restarts. It can be answered later or withdrawn by the bot; a waiting request no longer drops out of the bell after ten minutes.
 

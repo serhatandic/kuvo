@@ -2,9 +2,7 @@
 use crate::{Disk, metadata};
 use kuvo_store::{files, format, home::Home};
 use serde_json::{Value, json};
-use std::{
-    path::Path,
-};
+use std::path::Path;
 
 pub(crate) const UNREADABLE_JOURNAL: &str = "Kuvo was stopped part way through moving your sessions and can't tell how far it got, so it's changing nothing more. Try again; if this stays, send ~/.kuvo-code/updates/rehome/run.log to Kuvo's support.";
 const STEPS: &[(&str, &str)] = &[
@@ -229,31 +227,22 @@ enum LegacyRole {
 #[cfg(target_os = "macos")]
 fn legacy_role(pid: u32) -> Option<LegacyRole> {
     let owner = kuvo_os::process::ProcessIdentity::read(pid).ok()??;
-    let command = crate::mac::processes::command_line(pid).ok()?;
-    if owner.state() != kuvo_os::process::ProcessState::Live {
-        return None;
+    let line = owner.command_line().ok()??;
+    let args = crate::mac::processes::entrypoint_args(
+        &line,
+        &["kuvo-box", "kuvo-link", "kuvo-link.js", "main.ts"],
+    )?;
+    match args {
+        [command, _, action, ..] if command == "rehome" && action == "--sign-ins" => {
+            Some(LegacyRole::SignIns)
+        }
+        [command, _, action, ..] if command == "rehome" && action == "--settle" => {
+            Some(LegacyRole::Settle)
+        }
+        [command, _, ..] if command == "rehome" => Some(LegacyRole::Moving),
+        [command, ..] if command == "install" => Some(LegacyRole::Moving),
+        _ => None,
     }
-    let mut words = command.split_ascii_whitespace();
-    if !words.any(|word| word == "rehome") {
-        let install = command
-            .split_ascii_whitespace()
-            .any(|word| word == "install");
-        let predecessor = command.split_ascii_whitespace().any(|word| {
-            Path::new(word)
-                .file_name()
-                .is_some_and(|name| matches!(name.to_str(), Some("kuvo-link.js" | "main.ts")))
-        });
-        return (install && predecessor).then_some(LegacyRole::Moving);
-    }
-    Some(
-        words
-            .find_map(|word| match word {
-                "--sign-ins" => Some(LegacyRole::SignIns),
-                "--settle" => Some(LegacyRole::Settle),
-                _ => None,
-            })
-            .unwrap_or(LegacyRole::Moving),
-    )
 }
 
 use kuvo_store::now_ms_u64 as now_ms;
