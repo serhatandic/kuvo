@@ -9,7 +9,7 @@ use super::{
     told,
 };
 use icu_collator::{Collator, options::CollatorOptions};
-use jiff::{Timestamp, Zoned, civil::Date};
+use jiff::{Zoned, civil::Date};
 use kuvo_peers::setup_lists::View;
 use kuvo_setup::{QueueLabel as Label, QueueSetup};
 use serde::Serialize;
@@ -295,6 +295,7 @@ pub(super) fn list(
     let seen = Seen::read(store)?;
     let mut labels = labels::shown(store, setup)?;
     let assignees = Assignees::read(store);
+    // Keep the local calendar date, not a numeric epoch.
     let today = Zoned::now().date();
     let mut names = HashSet::new();
     let mut owners = Vec::new();
@@ -315,7 +316,7 @@ pub(super) fn list(
             owners.push(json!(owner(name, sessions, &assignees)));
         }
     }
-    let now = Timestamp::now().as_millisecond();
+    let now = kuvo_store::now_ms();
     let retired = setup
         .and_then(|setup| setup.labels.as_ref())
         .map_or(&[][..], |accepted| accepted.library.removed.as_slice());
@@ -791,6 +792,7 @@ pub(super) fn summary(
 pub(super) fn mutation(item: &Item, assignees: &Assignees) -> Value {
     let mut row = summary(
         item,
+        // Use the local calendar date to classify this item.
         Zoned::now().date(),
         &References::new(),
         &Seen::default(),
@@ -816,6 +818,7 @@ pub(super) fn detail(
     assignees: &Assignees,
     labels: &[Label],
 ) -> Value {
+    // Keep the local calendar date, not a numeric epoch.
     let today = Zoned::now().date();
     let mut row = summary(
         item,
@@ -936,6 +939,7 @@ pub(super) fn references<'a>(
     seen: &Seen,
     listed: impl IntoIterator<Item = &'a str>,
 ) -> Value {
+    // Keep the local calendar date, not a numeric epoch.
     let today = Zoned::now().date();
     let mut found = Map::new();
     let mut aliases = Map::new();

@@ -165,6 +165,7 @@ impl Guest {
             return None;
         };
         state.nonce = nonce;
+        // A heartbeat requires a valid, representable wall time, not a clamped value.
         let Ok(at) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
             return None;
         };

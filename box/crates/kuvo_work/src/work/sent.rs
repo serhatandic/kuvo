@@ -59,7 +59,7 @@ impl Work {
             Duration::from_secs(3),
             OnBusy::Proceed,
         );
-        let now = jiff::Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         let mut all = self.read_sent();
         let mut kept: Vec<Sent> = all
             .iter()

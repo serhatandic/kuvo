@@ -1711,7 +1711,7 @@ async fn publish_local_sessions(
                 .next_activity_change(views.now())
                 .map(|quiet| quiet.saturating_sub(views.now()));
             let turns =
-                turns.map(|turns| turns.saturating_sub(jiff::Timestamp::now().as_millisecond()));
+                turns.map(|turns| turns.saturating_sub(kuvo_store::now_ms()));
             due = [quiet, turns].into_iter().flatten().min().map(|after| {
                 tokio::time::Instant::now() + std::time::Duration::from_millis(after.max(1) as u64)
             });

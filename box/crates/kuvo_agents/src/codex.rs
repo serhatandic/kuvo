@@ -391,7 +391,7 @@ impl Agent for Codex {
                     .map(|n| n.max(0.0).floor());
             }
             if let Some(count) = value["rateLimitResetCredits"]["availableCount"].as_u64() {
-                let now = jiff::Timestamp::now().as_millisecond().max(0) as u64;
+                let now = kuvo_store::now_ms_u64();
                 let mut targets = value["rateLimitResetCredits"]["credits"]
                     .as_array()
                     .into_iter()

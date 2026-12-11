@@ -24,6 +24,7 @@ pub fn display_zone(home: &Path) -> TimeZone {
 pub fn reset_time(home: &Path, at: u64) -> Option<String> {
     let at = Timestamp::from_millisecond(i64::try_from(at).ok()?).ok()?;
     let zone = display_zone(home);
+    // Calendar labels use the current date in the selected time zone.
     let now = Timestamp::now().to_zoned(zone.clone());
     let at = at.to_zoned(zone);
     let format = if now.date() == at.date() {

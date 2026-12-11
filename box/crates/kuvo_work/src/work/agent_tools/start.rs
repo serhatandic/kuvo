@@ -445,7 +445,7 @@ impl Work {
                         let _ = note_homes(
                             &run,
                             peer.key,
-                            jiff::Timestamp::now().as_millisecond(),
+                            kuvo_store::now_ms(),
                             std::iter::once(session),
                         );
                         self.note_started_on(&caller.session, &peer.key);

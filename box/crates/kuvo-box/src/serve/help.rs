@@ -286,7 +286,7 @@ fn internal(error: impl std::fmt::Display) -> Refusal {
 }
 
 pub fn register(home: &Path, peers: Reader, setup: kuvo_setup::SetupHandle, routes: &mut Registry) -> io::Result<()> {
-    let started_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+    let started_ms = kuvo_store::now_ms_u64();
     let help = Help { home: Home::new(home.to_owned())?, peers, setup, started_ms };
     let reading = help.clone();
     routes.register::<get_kuvo_help::Spec, _, _>(Access::Any, move |_| {

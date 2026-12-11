@@ -158,7 +158,7 @@ pub(super) fn times_of(folder: &Path, description: &Map<String, Value>) -> std::
     let legacy = kuvo_store::files::read(&folder.join("edited.json"))?;
     let canonical = description.get("edited");
     let mut times = Map::new();
-    let now = jiff::Timestamp::now().as_millisecond();
+    let now = kuvo_store::now_ms();
     let mut merge = |stored: &Value| -> io::Result<()> {
         let fields = stored.as_object().ok_or(io::ErrorKind::InvalidData)?;
         for (field, at) in fields {
@@ -212,7 +212,7 @@ pub(super) fn project_edited(here: &BotHere) -> io::Result<()> {
 }
 
 pub(super) fn note_edited(times: &mut Map<String, Value>, fields: &[&str], at: Option<&Map<String, Value>>) {
-    let now = jiff::Timestamp::now().as_millisecond();
+    let now = kuvo_store::now_ms();
     for field in fields {
         let was = times.get(*field).and_then(Value::as_f64).unwrap_or(0.0);
         let given = at.and_then(|at| at.get(*field)).and_then(Value::as_f64)
@@ -662,6 +662,7 @@ impl Bots {
                 let here = BotHere::read_any(&self.inner.bots, id).ok_or_else(|| (404, BOT_GONE.to_owned()))?;
                 if here.moving() { return no(409, MOVING); }
                 if here.session != session { return no(409, "The bot changed meanwhile."); }
+                // The backup folder name uses the local calendar and time zone.
                 let when = jiff::Zoned::now().strftime("%Y%m%d-%H%M%S").to_string();
                 let base = format!("{when}-{}", std::process::id());
                 let mut trash = base.clone();

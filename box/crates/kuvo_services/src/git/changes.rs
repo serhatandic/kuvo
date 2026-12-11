@@ -3,7 +3,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, UNIX_EPOCH},
 };
 
 use http::StatusCode;
@@ -330,10 +330,7 @@ pub(super) async fn diff(
                 .filter(|name| !name.is_empty())
                 .map(str::to_owned)
                 .collect();
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos();
+            let now = kuvo_store::since_epoch().as_nanos();
             for file in &result.untracked {
                 if !file.ends_with('/')
                     && let Ok(stat) = fs::metadata(c.root.join(file))

@@ -333,7 +333,7 @@ impl Work {
             given,
             start,
             made: call.made,
-            at: jiff::Timestamp::now().as_millisecond(),
+            at: kuvo_store::now_ms(),
             ..Journal::default()
         });
         let kept = Arc::new(Kept {
@@ -433,7 +433,7 @@ impl Work {
             };
             if on_line && view.roster.member(&key).is_some() && known_home(&run, session).is_none()
             {
-                let at = jiff::Timestamp::now().as_millisecond();
+                let at = kuvo_store::now_ms();
                 let _ = note_homes(&run, key, at, std::iter::once(session.as_str()));
             }
         }

@@ -164,7 +164,7 @@ pub fn busy(home: &Home) -> bool {
 }
 
 pub(crate) fn clock_now(home: &Home) -> i64 {
-    let now = jiff::Timestamp::now().as_millisecond();
+    let now = kuvo_store::now_ms();
     if std::env::var_os("KUVO_TEST_KEEPER_CLOCK").is_some()
         && crate::prepare_command::is_scratch(home).unwrap_or(false)
         && let Ok(Some(offset)) =
@@ -589,7 +589,7 @@ impl Updater {
                         .chars()
                         .take(300)
                         .collect();
-                    let at = jiff::Timestamp::now().as_millisecond();
+                    let at = kuvo_store::now_ms();
                     files::write_secret(
                         &failure_path,
                         &serde_json::to_vec(&Failure {
@@ -692,7 +692,7 @@ impl Updater {
             files::remove_file_synced(&home.run().join(CHECK_NOW))?;
         }
         let Some(_) = fleet::installed(home)?.0 else {
-            let now = jiff::Timestamp::now().as_millisecond();
+            let now = kuvo_store::now_ms();
             let marker = now.to_string();
             update_status::note_check(
                 home,
@@ -1038,7 +1038,7 @@ impl Updater {
                 if fleet::stopped(home) {
                     if let Err(error) = update_status::note_last(
                         home,
-                        jiff::Timestamp::now().as_millisecond(),
+                        kuvo_store::now_ms(),
                         Outcome::Blocked {
                             message: "This computer’s box is stopped.".into(),
                         },
@@ -1053,7 +1053,7 @@ impl Updater {
                         Err(error) => {
                             eprintln!("Checking Kuvo's release: {error}");
                             backoff = (backoff * 2).min(Duration::from_secs(30 * 60));
-                            let at = jiff::Timestamp::now().as_millisecond();
+                            let at = kuvo_store::now_ms();
                             let round = at.to_string();
                             let _ = update_status::note_check(
                                 home,

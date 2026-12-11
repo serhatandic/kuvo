@@ -148,6 +148,7 @@ fn kept(folder: &Path, key: &str) -> Option<Option<Vec<u8>>> {
         Err(_) => return None,
     };
     if let Ok(handle) = File::options().write(true).open(&seen) {
+        // Setting cache file modification times requires SystemTime.
         let _ = handle.set_modified(SystemTime::now());
     }
     Some(found)
@@ -159,6 +160,7 @@ fn keep(folder: &Path, key: &str, made: Option<PathBuf>) {
         Some(made) => fs::rename(made, folder.join(format!("{key}.png"))),
         None => fs::write(folder.join(format!("{key}.none")), b""),
     };
+    // Pruning compares native SystemTime modification times.
     prune(folder, KEPT, SystemTime::now());
 }
 

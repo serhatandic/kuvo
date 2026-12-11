@@ -327,6 +327,7 @@ fn link(home: &Path, session: &str, url: &str) -> Option<()> {
         .unwrap_or_default();
     let mut rows = kept["sessions"].as_object().cloned().unwrap_or_default();
     rows.retain(|_, v| v["url"].is_string() && v["at"].is_number());
+    // Skip the receipt if the clock is before the epoch, rather than recording zero.
     let at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()?

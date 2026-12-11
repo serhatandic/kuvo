@@ -189,7 +189,7 @@ impl Sites {
     }
     async fn listed(&self) -> Value {
         let (_, cookies) = self.cookies().await;
-        let now = jiff::Timestamp::now().as_millisecond() as f64;
+        let now = kuvo_store::now_ms() as f64;
         let mut sites = BTreeMap::<String, (bool, bool)>::new();
         for cookie in cookies.into_iter().flatten() {
             if cookie.expires.is_none_or(|at| at > now) {
@@ -237,7 +237,7 @@ impl Sites {
             None if folder.join("profile").exists() && cookie_file(&folder).is_none() => vec![],
             None => return None,
         };
-        let now = jiff::Timestamp::now().as_millisecond() as f64;
+        let now = kuvo_store::now_ms() as f64;
         Some(
             named
                 .into_iter()

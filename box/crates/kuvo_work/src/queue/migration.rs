@@ -3,7 +3,6 @@ use super::{
     store::{self, Error, LABELS, QUEUE, array, label_id, limit, plain_name, queue_files},
 };
 use icu_collator::{Collator, options::CollatorOptions};
-use jiff::Timestamp;
 use kuvo_store::{
     files,
     format::{self, Fields, ObjectFormat},
@@ -444,7 +443,7 @@ pub(super) fn forget_started(root: &Path) -> Result<(), Error> {
 fn finish(root: &Path, started: Vec<String>) -> Result<(), Error> {
     let mut fields = Fields::from_iter([
         ("model".into(), 2.into()),
-        ("at".into(), Timestamp::now().as_millisecond().into()),
+        ("at".into(), kuvo_store::now_ms().into()),
     ]);
     if !started.is_empty() {
         fields.insert("started".into(), json!(started));

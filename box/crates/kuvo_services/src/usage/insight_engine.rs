@@ -58,7 +58,7 @@ impl Service {
                 let _gate = service.hold();
                 let mut db = service.open()?;
                 let changed =
-                    service.scan_changed(&mut db, Timestamp::now().as_millisecond(), None, true)?;
+                    service.scan_changed(&mut db, kuvo_store::now_ms(), None, true)?;
                 let first = !service
                     .caught_up
                     .swap(true, std::sync::atomic::Ordering::AcqRel);
@@ -131,7 +131,7 @@ impl Service {
         })
     }
     pub(super) fn fold_engine(&self, paths: Vec<PathBuf>, force_headers: bool) -> Result<()> {
-        let now = Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         let prices = self.pricing()?;
         let folder = self.engine_folder();
         let computer = self.machine_identity();

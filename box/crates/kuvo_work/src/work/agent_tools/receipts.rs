@@ -139,7 +139,7 @@ impl Operation {
 
     /// Answered: kept to give again, and what it got to let go.
     pub fn finish(&self, answer: &Value) {
-        let at = jiff::Timestamp::now().as_millisecond();
+        let at = kuvo_store::now_ms();
         Self::write(
             &self.receipt(),
             &json!({ "digest": self.digest, "answer": answer, "at": at }),

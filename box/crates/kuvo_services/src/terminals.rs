@@ -570,7 +570,7 @@ fn start_folder(cwd: &str) -> PathBuf {
 fn new_id() -> String {
     const ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let now = (jiff::Timestamp::now().as_millisecond().max(0) as u64) << 12;
+    let now = kuvo_store::now_ms_u64() << 12;
     let tick = CLOCK
         .fetch_update(
             std::sync::atomic::Ordering::Relaxed,

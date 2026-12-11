@@ -272,6 +272,7 @@ impl SessionStore {
                 .filter_map(|name| std::fs::metadata(folder.join(name)).ok()?.modified().ok())
                 .max();
             stamp.is_some_and(|stamp| {
+                // Compare the transcript modification time at its native precision.
                 std::time::SystemTime::now()
                     .duration_since(stamp)
                     .unwrap_or_default()

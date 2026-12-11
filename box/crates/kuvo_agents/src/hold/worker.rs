@@ -15,7 +15,7 @@ use std::{
     io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
     process::ExitStatus,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 use subtle::ConstantTimeEq;
 use tokio::{
@@ -126,10 +126,7 @@ pub(super) async fn run(
             child: child.group.as_ref().map(|group| group.identity().pid),
             program,
             cwd: boot.spec.cwd,
-            started: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64,
+            started: kuvo_store::now_ms_u64(),
             bridge: boot.spec.bridge,
             generation: 0,
             journal_policy: BOUNDED_JOURNAL,

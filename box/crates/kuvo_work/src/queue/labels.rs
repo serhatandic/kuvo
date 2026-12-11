@@ -378,7 +378,7 @@ fn strip_documents(
     removed: &[String],
     actor: Option<&Value>,
 ) -> Result<(), Error> {
-    let now = jiff::Timestamp::now().as_millisecond();
+    let now = kuvo_store::now_ms();
     for (file, mut fields) in documents {
         let before = array(fields.get("items")).to_vec();
         let mut changed = false;

@@ -199,7 +199,7 @@ pub(super) fn register(bots: Bots, routes: &mut Registry) {
                 let mut previous: Option<Value> = None;
                 loop {
                     let (value, turns) = said(&bots).await.map_err(|_| std::io::Error::other("The bots couldn't be read."))?;
-                    let now = jiff::Timestamp::now().as_millisecond();
+                    let now = kuvo_store::now_ms();
                     let peer_now = peers.now();
                     let view = peers.view();
                     let peer = view.next_standing_change(peer_now).into_iter().chain(view.next_activity_change(peer_now)).min()
@@ -221,7 +221,7 @@ pub(super) fn register(bots: Bots, routes: &mut Registry) {
                         changed = sessions.changed() => if changed { timer_fires::sleep(Timer::BotsFollow, SETTLES).await; } else { break; },
                         changed = peers.changed() => if changed.is_err() { break; },
                         () = async { match deadline {
-                            Some(at) => timer_fires::sleep(Timer::BotsFollow, Duration::from_millis(at.saturating_sub(jiff::Timestamp::now().as_millisecond()).max(1) as u64)).await,
+                            Some(at) => timer_fires::sleep(Timer::BotsFollow, Duration::from_millis(at.saturating_sub(kuvo_store::now_ms()).max(1) as u64)).await,
                             None => std::future::pending().await,
                         } } => {},
                     }

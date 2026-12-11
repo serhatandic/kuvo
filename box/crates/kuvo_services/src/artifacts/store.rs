@@ -7,7 +7,7 @@ use std::{
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
-    time::{SystemTime, UNIX_EPOCH},
+    time::UNIX_EPOCH,
 };
 
 use hmac::{Hmac, Mac};
@@ -155,7 +155,6 @@ fn valid_copy_hash(hash: &str) -> bool {
 }
 
 fn kinds_kept_whole(kind: Kind) -> bool { matches!(kind, Kind::Memory | Kind::Skill) }
-fn wall_ms() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64) }
 
 fn valid_picture_session(session: &str) -> bool {
     session.strip_prefix("ses_").is_some_and(|s| !s.is_empty() && s.len() <= 120
@@ -452,7 +451,7 @@ impl ArtifactStore {
     }
 
     pub fn change(&self, path: &str, made: Made) -> impl std::future::Future<Output = Option<Artifact>> + Send + 'static {
-        let (at_ms, seen, path) = (wall_ms(), look(Path::new(path)), path.to_owned());
+        let (at_ms, seen, path) = (kuvo_store::now_ms(), look(Path::new(path)), path.to_owned());
         let wait = self.enqueue_waiting(std::slice::from_ref(&path), Some(Waiting::Seen { seen: seen.clone(), at_ms }));
         let this = self.clone();
         async move {
@@ -789,7 +788,7 @@ impl StoreInner {
 
     fn change_now(&mut self, path: &str, made: &Made, looked: Option<(LookOutcome, i64)>) -> Option<Artifact> {
         let now = made.at.unwrap_or_else(|| self.now());
-        let (seen, at_ms) = looked.unwrap_or_else(|| (look(Path::new(path)), wall_ms()));
+        let (seen, at_ms) = looked.unwrap_or_else(|| (look(Path::new(path)), kuvo_store::now_ms()));
         let seen_stamp = match &seen { LookOutcome::File(f) => Some(f.stamp), _ => None };
         let read = match self.read_file(Path::new(path), Some(seen)) {
             ReadOutcome::Unreadable => return None,

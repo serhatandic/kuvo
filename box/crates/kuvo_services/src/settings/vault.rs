@@ -1050,6 +1050,7 @@ pub async fn read(ctx: &Context) -> Value {
         .time_zone()
         .and_then(|(name, _)| jiff::tz::TimeZone::get(&name).ok())
         .unwrap_or_else(jiff::tz::TimeZone::system);
+    // Calendar labels use the current date in the selected time zone.
     let now = jiff::Timestamp::now().to_zoned(zone.clone());
     // Waiting for You, only when something is: what bots asked for, and the bots paused.
     let mut waiting = known.asks.iter().map(|ask| ask_row(ask, &known, confirms, &computer)).collect::<Vec<_>>();

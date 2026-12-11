@@ -30,7 +30,7 @@ pub(super) enum Post {
 
 /// Whether `value` goes in mail (not too big).
 pub(super) fn fits(value: &Value) -> bool {
-    kuvo_peers::work_queue_mails(value.clone(), jiff::Timestamp::now().as_millisecond()).is_some()
+    kuvo_peers::work_queue_mails(value.clone(), kuvo_store::now_ms()).is_some()
 }
 
 type Line = mpsc::UnboundedSender<(Host, Post)>;
@@ -156,7 +156,7 @@ async fn send_whole(sender: &Sender, to: &Host, setup: String, term: u64, seq: u
 }
 
 async fn mail(sender: &Sender, to: &Host, value: Value) {
-    let now = jiff::Timestamp::now().as_millisecond();
+    let now = kuvo_store::now_ms();
     let Some(mails) = kuvo_peers::work_queue_mails(value, now) else {
         return;
     };

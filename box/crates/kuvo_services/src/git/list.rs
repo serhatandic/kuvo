@@ -9,7 +9,6 @@ use std::{
     collections::{BTreeMap, HashSet},
     fs,
     path::Path,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,10 +350,7 @@ pub(super) async fn files(directory: &Path) -> Result<Value, Refusal> {
     let Some(c) = Comparison::new(directory, Scope::Uncommitted, None).await else {
         return Ok(json!({"repository":false}));
     };
-    let since = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
+    let since = kuvo_store::since_epoch().as_nanos();
     let status = read(
         &c.root,
         &[

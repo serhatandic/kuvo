@@ -65,7 +65,7 @@ impl Writer {
         let writer = self.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            let now = Timestamp::now().as_millisecond();
+            let now = kuvo_store::now_ms();
             let reference = writer
                 .refs
                 .parse(&reference)

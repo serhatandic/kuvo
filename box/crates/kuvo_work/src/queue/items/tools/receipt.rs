@@ -88,7 +88,7 @@ impl Operation {
             }
             if let Some(answer) = &kept {
                 previous.insert("answer".into(), json!({"status":200,"value":answer}));
-                previous.insert("at".into(), Timestamp::now().as_millisecond().into());
+                previous.insert("at".into(), kuvo_store::now_ms().into());
                 store::write(&path, RECEIPT, previous).map_err(|error| storage_refusal(error.into()))?;
             }
             return Ok(kept);
@@ -114,7 +114,7 @@ impl Operation {
             files::seal_file(&path).map_err(Error::from).map_err(storage_refusal)?;
             return Ok(previous["value"].clone());
         }
-        let now = Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         fields.insert("answer".into(), json!({"status":200,"value":answer}));
         fields.insert("at".into(), now.into());
         store::write(&path, RECEIPT, fields).map_err(|error| storage_refusal(error.into()))?;

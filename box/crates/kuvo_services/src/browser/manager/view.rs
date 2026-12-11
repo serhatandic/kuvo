@@ -251,7 +251,7 @@ impl Living {
         digest.update(x.to_le_bytes());
         digest.update(y.to_le_bytes());
         let digest = hex::encode(digest.finalize());
-        let now = jiff::Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         // The shared frame policy itself runs in an isolated Chrome world;
         // ask its monotone due() clock for the next deadline, rather than polling.
         let key = json!(class.policy_id);

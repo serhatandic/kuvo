@@ -302,7 +302,7 @@ impl Bots {
     /// The bots here, each with what it's doing now (`now`), and when the first may change state
     /// with nothing else changing.
     pub(crate) fn with_now(&self) -> (Vec<Map<String, Value>>, Option<i64>) {
-        let at = jiff::Timestamp::now().as_millisecond();
+        let at = kuvo_store::now_ms();
         let arriving = list::arriving(&self.inner.run);
         let listed: Vec<_> = list::list(&self.place())
             .into_iter()

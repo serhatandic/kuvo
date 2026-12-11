@@ -141,6 +141,7 @@ impl Expiry {
 }
 
 async fn sweep_expired(root: &Path) {
+    // The cutoff is compared with native SystemTime modification times.
     let Some(before) = SystemTime::now().checked_sub(KEEP_FOR) else {
         return;
     };

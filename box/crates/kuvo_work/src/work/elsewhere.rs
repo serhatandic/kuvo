@@ -155,7 +155,7 @@ impl RemoteWork for Elsewhere {
                 Tool::StopWork => {
                     // (On this computer's clock: the call was sealed as it went, on the other's.)
                     let before = args.get("before").and_then(Value::as_f64);
-                    let skew = jiff::Timestamp::now().as_millisecond() - call.at;
+                    let skew = kuvo_store::now_ms() - call.at;
                     let before = before.unwrap_or(call.made as f64) + skew as f64;
                     work.stop_line_work(&engine, lead, before).await;
                     // (Nothing's said back: it would wake the bot.)

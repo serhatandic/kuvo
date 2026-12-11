@@ -159,6 +159,7 @@ impl Service {
     fn note(&self, kind: Kind) -> Option<Observation> {
         let note: Observation =
             serde_json::from_slice(&fs::read(self.home.join("run/permissions.json")).ok()?).ok()?;
+        // Keep fractional milliseconds and reject a pre-epoch clock for this observation.
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()?

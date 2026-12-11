@@ -326,7 +326,7 @@ impl Work {
                 };
                 files.set_files(paths);
                 let value = read();
-                let now = jiff::Timestamp::now().as_millisecond();
+                let now = kuvo_store::now_ms();
                 let due = match kind {
                     Follow::Asks => None,
                     Follow::Oversight => value["marks"].as_array().into_iter().flatten()
@@ -349,7 +349,7 @@ impl Work {
                     changed = sessions.changed(), if kind == Follow::Changes => if !changed { break; },
                     changed = peers.changed(), if kind == Follow::Changes => if changed.is_err() { break; },
                     () = async { match due {
-                        Some(at) => timer_fires::sleep(Timer::WorkFollow, Duration::from_millis(at.saturating_sub(jiff::Timestamp::now().as_millisecond()).max(1) as u64)).await,
+                        Some(at) => timer_fires::sleep(Timer::WorkFollow, Duration::from_millis(at.saturating_sub(kuvo_store::now_ms()).max(1) as u64)).await,
                         None => std::future::pending().await,
                     } } => {},
                 }
@@ -552,8 +552,7 @@ impl Work {
                         for (id, key) in reading.work_keys() {
                             let at = match seen.get(&id) {
                                 Some((was, at)) if *was == key => *at,
-                                old => jiff::Timestamp::now()
-                                    .as_millisecond()
+                                old => kuvo_store::now_ms()
                                     .max(old.map_or(0, |(_, at)| *at) + 1),
                             };
                             seen.insert(id.clone(), (key, at));

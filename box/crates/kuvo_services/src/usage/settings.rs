@@ -561,7 +561,7 @@ impl Service {
             }
             let mut stale = vec![];
             let mut changed = vec![];
-            let now = jiff::Timestamp::now().as_millisecond().max(0) as u64;
+            let now = kuvo_store::now_ms_u64();
             let mut highest = settings
                 .units
                 .values()

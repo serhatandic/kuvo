@@ -225,7 +225,7 @@ impl Writer {
             if !copied {
                 // (Its copy isn't there yet: kept till it is.)
                 *self.moving.answered.lock().expect("move") = Some(answered);
-                return Ok(Some(Timestamp::now().as_millisecond() + 1_000));
+                return Ok(Some(kuvo_store::now_ms() + 1_000));
             }
             let _guard = match self.round_lock().await {
                 Ok(guard) => guard,
@@ -235,7 +235,7 @@ impl Writer {
                     return Err(error);
                 }
             };
-            let moved = Moved { setup: setup.clone(), main: sender.clone(), at: Timestamp::now().as_millisecond(), items: own, stamp };
+            let moved = Moved { setup: setup.clone(), main: sender.clone(), at: kuvo_store::now_ms(), items: own, stamp };
             let store = self.store.clone();
             tokio::task::spawn_blocking(move || write_moved(&store, &moved)).await.map_err(io::Error::other)??;
             *self.moving.sent.lock().expect("move") = None;
@@ -257,10 +257,10 @@ impl Writer {
                 && at.elapsed() < AGAIN
             {
                 let left = AGAIN.saturating_sub(at.elapsed()).as_millis() as i64;
-                return Ok(Some(Timestamp::now().as_millisecond() + left));
+                return Ok(Some(kuvo_store::now_ms() + left));
             }
             if self.moving.sending.swap(true, Ordering::AcqRel) {
-                return Ok(Some(Timestamp::now().as_millisecond() + 5_000));
+                return Ok(Some(kuvo_store::now_ms() + 5_000));
             }
             *sent = Some((id.clone(), Instant::now()));
         }
@@ -278,7 +278,7 @@ impl Writer {
             }
             writer.moving.sending.store(false, Ordering::Release);
         });
-        Ok(Some(Timestamp::now().as_millisecond() + AGAIN.as_millis() as i64))
+        Ok(Some(kuvo_store::now_ms() + AGAIN.as_millis() as i64))
     }
 
     async fn send_move(&self, relay: &RelayHandle, host: &kuvo_wire::keys::Host, setup: &str, id: &str) -> Result<(), Error> {
@@ -468,7 +468,7 @@ impl Writer {
             let need = rows.iter().filter(|row| numbered(row) && row.id().is_some_and(|id| !existing.contains_key(id))).count();
             let more = need.saturating_sub(arrival.allocated.len());
             if more > 0 {
-                arrival.allocated.extend(self.numbers.allocate(more, highest(&kept), Timestamp::now().as_millisecond()).await?);
+                arrival.allocated.extend(self.numbers.allocate(more, highest(&kept), kuvo_store::now_ms()).await?);
             }
             if arrival.allocated.len() < need {
                 // A large move can need another number reservation. Keep the received pages and
@@ -713,7 +713,7 @@ fn take(store: &Store, sender: &str, id: &str) -> Result<(), Error> {
 }
 
 async fn mail(relay: &RelayHandle, to: &kuvo_wire::keys::Host, value: Value) -> Result<(), Error> {
-    let now = Timestamp::now().as_millisecond();
+    let now = kuvo_store::now_ms();
     let mails = kuvo_peers::work_queue_mails(value, now)
         .ok_or_else(|| io::Error::other("part of it is too big for mail"))?;
     for mail in mails {

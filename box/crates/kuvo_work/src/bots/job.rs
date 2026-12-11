@@ -56,6 +56,7 @@ fn read_job(folder: &Path) -> io::Result<Option<Job>> {
 
 /// The time now as Swift writes dates: to the second.
 pub fn stamp() -> String {
+    // This is a formatted calendar timestamp, not an epoch number.
     jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 

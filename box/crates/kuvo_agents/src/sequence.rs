@@ -57,7 +57,7 @@ impl Sequence {
                 0
             }
         };
-        let now = jiff::Timestamp::now().as_millisecond().max(0) as u64;
+        let now = kuvo_store::now_ms_u64();
         let before = kept.max(now);
         Self { file, next: before.saturating_add(1), kept, before }
     }

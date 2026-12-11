@@ -344,7 +344,7 @@ impl Service {
         let mut next = start;
         let more;
         let mut records = vec![];
-        let now = Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         let seen = scope.eligible();
         {
             let mut query = tx.prepare(&format!(
@@ -430,7 +430,7 @@ impl Service {
         {
             return Ok(None);
         }
-        let now = Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         let pricing = self.pricing()?;
         let _gate = self.hold();
         let mut db = self.open()?;

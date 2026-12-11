@@ -178,7 +178,7 @@ impl Writer {
             let _guard = guard;
             let mut said = Vec::new();
             for link in links {
-                let now = Timestamp::now().as_millisecond();
+                let now = kuvo_store::now_ms();
                 let (all, compaction) = writer.changes(now)?;
                 let item = all
                     .iter()

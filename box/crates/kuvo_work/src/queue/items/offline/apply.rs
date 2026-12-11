@@ -60,7 +60,7 @@ impl Writer {
         else {
             return Ok(None);
         };
-        let now = Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         let (all, compaction) = self.changes(now)?;
         let decision = self.decide_change(draft, sender, &id, now, &all)?;
         compaction.finish(self, now)?;
@@ -353,7 +353,7 @@ impl Writer {
     ) -> Result<Additions, Refusal> {
         let mut notes = Vec::new();
         let mut files = Vec::new();
-        let now = Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         for note in edit.notes.iter().flatten() {
             if addition(history, format!("note:{}", note.id), json!(note))? {
                 if item.is_some_and(|item| item.notes.iter().any(|other| other["id"] == note.id)) {

@@ -1080,6 +1080,7 @@ impl Account {
                 // every computer's name and every name given before.
                 let unnamed: Vec<_> = rows.iter().filter(|rental| rental.state != RentalState::Ended && !enrolled.names.contains_key(&rental.id)).map(|rental| rental.id.clone()).collect();
                 // (A name is free again once its rental is gone: its plan ended and its data window passed.)
+                // Compare the full timestamp with the export deadline.
                 let now = jiff::Timestamp::now();
                 let kept = enrolled.names.len();
                 enrolled.names.retain(|id, _| rows.iter().any(|rental| rental.id == *id && (rental.state != RentalState::Ended
@@ -1161,6 +1162,7 @@ impl Account {
             .unwrap_or_else(|| plan.get(..1).map_or_else(String::new, |first| first.to_uppercase() + &plan[1..]));
         let listed = |key: &str| kuvo_wire::keys::decode_exact::<32>(key).and_then(|key| view.roster.member(&key)).map(|member| member.name.clone());
         let said = super::rental_shown::Said {
+            // Rental presentation takes a full timestamp for calendar and deadline calculations.
             now: jiff::Timestamp::now(),
             zone: jiff::tz::TimeZone::system(),
             listed: &listed,

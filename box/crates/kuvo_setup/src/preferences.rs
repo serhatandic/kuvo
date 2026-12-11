@@ -664,6 +664,7 @@ pub(crate) fn clock(files: &Files, link: &Link, computer: &str) -> Result<Value,
     let system = TimeZone::system();
     let own = system.iana_name().unwrap_or("UTC");
     let selected = kept.as_ref().map_or(own, |zone| zone.zone.as_str());
+    // The time zone offset uses a full timestamp to account for calendar transitions.
     let seconds = TimeZone::get(selected)
         .ok()
         .map(|timezone| timezone.to_offset(Timestamp::now()).seconds());

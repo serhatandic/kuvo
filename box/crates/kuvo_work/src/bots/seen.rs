@@ -42,7 +42,7 @@ impl Bots {
         let noted = {
             let id = id.to_owned();
             tokio::task::spawn_blocking(move || {
-                bots.note_seen(&id, jiff::Timestamp::now().as_millisecond())
+                bots.note_seen(&id, kuvo_store::now_ms())
             })
             .await
         };

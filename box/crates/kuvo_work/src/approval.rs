@@ -287,7 +287,7 @@ impl Approvals {
             if let Some(since) = kept.get("since").and_then(Value::as_f64) {
                 return since;
             }
-            let now = jiff::Timestamp::now().as_millisecond();
+            let now = kuvo_store::now_ms();
             kept.insert("since".into(), json!(now));
             now as f64
         })

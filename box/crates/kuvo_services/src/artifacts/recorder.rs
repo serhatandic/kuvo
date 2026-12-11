@@ -7,7 +7,6 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::Value;
@@ -202,7 +201,7 @@ impl Recorder {
         let data = &event.data;
         match event.event_type.as_str() {
             "session.execution.started" => {
-                let started_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+                let started_ms = kuvo_store::now_ms();
                 live.turn = Some(LiveTurn { started_ms, message: None, group: None, trigger: None });
                 live.calls.clear();
                 self.state.lock().unwrap().infos.remove(key);

@@ -133,10 +133,10 @@ pub(super) fn follow(
             let (store, sessions) = (store.clone(), sessions.clone());
             match tokio::task::spawn_blocking(move || read(&store, &sessions, &view, now)).await {
                 Ok(Ok(waiting)) => {
-                    Retries::log(retries.succeeded(jiff::Timestamp::now().as_millisecond()));
+                    Retries::log(retries.succeeded(kuvo_store::now_ms()));
                     peers.queue_waiting(waiting).await;
                 }
-                Ok(Err(error)) => Retries::log(retries.failed(&error, jiff::Timestamp::now().as_millisecond())),
+                Ok(Err(error)) => Retries::log(retries.failed(&error, kuvo_store::now_ms())),
                 Err(error) => eprintln!("Reading Work Queue waiting counts: {error}"),
             }
             // Only a change to membership or queue files can change these candidates.

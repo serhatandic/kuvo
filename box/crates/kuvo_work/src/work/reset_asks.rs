@@ -151,7 +151,7 @@ impl ResetAsks {
             return ("Couldn't ask the user for a reset.".into(), true);
         }
         let id = format!("{PREFIX}{}", hex::encode(bytes));
-        let at = jiff::Timestamp::now().as_millisecond();
+        let at = kuvo_store::now_ms();
         let until = Instant::now() + wait;
         let account = reset["account"].as_str().unwrap_or_default();
         let mut row = json!({
