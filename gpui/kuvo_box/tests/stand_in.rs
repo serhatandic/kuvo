@@ -371,6 +371,42 @@ fn guard(what: &'static str) -> std::sync::mpsc::Sender<()> {
 }
 
 #[test]
+fn a_missed_turn_end_is_repaired_while_four_started_sessions_are_still_busy() {
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    let _guard = guard("the runtime ended but the lead stayed busy");
+    let running = Arc::new(AtomicBool::new(true));
+    let live = running.clone();
+    let stand_in = StandInBox::start(move |seen| match seen.route() {
+        "kuvo/info" => Answer::json(200, mac_info(current_features())),
+        "kuvo/sessions/ses_lead/location" => Answer::json(200, json!({"place":"agents","running":true})),
+        "kuvo/agents/api/session/active" => {
+            let mut active = json!({"ses_a":{}, "ses_b":{}, "ses_c":{}, "ses_d":{}});
+            if live.load(Ordering::SeqCst) {
+                active["ses_lead"] = json!({});
+            }
+            Answer::json(200, json!({"data":active}))
+        }
+        "kuvo/agents/api/session/ses_lead/message" =>
+            Answer::json(200, json!({"data":[assistant("msg_1", "Handed on.", 1.0)],"cursor":{}})),
+        _ => Answer::json(404, json!({"message":"Not found."})),
+    });
+    let events = stand_in.stream_for(&Where::Agents.events_route());
+    let (_home, _serve, client) = this_mac(&stand_in);
+    let chat = client.follow_conversation("ses_lead", at_once());
+    let ConversationUpdate::Conversation(first) = chat.next_blocking().unwrap() else { panic!("the lead") };
+    assert!(first.running);
+    running.store(false, Ordering::SeqCst);
+    events.send(json!({"type":"server.heartbeat","data":{}}).to_string()).unwrap();
+    loop {
+        let ConversationUpdate::Conversation(now) = chat.next_blocking().unwrap() else { panic!("the lead") };
+        if !now.running {
+            assert_eq!(now.messages.len(), 1);
+            break;
+        }
+    }
+}
+
+#[test]
 fn a_conversation_streams_its_words_and_is_read_again_as_steps_end() {
     let stored = std::sync::Arc::new(std::sync::Mutex::new(json!([user("msg_1", "Hi", 1.0)])));
     let messages = stored.clone();
@@ -395,6 +431,7 @@ fn a_conversation_streams_its_words_and_is_read_again_as_steps_end() {
     assert!(matches!(&read.messages[..], [Message::User(user)] if user.text == "Hi"));
 
     // A step streams its words as they come; another conversation's events change nothing.
+    events.send(event("session.execution.started", "ses_1", json!({}))).unwrap();
     events.send(event("session.step.started", "ses_1", json!({ "assistantMessageID": "msg_2", "agent": "build" }))).unwrap();
     events.send(event("session.text.delta", "ses_other", json!({ "assistantMessageID": "msg_9", "delta": "no" }))).unwrap();
     events.send(event("session.text.started", "ses_1", json!({ "assistantMessageID": "msg_2", "ordinal": 0 }))).unwrap();

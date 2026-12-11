@@ -177,6 +177,7 @@ struct Wants {
 #[derive(Default)]
 struct Wanted {
     again: bool,
+    check_turn: bool,
     earlier: bool,
     closed: bool,
     /// How often the newest is read again with nothing asking, and when it's next due.
@@ -220,15 +221,16 @@ impl Wants {
 
     /// What's wanted (the newest again, earlier ones), waiting for it, or for the timer to come
     /// due; none once it's ended.
-    fn next(&self) -> Option<(bool, bool)> {
+    fn next(&self) -> Option<(bool, bool, bool)> {
         let mut wanted = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
             if wanted.closed {
                 return None;
             }
             let due = wanted.due.is_some_and(|due| Instant::now() >= due);
-            if wanted.again || wanted.earlier || due {
-                let asked = (wanted.again || due, wanted.earlier);
+            if wanted.again || wanted.earlier || due || wanted.check_turn {
+                let asked = (wanted.again || due, wanted.earlier, wanted.check_turn);
+                wanted.check_turn = false;
                 (wanted.again, wanted.earlier) = (false, false);
                 if asked.0 {
                     wanted.due = wanted.timer.map(|every| Instant::now() + every);
@@ -687,10 +689,7 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
                 let owner = client.conversation_owner(location);
                 owner.as_ref().map_or_else(Vec::new, |owner| read_parts(owner, shown, messages))
             });
-            let running = match location {
-                messages::Location::Here(_) => is_running(client, place, &session),
-                messages::Location::Peer { .. } => client.conversation_runtime(&session, location).ok().map(|runtime| runtime.running),
-            };
+            let running = runtime_running(client, location, place, &session);
             (parts.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)), running)
         }),
         (Err(_), _) => (Vec::new(), None),
@@ -772,7 +771,10 @@ fn read_parts(client: &BoxClient, shown: &Mutex<Shown>, messages: &[Message]) ->
 
 /// Whether a run is under way in it, as its engine (or bridge) says (`api/session/active`); none
 /// when it couldn't say.
-fn is_running(client: &BoxClient, place: Where, session: &str) -> Option<bool> {
+fn runtime_running(client: &BoxClient, location: &messages::Location, place: Where, session: &str) -> Option<bool> {
+    if matches!(location, messages::Location::Peer { .. }) {
+        return client.conversation_runtime(session, location).ok().map(|runtime| runtime.running);
+    }
     let active: Value = client.get(&format!("{}api/session/active", place.prefix())).ok()?;
     Some(active.get("data")?.as_object()?.contains_key(session))
 }
@@ -782,7 +784,7 @@ fn is_running(client: &BoxClient, place: Where, session: &str) -> Option<bool> {
 fn reader(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &Latest<ConversationUpdate>, stop: &Stop, wants: &Wants, timing: Timing) {
     let mut backoff = Backoff::new(timing);
     let mut patience = Patience::new(timing);
-    while let Some((again, earlier)) = wants.next() {
+    while let Some((again, earlier, check_turn)) = wants.next() {
         if stop.is_stopped() {
             return;
         }
@@ -790,7 +792,21 @@ fn reader(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown
             read_earlier(client, location, shown, latest);
         }
         if !again {
-            continue;
+            if !check_turn {
+                continue;
+            }
+            // A turn can end between opening the page and subscribing, or its end can
+            // go unheard. Ask only for the runtime until it says to catch up the page.
+            let (session, place) = {
+                let now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if !now.conversation.running {
+                    continue;
+                }
+                (now.conversation.session.clone(), now.conversation.place)
+            };
+            if runtime_running(client, location, place, &session) != Some(false) {
+                continue;
+            }
         }
         match read(client, location, shown, latest) {
             Read::Shown => {
@@ -926,6 +942,10 @@ fn follow_conversation(client: BoxClient, session: String, timing: Timing, lates
             Said::Data(event) => {
                 let mut now = theirs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 now.unheard = false;
+                if now.conversation.running && event["type"] == "server.heartbeat" {
+                    wants_events.change(|wanted| wanted.check_turn = true);
+                }
+                let connected = event["type"] == "server.connected";
                 let applied = now.conversation.apply(&event);
                 if applied != Applied::Nothing
                     && let Some(during) = now.during.as_mut()
@@ -935,7 +955,7 @@ fn follow_conversation(client: BoxClient, session: String, timing: Timing, lates
                 if matches!(applied, Applied::Changed | Applied::ChangedAndReadAgain) {
                     told.put(ConversationUpdate::Conversation(now.conversation.clone()));
                 }
-                matches!(applied, Applied::ReadAgain | Applied::ChangedAndReadAgain)
+                connected || matches!(applied, Applied::ReadAgain | Applied::ChangedAndReadAgain)
             }
             // What came meanwhile may be missing: read again, bridging the gap. (Its events not
             // ready yet: the box tries again by itself, and says the gap once they come. Another
