@@ -420,3 +420,21 @@ async fn configured_plan_cap_holds_the_automatic_continuation_after_a_provider_r
     assert_eq!(shown["waiting"].as_array().unwrap().len(), 1);
     assert!(agents.0.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn preparing_a_queued_start_keeps_it_in_the_queue_until_confirmed() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    let agents = Accepts::default();
+    for (delivery, preparing, unconfirmed) in [("queue", false, false), ("steer", true, false), ("steer", false, true)] {
+        let inbox = serde_json::from_value(json!({
+            "type": "user", "id": "msg_wake", "delivery": delivery,
+            "preparing": preparing, "unconfirmed": unconfirmed, "payload": {"text": "Watch the merges"}
+        })).unwrap();
+        let queue = super::with_items(&engine, super::Target(&agents), SESSION, super::Queue::default(), &[inbox]).await.ok().expect("queue with items");
+        let item = &queue["items"][0];
+        assert_eq!(item["shownIn"], "composer", "{queue}");
+        assert_eq!(item["actions"]["running"]["go"]["id"], if delivery == "queue" { "steer" } else { "now" });
+        assert_eq!(item["deliveryLine"].is_string(), unconfirmed);
+    }
+}
