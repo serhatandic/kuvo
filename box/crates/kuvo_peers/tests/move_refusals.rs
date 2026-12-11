@@ -52,7 +52,6 @@ impl MovesHere {
             },
             Some(relay),
             None,
-            false,
             std::sync::Arc::new(|| 1_000_000),
         )
         .await

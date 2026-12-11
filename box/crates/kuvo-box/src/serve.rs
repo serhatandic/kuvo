@@ -223,7 +223,6 @@ pub async fn run(
         roster,
         relay,
         Some(devices.clone()),
-        true,
         Arc::new(system_clock),
         bridge,
         &served,
@@ -566,9 +565,16 @@ pub async fn run(
             memory: memory.clone(),
             owners: owners.clone(),
         },
-        limits.clone(),
     )
     .await?;
+    kuvo_work::accounts::SignIn::new(&home.join("run"), &work_queue)
+        .with_engine(engine.clone())
+        .with_limits(limits.clone())
+        .with_name({
+            let peers = peers.reader();
+            move || kuvo_peers::calls::plain(&peers.view().roster.name, 100)
+        })
+        .register(&mut routes);
     engine.attach_session_writes(work_queue.session_write_forward());
     let queue_reads = work_queue.reads();
     let search_engine = engine.clone();

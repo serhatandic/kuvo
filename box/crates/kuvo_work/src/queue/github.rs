@@ -1,12 +1,10 @@
 mod command;
 pub mod session_prs;
 mod hold;
-mod account_facts;
-mod first_run_agents;
-mod providers;
 mod readings;
-mod returns;
 pub(super) mod sign_in;
+
+pub(crate) use sign_in::GitHubSignIn;
 
 pub(super) use readings::{Reader, WAIT};
 

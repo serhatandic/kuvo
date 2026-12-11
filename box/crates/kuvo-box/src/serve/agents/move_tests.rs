@@ -306,7 +306,6 @@ async fn a_saved_local_note_waits_for_agents_to_attach_without_spending_a_retry(
             },
             Some(relay),
             None,
-            false,
             Arc::new(move || now as i64),
         )
         .await
@@ -446,7 +445,6 @@ async fn source_deadline(deadline: SourceDeadline) {
         },
         Some(relay),
         None,
-        false,
         {
             let clock = clock.clone();
             Arc::new(move || clock.load(Ordering::Relaxed))
@@ -885,7 +883,6 @@ async fn destination_import(scenario: DestinationCase) {
         },
         Some(relay),
         None,
-        false,
         Arc::new(|| 1_000_000),
     )
     .await
@@ -1138,7 +1135,6 @@ async fn an_older_computers_move_carrying_its_work_queue_items_is_refused_so_it_
         },
         Some(relay),
         None,
-        false,
         Arc::new(|| 1_000_000),
     )
     .await

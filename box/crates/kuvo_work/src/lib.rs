@@ -1,5 +1,6 @@
 //! Bots, wake-ups, Work Queue and group chats.
 
+pub mod accounts;
 pub mod approval;
 pub mod asks;
 pub mod bots;

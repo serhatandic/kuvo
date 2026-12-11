@@ -190,6 +190,7 @@ models.starred
 moves
 moves.agents
 moves.check
+moves.refusal-reason
 moves.side-chats
 moves.two-computers
 named

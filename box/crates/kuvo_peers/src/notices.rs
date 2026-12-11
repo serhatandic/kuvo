@@ -256,7 +256,7 @@ fn bell_row(entry: &Merged) -> BellRow {
 
 const NEWS_FOR: Millis = 600_000;
 
-pub fn load(run: &Path, telling: bool) -> History {
+pub fn load(run: &Path) -> History {
     let mut notices: Vec<Notice> =
         kept::read::<Vec<serde_json::Value>>(&run.join("notices/told.json"))
             .unwrap_or_default()
@@ -280,7 +280,8 @@ pub fn load(run: &Path, telling: bool) -> History {
             .unwrap_or_default()
             .total_cmp(&b.at.as_f64().unwrap_or_default())
     });
-    History { notices, telling }
+    // (This computer always tells its notices; `telling` is false only for one that's away.)
+    History { notices, telling: true }
 }
 
 fn update(given: Served) -> Notice {

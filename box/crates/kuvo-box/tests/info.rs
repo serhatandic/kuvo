@@ -162,6 +162,7 @@ fn serve_answers_info_with_the_fields_the_desktop_reads() {
         "sessions.mentions",
         "work.subagents",
         "agents.send-result",
+        "moves.refusal-reason",
     ] {
         assert!(
             info.features.iter().any(|available| available == feature),

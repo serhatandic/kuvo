@@ -56,7 +56,7 @@ async fn held_send_survives_temporary_ownership_conflict() {
     let resident = ResidentPeers::start(home.path(), Roster {
         here: Some(here), main: Some(here), name: "Owner".into(),
         members: vec![Member { id: None, key: peer, address: Some(PEER_ADDRESS), name: "Peer".into(), kind: ComputerKind::Machine }],
-    }, Some(relay), None, false, Arc::new(|| 12)).await.unwrap();
+    }, Some(relay), None, Arc::new(|| 12)).await.unwrap();
     let devices = Devices::load(home.path(), "Owner".into(), ComputerKind::Machine).await.unwrap().devices;
     let setup = format!("set_{}", encode(&[1; 16]));
     let request = Request { setup: setup.clone(), session: "ses_rented".into(),
@@ -425,7 +425,7 @@ async fn this_computers_own_lists_are_read_from_the_view_as_soon_as_theyre_hande
                 kind: ComputerKind::Machine,
             }],
         };
-        let resident = ResidentPeers::start(home.path(), roster, None, None, false, Arc::new(|| 12)).await.unwrap();
+        let resident = ResidentPeers::start(home.path(), roster, None, None, Arc::new(|| 12)).await.unwrap();
         let reader = resident.reader();
         for pending in [true, false] {
             let local = Local { catalog_pending: pending, ..Local::default() };
@@ -468,7 +468,7 @@ async fn a_destination_replays_only_the_committed_bundles_receipt() {
                     key: public(PEER_KEY), address: Some(PEER_ADDRESS), name: "Source".into(),
                     kind: ComputerKind::Machine,
                 }],
-            }, Some(relay), None, false, Arc::new(|| 12),
+            }, Some(relay), None, Arc::new(|| 12),
         ).await.unwrap();
 
         // The accepted sender tries a different generation and a move for which there is
@@ -538,7 +538,7 @@ async fn staged_move_parts_survive_a_restart_and_only_acknowledge_the_bound_bund
         };
         for (index, part) in data.chunks(PART_BYTES as usize).enumerate() {
             let (relay, mut wire) = TestRelay::connect().await;
-            let resident = ResidentPeers::start(home.path(), roster(), Some(relay), None, false, Arc::new(|| 12))
+            let resident = ResidentPeers::start(home.path(), roster(), Some(relay), None, Arc::new(|| 12))
                 .await.unwrap();
             // The same sender may still have an old generation in flight.
             for generation in [1, 2] {
@@ -646,7 +646,6 @@ async fn temporary_reads_leave_saved_reach_alone_but_conversation_replies_clear_
             },
             Some(relay),
             None,
-            false,
             Arc::new(|| 12),
         )
         .await
@@ -739,7 +738,7 @@ async fn owner_forwarding_binds_the_peer_to_the_accepted_setup_and_operation() {
         let resident = ResidentPeers::start(home.path(), Roster {
             here: Some(here), main: Some(here), name: "Owner".into(),
             members: vec![Member { id: None, key: peer, address: Some(PEER_ADDRESS), name: "Peer".into(), kind: ComputerKind::Machine }],
-        }, Some(relay), None, false, Arc::new(|| 12)).await.unwrap();
+        }, Some(relay), None, Arc::new(|| 12)).await.unwrap();
         let devices = Devices::load(home.path(), "Owner".into(), ComputerKind::Machine).await.unwrap().devices;
         let accepted = SetupState {
             id: Some(setup.clone()), replacements: BTreeMap::from([(former, here)]),
@@ -883,7 +882,7 @@ async fn a_computer_just_started_asks_again_for_a_message_its_kept_list_is_too_o
         let resident = ResidentPeers::start(home.path(), Roster {
             here: Some(here), main: Some(here), name: "B".into(),
             members: vec![Member { id: None, key: peer, address: Some(PEER_ADDRESS), name: "A".into(), kind: ComputerKind::Machine }],
-        }, Some(relay), None, false, Arc::new(|| 12)).await.unwrap();
+        }, Some(relay), None, Arc::new(|| 12)).await.unwrap();
         let devices = Devices::load(home.path(), "B".into(), ComputerKind::Machine).await.unwrap().devices;
         let accepted = SetupState { id: Some(setup.clone()), replacements: BTreeMap::new(), grants_current: true, grants_disabled: false };
         let owner = Handle::new(resident.reader(), resident.relay_handle(), devices, move || accepted.clone());
@@ -967,7 +966,7 @@ async fn a_letter_to_a_conversation_newer_than_a_just_started_computers_kept_lis
         let mut resident = ResidentPeers::start(home.path(), Roster {
             here: Some(here), main: Some(here), name: "B".into(),
             members: vec![Member { id: None, key: peer, address: Some(PEER_ADDRESS), name: "A".into(), kind: ComputerKind::Machine }],
-        }, Some(relay), None, false, Arc::new(|| NOW)).await.unwrap();
+        }, Some(relay), None, Arc::new(|| NOW)).await.unwrap();
         let devices = Devices::load(home.path(), "B".into(), ComputerKind::Machine).await.unwrap().devices;
         let ownership = Handle::new(resident.reader(), resident.relay_handle(), devices, SetupState::default);
         let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(Arc::new(Agents));
@@ -1022,7 +1021,7 @@ async fn a_starting_computer_does_not_announce_its_kept_conversations() {
         let resident = ResidentPeers::start(home.path(), Roster {
             here: Some(public(RUST_KEY)), main: Some(public(RUST_KEY)), name: "B".into(),
             members: vec![Member { id: None, key: public(PEER_KEY), address: Some(PEER_ADDRESS), name: "A".into(), kind: ComputerKind::Machine }],
-        }, Some(relay), None, false, Arc::new(|| 1_000_000)).await.unwrap();
+        }, Some(relay), None, Arc::new(|| 1_000_000)).await.unwrap();
 
         // Another real peer resident receives B's actual publications through the stand-in
         // relay (the fixture uses the same key pair for each independent connection).
@@ -1031,7 +1030,7 @@ async fn a_starting_computer_does_not_announce_its_kept_conversations() {
         let a = ResidentPeers::start(a_home.path(), Roster {
             here: Some(public(RUST_KEY)), main: Some(public(RUST_KEY)), name: "A".into(),
             members: vec![Member { id: None, key: public(PEER_KEY), address: Some(PEER_ADDRESS), name: "B".into(), kind: ComputerKind::Machine }],
-        }, Some(a_relay), None, false, Arc::new(|| 1_000_000)).await.unwrap();
+        }, Some(a_relay), None, Arc::new(|| 1_000_000)).await.unwrap();
         let mut reader = a.reader();
         let early = wire.mailed("agents").await;
         assert!(early.get("list").is_none(), "the kept list isn't a new announcement");
@@ -1101,7 +1100,7 @@ async fn ordinary_mail_does_not_make_stale_release_announcements_fresh() {
         let resident = ResidentPeers::start(home.path(), Roster {
             here: Some(here), main: Some(peer), name: "Member".into(),
             members: vec![Member { id: None, key: peer, address: Some(PEER_ADDRESS), name: "Main".into(), kind: ComputerKind::Machine }],
-        }, Some(relay), None, false, Arc::new(move || now)).await.unwrap();
+        }, Some(relay), None, Arc::new(move || now)).await.unwrap();
         let mut reader = resident.reader();
         let deliver = |mail: serde_json::Value| frames::relay_send(&PEER_ADDRESS,
             &Envelope(mail.as_object().unwrap().clone()).seal(&PEER_KEY, &here).unwrap());
@@ -1148,7 +1147,7 @@ async fn rental_wake_refreshes_release_facts_without_waiting_for_heartbeat() {
         let resident = ResidentPeers::start(home.path(), Roster {
             here: Some(here), main: Some(peer), name: "Rental".into(),
             members: vec![Member { id: None, key: peer, address: Some(PEER_ADDRESS), name: "Main".into(), kind: ComputerKind::Machine }],
-        }, Some(relay), None, false, Arc::new(|| 1_700_000)).await.unwrap();
+        }, Some(relay), None, Arc::new(|| 1_700_000)).await.unwrap();
         async fn ask(wire: &mut TestRelay, here: [u8;32]) {
             loop {
                 let (kind, _, body) = wire.frame().await;
@@ -1181,7 +1180,7 @@ async fn a_large_directory_does_not_hide_the_release_announcement() {
         let resident = ResidentPeers::start(home.path(), Roster {
             here: Some(public(RUST_KEY)), main: Some(public(RUST_KEY)), name: "Main".into(),
             members: vec![Member { id: None, key: public(PEER_KEY), address: Some(PEER_ADDRESS), name: "Member".into(), kind: ComputerKind::Machine }],
-        }, Some(relay), None, false, Arc::new(|| 1_000_000)).await.unwrap();
+        }, Some(relay), None, Arc::new(|| 1_000_000)).await.unwrap();
         let row = |title: &str, at| json!({"facts":{"kind":"chat","directory":"/scratch","title":title,"created":1,"updated":at},"place":"bridge"});
         let mut list = json!({"epoch":"e","seq":2,"sessions":{
             "ses_short":row("Short title", 2),
@@ -1271,7 +1270,6 @@ async fn owner_submission_recovery_is_advertised_when_attached() {
             },
             Some(relay),
             None,
-            false,
             {
                 let clock = clock.clone();
                 Arc::new(move || clock.load(Ordering::Relaxed))
@@ -1379,7 +1377,6 @@ async fn owner_forwarding_carries_the_full_draft_in_each_direction() {
             roster,
             Some(relay),
             None,
-            false,
             Arc::new(|| 123),
         )
         .await
@@ -1595,7 +1592,6 @@ async fn forwarded_pairing_waits_for_current_grants_after_restart() {
             },
             None,
             None,
-            false,
             Arc::new(|| 12),
         )
         .await
@@ -1713,7 +1709,6 @@ async fn a_quiet_peers_move_disappears_from_a_followed_list() {
             },
             Some(relay),
             None,
-            false,
             {
                 let clock = clock.clone();
                 Arc::new(move || clock.load(Ordering::Relaxed))
@@ -1844,7 +1839,6 @@ async fn move_snapshots_refresh_on_a_minute_and_on_request() {
             },
             Some(relay),
             None,
-            false,
             {
                 let clock = clock.clone();
                 Arc::new(move || clock.load(Ordering::Relaxed))
@@ -1994,7 +1988,6 @@ async fn a_saved_letter_retries_each_minute_until_its_recipient_replies() {
         },
         Some(relay),
         None,
-        false,
         {
             let clock = clock.clone();
             Arc::new(move || clock.load(Ordering::Relaxed))
@@ -2181,7 +2174,6 @@ async fn incomplete_and_complete_copies_wait_on_different_deadlines() {
             },
             Some(relay),
             None,
-            false,
             {
                 let clock = clock.clone();
                 Arc::new(move || clock.load(Ordering::Relaxed))
@@ -2299,7 +2291,6 @@ async fn switch_retry_survives_wall_clock_changes() {
             },
             Some(relay),
             None,
-            false,
             {
                 let clock = clock.clone();
                 Arc::new(move || clock.load(Ordering::Relaxed))
@@ -2393,7 +2384,7 @@ async fn polling_marketplace_connections_does_not_exhaust_the_sign_in_lane() {
     let resident = ResidentPeers::start(home.path(), Roster {
         here: Some(here), main: Some(here), name: "Desk".into(),
         members: vec![Member { id: None, key: peer, address: Some(PEER_ADDRESS), name: "Studio".into(), kind: ComputerKind::Machine }],
-    }, Some(relay), None, false, Arc::new(|| 12)).await.unwrap();
+    }, Some(relay), None, Arc::new(|| 12)).await.unwrap();
     let handle = Handle::new(resident.reader(), resident.relay_handle(), || Some("fixture-setup".into()));
     let task = handle.serve(|_, read| async move {
         Answer { status: 200, value: json!({"item":read.item}) }

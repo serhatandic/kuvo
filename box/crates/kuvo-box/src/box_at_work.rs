@@ -389,7 +389,6 @@ mod tests {
             },
             None,
             None,
-            false,
             Arc::new(system_clock),
         )
         .await

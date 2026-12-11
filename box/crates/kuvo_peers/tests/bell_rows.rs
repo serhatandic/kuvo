@@ -31,13 +31,15 @@ async fn bell(hide: Option<&str>) -> Value {
     std::fs::create_dir_all(told.parent().unwrap()).unwrap();
     std::fs::write(&told, news.to_string()).unwrap();
     let roster = Roster { here: Some([42; 32]), name: "Office".into(), main: None, members: vec![] };
-    let peers = ResidentPeers::start(home.path(), roster, None, None, true, Arc::new(move || now)).await.unwrap();
+    let peers = ResidentPeers::start(home.path(), roster, None, None, Arc::new(move || now)).await.unwrap();
     serde_json::to_value(peers.reader().view().merged_notices_hiding(now, &Hidden::of(hide))).unwrap()
 }
 
 #[tokio::test]
 async fn the_bell_lists_its_own_rows_newest_first_each_worded_with_where_it_opens() {
     let frame = bell(None).await;
+    assert_eq!(frame["origins"][0]["computer"]["name"], "Office");
+    assert_eq!(frame["origins"][0]["telling"], true);
     // (The conversation's news is still in `notices`, for a system notification.)
     assert!(frame["notices"].as_array().unwrap().iter().any(|row| row["id"] == "ntc_done"), "{frame}");
     let rows = frame["bell"].as_array().unwrap();

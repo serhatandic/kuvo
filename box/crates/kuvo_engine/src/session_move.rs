@@ -26,6 +26,11 @@ const JOURNAL: ObjectFormat = ObjectFormat::additive("Move journal");
 const DEPARTURE: ObjectFormat = ObjectFormat::additive("Moved conversation");
 const RECENT_DEPARTURE: u64 = 2 * 24 * 60 * 60_000;
 const HELD: &str = "This record is held while its owner changes.";
+/// The `reason` a refusal carries while the conversation's owner changes. Retries and other
+/// computers recognise the refusal by it, never by its words.
+const HELD_REASON: &str = "held";
+/// Computers with this capability send a reason for a move fence.
+pub(crate) const REFUSAL_REASON_FEATURE: &str = "moves.refusal-reason";
 pub(crate) const MOVING: &str = "It’s moving to another computer. Try again once it’s there.";
 
 pub(crate) struct ActionFence {
@@ -66,12 +71,20 @@ pub(crate) fn moved_elsewhere(computer: &str, name: &str) -> Refusal {
     )
 }
 
+/// The refusal while the conversation's owner changes: `{"message", "reason": "held"}`.
+fn held() -> Refusal {
+    Refusal::json(
+        StatusCode::CONFLICT,
+        json!({ "message": HELD, "reason": HELD_REASON }),
+    )
+}
+
 pub(crate) fn check_action(fence: &ActionFence) -> Result<(), Refusal> {
     if let Some((computer, name)) = &fence.elsewhere {
         return Err(moved_elsewhere(computer, name));
     }
     if fence.held {
-        return Err(Refusal::new(StatusCode::CONFLICT, HELD));
+        return Err(held());
     }
     Ok(())
 }
@@ -132,8 +145,9 @@ pub(crate) async fn action_state(engine: &Engine, session: &str) -> Result<Actio
     Ok(ActionFence { held, elsewhere })
 }
 
+/// Whether an answer, from here or from the conversation's owner, is `held()`.
 pub(crate) fn refused(status: StatusCode, body: &Value) -> bool {
-    status == StatusCode::CONFLICT && body["message"].as_str() == Some(HELD)
+    status == StatusCode::CONFLICT && body["reason"].as_str() == Some(HELD_REASON)
 }
 
 pub(crate) fn prompt_target(method: &Method, path: &str) -> Option<String> {
@@ -234,7 +248,7 @@ async fn admit_write(
     .await;
     match admission {
         Ok(Ok(Some(write))) => Ok(write),
-        Ok(Ok(None)) => Err(Refusal::new(StatusCode::CONFLICT, HELD)),
+        Ok(Ok(None)) => Err(held()),
         Ok(Err(error)) => Err(fence_failure(error)),
         Err(error) => Err(fence_failure(error)),
     }

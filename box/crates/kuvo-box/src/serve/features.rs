@@ -54,7 +54,7 @@ pub(super) fn advertised(
     features.extend_from_slice(kuvo_work::wakes::FEATURES);
     features.extend_from_slice(kuvo_work::groups::FEATURES);
     features.extend_from_slice(kuvo_work::asks::FEATURES);
-    features.extend_from_slice(kuvo_work::queue::SIGN_IN_FEATURES);
+    features.extend_from_slice(kuvo_work::accounts::FEATURES);
     features.push("shell.stop");
     features.push("usage.settings");
     if permits_pairing {
@@ -70,7 +70,7 @@ pub(super) fn advertised(
     }
     // Capabilities are advertised when their resident routes/fields are implemented, not by
     // copying the TypeScript list. The conformance exception map records missing contracts.
-    // account state and sign-in (queue/github/account_facts.rs, sign_in.rs).
+    // account state and sign-in (accounts/account_facts.rs, sign_in.rs).
     features.extend([
         "account-action-sheet-title",
         "sign-in.accounts.kinds",

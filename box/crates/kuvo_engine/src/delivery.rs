@@ -703,6 +703,17 @@ async fn contact_owner(
     if awaiting_announcement && status == StatusCode::CONFLICT {
         return Err(unavailable().into());
     }
+    // COMPAT(2027-03-11): A released owner could answer a move fence with just a 409 and
+    // a message. An unclassified refusal from such an owner can't tell us that it's safe
+    // to finish the saved delivery as failed. Wait for it to answer again (or for ownership
+    // to change), rather than treating any particular English sentence as a reason.
+    // Goes when no supported owner or rollback release lacks moves.refusal-reason.
+    if status == StatusCode::CONFLICT
+        && !owner_features.iter().any(|feature| feature == crate::session_move::REFUSAL_REASON_FEATURE)
+        && answer.body.as_object().is_some_and(|fields| fields.len() == 1 && fields.contains_key("message"))
+    {
+        return Err(unavailable().into());
+    }
     if status.is_success() {
         Ok(answer.body)
     } else {

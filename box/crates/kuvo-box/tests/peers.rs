@@ -415,7 +415,6 @@ async fn a_member_on_another_relay_name_forwards_device_pairing_and_revocation_t
                 roster,
                 Some(relay),
                 None,
-                false,
                 Arc::new(system_clock),
             )
             .await
@@ -571,7 +570,6 @@ async fn start_peer_projection_with(home: &Path, url: &str, others: &[u8]) -> Re
         },
         Some(relay),
         None,
-        true,
         Arc::new(system_clock),
     )
     .await
@@ -2604,7 +2602,7 @@ async fn kept_activity_and_notices_keep_their_origin_and_dock_deduplicates_a_bot
 
         let bootstrap = kuvo_peers::devices::Devices::load(home.path(), "Here".into(), kuvo_peers::session::ComputerKind::Machine).await.unwrap();
         let peers = kuvo_peers::setup_lists::ResidentPeers::start(
-            home.path(), bootstrap.roster, None, None, false, std::sync::Arc::new(move || now),
+            home.path(), bootstrap.roster, None, None, std::sync::Arc::new(move || now),
         ).await.unwrap();
         let view = peers.reader().view();
         assert_eq!(serde_json::to_value(view.activity(Some(ROOT_SESSION), None, true, now)).unwrap(), json!({
@@ -2966,7 +2964,6 @@ mod work {
             },
             Some(relay),
             None,
-            false,
             Arc::new(move || now.load(Ordering::Relaxed)),
         )
         .await

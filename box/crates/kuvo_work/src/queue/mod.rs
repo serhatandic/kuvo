@@ -30,7 +30,6 @@ mod waiting;
 pub use acts::{LibraryForward, MarketplaceForward};
 pub use items::{Activity, StartLink};
 pub use reads::Reads;
-
-/// What the sign-in routes answer: Settings › Accounts in one read.
-pub const SIGN_IN_FEATURES: &[&str] = &["accounts.catalog", "setup.ready", "sign-in.return", "sign-in.forward"];
+pub(crate) use github::GitHubSignIn;
+pub(crate) use routes::{local_work_queue_app, typed};
 pub use routes::{Network, Runtime, register};
