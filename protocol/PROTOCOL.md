@@ -1459,8 +1459,8 @@ takes in has been taken in.
 - It runs moves itself, over SSH: its `moved` is taken under the box's own word. <!-- compat: beta.1 mac-moves -->
 
 **A box from before beta.31** takes this release once:
-- During a trial, the keeper ends a server started before the new `kuvo-link.js` was written. <!-- compat: beta.30 old-code -->
-- `kuvo-start rollback` moves a rollback's data aside before running its `restore.sh`. <!-- compat: beta.30 rollback-data -->
+- During a TypeScript trial, the released keeper ends a server started before the new `kuvo-link.js` was written. <!-- compat: beta.30 old-code -->
+- The released TypeScript keeper’s `kuvo-start rollback` moves a rollback's data aside before running its `restore.sh`. The Rust keeper rolls back the release selection only. <!-- compat: beta.30 rollback-data -->
 - A Kuvo Helper from before beta.31 is handed over once by its `serve`. <!-- compat: beta.30 helper-handover -->
 
 **Layout 4 setups:** older standby proposals carry the full projection, leadership certificates may

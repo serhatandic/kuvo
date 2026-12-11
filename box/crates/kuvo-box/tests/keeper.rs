@@ -504,17 +504,13 @@ fn the_shell_keeper_confirms_a_rust_switch_and_rolls_back_without_ending_a_holde
 
 #[cfg(unix)]
 #[test]
-fn a_legacy_manifest_starts_the_split_link_when_the_marker_asks_for_it() {
-    use std::os::unix::{fs::PermissionsExt, process::CommandExt};
-
+fn the_rust_keeper_refuses_a_manifest_without_a_native_launch_identity() {
     let computer = Computer::new();
     let home = computer.scratch.path().join("profile/.kuvo-code");
     let run = home.join("run");
     let bin = home.join("bin");
-    let engine = home.join("engine/2.2.6");
-    for folder in [&run, &bin, &engine] {
-        fs::create_dir_all(folder).unwrap();
-    }
+    fs::create_dir_all(&run).unwrap();
+    fs::create_dir_all(&bin).unwrap();
     let keeper = bin.join("kuvo-start");
     fs::write(
         &keeper,
@@ -526,61 +522,22 @@ fn a_legacy_manifest_starts_the_split_link_when_the_marker_asks_for_it() {
         r#"{"kuvo":"box/1","files":{"launch":"rust"}}"#,
     )
     .unwrap();
-    fs::write(
-        bin.join("kuvo-link.js"),
-        "// Kuvo folder layout 23 123456789abc\n",
-    )
-    .unwrap();
-    fs::write(home.join("folder-version.json"), "{\"version\":23}\n").unwrap();
-    fs::write(run.join("link.json"), "{}").unwrap();
-    let say = engine.join("opencode");
-    fs::write(&say, "#!/bin/sh\nfor last do :; done\nif [ \"$last\" = run ]; then printf '%s' \"$*\" > \"$KUVO_HOME/run/link-started\"; fi\n").unwrap();
-    let setsid = bin.join("kuvo-setsid");
-    fs::write(&setsid, include_str!("../../../resources/keeper/kuvo-setsid")).unwrap();
-    for executable in [say, setsid] {
-        fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    let command = |verb| {
-        let mut command = Command::new("/bin/sh");
-        command
-            .env_clear()
-            .env("HOME", computer.scratch.path().join("profile"))
-            .env("PATH", "/usr/bin:/bin")
-            .env("KUVO_TEST_KEEP_ROUND", "1")
-            .stdin(Stdio::null())
-            .arg(&keeper)
-            .arg(verb);
-        command
-    };
-    let mut keeper = ChildGuard(command("keep").process_group(0).spawn().unwrap());
-    until(
-        Duration::from_secs(10),
-        "legacy keeper claims the home",
-        || {
-            (fs::read_to_string(run.join("box.pid")).ok()?.trim() == keeper.0.id().to_string())
-                .then_some(())
-        },
+    let ran = Command::new("/bin/sh")
+        .env_clear()
+        .env("HOME", computer.scratch.path().join("profile"))
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .arg(&keeper)
+        .arg("keep")
+        .output()
+        .unwrap();
+    assert_eq!(ran.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&ran.stderr).contains("Rust release isn't selected"),
+        "{:?}",
+        ran.stderr
     );
-    assert!(!run.join("link-started").exists());
-    fs::write(run.join("link.needed"), "").unwrap();
-    let invocation = until(
-        Duration::from_secs(10),
-        "marker starts the legacy split link",
-        || {
-            fs::read_to_string(run.join("link-started"))
-                .ok()
-                .filter(|s| !s.is_empty())
-        },
-    );
-    assert_eq!(
-        invocation,
-        format!(
-            "--config=/dev/null --no-env-file {}/kuvo-link.js run",
-            bin.display()
-        )
-    );
-    assert!(command("off").status().unwrap().success());
-    Computer::wait_exit(&mut keeper);
+    assert!(!run.join("box.pid").exists());
 }
 
 /// The stand-in for a hung box: the keeper launches this test binary as a release's `kuvo-box

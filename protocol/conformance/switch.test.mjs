@@ -18,9 +18,12 @@ import { generateCurrent } from "./compat/generate.mjs";
 import { standInEngine } from "./engine.mjs";
 
 const rust = boxBinary();
-const referenceFile = process.env.KUVO_CONFORMANCE_TS_BIN ?? releasedFixture("kuvo-link.js");
+// Only the live beta scenario needs its actual link and agents bridge. The
+// keeper's migration scenarios below drive the staged Rust release alone.
+const referenceFile = process.env.KUVO_CONFORMANCE_TS_BIN;
 const skip = process.platform === "win32" && "No computer runs the TypeScript beta on native Windows."
-  || (!fs.existsSync(referenceFile) && "Set KUVO_CONFORMANCE_BRIDGE to the stored release: it runs the beta home.");
+  || (!process.env.KUVO_CONFORMANCE_BRIDGE && "Set KUVO_CONFORMANCE_BRIDGE to the stored release: the live beta scenario needs its agents bridge.")
+  || (referenceFile && !fs.existsSync(referenceFile) && "KUVO_CONFORMANCE_TS_BIN must name the beta executable.");
 const app = { "x-kuvo-from": "app" };
 const turnID = "ses_switchturn";
 
@@ -58,7 +61,7 @@ async function turnRows(agents, listener, token) {
 }
 
 test("a beta home switches to Rust with everything kept and its running turn ended once", { skip, timeout: 240000 }, async t => {
-  const reference = boxBinary(referenceFile);
+  const reference = boxBinary(referenceFile ?? releasedFixture("kuvo-link.js"));
   const root = fs.realpathSync(scratch());
   const golden = path.join(root, "golden");
   const { home, directory } = generateCurrent(golden, reference);
@@ -179,6 +182,116 @@ const keeperSource = fileURLToPath(new URL("../../box/resources/keeper/kuvo-star
 const betaBin = "versions/0.8.0-beta.48-000000000048/bin";
 const rustBin = "versions/0.8.0-123456789abc/bin";
 
+test("the removed restart command tells a Rust computer's user where to restart instead", { skip: process.platform === "win32" }, t => {
+  const root = scratch();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = isolatedEnv(root);
+  const home = path.join(env.HOME, ".kuvo-code");
+  const starter = path.join(home, rustBin, "kuvo-start");
+  write(starter, fs.readFileSync(keeperSource, "utf8").replaceAll("@ENGINE@", "2.2.6"), { mode: 0o700 });
+  write(path.join(home, rustBin, "..", "box.json"), '{"launch":"rust"}');
+  fs.symlinkSync(rustBin, path.join(home, "bin"));
+  write(path.join(home, rustBin, "kuvo-box"), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  const ran = spawnSync("/bin/sh", [starter, "restart"], { env, cwd: home, encoding: "utf8" });
+  assert.equal(ran.status, 2, ran.stdout + ran.stderr);
+  assert.match(ran.stderr, /Unknown Kuvo command: restart.*Settings.*Restart/s);
+  assert.equal(fs.existsSync(path.join(home, "run", "box.pid")), false, "no keeper was started");
+});
+
+test("a keeper that cannot detach reports the launch failure and keeps its log", { skip: process.platform === "win32" }, t => {
+  const root = scratch();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = isolatedEnv(root);
+  const home = path.join(env.HOME, ".kuvo-code");
+  const starter = path.join(home, rustBin, "kuvo-start");
+  write(starter, fs.readFileSync(keeperSource, "utf8").replaceAll("@ENGINE@", "2.2.6"), { mode: 0o700 });
+  write(path.join(home, rustBin, "..", "box.json"), '{"launch":"rust"}');
+  fs.symlinkSync(rustBin, path.join(home, "bin"));
+  const tools = path.join(root, "tools");
+  write(path.join(tools, "setsid"), '#!/bin/sh\necho "cannot detach this process" >&2\nexit 23\n', { mode: 0o700 });
+  const ran = spawnSync("/bin/sh", [starter], { env: { ...env, PATH: tools + ":" + env.PATH }, cwd: home, encoding: "utf8", timeout: 15000 });
+  assert.notEqual(ran.status, 0, ran.stdout + ran.stderr);
+  assert.match(ran.stderr, /Kuvo couldn.t start its keeper/);
+  assert.match(fs.readFileSync(path.join(home, "run", "keeper.log"), "utf8"), /cannot detach this process.*Kuvo couldn.t start its keeper/s);
+  assert.equal(fs.existsSync(path.join(home, "run", "box.pid")), false);
+});
+
+test("the detached keeper reports a failure to publish its PID", { skip: process.platform === "win32" }, t => {
+  const root = scratch();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = isolatedEnv(root);
+  const home = path.join(env.HOME, ".kuvo-code");
+  const starter = path.join(home, rustBin, "kuvo-start");
+  write(starter, fs.readFileSync(keeperSource, "utf8").replaceAll("@ENGINE@", "2.2.6"), { mode: 0o700 });
+  write(path.join(home, rustBin, "kuvo-setsid"), fs.readFileSync(new URL("../../box/resources/keeper/kuvo-setsid", import.meta.url)), { mode: 0o700 });
+  write(path.join(home, rustBin, "..", "box.json"), '{"launch":"rust"}');
+  fs.symlinkSync(rustBin, path.join(home, "bin"));
+  // An unwriteable PID record prevents a real shell keeper from claiming the home.
+  fs.mkdirSync(path.join(home, "run", "box.pid"), { recursive: true });
+  const ran = spawnSync("/bin/sh", [starter], { env, cwd: home, encoding: "utf8", timeout: 15000 });
+  assert.equal(ran.status, 1, ran.stdout + ran.stderr);
+  assert.match(ran.stderr, /Kuvo couldn.t start its keeper/);
+  assert.match(fs.readFileSync(path.join(home, "run", "keeper.log"), "utf8"), /Kuvo couldn.t record its keeper.*Kuvo couldn.t start its keeper/s);
+});
+
+test("the launcher confirms a detached keeper once it has claimed the home", { skip: process.platform === "win32" }, async t => {
+  const root = scratch();
+  const env = isolatedEnv(root);
+  const home = path.join(env.HOME, ".kuvo-code");
+  const starter = path.join(home, "bin", "kuvo-start");
+  const tools = path.join(root, "tools");
+  env.PATH = tools + ":" + env.PATH;
+  write(path.join(tools, "caffeinate"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  write(path.join(home, rustBin, "kuvo-start"), fs.readFileSync(keeperSource, "utf8").replaceAll("@ENGINE@", "2.2.6"), { mode: 0o700 });
+  write(path.join(home, rustBin, "kuvo-setsid"), fs.readFileSync(new URL("../../box/resources/keeper/kuvo-setsid", import.meta.url)), { mode: 0o700 });
+  write(path.join(home, rustBin, "..", "box.json"), '{"launch":"rust"}');
+  fs.symlinkSync(rustBin, path.join(home, "bin"));
+  // Kuvo Helper would start this Mac's resident separately; only the shell
+  // keeper is under test here (its background repair program is a stand-in).
+  write(path.join(home, "box", "kind"), "mac\n");
+  write(path.join(home, "bin", "kuvo-box"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  const call = (...args) => spawnSync("/bin/sh", [starter, ...args], { env, cwd: home, encoding: "utf8", timeout: 15000 });
+  t.after(() => {
+    call("off");
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const ran = call();
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.match(ran.stderr, /Kuvo's keeper started/);
+  const pid = Number(fs.readFileSync(path.join(home, "run", "box.pid"), "utf8"));
+  assert.ok(pid > 1 && alive(pid));
+  await until(() => fs.readFileSync(path.join(home, "run", "keeper.log"), "utf8").includes("Kuvo's keeper is watching this computer"), "the keeper's log");
+  const again = call();
+  assert.equal(again.status, 0, again.stdout + again.stderr);
+  assert.match(again.stderr, /already running/);
+  assert.equal(Number(fs.readFileSync(path.join(home, "run", "box.pid"), "utf8")), pid);
+  const off = call("off");
+  assert.equal(off.status, 0, off.stderr);
+  assert.equal(fs.existsSync(path.join(home, "run", "box.pid")), false);
+});
+
+test("the legacy launch entrypoint refuses an obsolete bridge recovery before changing the home", { skip: process.platform === "win32" }, t => {
+  const root = scratch();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = isolatedEnv(root);
+  const home = path.join(env.HOME, ".kuvo-code");
+  const launcher = path.join(home, "bin", "kuvo-launch");
+  write(launcher, fs.readFileSync(new URL("../../box/resources/keeper/kuvo-launch", import.meta.url), "utf8").replaceAll("@ENGINE@", "2.2.6"), { mode: 0o700 });
+  write(path.join(home, "run", "agents", "handover.json"), "saved checkpoint");
+  write(path.join(home, "run", "agents", "previous", "kuvo-agents.js"), "// old bridge");
+  write(path.join(home, "bin", "kuvo-agents.js"), "// Box services ownership v1\n");
+  const called = path.join(home, "called");
+  write(path.join(home, "bin", "kuvo-start"), '#!/bin/sh\necho "$*" >"$HOME/.kuvo-code/called"\nexit 3\n', { mode: 0o700 });
+  const ran = spawnSync("/bin/sh", [launcher], {
+    env, cwd: home, input: "KUVO_BRIDGE=1\nKUVO_AGENTS_PORT=1\nKUVO_AGENTS_PASSWORD=fixture\n\n", encoding: "utf8", timeout: 15000,
+  });
+  assert.equal(ran.status, 3, ran.stdout + ran.stderr);
+  assert.match(ran.stderr, /Kuvo no longer starts a separate coding-agent bridge/);
+  assert.equal(fs.existsSync(called), false, "no retired command was called");
+  assert.equal(fs.readFileSync(path.join(home, "run", "agents", "handover.json"), "utf8"), "saved checkpoint");
+  assert.equal(fs.existsSync(path.join(home, "run", "agents.log")), false);
+});
+
 test("the Rust keeper leaves a beta's launch environment behind on every start", { skip: process.platform === "win32" }, t => {
   const root = scratch();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -206,7 +319,7 @@ test("the Rust keeper leaves a beta's launch environment behind on every start",
   }
 });
 
-test("the same keeper still gives the TypeScript reader its recorded launch environment", { skip: process.platform === "win32" }, t => {
+test("the Rust launcher refuses to start a selected legacy release", { skip: process.platform === "win32" }, t => {
   const root = scratch();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const env = isolatedEnv(root);
@@ -221,10 +334,9 @@ test("the same keeper still gives the TypeScript reader its recorded launch envi
   write(path.join(home, "box", "kind"), "mac\n");
   write(path.join(home, "run", "launch.env"), "KUVO_TZ=Europe/London\nOPENCODE_CLIENT=desktop\n");
   const ran = spawnSync("/bin/sh", [starter, "serve"], { env, cwd: home, encoding: "utf8" });
-  assert.equal(ran.status, 0, ran.stderr);
-  const started = fs.readFileSync(path.join(home, "run", "serve.log"), "utf8");
-  assert.match(started, /^KUVO_TZ=Europe\/London$/m);
-  assert.match(started, /^OPENCODE_CLIENT=desktop$/m);
+  assert.equal(ran.status, 1, ran.stderr);
+  assert.match(ran.stderr, /Rust release isn't selected/);
+  assert.equal(fs.existsSync(path.join(home, "run", "serve.log")), false);
 });
 
 /** A beta computer about to take the Rust release: its home, the staged pack, and the updater's mark. */
@@ -232,10 +344,14 @@ function betaComputer(root, { setup = { managed: true, checkpointed: true } } = 
   const env = isolatedEnv(root);
   const home = path.join(env.HOME, ".kuvo-code");
   const keeper = fs.readFileSync(keeperSource, "utf8").replaceAll("@ENGINE@", "2.2.6");
-  write(path.join(home, betaBin, "kuvo-start"), keeper, { mode: 0o700 });
+  // The Rust switch validates that the previous release has a keeper; this
+  // fixture has no running beta keeper. The failure case supplies its own
+  // external predecessor launcher to observe the call back to it.
+  write(path.join(home, betaBin, "kuvo-start"), "#!/bin/sh\nexit 77\n", { mode: 0o700 });
   write(path.join(home, betaBin, "kuvo-link.js"), "// the beta's link\n");
   write(path.join(home, betaBin, "box-version"), "0.8.0-beta.48\n");
   write(path.join(home, rustBin, "kuvo-start"), keeper, { mode: 0o700 });
+  write(path.join(home, rustBin, "kuvo-switch-from-beta"), fs.readFileSync(new URL("../../box/resources/keeper/kuvo-switch-from-beta", import.meta.url)), { mode: 0o700 });
   fs.symlinkSync(rust.file, path.join(home, rustBin, "kuvo-box"));
   write(path.join(home, rustBin, "..", "box.json"), JSON.stringify({ kuvo: "box/1", version: "0.8.0", launch: "rust" }));
   fs.symlinkSync(betaBin, path.join(home, "bin"));
@@ -272,7 +388,7 @@ const alive = pid => {
   try { process.kill(pid, 0); return true; } catch { return false; }
 };
 
-test("the switch ends the beta's earlier requests before Rust starts, and nothing else", { skip, timeout: 60000 }, async t => {
+test("the switch ends the beta's earlier requests before Rust starts, and nothing else", { skip: process.platform === "win32", timeout: 60000 }, async t => {
   const root = fs.realpathSync(scratch());
   const { env, home } = betaComputer(root);
   const other = path.join(root, "other", ".kuvo-code", "bin", "kuvo-link.js");
@@ -298,11 +414,32 @@ test("the switch ends the beta's earlier requests before Rust starts, and nothin
   assert.equal(fs.readFileSync(path.join(copy, "workspace", "notes.txt"), "utf8"), "saved before the switch");
 });
 
+test("an unreadable Rust release is not treated as a beta migration", { skip: process.platform === "win32", timeout: 60000 }, async t => {
+  const root = fs.realpathSync(scratch());
+  const { env, home } = betaComputer(root);
+  // A native release may have lost its launch identity while it still runs.
+  write(path.join(home, betaBin, "kuvo-box"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  write(path.join(home, betaBin, "..", "box.json"), "{damaged");
+  const resident = launch(process.execPath, ["-e", "process.stdin.resume()", path.join(home, "bin", "kuvo-box"), "serve"], env, home);
+  write(path.join(home, "run", "link.pid"), String(resident.child.pid));
+  t.after(async () => {
+    await resident.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const ran = await switchTo(home, env);
+  assert.equal(ran.status, 1, ran.out);
+  assert.match(ran.out, /cannot read the selected Rust release/);
+  assert.equal(fs.readlinkSync(path.join(home, "bin")), betaBin);
+  assert.equal(fs.existsSync(path.join(home, "run", "previous")), false);
+  assert.equal(fs.existsSync(path.join(home, "backups", "before-rust")), false);
+  assert.equal(alive(resident.child.pid), true, "the selected resident was left running");
+});
+
 for (const [kind, setup, layout] of [
   ["a setup the beta hasn't converted", { managed: true, checkpointed: false }, '{"version":23}\n'],
   ["a layout step under way", { managed: true, checkpointed: true }, '{"version":22,"upgradingTo":23}\n'],
 ]) {
-  test(`a beta home with ${kind} stays on the beta, nothing stopped`, { skip, timeout: 60000 }, async t => {
+  test(`a beta home with ${kind} stays on the beta, nothing stopped`, { skip: process.platform === "win32", timeout: 60000 }, async t => {
     const root = fs.realpathSync(scratch());
     const { env, home } = betaComputer(root, { setup });
     write(path.join(home, "folder-version.json"), layout);
@@ -321,7 +458,7 @@ for (const [kind, setup, layout] of [
   });
 }
 
-test("a beta computer without room for the switch's copy stays on the beta, nothing stopped, and says what to free", { skip, timeout: 60000 }, async t => {
+test("a beta computer without room for the switch's copy stays on the beta, nothing stopped, and says what to free", { skip: process.platform === "win32", timeout: 60000 }, async t => {
   const root = fs.realpathSync(scratch());
   const { env, home } = betaComputer(root);
   const earlier = requestOf(path.join(home, "bin", "kuvo-link.js"), env);
@@ -340,7 +477,7 @@ test("a beta computer without room for the switch's copy stays on the beta, noth
   assert.equal(alive(earlier.child.pid), true, "nothing of the beta's was stopped");
 });
 
-test("a switch whose copy fails once the beta stopped starts the beta again and stays on it", { skip, timeout: 60000 }, async t => {
+test("a switch whose copy fails once the beta stopped starts the beta again and stays on it", { skip: process.platform === "win32", timeout: 60000 }, async t => {
   const root = fs.realpathSync(scratch());
   const { env, home } = betaComputer(root);
   // The beta's own keeper, as far as this case goes: it notes what it's asked to do.

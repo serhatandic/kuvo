@@ -7,6 +7,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Computers answer sooner after a restart or update, even with a large Work Queue. Its items and counts wait for the saved work to be read instead of showing an empty queue.
+- The computer’s command-line launcher no longer tries to restart the old engine. It points to Restart in Settings instead.
+- The computer’s command-line launcher no longer tries to restart the old engine. It points to Restart in Settings instead. If Kuvo cannot start its background keeper, the launcher reports the failure and keeps its startup log.
 
 - Kuvo Help puts the Windows Accounts menu ahead of unrelated plan controls when you ask where to see your accounts.
 - A message sent directly to a conversation during a move now says it is held, rather than that its computer is unavailable.

@@ -30,7 +30,7 @@ const add = (name, mode, data) => {
   if (files.has(name)) throw new Error(`Duplicate pack entry: ${name}`);
   files.set(name, { mode, data: Buffer.from(data) });
 };
-const boot = ["kuvo-launch", "kuvo-start", "kuvo-setsid"];
+const boot = ["kuvo-launch", "kuvo-start", "kuvo-setsid", "kuvo-switch-from-beta"];
 const namesEngine = new Set(["kuvo-launch", "kuvo-start", "kuvo-npx", "runtime/node"]);
 function keeper(name) {
   const text = read(`keeper/${name}`).toString("utf8");
