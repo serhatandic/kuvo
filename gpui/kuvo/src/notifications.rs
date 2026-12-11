@@ -496,10 +496,11 @@ impl Notifier {
             .collect();
         let seen = self.seen.entry(computer.to_owned()).or_default();
         seen.extend(told.notices.iter().map(|notice| (notice.id.clone(), notice.at)));
-        // (A computer lists its last ten minutes of news: what's well older than its newest is
-        // never listed again.)
+        // Keep the IDs of every notice still listed. A request can outlast the
+        // window for recent news by hours and should still be posted only once.
         if let Some(newest) = seen.values().copied().reduce(f64::max) {
-            seen.retain(|_, at| newest - *at < SEEN_FOR);
+            let listed: HashSet<&str> = told.notices.iter().map(|notice| notice.id.as_str()).collect();
+            seen.retain(|id, at| newest - *at < SEEN_FOR || listed.contains(id.as_str()));
         }
         // (A box that isn't telling its news now has none to show.)
         if !told.telling {
