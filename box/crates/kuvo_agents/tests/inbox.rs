@@ -35,6 +35,8 @@ enum Mode {
     Works,
     /// Works until released, ignoring Stop.
     Ignores,
+    /// Takes a turn controller but never begins the prompt.
+    NeverStarts,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -221,6 +223,16 @@ async fn run(
         delivery: kuvo_agents::session::Delivery::Live,
         event,
     };
+    if mode == Mode::NeverStarts {
+        // The adapter can take controls, but it never reports a native start.
+        let _ = stopped.recv().await;
+        let _ = sink.event(say(TurnEvent::Finished(TurnResult {
+            outcome: Outcome::Interrupted,
+            took_prompt: false,
+            missed: Vec::new(),
+        }))).await;
+        return;
+    }
     let _ = sink
         .event(say(TurnEvent::StepStarted { model: None }))
         .await;
@@ -230,6 +242,7 @@ async fn run(
     let words = match mode {
         Mode::Replies => format!("on: {text}"),
         Mode::Works | Mode::Ignores => "working".into(),
+        Mode::NeverStarts => unreachable!(),
     };
     let _ = sink
         .event(say(TurnEvent::TextDelta {
@@ -245,6 +258,7 @@ async fn run(
             outcome = released => outcome.unwrap_or(Outcome::Interrupted),
         },
         Mode::Ignores => released.await.unwrap_or(Outcome::Interrupted),
+        Mode::NeverStarts => unreachable!(),
     };
     let _ = sink
         .event(say(TurnEvent::StepEnded {
@@ -995,6 +1009,94 @@ async fn send_now_starts_the_message_you_picked_then_the_rest_in_line() {
     assert_eq!(case.runs(), ["first", "third", "second"]);
     assert_eq!(case.rows(&id).await.iter().find(|row| row["type"] == "idle").unwrap()["outcome"], "succeeded");
     assert!(case.inbox(&id).await.is_empty());
+}
+
+// A selected, durable send is not delivered merely because its adapter
+// handed back a turn controller. The start deadline doesn't depend on the
+// agent eventually producing an event, and doesn't resend an uncertain input.
+#[tokio::test]
+async fn a_handoff_that_never_starts_fails_and_can_be_sent_again() {
+    let case = Case::new().await;
+    case.with(|script| script.mode = Mode::NeverStarts);
+    let session = case.create("ses_never_starts");
+    let mut input = Input::new("msg_neverStarts".into(), "Wake up".into(), vec![], Delivery::Steer);
+    input.metadata = json!({"kuvo":{"wake":{"occurrence":"wake_test"}}}).as_object().cloned();
+    let mut events = case.runs.events();
+    case.runs.prompt(session.clone(), input.clone(), None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(events.recv().await.unwrap(), InboxEvent::Started { session: id } if id == session) { break; }
+        }
+    }).await.unwrap();
+    until("the adapter received the message", || case.runs().len() == 1).await;
+    assert_eq!(case.inbox(&session).await.len(), 1);
+    // A repeated Send Now must not fail to save the queue or submit twice.
+    case.runs.advance_line(session.clone(), input.id.clone(), true).await.unwrap();
+    assert_eq!(case.runs(), ["Wake up"]);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(181)).await;
+    tokio::time::resume();
+    case.settled(&session, 1).await;
+    let failed = case.idles(&session).await;
+    assert_eq!(failed[0]["outcome"], "failed");
+    assert!(failed[0]["error"]["message"].as_str().unwrap().contains("did not start"));
+    assert_eq!(case.inbox(&session).await[0].id, input.id);
+    assert_eq!(case.runs(), ["Wake up"], "no unconfirmed automatic resend");
+    case.with(|script| script.mode = Mode::Replies);
+    case.runs.advance_line(session.clone(), input.id.clone(), true).await.unwrap();
+    until("the retry reached the agent", || case.runs().len() == 2).await;
+    case.settled(&session, 1).await;
+    assert_eq!(case.runs(), ["Wake up", "Wake up"]);
+    assert_eq!(case.rows(&session).await.iter().filter(|row| row["id"] == input.id).count(), 1);
+    assert_eq!(case.idles(&session).await[0]["outcome"], "succeeded");
+    assert!(case.inbox(&session).await.is_empty());
+}
+
+#[tokio::test]
+async fn send_now_of_another_message_waits_for_a_silent_handoffs_deadline() {
+    let case = Case::new().await;
+    case.with(|script| script.mode = Mode::NeverStarts);
+    let session = case.create("ses_next_after_stall");
+    let mut input = Input::new("msg_stall".into(), "Wake up".into(), vec![], Delivery::Steer);
+    input.send_now = true;
+    case.runs.prompt(session.clone(), input.clone(), None).await.unwrap();
+    until("the adapter received the first message", || case.runs().len() == 1).await;
+    let next = Input::new("msg_next".into(), "The user speaks".into(), vec![], Delivery::Queue);
+    case.runs.prompt(session.clone(), next.clone(), None).await.unwrap();
+    case.runs.advance_line(session.clone(), next.id.clone(), true).await.unwrap();
+    assert_eq!(case.runs(), ["Wake up"]);
+    case.with(|script| script.mode = Mode::Replies);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(181)).await;
+    tokio::time::resume();
+    case.settled(&session, 2).await;
+    assert_eq!(case.runs(), ["Wake up", "The user speaks"]);
+    assert_eq!(case.idles(&session).await.iter().map(|row| row["outcome"].as_str().unwrap()).collect::<Vec<_>>(), ["failed", "succeeded"]);
+    assert_eq!(case.inbox(&session).await.iter().map(|row| &row.id).collect::<Vec<_>>(), [&input.id]);
+}
+
+#[tokio::test]
+async fn a_handoff_deadline_never_stops_a_turn_that_has_started() {
+    let case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let session = case.create("ses_long_started_turn");
+    let mut input = Input::new("msg_started".into(), "Long work".into(), vec![], Delivery::Steer);
+    input.send_now = true;
+    let mut events = case.runs.events();
+    case.runs.prompt(session.clone(), input.clone(), None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if matches!(events.recv().await.unwrap(), InboxEvent::Delivered { session: id, id: message, .. } if id == session && message == input.id) { break; }
+        }
+    }).await.unwrap();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(251)).await;
+    tokio::time::resume();
+    assert!(case.runs.running().contains(&session));
+    assert_eq!(case.with(|script| script.stops), 0);
+    case.release(Outcome::Succeeded);
+    case.settled(&session, 1).await;
+    assert_eq!(case.idles(&session).await[0]["outcome"], "succeeded");
 }
 
 // A bot busy with a turn: news of its sessions queues up, then the user writes. The user's

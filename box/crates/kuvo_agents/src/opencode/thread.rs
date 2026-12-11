@@ -231,7 +231,7 @@ impl Inner {
             }
         }
         // (Heard from before it's asked, so nothing it says is missed.)
-        let events = self.server.events();
+        let events = used.listen().await?;
         let (native, fresh) = self.native(&used, &input.model, &sink).await?;
         self.prepare(&used, &native, &input).await?;
         let (control, controls) = mpsc::unbounded_channel();
@@ -265,6 +265,7 @@ impl Inner {
             gap_pending: false,
             pending_success: false,
             first: String::new(),
+            compact: matches!(input.kind, TurnKind::Compact),
             asks: tokio::task::JoinSet::new(),
             shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
             turn: turn.clone(),
@@ -363,7 +364,7 @@ impl Inner {
         let under = Under::of(note)
             .ok_or_else(|| io::Error::other("OpenCode's turn note is incomplete."))?;
         let used = self.server.use_it().await?;
-        let events = self.server.events();
+        let events = used.listen().await?;
         let native = under.native.clone();
         let read = used
             .call(
@@ -416,6 +417,7 @@ impl Inner {
             gap_pending: false,
             pending_success: false,
             first: under.first.clone(),
+            compact: under.compact,
             asks: tokio::task::JoinSet::new(),
             shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
             turn: turn.clone(),
@@ -722,6 +724,7 @@ enum Control {
     /// Told to stop, and it didn't say it has.
     Stopped,
     StopRoot(oneshot::Sender<io::Result<()>>),
+    AbortStart(oneshot::Sender<io::Result<()>>),
     Sent(String, oneshot::Sender<()>),
     Submitted(String, bool),
     StopChild(String, oneshot::Sender<io::Result<bool>>),
@@ -783,8 +786,10 @@ impl Live {
     async fn send(&self, prompt: &Prompt) -> Result<(), server::Failure> {
         match self.submit(prompt).await {
             Ok(_) => Ok(()),
-            // (Sent before, and kept: the same message, once.)
-            Err(failure) if failure.status == Some(409) => Ok(()),
+            // A conflict alone isn't evidence that this particular prompt
+            // was admitted. Never wait forever for a turn that was refused.
+            Err(failure) if failure.status == Some(409)
+                && confirmed(&self.caller, &self.directory, &self.receipt(prompt)).await => Ok(()),
             Err(failure) => Err(failure),
         }
     }
@@ -888,6 +893,16 @@ impl ActiveTurn for Live {
         })
     }
 
+    fn abort_start(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async move {
+            let (reply, stopped) = oneshot::channel();
+            if self.control.send(Control::AbortStart(reply)).is_err() {
+                return Ok(());
+            }
+            stopped.await.unwrap_or(Ok(()))
+        })
+    }
+
     fn interrupt(&self) -> AdapterCall<'_, ()> {
         Box::pin(async move {
             // Only the listener knows which native children are still live,
@@ -967,6 +982,7 @@ struct Listener {
     gap_pending: bool,
     pending_success: bool,
     first: String,
+    compact: bool,
     asks: tokio::task::JoinSet<()>,
     /// Its running commands, followed for what they print.
     shells: Followers,
@@ -1067,6 +1083,14 @@ impl Listener {
                     }
                     Some(Control::StopChild(id, reply)) => { let _ = reply.send(self.stop_child(&id).await); }
                     Some(Control::StopRoot(reply)) => { let _ = reply.send(self.stop_root().await); }
+                    Some(Control::AbortStart(reply)) => {
+                        // The ordinary Stop leaves admitted user inputs in
+                        // OpenCode's inbox. Here Kuvo still keeps this exact
+                        // input for retry, so take back its native copy.
+                        let result = self.abort_start().await;
+                        let _ = reply.send(result);
+                        break Outcome::Interrupted;
+                    }
                     Some(Control::Freeze { ready, decided, done }) => {
                         let _ = ready.send(());
                         if decided.await.unwrap_or(false) {
@@ -1089,6 +1113,10 @@ impl Listener {
             }
         };
         self.finish(outcome).await;
+    }
+
+    fn waiting_for_first(&self) -> bool {
+        !self.compact && !self.first.is_empty() && !self.delivered.contains(&self.first)
     }
 
     /// One of the server's events: whether it ended the turn.
@@ -1115,6 +1143,17 @@ impl Listener {
         }
         let child =
             self.children.contains_key(session) || self.pending_children.contains_key(session);
+        // The native server may still be running an older, autonomous
+        // shell-completion turn. Its steps, asks and end do not belong to our
+        // queued first input. On a healthy feed the exact inbox delivery
+        // event is the boundary; after a gap reconcile_after_gap proves it
+        // from the native transcript. Compaction has no user inbox receipt.
+        let under_root = ours || child || data["parentID"].as_str() == Some(&self.native);
+        if under_root && !self.stopping && self.waiting_for_first()
+            && !matches!(event.kind, Kind::InboxEnqueued | Kind::InboxDelivered)
+        {
+            return Ok(None);
+        }
         match event.kind {
             Kind::SessionCreated if data["parentID"].as_str() == Some(&self.native) => {
                 self.pending_children
@@ -1225,6 +1264,11 @@ impl Listener {
         {
             self.background_started(native);
         }
+        if event.kind == Kind::ExecutionStarted || event.kind == Kind::StepStarted {
+            if self.delivered.contains(&self.first) {
+                self.sink.event(envelope(TurnEvent::PromptStarted)).await?;
+            }
+        }
         if event.kind == Kind::StepStarted {
             self.pending_success = false;
         }
@@ -1300,6 +1344,18 @@ impl Listener {
         };
         self.turn.interrupt_native(native).await?;
         Ok(true)
+    }
+
+    async fn abort_start(&mut self) -> io::Result<()> {
+        let mut taken = Ok(());
+        if !self.delivered.contains(&self.first) {
+            taken = self.turn.caller.call(
+                Method::DELETE,
+                &format!("api/session/{}/inbox/{}", self.native, server::encode(&self.first)),
+                None, Some(&self.turn.directory),
+            ).await.map(drop).map_err(io::Error::from);
+        }
+        self.stop_root().await.and(taken)
     }
 
     async fn stop_root(&mut self) -> io::Result<()> {
@@ -1709,6 +1765,12 @@ impl Listener {
             && !self.children.values().any(|child| child.run.is_some());
         if self.stopping {
             return self.stop_settled().await.then_some(Outcome::Interrupted);
+        }
+        if self.waiting_for_first() {
+            // A gap can hide the first delivery, but native inactivity alone
+            // is not proof that the admitted prompt ever ran.
+            self.gap_pending = true;
+            return None;
         }
         if !self.background_waiting.is_empty()
             || self.children.values().any(|child| child.run.is_some())
@@ -2157,6 +2219,7 @@ mod tests {
             gap_pending: false,
             pending_success: false,
             first: String::new(),
+            compact: false,
             asks: tokio::task::JoinSet::new(),
             shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
             turn: turn.clone(),
@@ -2502,6 +2565,7 @@ mod tests {
             gap_pending: false,
             pending_success: false,
             first: String::new(),
+            compact: false,
             asks: tokio::task::JoinSet::new(),
             shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
             turn: turn.clone(),

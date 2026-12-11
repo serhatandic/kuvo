@@ -207,3 +207,78 @@ exec ${quote(process.execPath)} ${quote(fixture)} ${quote(log)} "$@"
     fs.rmSync(root, {recursive: true, force: true});
   }
 });
+
+// The native POST can answer normally without ever starting its admitted
+// turn. The real resident must keep the message, end Working and let the user retry.
+test("OpenCode takes back an admitted prompt that never starts", {skip, timeout: 90000}, async () => {
+  const root = fs.realpathSync(scratch()), home = path.join(root, "box"), work = path.join(root, "work");
+  privateHome(home); fs.mkdirSync(work, {recursive: true});
+  const log = path.join(root, "heard.jsonl");
+  const env = {...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_TURN_START_MS: "5000"};
+  const program = openCodeProgram(root, home);
+  const fixture = fileURLToPath(new URL("./opencode-rewind-stand-in.mjs", import.meta.url));
+  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+  write(program, `#!/bin/sh
+exec ${quote(process.execPath)} ${quote(fixture)} ${quote(log)} "$@"
+`, {mode: 0o755});
+  write(path.join(home, "folder-version.json"), '{"version":23}\n');
+  write(path.join(home, "box/opencode.json"), "{}");
+  write(log + ".start-stall", "");
+  const heard = () => fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map(JSON.parse) : [];
+  const relay = await localRelay();
+  let box;
+  try {
+    box = startBox({binary, home, env, relay});
+    const listener = await box.ready();
+    const call = (method, route, body) => request(listener, method, route, body, {"x-kuvo-from": "app"}, 45000);
+    const started = await call("POST", "kuvo/sessions", {folder: work, model: {providerID: "opencode-agent", id: "default"}});
+    assert.equal(started.status, 200, started.text);
+    const session = started.json.info?.id ?? started.json.id;
+    const route = `kuvo/sessions/${session}`;
+    const rows = async () => (await call("GET", `kuvo/agents/api/session/${session}/message?order=asc`)).json?.data ?? [];
+    const queue = async () => (await call("GET", route + "/queue?items=1")).json?.items ?? [];
+    const send = async (id, words, delivery) => {
+      const sent = await call("POST", route + "/send", {id, words, delivery});
+      assert.equal(sent.status, 200, sent.text);
+    };
+    // Send Now selects the saved input for handoff rather than removing it
+    // on the early, staged user row.
+    await send("msg_first", "Initial turn.", "steer");
+    await until(async () => (await rows()).some(row => row.type === "idle"), "Initial turn did not end.");
+    await send("msg_stalled", "Please do this.", "now");
+    await until(() => heard().some(row => row.kind === "start-stalled"), () => JSON.stringify(heard()) + "\n" + box.log(), 15000);
+    const repeated = await call("POST", route + "/queue/msg_stalled/now");
+    assert.equal(repeated.status, 200, repeated.text);
+    const failed = await until(async () => (await rows()).find(row => row.type === "idle" && row.outcome === "failed"),
+      () => "No bounded failure: " + JSON.stringify(heard()) + "\n" + box.log(), 15000);
+    assert.match(failed.error?.message ?? "", /start/i);
+    assert.ok(!JSON.stringify(await rows()).includes("The older native run."), "An older execution was mistaken for the wake");
+    assert.equal(heard().filter(row => row.kind === "take-back" && row.id === "msg_stalled").length, 1);
+    assert.equal(heard().filter(row => row.kind === "interrupt" && row.wasActive).length, 1, "The hidden native run was not stopped");
+    await until(async () => !(await call("GET", "kuvo/agents/api/session/active")).json?.data?.[session], "Conversation stayed Working");
+    const saved = await until(async () => (await queue()).find(item => item.id === "msg_stalled"),
+      () => "The input was not kept for retry: " + JSON.stringify(heard()) + "\n" + box.log(), 15000);
+    assert.match(saved.deliveryLine, /not confirmed/i);
+    fs.unlinkSync(log + ".start-stall");
+    const again = await call("POST", route + "/queue/msg_stalled/now");
+    assert.equal(again.status, 200, again.text);
+    const done = await until(async () => {
+      const all = await rows();
+      return all.filter(row => row.type === "idle" && row.outcome === "succeeded").length === 2 && all;
+    }, () => "Retry didn't finish: " + JSON.stringify(heard()) + "\n" + box.log(), 15000);
+    assert.equal(done.filter(row => row.id === "msg_stalled").length, 1);
+    assert.equal(heard().filter(row => row.kind === "prompt" && row.id === "msg_stalled").length, 2);
+    await until(async () => {
+      const read = await call("GET", route + "/queue?items=1");
+      return Array.isArray(read.json?.items) && !read.json.items.some(item => item.id === "msg_stalled");
+    }, "The delivered input stayed in the queue");
+  } finally {
+    let pid;
+    try { pid = JSON.parse(fs.readFileSync(path.join(home, "run/agents/opencode/server.json"), "utf8")).pid; } catch {}
+    await box?.stop();
+    if (pid) await stopPids([pid]);
+    await stopFixtureHolders(home);
+    await relay.close();
+    fs.rmSync(root, {recursive: true, force: true});
+  }
+});

@@ -12,7 +12,7 @@ use crate::{
 };
 use std::{
     io::{self, ErrorKind},
-    sync::Arc,
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
     time::Duration,
 };
 use tokio::sync::{mpsc, watch};
@@ -69,6 +69,26 @@ pub(crate) type Reopen = Box<dyn Fn(TurnInput) -> AdapterCall<'static, Attempt> 
 /// Bound consecutive process crashes, rather than restarting a broken installation forever.
 const PROCESS_RESTARTS: u32 = 3;
 
+/// Bound a durable handoff for which no start has been reported. A real
+/// execution, step or response disables this timer; it is not a turn limit.
+const TURN_START: Duration = Duration::from_secs(180);
+/// The OpenCode adapter can need two bounded native HTTP calls to take it back.
+const START_ABORT_GRACE: Duration = Duration::from_secs(70);
+
+fn start_wait() -> Duration {
+    if std::env::var_os("KUVO_TEST_PATH_ONLY").as_deref() == Some(std::ffi::OsStr::new("1"))
+        && let Ok(ms) = std::env::var("KUVO_TEST_TURN_START_MS")
+        && let Ok(ms) = ms.parse::<u64>()
+    {
+        return Duration::from_millis(ms.max(1));
+    }
+    TURN_START
+}
+
+fn start_timeout() -> io::Error {
+    io::Error::new(ErrorKind::TimedOut, "The agent did not start the message in time. Try again.")
+}
+
 pub(crate) struct Controls {
     pub replay_from: u64,
     pub model: ModelRef,
@@ -114,6 +134,7 @@ pub struct RunningTurn {
     state: watch::Receiver<State>,
     /// Stop belongs to the turn, including its native startup.
     stop: CancellationToken,
+    waiting_start: Arc<AtomicBool>,
 }
 
 impl RunningTurn {
@@ -134,6 +155,7 @@ impl RunningTurn {
         moments.facts = Some(crate::turn_facts::TurnFacts::new(&moments.session, &attempt.input));
         let (publish, state) = watch::channel(State::Starting(control.clone()));
         let stop = attempt.input.start_cancel.clone();
+        let waiting_start = Arc::new(AtomicBool::new(writer.awaiting_start()));
         tokio::spawn(run(
             attempt,
             control,
@@ -142,10 +164,11 @@ impl RunningTurn {
             moments,
             publish,
             stop.clone(),
+            waiting_start.clone(),
             boundary,
             reopen,
         ));
-        Self { state, stop }
+        Self { state, stop, waiting_start }
     }
 
     pub(crate) fn control(&self) -> Arc<Controls> {
@@ -230,8 +253,12 @@ impl RunningTurn {
         matches!(&*self.state.borrow(), State::Finishing(_) | State::Done(..))
     }
 
+    pub(crate) fn awaiting_start(&self) -> bool {
+        self.waiting_start.load(Ordering::Acquire)
+    }
+
     pub(crate) fn accepts_steers(&self) -> bool {
-        matches!(
+        !self.awaiting_start() && matches!(
             &*self.state.borrow(),
             State::Starting(_) | State::Active(..)
         )
@@ -327,6 +354,7 @@ async fn run<F, Fut>(
     mut moments: Moments,
     publish: watch::Sender<State>,
     stop: CancellationToken,
+    waiting_start: Arc<AtomicBool>,
     boundary: F,
     reopen: Reopen,
 ) where
@@ -344,6 +372,7 @@ async fn run<F, Fut>(
             &mut foreground,
             &mut moments,
             &publish,
+            &waiting_start,
             &boundary,
         )
         .await;
@@ -476,6 +505,7 @@ async fn drive_attempt<F, Fut>(
     foreground: &mut Foreground,
     moments: &mut Moments,
     publish: &watch::Sender<State>,
+    waiting_start: &AtomicBool,
     boundary: &F,
 ) -> End
 where
@@ -484,15 +514,28 @@ where
 {
     let Attempt {
         thread,
-        input,
+        mut input,
         sink,
         mut writes,
         ..
     } = attempt;
     let native_steer = thread.takes_steers();
+    // Cancel an unresolved native startup without pretending the person asked
+    // to Stop. If it already returned a controller, take back that attempt.
+    let startup = input.start_cancel.child_token();
+    input.start_cancel = startup.clone();
     let start = thread.start(input, sink);
     tokio::pin!(start);
     let mut started = false;
+    let mut writes_closed = false;
+    let native_step = crate::accounts::Provider::of_model(&controls.model.provider)
+        .is_some_and(|provider| matches!(provider.kind,
+            crate::accounts::AgentKind::OpenCode | crate::accounts::AgentKind::Claude));
+    let mut active: Option<Arc<dyn ActiveTurn>> = None;
+    let mut abort: Option<AdapterCall<'static, ()>> = None;
+    let mut deadline = waiting_start.load(Ordering::Acquire)
+        .then(|| tokio::time::Instant::now() + start_wait());
+    let mut expired = false;
     loop {
         let save_at = writer.save_at();
         tokio::select! {
@@ -502,42 +545,89 @@ where
                     return End::Unwritable(shared_error(&error));
                 }
             }
+            () = async {
+                match deadline {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if expired {
+                    // Retire the sink even if the adapter never acknowledges
+                    // the cancellation. The input remains unconfirmed, not
+                    // automatically resent to a potentially live native turn.
+                    return End::Lost(failed_result(&start_timeout()));
+                }
+                expired = true;
+                deadline = Some(tokio::time::Instant::now() + START_ABORT_GRACE);
+                startup.cancel();
+                if let Some(turn) = active.clone() {
+                    abort = Some(Box::pin(async move { turn.abort_start().await }));
+                }
+            }
+            result = async { abort.as_mut().expect("abort pending").await }, if abort.is_some() => {
+                abort = None;
+                if let Err(error) = result {
+                    eprintln!("Kuvo could not take back an unstarted turn: {error}");
+                }
+            }
             reply = &mut start, if !started => {
                 match reply {
                     Ok(turn) => {
+                        if writes_closed && !expired {
+                            return unreported(io::Error::new(ErrorKind::BrokenPipe, "The adapter stopped reporting its turn."));
+                        }
                         started = true;
                         if let Some(facts) = &mut moments.facts {
                             facts.agent_started();
                         }
-                        publish.send_replace(State::Active(controls.clone(), turn));
-                        if native_steer && controls.replay_from > 0 { boundary().await; }
+                        active = Some(turn.clone());
+                        if expired {
+                            abort = Some(Box::pin(async move { turn.abort_start().await }));
+                        } else {
+                            publish.send_replace(State::Active(controls.clone(), turn));
+                        }
+                        if !expired && native_steer && controls.replay_from > 0 { boundary().await; }
                     }
+                    Err(_) if expired => return End::Lost(failed_result(&start_timeout())),
                     Err(error) => return unreported(error),
                 }
             }
-            update = writes.recv() => {
+            update = writes.recv(), if !writes_closed => {
                 let Some(update) = update else {
-                    let quiet = || io::Error::new(ErrorKind::BrokenPipe, "The adapter stopped reporting its turn.");
-                    let error = if started { quiet() } else {
-                        match (&mut start).await {
-                            Ok(_) => quiet(),
-                            Err(error) => error,
-                        }
-                    };
-                    return unreported(error);
+                    // Don't wait on an unresolved start outside the select:
+                    // it too must be subject to the handoff's deadline.
+                    if started {
+                        return if expired { End::Lost(failed_result(&start_timeout())) }
+                            else { unreported(io::Error::new(ErrorKind::BrokenPipe, "The adapter stopped reporting its turn.")) };
+                    }
+                    writes_closed = true;
+                    continue;
                 };
                 if let TurnEvent::Finished(result) = &update.event.event {
                     let result = result.clone();
-                    return End::Reported(update, result);
+                    let end = End::Reported(update, result);
+                    return if expired {
+                        end.with_outcome(failed_result(&start_timeout()).outcome)
+                    } else { end };
                 }
                 let step = !native_steer && matches!(&update.event.event, TurnEvent::StepBoundary);
+                // A native execution or model activity proves this is no
+                // longer a silent handoff. Codex and ACP open a display
+                // step before submitting the prompt; that alone proves nothing.
+                let progress = matches!(&update.event.event,
+                    TurnEvent::PromptStarted | TurnEvent::Tool { .. } | TurnEvent::Retrying(_)
+                    | TurnEvent::CompactionStarted)
+                    || matches!(&update.event.event, TurnEvent::TextDelta { delta, .. } if !delta.is_empty())
+                    || native_step && matches!(&update.event.event, TurnEvent::StepStarted { .. });
+                let newly_started = !expired && progress && waiting_start.swap(false, Ordering::AcqRel);
+                if newly_started { deadline = None; }
                 foreground.heard(&update.event.event);
                 moments.heard(&update.event.event);
                 let result = writer.apply(&update.event).await;
                 let error = result.as_ref().err().map(shared_error);
                 update.finish(result);
                 if let Some(error) = error { return End::Unwritable(error); }
-                if step { boundary().await; }
+                if step || newly_started { boundary().await; }
             }
         }
     }

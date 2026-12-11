@@ -70,6 +70,21 @@ const server = http.createServer(async (req, res) => {
     if (fs.existsSync(file + ".steer-loss")) heard({kind: "receipt-read", session: id});
     return reply(200, {data: sessions.get(id).inbox ?? []});
   }
+  if (op?.startsWith("inbox/") && req.method === "DELETE") {
+    const record = sessions.get(id);
+    const message = op.slice(6);
+    record.inbox = (record.inbox ?? []).filter(row => row.id !== message);
+    keep();
+    heard({kind: "take-back", id: message});
+    return reply(204);
+  }
+  if (op === "interrupt") {
+    heard({kind: "interrupt", wasActive: Boolean(sessions.get(id).active)});
+    sessions.get(id).active = false;
+    keep();
+    publish("session.execution.interrupted", {sessionID: id});
+    return reply(204);
+  }
   if (op === "revert/stage") {
     if (!messages.some(row => row.id === body.messageID)) return reply(404, {message: "Message not found"});
     info.revert = {messageID: body.messageID};
@@ -113,6 +128,23 @@ const server = http.createServer(async (req, res) => {
     heard({kind: "prompt", session: id, id: body.id, text: body.text, context: [...messages]});
     const mode = fs.existsSync(file + ".steer-loss") ? fs.readFileSync(file + ".steer-loss", "utf8") : "";
     const record = sessions.get(id);
+    if (body.id === "msg_stalled" && fs.existsSync(file + ".start-stall")) {
+      // The previous visible turn ended, but a native shell-completion
+      // continuation started on its own and is stuck. The wake is admitted
+      // behind that run, without any event for its own execution.
+      record.active = true;
+      const item = {id: body.id, type: "user", sessionID: id, delivery: "steer"};
+      record.inbox = [item];
+      keep();
+      heard({kind: "start-stalled", id: body.id});
+      reply(200, {data: item});
+      // Progress from the older native execution is not acceptance of this
+      // queued wake. No inbox.delivered for msg_stalled follows.
+      const old = {sessionID: id, assistantMessageID: "asst_previousNativeRun"};
+      publish("session.step.started", old);
+      publish("session.text.ended", {...old, text: "The older native run."});
+      return;
+    }
     if (mode && body.id === "msg_steer") {
       if (mode === "inbox") record.inbox = [{ id: body.id, type: "user", sessionID: id, delivery: "steer" }];
       else if (mode === "message") messages.push({ id: body.id, type: "user", text: body.text });

@@ -299,6 +299,12 @@ pub trait ActiveTurn: Send + Sync {
     /// Ask the adapter to stop. The protocol task then reports the outcome
     /// through the sink.
     fn interrupt(&self) -> AdapterCall<'_, ()>;
+
+    /// Take back a prompt that never began. A native inbox, if any, must not
+    /// keep the timed-out prompt waiting to run behind its successor.
+    fn abort_start(&self) -> AdapterCall<'_, ()> {
+        self.interrupt()
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -626,6 +632,9 @@ pub struct LimitWindow {
 
 #[derive(Clone, Debug)]
 pub enum TurnEvent {
+    /// The native agent has begun this specific prompt, even before its first
+    /// model output. Not a synthetic step the adapter opens before sending.
+    PromptStarted,
     StepStarted {
         model: Option<ModelRef>,
     },

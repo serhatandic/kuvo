@@ -1776,6 +1776,8 @@ impl Service {
     ) -> io::Result<()> {
         if matches!(&state.conversation(session).doing, Doing::Starting { id: starting, .. } if starting == id)
         {
+            // A repeated Send Now is the same saved intent, not a new send.
+            if now && retry { return Ok(()); }
             return Err(io::Error::new(
                 ErrorKind::NotFound,
                 "That message was sent already.",
@@ -1810,9 +1812,11 @@ impl Service {
                 return Ok(());
             }
             if input.as_ref().is_some_and(|input| input.start_state == Some(StartState::Handing))
-                && matches!(&state.conversation(session).doing, Doing::Running(live) | Doing::Stopping(live) if live.id == id)
+                && matches!(&state.conversation(session).doing, Doing::Running(live) | Doing::Stopping(live) if live.id == id && !live.turn.is_finishing())
             {
-                return Err(io::Error::new(ErrorKind::WouldBlock, "The previous turn is still starting."));
+                // The saved input is already going now. Do not send it a
+                // second time or report a disk failure for a live handoff.
+                return Ok(());
             }
         }
         let wanted = id.to_owned();
@@ -1897,6 +1901,14 @@ impl Service {
         {
             let live = live.clone();
             self.steer_now(state, session, live, input);
+        } else if now && (matches!(conversation.doing, Doing::Starting { .. })
+            || conversation.doing.live().is_some_and(|live| live.turn.awaiting_start()))
+        {
+            // Don't hand the next prompt into a native turn that may never
+            // have started. It goes at its first safe boundary or after its
+            // bounded start failure.
+            conversation.step_waiting = true;
+            conversation.go = true;
         } else if matches!(conversation.doing, Doing::Stopping(_)) {
             // Steered while its turn stops: it goes once that turn has ended.
             conversation.step_waiting = true;
