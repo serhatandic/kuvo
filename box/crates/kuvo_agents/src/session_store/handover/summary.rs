@@ -10,24 +10,22 @@ use std::{collections::VecDeque, io, path::Path};
 #[derive(Serialize, Deserialize, PartialEq)]
 enum Kind {
     Goal,
-    Decision,
     User,
     Progress,
     File,
     Command,
-    Work,
+    Reply,
 }
 
 impl Kind {
     fn budget(&self) -> usize {
         match self {
             Self::Goal => 1200,
-            Self::Decision => 3600,
-            Self::User => 1800,
-            Self::Progress => 1800,
+            Self::User => 4200,
+            Self::Progress => 1200,
             Self::File => 900,
             Self::Command => 1000,
-            Self::Work => 1800,
+            Self::Reply => 3000,
         }
     }
 }
@@ -37,104 +35,57 @@ struct Excerpt {
     at: i64,
     kind: Kind,
     words: String,
-    focus: Option<usize>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
 struct Summary {
-    excerpts: Vec<Excerpt>,
+    // A checkpoint made with the former text-based ranking cannot
+    // recover dropped excerpts. Rebuild that derived data from the rows.
+    by_role: Vec<Excerpt>,
     recent: VecDeque<Excerpt>,
     bytes: usize,
 }
 
-// Leave room for the middle of long reports. A changed decision or open
-// task often occurs between a preamble and a long appendix of test output.
-const DECISIONS: &[&str] = &[
-    "decision",
-    "decided",
-    "instead",
-    "supersed",
-    "agreed",
-    "correction",
-    "approved",
-    "no longer",
-    "must ",
-    "do not ",
-    "never ",
-    "replaced",
-];
-const WORK: &[&str] = &[
-    "pending",
-    "todo",
-    "remaining",
-    "completed",
-    "blocked",
-    "next step",
-    "outstanding",
-];
-
-fn cue(words: &str, cues: &[&str]) -> Option<usize> {
-    cues.iter().filter_map(|cue| words.rfind(cue)).max()
-}
-
-fn shorten(words: &str, limit: usize, focus: Option<usize>) -> String {
+// No semantic ranking within a message. Sample its beginning, middle
+// and end, leaving room for both separators within the UTF-8 byte cap.
+fn shorten(words: &str, limit: usize) -> String {
     if words.len() <= limit {
         return words.to_owned();
     }
-    if let Some(at) = focus.filter(|at| *at > limit / 3 && *at < words.len() - limit / 3) {
-        let first = words.floor_char_boundary(limit / 6);
-        let start = words.ceil_char_boundary(at - limit / 6);
-        let end = words.floor_char_boundary((at + limit / 2 - 12).min(words.len() - first));
-        let last = words.ceil_char_boundary(words.len() - first);
-        return format!(
-            "{} … {} … {}",
-            &words[..first],
-            &words[start..end],
-            &words[last..]
-        );
-    }
-    let first = words.floor_char_boundary(limit / 2);
-    let last = words.ceil_char_boundary(words.len() - limit / 2 + 6);
-    format!("{} … {}", &words[..first], &words[last..])
+    const GAP: &str = " … ";
+    let side = (limit - 2 * GAP.len()) / 4;
+    let middle = words.len() / 2;
+    let first = &words[..words.floor_char_boundary(side)];
+    let center =
+        &words[words.ceil_char_boundary(middle - side)..words.floor_char_boundary(middle + side)];
+    let last = &words[words.ceil_char_boundary(words.len() - side)..];
+    format!("{first}{GAP}{center}{GAP}{last}")
 }
 
 impl Summary {
     fn add(&mut self, at: i64, item: &Item) {
         let rendered = item.render();
         self.bytes = self.bytes.saturating_add(rendered.len() + 2);
-        let mut focus = None;
         let kind = match item.0 {
-            Role::User | Role::Agent => {
-                // ASCII folding preserves byte offsets for multilingual messages.
-                let lower = rendered.to_ascii_lowercase();
-                let decision = cue(&lower, DECISIONS);
-                focus = decision.or_else(|| cue(&lower, WORK));
-                if item.0 == Role::User
-                    && !self
-                        .excerpts
-                        .iter()
-                        .chain(&self.recent)
-                        .any(|e| e.kind == Kind::Goal)
-                {
-                    Kind::Goal
-                } else if decision.is_some() {
-                    Kind::Decision
-                } else if item.0 == Role::User {
-                    Kind::User
-                } else if focus.is_some() {
-                    Kind::Work
-                } else {
-                    Kind::Progress
-                }
+            Role::User
+                if !self
+                    .by_role
+                    .iter()
+                    .chain(&self.recent)
+                    .any(|e| e.kind == Kind::Goal) =>
+            {
+                Kind::Goal
             }
+            Role::User => Kind::User,
+            Role::Agent => Kind::Reply,
+            Role::ToolStep | Role::Stopped => Kind::Progress,
             Role::File => Kind::File,
-            Role::Stopped => Kind::Progress,
             Role::Shell | Role::Command => Kind::Command,
             Role::Added => return,
         };
         // A burst of identical tool output must not evict the discussion.
         let rendered = if kind == Kind::Command {
-            let words = shorten(&rendered, 400, None);
+            let words = shorten(&rendered, 400);
             self.recent
                 .retain(|e| e.kind != Kind::Command || e.words != words);
             words
@@ -149,7 +100,6 @@ impl Summary {
             at,
             kind,
             words: rendered,
-            focus,
         });
         while size > 4000 {
             let Some(older) = self.recent.pop_front() else {
@@ -166,20 +116,20 @@ impl Summary {
             at,
             kind,
             words: rendered,
-            focus,
         }: Excerpt,
     ) {
         let limit = match kind {
             Kind::File => 300,
             Kind::Command => 500,
+            Kind::Progress => 400,
             _ => 1200,
         };
-        let words = shorten(&rendered, limit, focus);
+        let words = shorten(&rendered, limit);
         let mut remaining = kind.budget() - words.len();
         // Newer evidence wins within each category. Keep corrections after
         // the decisions they changed, including across checkpoint boundaries.
-        self.excerpts.reverse();
-        self.excerpts.retain(|e| {
+        self.by_role.reverse();
+        self.by_role.retain(|e| {
             if e.kind != kind {
                 return true;
             }
@@ -189,18 +139,13 @@ impl Summary {
             remaining -= e.words.len() + 2;
             true
         });
-        self.excerpts.reverse();
-        self.excerpts.push(Excerpt {
-            at,
-            kind,
-            words,
-            focus: None,
-        });
+        self.by_role.reverse();
+        self.by_role.push(Excerpt { at, kind, words });
     }
 
     fn render(&self, since: i64) -> Option<String> {
         let mut lines: Vec<_> = self
-            .excerpts
+            .by_role
             .iter()
             .filter(|e| e.at > since)
             .map(|e| e.words.as_str())

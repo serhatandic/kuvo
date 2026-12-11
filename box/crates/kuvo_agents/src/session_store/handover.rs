@@ -14,6 +14,7 @@ enum Role {
     User,
     Added,
     Agent,
+    ToolStep,
     Command,
     File,
     Stopped,
@@ -25,7 +26,7 @@ impl Role {
         match self {
             Self::User => "You",
             Self::Added => "You, while it worked",
-            Self::Agent => "Agent",
+            Self::Agent | Self::ToolStep => "Agent",
             Self::Command => "Command",
             Self::File => "File change",
             Self::Stopped => "Stopped",
@@ -139,11 +140,18 @@ fn items(rows: &[Value], partway: bool, names: &Names) -> Vec<Item> {
                         });
                         (name.as_str(), model.map_or(id, |model| model.name.as_str()))
                     });
+                // A report accompanying tool calls has a separate allowance
+                // from conversational replies, even if it quotes their text.
+                let role = if list(&row["content"]).any(|part| part["type"] == "tool") {
+                    Role::ToolStep
+                } else {
+                    Role::Agent
+                };
                 let mut words = Vec::new();
                 let flush = |words: &mut Vec<&str>, out: &mut Vec<Item>| {
                     if !words.is_empty() {
                         out.push(Item(
-                            Role::Agent,
+                            role,
                             format!("({name}, {model})\n{}", words.join("\n\n")),
                         ));
                         words.clear();
@@ -251,7 +259,7 @@ fn select(items: &[Item]) -> (Vec<String>, usize) {
     let rendered = items.iter().map(Item::render).collect::<Vec<_>>();
     let priority = [
         items.iter().rposition(|item| item.0 == Role::User),
-        items.iter().rposition(|item| item.0 == Role::Agent),
+        items.iter().rposition(|item| matches!(item.0, Role::Agent | Role::ToolStep)),
         items.iter().position(|item| item.0 == Role::User),
     ];
     for i in priority.into_iter().flatten().chain((0..items.len()).rev()) {

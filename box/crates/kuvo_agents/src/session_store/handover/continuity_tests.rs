@@ -280,3 +280,43 @@ async fn continuity_preserves_a_short_gap_and_the_middle_of_a_long_report() {
         assert_eq!(history.matches("Also check uptime.").count(), 1);
     }
 }
+
+#[tokio::test]
+async fn continuity_keeps_a_turkish_correction_despite_quoted_english_output() {
+    let mut histories = Vec::new();
+    for quoted in ["approved", "xxxxxxxx"] {
+        let home = tempfile::tempdir().unwrap();
+        let store = conversation(home.path()).await;
+        let correction = "Pazartesi iptal. Cuma günü yayına alacağız.";
+        let report = format!(
+            "{}\n\n{correction}\n\n{}\n> {quoted}",
+            "önce ".repeat(250),
+            "sonra ".repeat(250)
+        );
+        let mut rows = vec![json!({"id":"change","type":"user","text":report})];
+        // Tool steps quote status text. Their wording must never give them
+        // priority over user changes or the preceding conversational answer.
+        rows.extend((0..24).map(|i| json!({
+            "type":"assistant","id":format!("step{i}"),"content":[
+                {"type":"text","text":format!("> {quoted} {i}: {}", "log ".repeat(200))},
+                {"type":"tool","name":"shell","state":{"status":"completed","input":{"command":"ls"}}}
+            ]
+        })));
+        rows.push(json!({"type":"idle","id":"end","outcome":"succeeded"}));
+        store.write_messages(ID, rows).await.unwrap();
+        drop(store);
+        let store = SessionStore::new(home.path().to_owned());
+        let history = store
+            .handover(ID, "cursor", "next", true, None)
+            .await
+            .unwrap()
+            .history
+            .unwrap();
+        println!("multilingual history bytes: {}", history.len());
+        assert_eq!(history.matches(correction).count(), 1);
+        assert!(history.find("ship on Monday").unwrap() < history.find(correction).unwrap());
+        assert!(history.len() < 16000);
+        histories.push(history.replace(quoted, "xxxxxxxx"));
+    }
+    assert_eq!(histories[0], histories[1], "quoted words changed retention");
+}
