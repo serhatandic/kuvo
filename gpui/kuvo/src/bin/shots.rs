@@ -735,6 +735,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "panel-narrow", width: 860., height: 760., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(changes) },
     // The side panel (#796), each tab as it shows, as draft 1 drew them.
     Screen { slug: "panel-browser", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
+    Screen { slug: "panel-browser-passkey", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
     // Your own password prompts, under the address bar (#966).
     Screen { slug: "panel-browser-save-password", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
     Screen { slug: "panel-browser-use-password", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
@@ -6224,6 +6225,13 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug.starts_with("panel-browser") {
                 stand_in.set_elsewhere(true);
+                if screen.slug == "panel-browser-passkey" {
+                    let card = kuvo_protocol::browser::passkey_card(&serde_json::json!({
+                        "id":"browser_fixture", "session":"ses_signup", "host":"http://localhost",
+                        "kind":"action", "instruction":"Finish signing in, then choose Done.", "passkey":true
+                    })).expect("a pending browser request");
+                    stand_in.set_asks("ses_signup", vec![serde_json::json!(card)]);
+                }
                 stand_in.browser_pages(serde_json::json!({ "active": "P", "pages": [{ "targetId": "P", "url": "http://localhost:3000/signup", "title": "", "loading": false, "canGoBack": true, "canGoForward": false, "working": false }] }));
             }
             if screen.slug.starts_with("panel-") {
@@ -7022,6 +7030,9 @@ fn main() -> anyhow::Result<()> {
                 let mut jpeg = Vec::new();
                 image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80).encode_image(&picture).expect("a picture");
                 shell.browser_frame(serde_json::json!({ "targetId": "P", "frameId": 1, "width": 480, "height": 600, "scrollX": 0, "scrollY": 0 }), &jpeg);
+                if screen.slug == "panel-browser-passkey" {
+                    shell.browser_says("Kuvo.passkeyAsked", serde_json::json!({"targetId":"P","host":"http://localhost"}));
+                }
                 if screen.slug == "panel-browser-save-password" {
                     shell.browser_says("Kuvo.passwordSaveOffer", serde_json::json!({ "targetId": "P", "id": "s1", "site": "localhost:3000", "username": "sam@example.com", "computer": "devbox" }));
                 }

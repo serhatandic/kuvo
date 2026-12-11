@@ -1415,6 +1415,9 @@ closes the socket.
   once per page and site. `Kuvo.hello.params.passkeys` carries the outstanding target-to-host map;
   `Kuvo.passkeyCleared {targetId}` removes the notice when the tab closes or leaves the site.
   Existing and new asks for that host carry `passkey: true` for the recent request.
+  A flagged request with a conversation also appears in its session asks. The card offers
+  Decline (`reject`) and, for a manual action only, Done (`once`). Both routes answer the
+  same live request. A viewer event alone never asks for an answer.
 
 ## For released Macs
 
