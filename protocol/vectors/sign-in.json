@@ -2315,7 +2315,7 @@
    "connections": []
   },
   {
-   "about": "a coding agent that couldn't say just now stays as it last said: signed in",
+   "about": "a coding agent whose last known sign-in has a name but couldn't be checked just now says it couldn't check",
    "agents": true,
    "account": {
     "id": "claude-code",
@@ -2374,7 +2374,7 @@
    },
    "plan": true,
    "state": "signedIn",
-   "line": "Signed in as you@example.com",
+   "line": "Couldn’t check just now",
    "actions": [
     {
      "id": "signInAgain",
