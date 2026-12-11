@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Tables in a message keep their columns readable and scroll sideways when the chat is narrower. Every list, menu and page that scrolls now shows the same scrollbar, and a diff's sideways scrollbar sits under its code.
 - Lists, the conversation, panels, dialogs and code that runs past its edge show a scrollbar you can drag. A bot’s Delete Bot now sits under a Manage Bot heading.
 - Computers answer sooner after a restart or update, even with a large Work Queue. Its items and counts wait for the saved work to be read instead of showing an empty queue.
 - The computer’s command-line launcher no longer tries to restart the old engine. It points to Restart in Settings instead.

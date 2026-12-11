@@ -664,6 +664,8 @@ const SCREENS: &[Screen] = &[
     // Unified From / To agent message cards: received message, sent mid-turn outside the step
     // group, sent with waited reply, and a failed send.
     Screen { slug: "agent-messages", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // (A reply with a table wider than the chat: it scrolls sideways under its scrollbar.)
+    Screen { slug: "chat-wide-table", width: 1080., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // A bot's conversation with every kind of message line, collapsed but a question still
     // waiting; and the same with one opened.
     Screen { slug: "message-lines", width: 1280., height: 1180., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(message_lines_asking) },
@@ -6635,6 +6637,12 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug == "agent-messages" {
                 stage_agent_messages(&stand_in);
+            }
+            if screen.slug == "chat-wide-table" {
+                use serde_json::json;
+                let table = "Here's where each screen's pictures are, light and dark:\n\n| Screen | Light | Dark | Width | Height | Kept in | Taken by | When |\n|---|---|---|---|---|---|---|---|\n| Insights | yes | yes | 1280 | 960 | gpui/shots/screens-insights-light.png | the shots binary | this morning |\n| Model picker | yes | yes | 1280 | 820 | gpui/shots/screens-model-picker-light.png | the shots binary | this morning |\n| Library | yes | yes | 1280 | 820 | gpui/shots/screens-library-light.png | the shots binary | yesterday |\n\nThe table scrolls sideways where the chat is narrower.";
+                stand_in.add_message("ses_dark", json!({ "type": "user", "id": "msg_table_u", "time": { "created": NOW - 50_000. }, "text": "Where are the pictures?" }));
+                stand_in.add_message("ses_dark", json!({ "type": "assistant", "id": "msg_table_a", "time": { "created": NOW - 49_000., "completed": NOW - 45_000. }, "agent": "build", "finish": "stop", "content": [{ "type": "text", "text": table }] }));
             }
             if screen.slug == "old-cards-lines" {
                 stage_old_cards(&stand_in);
