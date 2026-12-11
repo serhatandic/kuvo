@@ -471,8 +471,15 @@ fn group_has_live_members(group: u32) -> io::Result<bool> {
         }
         let count = count as usize;
         for &pid in &members[..count.min(members.len())] {
-            if pid > 0 && pid as u32 != group && !matches!(read_start(pid as u32), Ok(None)) {
-                return Ok(true);
+            if pid <= 0 || pid as u32 == group {
+                continue;
+            }
+            // Darwin's group signal and getpgid both look up live processes. A PID
+            // can still be listed while exiting, even when neither lookup can find it.
+            match rustix::process::getpgid(Pid::from_raw(pid)) {
+                Ok(pgid) if pgid.as_raw_pid() == group as i32 => return Ok(true),
+                Ok(_) | Err(rustix::io::Errno::SRCH) => {}
+                Err(error) => return Err(error.into()),
             }
         }
         if count < members.len() {
