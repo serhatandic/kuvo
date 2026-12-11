@@ -349,6 +349,27 @@ impl RenderOnce for NavRow {
 
 /// The height of a row with columns, before the text size picked ([`crate::theme::scaled`]).
 pub const COLUMN_ROW: Pixels = px(32.);
+/// The height of a [`ColumnRowHeight::Tall`] row: one with a mark or a meter beside its name.
+pub const COLUMN_ROW_TALL: Pixels = px(40.);
+
+/// How tall a [`column_row`] is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColumnRowHeight {
+    /// A plain line of words (an account's limits, the Work Queue).
+    #[default]
+    Default,
+    /// A row that leads a table's group, with a mark or a meter beside its name (Insights).
+    Tall,
+}
+
+impl ColumnRowHeight {
+    pub fn height(self) -> Pixels {
+        match self {
+            Self::Default => COLUMN_ROW,
+            Self::Tall => COLUMN_ROW_TALL,
+        }
+    }
+}
 
 /// Where a column's contents sit in its width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -364,8 +385,13 @@ pub enum ColumnAlign {
 /// line up from row to row. The screen fills the cells; the row keeps the height, room and words'
 /// size the same in every table.
 pub fn column_row() -> Div {
+    column_row_of(ColumnRowHeight::Default)
+}
+
+/// A [`column_row`] of the height given.
+pub fn column_row_of(height: ColumnRowHeight) -> Div {
     div()
-        .h(crate::theme::scaled(COLUMN_ROW))
+        .h(crate::theme::scaled(height.height()))
         .px(space::S3)
         .flex()
         .flex_none()
@@ -379,8 +405,13 @@ pub fn column_row() -> Div {
 /// A [`column_row`] that does something when clicked: a wash under the pointer, and a ring where
 /// the keyboard is.
 pub fn pressable_column_row(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    pressable_column_row_of(id, ColumnRowHeight::Default, cx)
+}
+
+/// A [`pressable_column_row`] of the height given.
+pub fn pressable_column_row_of(id: impl Into<ElementId>, height: ColumnRowHeight, cx: &App) -> Stateful<Div> {
     let (hover, accent) = (cx.theme().colors.hover, cx.theme().colors.accent);
-    column_row()
+    column_row_of(height)
         .id(id)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
