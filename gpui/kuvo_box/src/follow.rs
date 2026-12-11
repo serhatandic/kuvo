@@ -833,6 +833,7 @@ fn follow_conversation(client: BoxClient, session: String, timing: Timing, lates
     }
     // Where it lives, once: where its box opens it in one answer, with its newest page, whether
     // it runs and its parts, shown at once (another computer's in one trip there, not three in a
+    // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     // row). A box from before says where it is first, then its page.
     let opens = client.has_feature(messages::OPEN).unwrap_or(false);
     let (location, place, opened) = loop {

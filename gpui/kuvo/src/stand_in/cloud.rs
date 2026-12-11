@@ -82,6 +82,7 @@ pub struct Cloud {
     pub no_launch_prices: bool,
     /// Joining a waitlist is refused (the service unreachable).
     pub refuse_waitlist: bool,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// Plans as a box before #5586 says them: no words, none raised.
     pub no_words: bool,
     /// A plan sold out (`available: false`).

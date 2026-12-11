@@ -182,6 +182,7 @@ pub enum Act {
     Sheet(String),
     /// Goes to a place in Settings (`mod.rs`, its keys): another section, or the other side.
     Go(String),
+    /// COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
     /// Bringing Kuvo 0.7's saved sign-ins over, on the Vault of the Mac that has them.
     OldSignIns(super::old_sign_ins::OldSignIns),
     /// What a described row offers that asks for values first: its form, as a sheet.
@@ -852,6 +853,7 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
 }
 
 /// Whether sessions work from the Work Queue, for all your computers: not there on a computer whose
+/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 /// Kuvo doesn't say (one from before it kept that), nor while it's read.
 fn work_queue(preferences: &Reading<kuvo_box::work_queue::QueuePreferences>) -> Vec<Block> {
     let line = "Sessions work from Work Queue items and keep their status up to date.";

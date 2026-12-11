@@ -115,6 +115,7 @@ pub enum Message {
     /// A command you ran yourself in the conversation's folder.
     Shell(ShellRun),
     /// The end of a turn, and how it went (`succeeded`, `failed`, `interrupted`), with what its
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// box says of it (`end`: none from a box before #5615).
     Idle { id: String, time: Time, outcome: String, end: Option<TurnEnd> },
     /// Anything else (a switch of mode or model, a summary, a kind from a newer engine): kept by
@@ -140,6 +141,7 @@ pub struct UserMessage {
     /// on each read: `agents.edit-resend`). False where the box doesn't say.
     #[serde(default, rename = "canEdit")]
     pub can_edit: bool,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The files it carries, as its box says them (#5557); none from a box before.
     #[serde(default)]
     pub attachments: Option<Vec<crate::attachments::Said>>,
@@ -186,6 +188,7 @@ impl UserMessage {
 
     /// The wake-up (or watch) it is, as its box marks it on the page (`kuvo.wake` with its `note`):
     /// its card's summary and the note it opens to. None for any other message, and for one an
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// older box didn't mark (drawn as it was).
     pub fn wake(&self) -> Option<Wake> {
         let wake = self.metadata.as_ref()?.get("kuvo")?.get("wake")?.clone();
@@ -230,6 +233,7 @@ pub struct TurnEnd {
     pub line: Option<String>,
     pub tone: Option<String>,
     /// Ended at its agent's usage limit, as its box marks it (`kuvo.limit`, #5631); none otherwise
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// or from a box before.
     pub limit: Option<LimitEnd>,
 }
@@ -245,6 +249,7 @@ pub struct LimitEnd {
     pub resets_at: Option<u64>,
     #[serde(default)]
     pub again: bool,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Its words, as its box says them (none from a box before them, and on a try again): its
     /// title, the account, what it says once it went on (`past`), and whether it's the newest,
     /// which says what its conversation's queue says while it's held (`live`).
@@ -286,6 +291,7 @@ pub struct StepGroup {
     #[serde(default)]
     pub partial: bool,
     /// Its runs of failed steps of one kind, one after another, each one row (#5631): its key, its
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// counted line, and its parts on this row; none from a box before.
     #[serde(default)]
     pub failed: Vec<FailedRun>,
@@ -327,6 +333,7 @@ impl Step {
         serde_json::from_value(posted).ok()
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// How it stopped with an error, as its box words it (`kuvo.stopped`). None from a box before
     /// #5615.
     pub fn stopped(&self) -> Option<Stopped> {
@@ -335,6 +342,7 @@ impl Step {
     }
 
     /// The groups its box put its tool steps in (`kuvo.stepGroups`), where it read them on a page.
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// None from a box before #5615, and for a step heard only as it went, not read yet.
     /// Its parts whose words only say its agent reached its usage limit (`kuvo.limitWords`, #5631):
     /// the limit's state says them instead.
@@ -414,6 +422,7 @@ pub enum Content {
     /// `completed`, `failed`). `title` and `doing`: what it did and does, in plain words, as its box
     /// says them for a tool that isn't the engine's own (PROTOCOL.md, "Tool steps"); none from a box
     /// before it did. `failure`: a failed step's line and whole error, as its box words them
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// (PROTOCOL.md, "Tool steps"); none from a box before it did, or until the step's read again.
     /// `started`: the session a `start_session` step made, as its box names it (`startedSession`);
     /// none for any other step, and from a box that names none. `answered`: the session an
@@ -697,6 +706,7 @@ pub struct Opened {
     on: Option<crate::sessions::OnComputer>,
     #[serde(default)]
     parts: Vec<OpenedParts>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// What its row says while a turn runs (#5615): none from a box before it.
     #[serde(default, rename = "workingTitle")]
     pub working_title: Option<String>,
@@ -1018,6 +1028,7 @@ impl Conversation {
             "session.tool.input.started" | "session.tool.input.delta" | "session.tool.input.ended"
             | "session.tool.called" | "session.tool.progress" | "session.tool.success" | "session.tool.failed" => self.apply_tool(&step, kind, &data),
             "session.inbox.delivered" => {
+                // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
                 // Newer boxes include the transcript row at handoff. Older boxes and other inbox
                 // item types still arrive through a read.
                 let Ok(message @ (Message::User(_) | Message::Synthetic(_))) = serde_json::from_value(data["message"].clone()) else { return Applied::ReadAgain };
@@ -1314,6 +1325,7 @@ mod tests {
     }
 
     /// A send heard failing (#5347): on a box that says how sends went (`agents.send-result`) it
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// waits, unsaid, for its result on the next read; on a box from before, none is coming, so it
     /// isn't marked as waiting for one.
     #[test]

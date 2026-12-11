@@ -339,6 +339,7 @@ pub enum Delivery {
     /// once.
     Queue,
     /// Send Now: for the agent's next step, the step under way stopped for it once its box has it
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// (a box from before reads it as `steer`).
     Now,
 }

@@ -260,6 +260,7 @@ impl Settings {
             "permissions" => Some(self.permissions(name)),
             "browser" => Some(self.browser_page()),
             "computer" => Some(self.computer_page(name, here)),
+            // COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
             // (An older box keeps the card's switches on its Conversations page, and has no Activity Card page.)
             "activity" if self.activity_older => None,
             "conversations" if self.activity_older => Some(json!({ "id": "conversations", "title": "Conversations", "groups": [self.activity_card()] })),

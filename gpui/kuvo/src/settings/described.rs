@@ -382,6 +382,7 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
                     .iter()
                     .map(|window| Meter {
                         title: window.title.clone(),
+                        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
                         // (An older box's words aren't sent: this app's then.)
                         said: window.words.clone().unwrap_or_else(|| format!("{}% used", (window.used * 100.).round() as u32)),
                         share: window.used.clamp(0., 1.) as f32,

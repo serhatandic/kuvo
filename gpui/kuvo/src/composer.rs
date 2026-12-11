@@ -1420,6 +1420,7 @@ impl Composer {
         self.model_menu.view().and_then(|view| view.downcast::<ModelPicker>().ok()).map(|picker| picker.read(cx).models_listed()).unwrap_or_default()
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// What the picker says under its list: the box's note, else (a box before conversation-scoped
     /// offerings) that other sides' models need a new session.
     fn picker_note(&self) -> Option<SharedString> {

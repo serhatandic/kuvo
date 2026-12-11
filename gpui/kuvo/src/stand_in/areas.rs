@@ -77,6 +77,7 @@ pub struct Areas {
     /// The machines it offers to set up again over SSH (Set Up Again) without bringing them up to
     /// date itself, by key.
     pub set_up_again: Vec<String>,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// The older machines it didn't set up over SSH, by key: it says to set each up over SSH from
     /// here (`add`).
     pub to_set_up: Vec<String>,
@@ -86,6 +87,7 @@ pub struct Areas {
     pub ids: Vec<(String, String)>,
     /// Override `system` strings for computers, by key (`None` removes `system`).
     pub systems: Vec<(String, Option<String>)>,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// The older computers it can't bring up itself, by key, with why in its words (no action).
     pub cant_bring_up: Vec<(String, String)>,
     /// An empty box that lists your computers all the same (another computer's, in a test).
@@ -106,6 +108,7 @@ pub struct Areas {
 pub struct Roles {
     pub primary: String,
     pub epoch: u64,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// A box from before the relay lease names a standby in `kuvo/setup`, by key.
     pub older_standby: Option<String>,
 }

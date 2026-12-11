@@ -290,6 +290,7 @@ pub struct Project {
     pub asking: usize,
     #[serde(default, deserialize_with = "count")]
     pub working: usize,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Its list's first sessions, in the order its box shows them; none from a box before it said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shown: Option<Vec<String>>,
@@ -393,6 +394,7 @@ pub struct Line {
     /// What the box couldn't read yet (`bridge`): its sessions are as last read.
     #[serde(default)]
     pub pending: Option<Vec<String>>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Whole projection from the box, even on delta lines (none from an older box).
     #[serde(default, rename = "unreadSessions")]
     pub unread_sessions: Option<Vec<UnreadTarget>>,
@@ -494,6 +496,7 @@ impl Listing {
         &self.projects
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Where a new conversation starts: a project or Chats. None before the list is read or on an older box.
     pub fn start_project(&self) -> Option<Option<&str>> {
         self.start_project.as_ref().map(Option::as_deref)
@@ -518,11 +521,13 @@ impl Listing {
         self.sessions.get(id).or_else(|| self.former.get(id))
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Which unread marks belong in Sessions, ordered by the box. Older boxes omit it.
     pub fn unread_sessions(&self) -> Option<&[UnreadTarget]> {
         self.unread_sessions.as_deref()
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The rail follows the box's projection; fall back to the previous contract on older boxes.
     pub fn has_unread_sessions(&self) -> bool {
         self.unread_sessions.as_ref().map_or_else(

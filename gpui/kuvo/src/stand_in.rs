@@ -141,11 +141,13 @@ struct State {
     reads_refused: Option<Response>,
     /// An older OpenCode conversation not yet imported into the portable store.
     unread_before_import: HashSet<String>,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// An older box whose directory watch missed a read write: its inventory keeps the old mark.
     stale_after_read: HashSet<String>,
     stale_unread: HashMap<String, Value>,
     /// It doesn't answer (asleep, off, offline): every request fails.
     down: bool,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// It's from before it took the release its app carries the moment its work ended, saying how
     /// that stands itself (no `computers.update.here`): the app brings it up with its installer.
     before_update_here: bool,
@@ -198,6 +200,7 @@ struct State {
     more_models: usize,
     /// Your Claude Code accounts (name, plan), the agent's own sign-in first; none: as before.
     claude_accounts: Vec<(String, Option<String>)>,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// It keeps no stars (a box before `models.starred`).
     no_stars: bool,
     /// Codex is signed in: its models, with their speeds, are offered too.
@@ -578,6 +581,7 @@ impl StandIn {
         self.state().settings.rented = true;
     }
 
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// Keeps the activity card's sections as an older box does, on its Conversations page.
     pub fn activity_card_on_conversations(&self) {
         self.state().settings.activity_older = true;
@@ -685,6 +689,7 @@ impl StandIn {
         change(&mut self.state().permissions);
     }
 
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// A box from before the features required by the desktop app.
     pub fn held_older(replies: Replies) -> StandIn {
         let stand_in = Self::empty(replies);
@@ -719,6 +724,7 @@ impl StandIn {
         state.list_changed();
     }
 
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// An unread legacy OpenCode conversation, imported only when its transcript is read.
     pub fn unread_before_import(&self, session: &str) {
         self.state().unread_before_import.insert(session.to_owned());
@@ -816,6 +822,7 @@ impl StandIn {
         self.state().queue.counted.push((status.to_owned(), count));
     }
 
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// Its Work Queue is an older box's: it places no sub-item under its parent, nor counts lanes.
     pub fn older_queue(&self) {
         self.state().queue.older = true;
@@ -1039,6 +1046,7 @@ impl StandIn {
         self.state().areas.retry_refused = Some(words.to_owned());
     }
 
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// It's from before it took the release its app carries itself (no `computers.update.here`).
     pub fn from_before_update_here(&self) {
         self.state().before_update_here = true;
@@ -1094,12 +1102,14 @@ impl StandIn {
         self.state().areas.ids.push((key.to_owned(), id.to_owned()));
     }
 
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// It says the older machine `key`, which it didn't set up over SSH, is to be set up over SSH
     /// from here (its row's `update`, and `add`).
     pub fn needs_set_up_over_ssh(&self, key: &str) {
         self.state().areas.to_set_up.push(key.to_owned());
     }
 
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// It says the older computer `key` needs an update it can't bring itself, in `why`'s words,
     /// with nothing to press (a Linux box, or one a Mac's setup has as a member).
     pub fn cant_bring_up(&self, key: &str, why: &str) {
@@ -1121,6 +1131,7 @@ impl StandIn {
         self.state().areas.roles = Some(areas::Roles { primary: "key_stand_in".into(), epoch: 3, older_standby: None });
     }
 
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// Its `kuvo/setup` names `key` its standby, as a box from before the relay lease does.
     pub fn names_a_standby(&self, key: &str) {
         if let Some(roles) = self.state().areas.roles.as_mut() {
@@ -1293,6 +1304,7 @@ impl StandIn {
     }
 
     /// From now on the Library says these items' files were deleted, with no copy kept; `older`:
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// it answers as a box from before it kept copies, which doesn't say so.
     pub fn library_deleted(&self, ids: &[&str], older: bool) {
         let mut state = self.state();
@@ -1330,6 +1342,7 @@ impl StandIn {
     }
 
     /// Whether the Marketplace's list is confirmed with the main computer, as the box says it
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// (`confirmed`, `checking`, `unanswered`); none as an older box, which doesn't say.
     pub fn marketplace_list_state(&self, state: Option<&'static str>) {
         self.state().marketplace.list_state = state;
@@ -1381,6 +1394,7 @@ impl StandIn {
         self.state().marketplace.walk_script(script);
     }
 
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// The Marketplace as a box from before #5571 answers it: rows say their count in words alone.
     pub fn marketplace_fleet_before_rows(&self) {
         self.state().marketplace.fleet_before_rows();
@@ -2262,6 +2276,7 @@ impl StandIn {
         self.state().models.insert(session.to_owned(), model);
     }
 
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// An older computer's catalog, as it sends it over the wire.
     pub fn set_offered_answer(&self, offered: Value) {
         self.state().offered_override = Some(offered);
@@ -2305,6 +2320,7 @@ impl StandIn {
         self.state().speeds.get(provider).and_then(|speed| speed.as_str().map(str::to_owned))
     }
 
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// It keeps no stars, as a box before `models.starred`.
     pub fn keeps_no_stars(&self) {
         self.state().no_stars = true;
@@ -3560,6 +3576,7 @@ impl StandIn {
                 let pending: &[&str] = if needing.is_none() { &["agents"] } else { &[] };
                 let mut said = json!({ "ready": ready, "runs": runs, "needsYou": needing.unwrap_or_default(), "pending": pending });
                 // The welcome's coding agents, as a box words them (#5629).
+                // COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
                 // (None where no agent is listed, nor from a box before #5629.)
                 let welcome = if state.first_run.no_welcome { None } else { state.settings.welcome_agents() };
                 if let Some(welcome) = welcome.map(|(agents, engine_ready)| first_run::welcome(&agents, engine_ready)).filter(|welcome| welcome["agents"].as_array().is_some_and(|rows| !rows.is_empty())) {
@@ -3719,6 +3736,7 @@ impl StandIn {
             let name = state.name();
             let now = if method == "GET" { made } else { now_ms() };
             let state = &mut *state;
+            // COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
             // (One Integrations list, as a box with the feature answers; an older box's otherwise.)
             state.marketplace.integrations = !state.older && !state.lacks.iter().any(|lacks| lacks == kuvo_box::marketplace::INTEGRATIONS);
             let route = &route.split('/').map(percent_decode).collect::<Vec<_>>().join("/");
@@ -3808,6 +3826,7 @@ impl StandIn {
         }
         // Remove Project for another of your computers' projects (`computer=` its key): taken
         // there at once, as the box does it, or refused in words (away or switching releases, or
+        // COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
         // older); never kept to do later. (A box before it ignores the computer named, and
         // removes the folder of that name here.)
         if matches!((method, route), ("GET", "kuvo/projects/remove") | ("DELETE", "kuvo/projects"))
@@ -3921,6 +3940,7 @@ impl StandIn {
         }
         let projects: Vec<(String, String)> = state.projects.iter().map(|(directory, project)| (directory.clone(), project["name"].as_str().unwrap_or_default().to_owned())).collect();
         let now = state.made.unwrap_or_else(now_ms);
+        // COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
         // (A box from before a bot's job fields doesn't know the route that takes them: it answers
         // as an older box does.)
         if method == "PATCH" && route.starts_with("kuvo/bots/") && (body.get("jobLine").is_some() || body.get("jobDetails").is_some())

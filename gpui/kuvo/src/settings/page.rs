@@ -945,6 +945,7 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
             let color = crate::rail::level_color(meter.level, cx);
             let words = crate::rail::level_words_color(meter.level, cx);
             let calm = matches!(meter.level, Level::Calm | Level::Unknown);
+            // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
             // (The box's words; an older box's time, in this app's.)
             let resets = meter.resets.clone().or_else(|| meter.resets_at.map(|at| format!("Resets in {}", time::until(at, now))));
             div()
@@ -1188,6 +1189,7 @@ impl Render for SettingsView {
             let close = sheet.clone();
             sheet_keyed(sheet.clone().into_any_element(), ("vault-sheet", sheet.entity_id().as_u64()), move |_, cx| close.update(cx, |this, cx| this.dismissed(cx)), cx)
         });
+        // COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
         // Why some of Kuvo 0.7's sign-ins stayed in the Keychain: each, and the box's reason.
         let why_skipped = self.why_skipped.then(|| self.old_sign_ins.clone()).flatten().map(|said| {
             let close = |this: &mut SettingsView, cx: &mut Context<SettingsView>| {

@@ -61,6 +61,7 @@ pub struct Market {
     /// Add Integration advertised in words of its own: the button, the sheet, its field, its button.
     pub add_words: Option<[String; 4]>,
     /// Whether its list is confirmed with the main computer (`listState`: `confirmed`, `checking`,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// `unanswered`), as the box says it; none as an older box, which doesn't say.
     pub list_state: Option<&'static str>,
     /// Each computer's sign-in (a box with `marketplace.remote-sign-in`), once made.

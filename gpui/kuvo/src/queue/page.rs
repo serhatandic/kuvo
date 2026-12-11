@@ -598,6 +598,7 @@ impl QueueView {
         // (While the box is yet to answer for what narrows it now, no count rather than another
         // view's.)
         let counts = self.view().map(|view| view.counts.clone());
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // Open: the box's open items as narrowed but for the statuses (an older box, which never
         // narrows by status, says it as its open count).
         let open = counts.as_ref().map(|counts| counts.open_matching.unwrap_or(counts.open));
@@ -661,6 +662,7 @@ impl QueueView {
             let (n, open) = if self.statuses.is_empty() {
                 (counts.open_matching.unwrap_or(counts.open), true)
             } else {
+                // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
                 // Each picked status's, after every narrowing (an older box, which never narrows by
                 // status, counts each status after the rest).
                 let of = counts.selected_statuses.as_ref().unwrap_or(&counts.statuses);

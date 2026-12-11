@@ -151,13 +151,16 @@ pub struct InKuvo {
     /// The computer an agent's update is on, by name, as its box says it.
     pub computer: Option<String>,
     /// Where an agent's update has got to, as its computer says it (`updateState`); none from a
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// box from before it said so, whose updates this app asks after itself.
     pub told: Option<Updating>,
     /// What its computer's word makes its button or progress, whatever this app holds meanwhile.
     pub said: Act,
     /// The row's words as the box says them (`bell`, #5619): its second line, its button's and
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// its progress's. None from a box from before it, whose rows this app words.
     pub words: Option<Words>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// When it came, in the box's words ("2m ago"); none from a box from before it said them.
     pub at: Option<String>,
 }
@@ -292,9 +295,11 @@ pub struct Notifier {
     to_acknowledge: HashMap<String, (String, String)>,
     /// The bell as the box keeps it (`notices.retained`), its last frame: what's listed is that
     /// box's to say, seen or not, until it's dismissed, cleared or over. None while the setup is
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// followed through a box from before it, whose news the bell gathers as it's told.
     kept: Option<Vec<SetupNotice>>,
     /// The bell as the box lists and words it (`bell`, #5619), with its count of rows and of those
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// not seen: drawn as given. None from a box from before it.
     said: Option<Said>,
     /// Those dismissed or cleared here, until the box's next frame no longer lists them; and those
@@ -391,6 +396,7 @@ impl Notifier {
     }
 
     fn take_setup_notices(&mut self, told: SetupTold, cx: &mut Context<Self>) {
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // (The box that keeps the bell says so; one from before it, the bell gathers its news.)
         let keeper = self.following.as_ref().map(|following| following.client.clone()).filter(|client| client.advertises(RETAINED));
         self.take_setup(told, keeper, cx);
@@ -403,6 +409,7 @@ impl Notifier {
         let retained = keeper.is_some();
         self.keeper = keeper;
         // (To a box that keeps the bell: its list takes the place of what was gathered, an update
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // under way still saying how it's going. Back to one from before it: gathered anew, the
         // agents' updates it keeps shown again.)
         if retained && self.kept.is_none() {
@@ -506,6 +513,7 @@ impl Notifier {
                                 _ => false,
                             }
                     }
+                    // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
                     // An older box's says only that it's out: what's under way or over here stays.
                     None => matches!((&before.act, &each.act), (Act::Update(now), Act::Update(Updating::Offered)) if *now != Updating::Offered),
                 };
@@ -583,6 +591,7 @@ impl Notifier {
             seen.retain(|_, at| newest - *at < SEEN_FOR);
         }
         // What the box says isn't the bell's goes from it, though it was listed before (told by a
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // box from before it said so).
         for notice in told.notices.iter().filter(|notice| !notice.notice.in_bell()) {
             self.unlist(&notice.id, cx);
@@ -1005,6 +1014,7 @@ fn in_kuvo(computer: &str, told: &ToldNotice) -> InKuvo {
         "failed" => Updating::Failed(notice.update_error().unwrap_or("The update could not be installed.").to_owned()),
         _ => Updating::Offered,
     });
+    // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     // (An older box's update says neither: it opens its computer, as before.)
     let act = match (&told_state, notice.offers_update()) {
         (Some(state @ (Updating::Started | Updating::Done(_))), _) => Act::Update(state.clone()),

@@ -1,6 +1,7 @@
 //! A computer's Settings tabs, each answered whole (`settings.tabs`), as the box answers them
 //! (`box/crates/kuvo_services/src/settings/tabs.rs`, `model_settings.rs`): its sections read
 //! together, and Accounts, Models and Usage described as pages, built from the stand-in's own raw
+//! COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
 //! routes as the box builds them from its own. Off unless a test turns it on (an older box's
 //! settings otherwise); a test can hold the tabs' answers back, as a slow computer does.
 

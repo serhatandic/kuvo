@@ -24,10 +24,12 @@ pub struct Queue {
     #[serde(default, rename = "deliveryLine")]
     pub delivery_line: Option<String>,
     /// What's said over it in each of the conversation's states, as its box words it (#5616: the
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// paused queue's line and Resume); none from a box before.
     #[serde(default)]
     pub bar: Option<ByState>,
     /// Held at its agent's usage limit, as its box says it (#5631); none where it isn't, or from a
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// box before, which says it only in `line`.
     #[serde(default)]
     pub limit: Option<Limit>,
@@ -53,6 +55,7 @@ pub struct Limit {
     pub scope: String,
     #[serde(default)]
     pub account: Option<String>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Its words, as its box says them; none from a box before them.
     #[serde(default)]
     pub said: Option<LimitSaid>,
@@ -144,6 +147,7 @@ pub struct Item {
     /// How many times it was edited in its place (`queue.edit`): a save names the one it changes.
     #[serde(default)]
     pub revision: u32,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The files it went with that its box keeps, by address (a box from before says only their
     /// names, in `files`): its pictures show as pictures.
     #[serde(default)]
@@ -154,18 +158,22 @@ pub struct Item {
     pub attachments: Option<Vec<crate::attachments::Said>>,
     /// Where it is, in its box's words, while it hasn't left the computer it was written on
     /// (PROTOCOL.md, "The queue": not sent yet, or waiting for its computer to confirm it); none
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// once it has, or from a box from before.
     #[serde(default, rename = "deliveryLine")]
     pub delivery_line: Option<String>,
     /// What's offered on it in each of the conversation's states, as its box words it (#5616);
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// none from a box before, or for one of yours it doesn't list yet.
     #[serde(default)]
     pub actions: Option<ByState>,
     /// Where it's drawn, as its box says (`composer`: over the composer; `conversation`: in the
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// conversation, for the agent's next step); none from a box before.
     #[serde(default, rename = "shownIn")]
     pub shown_in: Option<String>,
     /// The conversation another agent's message came from, by its address (#5631); none for
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// yours, a wake-up's, or from a box before.
     #[serde(default, rename = "fromSession")]
     pub from_session: Option<String>,
@@ -275,6 +283,7 @@ pub struct Removed {
     #[serde(default)]
     pub files: Vec<File>,
     /// Everything it went with, for Edit to put back: `files`, then those its box kept for the
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// agent to open (a box from before has none: `files` is all there is).
     #[serde(default)]
     pub attached: Option<Vec<File>>,

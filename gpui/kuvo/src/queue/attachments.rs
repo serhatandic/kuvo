@@ -11,6 +11,7 @@ use crate::pictures::{self, Looks, Read};
 
 const DRAFT: &str = "kuvo-attachment:draft/";
 const KEPT: &str = "kuvo-attachment:file/";
+// COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
 const LEGACY: &str = "kuvo-attachment:legacy/";
 
 pub(crate) fn draft_marker(key: usize, name: &str) -> String {
@@ -142,10 +143,12 @@ pub(super) fn anchors(text: &str, files: &[Attachment]) -> Vec<(Range<usize>, St
     anchors
 }
 
+// COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
 pub(super) fn legacy_markdown(url: &str) -> String {
     format!("![Attachment]({url})")
 }
 
+// COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
 pub(super) fn is_legacy(url: &str) -> bool { url.starts_with(LEGACY) }
 
 #[derive(Clone)]

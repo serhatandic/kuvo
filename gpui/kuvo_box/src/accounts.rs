@@ -155,6 +155,7 @@ impl Ways {
     }
 
     /// Those offered apart, after them ("Other ways to sign in").
+    // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     pub fn legacy(&self) -> impl Iterator<Item = &Method> {
         self.methods.iter().filter(|method| method.legacy)
     }

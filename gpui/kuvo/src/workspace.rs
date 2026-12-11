@@ -343,6 +343,7 @@ pub struct Workspace {
     /// elsewhere: marked in the sidebar until opened.
     unsent: HashSet<String>,
     collapsed: HashSet<String>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Projects whose whole list shows (a box before it paged them).
     showing_all: HashSet<String>,
     /// Projects whose list "Show more" opened further, as far as the box's page for them goes: each
@@ -452,6 +453,7 @@ pub struct Workspace {
     queue_badge_items: Vec<kuvo_box::work_queue::Item>,
     /// Every Needs you item's last change, as the box counted them (not only the listed ones).
     queue_badge_needs_you: Option<Vec<i64>>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The rail's count as the box keeps it (`counts.badge`, #5622); none from a box from before it.
     queue_badge_said: Option<usize>,
     /// How many times the box is being told the Work Queue was opened: no count until it's read
@@ -825,6 +827,7 @@ impl Workspace {
                     }
                 }
             }));
+            // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
             // Where a new session can run, as the nearest box says it (an older box without it:
             // this computer alone, so no Runs on).
             let follow = client.follow_runs_on();
@@ -1998,6 +2001,7 @@ impl Workspace {
     }
 
     /// A project's list as it shows now, in the box's order: as far as "Show more" opened it, else
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// its first sessions; none from a box before it paged them.
     pub fn project_list(&self, project: &str) -> Option<&[String]> {
         if let Some(page) = self.pages.get(project).and_then(|page| page.page.as_ref()) {
@@ -2014,6 +2018,7 @@ impl Workspace {
         }
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// How many sessions a project's list has in all, as its box says (none from a box before it said).
     pub fn total_of(&self, project: &str) -> Option<u64> {
         match self.pages.get(project).and_then(|page| page.page.as_ref()) {

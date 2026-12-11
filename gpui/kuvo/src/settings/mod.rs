@@ -199,6 +199,7 @@ pub struct SettingsView {
     reading_sections: bool,
     pages: HashMap<String, Reading<Page>>,
     /// Its box answers each tab whole (`settings.tabs`): a tab is drawn only once it's read whole,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// from that answer alone. An older box's sections are read one by one.
     // COMPAT(2027-03-11): boxes before settings.tabs, as the app's stand-in plays them by default: keep
     // the per-section reads until it answers whole tabs.
@@ -316,6 +317,7 @@ pub struct SettingsView {
     /// Pictures rows are drawn with (an integration's), by their route, and when each was asked
     /// for: none while one is read, or where it couldn't be.
     logos: HashMap<String, (Option<std::sync::Arc<gpui::Image>>, std::time::Instant)>,
+    /// COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
     /// Kuvo 0.7's saved sign-ins on this Mac, as the box says they stand; and Why some stayed open.
     old_sign_ins: Option<kuvo_box::vault::SignIns>,
     why_skipped: bool,
@@ -800,6 +802,7 @@ impl SettingsView {
             return not(title, words);
         }
         match computer.reach.as_str() {
+            // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
             // The box's words about its settings; an older box's notice for Computers otherwise.
             "away" | "connecting" | "unknown" => match computer.settings_notice.as_ref().or(computer.notice.as_ref()) {
                 Some(notice) => away(notice.title.clone(), notice.detail.clone()),
@@ -1108,6 +1111,7 @@ impl SettingsView {
             Drawn::Described => match self.pages.get(&entry.id) {
                 Some(Reading::Ready(page)) if entry.id == "vault" && let Some(said) = self.old_sign_ins.as_ref().filter(|_| self.old_sign_ins_here()) => {
                     let mut blocks = described::blocks(page, &described::Drawing { section: &entry.id, busy: &self.busy, replacing: &self.replacing, here: self.client.as_ref().is_some_and(BoxClient::here), filters: &self.list_filters, expanded: &self.expanded, confirms: self.confirm_you.is_some(), lists: Some(&self.lists), page_stamp: self.page_stamp });
+                    // COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
                     // (After what waits for you: the 0.7 card, then the shelves.)
                     let at = blocks.iter().position(|block| !matches!(block, Block::Group(_, _, rows) if rows.iter().any(|row| row.key.starts_with("row-ask-")))).unwrap_or(blocks.len());
                     blocks.insert(at, old_sign_ins::block(said));
@@ -1321,6 +1325,7 @@ impl SettingsView {
         match (&self.standing, entry) {
             // While searching, what's found on all of them (`search.rs`).
             _ if searching => items = self.found_items(),
+            // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
             // Nothing kept of it to show: the box's empty state, with Try Again (an older box's
             // words otherwise).
             (Standing::Not { .. } | Standing::Reading(_), _) if self.side == Side::Computer && !self.shows_page() && let Some(line) = unreached.clone() => items.push(Item::Unreached(line)),

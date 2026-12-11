@@ -105,6 +105,7 @@ pub enum Line {
     /// A session; `section` tells apart the section where it shows (`project`, `chat`, `found`,
     /// `archived-project`, `archived-chat`), `nested`: under its project.
     Session { id: String, section: &'static str, nested: bool },
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// "Show N more" (or, from a box before it paged lists, fewer) under a project.
     More(String),
     /// "Show fewer" under a project's list "Show more" opened.
@@ -239,6 +240,7 @@ pub fn lines(workspace: &Workspace, cx: &App) -> Vec<Line> {
             continue;
         }
         // Its list as its box orders and pages it (pinned, then at work or waiting on you, then
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // newest; "Show more" adding the box's next page); a box before that: newest first, six,
         // then all.
         let shown = listed_roots(workspace, &group.directory, &group.sessions);

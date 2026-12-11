@@ -137,6 +137,7 @@ pub struct Library {
     pub receiving: Option<String>,
     /// Items whose file was deleted, with no copy kept.
     pub deleted: HashSet<String>,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// Answers as a box from before the Library kept its own copies: no `missing`, `originalPath`
     /// or `stored`, and a deleted file only not `there`.
     pub older: bool,

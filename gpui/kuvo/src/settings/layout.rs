@@ -45,6 +45,7 @@ pub const SHARED: &[(&str, &str)] = &[("general", "clock"), ("appearance", "acti
 pub const ELSEWHERE: &[&str] = &["archived", "skills", "mcp"];
 
 /// The tab that draws `section` (a tab's own id is its own): the one its box names (`given`), else
+/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 /// this table's, for an older box or a section this app draws itself; Advanced for one it can't
 /// place.
 pub fn tab_of(section: &str, given: Option<&str>) -> &'static Tab {

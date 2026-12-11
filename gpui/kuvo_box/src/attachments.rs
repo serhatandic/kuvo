@@ -144,6 +144,7 @@ impl BoxClient {
 }
 
 /// A file a message carries as its box says it (`attachments`, #5557): its box decides which
+/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 /// `[name]` in the words is a file, and says its kind and size. A box from before says none.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -163,6 +164,7 @@ pub struct Said {
     pub path: Option<String>,
     /// The address its box opens it by (#5597): where its box keeps it on disk. `Some(None)` where
     /// its box keeps none (one carried in the message: its `file` holds its bytes); `None` from a
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// box before, which doesn't say.
     #[serde(default, deserialize_with = "said_or_none")]
     pub uri: Option<Option<String>>,

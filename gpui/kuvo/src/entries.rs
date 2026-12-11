@@ -1582,6 +1582,7 @@ fn group_folds(key: &str, items: &[(Rc<Step>, usize)]) -> bool {
 }
 
 /// The group as its box groups it (#5615), where it read every step in it: whether it folds (its
+/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 /// `line`) and the words of that line. None from a box before it, and while a step heard as it
 /// goes hasn't been read yet.
 fn told_group(key: &str, items: &[(Rc<Step>, usize)]) -> Option<kuvo_box::messages::StepGroup> {
@@ -2816,6 +2817,7 @@ mod tests {
         assert!(matches!(&later[1], Entry::Steps { items, .. } if items.len() == 2));
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// A turn's end and a running turn say what their box says (#5615); an older box's are worded
     /// as before.
     #[test]
@@ -2833,6 +2835,7 @@ mod tests {
         assert_eq!(ends, [
             &Entry::TurnEnd { id: "i1".into(), line: "Halted by you".into(), danger: false },
             &Entry::TurnEnd { id: "i2".into(), line: "It broke".into(), danger: true },
+            // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
             // (Nothing where its box says nothing; an older box's, as it was worded.)
             &Entry::TurnEnd { id: "i4".into(), line: "The turn didn’t finish".into(), danger: true },
         ]);
@@ -2904,6 +2907,7 @@ mod tests {
         assert_eq!((label.as_ref(), target), ("Starting a session", None));
         let (_, label, _) = call_label("kuvo-browser_start_session", Some("Started a session"), Some("Starting a session"), &state, false);
         assert_eq!(label.as_ref(), "Started a session");
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // From a box before titles: no id either.
         let (_, label, target) = call_label("kuvo-browser_start_session", None, None, &state, false);
         assert_eq!((label.as_ref(), target), ("Used a tool", None));
@@ -3151,6 +3155,7 @@ mod tests {
     }
 
     /// A wake-up its box marked shows as a card of its own (#768): its summary folded, its note
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// whole once opened, never as your words. One an older box didn't mark is drawn as it was.
     #[test]
     fn a_wake_up_is_a_card_with_its_summary_opening_to_its_note() {

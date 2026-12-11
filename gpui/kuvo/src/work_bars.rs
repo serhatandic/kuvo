@@ -877,6 +877,7 @@ pub struct ActivityCard {
     /// Its side chats were read, or couldn't be, or its box keeps none.
     side_heard: bool,
     _side: Option<(Follow<Followed<kuvo_box::side_chats::SideChats>>, Task<()>)>,
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Its subagents at work and done, as its box lists them (none: a box from before).
     subagents: Option<kuvo_box::subagents::Subagents>,
     subagents_heard: bool,
@@ -1946,6 +1947,7 @@ impl ActivityCard {
                 other => (artifacts.iter().filter(|a| output_kind(a) == other).count(), None, outputs_page.is_some_and(|page| page.total.is_some()), outputs_page.is_some_and(|page| page.next.is_some())),
             };
             // (Only where the box counted: a kind it doesn't count is the pages read, once they're all
+            // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
             // there is; an older box that doesn't count says no number.)
             said.or((counted && !more).then_some(loaded))
         };
@@ -2952,6 +2954,7 @@ fn format_uptime(started_ms: f64, now_ms: f64) -> Option<String> {
 }
 
 /// The Outputs shelf an output goes on, for kind-filtered "+N more" drill-downs: as its box files
+/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 /// it (`shelf`); from a box before it did, by its kind alone, never by its name.
 pub fn output_kind(artifact: &Artifact) -> OutputKind {
     match artifact.shelf.as_deref() {
@@ -3296,6 +3299,7 @@ mod tests {
     use crate::stand_in::{Replies, StandIn};
     use serde_json::json;
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// An output goes on the shelf its box files it on (#5196); from a box before it did, by its
     /// kind alone, never guessed from its name.
     #[test]
@@ -3311,6 +3315,7 @@ mod tests {
         assert_eq!(output("file", "main.rs", Some("code")), OutputKind::Code);
         assert_eq!(output("download", "shot.png", Some("images")), OutputKind::Images);
         assert_eq!(output("code", "notes.md", Some("docs")), OutputKind::Docs);
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // A box before it filed them: by its kind alone.
         assert_eq!(output("document", "sales.csv", None), OutputKind::Docs);
         assert_eq!(output("file", "shot.png", None), OutputKind::Docs);

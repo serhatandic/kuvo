@@ -571,6 +571,7 @@ impl Boxes {
             state.nearest_has_fleet = Some(has_fleet);
         }
         // A line without the setup's update (a box restarting, not yet knowing its target, or one
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // from before them standing in while the one that told it is away): what was last received
         // stays, the summary and each computer's line, until a box says them again.
         if list.fleet_update.is_none() {
@@ -810,6 +811,7 @@ impl Boxes {
         self.source().map(|(_, client, _)| client)
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Prefer the nearest box if it understands fleet updates. An older box's list still
     /// bootstraps pairing and reachability until a fleet-capable peer answers.
     fn source(&self) -> Option<((String, u64), BoxClient, bool)> {

@@ -78,6 +78,7 @@ pub struct Settings {
     more_sections: Vec<(Value, Value)>,
     /// The activity card's switches chosen (Conversations, "Activity Card"), by section id.
     pub activity_card: BTreeMap<String, bool>,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// Keeps them as an older box does, on its Conversations page.
     pub activity_older: bool,
     /// It runs on a rented sandbox: Advanced offers Cancel Sandbox, never Remove Kuvo.
@@ -86,6 +87,7 @@ pub struct Settings {
     pub analytics_off: bool,
     /// Its note not shown yet: nothing sent, though it's on (`why: notShown`).
     pub analytics_unnoted: bool,
+    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// A box from before the note (Kuvo Code beta.60): it says neither `noteDue` nor the note.
     pub analytics_before_note: bool,
     /// Its sections can't be read now (`503`).

@@ -95,6 +95,7 @@ impl LibraryItem {
         self.computer.as_ref().is_none_or(|computer| computer.here)
     }
 
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// Its file was deleted, with no copy kept: there's nothing to show or open. (An older box
     /// doesn't say, and its items are drawn as they always were.)
     pub fn is_deleted(&self) -> bool {

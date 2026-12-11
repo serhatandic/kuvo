@@ -117,6 +117,7 @@ pub struct FirstRun {
     box_state: BoxState,
     box_name: SharedString,
     /// This computer in its box's words, as last read (`kuvo/info`'s `thisComputer`): its row's
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// words while its Kuvo starts or if it couldn't (none from an older box).
     this_computer: Option<kuvo_box::info::ThisComputer>,
     accounts: Reading<Accounts>,
@@ -124,6 +125,7 @@ pub struct FirstRun {
     /// Whether the box says there's nothing to ask about your accounts (`kuvo/setup/ready`).
     ready: Reading<bool>,
     /// The welcome's coding agents as the box words them (`kuvo/setup/ready`'s `welcome`): the
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// last it sent (none from an older box).
     welcome: Option<kuvo_box::setup::Welcome>,
     /// The welcome's agents to install are shown.
@@ -308,6 +310,7 @@ impl FirstRun {
         let words = self.this_computer.as_ref();
         Some(match &self.box_state {
             BoxState::Connected => return None,
+            // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
             // (An older box said no words: its name, and how it stands, as before.)
             BoxState::Connecting => ComputerRow::Starting(words.map_or_else(|| format!("{} · Starting…", self.box_name), |words| words.starting.clone()).into()),
             BoxState::Unreachable(why) => ComputerRow::Failed { title: words.map_or_else(|| self.box_name.to_string(), |words| words.failed.clone()).into(), why: why.clone().into() },
@@ -330,6 +333,7 @@ impl FirstRun {
         if self.box_state != state || self.box_name != name || (this_computer.is_some() && self.this_computer != this_computer) {
             self.box_state = state;
             self.box_name = name;
+            // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
             // (Kept as last read: an older box says none.)
             self.this_computer = this_computer.or(self.this_computer.take());
             cx.notify();
@@ -1462,6 +1466,7 @@ impl FirstRun {
             body.extend(self.import_offer(cx));
             return vec![heading(&welcome.title, welcome.line.as_deref(), cx), self.body(body), self.foot_as(false, next.label.into(), next.quiet, cx)];
         }
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // (A box before #5629 says no rows: what's signed in already, where that's all a session
         // needs, on one line.)
         let signed_in: Vec<&AccountEntry> = self.plans().into_iter().chain(self.keys()).filter(|entry| entry.state == State::SignedIn).collect();

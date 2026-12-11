@@ -81,6 +81,7 @@ pub struct Home {
     /// What the app asks its box once at launch, asked again as the box comes back on another
     /// version (it updated under the app: an answer from before the update is the old box's). Its
     /// version as last listed; the usage note's: whether the box is asked now, the version it was
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// asked on, the one its answer was given on, whether that answer was from a box before the
     /// note (no `note`), and whether the note was drawn and ended this launch (never again then).
     box_version: Option<String>,
@@ -324,6 +325,7 @@ impl Home {
                     // Kuvo on this Mac is told where this app is and its version, so its menu bar's
                     // Open Kuvo opens this very app (an older copy with the same ID never), and it
                     // says when it runs a newer Kuvo than this app (`appCheck`). What it answers is
+                    // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
                     // no matter: an older box doesn't take it.
                     if let Some(bundle) = std::env::current_exe().ok().and_then(|executable| own_bundle(&executable)) {
                         let client = nearest.clone();
@@ -414,6 +416,7 @@ impl Home {
             return;
         }
         let before = self.box_version.replace(version.clone());
+        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
         // Whether it shows in the menu bar, and where this app is (a box from before didn't take it).
         if before.is_some() {
             self.ask_menu_bar(cx);

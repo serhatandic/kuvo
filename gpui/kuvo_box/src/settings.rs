@@ -109,6 +109,7 @@ pub struct Analytics {
     #[serde(default)]
     pub setup_wide: bool,
     /// Whether the app shows the first-launch note now, as the box decides it (`noteDue`): once
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// for the setup, and only where something would be sent. An older box doesn't say: no note.
     #[serde(default)]
     pub note_due: bool,

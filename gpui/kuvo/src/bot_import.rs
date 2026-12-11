@@ -65,6 +65,7 @@ pub enum Step {
 }
 
 /// A bot's face: uses the look the box picked at preview (matching the sidebar and chat), falling
+/// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 /// back to a deterministic seeded look only if an older box sent none.
 pub fn bot_face(key: &str, look: Option<&Look>, size: Pixels) -> AnyElement {
     let owned;

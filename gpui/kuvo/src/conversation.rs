@@ -1016,6 +1016,7 @@ impl ConversationView {
     }
 
     /// For the agent's next step: drawn in the conversation, not in the queue over the composer.
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// (A box from before draws only those in the agent's own line there.)
     fn for_next_step(&self, item: &Item) -> bool {
         match item.shown_in.as_deref() {
@@ -1028,6 +1029,7 @@ impl ConversationView {
     }
 
     /// Edit on a waiting message (`queued`: one in the queue over the composer): its words and
+    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// files in the composer, to save back in its place. A box from before takes it out to send
     /// again, as Edit did.
     pub fn edit_waiting(&mut self, item: String, queued: bool, cx: &mut Context<Self>) {
