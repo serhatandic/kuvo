@@ -35,9 +35,6 @@ impl From<String> for Approval {
 }
 
 impl Approval {
-    /// The four the menu offers, in its order.
-    pub const ALL: [Approval; 4] = [Approval::AskFirst, Approval::AcceptEdits, Approval::Auto, Approval::FullAccess];
-
     /// Its name on the box.
     pub fn name(&self) -> &str {
         match self {
@@ -49,8 +46,8 @@ impl Approval {
         }
     }
 
-    /// Its name in the menu where its box doesn't word it (COMPAT: boxes before #975; the box's
-    /// `options[].title` otherwise).
+    /// Its name where its box offers it no longer (a conversation set to Auto before): the box
+    /// words each it offers (`options[].title`).
     pub fn title(&self) -> &str {
         match self {
             Approval::AskFirst => "Ask First",
@@ -58,17 +55,6 @@ impl Approval {
             Approval::Auto => "Auto",
             Approval::FullAccess => "Full Access",
             Approval::Other(name) => name,
-        }
-    }
-
-    /// What it does, in a few words.
-    pub fn detail(&self) -> &str {
-        match self {
-            Approval::AskFirst => "Asks before it acts",
-            Approval::AcceptEdits => "Asks before commands",
-            Approval::Auto => "Not in this version",
-            Approval::FullAccess => "Never asks",
-            Approval::Other(_) => "",
         }
     }
 }
@@ -90,23 +76,20 @@ pub struct Choice {
     pub held: Option<Why>,
     #[serde(default)]
     pub unavailable: Option<Why>,
-    /// Its name and one line on what it does, as the box words them (a box before #975 says
-    /// neither: `Approval::title` and `Approval::detail` then).
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default)]
-    pub detail: Option<String>,
+    /// Its name and one line on what it does, as the box words them.
+    pub title: String,
+    pub detail: String,
 }
 
 impl Choice {
     /// Its name, as the box words it.
     pub fn title(&self) -> &str {
-        self.title.as_deref().unwrap_or_else(|| self.approval.title())
+        &self.title
     }
 
     /// What it does, in one line, as the box words it.
     pub fn detail(&self) -> &str {
-        self.detail.as_deref().unwrap_or_else(|| self.approval.detail())
+        &self.detail
     }
 }
 
@@ -140,9 +123,9 @@ impl Shown {
         self.choice(approval).map_or_else(|| approval.title(), Choice::title)
     }
 
-    /// What `approval` does, in one line, as the box words it.
-    pub fn detail_of<'a>(&'a self, approval: &'a Approval) -> &'a str {
-        self.choice(approval).map_or_else(|| approval.detail(), Choice::detail)
+    /// What `approval` does, in one line, as the box words it (nothing for one it doesn't offer).
+    pub fn detail_of(&self, approval: &Approval) -> &str {
+        self.choice(approval).map_or("", Choice::detail)
     }
 }
 
@@ -252,18 +235,11 @@ mod tests {
 
     #[test]
     fn a_new_conversation_shows_each_mode_as_the_box_offers_it_here() {
-        let here: Here = serde_json::from_str(r#"{"fullAccess":false,"default":"auto","auto":{"engine":{},"agents":{}},"options":{"engine":[{"approval":"askFirst"},{"approval":"acceptEdits"},{"approval":"auto","held":{"reason":"sandbox","why":"Auto isn't available in this version."}},{"approval":"fullAccess","unavailable":{"reason":"fullAccessOff","why":"Confirm it once on this computer first."}}],"agents":[]}}"#).unwrap();
+        let here: Here = serde_json::from_str(r#"{"fullAccess":false,"default":"auto","auto":{"engine":{},"agents":{}},"options":{"engine":[{"approval":"askFirst","title":"Ask First","detail":"Asks."},{"approval":"acceptEdits","title":"Accept Edits","detail":"Edits."},{"approval":"auto","title":"Auto","detail":"Auto.","held":{"reason":"sandbox","why":"Auto isn't available in this version."}},{"approval":"fullAccess","title":"Full Access","detail":"Never asks.","unavailable":{"reason":"fullAccessOff","why":"Confirm it once on this computer first."}}],"agents":[]}}"#).unwrap();
         let shown = here.shown(Approval::Auto);
         assert_eq!(shown.effective, Approval::AskFirst, "Auto asks first while the box holds it");
         assert_eq!(shown.choice(&Approval::FullAccess).and_then(|choice| choice.unavailable.as_ref()).map(|why| why.reason.as_str()), Some("fullAccessOff"));
         assert_eq!(here.shown(Approval::AskFirst).effective, Approval::AskFirst);
-    }
-
-    #[test]
-    fn legacy_mode_fallbacks_do_not_describe_a_command_sandbox() {
-        for mode in Approval::ALL {
-            assert!(!mode.detail().to_lowercase().contains("sandbox"));
-        }
     }
 
     #[test]

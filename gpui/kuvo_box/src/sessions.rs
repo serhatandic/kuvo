@@ -256,8 +256,8 @@ impl Facts {
         self.is_at_work() || self.asked.is_some()
     }
     /// Whether its row shows it at work, by its box's one rule (`atWork`): never only for a command
-    /// it left running. (COMPAT (2026-12-06): a row from a box before `atWork` goes by `running`.
-    /// Goes once every box says `atWork`.)
+    /// it left running. (COMPAT(2027-03-11): a row from a box before `atWork` goes by `running`,
+    /// as the app's stand-in's rows do. Goes once every box and the stand-in say `atWork`.)
     pub fn is_at_work(&self) -> bool {
         self.at_work.unwrap_or_else(|| self.is_running())
     }

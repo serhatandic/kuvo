@@ -187,8 +187,7 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
         let selector = format!("notice-mark-{id}");
         div().debug_selector(move || selector).flex().flex_none().items_center().justify_center().child(mark)
     });
-    // The box's words for its button and progress, where it says them (#5619). COMPAT: a box
-    // before #5619 doesn't say them: this app's words (Open, Update, Try Again, Updating…, Updated,
+    // The box's words for its button and progress, where it says them (#5619). COMPAT(2027-03-11): a box before #5619 (as the app's stand-in plays it) doesn't say them: this app's words (Open, Update, Try Again, Updating…, Updated,
     // Up to date). Goes once every box says `bell`.
     let words = notice.words.as_ref();
     let button = |fallback: &'static str| words.and_then(|words| words.button.as_ref()).map_or_else(|| fallback.to_owned(), |(title, _)| title.clone());

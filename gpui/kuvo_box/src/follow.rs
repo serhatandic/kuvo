@@ -399,8 +399,9 @@ fn follow_sessions(client: BoxClient, timing: Timing, latest: &Latest<ListUpdate
     // (Where the box can say only what changed, only that comes: not every session again.)
     let route_for = |merged, changes| match (merged, changes) {
         (true, true) => sessions::MERGED_SESSIONS_CHANGES_ROUTE.into(),
-        // COMPAT: a box before #5346 says the whole merged list on every line. Goes once every box
-        // says `line.merged-sessions.changes`.
+        // COMPAT(2027-03-11): a box before #5346 says the whole merged list on every line, as the
+        // app's stand-in plays it. Goes once every box and the stand-in say
+        // `line.merged-sessions.changes`.
         (true, false) => sessions::MERGED_SESSIONS_ROUTE.into(),
         (false, _) => sessions::events_route(None),
     };

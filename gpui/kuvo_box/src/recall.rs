@@ -51,8 +51,9 @@ pub fn of_message(user: &UserMessage) -> Option<Recalled> {
                     (Some(Some(uri)), _, _) => uri.clone(),
                     (Some(None), Some(n), _) => user.files.get(n).and_then(uri_of).unwrap_or_default(),
                     (Some(None), None, _) => String::new(),
-                    // COMPAT: a box before #5597 says no address: one in the message by its place
-                    // there, one on its box's disk by its path. Goes with that box.
+                    // COMPAT(2027-03-11): a box before #5597 says no address: one in the message by its
+                    // place there, one on its box's disk by its path. Goes with that box, as the
+                    // app's stand-in plays it.
                     (None, Some(n), _) => user.files.get(n).and_then(uri_of)?,
                     (None, None, Some(path)) => file_uri(path),
                     (None, None, None) => return None,
@@ -60,7 +61,7 @@ pub fn of_message(user: &UserMessage) -> Option<Recalled> {
                 Some(File { uri, name: Some(each.name.clone()) })
             })
             .collect(),
-        // COMPAT: a box before #5557 doesn't say a message's files: they're read as the
+        // COMPAT(2027-03-11): a box before #5557 doesn't say a message's files: they're read as the
         // conversation draws them (`attachments::of_message`). Goes with that reading.
         None => crate::attachments::of_message(user)
             .carried

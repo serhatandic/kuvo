@@ -331,8 +331,8 @@ fn preview_of(face: &Face, cx: &App) -> AnyElement {
         return div().debug_selector(move || format!("tile-picture-{at}")).size_full().child(kuvo_ui::picture(picture.clone(), cx).size_full().object_fit(ObjectFit::Cover)).into_any_element();
     }
     let kind = said.map(|tile| tile.kind);
-    // COMPAT: a box before `file.preview` (or one still making it) gives no picture: a picture on
-    // this computer is drawn from its file, as before #5269. Goes once every box says `file.preview`.
+    // (A box still making it, or not heard from yet, gives no picture: a picture on this computer
+    // is drawn from its file.)
     if let Some(path) = local.as_ref().filter(|_| picture_kind && said.is_none_or(|tile| tile.preview.picture.is_none())) {
         return div()
             .debug_selector(move || format!("tile-picture-{at}"))

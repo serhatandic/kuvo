@@ -2080,10 +2080,11 @@ impl Composer {
             }));
             return;
         }
-        // COMPAT: a box before `typed.delivery` has no receipt events. Its receipt is read now, and
-        // again each time that box is heard from (its line's hello or heartbeat), never on a timer
-        // of the app's own: the box delivers it meanwhile. (Tests and shots, which follow nothing,
-        // read it here too.) The branch for older boxes goes once every box says `typed.delivery`.
+        // COMPAT(2027-03-11): a box before `typed.delivery` has no receipt events. Its receipt is
+        // read now, and again each time that box is heard from (its line's hello or heartbeat),
+        // never on a timer of the app's own. (Tests and shots, which follow nothing, read it here
+        // too.) Kept while the app's stand-in plays that box by default and most send tests go
+        // through it; goes with the send path once they run on `typed.delivery`.
         let client = self.delivery_box.as_ref().map_or(&self.client, |delivery| &delivery.client).clone();
         let place = self.delivery_place();
         self.tasks.push(cx.spawn(async move |this, cx| {
@@ -2958,8 +2959,7 @@ impl Composer {
     }
 
     /// What the picker offers here, worked out once for what the box last said.
-    /// COMPAT: local side filtering is only for boxes before conversation-scoped offerings;
-    /// remove it when those boxes are no longer supported.
+    /// (A list not read for its conversation, unscoped, has both sides': its side's are kept.)
     fn catalog(&mut self) -> Arc<Catalog> {
         if let Some(catalog) = &self.catalog {
             return catalog.clone();
@@ -3771,7 +3771,7 @@ impl Composer {
                 cx.new(|cx| {
                     let mut menu = Menu::new(cx).width(px(320.));
                     let Some(shown) = shown else { return menu };
-                    let modes: Vec<Approval> = if shown.options.is_empty() { Approval::ALL.to_vec() } else { shown.options.iter().map(|choice| choice.approval.clone()).collect() };
+                    let modes: Vec<Approval> = shown.options.iter().map(|choice| choice.approval.clone()).collect();
                     for approval in modes {
                         let refused = shown.choice(&approval).and_then(|choice| choice.unavailable.as_ref()).filter(|why| why.reason != "fullAccessOff").map(|why| why.why.clone());
                         let detail = refused.clone().unwrap_or_else(|| shown.detail_of(&approval).to_owned());

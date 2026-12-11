@@ -1020,7 +1020,7 @@ impl ConversationView {
     fn for_next_step(&self, item: &Item) -> bool {
         match item.shown_in.as_deref() {
             Some(shown) => shown == "conversation",
-            // COMPAT: a box before #5616 doesn't say where a waiting message is drawn; left to
+            // COMPAT(2027-03-11): a box before #5616 (as the app's stand-in plays it) doesn't say where a waiting message is drawn; left to
             // move (#5637): one of yours on its way that no box lists yet.
             None if self.edits_in_place() => !item.is_queued() && !item.held,
             None => item.is_for_next_step(),
@@ -1162,7 +1162,7 @@ impl ConversationView {
                         files.extend(left.into_iter().map(|picture| Carried::new(picture.name.clone().unwrap_or_else(|| "Picture".into()), How::Picture(picture.id.clone()))));
                         files
                     }
-                    // COMPAT: a box before #5557 says only their names. Goes once every box says
+                    // COMPAT(2027-03-11): a box before #5557 (as the app's stand-in plays it) says only their names. Goes once every box says
                     // `attachments`.
                     None => pictures
                         .iter()
@@ -2433,7 +2433,7 @@ impl ConversationView {
         // What's said over the queue now, as its box says it for whether the conversation runs.
         let bar = match &self.queue.bar {
             Some(bar) => bar.now(running).clone(),
-            // COMPAT: a box before #5616 doesn't word a paused queue: held after Stop, it says so
+            // COMPAT(2027-03-11): a box before #5616 (as the app's stand-in plays it) doesn't word a paused queue: held after Stop, it says so
             // and offers Resume while nothing runs. Goes once every box says `bar`.
             None if self.queue.paused && !running => kuvo_box::queue::Offered {
                 line: self.queue.line.is_none().then(|| "Queue paused".to_owned()),
@@ -2663,7 +2663,7 @@ impl ConversationView {
     }
 }
 
-/// What's offered on a waiting message where its box doesn't say: COMPAT: a box before #5616;
+/// What's offered on a waiting message where its box doesn't say: COMPAT(2027-03-11): a box before #5616 (as the app's stand-in plays it);
 /// left to move (#5637): a message of yours on its way that no box lists yet. Steer while the run
 /// goes on (Send with none); one already for the agent's next step says so, with Send Now; one
 /// held on the box goes as Send Now sends it.

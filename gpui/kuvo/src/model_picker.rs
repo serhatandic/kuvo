@@ -523,8 +523,8 @@ pub struct ModelPicker {
     on_pick: OnPick,
     reasoning: Option<Reasoning>,
     on_starred: Option<OnStarred>,
-    /// The side its conversation runs on, where its box doesn't say which models it can use
-    /// (`scoped`): only that side's are listed. (COMPAT: boxes before conversation-scoped offerings.)
+    /// The side its conversation runs on, where its box's list isn't for it (`scoped`: one read
+    /// for no conversation lists both sides): only that side's are listed.
     side: Option<Side>,
     /// Standard | Fast shows, where the current model has a speed.
     speed: bool,
@@ -843,8 +843,7 @@ impl ModelPicker {
     }
 
     /// Its conversation found on another side than the one it opened for: that side's models, and
-    /// what's said under them, while it's open. (COMPAT: only a box before conversation-scoped
-    /// offerings lists another side's models.)
+    /// what's said under them, while it's open (a list not read for it has both sides').
     pub fn set_side(&mut self, side: Option<Side>, catalog: Catalog, current: Option<ModelRef>, note: Option<SharedString>, cx: &mut Context<Self>) {
         self.side = side;
         self.note = note;
@@ -1741,7 +1740,7 @@ impl ModelPicker {
         let shown = self.permissions.as_ref()?.shown.clone();
         let theme = cx.theme().clone();
         let c = theme.colors.clone();
-        let modes: Vec<Approval> = if shown.options.is_empty() { Approval::ALL.to_vec() } else { shown.options.iter().map(|choice| choice.approval.clone()).collect() };
+        let modes: Vec<Approval> = shown.options.iter().map(|choice| choice.approval.clone()).collect();
         let held = shown.holding().map(|why| why.why.clone());
         Some(
             div()

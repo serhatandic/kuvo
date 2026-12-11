@@ -200,7 +200,8 @@ pub struct SettingsView {
     pages: HashMap<String, Reading<Page>>,
     /// Its box answers each tab whole (`settings.tabs`): a tab is drawn only once it's read whole,
     /// from that answer alone. An older box's sections are read one by one.
-    // COMPAT (2026-12-11): boxes before settings.tabs; keep the per-section reads until they're gone.
+    // COMPAT(2027-03-11): boxes before settings.tabs, as the app's stand-in plays them by default: keep
+    // the per-section reads until it answers whole tabs.
     whole_tabs: bool,
     /// The tabs read whole from the computer shown, by id: each shown as it was read, never half.
     tabs_read: std::collections::HashSet<String>,

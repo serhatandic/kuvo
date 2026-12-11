@@ -16,7 +16,7 @@ use gpui::{
 use kuvo_box::areas::Look;
 use kuvo_box::artifacts::{Artifact, Outputs, Version};
 use kuvo_box::background::{Activity, ActivitySession, Background};
-use kuvo_box::bots::{Work, WorkSession, WorkState};
+use kuvo_box::bots::{WorkSession, WorkState};
 use kuvo_box::follow::Followed;
 use kuvo_box::session_context::{ContextSize, SessionContext, Summarize, short_tokens};
 use kuvo_box::{BoxClient, Follow, Where};
@@ -51,10 +51,6 @@ pub struct WorkBars {
     bot: Option<String>,
     /// Activity's one feed, as its box last said it (#5196): drawn as sent.
     background: Background,
-    /// COMPAT (2026-12-06): a box before Activity's one feed (no `finished`) lists a bot's
-    /// sessions only on `kuvo/work?bot=`, read once each time the feed says something. Goes once
-    /// every box sends `finished` (#5196).
-    older_work: Option<Work>,
     stopping_all: bool,
     /// What its box said of it at least once (or couldn't): the popover draws once it has.
     background_heard: bool,
@@ -81,7 +77,6 @@ pub struct WorkBars {
     failure: Option<String>,
     /// The latest read of each, so an older one coming back late is left.
     background_reads: u64,
-    older_work_reads: u64,
     opener: Option<Opener>,
     group_opener: Option<GroupOpener>,
     panel: Option<PanelOpener>,
@@ -137,7 +132,6 @@ impl WorkBars {
             live,
             bot: None,
             background: Background::default(),
-            older_work: None,
             stopping_all: false,
             background_heard: false,
             background_failed: false,
@@ -154,7 +148,6 @@ impl WorkBars {
             stopping: HashSet::new(),
             failure: None,
             background_reads: 0,
-            older_work_reads: 0,
             opener: None,
             group_opener: None,
             panel: None,
@@ -275,10 +268,7 @@ impl WorkBars {
             return;
         }
         self.bot = bot;
-        self.older_work = None;
-        self.older_work_reads += 1;
         self.rebuild_sessions();
-        self.read_older_work(cx);
         cx.notify();
     }
 
@@ -307,31 +297,6 @@ impl WorkBars {
         });
     }
 
-    /// COMPAT (2026-12-06): a box before Activity's one feed doesn't send a bot's sessions that
-    /// ended (`finished`): its bot's work is read once, as its feed says something. Goes once every
-    /// box sends `finished` (#5196).
-    fn read_older_work(&mut self, cx: &mut Context<Self>) {
-        let Some(bot) = self.bot.clone().filter(|_| self.background_heard && self.background.finished.is_none()) else { return };
-        self.older_work_reads += 1;
-        let read = self.older_work_reads;
-        let client = self.client.clone();
-        let then = move |this: &mut WorkBars, work: kuvo_box::Result<Work>, cx: &mut Context<Self>| {
-            if this.older_work_reads == read
-                && let Ok(work) = work
-            {
-                this.older_work = Some(work);
-                this.rebuild_sessions();
-                cx.notify();
-            }
-        };
-        if self.live {
-            self.spawn(cx, move || client.bot_work(&bot), then);
-        } else {
-            let work = client.bot_work(&bot);
-            then(self, work, cx);
-        }
-    }
-
     fn take_background_update(&mut self, update: Followed<Background>, cx: &mut Context<Self>) {
         match update {
             Followed::Now(background) => self.take_background(background, cx),
@@ -353,7 +318,6 @@ impl WorkBars {
             self.background = background;
             self.rebuild_sessions();
         }
-        self.read_older_work(cx);
         cx.notify();
     }
 
@@ -413,12 +377,7 @@ impl WorkBars {
         if self.background_failed {
             return false;
         }
-        // COMPAT (2026-12-06): a box before `atWork`: what it left running, or what Activity
-        // counts at work under it. Goes once every box says `atWork`.
-        self.background.at_work.unwrap_or_else(|| {
-            !self.background.commands.is_empty()
-                || self.activity().map_or_else(|| self.background.subagents.iter().any(|row| !row.asking), |activity| activity.working > 0)
-        })
+        self.background.at_work
     }
 
     /// Its rows, as its feed lists them: the sessions at work (not its subagents: they're counted
@@ -426,16 +385,7 @@ impl WorkBars {
     fn rebuild_sessions(&mut self) {
         let active: Vec<SessionRow> = self.activity().into_iter().flat_map(|activity| &activity.sessions)
             .filter(|row| !row.subagent).map(SessionRow::from_activity).collect();
-        let recent: Vec<SessionRow> = match &self.background.finished {
-            Some(finished) => finished.iter().map(SessionRow::from_work).collect(),
-            // COMPAT (2026-12-06): a box before `finished`: its bot's sessions that ended, of those
-            // `kuvo/work?bot=` lists, not at work here. Goes once every box sends `finished`.
-            None => self.older_work.iter().flat_map(|work| &work.sessions)
-                .filter(|row| row.session != self.session
-                    && matches!(row.state, WorkState::Finished | WorkState::Failed | WorkState::Stopped)
-                    && !self.activity().is_some_and(|activity| activity.sessions.iter().any(|at| at.session == row.session)))
-                .map(SessionRow::from_work).collect(),
-        };
+        let recent: Vec<SessionRow> = self.background.finished.iter().map(SessionRow::from_work).collect();
         self.active_rows = active.into();
         self.recent_rows = recent.into();
     }
@@ -570,7 +520,6 @@ impl WorkBars {
     fn after_stop(&mut self, cx: &mut Context<Self>) {
         if self.live {
             self.read_background(cx);
-            self.read_older_work(cx);
         } else {
             #[cfg(feature = "stand-in")]
             self.read_at_once(cx);
@@ -3396,33 +3345,6 @@ mod tests {
                 assert!(!bars.is_running());
                 bars.take_background(background, cx);
                 assert!(Rc::ptr_eq(&first, &bars.active_rows));
-            });
-        });
-    }
-
-    /// A newer app with a box from before Activity's one feed: the dot as Activity counted it, and a
-    /// bot's sessions that ended from its work, read once as its feed says something.
-    #[gpui::test]
-    fn a_box_before_the_one_feed_keeps_its_rows_and_dot(cx: &mut gpui::TestAppContext) {
-        let stand_in = StandIn::at(Replies::Never, 1000.);
-        stand_in.before_one_activity_feed();
-        stand_in.set_bot_work("bot_mira", vec![
-            json!({ "session": "ses_signup", "title": "Sign-up", "folder": "/w", "startedBy": "bot_mira", "depth": 1, "state": "working", "started": 1, "tokens": 0 }),
-            json!({ "session": "ses_dark", "title": "Dark mode", "folder": "/w", "startedBy": "bot_mira", "depth": 1, "state": "finished", "started": 1, "tokens": 0 }),
-        ]);
-        stand_in.set_background("ses_mira", json!({ "commands": [], "subagents": [], "activity": { "working": 1, "asking": 0, "sessions": [
-            { "session": "ses_signup", "title": "Sign-up", "state": "working" }
-        ] } }), &[]);
-        cx.update(|cx| {
-            let client = BoxClient::new(stand_in);
-            let bars = cx.new(|cx| WorkBars::new(client.clone(), client, "ses_mira".into(), false, cx));
-            bars.update(cx, |bars, cx| {
-                bars.read_at_once(cx);
-                bars.set_bot(Some("bot_mira".into()), cx);
-                assert_eq!(bars.background.at_work, None);
-                assert!(bars.is_running(), "as Activity counted it");
-                assert_eq!(bars.active_rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["ses_signup"]);
-                assert_eq!(bars.recent_rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["ses_dark"]);
             });
         });
     }

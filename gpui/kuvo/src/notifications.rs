@@ -477,7 +477,7 @@ impl Notifier {
         if self.said.is_some() {
             return self.list_said(cx);
         }
-        // COMPAT: a box before #5619 sends the bell's notices, not its rows: this app picks them
+        // COMPAT(2027-03-11): a box before #5619 (as the app's stand-in plays it) sends the bell's notices, not its rows: this app picks them
         // out, words them and counts them. Goes once every box says `bell`.
         let Some(kept) = &self.kept else { return };
         let settings = yours::now(cx).notifications;

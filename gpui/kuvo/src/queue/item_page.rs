@@ -134,7 +134,7 @@ impl QueueView {
                 })
                 .collect();
         }
-        // COMPAT: a box before #5622 sends an item's events, not their words: this app words them
+        // COMPAT(2027-03-11): a box before #5622 (as the app's stand-in plays it) sends an item's events, not their words: this app words them
         // and puts its comments among them. Goes once every box says `activity`.
         let mut entries = Vec::new();
         if whole.item.created.at > 0. {
@@ -732,7 +732,7 @@ impl QueueView {
         // The box's main button (Mark Done), as it says it (#5622); the rest are in the menu.
         let said = self.whole().filter(|whole| whole.activity.is_some()).map(|whole| whole.finish.clone().map(|finish| (finish.status, finish.title)));
         let finish = said.unwrap_or_else(|| {
-            // COMPAT: a box before #5622 doesn't say it: the first closed status, as this app
+            // COMPAT(2027-03-11): a box before #5622 (as the app's stand-in plays it) doesn't say it: the first closed status, as this app
             // words it. Goes once every box says `finish`.
             let mut closing = if item.can.close { self.closing("") } else { Vec::new() };
             (!closing.is_empty()).then(|| closing.remove(0)).filter(|(id, _)| *id != item.status).map(|(id, name)| (id, format!("Mark {name}")))

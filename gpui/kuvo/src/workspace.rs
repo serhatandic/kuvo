@@ -1124,7 +1124,8 @@ impl Workspace {
     }
 
     /// Asks the initial box for migration from older desktop releases, once.
-    // COMPAT: keep until desktop installs predating the device welcomed flag are unsupported.
+    // COMPAT(2027-03-11): the user's betas from before the device's welcomed flag: asked once so an
+    // update from one doesn't welcome them again. Goes once none is updated from.
     fn ask_welcomed(&mut self, cx: &mut Context<Self>) {
         if self.onboarding_suppressed || crate::yours::now(cx).welcomed {
             self.welcome = Welcome::Had;
@@ -3640,7 +3641,7 @@ impl Workspace {
         if self.queue_seen(cx) {
             return;
         }
-        // COMPAT: a box before #5622 doesn't keep the rail's count: this app keeps when the Work
+        // COMPAT(2027-03-11): a box before #5622 (as the app's stand-in plays it) doesn't keep the rail's count: this app keeps when the Work
         // Queue was opened, and counts. Goes once every box says `work-queue.badge`.
         let at = crate::yours::queue_watermark(&self.queue_badge_items, self.queue_badge_needs_you.as_deref());
         crate::yours::change(crate::yours::Change::QueueOpened(self.queue_computer(), at, self.queue_needs_you_count()), cx);

@@ -1007,7 +1007,7 @@ impl QueueView {
         if rows.is_empty() && let Some(words) = &said.empty {
             rows.push(Row::Empty(words.clone()));
         }
-        // COMPAT: a box before #5622 doesn't say it: this app words it. Goes once every box says
+        // COMPAT(2027-03-11): a box before #5622 (as the app's stand-in plays it) doesn't say it: this app words it. Goes once every box says
         // `empty`.
         if rows.is_empty() {
             // (Anything in it at all, by the box's counts of every status here.)

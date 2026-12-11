@@ -40,7 +40,7 @@ pub struct BoxInfo {
     #[serde(default)]
     pub stopped: Option<bool>,
     /// This computer as its own app's first run names it, and the words of its row while its Kuvo
-    /// starts or if it couldn't (#5629); none from an older box.
+    /// starts or if it couldn't (#5629).
     #[serde(default, rename = "thisComputer")]
     pub this_computer: Option<ThisComputer>,
 }
@@ -66,9 +66,6 @@ impl BoxInfo {
     pub fn this_words(&self) -> &str {
         match &self.this_computer {
             Some(this) => &this.called,
-            // COMPAT: a box before #5629 says no `thisComputer`: a Mac's is "this Mac", any other's
-            // "this computer". Goes once every box says it.
-            None if self.is_mac() => "this Mac",
             None => "this computer",
         }
     }
@@ -94,15 +91,12 @@ mod tests {
         serde_json::from_value(said).unwrap()
     }
 
-    /// This computer is called as its box words it ("This PC"), and as before by a box that
-    /// doesn't word it yet (#5081).
+    /// This computer is called as its box words it ("This PC"); "this computer" where it's unsaid.
     #[test]
     fn this_computer_is_called_as_its_box_says() {
         let pc = info(serde_json::json!({"kind": "machine", "name": "DESKTOP-1", "thisComputer": {"called": "this PC", "starting": "Setting up this PC…", "failed": "Couldn’t start"}}));
         assert_eq!((pc.this_title().as_str(), pc.this_words()), ("This PC", "this PC"));
-        let older_mac = info(serde_json::json!({"kind": "mac", "name": "Studio"}));
-        assert_eq!(older_mac.this_title(), "This Mac");
-        let older_machine = info(serde_json::json!({"kind": "machine", "name": "lab"}));
-        assert_eq!(older_machine.this_title(), "This computer");
+        let unsaid = info(serde_json::json!({"kind": "mac", "name": "Studio"}));
+        assert_eq!(unsaid.this_title(), "This computer");
     }
 }

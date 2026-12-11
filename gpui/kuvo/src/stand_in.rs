@@ -149,8 +149,6 @@ struct State {
     /// It's from before it took the release its app carries the moment its work ended, saying how
     /// that stands itself (no `computers.update.here`): the app brings it up with its installer.
     before_update_here: bool,
-    /// It's from before attachments' previews (no `file.preview`): it names and previews nothing.
-    before_previews: bool,
     /// The release its Help's What's New is for, where a test or shot names one (else 0.8.0).
     news_version: Option<String>,
     /// Conversations its list knows as the coding agents' (`place: agents`), not its engine's.
@@ -1039,11 +1037,6 @@ impl StandIn {
     /// Try Again for a computer is refused with `words`, as a box whose release moved on says.
     pub fn retry_refused(&self, words: &str) {
         self.state().areas.retry_refused = Some(words.to_owned());
-    }
-
-    /// It's from before attachments' previews (no `file.preview`).
-    pub fn from_before_previews(&self) {
-        self.state().before_previews = true;
     }
 
     /// It's from before it took the release its app carries itself (no `computers.update.here`).
@@ -2067,17 +2060,6 @@ impl StandIn {
             state.work_bars.printed.insert((*id).to_owned(), (*text).to_owned());
         }
         state.work_bars.background.insert(session.to_owned(), background);
-        state.background_changed();
-    }
-
-    /// It answers as a box from before Activity's one feed (#5196, #5606): a conversation's
-    /// `kuvo/work/background/<session>` says no `atWork` and no `finished`, and a bot's sessions are
-    /// only on `kuvo/work?bot=`.
-    /// COMPAT (2026-12-06): plays the box the app's fallbacks are for. Goes with them, once every box
-    /// sends `atWork` and `finished`.
-    pub fn before_one_activity_feed(&self) {
-        let mut state = self.state();
-        state.work_bars.before_one_feed = true;
         state.background_changed();
     }
 
@@ -4031,7 +4013,7 @@ impl StandIn {
                 features.extend(state.queue.features());
                 if state.output_kind_filter { features.push("outputs.kind"); }
                 if !state.before_update_here { features.push("computers.update.here"); }
-                if !state.before_previews { features.push(kuvo_box::attachments::PREVIEW_FEATURE); }
+                features.push(kuvo_box::attachments::PREVIEW_FEATURE);
                 if state.areas.fleet.is_some() { features.push(crate::fleet::FEATURE); }
                 if state.areas.cloud.is_some() { features.push(kuvo_box::plans::FEATURE); }
                 if state.areas.backup.is_some() { features.extend([kuvo_box::backups::BACKUP_STATUS, "box.backups"]); }

@@ -511,7 +511,8 @@ impl AskCard {
                     None => {}
                 }
             }
-            // COMPAT: a box before #5617 doesn't mark its keys. Goes once every box says `keys`.
+            // COMPAT(2027-03-11): a box before #5617 doesn't mark its keys. Goes once every box says `keys`
+            // and the app's stand-in plays that box no longer.
             // Return: a permission's Allow Once. Never what the box asks itself (an item from the
             // vault), as the Mac's cards had no default: only its number, or a click, answers it.
             (Some(Ask::Permission(_)), "enter") => self.choose(0, window, cx),
@@ -544,7 +545,7 @@ impl AskCard {
         let count = self.place.count();
         let index = self.place.index().unwrap_or(0);
         // Where it is among the asks, as its box says it ("2 of 3"). Its own count where the box
-        // doesn't say (COMPAT: a box before #5617), and while this card holds another list than
+        // doesn't say (COMPAT(2027-03-11): a box before #5617, as the app's stand-in plays it), and while this card holds another list than
         // the box's (one answered from here, until the box says again, or one it can't draw left
         // out), where the box's words would count another list.
         let pager = match self.shown().and_then(Ask::of) {
@@ -721,7 +722,8 @@ impl AskCard {
         // Where it is among its questions, in its box's words ("Question 2 of 3").
         let of = match &asked.of {
             Some(of) => Some(of.clone()),
-            // COMPAT: a box before #5617 doesn't say it. Goes once every box says `of`.
+            // COMPAT(2027-03-11): a box before #5617 doesn't say it, as the app's stand-in plays it. Goes
+            // once every box says `of` and the stand-in does.
             None => (question.questions.len() > 1).then(|| format!("Question {} of {}", self.question + 1, question.questions.len())),
         };
         if let Some(of) = of {
