@@ -127,6 +127,10 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl Envelope {
+    pub fn can_edit(&self, link: &Link) -> bool {
+        !self.replay_only && self.submitter.current(link)
+    }
+
     pub fn read(value: &Value, sender: &str) -> Result<Self, Error> {
         if value
             .get("formatVersion")
@@ -405,6 +409,9 @@ fn checked_usage(key: &str, value: &Value) -> Option<Value> {
     }
     if key == crate::activity_card::UNIT {
         return crate::activity_card::checked(value);
+    }
+    if key == crate::ring_pins::UNIT {
+        return crate::ring_pins::checked(value);
     }
     const LISTS: [&str; 6] = [
         "placed",
@@ -751,7 +758,7 @@ pub(crate) fn apply(
             ),
         ));
     }
-    if envelope.replay_only || !envelope.submitter.current(link) {
+    if !envelope.can_edit(link) {
         return Ok((
             None,
             interrupted(
@@ -793,13 +800,16 @@ pub(crate) fn apply(
                 .ok_or(Error::Invalid("editable setup preference or value"))?;
             let original = field(base, key);
             let accepted = field(&current, key);
+            let changed_since = || history.versions[index + 1..]
+                .iter()
+                .any(|version| field(&version.fields, key) != original);
+            if kind == SharedKind::SetupUsageDisplay && key == crate::ring_pins::UNIT && changed_since() {
+                return Ok((None, decision(&edit.operation, "refresh", &revision, &[])));
+            }
             if &wanted == original || &wanted == accepted {
                 continue;
             }
-            if history.versions[index + 1..]
-                .iter()
-                .any(|version| field(&version.fields, key) != original)
-            {
+            if changed_since() {
                 let id = fingerprint(&json!([edit.operation, key]));
                 history.choices.push(Choice {
                     id: id.clone(),

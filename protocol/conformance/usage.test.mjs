@@ -2514,7 +2514,7 @@ test('Insights groups bot chats, overseen starts and nested subagents without ex
   const bySession=await read('&session=ses_task');assert.equal(bySession.totals.tokens,3*652);assert.deepEqual(bySession.lists.find(l=>l.key==='sessions').rows.map(r=>r.id).sort(),['ses_task','ses_task_sub','ses_task_sub_sub']);
 });
 
-test('accepted pace and the emptiest of three named accounts determine cards and rail, even after restart',async t=>{
+test('accepted pace and available accounts determine cards and rail, even after restart',async t=>{
   const crypto=await import('node:crypto');
   const codex=await scriptedCodex();t.after(()=>codex.close());
   const latest=Math.floor(Date.now()/300000)*300000,start=latest-30*60000,reset=start+3*3600000;
@@ -2540,14 +2540,14 @@ test('accepted pace and the emptiest of three named accounts determine cards and
     assert.deepEqual(fast.card.lines[0].words,[{text:'40% left'},{text:' · ',tone:'faint'},{text:'runs out ~',at:latest+40*60000,as:'time',tone:'warning',strong:true},{text:', resets ',at:reset,as:'time',tone:'muted'}]);
     assert.equal(slow.card.tone,'calm');assert.equal(slow.card.lines[0].words.at(-1).text,'lasts until reset');
     assert.equal(empty.card.dot,'danger');assert.deepEqual(empty.card.lines[0].words,[{text:'Back at ',at:reset,as:'time',tone:'danger',strong:true}]);
-    const rail=data.rail.find(r=>r.key==='codex');assert.equal(rail.count,3);assert.equal(rail.ring,empty.id);assert.equal(rail.selected,empty.id);assert.equal(rail.summary,'1 of 3 fine');assert.equal(rail.dot,'danger');assert.deepEqual(rail.rows,[empty.id,fast.id,slow.id]);
+    const rail=data.rail.find(r=>r.key==='codex');assert.equal(rail.count,3);assert.equal(rail.ring,fast.id);assert.deepEqual(rail.meter,{window:"primary",left:0.4,tone:"warning",freshUntil:latest+30*60000});assert.equal(rail.selected,empty.id);assert.equal(rail.summary,'1 of 3 fine');assert.equal(rail.dot,'danger');assert.deepEqual(rail.rows,[empty.id,fast.id,slow.id]);
     const meter=fast.usage.meters[0];assert.equal(meter.title,'5-hour');assert.equal(meter.readAt,latest);assert.equal(meter.share,0.6);assert.equal(meter.value,'60%');assert.equal(meter.resetsAt,reset);assert.ok(meter.freshForMs>0);
     return {cards:[fast.card,slow.card,empty.card],rail};
   };
   const before=await sample();await codex.stop();listener=await codex.start();assert.deepEqual(await sample(),before);assert.equal(codex.sent('initialize').length,0);
   // The legacy cache cannot establish whether a Turn reading came from a
   // shared Codex log or from its authenticated app-server. An actual turn
-  // gives that account the selected card, separately from the emptiest ring.
+  // gives that account the selected card. The ring still follows the tightest available account.
   const session='ses_usage_verified_pace';
   codex.seed(session);
   const message='Use the fast account';
@@ -2556,7 +2556,7 @@ test('accepted pace and the emptiest of three named accounts determine cards and
   const selected=async()=>{
     const data=(await request(listener,'GET','kuvo/agents/api/kuvo/limits')).json.data;
     const fast=data.rows.find(r=>r.provider==='codex-cli'),rail=data.rail.find(r=>r.key==='codex');
-    return fast?.rings.short?.used===.61&&rail?.selected===fast.id&&rail.ring!==fast.id;
+    return fast?.rings.short?.used===.61&&rail?.selected===fast.id&&rail.ring===fast.id;
   };
   await until(selected,'The authenticated turn did not select its own account');
   await codex.stop();listener=await codex.start();
