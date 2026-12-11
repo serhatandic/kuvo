@@ -266,6 +266,10 @@ pub fn page(read: &Read) -> Value {
             row["value"] = json!(if read.measuring { "Measuring…" } else { "Size not known" });
         }
         if let Some(opens) = &folder.opens {
+            // (An action's row says a size not yet known beside its button.)
+            if folder.bytes.is_none() {
+                row["aside"] = row["value"].clone();
+            }
             row["kind"] = json!("actions");
             row["actions"] = json!([{"id":"show","title":"Show in Finder","opens":opens}]);
         }
@@ -431,6 +435,9 @@ mod tests {
         assert_eq!(row(&page, "worktrees-safe")["aside"], "Measuring…");
         assert!(!row(&page, "worktrees-safe")["line"].as_str().unwrap().contains('('), "no size for the others");
         assert_eq!(row(&page, "archived-sessions")["aside"], "Measuring…");
+        let mut shown = read(false);
+        shown.home.opens = Some("file:///Users/sam/.kuvo-code".into());
+        assert_eq!(row(&super::page(&shown), "home-folder")["aside"], "Measuring…");
         assert!(!row(&page, "worktrees-safe")["actions"][0]["confirm"]["body"].as_str().unwrap().contains("0 bytes"));
     }
 
