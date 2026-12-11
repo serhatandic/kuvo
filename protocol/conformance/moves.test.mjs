@@ -314,6 +314,7 @@ test("a held move fences agent prompt and queue writes after a restart", { timeo
     const reply = await request(restarted, "POST", route, body, agentHeaders);
     assert.equal(reply.status, 409, `${route}: ${reply.text}`);
     assert.equal(reply.json.message, moving, route);
+    assert.equal(reply.json.reason, "held", route);
   }
   assert.deepEqual(codex.sent("turn/start"), []);
   fs.unlinkSync(pathToJournal);

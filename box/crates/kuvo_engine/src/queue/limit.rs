@@ -3,6 +3,7 @@ use std::{io, path::Path, time::Duration};
 
 use futures_util::StreamExt;
 use jiff::Timestamp;
+use kuvo_server::Refusal;
 use kuvo_store::time_labels::display_zone;
 pub use kuvo_store::time_labels::{reset_time, resets_in};
 use regex::Regex;
@@ -409,22 +410,31 @@ pub(crate) async fn admit(engine: &Engine, target: super::Target<'_>, session: &
 impl Engine {
     /// Released clients can send directly to a coding agent; they still respect a plan cap.
     /// Returns true only after the message has been durably held by the box.
-    pub async fn keep_agent_prompt_at_cap(&self, session: &str, prompt: crate::AgentLinePrompt) -> io::Result<bool> {
+    pub async fn keep_agent_prompt_at_cap(
+        &self,
+        session: &str,
+        prompt: crate::AgentLinePrompt,
+    ) -> Result<bool, Refusal> {
         let _turn = self.turn(session).await;
-        let _admitted = crate::session_move::admit(self, session, None).await.map_err(|_| io::Error::other("Conversation is moving"))?;
+        let _admitted = crate::session_move::admit(self, session, None).await?;
         let Some(source) = self.agent_source() else { return Ok(false); };
         let target = super::Target(source.as_ref());
-        let force = admit(self, target, session).await?;
+        let force = admit(self, target, session).await.map_err(super::target::refusal)?;
         let waiting = super::Prompt {
             id: prompt.id, text: prompt.text, files: prompt.files, send_now: false,
             delivery: if prompt.queue { super::Delivery::Queue } else { super::Delivery::Steer },
             metadata: prompt.metadata.map(Value::Object),
         };
-        if !force && !self.queues.get(session).await?.limit_stop.as_ref().is_some_and(|s| s.cap.is_some()) {
+        if !force && !self.queues.get(session).await.map_err(super::target::refusal)?
+            .limit_stop.as_ref().is_some_and(|s| s.cap.is_some())
+        {
             return Ok(false);
         }
-        if source.has_message(session, &waiting.id).await? { return Ok(true); }
-        self.queues.keep_for_turn(session, &waiting, None, None, None, force).await
+        if source.has_message(session, &waiting.id).await.map_err(super::target::refusal)? {
+            return Ok(true);
+        }
+        self.queues.keep_for_turn(session, &waiting, None, None, None, force)
+            .await.map_err(super::target::refusal)
     }
 }
 
