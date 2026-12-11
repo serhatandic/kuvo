@@ -932,6 +932,7 @@ fn expire_trash(trash: &Path) {
         let old = fs::metadata(&path)
             .and_then(|meta| meta.modified())
             .ok()
+            // Compare the file modification time as SystemTime.
             .and_then(|at| SystemTime::now().duration_since(at).ok())
             .is_some_and(|age| age.as_secs() / 86_400 > 30);
         if old {

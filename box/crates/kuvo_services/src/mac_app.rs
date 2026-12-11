@@ -359,7 +359,7 @@ pub async fn open_browser(home: &Path) -> Result<(), String> {
     use kuvo_os::watch::{Options, WatchHub};
     use tokio::time::{Duration, Instant};
     let run = home.join("run");
-    let now = || jiff::Timestamp::now().as_millisecond();
+    let now = kuvo_store::now_ms;
     let ready = || read(&run).is_some_and(|r| r.tools.is_some());
     if ready() {
         return Ok(());

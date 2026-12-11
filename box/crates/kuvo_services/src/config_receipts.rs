@@ -109,7 +109,7 @@ pub fn record(
         return Ok(None);
     }
     let file = home.join("box/config-apply/receipts.json");
-    let now = jiff::Timestamp::now().as_millisecond();
+    let now = kuvo_store::now_ms();
     let mut receipts: Vec<Receipt> = kuvo_store::files::read(&file)?
         .map(|bytes| serde_json::from_slice(&bytes))
         .transpose()?

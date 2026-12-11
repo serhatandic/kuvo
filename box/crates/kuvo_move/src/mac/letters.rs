@@ -25,6 +25,7 @@ struct Letter<'a> {
 }
 
 pub(super) fn upgrade(source: &Path, staging: &Disk) -> Result<usize, Error> {
+    // Import propagates pre-epoch and out-of-range clock errors instead of clamping.
     let now = u64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)

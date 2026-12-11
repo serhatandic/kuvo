@@ -654,7 +654,7 @@ impl Work {
         match self.admit_answer(engine, &caller.session, args).await {
             Admission::Refused(answer) => return refused(answer.text),
             Admission::Permission(check) if allows => {
-                let now = jiff::Timestamp::now().as_millisecond();
+                let now = kuvo_store::now_ms();
                 if let Some(answer) = check.refusal(&caller.lead(self), now, now) {
                     return refused(answer.text);
                 }

@@ -175,7 +175,7 @@ impl Writer {
         let writer = self.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = _guard;
-            let now = Timestamp::now().as_millisecond();
+            let now = kuvo_store::now_ms();
             let (all, compaction) = writer.changes(now)?;
             let item = all.iter().find(|item| item.id == target.id);
             let deletion = if item.is_none() {

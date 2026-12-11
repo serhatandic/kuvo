@@ -258,7 +258,7 @@ impl Service {
     /// Insights was asked for something.
     fn touch(&self) {
         self.activity
-            .store(Timestamp::now().as_millisecond(), std::sync::atomic::Ordering::Release);
+            .store(kuvo_store::now_ms(), std::sync::atomic::Ordering::Release);
     }
     pub fn with_directory(mut self, directory: kuvo_peers::setup_lists::Reader) -> Self {
         self.directory = Some(directory);
@@ -526,7 +526,7 @@ impl Service {
     }
 
     fn history_view(&self, params: BTreeMap<String, String>) -> Result<Value> {
-        let now = Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         let zone = params
             .get("zone")
             .and_then(|zone| TimeZone::get(zone).ok())
@@ -560,7 +560,7 @@ impl Service {
                             let _gate = service.hold();
                             let mut db = service.open().map_err(|e| e.to_string())?;
                             service
-                                .price_index(&mut db, Timestamp::now().as_millisecond())
+                                .price_index(&mut db, kuvo_store::now_ms())
                                 .map_err(|e| e.to_string())?;
                             Ok(())
                         })
@@ -657,7 +657,7 @@ impl Service {
                 let scan = tokio::task::spawn_blocking(move || {
                     let _gate = service.hold();
                     let mut db = service.open().map_err(|e| e.to_string())?;
-                    let now = jiff::Timestamp::now().as_millisecond();
+                    let now = kuvo_store::now_ms();
                     let selected = (!rescan).then_some(&changed);
                     // (Only the first look at everything writes every conversation's line into
                     // its events again: a line and its events change together after that.)

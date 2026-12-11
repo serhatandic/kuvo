@@ -9,7 +9,7 @@ use super::{
     view::{self, Member},
 };
 use crate::bots::Bots;
-use jiff::{Timestamp, tz::TimeZone};
+use jiff::tz::TimeZone;
 use kuvo_peers::{
     directory::RecordScope,
     setup_lists::Reader,
@@ -410,7 +410,7 @@ impl Groups {
     pub async fn make(&self, given: Value) -> Result<Value, changes::Error> {
         let bots = self.members();
         let zone = self.zone();
-        let kept = changes::make(&given, &bots, &zone, Timestamp::now().as_second())?;
+        let kept = changes::make(&given, &bots, &zone, kuvo_store::now_secs())?;
         let id = kept.record.group.id.clone();
         self.0.store.create(&kept).map_err(unavailable)?;
         let _ = Settings::resolve(&self.0.home, self.0.bots.group_settings());

@@ -309,7 +309,7 @@ impl Writer {
         let agent = json!({"session":caller.root,"name":caller.name,"owner":owner,"seat":caller.seat,"group":caller.group});
         let shown = match name {
             "queue_add" if args.get("issue").is_none() => {
-                let id = waiting::new_id(Timestamp::now().as_millisecond()).map_err(internal)?;
+                let id = waiting::new_id(kuvo_store::now_ms()).map_err(internal)?;
                 // (Its id is the main's to give: until then it can't be changed.)
                 Some(Shown {
                     item: format!("wqi_{}", &key(json!(["waiting", id]))[..20]),
@@ -371,7 +371,7 @@ impl Writer {
         if self.goes_to_main(&reference).await.ok().flatten() != Some(false) {
             return false;
         }
-        let Ok(id) = waiting::new_id(Timestamp::now().as_millisecond()) else {
+        let Ok(id) = waiting::new_id(kuvo_store::now_ms()) else {
             return false;
         };
         let body = json!({"item":reference,"task":task,"starter":starter,"session":session});
@@ -393,7 +393,7 @@ impl Writer {
         session: Option<String>,
         after_move: bool,
     ) -> Result<Value, Refusal> {
-        let now = Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         let id = waiting::new_id(now).map_err(internal)?;
         let store = self.store.clone();
         // (A change to an item of this computer's own waits for its move to the main, in order.)

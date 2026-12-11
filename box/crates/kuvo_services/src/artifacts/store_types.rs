@@ -1,6 +1,7 @@
 //! What the store keeps of an artifact, its versions and where they were made.
 use super::*;
 
+// The artifact clock returns a full timestamp for version and restore dates.
 pub fn system_clock() -> Timestamp { Timestamp::now() }
 
 /// Format a `Timestamp` identically to JS `Date.prototype.toISOString()` (`YYYY-MM-DDTHH:MM:SS.sssZ`).

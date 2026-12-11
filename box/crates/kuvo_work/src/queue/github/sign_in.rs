@@ -804,7 +804,7 @@ impl SignIn {
         getrandom::fill(&mut random).map_err(internal)?;
         let nonce: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
         let id = format!("att_{nonce}");
-        let created = jiff::Timestamp::now().as_millisecond();
+        let created = kuvo_store::now_ms();
         let mut answer = json!({"attemptID":id,"url":if code.is_some() { PAGE } else { "" },"instructions":INSTRUCTIONS,
             "mode":"auto","time":{"created":created,"expires":created + 900_000}});
         if let Some(code) = code {

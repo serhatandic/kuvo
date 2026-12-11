@@ -81,6 +81,7 @@ fn stale(path: &Path) -> bool {
         .and_then(|stat| stat.modified())
         .ok()
         .is_some_and(|changed| {
+            // Compare the hold file modification time at its native precision.
             SystemTime::now()
                 .duration_since(changed)
                 .is_ok_and(|age| age >= HOLD)

@@ -883,7 +883,7 @@ impl MarketplaceService {
             kuvo_store::files::write_atomic(&directory.join(MARKETPLACE_SCOPE), &text)?;
             project_bot_scope(directory, &scope, &state).map_err(std::io::Error::other)?;
             if routines.is_empty() { return Ok(()); }
-            let now = jiff::Timestamp::now().as_second();
+            let now = kuvo_store::now_secs();
             // `routines`: the ones turned on, scheduled and running; none on, every one
             // scheduled, paused (unless `routine` turns them all on).
             let picked: Vec<_> = routines.iter().filter(|routine| chosen.as_ref().is_some_and(|chosen| chosen.contains(&json!(routine.id)))).collect();

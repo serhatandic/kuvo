@@ -132,9 +132,7 @@ fn mail(id: &str, contents: Value) -> Envelope {
     if let (Some(follow), Value::Object(contents)) = (follow.as_object_mut(), contents) {
         follow.extend(contents);
     }
-    let at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as u64);
+    let at = kuvo_store::now_ms_u64();
     let mut fields = serde_json::Map::new();
     fields.insert("at".into(), at.into());
     fields.insert("sessionFollow".into(), follow);

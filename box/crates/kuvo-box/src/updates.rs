@@ -140,6 +140,7 @@ pub fn sweep_backups(home: Home, _own_mac: bool) -> JoinHandle<()> {
             .map_err(io::Error::other)
             .and_then(|result| result)
             {
+                // Convert a SystemTime deadline to a monotonic timer without rounding.
                 Ok(Some(at)) => Some(
                     Instant::now()
                         + at.duration_since(std::time::SystemTime::now())

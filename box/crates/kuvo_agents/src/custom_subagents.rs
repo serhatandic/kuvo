@@ -489,6 +489,7 @@ fn set_folder(
     let folder = root.join(format!("{kind}-{}", &set[..24]));
     if folder.join(".complete").is_file() {
         if let Ok(file) = fs::File::open(folder.join(".complete")) {
+            // Setting the cache marker modification time requires SystemTime.
             let _ = file.set_modified(SystemTime::now());
         }
         return Ok(Some(folder));

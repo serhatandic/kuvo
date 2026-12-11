@@ -213,7 +213,7 @@ pub fn settle_shell_trial(home: &Home) -> io::Result<()> {
             return Ok(None);
         };
         let selected = fleet::selected(home)?;
-        let at = jiff::Timestamp::now().as_millisecond();
+        let at = kuvo_store::now_ms();
         if selected.as_ref() == Some(&to) {
             fields.remove("trial");
             fields.insert(
@@ -251,7 +251,7 @@ pub fn settle_shell_trial(home: &Home) -> io::Result<()> {
 /// Record that `to` didn't come up healthy and the keeper went back to `from` by itself, as the
 /// app shows any rollback.
 pub(crate) fn note_rollback(home: &Home, from: &str, to: &str) -> io::Result<()> {
-    let at = jiff::Timestamp::now().as_millisecond();
+    let at = kuvo_store::now_ms();
     let event = change(home, |fields| Ok(rolled_back(fields, from, to, at)))?;
     append_event(home, &event)
 }
@@ -395,7 +395,7 @@ pub fn settle_legacy_trial(home: &Home) -> io::Result<()> {
                 "{to} didn't run well here, so it went back to {before}. Your conversations stay as they are."
             )
         };
-        let at = jiff::Timestamp::now().as_millisecond();
+        let at = kuvo_store::now_ms();
         let mut last = json!({"at":at,"result":"failed","to":to,"message":message});
         if let Some(from) = from {
             last["from"] = from.into();

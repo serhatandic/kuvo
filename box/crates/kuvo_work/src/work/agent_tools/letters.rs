@@ -401,7 +401,7 @@ impl Work {
         let folder = self.home.join("run/outbox/sending");
         kuvo_store::files::create_private_dirs(&folder).map_err(LetterSaveError::Before)?;
         let mut letter = letter;
-        letter["at"] = json!(jiff::Timestamp::now().as_millisecond());
+        letter["at"] = json!(kuvo_store::now_ms());
         let bytes = serde_json::to_vec(&letter).map_err(|error| LetterSaveError::Before(error.into()))?;
         kuvo_store::files::write_secret(&folder.join(format!("{id}.json")), &bytes)
             .map_err(LetterSaveError::Uncertain)?;

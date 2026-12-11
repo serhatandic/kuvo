@@ -98,7 +98,7 @@ impl Writer {
         let writer = self.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            let now = Timestamp::now().as_millisecond();
+            let now = kuvo_store::now_ms();
             let (all, compaction) = writer.changes(now)?;
             if let Some(answer) = operation.as_deref().map(|operation| receipt::kept_answer(&writer.store, &all, operation)).transpose()?.flatten() {
                 compaction.finish(&writer, now)?;
@@ -332,7 +332,7 @@ impl Writer {
         let writer = self.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            let now = Timestamp::now().as_millisecond();
+            let now = kuvo_store::now_ms();
             let (all, compaction) = writer.changes(now)?;
             if let Some(answer) = operation
                 .as_deref()
@@ -421,7 +421,7 @@ impl Writer {
     ) -> Result<(Value, String), Refusal> {
         let owner = self.tool_owner(&caller, true)?;
         self.admit_async(&owner).await?;
-        let now = Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         let who = actor(&caller);
         let working = args["working"] == true && !caller.seat;
         if working && args.get("status").is_none() {

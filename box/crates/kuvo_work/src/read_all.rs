@@ -39,7 +39,7 @@ pub fn register(
             let mut available = false;
             let mut incomplete = false;
 
-            let clicked = jiff::Timestamp::now().as_millisecond();
+            let clicked = kuvo_store::now_ms();
             let selected_bots = crate::wakes::folder::names(bots.bots_folder())
                 .into_iter()
                 .filter_map(|id| BotHere::read(bots.bots_folder(), &id))

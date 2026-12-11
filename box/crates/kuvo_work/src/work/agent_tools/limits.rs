@@ -319,6 +319,7 @@ impl Work {
             .iter()
             .filter(|data| works_for(data) == Some(bot))
             .collect();
+        // The limit resets at local calendar midnight.
         let midnight = jiff::Zoned::now()
             .start_of_day()
             .map_or(0, |day| day.timestamp().as_millisecond());

@@ -490,6 +490,7 @@ pub(super) fn line(home: &Path, stop: &LimitStop) -> String {
 /// each of which changes its words.
 pub(super) fn next_display_change(home: &Path, stop: &LimitStop) -> Option<u64> {
     let zone = display_zone(home);
+    // The reset calculation needs the current instant in the selected calendar zone.
     let now = Timestamp::now().to_zoned(zone.clone());
     let deadline = stop.resets_at.or(stop.check_at())?;
     let ms = disk::now();

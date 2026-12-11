@@ -143,6 +143,7 @@ fn stale(metadata: &fs::Metadata, after: Duration) -> bool {
     metadata
         .modified()
         .ok()
+        // Compare the note modification time at its native precision.
         .and_then(|modified| SystemTime::now().duration_since(modified).ok())
         .is_some_and(|age| age > after)
 }

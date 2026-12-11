@@ -30,6 +30,7 @@ impl Work {
             .setup
             .time_zone()
             .and_then(|(zone, _)| jiff::tz::TimeZone::get(&zone).ok());
+        // Use the full timestamp in the selected calendar zone.
         let today =
             jiff::Timestamp::now().to_zoned(zone.unwrap_or_else(jiff::tz::TimeZone::system));
         today

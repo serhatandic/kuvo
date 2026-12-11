@@ -280,7 +280,7 @@ impl Living {
         if !taken.exists() {
             let _ = files::write_secret(
                 &taken,
-                json!({"at":jiff::Timestamp::now().as_millisecond(),"from":null})
+                json!({"at":kuvo_store::now_ms(),"from":null})
                     .to_string()
                     .as_bytes(),
             );
@@ -1050,7 +1050,7 @@ impl Living {
             .ok()
             .and_then(|v| serde_json::from_value::<Target>(v["targetInfo"].clone()).ok())
             .unwrap_or_else(|| target.clone());
-        self.note_history(json!({"url":target.url,"title":target.title,"at":jiff::Timestamp::now().as_millisecond()}));
+        self.note_history(json!({"url":target.url,"title":target.title,"at":kuvo_store::now_ms()}));
         let Some(origin) = url::Url::parse(&target.url)
             .ok()
             .map(|u| u.origin().ascii_serialization())
@@ -1086,7 +1086,7 @@ impl Living {
             if let Some(icon) = site_icon(&pipe, &p, &address).await {
                 append_history(
                     &folder,
-                    json!({"url":address,"icon":icon,"at":jiff::Timestamp::now().as_millisecond()}),
+                    json!({"url":address,"icon":icon,"at":kuvo_store::now_ms()}),
                 );
             }
         });

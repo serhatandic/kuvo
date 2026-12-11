@@ -66,7 +66,7 @@ impl Service {
         change: native_index::Change,
         limits: &super::super::limits::Service,
     ) -> Result<()> {
-        let now = Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         let mut affected;
         let mut changed = false;
         match change {

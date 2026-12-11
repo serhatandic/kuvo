@@ -230,7 +230,7 @@ impl Installation {
                 let home = Home::new(self.home.clone())?;
                 if let Err(error) = update_status::note_last(
                     &home,
-                    jiff::Timestamp::now().as_millisecond(),
+                    kuvo_store::now_ms(),
                     update_status::Outcome::Updated {
                         from: previous.version().into(),
                         to: selected.version().into(),
@@ -263,6 +263,7 @@ impl Installation {
         // A crash at any later step must finish this rollback, even if the bad release
         // is able to answer on a subsequent launch.
         failed.write(&self.reverting)?;
+        // Rollback propagates pre-epoch clock errors rather than recording a clamped time.
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?;

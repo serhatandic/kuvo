@@ -351,7 +351,7 @@ impl Writer {
         let guard = self.lock().await?;
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            let now = Timestamp::now().as_millisecond();
+            let now = kuvo_store::now_ms();
             let (all, compaction) = writer.changes(now)?;
             if let Some(kept) = operation.as_deref().map(|operation| receipt::kept(&writer.store, &all, operation)).transpose()?.flatten() {
                 compaction.finish(&writer, now)?;

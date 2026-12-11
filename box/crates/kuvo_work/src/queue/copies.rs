@@ -336,7 +336,7 @@ impl Copies {
     /// One round: the main sends what changed, catches up first if it's new; a member asks for what
     /// it lacks and gives up being main once another is. When to come back.
     pub async fn round(&self) -> Result<Option<i64>, Error> {
-        let now = jiff::Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         match self.role() {
             Role::Alone => Ok(None),
             Role::Main { setup, term } => {
@@ -419,7 +419,7 @@ impl Copies {
                     let ask = self.blocking(files::checked_mark).await?.is_none_or(|mark| mark.setup != setup || mark.main != sender);
                     if ask { self.ask(&setup, &main).await?; }
                     if ask || waiting_merges {
-                        return Ok(Some(jiff::Timestamp::now().as_millisecond() + ASKING_AGAIN.as_millis() as i64));
+                        return Ok(Some(kuvo_store::now_ms() + ASKING_AGAIN.as_millis() as i64));
                     }
                 }
                 Ok(None)
@@ -617,7 +617,7 @@ impl Copies {
         setup: &str,
         term: u64,
     ) -> Result<Option<i64>, Error> {
-        let now = jiff::Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         let mut main = self.0.main.lock().await;
         if main.catching.as_ref().is_none_or(|catching| catching.term != term) {
             let online = self.online();
@@ -702,7 +702,7 @@ impl Copies {
         // already doesn't take it over again.)
         if self.ready(setup, term) {
             self.0.main.lock().await.catching = None;
-            return Ok(Some(jiff::Timestamp::now().as_millisecond() + 1_000));
+            return Ok(Some(kuvo_store::now_ms() + 1_000));
         }
         // In a term that had a count, it counts on from the furthest of it anyone holds: its own
         // (as the main, or kept as it stepped down) and what the others said. From 0, a computer
@@ -729,7 +729,7 @@ impl Copies {
         drop(main);
         drop(guard);
         self.publish(setup, term).await?;
-        Ok(Some(jiff::Timestamp::now().as_millisecond() + 1_000))
+        Ok(Some(kuvo_store::now_ms() + 1_000))
     }
 
     /// Mail for the copies; true where it was one.

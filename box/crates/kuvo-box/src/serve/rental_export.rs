@@ -188,7 +188,7 @@ impl Archive {
             entries.push(Entry { name: generation_name(generation), size, from: From::Chunks(chunks) });
         }
         let total = entries.iter().map(|entry| 512 + padded(entry.size)).sum::<u64>() + 1024;
-        let mtime = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |at| at.as_secs());
+        let mtime = kuvo_store::since_epoch().as_secs();
         Ok(Self { entries, total, http, mtime })
     }
 

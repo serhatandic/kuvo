@@ -48,6 +48,7 @@ impl Resident {
         home: &Path,
         password: Option<String>,
     ) -> io::Result<Option<Self>> {
+        // Binding fails on a pre-epoch clock; the shared views clamp to zero.
         let started_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?

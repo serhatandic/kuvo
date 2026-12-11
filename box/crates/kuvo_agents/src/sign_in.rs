@@ -70,10 +70,7 @@ pub struct Time {
 
 impl Time {
     pub(crate) fn now() -> Self {
-        let created = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
+        let created = kuvo_store::now_ms_u64();
         Self {
             created,
             expires: created.saturating_add(LIFETIME.as_millis() as u64),

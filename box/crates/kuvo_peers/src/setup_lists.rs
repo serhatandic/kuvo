@@ -7,7 +7,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use kuvo_protocol::routes::types::{
@@ -82,13 +82,7 @@ pub(crate) struct Copy<T> {
 
 pub type Clock = Arc<dyn Fn() -> Millis + Send + Sync>;
 
-pub fn system_clock() -> Millis {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |time| {
-            i64::try_from(time.as_millis()).unwrap_or(i64::MAX)
-        })
-}
+pub use kuvo_store::now_ms as system_clock;
 
 #[derive(Clone)]
 pub struct Reader {

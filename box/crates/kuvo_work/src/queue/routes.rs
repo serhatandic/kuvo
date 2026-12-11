@@ -436,6 +436,7 @@ fn follow(registry: &mut Registry, views: Views) {
                 let mut last = None;
                 loop {
                     let Ok((value, read_at)) = reader.read_with_deadline(query.clone(), Duration::ZERO).await else { break };
+                    // The due-date calculation needs the local calendar and time zone.
                     let date = jiff::Zoned::now();
                     // Today is part of the answer, even when the queue is empty.
                     let midnight = date.date().checked_add(jiff::Span::new().days(1)).ok()
@@ -449,7 +450,7 @@ fn follow(registry: &mut Registry, views: Views) {
                     }
                     // Ignore peer traffic that cannot change the queue's routing or standing.
                     loop {
-                        let now = jiff::Timestamp::now().as_millisecond();
+                        let now = kuvo_store::now_ms();
                         let peer_now = peers.now();
                         let peer_deadline = peer_view.next_standing_change(peer_now)
                             .map(|at| now.saturating_add(at.saturating_sub(peer_now)));
@@ -480,7 +481,7 @@ fn follow(registry: &mut Registry, views: Views) {
 
 async fn wait_follow(at: Option<i64>) {
     if let Some(at) = at {
-        let delay = at.saturating_sub(jiff::Timestamp::now().as_millisecond()).max(1) as u64;
+        let delay = at.saturating_sub(kuvo_store::now_ms()).max(1) as u64;
         timer_fires::sleep(Timer::WorkQueueFollow, Duration::from_millis(delay)).await;
     } else {
         std::future::pending::<()>().await;

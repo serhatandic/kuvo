@@ -629,6 +629,7 @@ fn reuse_snapshot(folder: &Path) -> io::Result<bool> {
     if !kuvo_store::skills::real_file(&meta) || meta.len() != 0 {
         return Err(io::Error::other("A cached skill set is incomplete."));
     }
+    // Setting file modification times requires SystemTime.
     marker.set_modified(std::time::SystemTime::now())?;
     Ok(true)
 }

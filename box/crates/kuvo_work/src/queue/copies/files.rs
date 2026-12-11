@@ -549,7 +549,7 @@ pub fn take_over(store: &Store, main: &MainMark, given: Option<Vec<Row>>) -> Res
     // Check every owner before retiring even a copy of them.
     let own = own_rows(store)?;
     let aside = if moved == Some(true) && own_queues(store).is_dir() {
-        let mut at = jiff::Timestamp::now().as_millisecond();
+        let mut at = kuvo_store::now_ms();
         loop {
             let name = format!("moved-{at}");
             match fs::symlink_metadata(store.root.join("aside").join(&name)) {

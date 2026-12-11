@@ -77,7 +77,7 @@ impl Writer {
 
     async fn import(&self, owner: String, backlog: Backlog, who: Value) -> Result<Value, Refusal> {
         let guard = self.lock().await?;
-        let now = Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         let used = self.numbers.used().await.map_err(storage_refusal)?;
         let writer = self.clone();
         let (mut book, plan, compaction, numberable) = tokio::task::spawn_blocking(move || {

@@ -263,7 +263,7 @@ fn said(kind: &str, data: Value, directory: Option<String>) -> Bytes {
     let mut event = json!({
         "id": format!("evt_{}", uuid_like()),
         "type": kind,
-        "created": jiff::Timestamp::now().as_millisecond(),
+        "created": kuvo_store::now_ms(),
         "data": data,
     });
     if let Some(directory) = directory {
@@ -276,6 +276,6 @@ fn said(kind: &str, data: Value, directory: Option<String>) -> Bytes {
 fn uuid_like() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let now = jiff::Timestamp::now().as_nanosecond();
+    let now = kuvo_store::since_epoch().as_nanos() as i128;
     format!("{now:x}{:06x}", NEXT.fetch_add(1, Ordering::Relaxed))
 }

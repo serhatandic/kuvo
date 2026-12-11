@@ -73,6 +73,7 @@ pub async fn repair_with_fetch(home: &Home, key: &[String], feed: &str) -> io::R
 }
 
 async fn repair_or_fetch(home: &Home, key: &[String], feed: &str) -> io::Result<Value> {
+    // Repair compares native SystemTime modification times and deadlines.
     let first = repair_selected(home, key, SystemTime::now())?;
     if first["result"] != "damaged"
         && !(first["result"] == "none"
@@ -112,6 +113,7 @@ async fn repair_or_fetch(home: &Home, key: &[String], feed: &str) -> io::Result<
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(first),
         Err(error) => return Err(error),
     };
+    // Recheck the file-age gate at SystemTime precision.
     if busy(home, SystemTime::now())
         || fleet::selected(home)?.as_ref() != Some(&selected)
         || !safe_folder(home, &folder)
@@ -122,6 +124,7 @@ async fn repair_or_fetch(home: &Home, key: &[String], feed: &str) -> io::Result<
     files::write_secret(&folder.join("pack"), &bytes)?;
     files::write_secret(&folder.join("boxes.json"), candidate.envelope().as_bytes())?;
     drop(lock);
+    // Take a fresh SystemTime for the repair file-age checks.
     repair_selected(home, key, SystemTime::now())
 }
 
@@ -261,6 +264,7 @@ fn repair(home: &Home, keys: &[String], now: SystemTime) -> io::Result<Value> {
         let Ok(replacements) = replacements(draft.path(), &bytes, &wrong, &lock) else {
             return Ok(none("failed"));
         };
+        // Recheck the file-age gate at SystemTime precision.
         if busy(home, SystemTime::now()) || fleet::selected(home)?.as_ref() != Some(&selected) {
             return Ok(none("busy"));
         }

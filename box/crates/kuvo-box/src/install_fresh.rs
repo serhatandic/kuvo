@@ -585,6 +585,7 @@ fn prepare(
             }
         }
         entries.sort();
+        // This is a formatted calendar timestamp, not an epoch number.
         let ago = jiff::Timestamp::now()
             .strftime("%Y-%m-%dT%H-%M-%S-%3fZ")
             .to_string();

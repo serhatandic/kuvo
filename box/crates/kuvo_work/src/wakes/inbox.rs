@@ -284,6 +284,7 @@ pub fn take(folder: &Path, now: u64) -> io::Result<()> {
             any = true;
             let fresh = entry.file_name().to_string_lossy().starts_with(".new-")
                 && entry.metadata().and_then(|meta| meta.modified()).ok()
+                    // Compare the file modification time as SystemTime.
                     .and_then(|at| SystemTime::now().duration_since(at).ok())
                     .is_none_or(|age| age < Duration::from_secs(60));
             if fresh { return Err(io::ErrorKind::WouldBlock.into()) }

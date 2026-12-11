@@ -244,7 +244,7 @@ impl Runner {
         loop {
             let due = self.next_meeting();
             let delay = due.map_or(Duration::from_secs(86400), |due| {
-                Duration::from_secs(due.saturating_sub(Timestamp::now().as_second()).max(0) as u64)
+                Duration::from_secs(due.saturating_sub(kuvo_store::now_secs()).max(0) as u64)
             });
             tokio::select! {
                 command = read.recv() => {
@@ -592,6 +592,7 @@ impl Runner {
                 }
                 self.quiesce().map_err(unavailable)?;
                 self.store
+                    // The trash record stores a full timestamp.
                     .trash(&self.kept.record.group.id, Timestamp::now())
                     .map_err(unavailable)?;
                 // Move release keeps seats where their bots live. Delete is the
@@ -618,7 +619,7 @@ impl Runner {
                     &given,
                     &members,
                     &zone,
-                    Timestamp::now().as_second(),
+                    kuvo_store::now_secs(),
                 )?;
                 let mut record = self.kept.record.clone();
                 record.group = edited.group;
@@ -747,6 +748,7 @@ impl Runner {
                 self.active()?;
                 self.stop().map_err(unavailable)?;
                 self.store
+                    // The trash record stores a full timestamp.
                     .trash(&self.kept.record.group.id, Timestamp::now())
                     .map_err(unavailable)?;
                 for (bot, seat) in &self.kept.record.group.seats {
@@ -1111,7 +1113,7 @@ impl Runner {
                 session: here.session.clone(),
                 agents: true,
                 prompt: prompt.clone(),
-                sent: Timestamp::now().as_millisecond() as u64,
+                sent: kuvo_store::now_ms_u64(),
                 wrap_up: wrap_up.then_some(true),
             });
             self.save()?;
@@ -1199,7 +1201,7 @@ impl Runner {
             turn,
             heard,
             split,
-            sent: Timestamp::now().as_millisecond(),
+            sent: kuvo_store::now_ms(),
             stopping: false,
             settlement: None,
         };
@@ -1773,6 +1775,7 @@ impl Runner {
                 text,
                 started: task
                     .started
+                    // The task start is a full timestamp string.
                     .unwrap_or_else(|| jiff::Timestamp::now().to_string()),
                 name: Some(self.kept.record.group.name.clone()),
             };
@@ -2086,7 +2089,7 @@ impl Runner {
             .parse::<Timestamp>()
             .map_err(io::Error::other)?
             .as_second();
-        let now = Timestamp::now().as_second();
+        let now = kuvo_store::now_secs();
         if let Some(zone) = self.voices.zone() {
             self.zone = zone;
         }
@@ -2223,7 +2226,7 @@ mod tests {
             &json!({"name":"Plan","members":["bot_a","bot_b"]}),
             &view::local_members(home),
             &TimeZone::UTC,
-            Timestamp::now().as_second(),
+            kuvo_store::now_secs(),
         )
         .unwrap()
     }

@@ -38,7 +38,6 @@ use super::{
 };
 use fences::{Compaction, Fence};
 use http::{HeaderMap, StatusCode};
-use jiff::Timestamp;
 use kuvo_engine::{Engine, LocalSessions};
 use kuvo_peers::{
     directory::RecordScope,
@@ -443,7 +442,7 @@ impl Writer {
 
     async fn exchange_round(&self, relay: Option<&RelayHandle>, exchange: &mut Exchange) -> Option<i64> {
         let result = self.upkeep(relay, exchange).await;
-        let now = Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         match result {
             // (Not while an interrupted copy commit still waits for its writer.)
             Ok(next) if exchange.recover_after.is_some() => next,
@@ -466,7 +465,7 @@ impl Writer {
         let store = self.store.clone();
         if tokio::task::spawn_blocking(move || crate::queue::copies::files::transition_pending(&store))
             .await.map_err(io::Error::other)?? {
-            let now = Timestamp::now().as_millisecond();
+            let now = kuvo_store::now_ms();
             if let Some(at) = exchange.recover_after.filter(|at| *at > now) {
                 return Ok(Some(at));
             }
@@ -557,7 +556,7 @@ impl Writer {
         } else {
             exchange.returned_computers.clear();
         }
-        let now = Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         let mut next = None;
         if exchange.labels_unsettled {
             // (Nothing else may wake the queue: the removed label is tried again shortly.)
@@ -589,26 +588,26 @@ impl Writer {
         }
         match self.copies.round().await {
             Ok(at) => {
-                Retries::log(exchange.retries.copies.succeeded(Timestamp::now().as_millisecond()));
+                Retries::log(exchange.retries.copies.succeeded(kuvo_store::now_ms()));
                 if let Some(at) = at {
                     earlier(&mut next, at);
                 }
             }
             Err(error) => {
-                Retries::log(exchange.retries.copies.failed(&error, Timestamp::now().as_millisecond()));
+                Retries::log(exchange.retries.copies.failed(&error, kuvo_store::now_ms()));
                 earlier(&mut next, now.saturating_add(5_000));
             }
         }
         if let Some(relay) = relay {
             match self.move_round(relay).await {
                 Ok(at) => {
-                    Retries::log(exchange.retries.moving.succeeded(Timestamp::now().as_millisecond()));
+                    Retries::log(exchange.retries.moving.succeeded(kuvo_store::now_ms()));
                     if let Some(at) = at {
                         earlier(&mut next, at);
                     }
                 }
                 Err(error) => {
-                    Retries::log(exchange.retries.moving.failed(&error, Timestamp::now().as_millisecond()));
+                    Retries::log(exchange.retries.moving.failed(&error, kuvo_store::now_ms()));
                     earlier(&mut next, now.saturating_add(5_000));
                 }
             }
@@ -648,7 +647,7 @@ impl Writer {
             return Ok(());
         }
         let by = kuvo_wire::keys::encode(key);
-        let now = Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         // (An older computer handing an item to a conversation here, the way it did before the Work
         // Queue lived on the main: told no, it calls the hand-off off and keeps the item. One this
         // computer took before it updated, whose answer was lost, is told yes again.)
@@ -841,7 +840,7 @@ impl Writer {
         .await
         .map_err(io::Error::other)??;
         let mut book = book::Book::new(items);
-        let now = Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         let grant = match received {
             Some(answer) => Some(answer),
             None => {
@@ -914,7 +913,7 @@ impl Writer {
             .filter_map(|name| body.get(name).map(|value| (name.into(), value.clone())))
             .collect();
         let digest = key(Value::Object(selected));
-        let now = Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         let guard = self.lock().await?;
         let writer = self.clone();
         let prepared = tokio::task::spawn_blocking(move || {
@@ -1089,7 +1088,7 @@ impl Writer {
         let writer = self.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            let now = Timestamp::now().as_millisecond();
+            let now = kuvo_store::now_ms();
             let Some(reference) = writer.refs.parse(&name) else {
                 return Err(Refusal::new(StatusCode::NOT_FOUND, "There's no such item."));
             };
@@ -1358,7 +1357,7 @@ fn earlier(next: &mut Option<i64>, at: i64) {
 
 async fn wait_exchange(at: Option<i64>) {
     if let Some(at) = at {
-        let delay = at.saturating_sub(Timestamp::now().as_millisecond()).max(1) as u64;
+        let delay = at.saturating_sub(kuvo_store::now_ms()).max(1) as u64;
         timer_fires::sleep(Timer::WorkQueueExchange, Duration::from_millis(delay)).await;
     } else {
         std::future::pending::<()>().await;

@@ -170,6 +170,7 @@ impl SessionStore {
     }
 
     pub fn make_id(prefix: &str) -> io::Result<String> {
+        // Session ID creation fails on a pre-epoch clock; the shared views clamp to zero.
         let millis = SystemTime::UNIX_EPOCH
             .elapsed()
             .map_err(io::Error::other)?

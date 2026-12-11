@@ -584,6 +584,7 @@ impl ToolRelay {
         };
         // Your sign-in to it running out (in a long turn): renewed first.
         let mut current = entry.clone();
+        // Compare the full SystemTime expiry without rounding it to milliseconds.
         if let ServerKind::Remote { expires: Some(expires), .. } = &entry.kind
             && *expires < SystemTime::now() + Duration::from_secs(60)
             && let Some(renewed) = renewing().await

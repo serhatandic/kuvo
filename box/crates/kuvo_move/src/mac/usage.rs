@@ -68,7 +68,7 @@ pub(super) fn take(stage: &Disk, prefs: &Fields) -> Result<(), Error> {
     let mut nonce = [0u8; 8];
     getrandom::fill(&mut nonce).map_err(std::io::Error::other)?;
     let stamp = json!({
-        "v": jiff::Timestamp::now().as_millisecond(), "by": format!("?{}", hex::encode(nonce)), "imported": true
+        "v": kuvo_store::now_ms(), "by": format!("?{}", hex::encode(nonce)), "imported": true
     });
     for (name, value) in input {
         units

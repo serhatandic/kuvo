@@ -734,6 +734,7 @@ pub fn prune_engine_backups_until(home: &Home) -> io::Result<Option<SystemTime>>
         return Ok(None);
     }
     let _lock = kuvo_store::locks::try_file_lock(&home.run().join(".engine-backups.lock"))?;
+    // Compare file modification times at their native precision.
     let now = SystemTime::now();
     let mut next = None;
     let entries = fs::read_dir(&folder)?.collect::<io::Result<Vec<_>>>()?;

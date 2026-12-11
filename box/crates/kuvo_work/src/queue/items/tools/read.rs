@@ -106,7 +106,7 @@ impl Writer {
             .map_err(storage_refusal)?;
             let names = names(&list["labels"]);
             let titles = labels_or_titles(&list["owners"], "owner", "title");
-            let now = Timestamp::now().as_millisecond() as f64;
+            let now = kuvo_store::now_ms() as f64;
             let rows = store::array(list.get("items"));
             let counts = &list["counts"];
             let total: usize = statuses
@@ -244,7 +244,7 @@ impl Writer {
         })
         .await?;
         let names = names(&labels);
-        let now = Timestamp::now().as_millisecond() as f64;
+        let now = kuvo_store::now_ms() as f64;
         let remote = row.get("computer").is_some();
         let name = item_name(row);
         let where_ = given(row, "status");

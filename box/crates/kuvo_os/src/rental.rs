@@ -20,6 +20,7 @@ struct State {
 #[derive(Clone, Copy)]
 pub struct WakeStamp { pub generation: u64, pub at: Instant, pub wall_ms: i64 }
 fn stamp(generation: u64) -> WakeStamp {
+    // kuvo_store depends on kuvo_os, so this low-level clock cannot use its views.
     WakeStamp { generation, at: Instant::now(), wall_ms: SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|at| i64::try_from(at.as_millis()).ok()).unwrap_or(0) }
 }
 

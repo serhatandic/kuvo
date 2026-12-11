@@ -7,7 +7,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use kuvo_os::watch::{WatchHub, FileSet};
@@ -742,7 +742,7 @@ async fn sync_peer_snapshots(
                             copies.ready.insert(*key);
                             copies.sent.retain(|(recipient, _), _| recipient != key);
                         }
-                        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+                        let now = kuvo_store::now_ms();
                         let mut updated = false;
                         // (Another computer's outputs aren't copied here: it's asked for the page
                         // shown, and says when they change. Only an older one still sends its

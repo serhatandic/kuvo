@@ -246,6 +246,7 @@ fn import_groups(
             .or_else(|| messages.first().and_then(|entry| entry["time"].as_str()))
             .map_or_else(
                 || {
+                    // The fallback creation date is a formatted calendar timestamp.
                     jiff::Timestamp::now()
                         .strftime("%Y-%m-%dT%H:%M:%SZ")
                         .to_string()

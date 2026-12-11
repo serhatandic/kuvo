@@ -174,6 +174,7 @@ impl Reads {
         fields.insert("told".into(), true.into());
         fields.insert("can".into(), can);
         let labels = super::labels::shown(&self.store, self.setup.queue_setup().as_ref())?;
+        // Activity uses the local calendar date.
         item["activity"] = view::activity(&item, all, &labels, jiff::Zoned::now().date());
         Ok(Some(item))
     }

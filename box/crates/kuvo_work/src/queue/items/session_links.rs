@@ -173,7 +173,7 @@ impl StartLink {
         let _ = tokio::task::spawn_blocking(move || {
             let session = session_id;
             let _guard = guard;
-            let now = Timestamp::now().as_millisecond();
+            let now = kuvo_store::now_ms();
             let (all, compaction) = writer.changes(now)?;
             let found = writer.refs.parse(&reference).and_then(|parsed| {
                 let open = |item: &&Item| item.removed.is_none() && !status::closed(&item.status);

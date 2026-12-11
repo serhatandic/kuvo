@@ -341,7 +341,7 @@ impl Service {
                 let before = self.summary_revision.load(Acquire);
                 timer_fires::sleep(Timer::UsageInsightsKeep, quiet).await;
                 let after = self.summary_revision.load(Acquire);
-                let asked = Timestamp::now().as_millisecond() - self.activity.load(Acquire);
+                let asked = kuvo_store::now_ms() - self.activity.load(Acquire);
                 let left_alone = strict.is_none() || asked >= quiet.as_millis() as i64;
                 if before == after && !busy() && left_alone {
                     break after;
@@ -353,7 +353,7 @@ impl Service {
                     break;
                 }
                 let service = self.clone();
-                let now = Timestamp::now().as_millisecond();
+                let now = kuvo_store::now_ms();
                 let (step, kept) = tokio::task::spawn_blocking(move || {
                     let step = service
                         .keep_step(now, &mut pass, bounds)

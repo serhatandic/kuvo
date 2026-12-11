@@ -1,4 +1,4 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use ed25519_dalek::{Signer, SigningKey};
 use kuvo_wire::keys::encode;
@@ -15,12 +15,7 @@ const RECORD: &str = "run/setup-relay-lease.json";
 const DOMAIN: &[u8] = b"kuvo-link setup lease v1\0";
 const MAX_TIME: u64 = 120_000;
 
-pub(crate) fn wall() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
+pub(crate) use kuvo_store::now_ms_u64 as wall;
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub(crate) struct Timestamp {

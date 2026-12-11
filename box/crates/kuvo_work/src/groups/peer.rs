@@ -1161,6 +1161,7 @@ impl Network {
             };
             kept.done = Some(true);
             kept.result = Some(answer.clone());
+            // Keep the full timestamp string in the record.
             kept.finished = Some(jiff::Timestamp::now().to_string());
             if network
                 .change_work(|all| all.insert(id.clone(), kept))
@@ -1271,12 +1272,14 @@ impl Network {
                     Err(error) if error.kind() == io::ErrorKind::NotFound => (),
                     Err(error) => return Err(error),
                 }
+                // Keep the full timestamp string for the memory record.
                 entries.insert(entry,json!({"forgotten":true,"at":memory.at,"time":jiff::Timestamp::now().to_string()}));
             } else {
                 kuvo_store::files::write_secret(
                     &file,
                     memory.transcript.unwrap_or_default().as_bytes(),
                 )?;
+                // Use the full timestamp string when the sender has not provided one.
                 entries.insert(entry,json!({"name":memory.name.unwrap_or_default(),"with":memory.others.unwrap_or_default(),"recap":memory.recap.unwrap_or_default(),"file":file,"time":memory.time.unwrap_or_else(||jiff::Timestamp::now().to_string()),"at":memory.at}));
             }
             kuvo_store::files::write_secret(&record, &serde_json::to_vec_pretty(&all)?)?;

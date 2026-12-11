@@ -172,7 +172,7 @@ impl Work {
                 lines(rows)
             ));
         }
-        let now = jiff::Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         for each in others {
             let name = &each.name;
             let head = match &each.away {
@@ -420,7 +420,7 @@ impl Work {
             if let Some(same) = same {
                 same.as_object_mut().map(|same| same.shift_remove("late"));
                 // (Asked again now: what its late answer answers was asked now, too.)
-                same["lastAsked"] = json!(jiff::Timestamp::now().as_millisecond());
+                same["lastAsked"] = json!(kuvo_store::now_ms());
                 return same["id"].as_str().unwrap_or_default().to_owned();
             }
             let mut bytes = [0u8; 12];
@@ -443,7 +443,7 @@ impl Work {
                     .unwrap_or(project.clone())
             );
             ask["folder"] = json!(folder);
-            ask["at"] = json!(jiff::Timestamp::now().as_millisecond());
+            ask["at"] = json!(kuvo_store::now_ms());
             asks.push(ask.clone());
             id
         })?;

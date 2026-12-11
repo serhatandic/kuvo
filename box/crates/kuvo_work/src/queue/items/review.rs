@@ -80,7 +80,7 @@ impl Writer {
         keep: bool,
     ) -> Result<(), Refusal> {
         let _guard = self.lock_here()?;
-        let now = Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         let (all, compaction) = self.changes(now)?;
         let existing = all.iter().find(|row| row.id == item.id);
         if let Some(previous) = existing.and_then(|row| row.saved.get("restoreReview")) {

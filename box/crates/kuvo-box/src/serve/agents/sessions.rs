@@ -422,7 +422,7 @@ impl AgentSessionSource for Inventory {
             let home = kuvo_store::home::Home::new(self.home.clone())?;
             let mut held = kuvo_agents::runtime::Runtime::for_home(&home).retention_held_sessions().await?;
             let background = kuvo_store::background::active_sessions(&self.home.join("run"),
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64);
+                kuvo_store::now_ms_u64());
             held.extend(background);
             let saved = self.runs()?.archive_idle(id.to_owned(), activity, descendants, held,
                 SessionPatch { title: patch.title, permissions: patch.permissions, metadata: patch.metadata }, external_waiting).await?;

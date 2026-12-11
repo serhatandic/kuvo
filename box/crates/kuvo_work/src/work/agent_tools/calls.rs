@@ -366,7 +366,7 @@ impl Work {
             return;
         };
         let view = self.peers.view();
-        let before = jiff::Timestamp::now().as_millisecond();
+        let before = kuvo_store::now_ms();
         let name = plain(name, 100);
         let name = if name.is_empty() {
             "a bot".to_owned()
@@ -402,7 +402,7 @@ impl Work {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        let now = jiff::Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         kept.values_mut()
             .for_each(|keys| keys.retain(|_, at| now - *at <= STARTED_FOR));
         kept.retain(|_, keys| !keys.is_empty());
@@ -423,7 +423,7 @@ impl Work {
     /// before their first rows come.
     pub(crate) fn note_started_on(&self, lead: &str, key: &ComputerKey) {
         let (file, mut kept) = self.started_kept();
-        let now = jiff::Timestamp::now().as_millisecond();
+        let now = kuvo_store::now_ms();
         kept.entry(lead.to_owned())
             .or_default()
             .insert(encode(key), now);

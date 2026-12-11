@@ -86,6 +86,7 @@ impl Drop for QueueLock {
         if held >= *LONG_HOLD {
             eprintln!(
                 "{} Work Queue: held for {:.3} s by {}:{} ({} queue files read meanwhile).",
+                // Round the full timestamp (not truncated milliseconds) for the diagnostic log.
                 jiff::Timestamp::now().round(jiff::Unit::Millisecond).unwrap_or_else(|_| jiff::Timestamp::now()),
                 held.as_secs_f64(),
                 self.by.file(),

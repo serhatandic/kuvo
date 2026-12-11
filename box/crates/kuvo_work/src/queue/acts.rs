@@ -281,7 +281,7 @@ impl Acts {
         let known_away = if feature == super::copies::FEATURE {
             view.away(&peer)
         } else {
-            view.standing(peer, jiff::Timestamp::now().as_millisecond()).away()
+            view.standing(peer, kuvo_store::now_ms()).away()
         };
         if known_away {
             return Err(away());
@@ -305,7 +305,7 @@ impl Acts {
                 format!("wqa_{}", kuvo_wire::keys::encode(&random))
             }
         };
-        let at = jiff::Timestamp::now().as_millisecond();
+        let at = kuvo_store::now_ms();
         let spool = Spool {
             to: kuvo_wire::keys::encode(&peer),
             act: Act {
@@ -376,8 +376,8 @@ impl Acts {
                     if self.destination(peer, released).is_err() { return Err(away()); }
                     let sending = match (&device, &scoped) {
                         (Some(device), Some((live, replay))) => match self.owners.current_pairing(&device.key, &device.pairing) {
-                            ownership::PairingState::Allowed => work_queue_mails(live.clone(), jiff::Timestamp::now().as_millisecond()),
-                            ownership::PairingState::Revoked => work_queue_mails(replay.clone(), jiff::Timestamp::now().as_millisecond()),
+                            ownership::PairingState::Allowed => work_queue_mails(live.clone(), kuvo_store::now_ms()),
+                            ownership::PairingState::Revoked => work_queue_mails(replay.clone(), kuvo_store::now_ms()),
                             ownership::PairingState::Checking => None,
                         },
                         _ => Some(mails.clone()),
@@ -639,7 +639,7 @@ impl kuvo_engine::SessionWriteForward for Acts {
                 };
                 let saved = answer.clone();
                 tokio::task::spawn_blocking(move || {
-                    mutation.decide(&saved, jiff::Timestamp::now().as_millisecond())
+                    mutation.decide(&saved, kuvo_store::now_ms())
                 })
                 .await
                 .map_err(internal)?

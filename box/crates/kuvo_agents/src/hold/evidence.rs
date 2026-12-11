@@ -38,6 +38,7 @@ pub(super) fn report(
     details: serde_json::Value,
 ) {
     let mut line = serde_json::json!({
+        // Keep the full timestamp for the journal, rather than a numeric epoch.
         "at": jiff::Timestamp::now().to_string(),
         "event": event,
         "id": record.id,
@@ -79,6 +80,7 @@ pub(super) fn retain(folder: &Path, id: &str) -> io::Result<bool> {
 
     // Do not add an idle timer for diagnostics. Prune whenever a holder leaves
     // (including a stale holder found after a crash).
+    // Compare file modification times as SystemTime without losing precision.
     let now = SystemTime::now();
     let mut journals = fs::read_dir(&evidence)?
         .filter_map(Result::ok)
