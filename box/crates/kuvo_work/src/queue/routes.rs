@@ -52,27 +52,77 @@ pub async fn register(
         memory,
         owners,
     } = network;
-    let store = Store::new(home);
+    let store = Store::deferred(home);
     let startup = store.clone();
     tokio::task::spawn_blocking(move || {
         numbers::check(&startup)?;
         let _ = kuvo_store::files::create_private_dirs(&startup.root.join("forward"));
         github::sign_in::prepare(&startup.root.with_file_name("github-sign-in"))?;
-        match startup.kept() {
-            Ok(_) => {}
-            // A newer layout still holds startup, as before. An unreadable
-            // owner instead holds only the Work Queue: routes refuse reads and
-            // mutations until its bytes can be read again.
-            Err(error @ Error::Format(kuvo_store::format::Error::Unsupported { .. })) => {
-                return Err(error);
-            }
+        // Keep the cheap format fences on the startup path, but not the cold parse
+        // of every item and its history. The queue's routes stay closed until that read.
+        match super::migration::current(&startup.root).and_then(|_| {
+            if super::items::moved_path(&startup).exists() || super::copies::files::transition_pending(&startup)? { Ok(()) }
+            else { super::storage::check_headers(&startup.root.join("queues")) }
+        }) {
+            Err(error @ Error::Format(kuvo_store::format::Error::Unsupported { .. })) => return Err(error),
             Err(error) => eprintln!("Work Queue unavailable on startup: {error}"),
+            Ok(()) => {}
         }
         Ok::<_, Error>(())
     })
     .await??;
 
     engine.attach_queue_items(Arc::new(super::waiting::Kept(store.clone())));
+    let ready = store.clone();
+    let computers = peers.clone();
+    let kind = if kuvo_os::mac_box::is_mac(home) { "mac" } else { "machine" };
+    Ok(registry.guarded(move |route| {
+        // These read their own small records, not the queue's items. In particular
+        // a held agent must still discover the Work Queue's tools during startup.
+        if route.path == "kuvo/work-queue/preferences"
+            || route.path == "kuvo/work-queue/seen"
+            || route.path.starts_with("api/integration/github-work-queue")
+            || (route.method == "GET" && route.path == "kuvo/work-queue/tools")
+        {
+            Ok(())
+        } else {
+            ready.check_ready().map_err(|error| {
+                if route.path.starts_with("kuvo/work-queue/items/:item")
+                    && (route.method != "GET" || route.path.ends_with("/files/:name"))
+                {
+                    // These routes name the computer that couldn't take the request.
+                    let local = computers.view().roster.local();
+                    let status = if matches!(&error, Error::Starting) {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    } else {
+                        StatusCode::CONFLICT
+                    };
+                    return Refusal::json(status, json!({
+                        "message":error.to_string(),
+                        "computer":{"key":local.id,"name":local.name,"kind":kind},
+                    }));
+                }
+                storage_refusal(error)
+            })
+        }
+    }, |registry| {
+        register_routes(registry, home, sessions, engine, setup, peers, relay, memory, owners, store)
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn register_routes(
+    registry: &mut Registry,
+    home: &Path,
+    sessions: LocalSessions,
+    engine: Engine,
+    setup: SetupHandle,
+    peers: Reader,
+    relay: Option<RelayHandle>,
+    memory: MemoryRead,
+    owners: ownership::Handle,
+    store: Store,
+) -> Runtime {
     let references = Arc::new(References::new());
     let github = github::Reader::new(&store);
     let sign_in_directory = if kuvo_os::mac_box::started_by_mac_app() {
@@ -198,6 +248,12 @@ pub async fn register(
             if !client {
                 return Err(Refusal::new(StatusCode::FORBIDDEN, "Only Kuvo Code on your computers or iPhone can do this."));
             }
+            // The desktop sends this once on entering the queue. Keep that visit
+            // while the queue opens; never mark an unconfirmed empty queue seen.
+            tokio::select! {
+                result = here.store.wait_ready() => result.map_err(storage_refusal)?,
+                () = call.cancel.cancelled() => return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The Work Queue is still starting. Try again in a moment.")),
+            }
             blocking(move || {
                 super::badge::open(&here.store, &super::badge::needs_you(&here.store.items()?))?;
                 Ok(json!({"badge": 0}))
@@ -226,11 +282,11 @@ pub async fn register(
             }
         },
     );
-    Ok(Runtime {
+    Runtime {
         _writer: runtime,
         reads,
         github_sign_in,
-    })
+    }
 }
 
 pub struct Runtime {
@@ -241,6 +297,12 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    /// Start populating the queue cache when all resident routes can answer.
+    pub fn load(&self, stopping: tokio_util::sync::CancellationToken) -> tokio::task::JoinHandle<()> {
+        let store = self.reads.store.clone();
+        tokio::spawn(async move { store.load(stopping).await })
+    }
+
     pub fn follow_waiting(
         &self,
         peers: Arc<kuvo_peers::setup_lists::ResidentPeers>,
@@ -539,7 +601,7 @@ pub(super) fn storage_refusal(error: Error) -> Refusal {
             }),
         ),
         Error::Migration(message) => Refusal::new(StatusCode::BAD_REQUEST, message),
-        Error::Transition => Refusal::json(
+        Error::Starting | Error::Transition => Refusal::json(
             StatusCode::SERVICE_UNAVAILABLE,
             json!({"message":error.to_string(),"retryToolCall":true}),
         ),

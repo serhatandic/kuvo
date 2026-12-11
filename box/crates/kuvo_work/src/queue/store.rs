@@ -29,6 +29,8 @@ pub(super) enum Error {
     Migration(String),
     #[error("The Work Queue is still updating its copy. Try again in a moment.")]
     Transition,
+    #[error("The Work Queue is still starting. Try again in a moment.")]
+    Starting,
     #[error("The Work Queue is busy. Try again in a moment.")]
     Busy,
 }
@@ -122,6 +124,7 @@ pub(super) fn read_one() {
 #[derive(Clone)]
 pub(super) struct Store {
     pub root: PathBuf,
+    startup: tokio::sync::watch::Sender<Startup>,
     /// The items as last read, with the stamps of the files they were read from: read again only
     /// after one of them changed. A busy coordinator's queue of a thousand items
     /// was parsed again five times for each change in the conversation list (#5165). (A
@@ -135,6 +138,16 @@ pub(super) struct Store {
     /// The pending transition's journal as last read, with the journals written or taken away in
     /// this process and its file's stamp then (`stable_read`).
     journal: Arc<Mutex<Option<(u64, files::FileStamp, Arc<PendingRead>)>>>,
+}
+
+/// Ordinary readers may use a standalone Store immediately; the resident opens its store
+/// after the server can answer. No reader waits on a cold parse while holding an async worker.
+#[derive(Clone, Default)]
+enum Startup {
+    Pending,
+    #[default]
+    Ready,
+    Unsupported { family: String, found: String, current: u32 },
 }
 
 /// A pending journal as reads take it: what it makes of the queue, and each folder's items read
@@ -217,11 +230,87 @@ impl Store {
     pub fn at(root: PathBuf) -> Self {
         Self {
             root,
+            startup: tokio::sync::watch::channel(Startup::Ready).0,
             parsed: Arc::default(),
             copied: Arc::default(),
             transition_epoch: Arc::default(),
             journal: Arc::default(),
         }
+    }
+
+    pub(super) fn deferred(home: &Path) -> Self {
+        let mut store = Self::new(home);
+        store.startup = tokio::sync::watch::channel(Startup::Pending).0;
+        store
+    }
+
+    pub(super) fn check_ready(&self) -> Result<(), Error> {
+        match &*self.startup.borrow() {
+            Startup::Pending => Err(Error::Starting),
+            Startup::Unsupported { family, found, current } => Err(format::Error::Unsupported {
+                family: family.clone(), found: found.clone(), current: *current,
+            }.into()),
+            Startup::Ready => Ok(()),
+        }
+    }
+
+    pub(super) async fn wait_ready(&self) -> Result<(), Error> {
+        let mut startup = self.startup.subscribe();
+        let _ = startup.wait_for(|state| !matches!(state, Startup::Pending)).await;
+        self.check_ready()
+    }
+
+    /// Read the authoritative rows before admitting queue handlers. A future item-file
+    /// format holds this service closed, not the other services on this computer.
+    pub(super) async fn load(&self, stopping: tokio_util::sync::CancellationToken) {
+        let loaded = loop {
+            if stopping.is_cancelled() { return; }
+            let (store, cancel) = (self.clone(), stopping.clone());
+            let loaded = tokio::task::spawn_blocking(move || {
+                match migration::try_at_start(&store.root) {
+                    Err(error @ (Error::Busy | Error::Format(format::Error::Unsupported { .. }))) => return Err(error),
+                    Err(error) => eprintln!("Work Queue: its items couldn't be moved over to statuses yet ({error}): tried again on read."),
+                    Ok(()) => {}
+                }
+                if cancel.is_cancelled() { return Ok(()); }
+                store.stable_read(|pending| store.read_shared_items(pending))?;
+                // A member's copy is replaceable: an unreadable copy must not
+                // pin its queue closed after the main sends a valid one.
+                if !cancel.is_cancelled() {
+                    if let Err(error) = store.stable_read(|pending| store.read_copy_items(pending)) {
+                        eprintln!("Work Queue copy unavailable on startup: {error}");
+                    }
+                }
+                Ok(())
+            }).await;
+            if matches!(loaded, Ok(Err(Error::Busy))) {
+                tokio::select! {
+                    () = stopping.cancelled() => return,
+                    () = kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::WorkQueueExchange, std::time::Duration::from_millis(250)) => {},
+                }
+                continue;
+            }
+            break loaded;
+        };
+        if stopping.is_cancelled() { return; }
+        let state = match loaded {
+            Ok(Err(Error::Format(format::Error::Unsupported { family, found, current }))) => {
+                eprintln!("Work Queue unavailable on startup: {} format version {found} is unsupported", family);
+                Startup::Unsupported { family, found, current }
+            }
+            Ok(Err(error)) => {
+                // Unreadable owners are refused by each read and write, and can be
+                // repaired without a restart, as before.
+                eprintln!("Work Queue unavailable on startup: {error}");
+                Startup::Ready
+            }
+            Err(error) => {
+                eprintln!("Work Queue startup task: {error}");
+                Startup::Ready
+            }
+            Ok(Ok(())) => Startup::Ready,
+        };
+        self.startup.send_replace(state);
     }
 
     /// The items this computer keeps itself, as saved: on the main (or a computer alone), the whole
@@ -233,6 +322,7 @@ impl Store {
     /// `kept`, shared: for reading only, without a copy of each. Read again only after a queue
     /// file changed.
     pub(crate) fn shared_items(&self) -> Result<Arc<Vec<Item>>, Error> {
+        self.check_ready()?;
         self.migrate_for_read()?;
         self.stable_read(|pending| self.read_shared_items(pending))
     }
@@ -268,6 +358,7 @@ impl Store {
     /// The read copy of the main computer's items (`copies`), each marked `on_main`: none on the
     /// main itself, or where there's no main that keeps the queue.
     pub(crate) fn copy_items(&self) -> Result<Arc<Vec<Item>>, Error> {
+        self.check_ready()?;
         self.stable_read(|pending| self.read_copy_items(pending))
     }
 
@@ -314,6 +405,7 @@ impl Store {
     /// (with its own items, until they've moved there), and the changes waiting for the main shown
     /// on them. Lists, `queue_list`, `queue_show` and every lookup read this.
     pub fn items(&self) -> Result<Vec<Item>, Error> {
+        self.check_ready()?;
         self.migrate_for_read()?;
         self.stable_read(|pending| self.read_items(pending))
     }

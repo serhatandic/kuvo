@@ -80,6 +80,15 @@ async function manualQueue(ask) {
 }
 
 
+// The health route now answers independently of the queue's first saved-data read.
+// Wait only for that explicit opening refusal; other errors remain assertions in each case.
+const queueOpening = answer => answer.status === 503 &&
+  answer.json?.message === "The Work Queue is still starting. Try again in a moment.";
+async function queueStarted(ask) {
+  await until(async () => !queueOpening(await ask("GET", "kuvo/work-queue?owner=all&glance=1&rows=0")),
+    "The Work Queue never opened.", 20000);
+}
+
 async function withQueue(run) {
   const root = scratch();
   const home = path.join(root, "box");
@@ -95,6 +104,7 @@ async function withQueue(run) {
       const resident = await box.ready();
       const ask = (route, method = "GET", body, headers) => request(resident, method, route, body, headers);
       ask.events = query => openLine(resident, query, "kuvo/work-queue/events");
+      await queueStarted((method, route) => ask(route, method));
       return ask;
     });
   } finally {
@@ -3630,6 +3640,7 @@ test("a migrated queue never recreates removed labels, even if its model marker 
   write(file, original);
   let resident = lab.start();
   let ask = lab.connect(await resident.ready());
+  await queueStarted(ask);
   const route = "kuvo/work-queue?owner=all&glance=1";
   assert.equal((await ask("GET", route)).json.items[0].status, "backlog");
   const app = { "x-kuvo-from": "app" };
@@ -3644,6 +3655,7 @@ test("a migrated queue never recreates removed labels, even if its model marker 
   await resident.stop();
   resident = lab.start();
   ask = lab.connect(await resident.ready());
+  await queueStarted(ask);
   let seen = await ask("GET", route);
   assert.deepEqual([seen.json.items[0].status, seen.json.items[0].priority, seen.json.items[0].labels], ["waiting", "high", []]);
   assert.ok(!seen.json.labels.some(label => label.id === "lbl_parked"));
@@ -3654,6 +3666,7 @@ test("a migrated queue never recreates removed labels, even if its model marker 
   rmSync(path.join(queue, "model.json"));
   resident = lab.start();
   ask = lab.connect(await resident.ready());
+  await queueStarted(ask);
   seen = await ask("GET", route);
   assert.equal(seen.status, 200, seen.text);
   assert.deepEqual([seen.json.items[0].status, seen.json.items[0].priority, seen.json.items[0].labels], ["waiting", "high", []]);
@@ -3674,6 +3687,7 @@ test("legacy labels retain their order and ownership and a future format is not 
   write(labelFile, JSON.stringify(old));
   write(modelFile, JSON.stringify({ model: 2 }));
   const ask = lab.connect(await lab.start().ready());
+  await queueStarted(ask);
   const route = "kuvo/work-queue?owner=all&glance=1";
   const app = { "x-kuvo-from": "app" };
   const labels = "kuvo/work-queue/labels";
@@ -3686,6 +3700,7 @@ test("legacy labels retain their order and ownership and a future format is not 
   const spare = await computer("Spare");
   const spareProcess = spare.start();
   const far = spare.connect(await spareProcess.ready());
+  await queueStarted(far);
   assert.equal((await far("GET", route)).status, 200);
   const newer = path.join(spare.home, "run", "work-queue");
   const futureLabelFile = path.join(newer, "labels.json");
@@ -3700,7 +3715,7 @@ test("legacy labels retain their order and ownership and a future format is not 
   assert.equal(readFileSync(futureModelFile, "utf8"), futureModel);
 });
 
-test("a busy status migration remains readable, refuses writes, and recovers without losing an unreadable owner file", { timeout: 45000 }, async t => {
+test("a busy status migration says it is opening, refuses writes, and recovers without losing an unreadable owner file", { timeout: 45000 }, async t => {
   const { computer } = await bench(t);
   const lab = await computer("Lab");
   const queue = path.join(lab.home, "run", "work-queue");
@@ -3722,18 +3737,18 @@ test("a busy status migration remains readable, refuses writes, and recovers wit
   };
   const route = "kuvo/work-queue?owner=all&glance=1";
   const first = await ask("GET", route);
-  assert.notEqual(first.status, 200, first.text, "An unreadable owner must not be shown as absent");
+  assert.ok(queueOpening(first), first.text);
   const app = { "x-kuvo-from": "app" };
   const refused = await ask("PATCH", "kuvo/work-queue/items/" + id, { status: "done" }, app);
-  assert.equal(refused.status, 400, refused.text);
-  assert.match(refused.json.message, /being moved over to statuses.*nothing was changed|Work Queue file can't be read, so nothing was changed/);
+  assert.equal(refused.status, 503, refused.text);
+  assert.match(refused.json.message, /The Work Queue is still starting/);
   assert.equal(readFileSync(valid, "utf8"), original);
   assert.equal(existsSync(path.join(queue, "before-statuses")), false);
   const old = new Date(Date.now() - 10 * 60_000);
   utimesSync(lock, old, old);
   await until(async () => {
     const answer = await ask("GET", route);
-    return (answer.status !== 200)
+    return (answer.status !== 200) && !queueOpening(answer)
       && existsSync(path.join(queue, "model.json"));
   }, "The stale migration did not recover.", 20000);
   assert.equal(readFileSync(corrupt, "utf8"), invalid);

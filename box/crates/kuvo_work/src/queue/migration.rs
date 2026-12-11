@@ -20,7 +20,7 @@ const MODEL: ObjectFormat = ObjectFormat::additive("Work Queue status model");
 const CATEGORIES: ObjectFormat = ObjectFormat::additive("Work Queue legacy categories");
 const STALE: Duration = Duration::from_secs(120);
 
-fn current(root: &Path) -> Result<bool, Error> {
+pub(super) fn current(root: &Path) -> Result<bool, Error> {
     let record = store::read(&root.join("model.json"), MODEL)?;
     let model = record
         .as_ref()
@@ -42,7 +42,7 @@ fn current(root: &Path) -> Result<bool, Error> {
 }
 
 pub(super) fn migrate(root: &Path) -> Result<(), Error> {
-    migrate_once(root).map_err(|error| match error {
+    migrate_once(root, false).map_err(|error| match error {
         Error::Io(error) => Error::Migration(format!(
             "The Work Queue's items couldn't be moved over to statuses on this computer ({error}), so nothing was changed. Check {} (is the disk full?), then try again.",
             root.display()
@@ -51,7 +51,21 @@ pub(super) fn migrate(root: &Path) -> Result<(), Error> {
     })
 }
 
-fn migrate_once(root: &Path) -> Result<(), Error> {
+/// The resident's opener has no reason to wait with a writer lock: it can retry
+/// off the serving path and stop retrying when the resident leaves.
+pub(super) fn try_at_start(root: &Path) -> Result<(), Error> {
+    migrate_once(root, true)
+}
+
+fn migrate_once(root: &Path, starting: bool) -> Result<(), Error> {
+    let wait = if starting { Duration::ZERO } else { Duration::from_secs(10) };
+    let lock_error = |error: io::Error| {
+        if starting && error.kind() == io::ErrorKind::WouldBlock {
+            Error::Busy
+        } else {
+            error.into()
+        }
+    };
     if current(root)? || !root.try_exists()? {
         return Ok(());
     }
@@ -62,22 +76,24 @@ fn migrate_once(root: &Path) -> Result<(), Error> {
         OnBusy::Refuse,
     )
     .map_err(|error| {
-        if error.kind() == io::ErrorKind::WouldBlock {
+        if starting && error.kind() == io::ErrorKind::WouldBlock {
+            Error::Busy
+        } else if error.kind() == io::ErrorKind::WouldBlock {
             Error::Migration("The Work Queue's items are being moved over to statuses on this computer right now, so nothing was changed. Try again in a moment (two minutes at most, if what was moving them was cut off).".into())
         } else {
             error.into()
         }
     })?;
-    let _queues = store::QueueLock::take(root, Duration::from_secs(10))?;
+    let _queues = store::QueueLock::take(root, wait).map_err(lock_error)?;
     if current(root)? {
         return Ok(());
     }
     let _labels = StaleLock::acquire(
         &root.join(".labels.lock"),
         STALE,
-        Duration::from_secs(10),
+        wait,
         OnBusy::Refuse,
-    )?;
+    ).map_err(lock_error)?;
     migrate_locked(root)
 }
 

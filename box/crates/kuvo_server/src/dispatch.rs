@@ -558,6 +558,32 @@ impl Registry {
         });
     }
 
+    /// Register a service's routes together, with an admission check before any of its handlers
+    /// run. Other services remain available while this one opens its saved data.
+    pub fn guarded<T>(
+        &mut self,
+        check: impl Fn(&Route) -> Result<(), Refusal> + Send + Sync + 'static,
+        register: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let first = self.entries.len();
+        let result = register(self);
+        let check = Arc::new(check);
+        for entry in &mut self.entries[first..] {
+            let check = check.clone();
+            let route = entry.route;
+            let handler = std::mem::replace(&mut entry.handler, Box::new(|_, _, _, _, _| {
+                unreachable!("guard replaces the handler")
+            }));
+            entry.handler = Box::new(move |request, cancel, params, dispatcher, extensions| {
+                match check(route) {
+                    Ok(()) => handler(request, cancel, params, dispatcher, extensions),
+                    Err(refusal) => Box::pin(std::future::ready(refusal.reply())),
+                }
+            });
+        }
+        result
+    }
+
     /// Routes that are gone: a `kuvo/` path `matches` takes (without its query) is answered 404
     /// with `message`, whatever its method, where no route here takes it.
     pub fn retire(&mut self, matches: fn(&str) -> bool, message: &'static str) {

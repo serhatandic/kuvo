@@ -251,6 +251,13 @@ impl Writer {
                 value: json!({"message":format!("{here}'s clock and {there}'s are too far apart to take it: check both computers' time.")}),
             });
         }
+        if matches!(kind, RequestKind::Main | RequestKind::LabelEdit | RequestKind::LabelRestore)
+            && let Err(error) = self.store.check_ready()
+        {
+            // Don't claim an operation receipt before the Work Queue can take it.
+            return Ok(Reply { status: storage_refusal(error).status().as_u16(),
+                value: json!({"message":"This computer's Work Queue can't be read yet. Try again in a moment."}) });
+        }
         if matches!(kind, RequestKind::Library) && matches!(act.method, forward_core::Method::Get) {
             return Ok(self.answer_library(&act).await);
         }

@@ -348,7 +348,7 @@
     },
     "GET kuvo/box/at-work": {
       "area": "box",
-      "description": "What's at work in Kuvo on this computer, as facts for Kuvo Helper's menu bar item."
+      "description": "What's at work in Kuvo on this computer, as facts for Kuvo Helper's menu bar item. 503 while its saved Work Queue is opening, rather than an unconfirmed waiting count."
     },
     "GET kuvo/box/at-work/events": {
       "area": "box"
@@ -1408,10 +1408,11 @@
     },
     "GET kuvo/setup/waiting/counts": {
       "area": "sessions",
-      "description": "What waits on you across the setup, as one total of sessions, bots and Work Queue items."
+      "description": "What waits on you across the setup, as one total of sessions, bots and Work Queue items. 503 while the first counts are still being read."
     },
     "GET kuvo/setup/waiting/counts/events": {
-      "area": "sessions"
+      "area": "sessions",
+      "description": "The waiting counts as they change; 503 until there is a confirmed first count."
     },
     "GET kuvo/setup/waiting/events": {
       "area": "sessions",
@@ -1427,7 +1428,7 @@
     },
     "GET kuvo/waiting": {
       "area": "sessions",
-      "description": "How many things wait on you in each area on this box (sessions, bots, Work Queue), for badges."
+      "description": "How many things wait on you in each area on this box (sessions, bots, Work Queue), for badges. 503 while the saved Work Queue is still opening."
     },
     "GET kuvo/waiting/events": {
       "area": "sessions"
@@ -1757,14 +1758,15 @@
     },
     "GET kuvo/work-queue": {
       "area": "work-queue",
-      "description": "An owner's view (`owner=ses_…|grp_…|usr_you|all`), across your computers; `q`, filters and `counts=1`. `empty`: what it says when it lists nothing; `counts.badge`: the rail's count. Item timestamps (created, updated, removed, lastNote) have atWords and atShort beside at (ms)."
+      "description": "An owner's view (`owner=ses_…|grp_…|usr_you|all`), across your computers; `q`, filters and `counts=1`. `empty`: what it says when it lists nothing; `counts.badge`: the rail's count. Item timestamps (created, updated, removed, lastNote) have atWords and atShort beside at (ms). 503 while this computer opens its saved Work Queue, never an empty placeholder."
     },
     "POST kuvo/work-queue/seen": {
       "area": "work-queue",
       "description": "The Work Queue opened on this computer: its rail's count (`counts.badge`) starts again from now."
     },
     "GET kuvo/work-queue/events": {
-      "area": "work-queue"
+      "area": "work-queue",
+      "description": "The Work Queue as it changes; 503 until the saved queue is ready to read."
     },
     "GET api/integration/github-work-queue": {
       "area": "work-queue",

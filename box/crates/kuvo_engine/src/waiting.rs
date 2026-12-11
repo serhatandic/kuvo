@@ -31,12 +31,18 @@ impl Engine {
     pub fn attach_queue_items(&self, items: Arc<dyn QueueItems>) {
         let _ = self.queue_items.set(items);
     }
+
+    /// Counts cannot say zero until the resident's Work Queue has been opened.
+    pub fn queue_items_ready(&self) -> Result<(), kuvo_server::Refusal> {
+        self.queue_items.get().map_or(Ok(()), |items| items.ready())
+    }
 }
 
 /// The Work Queue's items as this computer keeps them (`run/work-queue/queues`).
 pub trait QueueItems: Send + Sync {
+    fn ready(&self) -> Result<(), kuvo_server::Refusal> { Ok(()) }
     /// How many open items need you, or are linked to a conversation `asking` says asks; none
-    /// when they can't be read just now (then their files are). May block on the files.
+    /// when they can't be read just now. May block on the files.
     fn waiting(&self, asking: &dyn Fn(&str) -> bool) -> Option<usize>;
 }
 
@@ -195,18 +201,19 @@ async fn queue_waiting(
     folder: &Path,
     items: Option<Arc<dyn QueueItems>>,
     list: Option<Arc<Snapshot>>,
-) -> usize {
+) -> Result<usize, kuvo_server::Refusal> {
     if let Some(items) = items {
+        items.ready()?;
         let asked = list.clone();
         let counted = tokio::task::spawn_blocking(move || {
             items.waiting(&|session| asked.as_deref().is_some_and(|list| list.asking(session)))
         })
         .await;
-        if let Ok(Some(count)) = counted {
-            return count;
-        }
+        return counted.ok().flatten().ok_or_else(|| kuvo_server::Refusal::new(
+            http::StatusCode::SERVICE_UNAVAILABLE, "The Work Queue couldn’t be read. Try again in a moment.",
+        ));
     }
-    queue_count(folder, list.as_deref()).await
+    Ok(queue_count(folder, list.as_deref()).await)
 }
 
 async fn bot_count(folder: &Path, list: Option<&Snapshot>, peers: &[PeerWaiting]) -> usize {
@@ -256,7 +263,7 @@ async fn counts(
     items: Option<Arc<dyn QueueItems>>,
     list: Option<Arc<Snapshot>>,
     peers: &[PeerWaiting],
-) -> read::Status200 {
+) -> Result<read::Status200, kuvo_server::Refusal> {
     let bots = home.join("bots");
     let queues = home.join("run/work-queue/queues");
     let (bots, queue) = tokio::join!(
@@ -264,13 +271,13 @@ async fn counts(
         queue_waiting(&queues, items, list.clone())
     );
     let list = list.as_deref();
-    read::Status200 {
+    Ok(read::Status200 {
         sessions: list.map_or(0, Snapshot::waiting_sessions).into(),
         bots: bots.into(),
-        queue: queue.into(),
+        queue: queue?.into(),
         dock: None,
         pending_computers: None,
-    }
+    })
 }
 
 impl Engine {
@@ -290,7 +297,7 @@ impl Engine {
         &self,
         list: &mut LocalSessions,
         cancel: &CancellationToken,
-    ) -> (crate::SessionCatalog, read::Status200) {
+    ) -> Result<(crate::SessionCatalog, read::Status200), kuvo_server::Refusal> {
         let snapshot = self.waiting_list(list, cancel).await;
         let peers = self
             .peer_waiting
@@ -298,7 +305,7 @@ impl Engine {
             .map(|activity| activity.borrow().clone())
             .unwrap_or_default();
         let catalog = crate::SessionCatalog::of(snapshot.clone());
-        (catalog, counts(&self.home, self.queue_items.get().cloned(), snapshot, &peers).await)
+        Ok((catalog, counts(&self.home, self.queue_items.get().cloned(), snapshot, &peers).await?))
     }
 }
 
@@ -309,6 +316,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
         let mut list = session_list.clone();
         let engine = here.clone();
         async move {
+            engine.queue_items_ready()?;
             let snapshot = engine.waiting_list(&mut list, &call.cancel).await;
             let peers = engine
                 .peer_waiting
@@ -316,7 +324,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 .map(|activity| activity.borrow().clone())
                 .unwrap_or_default();
             Ok(RouteReply::json::<200>(
-                counts(&engine.home, engine.queue_items.get().cloned(), snapshot, &peers).await,
+                counts(&engine.home, engine.queue_items.get().cloned(), snapshot, &peers).await?,
             ))
         }
     });
@@ -330,6 +338,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
         let mut activity = activity.clone();
         let engine = here.clone();
         async move {
+            engine.queue_items_ready()?;
             let _ = engine.waiting_list(&mut list, &call.cancel).await;
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                 let mut last = None;
@@ -344,7 +353,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 loop {
                     let snapshot = list.snapshot_now();
                     let peers = activity.as_ref().map(|activity| activity.borrow().clone()).unwrap_or_default();
-                    let current = counts(&home, engine.queue_items.get().cloned(), snapshot, &peers).await;
+                    let Ok(current) = counts(&home, engine.queue_items.get().cloned(), snapshot, &peers).await else { break };
                     if last.as_ref() != Some(&current) {
                         yield JsonLine::new(current.clone())?;
                         last = Some(current);

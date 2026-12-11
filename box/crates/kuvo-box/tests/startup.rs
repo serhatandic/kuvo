@@ -1,0 +1,240 @@
+//! A real resident answers health requests even while an old Work Queue waits for its writer.
+//! The queue's actual files and lock are used; only the resident's home is disposable.
+
+mod support;
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpStream,
+    path::Path,
+    process::{Child, Stdio},
+    time::{Duration, Instant},
+};
+
+struct Running(Child);
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn answer(record: &Value, path: &str) -> (u16, Value) {
+    let port = record["port"].as_u64().unwrap() as u16;
+    let token = STANDARD.encode(format!("opencode:{}", record["password"].as_str().unwrap()));
+    let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(socket, "GET /{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nx-kuvo-route-version: 1\r\nx-kuvo-from: app\r\nAuthorization: Basic {token}\r\n\r\n").unwrap();
+    let mut reply = String::new();
+    socket.read_to_string(&mut reply).unwrap();
+    let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+    (
+        head.split_whitespace().nth(1).unwrap().parse().unwrap(),
+        serde_json::from_str(body).unwrap(),
+    )
+}
+
+fn put(home: &Path, name: &str, value: Value) {
+    let path = home.join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+}
+
+fn start(home: &Path, user: &Path) -> (Running, Value) {
+    let mut process = Running(
+        support::box_command_with(home, user)
+            .arg("serve")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let out = process.0.stdout.take().unwrap();
+    let (report, ready) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = report.send(BufReader::new(out).read_line(&mut line).map(|_| line));
+    });
+    let line = ready
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the resident must answer independently of the queue lock")
+        .unwrap();
+    assert!(!line.is_empty(), "the resident exited before answering");
+    let record: Value =
+        serde_json::from_slice(&fs::read(home.join("run/serve.json")).unwrap()).unwrap();
+    assert_eq!(answer(&record, "kuvo/info").0, 200);
+    (process, record)
+}
+
+#[test]
+fn health_answers_while_the_work_queue_is_still_loading() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    let user = scratch.path().join("user");
+    put(&home, "folder-version.json", json!({"version":23}));
+    put(
+        &home,
+        "run/work-queue/queues/usr_you.json",
+        json!({
+            "formatVersion":1, "owner":"usr_you", "items":[{
+                "id":"wqi_00000000000000000001", "title":"Kept work", "number":1,
+                "status":"needs-you", "created":{"at":1,"by":{"user":true}},
+                "updated":{"at":1,"by":{"user":true}}
+            }]
+        }),
+    );
+    // The legacy status migration needs the queue lock. Keep it held until after the actual
+    // health and queue requests have answered, rather than depending on this machine's speed.
+    let lock =
+        kuvo_store::locks::OwnedLock::acquire(&home.join("run/work-queue/.lock"), Duration::ZERO)
+            .unwrap();
+    let (_process, record) = start(&home, &user);
+    assert_eq!(answer(&record, "kuvo/info").0, 200);
+    let (status, unavailable) = answer(&record, "kuvo/work-queue?owner=all&glance=1&counts=1");
+    assert_eq!(status, 503, "{unavailable}");
+    assert_eq!(
+        unavailable["message"],
+        "The Work Queue is still starting. Try again in a moment."
+    );
+    assert_eq!(answer(&record, "kuvo/work-queue/labels").0, 503);
+    assert_eq!(answer(&record, "kuvo/work-queue/events?owner=all").0, 503);
+    assert_eq!(answer(&record, "kuvo/waiting").0, 503);
+    assert_eq!(answer(&record, "kuvo/box/at-work").0, 503);
+    assert_eq!(answer(&record, "kuvo/setup/waiting/counts").0, 503);
+    // The agent's tool catalogue is independent of the saved queue.
+    assert_eq!(answer(&record, "kuvo/work-queue/tools").0, 200);
+    drop(lock);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (status, queue) = answer(&record, "kuvo/work-queue?owner=all&glance=1&counts=1");
+        if status == 200 {
+            assert_eq!(queue["counts"]["open"], 1, "{queue}");
+            assert_eq!(queue["items"][0]["title"], "Kept work");
+            break;
+        }
+        assert_eq!(status, 503, "{queue}");
+        assert!(
+            Instant::now() < deadline,
+            "the Work Queue never became ready"
+        );
+        std::thread::yield_now();
+    }
+    let (status, waiting) = answer(&record, "kuvo/waiting");
+    assert_eq!(status, 200, "{waiting}");
+    assert_eq!(waiting["queue"], 1, "{waiting}");
+    // Across the setup the count also waits for its first publication, not
+    // the peer directory's initial empty placeholder.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (status, waiting) = answer(&record, "kuvo/setup/waiting/counts");
+        if status == 200 {
+            assert_eq!(waiting["queue"], 1, "{waiting}");
+            break;
+        }
+        assert_eq!(status, 503, "{waiting}");
+        assert!(
+            Instant::now() < deadline,
+            "the waiting counts were never published"
+        );
+        std::thread::yield_now();
+    }
+}
+
+/// Waiting for a different writer must not make a resident miss the keeper's
+/// shutdown grace when it switches again immediately after the first answer.
+#[cfg(unix)]
+#[test]
+fn a_restart_does_not_wait_for_the_queue_writer() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    put(&home, "folder-version.json", json!({"version":23}));
+    put(
+        &home,
+        "run/work-queue/queues/usr_you.json",
+        json!({
+            "formatVersion":1, "owner":"usr_you", "items":[]
+        }),
+    );
+    let _lock =
+        kuvo_store::locks::OwnedLock::acquire(&home.join("run/work-queue/.lock"), Duration::ZERO)
+            .unwrap();
+    let (mut process, record) = start(&home, &scratch.path().join("user"));
+    assert_eq!(answer(&record, "kuvo/work-queue?owner=all").0, 503);
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-TERM", &process.0.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        if let Some(status) = process.0.try_wait().unwrap() {
+            assert!(status.success(), "{status}");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the resident missed the keeper's shutdown grace"
+        );
+        std::thread::yield_now();
+    }
+    assert!(
+        !home.join("run/work-queue/model.json").exists(),
+        "the held migration never wrote its model"
+    );
+}
+
+#[test]
+fn a_future_item_is_not_mistaken_for_an_empty_queue() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    put(&home, "folder-version.json", json!({"version":23}));
+    put(
+        &home,
+        "run/work-queue/model.json",
+        json!({"formatVersion":1,"model":3,"itemFilesReady":true}),
+    );
+    put(
+        &home,
+        "run/work-queue/queues/usr_you.json",
+        json!({"formatVersion":2,"owner":"usr_you"}),
+    );
+    let item = "wqi_00000000000000000001";
+    let relative = format!(
+        "run/work-queue/queues/usr_you~{}.json",
+        item.as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    put(
+        &home,
+        &relative,
+        json!({"formatVersion":99,"owner":"usr_you","items":[{"id":item,"title":"Kept in a newer format"}]}),
+    );
+    let original = fs::read(home.join(&relative)).unwrap();
+    let (_process, record) = start(&home, &scratch.path().join("user"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (status, queue) = answer(&record, "kuvo/work-queue?owner=all");
+        if status == 409 {
+            assert_eq!(queue["code"], "unsupportedFormatVersion", "{queue}");
+            break;
+        }
+        assert_eq!(status, 503, "{queue}");
+        assert!(
+            Instant::now() < deadline,
+            "the future format was never reported"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(answer(&record, "kuvo/info").0, 200);
+    assert_eq!(answer(&record, "kuvo/work-queue/labels").0, 409);
+    assert_eq!(fs::read(home.join(relative)).unwrap(), original);
+}

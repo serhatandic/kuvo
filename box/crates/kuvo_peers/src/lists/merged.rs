@@ -203,7 +203,7 @@ impl MergedList {
     pub fn waiting_counts(&self, view: &View, now: Millis) -> Option<routes::get_kuvo_setup_waiting_counts::Status200> {
         let kept = self.kept.as_ref()?;
         let asked = kept.asked.iter().map(String::as_str).collect();
-        Some(view.waiting_counts_of(&kept.made.line, &asked, now))
+        view.waiting_counts_of(&kept.made.line, &asked, now)
     }
 }
 

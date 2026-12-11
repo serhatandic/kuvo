@@ -356,6 +356,9 @@ impl Writer {
             if watch_bots {
                 bots_files.set_child_files(bots_root.clone(), ["bot.json", "session"]);
             }
+            // This actor also answers forwarded conversation, Library and Marketplace
+            // actions. An unreadable Work Queue must not stop those services.
+            let _ = self.store.wait_ready().await;
             // Subscribe before recovery; FileSet re-reads once its native watch is armed.
             let mut next = self.exchange_round(relay.as_ref(), &mut exchange).await;
             let mut watch_lease = exchange.waiting_numbers;
@@ -441,6 +444,9 @@ impl Writer {
     }
 
     async fn exchange_round(&self, relay: Option<&RelayHandle>, exchange: &mut Exchange) -> Option<i64> {
+        if self.store.check_ready().is_err() {
+            return None;
+        }
         let result = self.upkeep(relay, exchange).await;
         let now = kuvo_store::now_ms();
         match result {
@@ -643,7 +649,8 @@ impl Writer {
         else {
             return Ok(());
         };
-        if self.move_received(relay, *key, queue).await? || self.copies.received(*key, queue).await? {
+        let ready = self.store.check_ready().is_ok();
+        if ready && (self.move_received(relay, *key, queue).await? || self.copies.received(*key, queue).await?) {
             return Ok(());
         }
         let by = kuvo_wire::keys::encode(key);
@@ -651,7 +658,7 @@ impl Writer {
         // (An older computer handing an item to a conversation here, the way it did before the Work
         // Queue lived on the main: told no, it calls the hand-off off and keeps the item. One this
         // computer took before it updated, whose answer was lost, is told yes again.)
-        if let Some(hand) = queue.get("evidenceHand").or_else(|| queue.get("hand"))
+        if ready && let Some(hand) = queue.get("evidenceHand").or_else(|| queue.get("hand"))
             && let Some(id) = hand["id"].as_str().filter(|id| id.starts_with("wqh_"))
         {
             let (store, given) = (self.store.clone(), id.to_owned());
@@ -749,7 +756,7 @@ impl Writer {
         // COMPAT(2027-03-11): (A computer still on an older version tells its own items: kept to show them until it
         // sends them to the main.)
         // Goes when all supported peers, clients and rollback releases use the replacement.
-        if let Some(told) = queue.get("told").filter(|told| told.is_object()) {
+        if ready && let Some(told) = queue.get("told").filter(|told| told.is_object()) {
             let store = self.store.clone();
             let sender = *key;
             let told = told.clone();
@@ -1498,6 +1505,7 @@ pub(super) fn lock_queue_wait(queue: &Store, wait: Duration) -> Result<QueueLock
 }
 
 fn lock_queue_by(queue: &Store, wait: Duration, by: &'static std::panic::Location<'static>) -> Result<QueueLock, Error> {
+    queue.check_ready()?;
     files::create_private_dirs(&queue.root)?;
     migration::migrate(&queue.root)?;
     let lock = QueueLock::take_by(&queue.root, wait, by)

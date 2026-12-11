@@ -285,6 +285,10 @@ impl ResidentPeers {
                 .await?;
         resident.view.bridge = bridge.map(Arc::new);
         resident.view.served = served.into();
+        if !served.contains(&"work-queue") {
+            // Peer-only residents have no Work Queue service to wait for.
+            resident.view.queue_waiting = Some(Arc::default());
+        }
         resident.view.awaiting_live_requests = wait_for_notice_asks;
         let (publish, views) = watch::channel(Arc::new(resident.view.clone()));
         let (sent_agents, agent_mail) = watch::channel(AgentMail::new());
@@ -583,7 +587,7 @@ impl Resident {
             roster: Arc::new(roster),
             local_lists: local.publication().map(Arc::new),
             local: Arc::new(local),
-            queue_waiting: Arc::default(),
+            queue_waiting: None,
             reach: Arc::new(Reach::load(&run)),
             lists,
             notice_copies,
@@ -717,8 +721,8 @@ impl Resident {
                         continue;
                     }
                     Some(Change::QueueWaiting(waiting)) => {
-                        if self.view.queue_waiting == waiting { continue; }
-                        self.view.queue_waiting = waiting;
+                        if self.view.queue_waiting.as_ref() == Some(&waiting) { continue; }
+                        self.view.queue_waiting = Some(waiting);
                     }
                     Some(Change::Bell(action, done)) => {
                         let marks = self.view.marked(action, clock());

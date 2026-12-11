@@ -1167,7 +1167,7 @@ impl View {
     ) -> Option<routes::get_kuvo_setup_waiting_counts::Status200> {
         let listing = self.sidebar(now)?;
         let asked = listing.sessions.iter().filter(|(_, facts)| facts.asked.is_some()).map(|(id, _)| id.as_str()).collect();
-        Some(self.waiting_counts_of(&listing, &asked, now))
+        self.waiting_counts_of(&listing, &asked, now)
     }
 
     /// What waits on you (`waiting_counts`), from the merged list as it is (`listing`), and those
@@ -1177,7 +1177,8 @@ impl View {
         listing: &SidebarLine,
         asked: &BTreeSet<&str>,
         now: Millis,
-    ) -> routes::get_kuvo_setup_waiting_counts::Status200 {
+    ) -> Option<routes::get_kuvo_setup_waiting_counts::Status200> {
+        let queue_waiting = self.queue_waiting.as_ref()?;
         // Each bot asking, with its own conversation.
         let mut bots = BTreeMap::new();
         if let Some(local) = &self.local.bots {
@@ -1228,8 +1229,7 @@ impl View {
                 .iter()
                 .filter(|(id, session)| !counted.contains(id) && !asking.contains(*session))
                 .count();
-        let queue = self
-            .queue_waiting
+        let queue = queue_waiting
             .items
             .iter()
             .filter(|item| {
@@ -1252,7 +1252,7 @@ impl View {
                     .get(key)
                     .is_some_and(|copy| copy.value.bots.is_some())
             }))
-            .chain(self.pending(QUEUE_FEATURE, |key| self.queue_waiting.copies.contains(key)))
+            .chain(self.pending(QUEUE_FEATURE, |key| queue_waiting.copies.contains(key)))
             .map(|computer| (computer.id.clone(), computer))
             .collect();
         let mut pending: Vec<_> = std::mem::take(&mut pending).into_values().collect();
@@ -1265,13 +1265,13 @@ impl View {
         // (Sessions counts chats and projects; a bot's own conversation asking is the bot's, under
         // Bots, and the dock counts each once.)
         let sessions = waiting.iter().filter(|facts| needs_you(facts)).count();
-        routes::get_kuvo_setup_waiting_counts::Status200 {
+        Some(routes::get_kuvo_setup_waiting_counts::Status200 {
             sessions: sessions.into(),
             bots: bots.len().into(),
             queue: queue.into(),
             dock: Some(dock.into()),
             pending_computers: Some(pending),
-        }
+        })
     }
 }
 
