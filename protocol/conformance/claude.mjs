@@ -72,6 +72,46 @@ export async function transcript(listener, route) {
   return answer.json.data;
 }
 
+// The completed parent in the child-continuity cases has a plain prompt, one
+// subagent step and a successful end. Its saved conversation must stay the
+// same, even if the successor knows how to describe it in more detail.
+export function assertPreservedParentTranscript(after, before, sameProgram) {
+  if (sameProgram) {
+    assert.deepEqual(after, before);
+    return;
+  }
+  const expected = structuredClone(before);
+  for (const [index, row] of expected.entries()) {
+    const current = after[index] ?? {};
+    if (row.type === "user") {
+      // Older releases didn't offer Edit in a non-Git conversation. The
+      // successor can edit its text without taking any files back.
+      if (row.canEdit === false) row.canEdit = true;
+      if (!Object.hasOwn(row, "attachments") && Object.hasOwn(current, "attachments")) {
+        row.attachments = [];
+      }
+    }
+    if (row.type === "assistant" && row.content?.length === 1
+        && row.content[0].type === "tool" && row.content[0].name === "subagent"
+        && row.metadata?.kuvo?.stepGroups === undefined
+        && current.metadata?.kuvo?.stepGroups !== undefined) {
+      row.metadata ??= {};
+      row.metadata.kuvo ??= {};
+      row.metadata.kuvo.stepGroups = [{ key: row.id, parts: [0] }];
+    }
+    if (row.type === "idle" && row.outcome === "succeeded") {
+      for (const field of ["line", "tone"]) {
+        if (!Object.hasOwn(row, field) && Object.hasOwn(current, field)) {
+          row[field] = null;
+        }
+      }
+    }
+  }
+  // All other fields (including display fields the predecessor already knew)
+  // must match: IDs, ordering, words, tool calls, outcomes, times, metadata.
+  assert.deepEqual(after, expected);
+}
+
 export function holderRecords(home) {
   const folder = path.join(home, "run", "agents", "hold");
   if (!fs.existsSync(folder)) return [];
@@ -158,7 +198,7 @@ export function twoReleases(binary, home, env, relay) {
     const command = boxCommand(binary, home, env, relay, ["keep", ...args]);
     assert.equal((await command.exited).code, 0, command.log());
   };
-  return { old, next, control };
+  return { old, next, control, sameProgram: predecessor.file === binary.file };
 }
 
 /**
