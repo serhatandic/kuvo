@@ -1193,11 +1193,16 @@ const SCREENS: &[Screen] = &[
     // then read, as the Mac mini's ↻ read it.
     Screen { slug: "rail-card-antigravity-reading", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(first_card_refreshing) },
     Screen { slug: "rail-card-antigravity-read", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
-    // #5283: the Ledger: one account open, several closed (one used up, one running out, named at
-    // the foot), one of them opened in place.
+    // #5283, #5916: the Ledger: one plan's windows; an agent's plans, a line each, the selected
+    // one's details under them at one height: the ring's at first, then another picked; a week used
+    // up; a plan not read yet; four plans; twenty, the list scrolling.
     Screen { slug: "rail-card-ledger-one", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
     Screen { slug: "rail-card-ledger-several", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-ledger-open", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_opened) },
+    Screen { slug: "rail-card-ledger-second", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_second) },
+    Screen { slug: "rail-card-plans-week-used-up", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "rail-card-plans-not-read", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_not_read) },
+    Screen { slug: "rail-card-plans-four", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "rail-card-plans-twenty", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_2) },
     Screen { slug: "rail-card-codex-old-week", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
     Screen { slug: "settings-row-archived", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_archived) },
     // Settings › MCP Servers (`kuvo/settings/mcp`), the first flow section: its servers with how
@@ -4928,11 +4933,19 @@ fn rings_more_card(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<W
     });
 }
 
-/// Claude's two accounts, Max opened in place.
-fn ring_card_opened(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+/// Claude's two plans, Max (the second) selected.
+fn ring_card_second(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.rings().update(cx, |rings, cx| {
         rings.show_card(0, cx);
-        rings.toggle_account("claude#max".into(), cx);
+        rings.select_account("claude#max".into(), cx);
+    });
+}
+
+/// Claude's three plans, the one on devbox (not read yet) selected.
+fn ring_card_not_read(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.rings().update(cx, |rings, cx| {
+        rings.show_card(0, cx);
+        rings.select_account("claude#devbox".into(), cx);
     });
 }
 
@@ -5738,7 +5751,8 @@ fn main() -> anyhow::Result<()> {
                 "usage-one" => stand_in.set_usage_sample(UsageSample::One),
                 "usage-failed" => stand_in.set_usage_sample(UsageSample::Failed),
                 "usage-stale" => stand_in.set_usage_sample(UsageSample::Stale),
-                "rail-card-antigravity-4" | "rail-card-codex-no-resets" => stand_in.set_usage_sample(UsageSample::CardsFew),
+                "rail-card-antigravity-4" | "rail-card-codex-no-resets" | "rail-card-plans-four" => stand_in.set_usage_sample(UsageSample::CardsFew),
+                "rail-card-plans-week-used-up" | "rail-card-plans-not-read" => stand_in.set_usage_sample(UsageSample::CardsPlans),
                 "rail-card-antigravity-as-of" | "rail-card-antigravity-reading" | "rail-card-codex-old-week" => stand_in.set_usage_sample(UsageSample::CardsAsOf),
                 "rail-card-antigravity-read" => stand_in.set_usage_sample(UsageSample::CardsRead),
                 slug if slug.starts_with("rail-card-") => stand_in.set_usage_sample(UsageSample::Cards),

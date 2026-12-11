@@ -7,11 +7,11 @@
 use kuvo_ui::WithScrollbar as _;
 use kuvo_ui::Raised as _;
 use kuvo_ui::anchor::{Placement, Popover};
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, canvas, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::areas::{Account, BotState, Waiting, Card, CardAction, CardInsight, CardLine, CardResets, CardTone, CardWord, Level, RailItem, UsageSnapshot};
 use kuvo_box::error::Offered;
@@ -224,11 +224,12 @@ pub struct Rings {
     accounts: Option<Vec<Account>>,
     /// The rings as the box lays them out (`rail`); none from a box before it, which rings each account.
     rail: Option<Vec<RailItem>>,
-    /// The accounts opened in place in an agent's card (their rows' ids): several start closed.
-    opened: Vec<String>,
-    /// Where the ring whose card is open was last drawn: an agent's card is placed from it, and
-    /// its rows scroll in the room under it, so opening an account never moves the card (#5502).
-    anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The plan picked in an agent's card to show its details (its row's id); none: the one its
+    /// ring shows, as the box says. Only while the card is open: never kept.
+    selected: Option<String>,
+    /// An agent's plans' list, scrolled to the selected one as its card opens (`reveal`).
+    plans: ScrollHandle,
+    reveal: bool,
     /// The account whose card asks before using a reset, the reset being used, and what the box said
     /// where it wasn't.
     confirming: Option<String>,
@@ -270,7 +271,7 @@ pub struct Rings {
 
 impl Rings {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> Rings {
-        let mut rings = Rings { client, live, accounts: None, rail: None, opened: Vec::new(), anchor: Rc::default(), confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0 };
+        let mut rings = Rings { client, live, accounts: None, rail: None, selected: None, plans: ScrollHandle::new(), reveal: false, confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0 };
         if live {
             if rings.client.streams() {
                 let follow = rings.client.follow_usage();
@@ -494,8 +495,10 @@ impl Rings {
         if hovered {
             self.on_ring = Some(ix);
             if self.card.is_some() {
-                self.card = Some(ix);
-                self.anchor.set(None);
+                if self.card != Some(ix) {
+                    self.card = Some(ix);
+                    self.forget_selection();
+                }
                 self.opening = None;
             } else {
                 self.opening = Some(cx.spawn(async move |this, cx| {
@@ -503,7 +506,7 @@ impl Rings {
                     this.update(cx, |this, cx| {
                         if this.on_ring == Some(ix) {
                             this.card = Some(ix);
-                            this.anchor.set(None);
+                            this.forget_selection();
                             cx.notify();
                         }
                     })
@@ -534,8 +537,7 @@ impl Rings {
                         if this.on_ring.is_none() && !this.on_card {
                             // (Gone, it opens again as it first did: its accounts closed.)
                             this.card = None;
-                            this.anchor.set(None);
-                            this.opened.clear();
+                            this.forget_selection();
                             if this.resetting.is_none() {
                                 this.confirming = None;
                             }
@@ -587,29 +589,30 @@ impl Rings {
         cx.notify();
     }
 
-    /// Opens one of an agent's accounts in its card, in place, to show its windows; again, closes it.
-    pub fn toggle_account(&mut self, row: String, cx: &mut Context<Self>) {
-        match self.opened.iter().position(|open| *open == row) {
-            Some(ix) => {
-                self.opened.remove(ix);
-            }
-            None => self.opened.push(row),
-        }
+    /// Picks one of an agent's plans in its card: its details show under the list, in the same
+    /// room, so the card keeps its height. The ring isn't changed by it.
+    pub fn select_account(&mut self, row: String, cx: &mut Context<Self>) {
+        self.selected = Some(row);
         cx.notify();
+    }
+
+    /// A card opened afresh (or moved to another ring) starts at the plan its ring shows.
+    fn forget_selection(&mut self) {
+        self.selected = None;
+        self.reveal = true;
     }
 
     /// Opens a ring's card as if the pointer rested on it (shots).
     pub fn show_card(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.on_ring = Some(ix);
         self.card = Some(ix);
-        self.anchor.set(None);
+        self.forget_selection();
         cx.notify();
     }
 
     fn close_card(&mut self, cx: &mut Context<Self>) {
         self.card = None;
-        self.anchor.set(None);
-        self.opened.clear();
+        self.forget_selection();
         if self.resetting.is_none() {
             self.confirming = None;
         }
@@ -664,8 +667,7 @@ impl Render for Rings {
         let card = self.card;
         // (Restarting: each card says so, in the box's words, under what was last read.)
         let updating = self.agents.as_ref().filter(|_| restarting).map(|state| state.message.clone());
-        let (room, raised) = card_room(self.anchor.get(), window.viewport_size().height);
-        let state = CardState { opened: self.opened.clone(), anchor: self.anchor.clone(), room, raised, confirming: self.confirming.clone(), resetting: self.resetting.is_some(), said: self.reset_said.clone(), refreshing: self.refreshing.is_some() || self.refresh_held || self.box_reading };
+        let state = CardState { selected: self.selected.clone(), plans: self.plans.clone(), reveal: std::mem::take(&mut self.reveal), confirming: self.confirming.clone(), resetting: self.resetting.is_some(), said: self.reset_said.clone(), refreshing: self.refreshing.is_some() || self.refresh_held || self.box_reading };
         let mut rings: Vec<AnyElement> = accounts.iter().take(most).enumerate().map(|(ix, shown)| ring_button(ix, shown, now, card == Some(ix), updating.clone(), &state, cx)).collect();
         // Past the rail's room: "+N", opening the rest beside it, laid out as the rail lays them
         // out; each opens its card as a rail ring does.
@@ -926,31 +928,19 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
             this.close_card(cx);
             window.dispatch_action(Box::new(filter.clone()), cx);
         }))
-        // (Measured while its card is open: where the card is placed from.)
-        .when(open, |ring| {
-            let anchor = state.anchor.clone();
-            ring.child(canvas(
-                move |bounds, window, _| {
-                    // (Measured differently than the card was drawn from: drawn again from this.)
-                    if anchor.replace(Some(bounds)) != Some(bounds) {
-                        window.refresh();
-                    }
-                },
-                |_, _, _, _| {},
-            ).absolute().size_full())
-                .child(card_beside(shown, now, updating, state, cx))
-        })
+        .when(open, |ring| ring.child(card_beside(shown, now, updating, state, cx)))
         .into_any_element()
 }
 
 /// A ring's card: to its right, top-aligned with it (by the rule in `kuvo_ui::anchor`), over
 /// everything else and taking the pointer's clicks itself, so what's under it isn't reached and the
 /// rings below stay in view. It starts where the ring ends (its gap is padding it takes the pointer
-/// on), so the pointer moves onto it without closing it.
+/// on), so the pointer moves onto it without closing it. Nothing done in it changes its height
+/// (#5916), so it's placed once, on its first frame, and stays there while it's open.
 fn card_beside(shown: &Shown, now: f64, updating: Option<String>, state: &CardState, cx: &mut Context<Rings>) -> impl IntoElement {
     let account = &shown.ring;
     let framed = match (&shown.item, &account.card) {
-        // An agent's many: a row each, closed, any opened in place.
+        // An agent's many: a line each, the selected one's details under them.
         (Some(item), _) if !item.strip.is_empty() => ledger_frame(many_card(item, &shown.members, now, updating, state, cx), cx),
         // The box's words for the account: its windows, open.
         (_, Some(card)) => ledger_frame(one_card(account, card, now, updating, state, cx), cx),
@@ -965,11 +955,7 @@ fn card_beside(shown: &Shown, now: f64, updating: Option<String>, state: &CardSt
         .pl(space::S2)
         .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.card_hovered(*hovered, cx)))
         .child(framed);
-    // (An agent's many, which open in place, keep one edge where it is: its head level with the
-    // ring's, or, from a ring too low for the rows under it, its foot: #5502.)
-    let many = shown.item.as_ref().is_some_and(|item| !item.strip.is_empty());
-    let placement = if state.raised && many { Placement::beside().align_end().flush() } else { Placement::beside().flush() };
-    Popover::new(SharedString::from(format!("ring-card-motion-{key}")), placement, content)
+    Popover::new(SharedString::from(format!("ring-card-motion-{key}")), Placement::beside().flush(), content)
 }
 
 /// How a ring's arcs are named in tests: the account's service and label.
@@ -1044,17 +1030,14 @@ struct Shown {
     members: Vec<Account>,
 }
 
-/// What a card's drawing depends on besides the box's words: the accounts opened in it, the
-/// confirm open, a reset under way, and what the box said of one that wasn't used.
+/// What a card's drawing depends on besides the box's words: the plan picked in it, the confirm
+/// open, a reset under way, and what the box said of one that wasn't used.
 struct CardState {
-    opened: Vec<String>,
-    /// Where the open card's ring is drawn (see [`Rings`]'s).
-    anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
-    /// How tall an agent's rows may be before they scroll: the room for them.
-    room: Pixels,
-    /// Whether the card sits with its foot level with its ring's (a ring too low for rows under
-    /// it) rather than its head: either way, what's opened in it never moves it.
-    raised: bool,
+    /// The plan picked (see [`Rings`]'s); none: the one the ring shows.
+    selected: Option<String>,
+    /// The plans' list's scroll, and whether to bring the selected one into view (just opened).
+    plans: ScrollHandle,
+    reveal: bool,
     confirming: Option<String>,
     resetting: bool,
     said: Option<(String, String)>,
@@ -1106,18 +1089,35 @@ fn toned_words(words: &[CardWord], now: f64, muted: bool, cx: &App) -> gpui::Div
     }))
 }
 
-/// An opened account's rest: why there's nothing (or not all) to show, and its resets.
-fn account_rest(account: &Account, card: &Card, now: f64, state: &CardState, indent: Pixels, cx: &mut Context<Rings>) -> Vec<AnyElement> {
+/// An account's rest, under its windows: why there's nothing (or not all) to show, what the box
+/// offers to do about it (where `action`: a plan's line already carries it in an agent's card), and
+/// its resets.
+fn account_rest(account: &Account, card: &Card, now: f64, state: &CardState, action: bool, cx: &mut Context<Rings>) -> Vec<AnyElement> {
     let c = cx.theme().colors.clone();
     let key = account_key(account);
     let note = card.note.clone().map(|note| {
         let selector = format!("card-{key}-note");
-        div().debug_selector(move || selector).py(space::S1_5).pl(LEDGER_PAD + indent).pr(LEDGER_PAD).text_ui(TypeSize::Small).text_color(c.text_muted).child(note).into_any_element()
+        div().debug_selector(move || selector).py(space::S1_5).px(LEDGER_PAD).text_ui(TypeSize::Small).text_color(c.text_muted).child(note).into_any_element()
     });
     // (What the box offers to do about it, Sign In, at the right of a row of its own.)
-    let action = card.action.as_ref().and_then(|action| action_button(&key, action)).map(|button| ledger_row().pl(LEDGER_PAD + indent).justify_end().child(button).into_any_element());
-    let resets = card.resets.as_ref().zip(account.id.clone()).map(|(resets, row)| div().px(LEDGER_PAD).pt(space::S1_5).pb(space::S1).child(resets_footer(row, resets, now, state, cx)).into_any_element());
+    let action = card.action.as_ref().filter(|_| action).and_then(|action| action_button(&key, action)).map(|button| ledger_row().justify_end().child(button).into_any_element());
+    let resets = card.resets.as_ref().zip(account.id.clone()).map(|(resets, row)| {
+        // (Its question and its row in one place, as tall as the question: asking never changes
+        // the card's height.)
+        let asking = state.confirming.as_deref() == Some(row.as_str());
+        let both = vec![resets_footer(row.clone(), resets, now, state, false, cx), resets_footer(row, resets, now, state, true, cx)];
+        div().px(LEDGER_PAD).pt(space::S1_5).pb(space::S1).child(one_place(both, usize::from(asking), sized(LEDGER_WIDTH) - LEDGER_INSET * 2. - LEDGER_PAD * 2.)).into_any_element()
+    });
     note.into_iter().chain(action).chain(resets).collect()
+}
+
+/// Several things in one place, only `shown` drawn: as tall as the tallest, whichever is shown,
+/// so moving between them never changes the card's height (#5916). The others are laid out, unseen
+/// and untouchable, under it.
+fn one_place(layers: Vec<AnyElement>, shown: usize, width: Pixels) -> gpui::Div {
+    div().flex().items_start().w(width).children(layers.into_iter().enumerate().map(|(ix, layer)| {
+        div().flex_none().w(width).when(ix > 0, |d| d.ml(-width)).when(ix != shown, |d| d.invisible()).child(layer)
+    }))
 }
 
 /// What the box offers to do about an account, as its button: Sign In opens Accounts. None for an
@@ -1141,9 +1141,8 @@ fn action_button(key: &str, action: &CardAction) -> Option<AnyElement> {
 /// Its resets, below its windows: how many and when the next expires, with "Use a reset" at the
 /// right. Asked to use one, the row itself turns into the question, in place inside the card, with
 /// Cancel and the box's button (nothing opens over the card, so the pointer never leaves it).
-fn resets_footer(row: String, resets: &CardResets, now: f64, state: &CardState, cx: &mut Context<Rings>) -> AnyElement {
+fn resets_footer(row: String, resets: &CardResets, now: f64, state: &CardState, confirming: bool, cx: &mut Context<Rings>) -> AnyElement {
     let c = cx.theme().colors.clone();
-    let confirming = state.confirming.as_deref() == Some(row.as_str());
     let footer = div()
         .debug_selector(|| "ring-card-resets".into())
         .flex()
@@ -1224,26 +1223,10 @@ const COLUMN_GAP: Pixels = space::S2;
 const BAR_WIDTH: Pixels = px(56.);
 const PERCENT_WIDTH: Pixels = px(40.);
 const WHEN_WIDTH: Pixels = px(72.);
-/// The window's height an agent's card leaves its rows: less its head, foot and the rail's edges.
-const CARD_CHROME: Pixels = px(220.);
-/// What an agent's card takes besides its rows under its ring: head, foot, padding and the window's edge.
-const CARD_BODY: Pixels = px(190.);
-
-/// How tall an agent's rows may be, and whether its card sits raised, from where its ring was
-/// drawn: with room under the ring for a few rows, the card starts at the ring's top and its rows
-/// scroll in that room, so it never outgrows the window and is never moved up to fit (#5502: it
-/// left the pointer, which closed it); from a ring too low for that, it's raised from the start
-/// and its rows scroll in the window's room.
-fn card_room(ring: Option<Bounds<Pixels>>, window: Pixels) -> (Pixels, bool) {
-    let whole = (window - CARD_CHROME).max(ROW_HEIGHT * 4.);
-    match ring {
-        Some(ring) => {
-            let under = window - ring.top() - CARD_BODY;
-            if under >= ROW_HEIGHT * 5. { (under.min(whole), false) } else { (whole, true) }
-        }
-        None => (whole, false),
-    }
-}
+/// How many of an agent's plans its list shows before it scrolls (Antigravity's twenty).
+const MOST_PLAN_LINES: f32 = 6.;
+/// The details' heading: the plan they're about.
+const DETAILS_HEADING: Pixels = px(28.);
 
 /// A column's width, or the row's height, at the text size picked.
 fn sized(size: Pixels) -> Pixels {
@@ -1254,8 +1237,6 @@ fn sized(size: Pixels) -> Pixels {
 fn numbers_width() -> Pixels {
     sized(BAR_WIDTH) + sized(PERCENT_WIDTH) + sized(WHEN_WIDTH) + COLUMN_GAP * 2.
 }
-/// An opened account's windows start where its name does, past its chevron.
-const INDENT: Pixels = px(20.);
 /// Windows under a heading of what leads their names are set in from it.
 const GROUP_INDENT: Pixels = px(10.);
 
@@ -1360,37 +1341,37 @@ fn window_columns(account: &Account, line: &CardLine, prefix: &str, now: f64, cx
 
 /// An account's windows, in the box's order: where it puts lines under a heading of what leads
 /// their names (`grouped`: "Claude and GPT", then "5-hour" and "Weekly"), the heading first.
-fn window_rows(account: &Account, lines: &[CardLine], indent: bool, now: f64, cx: &App) -> Vec<AnyElement> {
+fn window_rows(account: &Account, lines: &[CardLine], now: f64, cx: &App) -> Vec<AnyElement> {
     let mut rows = Vec::new();
     let mut heading: Option<&str> = None;
     for line in lines {
         let lead = line.lead.as_deref().filter(|_| line.grouped);
         if let Some(lead) = lead.filter(|lead| heading != Some(*lead)) {
-            rows.push(group_heading(account, lead, line, indent, cx));
+            rows.push(group_heading(account, lead, line, cx));
         }
         heading = lead;
-        rows.push(window_row(account, line, indent, now, cx));
+        rows.push(window_row(account, line, now, cx));
     }
     rows
 }
 
 /// What leads the names of the windows under it ("Claude and GPT"), quiet, in a row of its own.
-fn group_heading(account: &Account, lead: &str, first: &CardLine, indent: bool, cx: &App) -> AnyElement {
+fn group_heading(account: &Account, lead: &str, first: &CardLine, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
     let selector = format!("card-{}-group-{}", account_key(account), first.window);
     ledger_row()
         .debug_selector(move || selector)
-        .child(div().flex_1().min_w_0().when(indent, |d| d.pl(INDENT)).truncate().text_color(c.text_muted).child(lead.to_owned()))
+        .child(div().flex_1().min_w_0().truncate().text_color(c.text_muted).child(lead.to_owned()))
         .into_any_element()
 }
 
 /// A window's name as its row says it: under a heading, its span alone, set in from it; else its
 /// lead and its span, the lead shortened first where the row is too narrow for both, so the span
 /// always shows ("Claude and… · 5-hour"); else its title.
-fn window_name(line: &CardLine, indent: bool, cx: &App) -> gpui::Div {
+fn window_name(line: &CardLine, cx: &App) -> gpui::Div {
     let c = cx.theme().colors.clone();
     let color = if line.stale { c.text_muted } else { c.text };
-    let name = div().flex_1().min_w_0().overflow_hidden().when(indent, |d| d.pl(INDENT)).text_color(color);
+    let name = div().flex_1().min_w_0().overflow_hidden().text_color(color);
     match (line.lead.as_deref(), line.span.as_deref()) {
         (Some(_), Some(span)) if line.grouped => name.child(div().pl(GROUP_INDENT).truncate().child(span.to_owned())),
         (Some(lead), Some(span)) => name
@@ -1401,32 +1382,29 @@ fn window_name(line: &CardLine, indent: bool, cx: &App) -> gpui::Div {
     }
 }
 
-/// One window: its name, then its columns; under an opened account, its name past the chevron.
-fn window_row(account: &Account, line: &CardLine, indent: bool, now: f64, cx: &App) -> AnyElement {
+/// One window: its name, then its columns.
+fn window_row(account: &Account, line: &CardLine, now: f64, cx: &App) -> AnyElement {
     let prefix = format!("card-{}-line-{}", account_key(account), line.window);
     let selector = prefix.clone();
     ledger_row()
         .debug_selector(move || selector)
-        .child(window_name(line, indent, cx))
+        .child(window_name(line, cx))
         .children(window_columns(account, line, &prefix, now, cx))
         .into_any_element()
 }
 
-/// One of an agent's accounts, by its own name, with the computers it's signed in on quietly
-/// after it. Closed, the window the box says it shows (`line`), or what it offers (Sign In); open,
-/// nothing more (its windows follow). Its tooltip is the box's (`tip`). A click opens or closes it
-/// in place.
-fn account_row(account: &Account, card: &Card, line: Option<&str>, open: bool, now: f64, cx: &mut Context<Rings>) -> AnyElement {
+/// One of an agent's plans, on one line: its own name, the computers it's signed in on quietly
+/// after it, then the window the box says it shows (`line`), what it offers (Sign In), or why
+/// there's nothing yet. Its tooltip is the box's (`tip`). A click selects it: its details show
+/// under the list. The selected one keeps the selection's fill.
+fn account_row(account: &Account, card: &Card, line: Option<&str>, selected: bool, now: f64, cx: &mut Context<Rings>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let key = account_key(account);
     let row = account.id.clone().unwrap_or_default();
     let prefix = format!("ledger-{key}");
     let selector = prefix.clone();
-    let state = format!("{prefix}-{}", if open { "open" } else { "closed" });
-    let computers = account.boxes.iter().map(|each| each.name.as_str()).filter(|name| !name.is_empty()).collect::<Vec<_>>().join(", ");
-    // (Where the box offers Sign In, the row offers only that: nothing to open.)
-    let offers = card.action.is_some();
-    let chevron = kuvo_ui::Disclosure::new(open).color(if open { c.text_muted } else { c.text_faint });
+    let state = format!("{prefix}-{}", if selected { "selected" } else { "unselected" });
+    let computers = computers_of(account);
     let name = div()
         .debug_selector(move || state)
         .flex_1()
@@ -1434,31 +1412,68 @@ fn account_row(account: &Account, card: &Card, line: Option<&str>, open: bool, n
         .flex()
         .items_center()
         .gap(space::S2)
-        .child(div().flex_none().w(px(12.)).flex().justify_center().when(!offers, |d| d.child(chevron)))
-        .child(div().min_w_0().truncate().text_color(if card.stale { c.text_muted } else { c.text }).child(card.name.clone()))
+        .child(div().flex_none().text_color(if card.stale { c.text_muted } else { c.text }).child(card.name.clone()))
         .when(!computers.is_empty(), |d| d.child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(computers)));
     let action = card.action.as_ref().and_then(|action| action_button(&key, action));
     let shown = line.and_then(|line| card.lines.iter().find(|each| each.window == line)).filter(|_| action.is_none());
-    let columns: Vec<AnyElement> = match (open, shown) {
-        (false, Some(line)) => window_columns(account, line, &prefix, now, cx),
-        _ => Vec::new(),
-    };
+    let columns: Vec<AnyElement> = shown.map(|line| window_columns(account, line, &prefix, now, cx)).unwrap_or_default();
     // (Nothing to count yet, or not now: the box's words for why, in the numbers' place.)
-    let note = card.note.clone().filter(|_| !open && shown.is_none() && action.is_none());
+    let note = card.note.clone().filter(|_| shown.is_none() && action.is_none());
     let tip: Option<String> = (!card.tip.is_empty()).then(|| card.tip.iter().map(|word| written(word, now)).collect());
     let action = action.map(|button| div().w(numbers_width()).flex_none().flex().justify_end().child(button));
     let note_selector = format!("{prefix}-note");
     let note = note.map(|note| div().debug_selector(move || note_selector).w(numbers_width()).flex_none().truncate().text_right().text_color(c.text_faint).child(note));
-    let id = SharedString::from(format!("ledger-row-{row}"));
-    let base = if offers { ledger_row().id(id) } else { kuvo_ui::pressable_column_row(id, cx) };
-    base
+    kuvo_ui::selectable_column_row(SharedString::from(format!("ledger-row-{row}")), selected, cx)
         .debug_selector(move || selector)
         .child(name)
         .children(columns)
         .children(note)
         .children(action)
         .when_some(tip, |d, tip| d.tooltip(move |_, cx| Tooltip::new(tip.clone()).build(cx)))
-        .when(!offers, |d| d.on_click(cx.listener(move |this, _, _, cx| this.toggle_account(row.clone(), cx))))
+        .on_click(cx.listener(move |this, _, _, cx| this.select_account(row.clone(), cx)))
+        .into_any_element()
+}
+
+/// The computers an account is signed in on, as its line and its details' heading name them.
+fn computers_of(account: &Account) -> String {
+    account.boxes.iter().map(|each| each.name.as_str()).filter(|name| !name.is_empty()).collect::<Vec<_>>().join(", ")
+}
+
+/// A plan's details, under an agent's list when it's the one selected: a heading naming it, its
+/// windows, why there's nothing (or not all) to show, its resets, and what needs you on it, in the
+/// box's words (its own `insights`).
+fn plan_details(account: &Account, card: &Card, now: f64, state: &CardState, cx: &mut Context<Rings>) -> AnyElement {
+    let c = cx.theme().colors.clone();
+    let key = account_key(account);
+    let computers = computers_of(account);
+    let heading_selector = format!("ledger-details-{key}");
+    let heading = div()
+        .debug_selector(move || heading_selector)
+        .h(sized(DETAILS_HEADING))
+        .px(LEDGER_PAD)
+        .pb(px(2.))
+        .flex()
+        .items_end()
+        .gap(space::S1)
+        .text_ui(TypeSize::Caption)
+        .whitespace_nowrap()
+        .child(div().flex_none().medium().text_color(c.text_muted).child(card.name.clone()))
+        .when(!computers.is_empty(), |d| d.child(div().min_w_0().truncate().text_color(c.text_faint).child(format!("· {computers}"))));
+    let foot: Vec<AnyElement> = card
+        .insights
+        .iter()
+        .map(|insight| {
+            let selector = format!("ledger-foot-{key}-{}", insight.window);
+            div().debug_selector(move || selector).px(LEDGER_PAD).py(space::S1_5).overflow_hidden().text_ui(TypeSize::Small).child(toned_words(&insight.words, now, false, cx)).into_any_element()
+        })
+        .collect();
+    div()
+        .flex()
+        .flex_col()
+        .child(heading)
+        .children(window_rows(account, &card.lines, now, cx))
+        .children(account_rest(account, card, now, state, false, cx))
+        .children(foot)
         .into_any_element()
 }
 
@@ -1497,8 +1512,8 @@ fn updating_line(updating: Option<String>, cx: &App) -> Option<AnyElement> {
 /// One account's card: its name, then its windows, open; its note and resets under them, and the
 /// foot naming what needs you.
 fn one_card(account: &Account, card: &Card, now: f64, updating: Option<String>, state: &CardState, cx: &mut Context<Rings>) -> AnyElement {
-    let rows = window_rows(account, &card.lines, false, now, cx);
-    let rest = account_rest(account, card, now, state, px(0.), cx);
+    let rows = window_rows(account, &card.lines, now, cx);
+    let rest = account_rest(account, card, now, state, true, cx);
     div()
         .flex()
         .flex_col()
@@ -1510,35 +1525,48 @@ fn one_card(account: &Account, card: &Card, now: f64, updating: Option<String>, 
         .into_any_element()
 }
 
-/// An agent's many accounts: a row each, in the box's order, closed until opened; the foot names
-/// what needs you, by account.
+/// An agent's many plans (#5916): a line each, in the box's order; under them, the selected
+/// one's details: at first the plan its ring shows, as the box says (`ring`), then whichever line
+/// is clicked. Every plan's details take the same place, as tall as the tallest, so selecting
+/// another never changes the card's height, and the card never moves from under the pointer.
 fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<String>, state: &CardState, cx: &mut Context<Rings>) -> AnyElement {
     let service = members.first().map(|member| member.service.clone()).unwrap_or_default();
-    // (Each with the window its closed row shows, as the box says: `strip[].line`.)
+    // (Each with the window its line shows, as the box says: `strip[].line`.)
     let marked: Vec<(&Account, &Card, Option<&str>)> = item
         .strip
         .iter()
         .filter_map(|mark| members.iter().find(|member| member.id.as_deref() == Some(mark.row.as_str())).map(|account| (account, mark.line.as_deref())))
         .filter_map(|(account, line)| account.card.as_ref().map(|card| (account, card, line)))
         .collect();
-    let accounts: Vec<(&Account, &Card)> = marked.iter().map(|(account, card, _)| (*account, *card)).collect();
-    let mut rows: Vec<AnyElement> = Vec::new();
-    for (account, card, line) in &marked {
-        let open = account.id.as_ref().is_some_and(|id| state.opened.contains(id));
-        rows.push(account_row(account, card, *line, open, now, cx));
-        if open {
-            rows.extend(window_rows(account, &card.lines, true, now, cx));
-            rows.extend(account_rest(account, card, now, state, INDENT, cx));
-        }
+    let at = |row: &str| marked.iter().position(|(account, _, _)| account.id.as_deref() == Some(row));
+    let selected = state.selected.as_deref().and_then(at).or_else(|| at(&item.ring)).unwrap_or(0);
+    let rows: Vec<AnyElement> = marked.iter().enumerate().map(|(ix, (account, card, line))| account_row(account, card, *line, ix == selected, now, cx)).collect();
+    // (Just opened: from the list's top, the selected one in view.)
+    if state.reveal {
+        state.plans.set_offset(gpui::point(px(0.), px(0.)));
+        state.plans.scroll_to_item(selected);
     }
-    // (Many, or many opened: the rows scroll in the window's room, the head and the foot stay.)
+    let details: Vec<AnyElement> = marked.iter().map(|(account, card, _)| plan_details(account, card, now, state, cx)).collect();
     let scroll = format!("ledger-rows-{}", item.key);
     div()
         .flex()
         .flex_col()
         .child(ledger_head(&service, item.title.clone(), None, first_written(&item.updated, now), state.refreshing, cx))
-        .child(div().id(SharedString::from(scroll)).debug_selector(|| "ledger-rows".into()).max_h(state.room).overflow_y_scroll().flex().flex_col().children(rows).with_scrollbar())
-        .children(ledger_foot(&item.insights, &accounts, now, cx))
+        // (Past six, the list scrolls: its height is the same whichever is selected.)
+        .child(
+            div()
+                .id(SharedString::from(scroll))
+                .debug_selector(|| "ledger-rows".into())
+                .track_scroll(&state.plans)
+                .max_h(sized(ROW_HEIGHT) * MOST_PLAN_LINES)
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .children(rows)
+                .with_scrollbar_of(&state.plans),
+        )
+        .child(div().mt(space::S1).child(kuvo_ui::Divider::horizontal().strong()))
+        .child(div().debug_selector(|| "ledger-details".into()).pb(space::S1).child(one_place(details, selected, sized(LEDGER_WIDTH) - LEDGER_INSET * 2.)))
         .children(updating_line(updating, cx))
         .into_any_element()
 }

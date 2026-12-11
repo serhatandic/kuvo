@@ -243,6 +243,9 @@ pub enum UsageSample {
     /// The Cards sample where the box says other than this app would guess: Max's closed row shows
     /// its week, the foot names only $20's 5-hour, and $20's sign-in has expired (Sign In).
     CardsSaid,
+    /// Claude's three plans behind one ring (#5916): Max on mini-local with its week used up, Max
+    /// on serhat-mbp on pace to run out of its week, and Max 20x on devbox not read yet.
+    CardsPlans,
 }
 
 /// A machine whose Kuvo the stand-in brings up to date (`computers.update`).
@@ -320,7 +323,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
         "kuvo/agents/api/kuvo/limits" | "kuvo/agents/api/kuvo/limits/refresh" => {
             let (rows, rail) = match areas.usage {
                 _ if areas.empty => (Vec::new(), None),
-                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::Landing | UsageSample::LandingOut => {
+                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::Landing | UsageSample::LandingOut => {
                     let (mut rows, mut rail) = carded(now, areas.usage, areas.resets_used);
                     updated(&mut rows, &mut rail);
                     (rows, Some(rail))
@@ -952,7 +955,7 @@ fn accounts(now: f64, sample: UsageSample) -> Vec<Value> {
     ];
     match sample {
         // (Served with their cards, `carded`.)
-        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::Landing | UsageSample::LandingOut => {}
+        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::Landing | UsageSample::LandingOut => {}
         UsageSample::Many => {
             rows.insert(4, row("antigravity", "Antigravity", Some("antigravity"), "", "Pro", vec![
                 window("gemini-5h", "Gemini · 5-hour", 0.35, 4.0 * HOUR, Some(300), None, Some("Gemini · 5-hour")),
@@ -1291,6 +1294,24 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             rows.extend(labs);
             rows.push(codex);
             (rows, rail)
+        }
+        UsageSample::CardsPlans => {
+            let on = |mut row: Value, computer: &str| {
+                row["boxes"] = json!([{ "key": format!("{computer}-key"), "name": computer, "here": true }]);
+                row
+            };
+            let local = on(row("claude#mini-local", "claude", "Claude · Max", "mini-local", "Max 20x", vec![
+                window("five_hour", "5-hour", 0.36, 2.2 * HOUR, 300, None, true),
+                window("seven_day", "Weekly", 1.0, 1.4 * DAY, 10080, None, true),
+            ], json!({ "title": "Claude · Max", "name": "Max" })), "mini-local");
+            let serhat = on(row("claude#serhat-mbp", "claude", "Claude · Max", "serhat-mbp", "Max 20x", vec![
+                window("five_hour", "5-hour", 0.12, 3.6 * HOUR, 300, None, true),
+                window("seven_day", "Weekly", 0.88, 2.4 * DAY, 10080, Some(1.6 * DAY), true),
+            ], json!({ "title": "Claude · Max", "name": "Max" })), "serhat-mbp");
+            let mut devbox = on(row("claude#devbox", "claude", "Claude · Max 20x", "devbox", "Max 20x", Vec::new(), json!({ "title": "Claude · Max 20x", "name": "Max 20x", "note": "Fills in once a session runs on this account" })), "devbox");
+            devbox.as_object_mut().unwrap().remove("checked");
+            let rail = json!([group(vec![local.clone(), serhat.clone(), devbox.clone()]), single(&codex(false))]);
+            (vec![local, serhat, devbox, codex(false)], rail)
         }
         UsageSample::CardsAsOf => {
             let read = now - 3.0 * HOUR;

@@ -77,56 +77,72 @@ fn each_rings_card_shows_only_its_own_account_and_no_ring_carries_a_dot(cx: &mut
 }
 
 /// The user, looking at the rail (#5076): "why is the claude accounts listed seperately? shouldnt it
-/// be grouped together like agy". Two accounts are one ring, its card the Ledger (#5283): a row
-/// each, named by its own name, all closed ("there could be 5 accounts and all could be in use at
-/// the same time": no "in use", no check); a click opens one in place with its windows under it,
-/// again closes it.
+/// be grouped together like agy". Two accounts are one ring, its card the Ledger (#5283): a line
+/// each, named by its own name ("there could be 5 accounts and all could be in use at the same
+/// time": no "in use", no check). Under them, one plan's details (#5916): at first the one the
+/// ring shows, as the box says; a click on another line shows its details instead.
 #[gpui::test]
-fn several_accounts_start_closed_and_a_row_opens_in_place(cx: &mut TestAppContext) {
+fn several_plans_show_the_rings_details_and_a_click_selects_another(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
     assert!(shown(cx, "ring-0-count"), "its count beside it, as Antigravity's many");
     rest_on(cx, "ring-0");
-    assert!(shown(cx, "ledger-claude-$20-closed") && shown(cx, "ledger-claude-Max-closed"), "both closed");
-    assert!(!shown(cx, "card-claude-$20-line-five_hour") && !shown(cx, "card-claude-Max-line-five_hour"), "no windows until one is opened");
+    // ($20 is the plan the box's ring shows.)
+    assert!(shown(cx, "ledger-claude-$20-selected") && shown(cx, "ledger-claude-Max-unselected"), "the ring's plan selected at first");
+    assert!(shown(cx, "ledger-details-claude-$20") && shown(cx, "card-claude-$20-line-five_hour"), "its details under the list");
+    assert!(!shown(cx, "ledger-details-claude-Max") && !shown(cx, "card-claude-Max-line-five_hour"), "only its");
     assert!(!shown(cx, "ring-card-aside"), "nothing beside the name");
-    let max_row = bounds(cx, "ledger-claude-Max").unwrap();
-    assert_eq!(max_row.size.height, px(32.), "one line");
+    assert_eq!(bounds(cx, "ledger-claude-Max").unwrap().size.height, px(32.), "one line");
     assert!(!shown(cx, "ring-card-resets"), "Claude has no reset to use");
 
     click(cx, "ledger-claude-Max");
-    assert!(shown(cx, "ledger-claude-Max-open") && shown(cx, "ledger-claude-$20-closed"), "Max alone opens");
+    assert!(shown(cx, "ledger-claude-Max-selected") && shown(cx, "ledger-claude-$20-unselected"), "Max selected");
     let five = bounds(cx, "card-claude-Max-line-five_hour").expect("its 5-hour");
     let week = bounds(cx, "card-claude-Max-line-seven_day").expect("its week");
-    let max_row = bounds(cx, "ledger-claude-Max").unwrap();
-    assert!(max_row.bottom() <= five.top() && five.bottom() <= week.top(), "under its row, in place");
-    assert!(!shown(cx, "card-claude-$20-line-five_hour"));
+    let list = bounds(cx, "ledger-rows").unwrap();
+    assert!(list.bottom() <= five.top() && five.bottom() <= week.top(), "under the list");
+    assert!(!shown(cx, "card-claude-$20-line-five_hour"), "$20's gone");
+    assert!(shown(cx, "ring-claude-$20-arc-0-level"), "the ring still shows the box's plan");
 
     click(cx, "ledger-claude-Max");
-    assert!(shown(cx, "ledger-claude-Max-closed") && !shown(cx, "card-claude-Max-line-five_hour"), "again closes it");
+    assert!(shown(cx, "ledger-claude-Max-selected"), "a click again keeps it selected");
 }
 
-/// #5502: opening a second account's details must not move the card away from the pointer (it
-/// grew upward, to fit, and the pointer, now outside it, closed it): one edge of the card stays
-/// where it was, the rows scroll in the room it has, and both accounts' details are open at once.
+/// #5916 (and #5502 before it): opening or switching a plan's details changed the card's height,
+/// and from a ring low in the window it grew upward, its top passing the pointer, which closed it.
+/// The card keeps one height and one place from its first frame, through every switch, from a high
+/// ring and a low one, in a tall window and a short one.
 #[gpui::test]
-fn opening_both_accounts_never_moves_the_card_off_the_pointer(cx: &mut TestAppContext) {
-    for height in [900., 560.] {
-        let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
-        cx.simulate_resize(size(px(1200.), px(height)));
-        cx.run_until_parked();
-        rest_on(cx, "ring-0");
-        let mut last = bounds(cx, "ring-card").unwrap();
-        for row in ["ledger-claude-$20", "ledger-claude-Max"] {
-            let at = bounds(cx, row).unwrap_or_else(|| panic!("{row} at {height}")).center();
-            cx.simulate_click(at, Modifiers::default());
+fn the_card_keeps_its_height_and_place_through_every_switch(cx: &mut TestAppContext) {
+    for (sample, ring, plans) in [
+        (UsageSample::Cards, "ring-0", vec!["ledger-claude-Max", "ledger-claude-$20", "ledger-claude-Max"]),
+        (UsageSample::CardsPlans, "ring-0", vec!["ledger-claude-serhat-mbp", "ledger-claude-devbox", "ledger-claude-mini-local", "ledger-claude-devbox"]),
+        (UsageSample::Cards, "ring-2", vec!["ledger-antigravity-Lab 12", "ledger-antigravity-Research", "ledger-antigravity-Lab 07"]),
+    ] {
+        // (640: the shortest window with all three rings on the rail; the low ring's card is raised.)
+        for height in [900., 640.] {
+            let (_stand_in, _workspace, cx) = open(cx, sample);
+            cx.simulate_resize(size(px(1200.), px(height)));
             cx.run_until_parked();
-            let card = bounds(cx, "ring-card").unwrap_or_else(|| panic!("the card closed after {row} at {height}"));
-            assert!(card.contains(&at), "the pointer is still over the card at {height}: {card:?} / {at:?}");
-            assert!(card.top() == last.top() || card.bottom() == last.bottom(), "one edge stays where it was at {height}: {last:?} -> {card:?}");
+            // Its first frame, where it's placed: it never moves up or down after.
+            let at = bounds(cx, ring).unwrap().center();
+            cx.simulate_mouse_move(at, None, Modifiers::default());
+            cx.executor().advance_clock(kuvo::rail::CARD_DELAY);
+            cx.run_until_parked();
+            let first = bounds(cx, "ring-card").unwrap_or_else(|| panic!("{ring}'s card at {height}"));
+            rest_on(cx, ring);
+            let card = bounds(cx, "ring-card").unwrap();
+            assert_eq!((card.top(), card.bottom()), (first.top(), first.bottom()), "{ring} at {height}: no jump after its first frame");
             assert!(card.top() >= px(0.) && card.bottom() <= px(height), "inside the window at {height}: {card:?}");
-            last = card;
+            for plan in &plans {
+                let at = bounds(cx, plan).unwrap_or_else(|| panic!("{plan} at {height}")).center();
+                cx.simulate_click(at, Modifiers::default());
+                cx.run_until_parked();
+                let now = bounds(cx, "ring-card").unwrap_or_else(|| panic!("the card closed after {plan} at {height}"));
+                assert_eq!((now.top(), now.bottom()), (card.top(), card.bottom()), "{plan} at {height}: same height, same place");
+                assert!(now.contains(&at), "the pointer is still over the card");
+                assert!(shown(cx, &format!("{plan}-selected")), "{plan} selected");
+            }
         }
-        assert!(shown(cx, "ledger-claude-$20-open") && shown(cx, "ledger-claude-Max-open"), "both open together at {height}");
     }
 }
 
@@ -154,20 +170,20 @@ fn a_card_moved_to_a_low_ring_stays_where_it_opened(cx: &mut TestAppContext) {
     assert!(now.top() >= px(0.) && now.bottom() <= px(700.), "inside the window: {now:?}");
 }
 
-/// Opened rows don't outlive the card: once it closes (the pointer gone), resting on the ring again
-/// shows its accounts closed, as at first.
+/// What's selected doesn't outlive the card: once it closes (the pointer gone), resting on the
+/// ring again shows the ring's plan, as at first.
 #[gpui::test]
-fn a_card_shown_again_starts_with_its_accounts_closed(cx: &mut TestAppContext) {
+fn a_card_shown_again_starts_at_the_rings_plan(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
     rest_on(cx, "ring-0");
     click(cx, "ledger-claude-Max");
-    assert!(shown(cx, "ledger-claude-Max-open"));
+    assert!(shown(cx, "ledger-claude-Max-selected"));
     cx.simulate_mouse_move(gpui::point(px(900.), px(100.)), None, Modifiers::default());
     cx.executor().advance_clock(kuvo::rail::CARD_GRACE * 3);
     cx.run_until_parked();
     assert!(!shown(cx, "ring-card"), "closed");
     rest_on(cx, "ring-0");
-    assert!(shown(cx, "ledger-claude-Max-closed") && !shown(cx, "card-claude-Max-line-five_hour"));
+    assert!(shown(cx, "ledger-claude-$20-selected") && !shown(cx, "card-claude-Max-line-five_hour"));
 }
 
 /// An account with nothing to count yet: its row says why, in the box's words, where its numbers
@@ -188,7 +204,7 @@ fn an_account_with_nothing_counted_says_why_in_its_row(cx: &mut TestAppContext) 
 fn a_single_account_starts_open(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
     rest_on(cx, "ring-1");
-    assert!(!shown(cx, "ledger-codex-closed") && !shown(cx, "ledger-codex-open"), "no account row of its one");
+    assert!(!shown(cx, "ledger-codex") && !shown(cx, "ledger-rows"), "no plan line of its one");
     for window in ["primary", "secondary"] {
         let line = bounds(cx, &format!("card-codex-line-{window}")).unwrap();
         assert_eq!(line.size.height, px(32.), "{window}: one line");
@@ -197,22 +213,20 @@ fn a_single_account_starts_open(cx: &mut TestAppContext) {
     assert!(!shown(cx, "ledger-foot"), "nothing needs you, nothing at the foot");
 }
 
-/// A row that needs attention shows it in its own colour, closed, and the foot names it, with the
-/// box's estimate, by its account's name: $20 used up, Max on pace to run out.
+/// A plan that needs attention shows it in its own colour on its line, and its details' foot names
+/// it with the box's estimate: $20 used up, Max on pace to run out.
 #[gpui::test]
-fn an_account_that_needs_you_is_coloured_and_named_at_the_foot(cx: &mut TestAppContext) {
+fn a_plan_that_needs_you_is_coloured_and_named_at_its_foot(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
     rest_on(cx, "ring-0");
     assert!(shown(cx, "ledger-claude-$20-percent-danger"), "used up, in its colour");
     assert!(shown(cx, "ledger-claude-Max-percent-warning"), "running out, in its colour");
-    let foot = bounds(cx, "ledger-foot").expect("the foot");
-    for named in ["ledger-foot-claude-$20-five_hour", "ledger-foot-claude-Max-five_hour"] {
-        let line = bounds(cx, named).unwrap_or_else(|| panic!("{named}"));
-        assert!(foot.contains(&line.center()), "{named} at the foot");
-    }
-    assert!(foot.top() >= bounds(cx, "ledger-claude-Max").unwrap().bottom(), "under the rows");
-    // (Estimates go on the foot only: the rows say what's left and when it resets.)
+    let foot = bounds(cx, "ledger-foot-claude-$20-five_hour").expect("$20's foot");
+    assert!(foot.top() >= bounds(cx, "card-claude-$20-line-seven_day").unwrap().bottom(), "under its windows");
+    assert!(!shown(cx, "ledger-foot-claude-Max-five_hour"), "only the selected plan's");
+    // (Estimates go on the foot only: the lines say what's left and when it resets.)
     click(cx, "ledger-claude-Max");
+    assert!(shown(cx, "ledger-foot-claude-Max-five_hour") && !shown(cx, "ledger-foot-claude-$20-five_hour"));
     assert!(shown(cx, "card-claude-Max-line-five_hour-percent-warning"));
     assert_eq!(bounds(cx, "card-claude-Max-line-five_hour").unwrap().size.height, px(32.));
 }
@@ -229,8 +243,10 @@ fn use_a_reset_asks_in_place_in_the_card_then_uses_it_and_the_card_says_so(cx: &
     assert!(footer.top() >= bounds(cx, "card-codex-line-secondary").unwrap().bottom(), "below the windows");
     assert!(shown(cx, "ring-card-resets-2 resets left"));
 
+    let before = bounds(cx, "ring-card").unwrap();
     click(cx, "ring-card-use-reset");
     let card = bounds(cx, "ring-card").unwrap();
+    assert_eq!((card.top(), card.bottom()), (before.top(), before.bottom()), "asking doesn't change the card's height (#5916)");
     let confirm = bounds(cx, "ring-card-confirm").expect("it asks first");
     assert!(card.contains(&confirm.origin) && card.contains(&confirm.bottom_right()), "in place, inside the card: {card:?} / {confirm:?}");
     assert!(!shown(cx, "ring-card-use-reset"), "the question takes the footer's row");
@@ -279,12 +295,12 @@ fn an_agents_many_accounts_are_one_ring_and_its_card_a_row_each(cx: &mut TestApp
     // Claude's two, Codex, and Antigravity's twenty as one ring with their count.
     assert!(shown(cx, "ring-2") && shown(cx, "ring-2-count") && !shown(cx, "ring-3"));
     rest_on(cx, "ring-2");
-    // All closed, the one in use too.
-    assert!(shown(cx, "ledger-antigravity-Lab 07-closed") && shown(cx, "ledger-antigravity-Lab 12-closed"));
-    assert!(!shown(cx, "card-antigravity-Lab 12-line-gemini-5h"));
-    click(cx, "ledger-antigravity-Lab 07");
-    assert!(shown(cx, "card-antigravity-Lab 07-line-gemini-5h"), "the emptiest, Lab 07, opened");
-    assert!(!shown(cx, "card-antigravity-Lab 12-line-gemini-5h"));
+    // The ring's, the emptiest (Lab 07), selected; not the one in use.
+    assert!(shown(cx, "ledger-antigravity-Lab 07-selected") && shown(cx, "ledger-antigravity-Lab 12-unselected"));
+    assert!(shown(cx, "card-antigravity-Lab 07-line-gemini-5h") && !shown(cx, "card-antigravity-Lab 12-line-gemini-5h"));
+    click(cx, "ledger-antigravity-Lab 12");
+    assert!(shown(cx, "card-antigravity-Lab 12-line-gemini-5h"), "Lab 12's, once picked");
+    assert!(!shown(cx, "card-antigravity-Lab 07-line-gemini-5h"));
 }
 
 #[gpui::test]
@@ -347,16 +363,15 @@ fn an_old_account_among_several_is_muted_and_the_rest_keep_their_colour(cx: &mut
     assert!(shown(cx, "card-antigravity-Studio-line-gemini-5h-muted") && shown(cx, "card-antigravity-Studio-line-gemini-weekly-muted"));
 }
 
-/// What a closed row shows, and what the foot names, are the box's (`strip[].line`, `insights`),
-/// not this app's guess: Max, running out on its 5-hour, shows the week the box names, calm, and
-/// the foot names only what the box does.
+/// What a plan's line shows, and what its foot names, are the box's (`strip[].line`, its card's
+/// `insights`), not this app's guess: Max, running out on its 5-hour, shows the week the box
+/// names, calm.
 #[gpui::test]
-fn a_closed_row_and_the_foot_say_what_the_box_says(cx: &mut TestAppContext) {
+fn a_plans_line_and_its_foot_say_what_the_box_says(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsSaid);
     rest_on(cx, "ring-0");
     assert!(shown(cx, "ledger-claude-Max-percent-calm") && !shown(cx, "ledger-claude-Max-percent-warning"), "the window the box names");
-    assert!(shown(cx, "ledger-foot-claude-$20-five_hour"));
-    assert!(!shown(cx, "ledger-foot-claude-Max-five_hour"), "nothing the box didn't name");
+    assert!(shown(cx, "ledger-foot-claude-$20-five_hour"), "the selected plan's, as its card says");
 }
 
 /// An account whose sign-in has expired offers the box's Sign In in its row's numbers' place, and
@@ -372,9 +387,9 @@ fn a_signed_out_account_offers_sign_in_which_opens_accounts(cx: &mut TestAppCont
     assert!(!shown(cx, "card-claude-Max-action"), "only where the box offers it");
     click(cx, "card-claude-$20-action");
     assert!(shown(cx, "account-claude-code"), "Accounts opens");
-    // (The row wasn't opened by the press: shown again, it's as it was.)
+    // (Shown again, it's as it was: Sign In on its line.)
     rest_on(cx, "ring-0");
-    assert!(shown(cx, "ledger-claude-$20-closed") && !shown(cx, "card-claude-$20-line-five_hour"));
+    assert!(shown(cx, "card-claude-$20-action") && shown(cx, "ledger-claude-$20-selected"));
 }
 
 /// A row's tooltip and each window's reset are the box's words (`tip`, `resets`), the reset
