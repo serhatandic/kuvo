@@ -20,10 +20,9 @@ use kuvo_ui::{
     theme::{APCA_FAINT, APCA_MARK, ensure_minimum_contrast, radius, space},
 };
 
-use super::rows::{Act, Chip, Control, FlowDrawn, Layout, Leading, Levels, Meter, Part, Push, Row, Step, Style, Tone};
+use super::rows::{Act, Chip, Control, FlowDrawn, Layout, Leading, Meter, Part, Push, Row, Step, Style, Tone};
 use kuvo_box::settings_pages::{BadgeTone, FlowState};
 use super::{AddMachine, Item, PAGE_WIDTH, Pick, SettingsView, Side, box_key, yours_key};
-use crate::areas::Reading;
 use crate::time;
 
 
@@ -547,63 +546,6 @@ impl SettingsView {
                         .into_any_element(),
                     None => switch.into_any_element(),
                 }
-            }
-            Control::Model { shown, current, unset, path, was, levels } => {
-                let (this, kept) = (cx.entity().downgrade(), cx.entity().downgrade());
-                let client = self.client.clone();
-                crate::model_picker::setting_button(
-                    key,
-                    shown,
-                    move |window, cx| {
-                        // (What the box last said, read as it opens rather than copied as it's drawn.)
-                        let offered = this
-                            .upgrade()
-                            .and_then(|view| match &view.read(cx).offered {
-                                Reading::Ready(offered) => Some(offered.clone()),
-                                _ => None,
-                            })
-                            .unwrap_or_default();
-                        let catalog = crate::model_picker::Catalog::new(&offered, |_| true).with_unset(unset.clone(), "", current.is_none());
-                        let (this, kept, client, current, starred, was) = (this.clone(), kept.clone(), client.clone(), current.clone(), offered.starred.clone(), was.clone());
-                        let levels = levels.clone();
-                        let leveled = this.clone();
-                        cx.new(|cx| {
-                            let picker = crate::model_picker::ModelPicker::new(
-                                std::sync::Arc::new(catalog),
-                                starred,
-                                current,
-                                client,
-                                std::rc::Rc::new(move |picked: Option<kuvo_box::typed::ModelRef>, _, cx| {
-                                    let model = picked.map(|picked| format!("{}/{}", picked.provider_id, picked.id));
-                                    if model != was {
-                                        this.update(cx, |this, cx| this.act(Act::SetModel { path, model, was: was.clone() }, cx)).ok();
-                                    }
-                                }),
-                                window,
-                                cx,
-                            )
-                            .refresh_when_opened(Some(offered), crate::model_picker::RefreshModels::Defaults, window, cx);
-                            // The box's levels for this one (the model for new sessions'), picked
-                            // as New Sessions' Thinking.
-                            let picker = match levels {
-                                Some(Levels { choices, held, at }) => picker.levels(choices, held, std::rc::Rc::new(move |picked: Option<String>, _, cx| {
-                                    let Some(picked) = picked else { return };
-                                    leveled.update(cx, |this, cx| this.act(Act::Change { at: at.clone(), value: serde_json::json!(picked), asked: false }, cx)).ok();
-                                })),
-                                None => picker,
-                            };
-                            picker.on_starred(std::rc::Rc::new(move |starred, cx| {
-                                kept.update(cx, |this, _| {
-                                    if let Reading::Ready(offered) = &mut this.offered {
-                                        offered.starred = Some(starred);
-                                    }
-                                })
-                                .ok();
-                            }))
-                        })
-                    },
-                    cx,
-                )
             }
             // A model the box describes: the model picker over its choices (one that isn't a
             // model, the box's "automatic", ahead of them); a pick goes as the row's change.
@@ -1157,25 +1099,6 @@ impl Render for SettingsView {
                 cx.notify();
             }), cx)
         });
-        let rename = self.rename_account.as_mut().map(|rename| {
-            if std::mem::take(&mut rename.focus) {
-                window.focus(&rename.field.focus_handle(cx), cx);
-            }
-            let blank = rename.field.read(cx).text().trim().is_empty();
-            let card = kuvo_ui::Modal::new("account-rename")
-                .title(format!("Rename {}", rename.name))
-                .child(div().debug_selector(|| "account-rename-field".into()).child(rename.field.clone()))
-                .button(Button::new("account-rename-cancel", "Cancel").on_click(cx.listener(|this, _, _, cx| {
-                    this.rename_account = None;
-                    cx.notify();
-                })))
-                .button(Button::new("account-rename-save", "Save").primary().disabled(blank).on_click(cx.listener(|this, _, _, cx| this.save_account_name(cx))))
-                .into_any_element();
-            sheet_keyed(card, "account-rename", crate::overlay::closing(cx, |this: &mut Self, _, cx| {
-                this.rename_account = None;
-                cx.notify();
-            }), cx)
-        });
         let sign_in = self.sign_in.clone().map(|sheet_view| {
             let close = sheet_view.clone();
             sheet_keyed(sheet_view.clone().into_any_element(), ("sign-in", sheet_view.entity_id().as_u64()), move |_, cx| close.update(cx, |this, cx| this.close(cx)), cx)
@@ -1235,7 +1158,6 @@ impl Render for SettingsView {
             .bg(if self.only.is_some() { c.surface } else { c.sidebar })
             .child(div().size_full().flex().flex_col().children(problem).children(head).child(div().flex_1().min_h_0().child(page)))
             .children(confirm)
-            .children(rename)
             .children(sign_in)
             .children(form)
             .children(vault_sheet)

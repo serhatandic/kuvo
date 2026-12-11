@@ -29,11 +29,10 @@ use std::{collections::HashMap, time::Duration};
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, ListAlignment, ListState, SharedString, Subscription, Task, Window, px};
 use kuvo_box::BoxClient;
-use kuvo_box::accounts::{Accounts, ProgramUpdate, Side as AccountSide, said};
+use kuvo_box::accounts::{Side as AccountSide, said};
 use kuvo_box::areas::Computer;
-use kuvo_box::follow::{Follow, Followed, Timing};
-use kuvo_box::models::Offered;
-use kuvo_box::settings::{Config, UsageSettings};
+use kuvo_box::follow::{Follow, Followed};
+use kuvo_box::settings::UsageSettings;
 use kuvo_box::settings_pages::{Changed, Page, Section};
 use kuvo_ui::{ActiveTheme as _, IconName, TextField, TextFieldEvent};
 use serde_json::Value;
@@ -41,18 +40,10 @@ use serde_json::Value;
 use crate::areas::Reading;
 use crate::updates::Updates;
 
-pub use rows::{Act, At, Block, Control, Leading, Levels, Meter, Notice, Push, Row, Shared, Tone, UpdateAct};
+pub use rows::{Act, At, Block, Control, Leading, Meter, Push, Row, Shared, Tone, UpdateAct};
 pub use old_sign_ins::OldSignIns;
 use form::{FormEvent, FormSheet};
 use vault_sheets::{VaultSheet, VaultSheetEvent};
-
-/// How soon a section the box says is waiting on its coding agents' restart is read again.
-const AGENTS_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// The coding agents' state, where a read was refused for it.
-fn agents_state<T>(read: &kuvo_box::Result<T>) -> Option<kuvo_box::Refusal> {
-    read.as_ref().err().and_then(kuvo_box::Error::refusal).filter(|refusal| refusal.about_agents()).cloned()
-}
 
 /// A read that got no answer from the computer (not one it answered with a no).
 fn unanswered(error: &kuvo_box::Error) -> bool {
@@ -124,8 +115,6 @@ pub(crate) enum Drawn {
     Yours,
     /// From its box's description.
     Described,
-    /// A computer's, by this app still, from routes it knows.
-    Own,
     /// A computer's tab: drawn from its sections (`Entry::sections`).
     Tab,
 }
@@ -198,16 +187,13 @@ pub struct SettingsView {
     /// They're being asked for now.
     reading_sections: bool,
     pages: HashMap<String, Reading<Page>>,
-    /// Its box answers each tab whole (`settings.tabs`): a tab is drawn only once it's read whole,
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// from that answer alone. An older box's sections are read one by one.
-    // COMPAT(2027-03-11): boxes before settings.tabs, as the app's stand-in plays them by default: keep
-    // the per-section reads until it answers whole tabs.
-    whole_tabs: bool,
     /// The tabs read whole from the computer shown, by id: each shown as it was read, never half.
     tabs_read: std::collections::HashSet<String>,
     /// The tab open that hasn't been read yet, and how its wait stands.
     tab_wait: Option<(String, Waiting)>,
+    /// How many tabs asked for whole are on their way on threads of their own (for tests, which
+    /// wait for them).
+    tabs_asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// The tab open, followed while it's shown (where the box streams).
     tab_follow: Option<(String, Follow<Followed<kuvo_box::settings_pages::Tab>>)>,
     /// Rows whose change was answered, busy until the whole tab is read again.
@@ -235,27 +221,16 @@ pub struct SettingsView {
     searches: search::Searches,
     /// The row a search's result was picked for, scrolled to once its page (the place) is drawn.
     reveal: Option<(String, String)>,
-    /// The sections that aren't in the desktop app yet are listed (their one row is open).
-    accounts: Reading<Accounts>,
-    accounts_visible: bool,
-    account_events: Vec<Follow<()>>,
-    update_progress_unavailable: bool,
-    /// How many times in a row the box said it's still reading its providers.
-    providers_tries: u32,
-    config: Reading<Config>,
+    /// The area is on screen: the tab open is read again while it is.
+    visible: bool,
     /// The anonymous usage switch, as the window's computer has it for all yours.
     analytics: Reading<kuvo_box::settings::Analytics>,
     /// The Work Queue's choices, as the window's computer has them (whether sessions work from it
     /// is for all yours).
     queue_preferences: Reading<kuvo_box::work_queue::QueuePreferences>,
-    offered: Reading<Offered>,
-    usage: Reading<UsageSettings>,
     /// The sessions' archive choices (for all yours), as the window's computer has them: the
     /// Agents topic's, not the Usage tab's.
     archive: Reading<UsageSettings>,
-    /// The coding agents' state, where the last read of the limits, or of the usage notices, was
-    /// refused for it (PROTOCOL.md, "The coding agents' state"): what was read before is kept.
-    agents_usage: Option<kuvo_box::Refusal>,
     /// Rows with a change on its way, and what they say meanwhile.
     busy: Vec<(String, String)>,
     /// Secrets whose field is shown to replace the one set.
@@ -273,7 +248,6 @@ pub struct SettingsView {
     /// What the box last refused, shown over the page until it's closed or the page changes.
     problem: Option<String>,
     confirm: Option<Confirm>,
-    rename_account: Option<RenameAccount>,
     folder_picker: Option<FolderPicker>,
     /// New Folder… open in the folder chooser (drawn only while it's open).
     new_folder: Option<NewFolder>,
@@ -344,25 +318,12 @@ struct Left {
     section: String,
     sections: Reading<Vec<Section>>,
     pages: HashMap<String, Reading<Page>>,
-    whole_tabs: bool,
     tabs_read: std::collections::HashSet<String>,
     fresh: crate::stale::Fresh,
-    accounts: Reading<Accounts>,
-    config: Reading<Config>,
-    offered: Reading<Offered>,
-    usage: Reading<UsageSettings>,
     fields: HashMap<String, (Entity<TextField>, Option<String>, Subscription)>,
     blurs: HashMap<String, Subscription>,
     expanded: Vec<String>,
     list_filters: HashMap<String, String>,
-}
-
-struct RenameAccount {
-    account: String,
-    name: String,
-    field: Entity<TextField>,
-    focus: bool,
-    _events: Subscription,
 }
 
 /// New Folder…, in a folder chooser: the name being typed in place, and why the computer didn't
@@ -486,9 +447,9 @@ impl SettingsView {
             sections: Reading::NotYet,
             reading_sections: false,
             pages: HashMap::new(),
-            whole_tabs: false,
             tabs_read: Default::default(),
             tab_wait: None,
+            tabs_asked: Default::default(),
             tab_follow: None,
             awaiting_tab: Vec::new(),
             fresh: Default::default(),
@@ -502,18 +463,10 @@ impl SettingsView {
             query: String::new(),
             searches: Default::default(),
             reveal: None,
-            accounts: Reading::NotYet,
-            accounts_visible: false,
-            account_events: Vec::new(),
-            update_progress_unavailable: false,
-            providers_tries: 0,
-            config: Reading::NotYet,
+            visible: false,
             analytics: Reading::NotYet,
             queue_preferences: Reading::NotYet,
-            offered: Reading::NotYet,
-            usage: Reading::NotYet,
             archive: Reading::NotYet,
-            agents_usage: None,
             busy: Vec::new(),
             copied: None,
             replacing: Vec::new(),
@@ -522,7 +475,6 @@ impl SettingsView {
             expanded: Vec::new(),
             problem: None,
             confirm: None,
-            rename_account: None,
             folder_picker: None,
             new_folder: None,
             sign_in: None,
@@ -829,9 +781,6 @@ impl SettingsView {
         // (The reads of a try under way went with the tasks.)
         self.fresh.settle_retry();
         self.reaching = None;
-        self.stop_account_refresh();
-        self.update_progress_unavailable = false;
-        self.agents_usage = None;
         self.busy.clear();
         self.replacing.clear();
         self.tasks.clear();
@@ -839,7 +788,6 @@ impl SettingsView {
         self.stop_tab();
         self.problem = None;
         self.confirm = None;
-        self.rename_account = None;
         self.folder_picker = None;
         // (A sheet open over one computer's page never carries over to another's.)
         self.sign_in = None;
@@ -858,13 +806,8 @@ impl SettingsView {
             section: self.section.clone(),
             sections: std::mem::replace(&mut self.sections, Reading::NotYet),
             pages: std::mem::take(&mut self.pages),
-            whole_tabs: std::mem::take(&mut self.whole_tabs),
             tabs_read: std::mem::take(&mut self.tabs_read),
             fresh: std::mem::take(&mut self.fresh),
-            accounts: std::mem::replace(&mut self.accounts, Reading::NotYet),
-            config: std::mem::replace(&mut self.config, Reading::NotYet),
-            offered: std::mem::replace(&mut self.offered, Reading::NotYet),
-            usage: std::mem::replace(&mut self.usage, Reading::NotYet),
             fields: std::mem::take(&mut self.fields),
             blurs: std::mem::take(&mut self.blurs),
             expanded: std::mem::take(&mut self.expanded),
@@ -879,18 +822,14 @@ impl SettingsView {
         let left = self.left.remove(&key);
         self.sections = Reading::NotYet;
         self.fresh = Default::default();
-        self.whole_tabs = false;
         self.tabs_read.clear();
-        (self.accounts, self.config, self.offered, self.usage) = (Reading::NotYet, Reading::NotYet, Reading::NotYet, Reading::NotYet);
         if let Some(left) = left {
             self.sections = left.sections;
             self.pages = left.pages;
-            self.whole_tabs = left.whole_tabs;
             self.tabs_read = left.tabs_read;
             self.fresh = left.fresh;
             // (Its line asked for again: one asked as it was left may not have come.)
             self.fresh.ask_again();
-            (self.accounts, self.config, self.offered, self.usage) = (left.accounts, left.config, left.offered, left.usage);
             self.page_stamp += 1;
             self.fields = left.fields;
             self.blurs = left.blurs;
@@ -962,7 +901,6 @@ impl SettingsView {
             }
             self.problem = None;
             self.confirm = None;
-            self.rename_account = None;
             // (A form open for the page left goes with it, and what was typed in it.)
             self.why_skipped = false;
             self.form = None;
@@ -973,9 +911,6 @@ impl SettingsView {
             self.list.scroll_to(gpui::ListOffset::default());
             self.scroll_back = self.scrolled.get(&self.place()).copied().filter(|offset| offset.item_ix > 0 || offset.offset_in_item > px(0.));
             self.stop_unshown_follows();
-        }
-        if !self.refreshing_accounts() {
-            self.stop_account_refresh();
         }
         // (Another computer's tab while it's away: the line for what this tab has to show.)
         if self.elsewhere() && self.away() {
@@ -999,7 +934,7 @@ impl SettingsView {
 
     /// The area came on screen: the page open is read again, and the editors on this Mac.
     pub fn shown(&mut self, cx: &mut Context<Self>) {
-        self.accounts_visible = true;
+        self.visible = true;
         self.shortcuts = shortcuts::read(cx);
         self.rebuild(cx);
         if self.live && !std::mem::replace(&mut self.editors_asked, true) {
@@ -1062,11 +997,7 @@ impl SettingsView {
         if !self.kept_page() {
             return Vec::new();
         }
-        // (What this app still draws itself stays its own where the box doesn't describe it: a box
-        // that answers whole tabs describes them all.)
-        let described_here = |id: &str| self.whole_tabs && sections.iter().any(|section| section.id == id);
-        let own = rows::OWN.iter().filter(|listed| !described_here(listed.id)).map(|listed| Entry::of(listed, Drawn::Own));
-        let drawn: Vec<Entry> = sections.iter().filter(|section| (self.whole_tabs || !rows::OWN.iter().any(|own| own.id == section.id)) && !layout::off_tabs(&section.id)).map(described).chain(own).collect();
+        let drawn: Vec<Entry> = sections.iter().filter(|section| !layout::off_tabs(&section.id)).map(described).collect();
         layout::TABS
             .iter()
             .filter_map(|tab| {
@@ -1085,19 +1016,22 @@ impl SettingsView {
             .collect()
     }
 
-    fn facts(&self) -> rows::Facts<'_> {
-        rows::Facts {
-            accounts: &self.accounts,
-            update_progress_unavailable: self.update_progress_unavailable,
-            config: &self.config,
-            offered: &self.offered,
-            usage: &self.usage,
-            new_sessions: match self.pages.get("new-sessions") { Some(Reading::Ready(page)) => Some(page), _ => None },
-            usage_agents: self.agents_usage.as_ref(),
-            busy: &self.busy,
-            this_box: self.shown_computer().filter(|computer| !computer.here).map_or(self.this_box.as_str(), |computer| computer.name.as_str()),
-            here: self.client.as_ref().is_some_and(BoxClient::here),
-        }
+    /// How the described section `section` is drawn now.
+    fn drawing<'a>(&'a self, section: &'a str) -> described::Drawing<'a> {
+        described::Drawing { section, busy: &self.busy, replacing: &self.replacing, here: self.client.as_ref().is_some_and(BoxClient::here), filters: &self.list_filters, expanded: &self.expanded, confirms: self.confirm_you.is_some(), lists: Some(&self.lists), page_stamp: self.page_stamp }
+    }
+
+    /// What the box's action `id` on the account `account` does here, as its row on Accounts
+    /// offers it: none where the box doesn't offer it now (for the shots, which press no button).
+    pub fn account_act(&self, account: &str, id: &str) -> Option<Act> {
+        let Some(Reading::Ready(page)) = self.pages.get("accounts") else { return None };
+        self.account_act_on(page, account, id)
+    }
+
+    /// The same, on Accounts as `page` describes it (for the shots, before the tab is read here).
+    pub fn account_act_on(&self, page: &Page, account: &str, id: &str) -> Option<Act> {
+        let row = page.rows().find(|row| row.value.as_ref().and_then(|value| value.get("id")).and_then(Value::as_str) == Some(account))?;
+        described::push(row, row.find_action(id)?, &self.drawing("accounts")).act
     }
 
     /// A page's own blocks: a topic's, or each of a tab's sections' in turn.
@@ -1107,36 +1041,27 @@ impl SettingsView {
                 let (yours, problem) = &self.yours_now;
                 rows::yours(&entry.id, &rows::YoursFacts { yours, analytics: &self.analytics, queue_preferences: &self.queue_preferences, archive: &self.archive, busy: &self.busy, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notification_settings: self.notification_settings.as_deref(), updates: self.updates.as_ref().map(|(_, facts)| facts), now: self.now.unwrap_or_else(crate::time::now_ms) })
             }
-            Drawn::Own => rows::page(&entry.id, &self.facts()),
             Drawn::Described => match self.pages.get(&entry.id) {
                 Some(Reading::Ready(page)) if entry.id == "vault" && let Some(said) = self.old_sign_ins.as_ref().filter(|_| self.old_sign_ins_here()) => {
-                    let mut blocks = described::blocks(page, &described::Drawing { section: &entry.id, busy: &self.busy, replacing: &self.replacing, here: self.client.as_ref().is_some_and(BoxClient::here), filters: &self.list_filters, expanded: &self.expanded, confirms: self.confirm_you.is_some(), lists: Some(&self.lists), page_stamp: self.page_stamp });
+                    let mut blocks = described::blocks(page, &self.drawing(&entry.id));
                     // COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
                     // (After what waits for you: the 0.7 card, then the shelves.)
                     let at = blocks.iter().position(|block| !matches!(block, Block::Group(_, _, rows) if rows.iter().any(|row| row.key.starts_with("row-ask-")))).unwrap_or(blocks.len());
                     blocks.insert(at, old_sign_ins::block(said));
                     blocks
                 }
-                Some(Reading::Ready(page)) => described::blocks(page, &described::Drawing { section: &entry.id, busy: &self.busy, replacing: &self.replacing, here: self.client.as_ref().is_some_and(BoxClient::here), filters: &self.list_filters, expanded: &self.expanded, confirms: self.confirm_you.is_some(), lists: Some(&self.lists), page_stamp: self.page_stamp }),
+                Some(Reading::Ready(page)) => described::blocks(page, &self.drawing(&entry.id)),
                 Some(Reading::Failed(why)) => vec![Block::Note { key: format!("note-page-{}", entry.id), words: format!("{} couldn’t be read: {why}", entry.title), busy: false, warning: true }],
                 _ => vec![rows::note(&format!("note-page-{}", entry.id), format!("Reading {}…", entry.title), true)],
             },
             Drawn::Tab => {
                 let many = entry.sections.len() > 1;
-                let (mut said_down, mut said_restarting) = (false, false);
                 entry.sections.iter().flat_map(|section| {
                     let mut blocks = self.blocks(section);
                     // (Several sections on one tab: each's first group is named for it.)
                     if many && let Some(Block::Group(label, _, _)) = blocks.first_mut() && label.is_empty() {
                         *label = section.title.clone();
                     }
-                    // (The coding agents down or restarting is said once on a tab, not by each of
-                    // its sections.)
-                    blocks.retain(|block| match block {
-                        Block::Group(_, _, rows) if rows.iter().any(|row| row.key == rows::AGENTS_DOWN) => !std::mem::replace(&mut said_down, true),
-                        Block::Note { key, .. } if key == "note-agents-restarting" => !std::mem::replace(&mut said_restarting, true),
-                        _ => true,
-                    });
                     blocks
                 }).collect()
             }
@@ -1203,11 +1128,17 @@ impl SettingsView {
         self.items.iter().flat_map(Item::rows).find(|row| row.key == key).map(|row| row.detail.clone())
     }
 
+    /// What a row on the page open says beside it (a program's version), as drawn.
+    pub fn row_aside(&self, key: &str) -> Option<String> {
+        self.items.iter().flat_map(Item::rows).find(|row| row.key == key).and_then(|row| row.aside.clone())
+    }
+
     /// What a menu row on the page open shows as picked.
     pub fn row_shown(&self, key: &str) -> Option<String> {
         self.items.iter().find_map(|item| match item {
             Item::Row { row, .. } if row.key == key => match &row.control {
                 rows::Control::Menu { shown, .. } => shown.clone(),
+                rows::Control::ModelChoice { shown, .. } => Some(shown.clone()),
                 rows::Control::Themes { shown, .. } => Some(shown.clone()),
                 rows::Control::Segments(choices) => choices.iter().find(|(_, _, chosen)| *chosen).map(|(label, ..)| label.clone()),
                 _ => None,
@@ -1286,14 +1217,6 @@ impl SettingsView {
     /// What the Copy button that says Copied now put on the clipboard (for tests).
     pub fn copied(&self) -> Option<&str> {
         self.copied.as_ref().map(|(text, _)| text.as_str())
-    }
-
-    /// What the box's action `id` on `account` does here, as its row's control asks it: none
-    /// where the box doesn't offer it now (for the shots, which press no button).
-    pub fn account_act(&self, account: &str, id: &str) -> Option<Act> {
-        let Reading::Ready(accounts) = &self.accounts else { return None };
-        let entry = accounts.agents.iter().chain(&accounts.engine).find(|entry| entry.integration.id == account)?;
-        rows::act_of(entry, entry.actions.iter().find(|action| action.id == id)?)
     }
 
     /// The confirm open, as drawn: its question, what it comes to, and its button.
@@ -1623,17 +1546,11 @@ impl SettingsView {
 
     /// The open tab has something read to show.
     fn open_has_data(&self) -> bool {
-        if self.whole_tabs && self.side == Side::Computer && self.only.is_none() {
+        if self.reads_whole_tabs() {
             return self.tabs_read.contains(&self.section);
         }
         let Some(entry) = self.entries(Side::Computer).into_iter().find(|entry| entry.id == self.section) else { return false };
-        entry.sections.iter().any(|section| match (section.drawn, section.id.as_str()) {
-            (Drawn::Described, id) => matches!(self.pages.get(id), Some(Reading::Ready(_))),
-            (Drawn::Own, "accounts") => matches!(self.accounts, Reading::Ready(_)),
-            (Drawn::Own, "usage") => matches!(self.usage, Reading::Ready(_)),
-            (Drawn::Own, "models") => matches!(self.config, Reading::Ready(_)),
-            _ => false,
-        })
+        entry.sections.iter().any(|section| section.drawn == Drawn::Described && matches!(self.pages.get(&section.id), Some(Reading::Ready(_))))
     }
 
     /// What a read of the computer shown came to: an answer makes what's shown new and the line
@@ -1798,6 +1715,12 @@ impl SettingsView {
         self.items.iter().flat_map(Item::rows).find(|row| row.key == key).map(Row::changes)
     }
 
+    /// Whether a tab asked for whole hasn't answered yet (for tests: tabs are read on threads of
+    /// their own, which a test waits for).
+    pub fn tabs_on_their_way(&self) -> bool {
+        self.tabs_asked.load(std::sync::atomic::Ordering::SeqCst) > 0
+    }
+
     /// Whether Try Again is under way on the page shown.
     pub fn stale_retrying(&self) -> bool {
         self.fresh.is_retrying()
@@ -1821,20 +1744,6 @@ impl SettingsView {
     }
 
     // MARK: Reading
-
-    /// Read a section again while the state it reports is still changing.
-    fn read_again(&mut self, section: &'static str, needed: bool, delay: Duration, cx: &mut Context<Self>) {
-        let name = format!("again-{section}");
-        if !needed || !self.live {
-            self.tasks.remove(&name);
-            return;
-        }
-        let task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(delay).await;
-            this.update(cx, |this, cx| this.read_section(section, cx)).ok();
-        });
-        self.tasks.insert(name, task);
-    }
 
     fn run<T: Send + 'static>(
         &mut self,
@@ -1901,27 +1810,17 @@ impl SettingsView {
                 if other {
                     client.connect()?;
                 }
-                let sections = client.settings_sections()?;
-                Ok((sections, client.has_settings_tabs().unwrap_or(false)))
+                client.settings_sections()
             },
-            move |this, read: kuvo_box::Result<(Vec<Section>, bool)>, cx| {
+            move |this, read: kuvo_box::Result<Vec<Section>>, cx| {
                 this.reading_sections = false;
                 this.heard(&read, cx);
-                if let Ok((_, whole)) = &read
-                    && this.whole_tabs != *whole
-                {
-                    // (A box that answers whole tabs now, or no longer: what was read goes with how.)
-                    this.whole_tabs = *whole;
-                    this.tabs_read.clear();
-                }
-                let read = read.map(|(sections, _)| sections);
                 this.sections = match (read, &this.sections) {
                     (Ok(sections), _) => Reading::Ready(sections),
                     (Err(_), Reading::Ready(sections)) => Reading::Ready(sections.clone()),
                     (Err(error), _) => Reading::Failed(said(&error)),
                 };
                 this.settle(cx);
-                // (What this app draws itself is read even where the box's sections couldn't be.)
                 this.read_shown(cx);
             },
             cx,
@@ -1973,6 +1872,11 @@ impl SettingsView {
         self.stop_unshown_follows();
         let open = self.section().to_owned();
         if self.reads_whole_tabs() {
+            // (The Vault's tab: where Kuvo 0.7's passwords stand is read with it, as with its
+            // section alone.)
+            if layout::tab_of("vault", None).id == open {
+                self.read_old_sign_ins(cx);
+            }
             return self.read_tab(open, cx);
         }
 
@@ -2016,110 +1920,28 @@ impl SettingsView {
     }
 
     fn read_entry(&mut self, section: &Entry, cx: &mut Context<Self>) {
-        match (section.drawn, section.id.as_str()) {
-            (Drawn::Described, id) => {
-                if id == "vault" {
-                    self.read_old_sign_ins(cx);
-                }
-                self.read_page(id, cx);
-            }
-            (Drawn::Own, "accounts") => {
-                self.follow_account_changes(cx);
-                self.run("read-accounts", |client| client.account_rows(), |this, read, cx| this.take_accounts(read, cx), cx);
-            }
-            (Drawn::Own, "usage") => {
-                self.run("read-usage", |client| client.usage_settings(), |this, read, cx| {
-                    this.heard(&read, cx);
-                    this.agents_usage = agents_state(&read);
-                    this.usage = reading(read, &this.usage);
-                    let restarting = this.agents_usage.as_ref().is_some_and(kuvo_box::Refusal::agents_restarting);
-                    this.read_again("usage", restarting, AGENTS_AGAIN, cx);
-                }, cx);
-            }
-            (Drawn::Own, "models") => {
-                self.run("read-config", |client| client.config(), |this, read, cx| {
-                    this.heard(&read, cx);
-                    this.config = reading(read, &this.config);
-                }, cx);
-                self.run("read-offered", |client| client.models_for_defaults(false), |this, read, _| this.offered = reading(read, &this.offered), cx);
-            }
-            _ => {}
+        if section.drawn != Drawn::Described {
+            return;
         }
+        if section.id == "vault" {
+            self.read_old_sign_ins(cx);
+        }
+        self.read_page(&section.id, cx);
     }
 
     pub(crate) fn hidden(&mut self) {
-        if std::mem::take(&mut self.accounts_visible) {
-            self.stop_account_refresh();
-        }
+        self.visible = false;
         // (A tab is followed only while it's on screen.)
         self.tab_follow = None;
         self.tasks.remove("tab-follow");
         self.tasks.remove("tab-again");
     }
 
-    fn refreshing_accounts(&self) -> bool {
-        self.accounts_visible && self.side == Side::Computer && self.section == "accounts"
-    }
-
-    fn stop_account_refresh(&mut self) {
-        self.providers_tries = 0;
-        self.account_events.clear();
-        self.tasks.remove("account-events-engine");
-        self.tasks.remove("account-events-agents");
-        self.tasks.remove("again-accounts");
-    }
-
-    fn follow_account_changes(&mut self, cx: &mut Context<Self>) {
-        if !self.live || !self.refreshing_accounts() || !self.account_events.is_empty() {
-            return;
-        }
-        let Some(client) = self.client.as_ref().filter(|client| client.streams()) else { return };
-        for (place, task) in [(kuvo_box::Where::Engine, "account-events-engine"), (kuvo_box::Where::Agents, "account-events-agents")] {
-            let follow = client.follow_account_changes(place, Timing::default());
-            let updates = follow.updates().clone();
-            self.account_events.push(follow);
-            self.tasks.insert(task.into(), cx.spawn(async move |this, cx| {
-                while updates.recv().await.is_ok() {
-                    if this.update(cx, |this, cx| {
-                        if this.refreshing_accounts() {
-                            this.read_section("accounts", cx);
-                        }
-                    }).is_err() {
-                        break;
-                    }
-                }
-            }));
-        }
-    }
-
-    fn take_accounts(&mut self, read: kuvo_box::Result<Accounts>, cx: &mut Context<Self>) {
-        self.heard(&read, cx);
-        let updating = |accounts: &Accounts| accounts.agents.iter().any(|entry| matches!(entry.program_update(), Some(ProgramUpdate::Updating)));
-        let agents_unavailable = read.as_ref().map_or(true, |accounts| accounts.agents_down.is_some());
-        self.update_progress_unavailable = agents_unavailable && matches!(&self.accounts, Reading::Ready(accounts) if updating(accounts));
-        if !self.update_progress_unavailable {
-            self.accounts = reading(read, &self.accounts);
-        }
-        // (Shown still reading its providers: asked again soon, more slowly each time, until they come.)
-        let providers_reading = matches!(&self.accounts, Reading::Ready(accounts) if accounts.providers_reading());
-        let tries = self.providers_tries;
-        self.providers_tries = if providers_reading { tries.saturating_add(1) } else { 0 };
-        // The slower poll also covers transports without a stream and events missed on reconnect.
-        let delay = match &self.accounts {
-            _ if self.update_progress_unavailable => Duration::from_secs(15),
-            Reading::Ready(accounts) if updating(accounts) => Duration::from_secs(1),
-            _ if providers_reading => kuvo_box::accounts::providers_again(tries),
-            Reading::Ready(accounts) if accounts.agents_down.as_ref().is_some_and(kuvo_box::Refusal::agents_restarting) => AGENTS_AGAIN,
-            _ => Duration::from_secs(30),
-        };
-        self.read_again("accounts", self.refreshing_accounts(), delay, cx);
-    }
-
     // MARK: Whole tabs (`settings.tabs`)
 
-    /// The page open is a computer's tab its box answers whole.
+    /// The page open is a computer's tab, answered whole by its box.
     fn reads_whole_tabs(&self) -> bool {
-        self.whole_tabs && self.side == Side::Computer && self.only.is_none()
+        self.side == Side::Computer && self.only.is_none()
     }
 
     /// A change to `section` is drawn once its whole tab is read again.
@@ -2178,8 +2000,11 @@ impl SettingsView {
         }
         let (sender, answer) = async_channel::bounded(1);
         let asked = tab.clone();
+        let on_their_way = self.tabs_asked.clone();
+        on_their_way.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         std::thread::spawn(move || {
             let _ = sender.send_blocking(client.settings_tab(&asked));
+            on_their_way.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         });
         let task = cx.spawn(async move |this, cx| {
             let Ok(read) = answer.recv().await else { return };
@@ -2247,7 +2072,7 @@ impl SettingsView {
                     let task = cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(Duration::from_millis(after.max(1000))).await;
                         this.update(cx, |this, cx| {
-                            if this.accounts_visible && this.reads_whole_tabs() && this.section == tab {
+                            if this.visible && this.reads_whole_tabs() && this.section == tab {
                                 this.ask_tab(tab, cx);
                             }
                         })
@@ -2618,85 +2443,6 @@ impl SettingsView {
                     }
                 }, cx);
             }
-            Act::UpdateAgent { account } => {
-                let key = format!("account-{account}");
-                if self.busy.iter().any(|(busy, _)| *busy == key) {
-                    return;
-                }
-                let updating = account.clone();
-                self.account_change(account, move |client| client.update_agent(&updating), "Starting update…", cx);
-            }
-            Act::RenameAgent { account, name, label } => self.open_account_rename(account, name, label, cx),
-            Act::Install { account, name } => {
-                let key = format!("account-{account}");
-                self.set_busy(&key, "Installing…");
-                let installing = account.clone();
-                self.run(
-                    key.clone(),
-                    // Installed, its accounts are read again in the same piece of work: what the
-                    // box says of it after the install is what the next step goes by (before it,
-                    // it offered only Install).
-                    move |client| client.install_agent(&installing).map(|installed| {
-                        let read = installed.installed.then(|| client.account_rows());
-                        (installed, read)
-                    }),
-                    move |this, done, cx| {
-                        this.done(&key);
-                        match done {
-                            Ok((installed, read)) if installed.installed => {
-                                // (Installed, but its accounts couldn't be read again: said, rather
-                                // than a row that still offers Install with no word why.)
-                                if let Some(Err(error)) = &read {
-                                    this.problem = Some(format!("{name} is installed, but its accounts couldn’t be read again. {}", said(error)));
-                                }
-                                if let Some(read) = read {
-                                    this.accounts = reading(read, &this.accounts);
-                                }
-                                // Installed: on to signing in, where its box now offers it.
-                                if this.offers_sign_in(AccountSide::Agents, &account) {
-                                    this.open_sign_in(AccountSide::Agents, &account, &name, cx);
-                                }
-                            }
-                            Ok((installed, _)) => this.problem = Some(format!("{name} couldn’t be installed. {}", installed.message.unwrap_or_else(|| "It isn’t installed.".into()))),
-                            Err(error) => this.problem = Some(format!("{name} couldn’t be installed. {}", said(&error))),
-                        }
-                    },
-                    cx,
-                );
-            }
-            // Asked first where the box says to, in its words; else done at once.
-            Act::Disconnect { account, confirm: Some(asks) } => self.ask(asks.title, asks.message, asks.label, Act::Disconnect { account, confirm: None }),
-            Act::RemoveAgent { account, confirm: Some(asks) } => self.ask(asks.title, asks.message, asks.label, Act::RemoveAgent { account, confirm: None }),
-            Act::Disconnect { account, confirm: None } => {
-                let forgetting = account.clone();
-                self.account_change(account, move |client| client.forget_account(&forgetting), "Disconnecting…", cx)
-            }
-            Act::RemoveAgent { account, confirm: None } => {
-                let removing = account.clone();
-                self.account_change(account, move |client| client.remove_agent_account(&removing), "Removing…", cx)
-            }
-            Act::SignOut { account, confirm: Some(asks) } => self.ask(asks.title, asks.message, asks.label, Act::SignOut { account, confirm: None }),
-            Act::SignOut { account, confirm: None } => self.account_change(account.clone(), move |client| client.sign_out_agent(&account), "Signing out…", cx),
-            Act::SetModel { path, model, was } => {
-                let key = rows_model_key(path);
-                self.set_busy(&key, "Saving…");
-                self.run(
-                    key.clone(),
-                    move |client| client.set_config(path, model.as_deref(), was.as_deref()),
-                    move |this, done, cx| {
-                        this.done(&key);
-                        match done {
-                            Ok(config) => this.config = Reading::Ready(config),
-                            Err(error) => {
-                                // Refused (changed meanwhile, or unreadable): what's there now.
-                                this.problem = Some(said(&error));
-                                this.read_section("models", cx);
-                            }
-                        }
-                    },
-                    cx,
-                );
-            }
             Act::Open(url) => {
                 kuvo_ui::links::open(&url, kuvo_ui::links::Place::Settings, cx);
                 // (Said to the window, which helps a permission along where that's what it is.)
@@ -2730,27 +2476,6 @@ impl SettingsView {
                 kuvo_ui::links::open(&url, kuvo_ui::links::Place::SignIn, cx);
                 cx.emit(Opened { address: url });
             }
-            Act::SetNotice(notice, on) => {
-                let Reading::Ready(usage) = &self.usage else { return };
-                let mut notices = usage.notices;
-                let key = match notice {
-                    Notice::AlmostOut => {
-                        notices.under_ten_percent = on;
-                        "notice-almost-out"
-                    }
-                    Notice::CuttingItClose => {
-                        notices.healthy_to_close = on;
-                        "notice-close"
-                    }
-                    Notice::WillRunOut => {
-                        notices.close_to_running_out = on;
-                        "notice-run-out"
-                    }
-                };
-                let based = usage.version.clone();
-                // A part changed on another computer meanwhile is turned away: the box's is shown.
-                self.change(key, move |client| client.set_usage_notices(notices, based.as_deref()), |this, usage| this.usage = Reading::Ready(usage), cx)
-            }
             Act::SetAutoArchiveDays(days) => self.change_archive("auto-archive-days", move |client| client.set_auto_archive_days(days), cx),
             Act::SetAutoArchiveMerged(on) => self.change_archive("auto-archive-merged", move |client| client.set_auto_archive_merged(on), cx),
             Act::Update(UpdateAct::Restart) => crate::home::ask_to_restart(cx),
@@ -2767,54 +2492,8 @@ impl SettingsView {
                 self.updates = Some((updates.clone(), updates.read(cx).facts().clone()));
             }
             Act::Yours(change) => crate::yours::change(change, cx),
-            // The box's Try Again for its coding agents: busy until it answers (once they run,
-            // or with how they stand now), then the page read again from the box.
-            Act::TakeAction(action) => {
-                let key = rows::AGENTS_DOWN.to_owned();
-                self.set_busy(&key, "Starting…");
-                self.run(
-                    key.clone(),
-                    move |client| client.take_action(&action),
-                    move |this, done, cx| {
-                        this.done(&key);
-                        // (Its state again is what the page reads next; anything else is said.)
-                        if let Err(error) = &done
-                            && !error.refusal().is_some_and(kuvo_box::Refusal::about_agents)
-                        {
-                            this.problem = Some(said(error));
-                        }
-                        this.read_shown(cx);
-                    },
-                    cx,
-                );
-            }
         }
         self.rebuild(cx);
-    }
-
-    /// A change to a row: busy while it goes, then the box's answer, or its refusal over the page.
-    fn change<T: Send + 'static>(
-        &mut self,
-        key: &str,
-        work: impl FnOnce(&BoxClient) -> kuvo_box::Result<T> + Send + 'static,
-        take: impl FnOnce(&mut SettingsView, T) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        let key = key.to_owned();
-        self.set_busy(&key, "Saving…");
-        let done_key = key.clone();
-        self.run(
-            key,
-            work,
-            move |this, done, _| {
-                this.done(&done_key);
-                match done {
-                    Ok(value) => take(this, value),
-                    Err(error) => this.problem = Some(said(&error)),
-                }
-            },
-            cx,
-        );
     }
 
     /// A change to the archive choices, for all yours: asked of the window's computer, busy while
@@ -2832,55 +2511,6 @@ impl SettingsView {
                 Err(error) => this.problem = Some(said(&error)),
             }
         }, cx);
-    }
-
-    /// A change to an account, then the accounts read again.
-    fn account_change(&mut self, account: String, work: impl FnOnce(&BoxClient) -> kuvo_box::Result<()> + Send + 'static, words: &str, cx: &mut Context<Self>) {
-        let key = format!("account-{account}");
-        self.set_busy(&key, words);
-        let done_key = key.clone();
-        self.run(
-            key,
-            move |client| work(client).and_then(|_| client.account_rows()),
-            move |this, done, cx| {
-                this.done(&done_key);
-                match done {
-                    Ok(accounts) => this.take_accounts(Ok(accounts), cx),
-                    Err(error) => this.problem = Some(said(&error)),
-                }
-            },
-            cx,
-        );
-    }
-
-    fn open_account_rename(&mut self, account: String, name: String, label: String, cx: &mut Context<Self>) {
-        let field = cx.new(|cx| {
-            let mut field = TextField::new(cx).placeholder("Name");
-            field.set_text(label, cx);
-            field
-        });
-        let events = cx.subscribe(&field, |this: &mut SettingsView, _, event: &TextFieldEvent, cx| {
-            match event {
-                TextFieldEvent::Submit(_) => this.save_account_name(cx),
-                TextFieldEvent::Cancel => this.rename_account = None,
-                TextFieldEvent::Changed => {}
-            }
-            cx.notify();
-        });
-        self.rename_account = Some(RenameAccount { account, name, field, focus: true, _events: events });
-    }
-
-    fn save_account_name(&mut self, cx: &mut Context<Self>) {
-        let Some(sheet) = &self.rename_account else { return };
-        let label = sheet.field.read(cx).text().trim().to_owned();
-        if label.is_empty() {
-            return;
-        }
-        let account = sheet.account.clone();
-        self.rename_account = None;
-        let renaming = account.clone();
-        self.account_change(account, move |client| client.rename_agent_account(&renaming, &label), "Renaming…", cx);
-        self.rebuild(cx);
     }
 
     pub fn browse_folder(&mut self, path: String, cx: &mut Context<Self>) {
@@ -3133,27 +2763,11 @@ impl SettingsView {
 
     // MARK: Signing in
 
-    fn offers_sign_in(&self, side: AccountSide, account: &str) -> bool {
-        let (Reading::Ready(accounts), Some(client)) = (&self.accounts, &self.client) else { return false };
-        // As the box says: a sign-in among its actions, one this app can start from where it runs.
-        accounts.find(side, account).is_some_and(|entry| entry.actions.iter().any(|action| action.signs_in() && action.offered(client.here())))
-    }
-
-    pub fn open_sign_in(&mut self, side: AccountSide, account: &str, name: &str, cx: &mut Context<Self>) {
-        let Reading::Ready(accounts) = &self.accounts else { return };
-        let Some(title) = accounts.find(side, account)
-            .and_then(|entry| entry.actions.iter().find(|action| action.signs_in()))
-            .and_then(|action| action.sheet_title.clone()) else { return };
-        self.open_sign_in_titled(side, account, name, title, cx);
-    }
-
     fn open_sign_in_titled(&mut self, side: AccountSide, account: &str, name: &str, title: String, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
         // (Its agent's mark beside the title, as the box gives it for the account's row.)
-        let mark = match (&self.accounts, self.pages.get("accounts")) {
-            (Reading::Ready(accounts), _) => accounts.find(side, account).and_then(|entry| entry.service.clone()),
-            // (A box that describes Accounts: the mark on the account's row.)
-            (_, Some(Reading::Ready(page))) => page.rows().find(|row| row.value.as_ref().and_then(|value| value.get("id")).and_then(Value::as_str) == Some(account)).and_then(|row| row.mark.clone()),
+        let mark = match self.pages.get("accounts") {
+            Some(Reading::Ready(page)) => page.rows().find(|row| row.value.as_ref().and_then(|value| value.get("id")).and_then(Value::as_str) == Some(account)).and_then(|row| row.mark.clone()),
             _ => None,
         };
         let sheet = cx.new(|cx| SignIn::new(client, self.live, side, account, name, cx).sheet_title(title).mark(mark));
@@ -3162,25 +2776,14 @@ impl SettingsView {
             this.sign_in = None;
             this.sign_in_closed = None;
             let remove = this.added_sign_in.take().filter(|_| !closed.signed_in);
-            if this.reads_whole("accounts") {
-                // (Its whole tab again, the unfinished account it added let go first.)
-                this.run("sign-in-closed", move |client| match remove {
-                    Some(account) => client.remove_unfinished_agent_account(&account),
-                    None => Ok(()),
-                }, |this, done, cx| {
-                    if let Err(error) = &done { this.problem = Some(said(error)); }
-                    let tab = this.section.clone();
-                    this.ask_tab(tab, cx);
-                }, cx);
-                cx.notify();
-                return;
-            }
-            this.run("read-accounts", move |client| {
-                if let Some(account) = remove { client.remove_unfinished_agent_account(&account)?; }
-                client.account_rows()
-            }, |this, read, cx| {
-                if let Err(error) = &read { this.problem = Some(said(error)); }
-                this.take_accounts(read, cx);
+            // (Its whole tab again, the unfinished account it added let go first.)
+            this.run("sign-in-closed", move |client| match remove {
+                Some(account) => client.remove_unfinished_agent_account(&account),
+                None => Ok(()),
+            }, |this, done, cx| {
+                if let Err(error) = &done { this.problem = Some(said(error)); }
+                let tab = this.section.clone();
+                this.ask_tab(tab, cx);
             }, cx);
             cx.notify();
         }));
@@ -3199,12 +2802,6 @@ fn sign_in_page(flow: &kuvo_box::settings_pages::Flow) -> Option<String> {
 /// (`before`, by id) with a waiting flow.
 fn added_sign_in(page: &kuvo_box::settings_pages::Page, before: &[String]) -> Option<String> {
     page.rows().filter(|row| !before.contains(&row.id)).find_map(|row| row.flow.as_ref().and_then(sign_in_page))
-}
-
-/// The key of a model setting's row.
-fn rows_model_key(path: &[&str]) -> String {
-    let ix = ["model", "agents", "subagent_model"].iter().position(|first| path.first() == Some(first)).unwrap_or(0);
-    format!("model-{ix}")
 }
 
 /// What a read makes of what's shown: what it read, or (failing) what was there, else why.

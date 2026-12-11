@@ -3238,32 +3238,15 @@ impl State {
         if Self::is_subagent(facts) {
             return (409, json!({ "message": "Subagent sessions change with their parent session." }));
         }
-        let archived = facts["archived"] == json!(true);
-        let pinned = facts["pinned"] == json!(true);
-        let engine_archived = self.engine_archived.contains(session);
-        let delete = json!({
-            "id": "delete",
-            "label": "Delete",
-            "destructive": true,
-            "confirm": self.delete_confirm_for(session, facts)
-        });
-        let mut actions = Vec::new();
-        if archived {
-            if !engine_archived {
-                actions.push(json!({ "id": "unarchive", "label": "Unarchive" }));
-            }
-            actions.push(delete);
-        } else {
-            actions.push(if pinned { json!({ "id": "unpin", "label": "Unpin" }) } else { json!({ "id": "pin", "label": "Pin" }) });
-            actions.push(json!({ "id": "rename", "label": "Rename" }));
-            // Into a project, as the box offers it: a chat of its own, not held, of an agent that
-            // can move one (a coding agent's keeps its folder).
-            if facts["kind"] == json!("chat") && !self.held_sessions.contains_key(session) && !self.agent_sessions.contains(session) {
-                actions.push(json!({ "id": "move", "label": "Move to Project…" }));
-            }
-            actions.push(json!({ "id": "archive", "label": "Archive" }));
-            actions.push(delete);
-        }
+        // As the box words its menu (`kuvo_protocol::session_menu`): into a project where it's a chat
+        // of its own, not held, of an agent that can move one (a coding agent's keeps its folder).
+        let standing = kuvo_protocol::session_menu::Standing {
+            archived: facts["archived"] == json!(true),
+            archived_by_engine: self.engine_archived.contains(session),
+            pinned: facts["pinned"] == json!(true),
+            can_move: facts["kind"] == json!("chat") && !self.held_sessions.contains_key(session) && !self.agent_sessions.contains(session),
+        };
+        let actions = kuvo_protocol::session_menu::actions(standing, self.delete_confirm_for(session, facts));
         let mut body = json!({ "session": session, "actions": actions });
         if let Some(held) = self.held_sessions.get(session) {
             body["held"] = json!(held);
@@ -4040,7 +4023,6 @@ impl StandIn {
                 features.push(kuvo_box::bots::MAKE_JOB);
                 features.push(kuvo_box::vault::RUN);
                 if state.settings.vault.on { features.push(kuvo_box::vault::SSH_KEY_CHECK); }
-                if self.inner.gate.tabs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).on { features.push(kuvo_box::settings_pages::TABS); }
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));
                 if state.older { features.clear(); }
                 // (As a box says it of itself, by the list the app draws.)
@@ -5436,7 +5418,7 @@ impl StandIn {
         }
         let lists = route == "kuvo/sessions/list/events";
         if !lists && route != "api/event" {
-            let response = self.route(request)?;
+            let response = self.tabs_route(request).unwrap_or_else(|| self.route(request))?;
             return Ok(Stream { status: response.status, content_type: response.content_type, reader: Box::new(std::io::Cursor::new(response.body)), closer: Closer::nothing() });
         }
         let (sender, receiver) = channel();

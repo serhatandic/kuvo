@@ -493,7 +493,7 @@ impl Push {
 }
 
 /// One of a row's actions as a button: it opens its address itself, or asks the box.
-fn push(described: &Described, action: &Action, drawing: &Drawing) -> Push {
+pub(super) fn push(described: &Described, action: &Action, drawing: &Drawing) -> Push {
     let act = match (&action.opens, action.why_not()) {
         _ if action.verified && !drawing.confirms => None,
         (_, Some(_)) => None,

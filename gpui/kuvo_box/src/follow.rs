@@ -990,25 +990,6 @@ impl BoxClient {
         }
         Follow { updates, stop, wants: None }
     }
-
-    /// Signal when accounts may have changed: as the engine (or bridge) says so, and once as it's
-    /// followed and after anything may have been missed.
-    pub fn follow_account_changes(&self, place: Where, _timing: Timing) -> Follow<()> {
-        let line = self.line();
-        let follow = on_line(|latest: Latest<()>| {
-            latest.put(());
-            line.watch(place.events_route(), move |said| match said {
-                Said::Data(event) => {
-                    if matches!(event["type"].as_str(), Some("integration.updated" | "credential.updated" | "credential.switched")) {
-                        latest.put(());
-                    }
-                }
-                Said::Gap | Said::Fresh => latest.put(()),
-                Said::Refused(_) => {}
-            })
-        });
-        follow
-    }
 }
 
 /// What a follow of one of the box's own lists says (a conversation's asks, its queue).

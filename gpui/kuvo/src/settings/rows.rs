@@ -1,14 +1,10 @@
-//! What Settings lists itself, and the rows of the pages this app still words: your own settings
-//! (this app's, on this device), and the computer's sections its box doesn't describe yet
-//! (Accounts, Models, Usage). A section the box describes is drawn from its description alone
-//! (`described.rs`). Drawing is in `page.rs`; nothing here reaches the box.
+//! What Settings lists itself, and the rows of your own settings' pages (this app's, on this
+//! device). A computer's sections are drawn from its box's description alone (`described.rs`). Drawing is in `page.rs`; nothing here reaches the box.
 
-use kuvo_box::accounts::{AccountEntry, Accounts, Action, Confirm, ProgramUpdate, Side, State};
+use kuvo_box::accounts::Side;
 use kuvo_box::areas::Level;
-use kuvo_box::models::Offered as OfferedModels;
-use kuvo_box::settings::{Config, UsageSettings};
+use kuvo_box::settings::UsageSettings;
 use kuvo_box::settings_pages::{BadgeTone, Confirm as Asks, FlowState, Form, Row as Described};
-use kuvo_box::{Refusal, error::Offered};
 use kuvo_ui::IconName;
 use serde_json::Value;
 
@@ -43,15 +39,6 @@ pub const YOURS: &[Listed] = &[
     listed("privacy", "Privacy", IconName::Eye, "", "crash reports anonymous usage analytics"),
     listed("updates", "Updates", IconName::Refresh, "", "version beta check new release automatic download install sparkle"),
     listed("agents", "Agents", IconName::Bot, "", "instructions every session rules use the work queue items status archive inactive merged pull request"),
-];
-
-/// A computer's sections the desktop app still draws itself, from routes it knows one by one.
-// BOX-NEEDED: move onto kuvo/settings (#741): Accounts, Models and Usage, each described by the
-// box as Permissions and Browser are, so this list and their pages below go.
-pub const OWN: &[Listed] = &[
-    listed("accounts", "Accounts", IconName::User, "Models", "sign in plan provider api key coding agents"),
-    listed("models", "Models", IconName::Sparkle, "Models", "default model subagents titles"),
-    listed("usage", "Usage", IconName::Clock, "Models", "limits notices almost out notifications"),
 ];
 
 /// The icon a box names for a section (PROTOCOL.md: a set every client has); one this app
@@ -125,18 +112,6 @@ pub enum Act {
     UseWorkQueue(bool),
     SignIn { side: Side, account: String, name: String, sheet_title: String },
     AddAgent { account: String, name: String, sheet_title: String },
-    Install { account: String, name: String },
-    UpdateAgent { account: String },
-    RenameAgent { account: String, name: String, label: String },
-    /// Disconnect, asked first in the box's words where it says to.
-    Disconnect { account: String, confirm: Option<Confirm> },
-    /// An agent's own sign-in signed out, asked first in the box's words where it says to.
-    SignOut { account: String, confirm: Option<Confirm> },
-    /// An added account removed, asked first in the box's words where it says to.
-    RemoveAgent { account: String, confirm: Option<Confirm> },
-    /// A model setting at a path in the engine's settings, from what was read there.
-    SetModel { path: &'static [&'static str], model: Option<String>, was: Option<String> },
-    SetNotice(Notice, bool),
     /// Sessions archived by themselves after this many days without activity (none: never).
     SetAutoArchiveDays(Option<u32>),
     /// Sessions archived by themselves once their pull request is merged.
@@ -189,8 +164,6 @@ pub enum Act {
     Form { at: At, action: String, form: Shared<Form> },
     /// A flow's pasted address, sent with the action that takes it (`code`'s).
     Code { at: At, action: String },
-    /// What the box offered beside the coding agents' state (Try Again), then the page read again.
-    TakeAction(Offered),
     /// A search's result picked: its place, and the row it's at there (by key).
     Found { place: String, row: Option<String> },
 }
@@ -203,21 +176,12 @@ impl Act {
             self,
             Act::SignIn { .. }
                 | Act::AddAgent { .. }
-                | Act::Install { .. }
-                | Act::UpdateAgent { .. }
-                | Act::RenameAgent { .. }
-                | Act::Disconnect { .. }
-                | Act::SignOut { .. }
-                | Act::RemoveAgent { .. }
-                | Act::SetModel { .. }
-                | Act::SetNotice(..)
                 | Act::Change { .. }
                 | Act::Do { .. }
                 | Act::Save { .. }
                 | Act::Folder { .. }
                 | Act::Form { .. }
                 | Act::Code { .. }
-                | Act::TakeAction(_)
                 | Act::OldSignIns(_)
                 | Act::Sheet(_)
         )
@@ -233,13 +197,6 @@ pub enum UpdateAct {
     Betas(bool),
     /// Restarts the app into the version that's ready.
     Restart,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Notice {
-    AlmostOut,
-    CuttingItClose,
-    WillRunOut,
 }
 
 /// Where a change to a row the box describes goes: its section, its id, the revision it was read
@@ -344,10 +301,6 @@ pub enum Control {
     /// Each choice: its title, a line under it, the mark of the service it's for, what picking it
     /// does, and whether it's the one picked.
     Menu { shown: Option<String>, choices: Vec<(String, Option<String>, Option<String>, Option<Act>, bool)> },
-    /// A model, from the model picker (the engine's models, which the engine's settings name as
-    /// `provider/model`): what's shown, the model now, what leaving it unset means, and where it's
-    /// set.
-    Model { shown: String, current: Option<kuvo_box::typed::ModelRef>, unset: String, path: &'static [&'static str], was: Option<String>, levels: Option<Levels> },
     /// A choice among models the box describes (`settings.tabs`), from the model picker: what's
     /// shown (the box's words), its choices, the one chosen, and where a pick goes.
     ModelChoice { shown: String, choices: Vec<kuvo_box::settings_pages::Choice>, chosen: String, at: At },
@@ -382,15 +335,6 @@ pub enum Control {
     /// A thing in a list: what it offers now (buttons), what asks first (a "…" menu), and its
     /// switch, last, at the edge.
     Thing { buttons: Vec<Push>, menu: Vec<Push>, switch: Option<(bool, Option<Act>)>, busy: Option<String> },
-}
-
-/// How hard a setting's model thinks, as its box gives the levels (New Sessions' Thinking): each
-/// one's id and name, the one it holds, and where a pick goes.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Levels {
-    pub choices: Vec<(String, String)>,
-    pub held: Option<String>,
-    pub at: At,
 }
 
 /// A button that may open a menu (its picks) instead of doing one thing, and how it looks.
@@ -567,7 +511,7 @@ impl Row {
                 choices.iter_mut().for_each(|choice| off(&mut choice.3));
                 Control::Menu { shown, choices }
             }
-            Control::Model { shown, .. } | Control::ModelChoice { shown, .. } => Control::Text(shown),
+            Control::ModelChoice { shown, .. } => Control::Text(shown),
             Control::Buttons(mut buttons) => {
                 pushes(&mut buttons);
                 Control::Buttons(buttons)
@@ -616,7 +560,7 @@ impl Row {
         let control = match &self.control {
             Control::Switch { act, .. } => on(act),
             Control::Menu { choices, .. } => choices.iter().any(|choice| on(&choice.3)),
-            Control::Model { .. } | Control::ModelChoice { .. } => true,
+            Control::ModelChoice { .. } => true,
             Control::Buttons(buttons) => any(buttons),
             Control::Field { save, .. } => save.changes_computer(),
             Control::Segments(choices) => choices.iter().any(|choice| on(&choice.1)),
@@ -643,35 +587,6 @@ pub enum Block {
 
 pub fn note(key: &str, words: impl Into<String>, busy: bool) -> Block {
     Block::Note { key: key.into(), words: words.into(), busy, warning: false }
-}
-
-/// Everything one of this app's own pages is drawn from, as read from the box.
-pub struct Facts<'a> {
-    pub accounts: &'a Reading<Accounts>,
-    pub usage_agents: Option<&'a Refusal>,
-    pub update_progress_unavailable: bool,
-    pub config: &'a Reading<Config>,
-    pub offered: &'a Reading<OfferedModels>,
-    pub usage: &'a Reading<UsageSettings>,
-    /// The computer's New Sessions as its box describes them (their Thinking is the model's).
-    pub new_sessions: Option<&'a kuvo_box::settings_pages::Page>,
-    /// Rows with a change on its way, by key, and what they say meanwhile.
-    pub busy: &'a [(String, String)],
-    /// The computer's name.
-    pub this_box: &'a str,
-    /// Whether the box is on the computer this app runs on.
-    pub here: bool,
-}
-
-impl Facts<'_> {
-    fn busy(&self, key: &str) -> Option<Control> {
-        self.busy.iter().find(|(busy, _)| busy == key).map(|(_, words)| Control::Busy(words.clone()))
-    }
-
-    /// Whether a change to a row whose key starts with `group` is under way.
-    fn group_busy(&self, group: &str) -> bool {
-        self.busy.iter().any(|(busy, _)| busy.starts_with(group))
-    }
 }
 
 /// A reading's state as a note: loading, or why it couldn't be read.
@@ -953,233 +868,6 @@ fn updates(yours: &YoursFacts) -> Vec<Block> {
 }
 
 /// One of a computer's pages this app still draws itself, as blocks.
-pub fn page(section: &str, facts: &Facts) -> Vec<Block> {
-    match section {
-        "accounts" => accounts(facts),
-        "usage" => usage(facts),
-        "models" => models(facts),
-        _ => Vec::new(),
-    }
-}
-
-// MARK: Accounts
-
-/// The control for an account action, if this version of the app understands it.
-pub(super) fn act_of(entry: &AccountEntry, action: &Action) -> Option<Act> {
-    let (account, name) = (entry.integration.id.clone(), entry.integration.name.clone());
-    Some(match action.id.as_str() {
-        "addAnother" if entry.side == Side::Agents => Act::AddAgent { account, name, sheet_title: action.sheet_title.clone()? },
-        "signIn" | "signInAgain" | "addAnother" => Act::SignIn { side: entry.side, account, name, sheet_title: action.sheet_title.clone()? },
-        "install" => Act::Install { account, name },
-        "update" => Act::UpdateAgent { account },
-        "rename" => Act::RenameAgent { account, name, label: entry.account_label().to_owned() },
-        "disconnect" => Act::Disconnect { account, confirm: action.confirm.clone() },
-        "signOut" => Act::SignOut { account, confirm: action.confirm.clone() },
-        "remove" => Act::RemoveAgent { account, confirm: action.confirm.clone() },
-        _ => return None,
-    })
-}
-
-fn account_row(entry: &AccountEntry, facts: &Facts) -> Row {
-    let name = entry.integration.name.clone();
-    let key = format!("account-{}", entry.integration.id);
-    let update = entry.program_update();
-    let version = match &update {
-        Some(ProgramUpdate::Updated { version } | ProgramUpdate::Current { version }) => Some(version.as_str()),
-        Some(ProgramUpdate::Failed { version, .. }) => version.as_deref().or_else(|| entry.program_version()),
-        _ => entry.program_version(),
-    };
-    let mut detail = entry.line.clone();
-    if let Some(version) = version {
-        if !detail.is_empty() {
-            detail.push_str(" · ");
-        }
-        detail.push_str(version);
-    }
-    let updating = matches!(update, Some(ProgramUpdate::Updating));
-    let notice = match &update {
-        Some(ProgramUpdate::Failed { message, .. }) => Some(format!("Couldn’t update {name}\n{message}")),
-        Some(ProgramUpdate::Updating) if facts.update_progress_unavailable => Some("Can’t check update progress".to_owned()),
-        _ => None,
-    };
-    let control = facts.busy(&key).unwrap_or_else(|| {
-        let offered: Vec<_> = entry.actions.iter().filter(|action| action.offered(facts.here)).collect();
-        let mut others = offered.iter().filter(|action| action.id != "update");
-        let more = entry.state == State::SignedIn
-            && others.next().is_some_and(|first| first.confirm.is_none() || others.next().is_some());
-
-        let mut buttons = Vec::new();
-        let mut menu = Vec::new();
-        for action in offered {
-            let act = act_of(entry, action);
-            let removes = matches!(act, Some(Act::Disconnect { .. } | Act::SignOut { .. } | Act::RemoveAgent { .. }));
-            let mut item = Push { label: action.label.clone(), act, removes };
-            // (Removing the agent itself is always in its ⋯ menu, never a button beside Sign In.)
-            if (more && action.id != "update") || (action.id == "remove" && !entry.added) {
-                if item.act.is_some() && (action.confirm.is_some() || action.signs_in() || action.id == "rename") {
-                    item.label.push('…');
-                }
-                menu.push(item);
-            } else {
-                buttons.push(item);
-            }
-        }
-        let busy = (updating && !facts.update_progress_unavailable).then(|| "Updating…".to_owned());
-        if menu.is_empty() && busy.is_none() {
-            if buttons.is_empty() { Control::None } else { Control::Buttons(buttons) }
-        } else {
-            Control::Thing { buttons, menu, switch: None, busy }
-        }
-    });
-    let mut row = Row::new(key, name.clone(), detail, control).leading(mark(entry, name)).warning(entry.state.needs_you());
-    row.notice = notice.map(|words| (words, Tone::Warning));
-    row
-}
-
-/// An account's mark: the box's `service`; its name's first letter where the box names none.
-fn mark(entry: &AccountEntry, name: String) -> Leading {
-    entry.service.clone().map_or(Leading::Initial(name), Leading::Mark)
-}
-
-fn accounts(facts: &Facts) -> Vec<Block> {
-    if let Some(note) = unread(facts.accounts, "note-accounts", "accounts") {
-        return vec![note];
-    }
-    let Reading::Ready(accounts) = facts.accounts else { return Vec::new() };
-    // One list, as the box orders it: each coding agent, its accounts right under it.
-    let mut blocks = Vec::new();
-    let rows: Vec<Row> = accounts.agents.iter().filter(|entry| !entry.removed).map(|entry| account_row(entry, facts)).collect();
-    // Those removed from the computer, apart, to add back.
-    let removed: Vec<Row> = accounts.agents.iter().filter(|entry| entry.removed).map(|entry| account_row(entry, facts)).collect();
-    if let Some(state) = &accounts.agents_down {
-        blocks.push(agents_state("Coding Agents", state, facts));
-        // (Those the box still lists under its state: accounts that need no agent running.)
-        if !rows.is_empty() {
-            blocks.push(Block::Group(String::new(), String::new(), rows));
-        }
-    } else if !rows.is_empty() {
-        blocks.push(Block::Group("Coding Agents".into(), String::new(), rows));
-    }
-    if !removed.is_empty() {
-        blocks.push(Block::Group("Add a Coding Agent".into(), String::new(), removed));
-    }
-    // Those that are no coding agent's, as the box lists them apart.
-    let apart: Vec<Row> = accounts.engine.iter().map(|entry| account_row(entry, facts)).collect();
-    if !apart.is_empty() {
-        blocks.push(Block::Group("Plans and Providers".into(), String::new(), apart));
-    }
-    // (The box's sentence says whose engine, and why: alone.)
-    if let Some(why) = &accounts.engine_down {
-        blocks.push(note("note-engine-down", why.message.clone(), false));
-    }
-    blocks
-}
-
-/// The key of the coding agents' state on a page (its row, and the busy Try Again).
-pub const AGENTS_DOWN: &str = "agents-down";
-
-/// The coding agents' state, as the box says it (PROTOCOL.md, "The coding agents' state"), in
-/// place of what needs them: restarting, its sentence as a quiet line (what was read stays, and
-/// it's read again); down, its sentence alone in a card under `label`, with the box's Try Again
-/// where it offers one. Never words of this app's in front of it.
-fn agents_state(label: &str, state: &Refusal, facts: &Facts) -> Block {
-    if state.agents_restarting() {
-        return note("note-agents-restarting", state.message.clone(), false);
-    }
-    let control = facts.busy(AGENTS_DOWN).unwrap_or_else(|| state.action.clone().map_or(Control::None, |action| Control::Buttons(vec![Push::new(action.label.clone(), Act::TakeAction(action))])));
-    Block::Group(label.into(), String::new(), vec![Row::new(AGENTS_DOWN, "", state.message.clone(), control).warning(true)])
-}
-
-// MARK: Usage
-
-fn usage(facts: &Facts) -> Vec<Block> {
-    let mut blocks = Vec::new();
-    let agents = facts.usage_agents;
-    if let Some(state) = agents {
-        blocks.push(agents_state("Notices", state, facts));
-    }
-    match facts.usage {
-        Reading::Ready(usage) => {
-            let notices = usage.notices;
-            let row = |key: &str, title: &str, detail: &str, on: bool, act: fn(bool) -> Act| {
-                // (Each is sent whole, from what the box last said: two at once would undo one.)
-                Row::new(key, title, detail, facts.busy(key).unwrap_or(Control::Switch { on, act: (!facts.group_busy("notice-")).then(|| act(!on)) }))
-            };
-            let rows = vec![
-                row("notice-almost-out", "Almost Out", "When a limit drops below 10% left.", notices.under_ten_percent, |on| Act::SetNotice(Notice::AlmostOut, on)),
-                row("notice-close", "Cutting It Close", "When a limit is on pace to end with little left.", notices.healthy_to_close, |on| Act::SetNotice(Notice::CuttingItClose, on)),
-                row("notice-run-out", "Will Run Out", "When a limit is on pace to run out before it starts over.", notices.close_to_running_out, |on| Act::SetNotice(Notice::WillRunOut, on)),
-            ];
-            blocks.push(Block::Group("Notices".into(), format!("Sent by {}, to every app that connects to it.", facts.this_box), rows));
-            for (ix, unavailable) in usage.unavailable.iter().enumerate() {
-                blocks.push(note(&format!("note-unavailable-{ix}"), unavailable.message.clone(), false));
-            }
-        }
-        // (Not read for the coding agents' state, said once above.)
-        Reading::Failed(_) if agents.is_some() => {}
-        // (A failure, said as Settings says every one: a warning.)
-        Reading::Failed(_) => blocks.push(Block::Note { key: "note-usage-settings".into(), words: "Couldn’t load usage notices.".into(), busy: false, warning: true }),
-        Reading::NotYet => blocks.push(note("note-usage-settings", "Reading usage notices…", true)),
-    }
-    blocks
-}
-
-// MARK: Models
-
-/// A model setting: where it is, its name and line, and what none means.
-const MODEL_SETTINGS: &[(&[&str], &str, &str, &str)] = &[
-    (&["model"], "Model for new sessions", "New sessions use the model you picked last; this one is for when there’s none.", "The engine’s choice"),
-    (&["agents", "title", "model"], "Model for session titles", "A small, fast model is enough for titles.", "The session’s model"),
-    (&["subagent_model"], "Subagents use", "For the parts of a task an agent hands off, in every session here.", "Same as the conversation"),
-];
-
-fn models(facts: &Facts) -> Vec<Block> {
-    if let Some(note) = unread(facts.config, "note-config", "this computer’s settings") {
-        return vec![note];
-    }
-    let Reading::Ready(config) = facts.config else { return Vec::new() };
-    // The engine's settings name an engine model as `provider/model`: its models offered are the
-    // ones these can be.
-    let offered: Vec<(String, String)> = match facts.offered {
-        Reading::Ready(offered) => offered.models.iter().map(|model| (format!("{}/{}", model.provider_id, model.id), model.name.clone())).collect(),
-        _ => Vec::new(),
-    };
-    let ready = matches!(facts.offered, Reading::Ready(_));
-    let rows = MODEL_SETTINGS
-        .iter()
-        .enumerate()
-        .map(|(ix, (path, title, detail, none))| {
-            let key = format!("model-{ix}");
-            let now = config.model_at(path);
-            // How hard the model for new sessions thinks: New Sessions' Thinking, as the box offers
-            // its levels for it (#5208).
-            let levels = (*path == ["model"]).then(|| facts.new_sessions.and_then(|page| page.row("thinking"))).flatten().map(|row| Levels {
-                choices: row.choices.iter().map(|choice| (choice.id.clone(), choice.title.clone())).collect(),
-                held: row.words().map(str::to_owned),
-                at: At::of("new-sessions", row),
-            });
-            let control = facts.busy(&key).unwrap_or_else(|| {
-                let shown = now.as_ref().map(|now| offered.iter().find(|(id, _)| id == now).map_or_else(|| now.clone(), |(_, name)| name.clone())).unwrap_or_else(|| (*none).to_owned());
-                // (The level beside it, where one is picked.)
-                let level = levels.as_ref().filter(|levels| levels.choices.first().map(|(id, _)| id) != levels.held.as_ref()).and_then(|levels| levels.choices.iter().find(|(id, _)| Some(id) == levels.held.as_ref())).map(|(_, title)| title.clone());
-                let shown = match level.filter(|_| now.is_some()) { Some(level) => format!("{shown} · {level}"), None => shown };
-                if !ready {
-                    // (The models not read yet, or not readable: only leaving it to the engine.)
-                    return Control::Menu { shown: Some(shown), choices: vec![((*none).to_owned(), None, None, Some(Act::SetModel { path, model: None, was: now.clone() }), now.is_none())] };
-                }
-                let current = now.as_deref().and_then(|now| now.split_once('/')).map(|(provider, id)| kuvo_box::typed::ModelRef { provider_id: provider.to_owned(), id: id.to_owned(), variant: None });
-                Control::Model { shown, current, unset: (*none).to_owned(), path, was: now.clone(), levels: levels.clone() }
-            });
-            Row::new(key, *title, *detail, control)
-        })
-        .collect();
-    let mut blocks = vec![Block::Group("Defaults".into(), String::new(), rows)];
-    if let Reading::Failed(why) = facts.offered {
-        blocks.push(note("note-offered", format!("The models offered couldn’t be read: {why}"), false));
-    }
-    blocks
-}
-
 #[cfg(test)]
 mod storage_unit_tests {
     use super::*;

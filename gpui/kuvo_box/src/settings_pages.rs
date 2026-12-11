@@ -66,9 +66,6 @@ pub struct NextAction {
     pub action: String,
 }
 
-/// The feature a box has where it answers a computer's Settings tab whole.
-pub const TABS: &str = "settings.tabs";
-
 /// One of a computer's Settings tabs, whole (`kuvo/settings/tabs/:tab`): its sections' pages in
 /// order, and how soon a client without streaming reads it again.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -974,13 +971,6 @@ impl BoxClient {
             .and_then(|action| action.form.as_ref())
             .and_then(|form| form.fields.iter().find(|each| each.id == field))
             .map(|field| field.choices.clone()))
-    }
-
-    /// Whether this box answers a computer's Settings tabs whole (else its sections are read one by
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// one, as an older box's are).
-    pub fn has_settings_tabs(&self) -> Result<bool> {
-        self.has_feature(TABS)
     }
 
     /// A computer's Settings tab, whole: each of its sections' pages, read together by the box.

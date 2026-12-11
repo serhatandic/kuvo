@@ -11,7 +11,6 @@ use std::collections::BTreeMap;
 
 pub mod agents;
 pub mod mcp;
-pub mod skills;
 mod pages;
 pub mod tabs;
 pub use pages::DIAGNOSTICS;
@@ -107,13 +106,12 @@ pub struct Settings {
 pub struct Computer {
     /// "Let my devices connect".
     pub devices: bool,
-    /// Keep this Mac awake while agents work.
+    /// Keep this Mac awake while agents work, and on battery too.
     pub keeps_awake: bool,
-    /// Whether Kuvo Helper is on in Login Items.
-    pub at_login: bool,
+    pub awake_on_battery: bool,
+    /// Whether coding agents update themselves.
+    pub agents_update: bool,
     pub version: String,
-    /// A newer version it knows of.
-    pub ready: Option<String>,
     pub updating: bool,
     /// Whether agents are at work.
     pub working: bool,
@@ -126,7 +124,7 @@ pub struct Computer {
 
 impl Default for Computer {
     fn default() -> Computer {
-        Computer { devices: true, keeps_awake: true, at_login: true, version: "1.0.0".into(), ready: None, updating: false, working: false, restarted: 0, asked_to_update: 0, permissions: super::permissions::Permissions::default() }
+        Computer { devices: true, keeps_awake: true, awake_on_battery: true, agents_update: false, version: "1.0.0".into(), updating: false, working: false, restarted: 0, asked_to_update: 0, permissions: super::permissions::Permissions::default() }
     }
 }
 

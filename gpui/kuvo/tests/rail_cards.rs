@@ -370,8 +370,15 @@ fn a_signed_out_account_offers_sign_in_which_opens_accounts(cx: &mut TestAppCont
     assert!(row.contains(&button.center()) && button.left() > row.center().x, "in its numbers' place");
     assert!(!shown(cx, "ledger-claude-$20-percent-danger"));
     assert!(!shown(cx, "card-claude-Max-action"), "only where the box offers it");
+    // (Accounts is read whole on a thread of its own: waited for on the wall's clock.)
+    cx.executor().allow_parking();
     click(cx, "card-claude-$20-action");
-    assert!(shown(cx, "account-claude-code"), "Accounts opens");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !shown(cx, "row-account-agents-claude-code") {
+        assert!(std::time::Instant::now() < deadline, "Accounts opens");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        cx.run_until_parked();
+    }
     // (The row wasn't opened by the press: shown again, it's as it was.)
     rest_on(cx, "ring-0");
     assert!(shown(cx, "ledger-claude-$20-closed") && !shown(cx, "card-claude-$20-line-five_hour"));

@@ -274,10 +274,6 @@ pub struct AccountEntry {
 
 
 impl AccountEntry {
-    pub fn account_label(&self) -> &str {
-        self.integration.metadata["accountLabel"].as_str().unwrap_or(&self.integration.name)
-    }
-
     pub fn program_update(&self) -> Option<ProgramUpdate> {
         serde_json::from_value(self.integration.metadata["programUpdate"].clone()).ok()
     }
@@ -502,12 +498,6 @@ impl BoxClient {
         self.accounts_scope(false)
     }
 
-    /// Accounts' rows, as the box lists them for the page (`layout=rows`): the coding agents',
-    /// each one's accounts right under it, in `agents`; those that are no agent's in `engine`.
-    pub fn account_rows(&self) -> Result<Accounts> {
-        Ok(self.get::<Catalog>("kuvo/accounts/catalog?layout=rows")?.accounts())
-    }
-
     /// Coding agent update progress doesn't need OpenCode's provider list.
     pub fn sign_in_agent_accounts(&self) -> Result<Accounts> {
         self.accounts_scope(true)
@@ -648,11 +638,6 @@ impl BoxClient {
     /// Disconnect: this box's sign-ins and keys for one of the engine's plans or providers.
     pub fn forget_account(&self, account: &str) -> Result<()> {
         self.done(&Request::post(format!("kuvo/accounts/{}/forget", segment(account)), json!({})))
-    }
-
-    /// Signs a coding agent out, where it says it can be (`metadata.signsOut`).
-    pub fn sign_out_agent(&self, account: &str) -> Result<()> {
-        self.done(&Request::post(format!("kuvo/agents/api/integration/{}/disconnect", segment(account)), json!({})))
     }
 
     /// Creates a separate account beside the agent’s own sign-in.

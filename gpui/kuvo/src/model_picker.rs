@@ -445,9 +445,6 @@ pub type OnApproval = Rc<dyn Fn(Approval, &mut Window, &mut App)>;
 pub struct Reasoning {
     pub on_effort: OnEffort,
     pub default: bool,
-    /// The levels a box gives for what's picked here (a setting's: each one's id and name), and
-    /// the one it holds; none: the current model's own efforts.
-    pub given: Option<(Vec<(String, String)>, Option<String>)>,
 }
 
 /// The conversation's permissions, at the bottom's right (the composer's): its mode as its box
@@ -652,15 +649,7 @@ impl ModelPicker {
     /// Reasoning on the right: the current model's efforts, `on_effort` told the one picked
     /// (`default`: "Default", leaving it to the model, ahead of them).
     pub fn reasoning(mut self, on_effort: Option<OnEffort>, default: bool) -> Self {
-        self.reasoning = on_effort.map(|on_effort| Reasoning { on_effort, default, given: None });
-        self
-    }
-
-    /// Reasoning on the right as a box gives it for a setting (Settings › a computer's model for
-    /// new sessions): its levels (each one's id and name, "Default"'s among them), the one it
-    /// holds checked, `on_level` told the one picked.
-    pub fn levels(mut self, levels: Vec<(String, String)>, held: Option<String>, on_level: OnEffort) -> Self {
-        self.reasoning = Some(Reasoning { on_effort: on_level, default: false, given: Some((levels, held)) });
+        self.reasoning = on_effort.map(|on_effort| Reasoning { on_effort, default });
         self
     }
 
@@ -1199,10 +1188,7 @@ impl ModelPicker {
 
     fn pick_effort(&mut self, effort: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(reasoning) = self.reasoning_shown().cloned() else { return };
-        let unchanged = match &reasoning.given {
-            Some((_, held)) => *held == effort,
-            None => self.current.as_ref().is_some_and(|current| current.variant == effort),
-        };
+        let unchanged = self.current.as_ref().is_some_and(|current| current.variant == effort);
         cx.emit(DismissEvent);
         if !unchanged {
             (reasoning.on_effort)(effort, window, cx);
@@ -1622,12 +1608,6 @@ impl ModelPicker {
                 .on_click(cx.listener(move |this, _, window, cx| this.pick_effort(choice.clone(), window, cx)))
                 .into_any_element()
         };
-        if let Some((levels, held)) = reasoning.given.clone() {
-            for (id, title) in levels {
-                let on = held.as_deref() == Some(id.as_str());
-                rows.push(level(id.clone(), title, on, Some(id), cx));
-            }
-        } else {
         match &entry {
             Some(entry) if !entry.efforts.is_empty() => {
                 let choices = reasoning.default.then_some(None).into_iter().chain(entry.efforts.iter().cloned().map(Some));
@@ -1640,7 +1620,6 @@ impl ModelPicker {
             }
             Some(_) => rows.push(div().px(space::S2).py(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child("This model has no reasoning levels.").into_any_element()),
             None => rows.push(div().px(space::S2).py(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child("Pick a model to choose how hard it thinks.").into_any_element()),
-        }
         }
         Some(
             div()
