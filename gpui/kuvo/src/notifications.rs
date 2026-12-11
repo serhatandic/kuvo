@@ -25,7 +25,7 @@ use kuvo_box::BoxClient;
 use kuvo_box::accounts::{ProgramUpdate, said};
 use kuvo_box::areas::Waiting;
 use kuvo_box::follow::{Follow, Followed};
-use kuvo_box::notices::{BellRow, RETAINED, SetupNotice, SetupTold, Told, ToldNotice};
+use kuvo_box::notices::{BellRow, BellUpdateAll, RETAINED, SetupNotice, SetupTold, Told, ToldNotice};
 
 use crate::yours;
 
@@ -158,6 +158,8 @@ pub struct InKuvo {
     /// The row's words as the box says them (`bell`, #5619): its second line, its button's and
     /// its progress's. None from a box from before it, whose rows this app words.
     pub words: Option<Words>,
+    /// When it came, in the box's words ("2m ago"); none from a box from before it said them.
+    pub at: Option<String>,
 }
 
 /// A bell row's words, as the box says them.
@@ -179,6 +181,16 @@ impl InKuvo {
     /// of the box's states can do the same, as Update and Try Again).
     fn word(&self) -> (Act, Option<Words>) {
         (self.said.clone(), self.words.clone())
+    }
+
+    /// Its second line as the bell draws it: [`InKuvo::detail`], then when it came, where the box
+    /// says.
+    pub fn line(&self) -> String {
+        match (self.detail(), self.at.as_deref()) {
+            (detail, Some(at)) if detail.is_empty() => at.to_owned(),
+            (detail, Some(at)) => format!("{detail} · {at}"),
+            (detail, None) => detail,
+        }
     }
 
     /// Its second line: an agent's update's computer first, then what's to say of where the
@@ -306,6 +318,9 @@ struct Said {
     rows: Vec<BellRow>,
     count: usize,
     unseen: usize,
+    /// How many rows Clear All takes away, where the box says; and its Update All.
+    clearable: Option<usize>,
+    update_all: Option<BellUpdateAll>,
 }
 
 /// The kinds of news this device shows nowhere (Your settings › Notifications), by the names the
@@ -404,7 +419,7 @@ impl Notifier {
             self.told_seen.clear();
         }
         let bell = retained.then(|| told.notices.clone());
-        let said = told.bell.filter(|_| retained).map(|rows| Said { count: told.bell_count.unwrap_or(rows.len()), unseen: told.unseen_count.unwrap_or_default(), rows });
+        let said = told.bell.filter(|_| retained).map(|rows| Said { count: told.bell_count.unwrap_or(rows.len()), unseen: told.unseen_count.unwrap_or_default(), clearable: told.clearable, update_all: told.update_all, rows });
         let mut notices = HashMap::<String, Vec<ToldNotice>>::new();
         for row in told.notices {
             notices.entry(row.computer.id).or_default().push(row.told);
@@ -509,6 +524,30 @@ impl Notifier {
         self.in_kuvo = listed;
         self.unseen = unseen;
         cx.notify();
+    }
+
+    /// Whether Clear All would take anything away: as the box counts it where it does (an ask and
+    /// an update still at work stay); else whether the bell lists anything.
+    pub fn clearable(&self) -> bool {
+        match self.said.as_ref().and_then(|said| said.clearable) {
+            Some(count) => count > 0,
+            None => !self.in_kuvo.is_empty(),
+        }
+    }
+
+    /// Update All, as the box offers it: only while every row it starts can be started here (one
+    /// started, or that failed, from here waits for the box's next word).
+    pub fn update_all(&self) -> Option<&BellUpdateAll> {
+        let offered = |id: &String| self.in_kuvo.iter().any(|each| each.id == *id && each.act == Act::Update(Updating::Offered) && each.act == each.said);
+        self.said.as_ref()?.update_all.as_ref().filter(|all| all.ids.iter().all(offered))
+    }
+
+    /// Update All, clicked: each of its rows updates, as if its own Update were clicked.
+    pub fn update_all_in_kuvo(&mut self, cx: &mut Context<Self>) {
+        let ids = self.update_all().map(|all| all.ids.clone()).unwrap_or_default();
+        for id in ids {
+            self.update_in_kuvo(&id, cx);
+        }
     }
 
     /// Whether the bell is the box's to keep: it lists what's seen until it's cleared.
@@ -978,7 +1017,7 @@ fn in_kuvo(computer: &str, told: &ToldNotice) -> InKuvo {
     };
     let (provider, service) = (notice.provider().map(str::to_owned), notice.service().map(str::to_owned));
     let computer = computer_named.map(str::to_owned);
-    InKuvo { id: told.id.clone(), open, title, body, provider, service, said: act.clone(), act, computer, told: told_state, words: None }
+    InKuvo { id: told.id.clone(), open, title, body, provider, service, said: act.clone(), act, computer, told: told_state, words: None, at: None }
 }
 
 /// A bell row as the box words it, for the bell to draw as given.
@@ -1016,6 +1055,7 @@ fn said_in_kuvo(row: &BellRow) -> InKuvo {
         computer: row.computer_name.clone(),
         told,
         words: Some(words),
+        at: row.at_words.clone(),
     }
 }
 

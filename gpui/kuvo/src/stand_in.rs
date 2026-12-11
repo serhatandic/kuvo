@@ -2027,6 +2027,11 @@ impl StandIn {
         self.state().bell.said = Some(rows);
     }
 
+    /// It offers Update All (`updateAll`), as given.
+    pub fn offer_update_all(&self, update_all: Option<Value>) {
+        self.state().bell.update_all = update_all;
+    }
+
     /// The bell as `kuvo/setup/notices/events` says it now.
     pub fn bell_frame(&self) -> Value {
         self.state().bell.frame()

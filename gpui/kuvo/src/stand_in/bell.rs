@@ -16,6 +16,8 @@ pub struct Bell {
     /// The bell's own rows as the box words them, newest first (`bell`); none: a box from before
     /// it listed them.
     pub said: Option<Vec<Value>>,
+    /// Its Update All (`updateAll`), as the box words it; none where it offers none.
+    pub update_all: Option<Value>,
 }
 
 fn id(row: &Value) -> &str {
@@ -26,7 +28,19 @@ fn in_bell(row: &Value) -> bool {
     row["notice"]["data"]["bell"] != json!("0")
 }
 
+/// What Clear All leaves, as the box keeps it: an ask until it's answered, an update still at work
+/// until it ends.
+fn stays(row: &Value) -> bool {
+    let data = &row["notice"]["data"];
+    data["request"].as_str().is_some_and(|id| !id.is_empty()) || data["updateState"] == "updating" || row["progress"]["state"] == "updating"
+}
+
 impl Bell {
+    /// Whether Clear All leaves this row (a merged notice, or a row the box words, by its notice).
+    fn stays(&self, row: &Value) -> bool {
+        stays(row) || self.rows.iter().flatten().any(|notice| id(notice) == id(row) && stays(notice))
+    }
+
     /// The bell as it is now: what's dismissed gone, what's seen marked so (and posted no more).
     pub fn frame(&self) -> Value {
         let notices: Vec<Value> = self
@@ -65,7 +79,11 @@ impl Bell {
                 .collect();
             frame["bellCount"] = json!(rows.len());
             frame["unseenCount"] = json!(rows.iter().filter(|row| row["seen"] != json!(true)).count());
+            frame["clearable"] = json!(rows.iter().filter(|row| !self.stays(row)).count());
             frame["bell"] = json!(rows);
+            if let Some(all) = &self.update_all {
+                frame["updateAll"] = all.clone();
+            }
         }
         frame
     }
@@ -77,7 +95,7 @@ impl Bell {
             ("POST", "kuvo/setup/notices/seen") if self.rows.is_some() => self.seen.extend(ids()),
             ("POST", "kuvo/setup/notices/dismiss") if self.rows.is_some() => self.dismissed.extend(ids()),
             ("POST", "kuvo/setup/notices/clear") if self.rows.is_some() => {
-                let all: Vec<String> = self.rows.iter().flatten().filter(|row| in_bell(row)).chain(self.said.iter().flatten()).map(|row| id(row).to_owned()).collect();
+                let all: Vec<String> = self.rows.iter().flatten().filter(|row| in_bell(row)).chain(self.said.iter().flatten()).filter(|row| !self.stays(row)).map(|row| id(row).to_owned()).collect();
                 self.dismissed.extend(all);
             }
             _ => return None,

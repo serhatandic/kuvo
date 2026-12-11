@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Each notification in the bell says when it came (“2m ago”). Clear All leaves what still needs your answer and updates that are still running, and Update All at the top starts every available update on every computer at once.
 - Mac updates, short-lived commands and interrupted OpenCode service cleanup no longer wait on processes that have already exited just because macOS has kept their exit records.
 - Keyboard shortcuts such as ⌘⇧L work again right after you pick an option in a set of buttons, like Light or Dark in Appearance.
 - The app no longer grows to gigabytes after days of pictures: pictures you've scrolled past or conversations you've left give their memory back, and come back as soon as you look at them again.

@@ -1111,6 +1111,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bell5534-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5534_states) },
     // A bot's Vault request in the bell, as its computer words it, and the bell once it's answered.
     Screen { slug: "bell-vault-ask", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell_vault_ask) },
+    // The bell a box words, with each row's time and Update All; and after Clear All, the ask and
+    // the update at work left.
+    Screen { slug: "bell-times-update-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell_times_update_all) },
+    Screen { slug: "bell-after-clear-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell_after_clear_all) },
     Screen { slug: "bell-vault-answered", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell_vault_answered) },
     Screen { slug: "chip5533-unavailable", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_unavailable) },
     Screen { slug: "chip5533-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_picker) },
@@ -2899,6 +2903,60 @@ fn bell_vault(w: &mut Workspace, cx: &mut Context<Workspace>, answered: bool) {
     })).expect("told");
     notifier.update(cx, |notifier, cx| notifier.take_setup(told, Some(client), cx));
     w.toggle_notifications(cx);
+}
+/// The bell a box words: an ask, an update at work, three that can be started (with Update All),
+/// one finished and a limit's warning, each with when it came; `cleared`: after Clear All, the ask
+/// and the update at work left.
+fn bell_worded(w: &mut Workspace, cx: &mut Context<Workspace>, cleared: bool) {
+    use kuvo::notifications::{Effects, Notifier, Shared};
+    let client = w.client().clone();
+    let notifier = cx.new(|cx| {
+        let mut notifier = Notifier::new(Effects::none(), cx);
+        let reach = client.clone();
+        notifier.reach_with(move |_| Some(reach.clone()));
+        notifier
+    });
+    cx.set_global(Shared(notifier.clone()));
+    let update = serde_json::json!({ "id": "update", "title": "Update", "primary": true, "busy": "Updating…", "again": "Try Again" });
+    let row = |id: &str, computer: &str, name: Option<&str>, (title, detail, at): (&str, &str, &str), service: Option<(&str, &str)>, end: (&str, serde_json::Value), seen: bool| {
+        let mut row = serde_json::json!({ "id": id, "at": 1, "computer": computer, "title": title, "detail": detail, "atWords": at, "seen": seen });
+        row[end.0] = end.1;
+        if let Some(name) = name { row["computerName"] = name.into(); }
+        if let Some((service, provider)) = service { row["service"] = service.into(); row["provider"] = provider.into(); }
+        row
+    };
+    let open = ("action", serde_json::json!({ "id": "open", "title": "Open" }));
+    let ask = row("ntc_ask", "here", None, ("Rate limits per API key · API", "May it run npm install?", "just now"), None, open.clone(), false);
+    let work = row("ntc_work", "key_hetzner", Some("hetzner"), ("Codex 0.175.0 is available", "hetzner · You have 0.174.0.", "2m ago"), Some(("codex", "codex-cli")), ("progress", serde_json::json!({ "state": "updating", "title": "Updating…" })), false);
+    let rows = if cleared { vec![ask, work] } else { vec![
+        ask,
+        work,
+        row("ntc_up1", "key_mini", Some("mini-local"), ("OpenCode 2.5.0 is available", "mini-local · You have 2.4.2.", "13m ago"), Some(("opencode", "opencode-agent")), ("action", update.clone()), false),
+        row("ntc_up2", "key_lokum", Some("lokum"), ("Codex 0.175.0 is available", "lokum · You have 0.173.0.", "1h ago"), Some(("codex", "codex-cli")), ("action", update.clone()), true),
+        row("ntc_up3", "here", Some("This Mac"), ("Claude Code 2.1.340 is available", "This Mac · You have 2.1.336.", "3h ago"), Some(("claude", "claude-code")), ("action", update), true),
+        row("ntc_done", "key_mbp", Some("Serhat MacBook Pro"), ("Grok updated to 1.0.106", "Serhat MacBook Pro · It was 1.0.104.", "16h ago"), Some(("grok", "grok-cli")), ("progress", serde_json::json!({ "state": "updated", "title": "Updated" })), true),
+        row("ntc_usage", "here", None, ("Claude Code is at 90% of its weekly limit", "It resets Monday at 09:00.", "2d ago"), Some(("claude", "claude-code")), open, true),
+    ] };
+    let mut told = serde_json::json!({
+        "origins": [{ "computer": { "id": "here", "name": "This Mac" }, "telling": true, "away": false }],
+        "notices": [],
+        "bellCount": rows.len(),
+        "unseenCount": rows.iter().filter(|row| row["seen"] == false).count(),
+        "clearable": rows.len() - 2,
+        "bell": rows,
+    });
+    if !cleared {
+        told["updateAll"] = serde_json::json!({ "title": "3 updates available", "detail": "On mini-local, lokum and This Mac", "button": "Update All", "ids": ["ntc_up1", "ntc_up2", "ntc_up3"] });
+    }
+    let told = serde_json::from_value::<kuvo_box::notices::SetupTold>(told).expect("told");
+    notifier.update(cx, |notifier, cx| notifier.take_setup(told, Some(client), cx));
+    w.toggle_notifications(cx);
+}
+fn bell_times_update_all(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    bell_worded(w, cx, false);
+}
+fn bell_after_clear_all(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    bell_worded(w, cx, true);
 }
 fn bell_vault_ask(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     bell_vault(w, cx, false);

@@ -30,6 +30,24 @@ pub struct SetupTold {
     pub bell_count: Option<usize>,
     #[serde(default, rename = "unseenCount")]
     pub unseen_count: Option<usize>,
+    /// How many rows Clear All takes away (an ask stays until it's answered, an update still at
+    /// work until it ends). None from a box from before it said so.
+    #[serde(default)]
+    pub clearable: Option<usize>,
+    /// Update All, where two or more of the bell's updates can be started.
+    #[serde(default, rename = "updateAll")]
+    pub update_all: Option<BellUpdateAll>,
+}
+
+/// The bell's Update All, as the box words it: its row's two lines, its button, and the rows it
+/// starts, each as if its own Update were clicked.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct BellUpdateAll {
+    pub title: String,
+    #[serde(default)]
+    pub detail: String,
+    pub button: String,
+    pub ids: Vec<String>,
 }
 
 /// A row of the bell as the box words it: its two lines, where it opens, whether it's been seen,
@@ -47,6 +65,9 @@ pub struct BellRow {
     pub title: String,
     #[serde(default)]
     pub detail: String,
+    /// When it came, in the box's words ("2m ago"); none from a box from before it said them.
+    #[serde(default, rename = "atWords")]
+    pub at_words: Option<String>,
     #[serde(default)]
     pub seen: bool,
     /// Its agent's mark, by the plan limits' service ids.
