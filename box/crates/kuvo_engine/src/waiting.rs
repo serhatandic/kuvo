@@ -383,8 +383,9 @@ mod queue_storage_tests {
         let item = json!({"id":id,"title":"Waiting","status":"needs-you"});
         let shard = format!("usr_you~{}.json", hex::encode(id));
         put("usr_you.json", json!({"formatVersion":1,"owner":"usr_you","items":[item]}));
-        // A migration that was cut before the header commit leaves a stale
+        // COMPAT(2027-03-11): A migration that was cut before the header commit leaves a stale
         // staged item file. The legacy file remains the truth.
+        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
         put(&shard, json!({"formatVersion":1,"owner":"usr_you","items":[{"id":id,"title":"Done","status":"done"}]}));
         assert_eq!(queue_count(path, None).await, 1);
         put("usr_you.json", json!({"formatVersion":2,"owner":"usr_you"}));

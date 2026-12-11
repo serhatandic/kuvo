@@ -402,10 +402,11 @@ fn records(folder: &Path, strict: bool) -> io::Result<Vec<Record>> {
     Ok(records)
 }
 
-/// A terminal old-protocol holder recorded the agent's exit and closure of
+/// COMPAT(2027-03-11): A terminal old-protocol holder recorded the agent's exit and closure of
 /// its output streams. Only `true` proves the holder process itself is gone,
 /// allowing strict reads and retirement of its private control files.
 /// Unknown, unreadable and live un-settled records still fail closed.
+/// Goes when no supported predecessor holder can remain running or be resumed.
 fn settled_legacy_holder(bytes: &[u8], id: &str) -> Option<bool> {
     let row: Value = serde_json::from_slice(bytes).ok()?;
     let holder = row["holder"].as_str()?;

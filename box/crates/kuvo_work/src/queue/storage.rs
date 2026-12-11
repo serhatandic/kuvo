@@ -1,6 +1,7 @@
-//! Per-owner headers and one independently published file per item. The header is
+//! COMPAT(2027-03-11): Per-owner headers and one independently published file per item. The header is
 //! the commit point of the legacy conversion: until it is published, the old
 //! document (not any staged item files) is authoritative.
+//! Goes when supported upgrades, restores and rollbacks no longer need the old records.
 use super::store::{self, Error, QUEUE};
 use kuvo_store::{
     files,
@@ -159,8 +160,9 @@ fn header_on_disk(path: &Path, owner: &str) -> Result<Option<kuvo_store::format:
         _ => return Err(bad()),
     };
     if record.version == 2 {
-        // Omit the legacy array entirely: older ancillary readers such as
+        // COMPAT(2027-03-11): Omit the legacy array entirely: older ancillary readers such as
         // the backup exporter must refuse, rather than save an empty owner.
+        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
         if record.fields.contains_key("items")
             || record.fields.get("owner").and_then(Value::as_str) != Some(owner)
         {
@@ -227,9 +229,10 @@ pub(super) fn read_owner(path: &Path, owner: &str) -> Result<Option<Fields>, Err
     read_owner_except(path, owner, &BTreeSet::new())
 }
 
-/// `read_owner` without reading the item files of `skip`: the ones a pending journal is
+/// COMPAT(2027-03-11): `read_owner` without reading the item files of `skip`: the ones a pending journal is
 /// rewriting, which may be half way there (gone, or after a power cut empty). The caller puts
 /// those rows in from the journal; rows of a legacy owner file it takes out itself.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub(super) fn read_owner_except(path: &Path, owner: &str, skip: &BTreeSet<String>) -> Result<Option<Fields>, Error> {
     // Item files without their owner's header belong to no queue (see owner_paths).
     let Some(record) = header(path, owner)? else {
@@ -259,8 +262,9 @@ pub(super) fn owner_rows(path: &Path, owner: &str) -> Result<Option<Vec<std::syn
     owner_rows_except(path, owner, &BTreeSet::new())
 }
 
-/// `owner_rows` without the item files of `skip` (`read_owner_except`). A legacy owner file's rows
+/// COMPAT(2027-03-11): `owner_rows` without the item files of `skip` (`read_owner_except`). A legacy owner file's rows
 /// are all given: the caller takes those out itself.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub(super) fn owner_rows_except(path: &Path, owner: &str, skip: &BTreeSet<String>) -> Result<Option<Vec<std::sync::Arc<Row>>>, Error> {
     let Some(record) = header(path, owner)? else {
         return Ok(None);
@@ -349,13 +353,15 @@ pub(super) fn upgrade_folder(folder: &Path) -> Result<(), Error> {
 fn upgrade_owner(path: &Path, owner: &str, fields: Fields) -> Result<(), Error> {
     let folder = path.parent().unwrap();
     let rows = store::array(fields.get("items"));
-    // Legacy reads and duplicate repair keep the first row within an owner.
+    // COMPAT(2027-03-11): Legacy reads and duplicate repair keep the first row within an owner.
     // Preserve that same visible winner rather than making the queue uneditable.
+    // Goes when all supported peers, clients and rollback releases use the replacement.
     let mut seen = BTreeSet::new();
     // Clean leftovers from a conversion interrupted before the header commit.
     write_batch(folder, Vec::new(), &item_files(folder, owner)?)?;
-    // (Flushed by the batch, as a copy's are (#5567): until the header below is written, the
+    // COMPAT(2027-03-11): (Flushed by the batch, as a copy's are (#5567): until the header below is written, the
     // legacy file is what's read, and an interrupted conversion starts again from it.)
+    // Goes when supported upgrades, restores and rollbacks no longer need the old records.
     let mut items = Vec::new();
     for row in rows {
         let id = row["id"].as_str().expect("validated legacy row");
@@ -413,7 +419,8 @@ pub(super) fn save_owner(
         return apply_patch(folder, owner, &patch);
     }
     if !header(path, owner)?.is_some_and(|record| record.version == 2) {
-        // A legacy owner remains authoritative until its header commits.
+        // COMPAT(2027-03-11): A legacy owner remains authoritative until its header commits.
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         map_rows(rows)?;
         let gone = item_files(folder, owner)?;
         let removed = gone.iter().try_for_each(|file| files::remove_file_synced(file));

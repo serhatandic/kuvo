@@ -244,6 +244,7 @@ pub(crate) fn archive_opencode_markdown(home: &Path) -> io::Result<()> {
     }
     for name in ["agent", "agents"] {
         let source = config.join(name);
+        // COMPAT(2027-03-11): Stage imported definitions from the earlier OpenCode library. Goes when supported upgrades, restores and rollbacks no longer need the old records.
         let target = home.join("box/legacy-opencode-subagents-v1").join(name);
         // A link itself can be kept without editing the folder it points to.
         if source

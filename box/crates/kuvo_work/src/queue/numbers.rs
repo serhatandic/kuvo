@@ -142,6 +142,7 @@ impl Numbers {
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
             let stored = LEDGER.read(&file)?;
+            // COMPAT(2027-03-11): Adopt the unversioned number ledger. Goes when supported upgrades, restores and rollbacks no longer need the old records.
             let legacy = stored.as_ref().is_some_and(|record| record.version == 0);
             let fields = stored.map_or_else(Fields::new, |record| record.fields);
             let mut ledger = Ledger::read(fields.clone(), local_max);

@@ -39,11 +39,12 @@ fn doing(what: &'static str) -> impl Fn(io::Error) -> Failure {
     move |error| Failure::Broke(what, error)
 }
 
-/// Puts the unpacked `release`, Kuvo `version`, in `app`, with its `entries`. `unversioned`: the
+/// COMPAT(2027-03-11): Puts the unpacked `release`, Kuvo `version`, in `app`, with its `entries`. `unversioned`: the
 /// version of an app from before versions, which it takes over. `older`: even where a newer one is
 /// there. `stop`: set where the person stops it, which counts until the new version is put in place, and
 /// comes back as a [`Failure::Broke`] that was interrupted. The app's [`Lock`](super::Lock) is held by
 /// whoever asks.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 pub fn put(app: &App, entries: &Entries, release: &Path, version: &str, unversioned: Option<&str>, older: bool, stop: &AtomicBool) -> Result<Installed, Failure> {
     let ours = app.installed();
     if !ours && !free(app.folder()).map_err(doing("look at Kuvo’s folder"))? {
@@ -93,7 +94,8 @@ pub fn put(app: &App, entries: &Entries, release: &Path, version: &str, unversio
     let launcher = if fs::read(app.launcher()).ok().as_ref() == Some(&launcher) { None } else { Some(write_beside(&app.launcher(), &launcher, 0o755).map_err(&placing)?) };
     undo.selected = Some([CURRENT, PREVIOUS].map(|name| (app.folder().join(name), fs::read(app.folder().join(name)).ok())));
     app.select(version, None).map_err(&placing)?;
-    // (Last: until here an app from before versions opens as it did, from this very path.)
+    // COMPAT(2027-03-11): (Last: until here an app from before versions opens as it did, from this very path.)
+    // Goes when all supported peers, clients and rollback releases use the replacement.
     if let Some(launcher) = launcher {
         fs::rename(launcher, app.launcher()).and_then(|()| sync_folder(app.folder())).map_err(&placing)?;
     }
@@ -107,8 +109,9 @@ pub fn put(app: &App, entries: &Entries, release: &Path, version: &str, unversio
 }
 
 impl App {
-    /// Takes away what this version replaced: the other versions, and what an app from before
+    /// COMPAT(2027-03-11): Takes away what this version replaced: the other versions, and what an app from before
     /// versions left. One that's still open stays whole, and goes the next time.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub fn tidy(&self) {
         self.tidy_versions();
         let folder = self.folder.canonicalize().unwrap_or_else(|_| self.folder.clone());

@@ -752,7 +752,8 @@ pub fn register(
         removal: Default::default(),
         integration_tokens: Default::default(),
     });
-    // Old clients may still request the removed model-list API.
+    // COMPAT(2027-03-11): Old clients may still request the removed model-list API.
+    // Goes when all supported peers, clients and rollback releases use the replacement.
     routes.retire(
         |path| path == "kuvo/agents/api/kuvo/auto" || path.starts_with("kuvo/agents/api/kuvo/auto/"),
         "This model-list feature is no longer available.",
@@ -788,7 +789,8 @@ pub fn register(
             Ok(typed(sections))
         }
     });
-    // COMPAT (2026-12-10): pre-tab clients read and follow individual sections.
+    // COMPAT(2027-03-11): (since 2026-12-10) pre-tab clients read and follow individual sections.
+    // Goes when no supported client follows individual section routes.
     let state = settings.clone();
     routes.register::<get_kuvo_settings_section::Spec, _, _>(Access::Any, move |call| {
         let ctx = Context::new(state.clone(), &call);

@@ -450,8 +450,9 @@ impl Copies {
                 // that happened before the previous process could count them.
                 *main = MainSide { setup: setup.into(), term, seq, sent, ..MainSide::default() };
             } else {
-                // The old format has no counted fingerprints; renew its copy
+                // COMPAT(2027-03-11): The old format has no counted fingerprints; renew its copy
                 // once without claiming to know which rows changed.
+                // Goes when supported upgrades, restores and rollbacks no longer need the old records.
                 let seq = seq + 1;
                 let items = self.blocking(Store::shared_items).await?;
                 let sent: HashMap<_, _> = items.iter().map(|item| (item.id.clone(), hash(&item.owner, &item.saved))).collect();

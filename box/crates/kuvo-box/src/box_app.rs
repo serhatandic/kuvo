@@ -95,7 +95,8 @@ impl App {
         status
     }
 
-    /// An app from before it said so to the updater itself says that it's open: its version and process.
+    /// COMPAT(2027-03-11): An app from before it said so to the updater itself says that it's open: its version and process.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     async fn opened(&self, call: &kuvo_server::DispatchRequest) -> Result<(), Refusal> {
         if !matches!(call.caller, Caller::Local(Transport::Http { origin: LocalOrigin::App, .. })) {
             return Err(Refusal::new(StatusCode::FORBIDDEN, "Only Kuvo’s app on this computer says that it’s open."));

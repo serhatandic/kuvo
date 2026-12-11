@@ -739,6 +739,7 @@ fn pending_watch(watch: &Path) -> io::Result<Option<WatchPending>> {
         (Some(sum), Some(message)) => {
             let next = number(&watch.join("next")).unwrap_or(0);
             let pending = WatchPending {
+                // COMPAT(2027-03-11): Give the wake from the older schedule format a stable ID. Goes when supported upgrades, restores and rollbacks no longer need the old records.
                 id: format!("legacy-{next}"),
                 sum: String::from_utf8(sum).map_err(io::Error::other)?,
                 message: String::from_utf8(message).map_err(io::Error::other)?,

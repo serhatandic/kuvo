@@ -542,10 +542,11 @@ fn generated_stamp(path: &Path) -> Option<String> {
         .filter(|stamp| stamp.len() == 64 && stamp.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
-/// Older bridges wrote a directory-name -> source and stamp map. A native
+/// COMPAT(2027-03-11): Older bridges wrote a directory-name -> source and stamp map. A native
 /// skill could already have occupied that name, so don't adopt a legacy entry
 /// without verifying its bytes against the recorded source. No legacy source
 /// folder is changed, and unverified entries remain native.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 fn migrate_legacy_projection(folder: &Path) -> io::Result<()> {
     let record = folder.join(".kuvo-code");
     if !record
@@ -557,8 +558,9 @@ fn migrate_legacy_projection(folder: &Path) -> io::Result<()> {
     let Ok(before) = fs::read(&record).and_then(|bytes| {
         serde_json::from_slice::<BTreeMap<String, String>>(&bytes).map_err(Into::into)
     }) else {
-        // A corrupt/unreadable legacy record must not prevent a new, verified
+        // COMPAT(2027-03-11): A corrupt/unreadable legacy record must not prevent a new, verified
         // projection. Leave the unverified entries and record untouched.
+        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
         return Ok(());
     };
     let mut kept = before.clone();

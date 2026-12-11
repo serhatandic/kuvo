@@ -1434,7 +1434,8 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
     reg!(routes, svc, post_kuvo_marketplace_apps_id_try_again::Spec, app, |s, app, _q, b| s.checklist_sign_in(&app, &b).await);
     reg!(routes, svc, post_kuvo_marketplace_apps_id_sign_out::Spec, app, |s, app, _q, b| s.sign_out_on(&app, str_at(&b, "computer")).await);
     reg!(routes, svc, post_kuvo_marketplace_apps_id_save_token::Spec, app, |s, app, _q, b| s.save_token(&app, &b).await);
-    // (Reminders are gone (#5571); an app from before may still dismiss one: there's nothing to.)
+    // COMPAT(2027-03-11): (Reminders are gone (#5571); an app from before may still dismiss one: there's nothing to.)
+    // Goes when all supported peers, clients and rollback releases use the replacement.
     reg!(routes, svc, post_kuvo_marketplace_reminders_later::Spec, |_s, _q, _b| (200, json!({"dismissed":true})));
     reg!(routes, svc, get_kuvo_marketplace_apps_id_duplicates::Spec, app, |s, app, _q, _b| s.duplicate_view(&app).await);
     reg!(routes, svc, get_kuvo_marketplace_apps_id_connections::Spec, app, |s, app, _q, _b| s.fleet_connections(&app).await);

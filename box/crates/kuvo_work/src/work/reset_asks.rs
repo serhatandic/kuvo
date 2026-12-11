@@ -1,5 +1,6 @@
-//! Short-lived, single-use approvals for spending a plan reset. The session card and the
+//! COMPAT(2027-03-11): Short-lived, single-use approvals for spending a plan reset. The session card and the
 //! legacy work ask routes read the same pending request; neither can spend it twice.
+//! Goes when all supported peers, clients and rollback releases use the replacement.
 
 use std::{
     collections::BTreeMap,

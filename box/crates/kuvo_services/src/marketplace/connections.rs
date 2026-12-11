@@ -1176,11 +1176,12 @@ impl Connections {
             return vec![format!("Couldn’t keep Marketplace tools: {error}")];
         }
 
-        // Retire old settings projections once, deleting only entries we previously wrote
+        // COMPAT(2027-03-11): Retire old settings projections once, deleting only entries we previously wrote
         // (including an interrupted write). A separate old settings OAuth entry with the
         // same endpoint also becomes redundant once the shared OAuth sign-in is usable here.
         // Leave separate credentials, custom headers, configured OAuth clients, disabled
         // servers and managed entries alone.
+        // Goes when supported upgrades and rollbacks cannot leave those settings entries.
         let (before, pending) = fs::read_to_string(&self.app_index).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .map(|v| (v.get("before").and_then(Value::as_object).cloned().unwrap_or_default(), v.get("pending").and_then(Value::as_object).cloned().unwrap_or_default()))
             .unwrap_or_default();

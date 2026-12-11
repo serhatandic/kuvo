@@ -321,7 +321,8 @@ pub fn is_outdated_executable(home_root: &Path, program: &str, executable: &Path
     same && read_current(&expected).is_some_and(|current| current != version_name)
 }
 
-/// Sweep unused versions, retired/aborted directories, orphaned leases, and legacy drain markers.
+/// COMPAT(2027-03-11): Sweep unused versions, retired/aborted directories, orphaned leases, and legacy drain markers.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 pub fn sweep_all(home_root: &Path) {
     let agents = home_root.join("agents");
     let _ = fs::remove_dir_all(agents.join("program-draining"));

@@ -7,7 +7,8 @@ use kuvo_store::files;
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
-/// Saved token count, or the legacy setting that disabled summaries on large models.
+/// COMPAT(2027-03-11): Saved token count, or the legacy setting that disabled summaries on large models.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Compaction {
     At(u32),
@@ -105,7 +106,8 @@ impl Compaction {
             .and_then(|saved| Self::saved(&saved))
     }
 
-    /// Legacy value continues to supply both rows until independently edited.
+    /// COMPAT(2027-03-11): Legacy value continues to supply both rows until independently edited.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub fn read(home: &Path) -> Self {
         Self::read_file(home, "box/conversation-compaction.json").unwrap_or(DEFAULT)
     }

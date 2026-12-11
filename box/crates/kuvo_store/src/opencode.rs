@@ -98,8 +98,9 @@ fn native_xdg(
     };
     let candidate = match saved {
         Some(value) => (!value.is_empty()).then(|| PathBuf::from(value)),
-        // Older keepers didn't save the original XDG values. Their contained
+        // COMPAT(2027-03-11): Older keepers didn't save the original XDG values. Their contained
         // inherited paths aren't the user's intended native store.
+        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
         None => inherited
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)

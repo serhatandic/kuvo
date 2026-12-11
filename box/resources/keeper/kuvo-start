@@ -664,7 +664,7 @@ keep)
   hold
   machine=; [ "$(uname -s)" != Darwin ] || own_mac || machine=1
   boot=$(cat "$K/bin/.kuvo-boot" 2>/dev/null)
-  # COMPAT(0.7 keeper): its own copies, bin/.kuvo-start-keeper and bin/.kuvo-launch-keeper. Goes 3 months after 0.8.0.
+  # COMPAT(0.7 keeper): [review 2027-03-11] its own copies, bin/.kuvo-start-keeper and bin/.kuvo-launch-keeper. Goes 3 months after 0.8.0.
   # A copy of itself and of its launcher, which it runs its starts from and puts back when an
   # older Kuvo Code on a Mac (0.7 and before) put its own there as it started the engine:
   # a kuvo-start that only starts the engine after a restart, and a launcher that knows
@@ -676,7 +676,7 @@ keep)
     cp -f "$0" "$me.new" 2>/dev/null && mv -f "$me.new" "$me" || me=$0
     [ "$me" = "$0" ] || { cp -f "$K/bin/kuvo-launch" "$K/bin/.kuvo-launch-keeper.new" && mv -f "$K/bin/.kuvo-launch-keeper.new" "$K/bin/.kuvo-launch-keeper"; } 2>/dev/null
   fi
-  # COMPAT(0.7 keeper): the kuvo-start of an older Mac, replaced by the copy. Goes 3 months after 0.8.0.
+  # COMPAT(0.7 keeper): [review 2027-03-11] the kuvo-start of an older Mac, replaced by the copy. Goes 3 months after 0.8.0.
   # Whether kuvo-start is a keeper; an older Mac's is replaced, with the launcher it put there
   # (one removed stays removed).
   mine() {
@@ -782,7 +782,7 @@ keep)
       KUVO_HOME="$K" BUN_BE_BUN=1 BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 "$K/engine/$V/opencode" --config=/dev/null --no-env-file "$K/bin/kuvo-link.js" folder-upgrade </dev/null || exit 1
       saw_trial=
     fi
-    # COMPAT(0.7 keeper): checked each round. Goes 3 months after 0.8.0.
+    # COMPAT(0.7 keeper): [review 2027-03-11] checked each round. Goes 3 months after 0.8.0.
     # Its script replaced: a newer keeper carries on; an older Mac's gets this one back (its
     # mark left as it is, so that Mac doesn't put its own there again).
     if mine; then
@@ -790,7 +790,7 @@ keep)
     else
       boot=$(cat "$K/bin/.kuvo-boot" 2>/dev/null)
     fi
-    # COMPAT(0.7 files): the box tools put back from bin/.own. Goes 3 months after 0.8.0.
+    # COMPAT(0.7 files): [review 2027-03-11] the box tools put back from bin/.own. Goes 3 months after 0.8.0.
     # (Only until this box has repaired its files from a release once, which removes bin/.own: from
     # then on the repair below puts them back, from the release itself.)
     # An older Kuvo Code on a Mac (which touches run/attached as it connects) put its own
@@ -812,7 +812,7 @@ keep)
       repair_now=
       (environment; cd "$K"; KUVO_HOME="$K" BUN_BE_BUN=1 BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 "$S" "$K/engine/$V/opencode" --config=/dev/null --no-env-file "$K/bin/kuvo-link.js" repair --format-version 1 >/dev/null 2>>"$R/repair.log" </dev/null & echo $! >"$R/repair.pid")
     fi
-    # COMPAT(0.7 engine-stop): run/stopped taken away once an older Mac started the engine. Goes 3 months after 0.8.0.
+    # COMPAT(0.7 engine-stop): [review 2027-03-11] run/stopped taken away once an older Mac started the engine. Goes 3 months after 0.8.0.
     # Running though stopped: an older Kuvo Code on a Mac, which doesn't know Stop, started
     # it as it connected. It runs, so it isn't stopped (under the lock, so a stop under way
     # finishes first).
@@ -885,7 +885,7 @@ keep)
     else
       rm -f "$R/engine.retry"
     fi
-    # COMPAT(0.7 keeper): an older Mac's day-old mark taken away before its watchdog acts. Goes 3 months after 0.8.0.
+    # COMPAT(0.7 keeper): [review 2027-03-11] an older Mac's day-old mark taken away before its watchdog acts. Goes 3 months after 0.8.0.
     # The watchdog an older Mac's start brings stops its engine once that Mac's
     # mark (run/attached) is a day old. Nothing kills it by a pattern: a mark 23 hours old is taken
     # away instead, so it never does (it ends by itself once its engine isn't the one in
@@ -897,7 +897,7 @@ keep)
       fi
       rm -f "$R/attached"
     fi
-    # COMPAT(beta.30 old-code): a server or link from before this release, ended for the new one. Goes once no box is from before beta.31.
+    # COMPAT(beta.30 old-code): [review 2027-03-11] a server or link from before this release, ended for the new one. Goes once no box is from before beta.31.
     # An update into this release onto a box from before it (taken by its
     # own updater, or by the installer an app carries), whose server (`serve`, a Mac's helper's;
     # `serve --kept`) and link (`run`) run on with the code from before and never leave for the new:
@@ -1429,7 +1429,7 @@ rollback)
   [ "$tries" -ge 3 ] && give_up
   echo $((tries + 1)) >"$R/update-restore" 2>/dev/null
   [ "$(cat "$R/update-restore" 2>/dev/null)" = "$((tries + 1))" ] || give_up
-  # COMPAT(beta.30 rollback-data): an older rollback's data moved aside, never put back. Goes once no box is from before beta.31.
+  # COMPAT(beta.30 rollback-data): [review 2027-03-11] an older rollback's data moved aside, never put back. Goes once no box is from before beta.31.
   # A rollback an update from before rollbacks were code only kept holds
   # the engine's data (updates/rollback/data), which its restore.sh would put back over everything
   # written since: moved aside first, to updates/backups (the latest only), where nothing puts it

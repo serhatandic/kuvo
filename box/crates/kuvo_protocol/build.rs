@@ -140,8 +140,9 @@ fn extend_outputs(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-// Activity is authored by the Rust box. Keep its additive field in the Rust
+// COMPAT(2027-03-11): Activity is authored by the Rust box. Keep its additive field in the Rust
 // route types until the frozen TypeScript box's exported shapes are retired.
+// Move this declaration into the native schema when the frozen export is retired.
 fn extend_activity(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let mismatch = || "The exported Activity shape has changed";
     for name in ["GET kuvo/work", "GET kuvo/work/background/:session",
@@ -270,8 +271,9 @@ fn build() -> Result<(), Box<dyn Error>> {
         .and_then(|v| v["object"]["features"]["list"]["oneOf"].as_array())
         .ok_or("Missing machine feature shape")?;
     let baseline: std::collections::BTreeSet<&str> = machine.iter().filter_map(|v| v["literal"].as_str()).collect();
-    // Old boxes may still report retired capabilities in info; keep the
+    // COMPAT(2027-03-11): Old boxes may still report retired capabilities in info; keep the
     // historical literals readable without advertising them on new boxes.
+    // Goes when all supported peers, clients and rollback releases use the replacement.
     let retired = ["box.backups", "box.backups.relay", "box.backups.status"];
     if baseline.iter().any(|name| !retired.contains(name) && !features.iter().any(|feature| feature == name)) {
         return Err("FEATURES is missing a baseline feature".into());

@@ -705,7 +705,8 @@ mod link_tests {
         assert_eq!(before.leadership[&1].d, "old document");
         let mut next = before.clone();
         next.shared.get_mut(&SharedKind::SetupTimeZone).unwrap().value = json!("Europe/Istanbul");
-        // Another writer changed a legacy field after the actor read its record.
+        // COMPAT(2027-03-11): Another writer changed a legacy field after the actor read its record.
+        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
         {
             let _lock = kuvo_store::link::lock(&files.path(LINK)).unwrap();
             let mut current = kept;

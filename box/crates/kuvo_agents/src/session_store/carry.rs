@@ -941,6 +941,7 @@ fn transcript(
         }
         out.write_all(b"]")?;
     } else {
+        // COMPAT(2027-03-11): Read the JSON transcript when carrying an older conversation. Goes when supported upgrades, restores and rollbacks no longer need the old records.
         let legacy = files::read(&folder.join("messages.json"))?.unwrap_or_else(|| b"[]".to_vec());
         let rows: Vec<Value> = serde_json::from_slice(&legacy)?;
         serde_json::to_writer(&mut out, &rows)?;

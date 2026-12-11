@@ -55,9 +55,10 @@ pub struct Root {
     auth: Option<PathBuf>,
     flat: bool,
 }
-/// What an Antigravity database was last read as: its stamp, and by which reader. A database read
+/// COMPAT(2027-03-11): What an Antigravity database was last read as: its stamp, and by which reader. A database read
 /// by an earlier reader is read again once (2: each call timed by the step it made, not the step
 /// sharing its number). An older box takes this for a cursor it can't read, and reads it again.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 struct AntigravityCursor {
     stamp: super::engine_index::Stamp,

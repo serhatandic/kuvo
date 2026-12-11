@@ -88,7 +88,8 @@ pub struct SetupHandle {
     rosters: watch::Receiver<Option<Arc<Roster>>>,
     activity: activity::Sender,
     pub(crate) files: Files,
-    /// A machine outside a setup: the released beta.1 Macs that enrolled it can be let go here.
+    /// COMPAT(2027-03-11): A machine outside a setup: the released beta.1 Macs that enrolled it can be let go here.
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     pub(crate) legacy: Option<kuvo_peers::devices::Devices>,
     /// What this computer hears of the others, to choose who takes over from a main unlinked.
     pub(crate) peers: Option<kuvo_peers::setup_lists::Reader>,
@@ -234,16 +235,18 @@ impl SetupHandle {
         decision.await.is_ok_and(|result| result.is_ok())
     }
 
-    /// Whether this computer can bring its released machines into its setup now: the main,
+    /// COMPAT(2027-03-11): Whether this computer can bring its released machines into its setup now: the main,
     /// writing its setup under its relay lease.
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     pub async fn may_bring_machines(&self) -> bool {
         self.request_command(Command::SshAdmission(edits::Submitter::Computer))
             .await
             .is_ok_and(|answer| answer.status == 200)
     }
 
-    /// Bring a released Mac's own machine into this setup (`installer::brought`), as its signed
+    /// COMPAT(2027-03-11): Bring a released Mac's own machine into this setup (`installer::brought`), as its signed
     /// released-machine update reaches it: the signed roster and relay it adopts, or why not.
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     pub async fn bring_machine(
         &self,
         destination: &str,
@@ -1133,7 +1136,8 @@ impl Owner {
                     .save(SharedKind::SetupPersonalities, after.shared(), None, None)
                     .await?;
                 if exchange {
-                    // As the released Mac's command answered: the library, and its save apart.
+                    // COMPAT(2027-03-11): As the released Mac's command answered: the library, and its save apart.
+                    // Goes once no supported upgrade, repair or rollback can reach this older installation.
                     let mut value = response.value;
                     value["operation"] = json!(receipt.operation);
                     value["save"] = json!(receipt);
@@ -1292,8 +1296,9 @@ fn with_receipt(mut value: Value, receipt: crate::Receipt) -> Value {
 #[path = "actor/supervision_tests.rs"]
 mod supervision_tests;
 
-/// The released machines this box is waiting on to finish updating (`run/released-machines.json`,
+/// COMPAT(2027-03-11): The released machines this box is waiting on to finish updating (`run/released-machines.json`,
 /// the update worker's record), as the computers list carries them.
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 fn joining(
     files: &Files,
 ) -> Vec<(String, kuvo_protocol::routes::types::GetKuvoComputersStatus200ComputersItemJoining)> {

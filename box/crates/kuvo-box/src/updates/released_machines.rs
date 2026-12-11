@@ -115,8 +115,9 @@ case "$(uname -m)" in
 esac
 "#;
 
-/// What this computer knows of each released machine it's updating: one that's waiting to finish
+/// COMPAT(2027-03-11): What this computer knows of each released machine it's updating: one that's waiting to finish
 /// updating, why, since when, and when it's tried next (`run/released-machines.json`).
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 const WAITING: &str = "run/released-machines.json";
 /// The longest wait between tries, in rounds.
 const LONGEST: u32 = 16;

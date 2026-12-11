@@ -1,4 +1,5 @@
-//! Read-only update status and the retained legacy installer repair.
+//! COMPAT(2027-03-11): Read-only update status and the retained legacy installer repair.
+//! Goes once no supported upgrade, repair or rollback can reach this older installation.
 
 mod progress;
 mod released_machines;
@@ -664,9 +665,10 @@ impl StatusPublisher {
             kuvo: version,
             release_target: Some(target.into()),
             installed_sha256,
-            // Readers from before the independent keeper still learn the
+            // COMPAT(2027-03-11): Readers from before the independent keeper still learn the
             // confirmed signed release this way. A new keeper ignores peer
             // choices and always follows its own feed.
+            // Goes when all supported peers, clients and rollback releases use the replacement.
             running_manifest: running
                 .as_ref()
                 .map(|release| release.envelope().to_owned()),
@@ -759,9 +761,10 @@ impl StatusPublisher {
                 now,
             ))
         });
-        // Returning TypeScript computers too old to read a native target
+        // COMPAT(2027-03-11): Returning TypeScript computers too old to read a native target
         // first take the stored, signed bridge. Publish its manifest only to
         // those legacy readers; there is no regular peer pack transport.
+        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
         let bridge = if local_main {
             running
                 .as_ref()

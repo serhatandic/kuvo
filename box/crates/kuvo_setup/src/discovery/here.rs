@@ -206,7 +206,8 @@ fn keeper(machine: &Path) -> Keeper {
     }
 }
 
-/// Legacy kuvo-start's shell PID is only recognized on Unix.
+/// COMPAT(2027-03-11): Legacy kuvo-start's shell PID is only recognized on Unix.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 fn keeper_running(pid: u32) -> bool {
     !kuvo_os::platform::ON_WINDOWS
         && std::process::Command::new("/bin/ps")

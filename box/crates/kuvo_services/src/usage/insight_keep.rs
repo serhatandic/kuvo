@@ -129,7 +129,8 @@ impl Service {
     pub(super) fn keep_step(&self, now: i64, pass: &mut Pass, bounds: Bounds) -> Result<Step> {
         let _gate = self.gate.lock().expect("insights gate");
         let mut db = self.open()?;
-        // (Still the index from before #5574: kept bounded as before, then moved to its new path.)
+        // COMPAT(2027-03-11): (Still the index from before #5574: kept bounded as before, then moved to its new path.)
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         let older = !slims(&db);
         if !older && let Err(error) = self.forget_older_index() {
             eprintln!("Couldn't let go of Insights' older index: {error}");
@@ -153,9 +154,10 @@ impl Service {
         run.join("previous").exists() || run.join("keeper-rollback").exists()
     }
 
-    /// One step of keeping `db` bounded; on the `older` index (from before #5574) only what the
+    /// COMPAT(2027-03-11): One step of keeping `db` bounded; on the `older` index (from before #5574) only what the
     /// release before it did: the year's records let go, and the space handed back. Records are
     /// folded into rollups if `fold`.
+    /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
     fn keep_index(
         &self,
         db: &mut Connection,
@@ -239,12 +241,13 @@ impl Service {
         Ok(Step::Worked)
     }
 
-    /// Moves the index from before #5574 to its new path (`INDEX`), once, after the release is
+    /// COMPAT(2027-03-11): Moves the index from before #5574 to its new path (`INDEX`), once, after the release is
     /// confirmed: copied whole, it's read and written there from then on, and its bodies slimmed
     /// there a batch at a time. The older one is left as it was. The copy holds Insights while it's made
     /// (as the one-time rebuild does: about half a minute for a gigabyte), so it waits for a long
     /// quiet; it needs room for a copy. One cut short leaves the older index as the one in use,
     /// and is made again.
+    /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
     fn move_index(&self, db: Connection, pass: &Pass) -> Result<Step> {
         if !pass.may_rebuild {
             return Ok(Step::Rebuild);
@@ -271,8 +274,9 @@ impl Service {
         Ok(Step::Worked)
     }
 
-    /// The index from before #5574, once moved, goes; never while this release can still be gone
+    /// COMPAT(2027-03-11): The index from before #5574, once moved, goes; never while this release can still be gone
     /// back from (`on_trial`), when the release it would go back to reads it.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     fn forget_older_index(&self) -> Result<()> {
         if self.on_trial() {
             return Ok(());
@@ -437,8 +441,9 @@ fn let_go(
         }
         return Ok(true);
     }
-    // (The index from before #5574 is kept as the release before it kept it, so it's read the
+    // COMPAT(2027-03-11): (The index from before #5574 is kept as the release before it kept it, so it's read the
     // same going back.)
+    // Goes when all supported peers, clients and rollback releases use the replacement.
     if older {
         return Ok(false);
     }

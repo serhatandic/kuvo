@@ -438,6 +438,7 @@ impl AgentPlaces {
         let conversation = conversation.filter(|id| {
             id.starts_with("ses_") && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         });
+        // COMPAT(2027-03-11): Find managed attachments in the former Mac folder. Goes when supported upgrades, restores and rollbacks no longer need the old records.
         let legacy = std::env::var_os("KUVO_MAC_ATTACHMENTS")
             .filter(|root| !root.is_empty())
             .map(PathBuf::from);

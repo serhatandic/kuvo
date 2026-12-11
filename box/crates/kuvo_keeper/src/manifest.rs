@@ -100,7 +100,7 @@ impl AppPack {
 struct Manifest {
     kuvo: String,
     version: String,
-    // COMPAT: old TS and Rust releases require this field; no new Rust installation uses it.
+    // COMPAT(2027-03-11): old TS and Rust releases require this field; no new Rust installation uses it.
     // Remove with the last supported pre-independent-agent reader.
     #[serde(default)]
     engine: String,
@@ -115,7 +115,8 @@ struct Manifest {
     /// The app's pack for each target it's built for, named as `packs` names them. Read only where
     /// an app is updated: one that can't be read never keeps the box from its own update.
     apps: Option<Value>,
-    // COMPAT: only deciding whether an old TypeScript bridge runs on a target.
+    // COMPAT(2027-03-11): only deciding whether an old TypeScript bridge runs on a target.
+    // Remove the bridge engine catalogue when the signed TypeScript transition pack is no longer needed.
     #[serde(flatten)]
     engines: EngineCatalogue,
 }
@@ -243,8 +244,9 @@ impl SignedRelease {
         self.manifest.bridge.as_deref()
     }
 
-    /// Legacy signed media can still be verified for repair and installed identity,
+    /// COMPAT(2027-03-11): Legacy signed media can still be verified for repair and installed identity,
     /// but only a scheduled release is eligible for automatic activation.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub fn switch_at(&self) -> Option<i64> {
         self.manifest
             .switch_at
@@ -275,10 +277,11 @@ impl SignedRelease {
         pack.valid().then_some(pack)
     }
 
-    /// The pack a computer runs this release from: a Rust release's for its target, an earlier
+    /// COMPAT(2027-03-11): The pack a computer runs this release from: a Rust release's for its target, an earlier
     /// release's only one. A computer that names no target runs the TypeScript box, which is in
     /// none of a Rust release's packs (its compatibility pack, under the same version, is the step
     /// before it).
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     pub(crate) fn pack_running(&self, target: Option<&str>) -> Option<&Pack> {
         match target {
             Some(target) => self.pack_for(target).ok(),

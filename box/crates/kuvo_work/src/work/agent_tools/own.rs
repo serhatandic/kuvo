@@ -229,9 +229,10 @@ impl Work {
             .filter(|folder| folder.is_dir())
             .map_or_else(|| self.settings.account().to_owned(), Path::to_path_buf);
         let (wakes, tells) = (self.list.wakes().clone(), name != "list_wake_ups");
-        // Cancellation must share the resident's wake/watch locks and durable
+        // COMPAT(2027-03-11): Cancellation must share the resident's wake/watch locks and durable
         // tombstone; an unlink by the legacy command cannot retire an inbox replay.
         // Native Windows also runs the other verbs here.
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         let directly = cfg!(windows) || matches!(&native, Verb::Cancel { .. });
         let run: Pin<Box<dyn Future<Output = Said> + Send>> = if directly {
             let (bot, owner) = (bot.map(|bot| bot.folder), owner.to_owned());
@@ -335,7 +336,8 @@ impl Work {
                 if let Some(said) = answer(&kept) {
                     return said;
                 }
-                // (Still running here, or in a worker of the TypeScript box's: waited for.)
+                // COMPAT(2027-03-11): (Still running here, or in a worker of the TypeScript box's: waited for.)
+                // Goes once no supported upgrade, repair or rollback can reach this older installation.
                 let pid = kept["pid"]
                     .as_u64()
                     .and_then(|pid| u32::try_from(pid).ok())

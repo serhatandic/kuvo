@@ -2,8 +2,9 @@
 use super::*;
 
 impl Service {
-    /// Read only the compact usage projection of the new transcript format. Legacy JSON rows
+    /// COMPAT(2027-03-11): Read only the compact usage projection of the new transcript format. Legacy JSON rows
     /// are consumed one conversation at a time. No prompt or reply words enter the index.
+    /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
     pub fn scan(&self, db: &mut Connection, now: i64) -> Result<()> {
         self.scan_changed(db, now, None, true).map(|_| ())
     }
@@ -320,8 +321,9 @@ impl Service {
                         decoded += 1;
                     }
                 } else {
-                    // The initial catch-up, a legacy v1 writer which hasn't installed
+                    // COMPAT(2027-03-11): The initial catch-up, a legacy v1 writer which hasn't installed
                     // the additive index, or a relevant ownership/header change.
+                    // Goes when supported upgrades, restores and rollbacks no longer need the old records.
                     let mut query = read.prepare(
                         "SELECT insight FROM message WHERE insight IS NOT NULL ORDER BY position",
                     )?;

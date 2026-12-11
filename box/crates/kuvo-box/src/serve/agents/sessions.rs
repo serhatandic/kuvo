@@ -584,8 +584,9 @@ impl AgentSessionSource for Inventory {
             let Some(root) = headers.iter().find(|header| header.id() == id) else {
                 return Err(io::ErrorKind::NotFound.into());
             };
-            // Legacy children only belong to an OpenCode conversation. Do not read its database
+            // COMPAT(2027-03-11): Legacy children only belong to an OpenCode conversation. Do not read its database
             // on a move of another agent's portable conversation.
+            // Goes when supported upgrades, restores and rollbacks no longer need the old records.
             let fields = Value::Object(
                 self.store
                     .read(root.id())

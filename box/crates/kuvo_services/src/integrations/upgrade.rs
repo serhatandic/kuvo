@@ -63,8 +63,9 @@ fn brought_up_to_date(e: &CatalogIntegration, srv: &Map<String, Value>, keys_nam
         && let (Some(pp), Some(ol), Some(op)) = (pinned.get(1).and_then(Value::as_str), old.first().and_then(Value::as_str), old.get(1).and_then(Value::as_str))
         && ol == LAUNCHER
         && (package_name(op) == package_name(pp)
-            // Todoist renamed its own npm package without changing the API token variable.
+            // COMPAT(2027-03-11): Todoist renamed its own npm package without changing the API token variable.
             // Remove this exception when upgrades from before the rename are no longer supported.
+            // Goes when all supported peers, clients and rollback releases use the replacement.
             || (e.id == "todoist" && package_name(op) == "@doist/todoist-mcp" && package_name(pp) == "@todoist/mcp"))
     {
         next.insert("command".into(), Value::Array(pinned.clone()));

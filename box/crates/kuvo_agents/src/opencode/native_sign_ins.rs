@@ -22,8 +22,9 @@ pub struct NativeSignIns(Server);
 /// waiting for a browser return. The service never starts a conversation.
 pub struct NativeSignInSession(Use);
 
-/// Keep legacy and native rows distinct until migration verifies provider
+/// COMPAT(2027-03-11): Keep legacy and native rows distinct until migration verifies provider
 /// identity and credential IDs. The terminal's active credential wins.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub struct ProviderStores {
     pub native: Vec<Value>,
     pub private: Vec<Value>,

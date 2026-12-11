@@ -609,10 +609,11 @@ impl Snapshots {
             .collect())
     }
 
-    /// The private index is itself a capture of tracked paths. Legacy stores
+    /// COMPAT(2027-03-11): The private index is itself a capture of tracked paths. Legacy stores
     /// didn't record their after-trees, and a checkout during Undo changes the
     /// index without another working-tree capture. Keep its actual tree at the
     /// last known capture/restore time to rebuild the cache after compaction.
+    /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
     async fn remember_index(&self, repo: &Repository, at: u64, legacy_only: bool) -> io::Result<()> {
         if !repo.index.is_file() { return Ok(()) }
         let key = repo.index.file_name().expect("index key").to_string_lossy().into_owned();
@@ -626,8 +627,9 @@ impl Snapshots {
         write_roots(&repo.store, &roots)
     }
 
-    /// Collect legacy conversation roots before the first destructive pass. A
+    /// COMPAT(2027-03-11): Collect legacy conversation roots before the first destructive pass. A
     /// store may already have new captures as well as old, unrecorded objects.
+    /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
     pub(crate) async fn prune(
         &self,
         legacy: Option<&[(PathBuf, String, u64)]>,
@@ -675,8 +677,9 @@ impl Snapshots {
                 }
             }
         }
-        // Seed a legacy worktree's actual index only from a recent
+        // COMPAT(2027-03-11): Seed a legacy worktree's actual index only from a recent
         // conversation's known time, never from a loose object's age.
+        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
         for (directory, at) in latest.into_values() {
             if let Some(repo) = repositories.get(&directory).and_then(Option::as_ref) {
                 let _guard = self.lock(&repo.store).await;

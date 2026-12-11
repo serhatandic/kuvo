@@ -71,7 +71,8 @@ fn program_of(id: u32) -> Option<PathBuf> {
     Some(text.strip_suffix(" (deleted)").unwrap_or(text).into())
 }
 
-/// Whether `program` is the app in `folder`: a version's, or the one from before versions.
+/// COMPAT(2027-03-11): Whether `program` is the app in `folder`: a version's, or the one from before versions.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 fn is_the_app(folder: &Path, program: &Path) -> bool {
     let Ok(inside) = program.strip_prefix(folder) else { return false };
     inside == Path::new(PROGRAM) || inside.strip_prefix(VERSIONS).is_ok_and(|version| version.components().count() == 2 && version.ends_with(PROGRAM))

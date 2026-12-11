@@ -1,3 +1,4 @@
+//! COMPAT(2027-03-11): Settle an already switched beta.1 move. Goes when no supported upgrade or recovery starts from those installations.
 //! A beta.1 Mac's move away that had switched: the copy it went to is the one
 //! that lives, and the app would have taken this Mac's original away next. The
 //! move does that last step, so the conversation is listed once, where it went.

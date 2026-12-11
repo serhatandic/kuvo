@@ -173,6 +173,7 @@ pub fn token_payload<'a>(
     Ok(Some(payload))
 }
 
+// COMPAT(2027-03-11): Read version-zero persisted objects during format migration. Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub fn supports_legacy_object_version(fields: &Fields) -> bool {
     check_version("record", fields.get("formatVersion"), 0, 1).is_ok()
 }

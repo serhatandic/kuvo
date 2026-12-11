@@ -41,7 +41,8 @@ pub struct SavedSsh {
 pub struct ManageFacts {
     pub setup: Option<SetupFacts>,
     pub writer: Writer,
-    /// The released Macs that enrolled this computer outside a setup.
+    /// COMPAT(2027-03-11): The released Macs that enrolled this computer outside a setup.
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     pub macs: usize,
     /// The machines whose records the writer keeps, by key.
     pub machines: BTreeSet<String>,

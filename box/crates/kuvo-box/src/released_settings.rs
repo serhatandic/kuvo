@@ -1,5 +1,6 @@
-//! Released beta.1 Macs' SSH settings verbs. Use the same settings writer as
+//! COMPAT(2027-03-11): Released beta.1 Macs' SSH settings verbs. Use the same settings writer as
 //! the routes and the same adoption as the one-time machine move.
+//! Goes once no supported upgrade, repair or rollback can reach this older installation.
 use std::{
     io::{self, Read},
     process::ExitCode,

@@ -97,6 +97,7 @@ enum Caller {
     // A previous released box can leave a per-session registration. The
     // recorded conversation still supplies its identity; never infer a bot
     // or project from the folder written in this note alone.
+    // COMPAT(2027-03-11): Read the earlier session-scoped SSH identity names. Goes when supported upgrades, restores and rollbacks no longer need the old records.
     LegacySession(String),
 }
 

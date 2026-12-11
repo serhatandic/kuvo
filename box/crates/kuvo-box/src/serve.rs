@@ -602,7 +602,8 @@ pub async fn run(
         &mut routes,
     );
     let setup_routes = setup.handle().with_peers(peers.reader());
-    // Outside a setup, a released beta.1 Mac that enrolled this machine can be let go here.
+    // COMPAT(2027-03-11): Outside a setup, a released beta.1 Mac that enrolled this machine can be let go here.
+    // Goes once no supported upgrade, repair or rollback can reach this older installation.
     let setup_routes = if managed {
         setup_routes
     } else {

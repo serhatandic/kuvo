@@ -112,6 +112,7 @@ check() {
     say "All six programs are for their systems and were built from $short."
 }
 
+# COMPAT(2027-03-11): Stage the signed transition pack until the last supported returning release can read native packs.
 # The TypeScript bridge: a signed release that isn't a Rust one, and the pack it names, beside it.
 check_bridge() {
     node --input-type=module - "$1" "$2" <<'EOF'

@@ -22,9 +22,10 @@ pub struct SetupView {
     pub extra: Map<String, Value>,
 }
 
-/// The same disk envelope for released links and the setup actor. The actor
+/// COMPAT(2027-03-11): The same disk envelope for released links and the setup actor. The actor
 /// supplies its strict setup and authority records; legacy consumers do not
 /// need to understand the signed documents to read the common fields.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[serde(bound(deserialize = "S: Deserialize<'de>, D: Deserialize<'de>"))]
@@ -128,8 +129,9 @@ pub fn merge<T: Serialize + DeserializeOwned>(
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "The saved link is missing"))?;
     let typed: T = serde_json::from_value(Value::Object(current.clone()))?;
     let canonical: Map<String, Value> = serde_json::from_value(serde_json::to_value(typed)?)?;
-    // An independent legacy field may have changed, but the owner must still
+    // COMPAT(2027-03-11): An independent legacy field may have changed, but the owner must still
     // be working in the same setup, identity and accepted authority.
+    // Goes when all supported peers, clients and rollback releases use the replacement.
     for key in before.keys().chain(after.keys()).chain(canonical.keys()) {
         let (old, new, found) = (before.get(key), after.get(key), canonical.get(key));
         let changed = old != new;

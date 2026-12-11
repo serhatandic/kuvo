@@ -142,8 +142,9 @@ $task.SetSecurityDescriptor($acl.GetSddlForm('Access'), 0)
         note_checked(home, &crate::shell_keeper(&home.bin()))
     }
 
-    /// A task an earlier release registered starts the ordinary keeper, which a released Mac
+    /// COMPAT(2027-03-11): A task an earlier release registered starts the ordinary keeper, which a released Mac
     /// can replace: registered again for the saved one, without starting a second keeper.
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     pub async fn repair(&self, home: &Home) -> io::Result<()> {
         let saved = crate::shell_keeper(&home.bin());
         if files::text_of(&home.run().join(RECORD)).as_deref().map(str::trim) != Some(&self.name) {

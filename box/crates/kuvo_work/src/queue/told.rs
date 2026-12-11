@@ -1,7 +1,8 @@
-//! The summary a computer last told of its own items, before the Work Queue lived on the main
+//! COMPAT(2027-03-11): The summary a computer last told of its own items, before the Work Queue lived on the main
 //! (#5340): what's shown of a computer that hasn't sent its items to the main since the update
 //! (it's been off, or is still on an older version, which goes on telling), until it has. A computer
 //! on this version tells none. (Once every computer has sent its items, this goes.)
+//! Goes when all supported peers, clients and rollback releases use the replacement.
 
 use super::{
     labels, status,
@@ -222,8 +223,9 @@ fn incoming(raw: &Value, now: i64) -> Option<Told> {
         untold: raw["untold"]
             .as_u64()
             .and_then(|count| usize::try_from(count).ok())
-            // Compatibility: a Rust box from before #5334 counts what its copy left out by status
+            // COMPAT(2027-03-11): Compatibility: a Rust box from before #5334 counts what its copy left out by status
             // (`omittedByStatus`). Remove once no computer sends it.
+            // Goes when all supported peers, clients and rollback releases use the replacement.
             .or_else(|| {
                 let omitted = raw["omittedByStatus"].as_object()?;
                 Some(omitted.values().filter_map(Value::as_u64).map(|count| count.min(u32::MAX as u64) as usize).sum())

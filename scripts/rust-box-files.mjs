@@ -1,5 +1,5 @@
 // Write the signed pack's inputs from native box resources and a built program.
-// COMPAT: the historical bridge validates engine, engines and the keeper's V=
+// COMPAT(2027-03-11): the historical bridge validates engine, engines and the keeper's V=
 // line even for a Rust pack, and can download that engine before switching.
 // These are old-reader metadata only, never the native agent's version or
 // installation source. Remove them when direct updates from that bridge retire.

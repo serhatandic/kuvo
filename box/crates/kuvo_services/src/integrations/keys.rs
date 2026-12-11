@@ -105,6 +105,7 @@ impl KeyStore {
         // (The files only once its host has let them go.)
         let box_folder = self.box_keys.parent().unwrap_or(&self.box_keys);
         let bot_keys = box_folder.join("bot-keys");
+        // COMPAT(2027-03-11): Clean up old bot key files in the home-level keys folder; goes when no supported restored home can contain them.
         let legacy = box_folder.parent().map(|home| home.join("keys")).unwrap_or_default();
         let names = |folder: &Path| -> Vec<String> {
             kuvo_store::files::list_of(folder).into_iter().filter_map(|name| name.into_string().ok()).collect()

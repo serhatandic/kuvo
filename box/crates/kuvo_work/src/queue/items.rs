@@ -747,8 +747,9 @@ impl Writer {
                 }
             }
         }
-        // (A computer still on an older version tells its own items: kept to show them until it
+        // COMPAT(2027-03-11): (A computer still on an older version tells its own items: kept to show them until it
         // sends them to the main.)
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         if let Some(told) = queue.get("told").filter(|told| told.is_object()) {
             let store = self.store.clone();
             let sender = *key;
@@ -1596,7 +1597,8 @@ pub(super) fn edited_event(before: &Value, after: &Value, fields: &[&str], now: 
 }
 
 pub(super) fn append_event(item: &mut Value, event: Value) {
-    // Older boxes still read this flag during mixed-version operation.
+    // COMPAT(2027-03-11): Older boxes still read this flag during mixed-version operation.
+    // Goes when all supported peers, clients and rollback releases use the replacement.
     if event["kind"] == "done" || (event["kind"] == "moved" && event["from"] != event["to"]) {
         if let Some(fields) = item.as_object_mut() {
             fields.remove("reviewedAutomatically");

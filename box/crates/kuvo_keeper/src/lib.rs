@@ -59,7 +59,8 @@ use worker::Worker;
 /// opened with FILE_SHARE_DELETE still holds the old contents.
 pub const SELECTOR: &str = "active-release";
 
-/// Rust packs keep a second signed keeper that released Macs never replace.
+/// COMPAT(2027-03-11): Rust packs keep a second signed keeper that released Macs never replace.
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 #[cfg(unix)]
 pub fn shell_keeper(bin: &std::path::Path) -> PathBuf {
     let saved = bin.join(".kuvo-start-keeper");
@@ -735,8 +736,9 @@ pub async fn execute(
         }
         Command::Updates | Command::Rescue => {
             if matches!(command, Command::Updates) {
-                // Compatibility start must register rescue even if an older
+                // COMPAT(2027-03-11): Compatibility start must register rescue even if an older
                 // updater is still alive across the release switch.
+                // Goes when all supported peers, clients and rollback releases use the replacement.
                 rescue::install_best_effort(home, &env);
             }
             let profile = kuvo_os::platform::Account::current()?

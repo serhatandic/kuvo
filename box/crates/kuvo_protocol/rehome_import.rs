@@ -37,7 +37,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             let Child::Owned(inner) = &mut sign_ins.shape else {
                 return Err("Expected an owned shape".into());
             };
-            // Preserve the nullable compatibility receipt and its old fields.
+            // COMPAT(2027-03-11): Preserve the nullable compatibility receipt and its old fields.
+            // Goes when all supported peers, clients and rollback releases use the replacement.
             let Shape::Compound(Compound::OneOf(variants)) = inner.as_mut() else {
                 return Err("Expected a nullable signIns receipt".into());
             };

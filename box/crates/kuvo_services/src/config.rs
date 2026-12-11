@@ -91,6 +91,7 @@ impl ConfigPaths {
         Self { home: home.to_owned(), is_mac, config_file, lock_file: home.join("run").join(".config.lock"), keys_named }
     }
 
+    // COMPAT(2027-03-11): Recognize legacy settings before their one-time adoption. Goes when supported upgrades, restores and rollbacks no longer need the old records.
     pub fn owns_settings(&self) -> bool { self.is_mac || self.config_file.symlink_metadata().is_ok() || (!self.home.join(kuvo_store::settings::MIGRATED).is_file() && kuvo_store::settings::legacy_exists(&self.home)) }
     pub fn read_settings(&self) -> SettingsRead {
         match kuvo_store::settings::load(&self.home, self.is_mac) {

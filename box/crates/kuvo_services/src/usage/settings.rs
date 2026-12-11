@@ -63,8 +63,9 @@ struct Settings {
 }
 
 impl Settings {
-    /// Read each independently versioned part. Older readers retain bounded
+    /// COMPAT(2027-03-11): Read each independently versioned part. Older readers retain bounded
     /// future parts without interpreting them as settings they recognize.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     fn from_saved(value: &Value, future_limit: usize) -> Self {
         let mut settings = Self {
             imported: value["imported"] == true,

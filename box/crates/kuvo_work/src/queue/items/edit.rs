@@ -651,6 +651,7 @@ pub(super) fn pictures_to_remove<'a>(
                 && images
                     .iter()
                     .any(|file| file["anchor"] == anchor && file["name"] == name)
+        // COMPAT(2027-03-11): Resolve the earlier attachment URL. Goes when supported upgrades, restores and rollbacks no longer need the old records.
         } else if let Some(position) = url.strip_prefix("kuvo-attachment:legacy/") {
             (1..=3).contains(&position.len())
                 && position.bytes().all(|ch| ch.is_ascii_digit())

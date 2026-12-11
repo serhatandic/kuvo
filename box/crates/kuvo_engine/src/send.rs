@@ -237,6 +237,7 @@ async fn compose(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    // COMPAT(2027-03-11): Accept the released queue/add envelope. Goes when no supported peer, client or rollback release uses the earlier protocol.
     let legacy_queue = form == Form::Add;
     let has_files = !files.is_empty();
     let kept = if legacy_queue && given.get("kept") == Some(&Value::Bool(true)) {

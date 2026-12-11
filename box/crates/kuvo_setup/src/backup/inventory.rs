@@ -587,8 +587,9 @@ fn valid_opencode_id(id: &str) -> bool {
 pub(super) fn opencode_native_id(path: &Path) -> Result<Option<String>> {
     let agent: Value = serde_json::from_reader(super::archive::regular(path)?)?;
     let state = &agent["threads"]["opencode-agent"]["state"];
-    // The migration receipt already owns legacy OpenCode sessions. A
+    // COMPAT(2027-03-11): The migration receipt already owns legacy OpenCode sessions. A
     // top-level acpSession can belong to another ACP agent, so never guess.
+    // Goes when supported upgrades, restores and rollbacks no longer need the old records.
     let Some(id) = state.get("opencodeSession").or_else(|| state.get("acpSession")) else {
         return Ok(None);
     };

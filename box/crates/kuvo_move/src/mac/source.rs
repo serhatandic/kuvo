@@ -1,3 +1,4 @@
+//! COMPAT(2027-03-11): Validate the old Mac source formats before copying. Goes when no supported upgrade or recovery starts from those installations.
 use super::{BESIDE, preferences, process_record};
 use crate::{Disk, Error, entries, metadata};
 use kuvo_store::{files, format};

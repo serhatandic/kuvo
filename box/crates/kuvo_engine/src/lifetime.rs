@@ -98,7 +98,8 @@ pub(crate) enum Control {
     Restart,
 }
 
-/// What an SSH installation left of the engine it held for its sign-ins (an older box's).
+/// COMPAT(2027-03-11): What an SSH installation left of the engine it held for its sign-ins (an older box's).
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 const INSTALL_ENGINE: &str = "run/ssh-engine.json";
 
 impl Engine {
@@ -217,7 +218,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Whether you stopped it (`run/stopped`, as an older Mac's Stop leaves it).
+    /// COMPAT(2027-03-11): Whether you stopped it (`run/stopped`, as an older Mac's Stop leaves it).
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub(crate) async fn stopped_intentionally(&self) -> bool {
         fs::try_exists(self.home.join("run/stopped"))
             .await

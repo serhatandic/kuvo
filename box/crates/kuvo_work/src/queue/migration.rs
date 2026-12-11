@@ -104,8 +104,9 @@ pub(super) fn upgrade_storage_locked(root: &Path) -> Result<bool, Error> {
         if run.join("previous").try_exists()? || run.join("keeper-rollback").try_exists()? {
             return Ok(false);
         }
-        // Fence older readers before the first owner is converted. A crash
+        // COMPAT(2027-03-11): Fence older readers before the first owner is converted. A crash
         // leaves model 3 without itemFilesReady, so the next writer continues.
+        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
         model.insert("model".into(), 3.into());
         store::write(&path, MODEL, model.clone())?;
     }

@@ -653,7 +653,8 @@ mod tests {
     #[test]
     fn kuvo_tools_go_by_the_apps_name_with_their_own_arguments() {
         let none = KnownTools::default();
-        // (By the server's name now, or as older boxes and past steps name it.)
+        // COMPAT(2027-03-11): (By the server's name now, or as older boxes and past steps name it.)
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         for server in ["kuvo", "kuvo-browser"] {
             let wrapped = call(
                 json!({"kind":"other","title":"UseTool","rawInput":{"variant":"UseTool","server":server,"tool_name":"show_widget","tool_input":{"html":"<b>"}}}),

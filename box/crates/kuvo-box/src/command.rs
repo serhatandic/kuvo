@@ -55,13 +55,15 @@ pub enum AtHome<'a> {
     Repair,
     /// The WSL distribution named registers its Windows sign-in task.
     WslStartup(&'a str),
-    /// A released beta.1 Mac's settings verb over SSH.
+    /// COMPAT(2027-03-11): A released beta.1 Mac's settings verb over SSH.
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     Settings(Settings<'a>),
     /// The SSH identity backups are kept under.
     BackupIdentity,
 }
 
-/// A released beta.1 Mac's settings verbs (`box read|adopt|change|personalities`, `box key <name>`).
+/// COMPAT(2027-03-11): A released beta.1 Mac's settings verbs (`box read|adopt|change|personalities`, `box key <name>`).
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Settings<'a> {
     Read,
@@ -334,7 +336,7 @@ impl<'a> Command<'a> {
                 Ok(Self::PreserveBeforeRust(BeforeRust::Prepare))
             }
             [Some("box"), Some("labels"), ..] => Ok(Self::Labels(&args[2..])),
-            // COMPAT: older Rust staging invokes --engine. Drop that form once those
+            // COMPAT(2027-03-11): older Rust staging invokes --engine. Drop that form once those
             // readers no longer update to this release. It no longer checks an agent version.
             [Some("selftest")] | [Some("selftest"), Some("--engine"), Some(_)] => Ok(Self::Selftest),
             [Some("rehome"), ..] => rehome(rest),
@@ -393,7 +395,8 @@ impl<'a> Command<'a> {
             [Some("resident-info"), Some(pid)] => {
                 home(H::ResidentInfo(pid.parse().map_err(plain)?))
             }
-            // An older keeper says no format version.
+            // COMPAT(2027-03-11): An older keeper says no format version.
+            // Goes when supported upgrades, restores and rollbacks no longer need the old records.
             [Some("repair")] | [Some("repair"), Some("--format-version"), Some("0" | "1")] => {
                 home(H::Repair)
             }

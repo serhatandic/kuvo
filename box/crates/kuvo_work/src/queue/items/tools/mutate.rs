@@ -178,8 +178,9 @@ impl Writer {
                 for session in named(&args["unlink"]) {
                     unlink_session(row, session, &actor, now, &all);
                 }
-                // Legacy rows can omit the empty lists and default values that
+                // COMPAT(2027-03-11): Legacy rows can omit the empty lists and default values that
                 // a write fills in. Those are not changes made by this agent.
+                // Goes when supported upgrades, restores and rollbacks no longer need the old records.
                 let before = item.clone().normalized();
                 let after = Item::read(&item.owner, row).expect("edited item").normalized();
                 // (Whether a link is on it is said by its start or stop, not as an edit.)

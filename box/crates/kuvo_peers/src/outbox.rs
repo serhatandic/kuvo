@@ -34,8 +34,9 @@ struct AnswerReceipt {
     at: u64,
 }
 
-/// Durable input to the receiver's answer transaction, separate from
+/// COMPAT(2027-03-11): Durable input to the receiver's answer transaction, separate from
 /// the reply's unchanged legacy JSON shape.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StagedAnswer {

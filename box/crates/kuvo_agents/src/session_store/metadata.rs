@@ -335,8 +335,9 @@ impl SessionStore {
         let kind = model["providerID"]
             .as_str()
             .and_then(crate::accounts::Provider::model_kind);
-        // Move the legacy native state into its own slot while the header still
+        // COMPAT(2027-03-11): Move the legacy native state into its own slot while the header still
         // identifies its original model.
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         self.mutate_existing(id, |folder| {
             let Some(header) = super::read_header(
                 folder,

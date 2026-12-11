@@ -1195,8 +1195,9 @@ impl Service {
                     .edit_line(&session, move |line| match line.find_mut(&id) {
                         Some(waiting) if !flag.load(Ordering::SeqCst) && !stopped_answer(waiting) => {
                             if let Some(holder) = &keep.receipt.holder {
-                                // Older readers keep unknown input fields but may
+                                // COMPAT(2027-03-11): Older readers keep unknown input fields but may
                                 // rewrite their narrower receipt object.
+                                // Goes when all supported peers, clients and rollback releases use the replacement.
                                 waiting.other.insert(
                                     "askAnswerHolder".into(),
                                     Value::String(holder.clone()),

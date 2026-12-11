@@ -152,6 +152,7 @@ for (const target of required) if (!manifest.packs?.[target]) fail(`its release 
 if (manifest.pack.sha256 !== manifest.packs["aarch64-apple-darwin"].sha256) fail("its primary pack isn't the Apple silicon target pack.");
 if (manifest.spreads && !manifest.bridge) fail("a shareable release has no signed bridge.");
 for (const [target, packRef] of Object.entries(manifest.packs ?? {})) beside(`the ${target} pack`, packRef);
+// COMPAT(2027-03-11): Validate the signed transition pack until no supported update needs it.
 if (manifest.bridge) beside("the TypeScript bridge's pack", JSON.parse(Buffer.from(JSON.parse(manifest.bridge).manifest, "base64")).pack);
 // And the program kuvo-install hands a Mac's making and moving to (it stages the Mac's pack as an
 // update does): without it, kuvo-install refuses.

@@ -1,4 +1,5 @@
-//! Prepare an unpublished copy of an older Mac app home.
+//! COMPAT(2027-03-11): Prepare an unpublished copy of an older Mac app home.
+//! Goes when all supported peers, clients and rollback releases use the replacement.
 
 use crate::{Disk, Error, entries, metadata};
 use kuvo_store::{files, format, home::Home, layout};

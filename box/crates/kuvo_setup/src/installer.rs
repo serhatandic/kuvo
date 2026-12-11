@@ -1,4 +1,5 @@
-//! The installer code and the link records shared with the TypeScript box.
+//! COMPAT(2027-03-11): The installer code and the link records shared with the TypeScript box.
+//! Goes once no supported upgrade, repair or rollback can reach this older installation.
 
 pub(crate) mod credentials;
 pub(crate) mod carried;

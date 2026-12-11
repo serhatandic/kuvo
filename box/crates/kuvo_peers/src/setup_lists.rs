@@ -843,7 +843,8 @@ impl Resident {
                     }
                 }
                 () = legacy_changed(&mut legacy) => {
-                    // A released Mac's list changed, or one was let go here.
+                    // COMPAT(2027-03-11): A released Mac's list changed, or one was let go here.
+                    // Goes once no supported upgrade, repair or rollback can reach this older installation.
                     if let Some(legacy) = legacy.as_ref().map(|legacy| legacy.borrow().clone()) {
                         self.view.legacy_macs = Arc::new(legacy.macs.clone());
                         Arc::make_mut(&mut self.view.roster).members = legacy.members.clone();

@@ -1,3 +1,4 @@
+//! COMPAT(2027-03-11): Import letters and outbox data from the retired Mac home. Goes when no supported upgrade or recovery starts from those installations.
 use crate::{Disk, Error, json_at, save_json};
 use kuvo_store::format::{ObjectFormat, read_additive_list};
 use serde::Serialize;

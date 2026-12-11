@@ -150,7 +150,8 @@ impl SignIn {
             }
         });
 
-        // COMPAT (2026-12-10): clients before settings.tabs still draw Accounts from this catalog.
+        // COMPAT(2027-03-11): (since 2026-12-10) clients before settings.tabs still draw Accounts from this catalog.
+        // Goes when no supported client reads Accounts from the catalog route.
         let service = self.clone();
         registry.register::<get_kuvo_accounts_catalog::Spec, _, _>(Access::Any, move |call| {
             let service = service.clone();

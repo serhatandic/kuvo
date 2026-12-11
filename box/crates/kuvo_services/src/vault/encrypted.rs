@@ -87,8 +87,9 @@ impl Encrypted {
         Error::refused(423, self.problem.clone().unwrap_or_else(|| LOCKED.into()))
     }
 
-    /// A missing saved key is the one-time legacy migration case. A safe store
+    /// COMPAT(2027-03-11): A missing saved key is the one-time legacy migration case. A safe store
     /// error leaves the vault locked and may be retried without altering anything.
+    /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
     pub fn prime(&mut self) {
         if self.keys.is_none() && self.made() {
             let problem = match self.open_kept() {

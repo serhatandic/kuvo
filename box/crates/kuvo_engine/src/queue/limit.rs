@@ -343,7 +343,8 @@ fn cap_stop(provider: String, model: String, cap: crate::PlanCap, since: u64) ->
         model: Some(model),
         model_scoped: false,
         releasing: false,
-        // Old boxes understand a missing reset as "wait for you", not an automatic retry.
+        // COMPAT(2027-03-11): Old boxes understand a missing reset as "wait for you", not an automatic retry.
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         pays: cap.resets_at.is_none(),
         tries: 0,
         cap: Some(cap),

@@ -57,6 +57,7 @@ impl Reservation<'_> {
         match ran.status.code() {
             Some(0) => return Ok(()),
             Some(BUSY) => return Err(self.busy()),
+            // COMPAT(2027-03-11): Recognize the old SSH setup reservation; goes when no such unfinished reservations can survive an upgrade.
             Some(OLD) => {
                 let name = self.remote.name();
                 return Err(format!(

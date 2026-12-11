@@ -205,8 +205,9 @@ pub fn job_of(here: &BotHere, save: bool) -> Job {
             if save && !moving(&here.folder) && !here.described.contains_key("offlineJob")
                 && !here.folder.join(JOB_FILE).exists()
             {
-                // Listing may discover a legacy job while the mover or
+                // COMPAT(2027-03-11): Listing may discover a legacy job while the mover or
                 // deletion is claiming this bot. Do not write through that fence.
+                // Goes when supported upgrades, restores and rollbacks no longer need the old records.
                 if let Some(home) = here.folder.parent().and_then(Path::parent) {
                     let claims = home.join("run/bots-deleting");
                     if let Ok(_claim) = kuvo_store::locks::OwnedLock::acquire(

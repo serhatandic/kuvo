@@ -124,6 +124,7 @@ pub fn judge(
     {
         return say(Verdict::Back, None);
     }
+    // COMPAT(2027-03-11): Find the source when bringing in the retired Mac app. Goes when no supported upgrade or recovery starts from those installations.
     let source = legacy_app.map(app_source).transpose()?.flatten();
     if facts.machine_owned(&disk, platform)? {
         return say(

@@ -63,7 +63,8 @@ impl Entries {
     /// Whether the `kuvo` command opens `app`.
     fn opens(&self, app: &App) -> bool {
         let here = |program: &Path| program.parent().and_then(|folder| folder.canonicalize().ok());
-        // (An older install wrote the home folder as the account has it, maybe through a link.)
+        // COMPAT(2027-03-11): (An older install wrote the home folder as the account has it, maybe through a link.)
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         fs::read_link(self.command()).is_ok_and(|program| {
             program == app.launcher() || program.is_absolute() && program.file_name() == app.launcher().file_name() && here(&program).is_some_and(|folder| Some(folder) == here(&app.launcher()))
         })

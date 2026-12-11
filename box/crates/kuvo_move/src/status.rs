@@ -177,6 +177,7 @@ fn move_lock(disk: &Disk, include_self: bool) -> Option<bool> {
         return Some(false);
     }
     #[cfg(target_os = "macos")]
+    // COMPAT(2027-03-11): Recognize the old move worker and its role. Goes when no supported upgrade or recovery starts from those installations.
     let role = legacy_role(pid);
     #[cfg(target_os = "macos")]
     if matches!(role, Some(LegacyRole::SignIns | LegacyRole::Settle)) {

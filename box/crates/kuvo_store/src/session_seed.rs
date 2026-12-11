@@ -1,7 +1,7 @@
 //! The session list's restart seed. The legacy whole JSON file remains readable
 //! on rollback; v1 keeps the changes since that file in one transactional index.
 //! A newer legacy writer (e.g. after rollback) invalidates the overlay.
-//! COMPAT: refresh the legacy file on planned shutdown until supported rollback
+//! COMPAT(2027-03-11): refresh the legacy file on planned shutdown until supported rollback
 //! readers no longer need it. An abrupt downgrade reads the last complete
 //! legacy baseline; normal restarts of this version read all committed deltas.
 use rusqlite::{Connection, OptionalExtension, params};
@@ -234,8 +234,9 @@ impl Writer {
         }
     }
 
-    /// Set a new legacy baseline. If stopped between the two files, the
+    /// COMPAT(2027-03-11): Set a new legacy baseline. If stopped between the two files, the
     /// legacy snapshot alone is complete and its identity rejects old deltas.
+    /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
     pub fn reset(
         &mut self,
         run: &Path,

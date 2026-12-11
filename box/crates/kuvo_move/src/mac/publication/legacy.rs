@@ -1,3 +1,4 @@
+//! COMPAT(2027-03-11): Resume an interrupted rehome from the older layout. Goes when no supported upgrade or recovery starts from those installations.
 //! Undo a predecessor's private file placements before it cleared its source.
 use super::{ACTS, JOURNAL, STAGING, STATE, now, stamp, write_json};
 use crate::{Disk, Error, entries, json_at, metadata};

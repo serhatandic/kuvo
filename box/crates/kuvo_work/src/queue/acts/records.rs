@@ -182,6 +182,7 @@ pub(in crate::queue) fn valid_id(id: &str) -> bool {
     })
 }
 
+// COMPAT(2027-03-11): Read the old act receipt format. Goes when supported upgrades, restores and rollbacks no longer need the old records.
 fn legacy(value: &Value) -> bool {
     value
         .get("formatVersion")

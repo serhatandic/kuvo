@@ -1,9 +1,10 @@
-//! Insights' quarter-hour rollups (#5599), shared by the box's Insights and a backup's restore:
+//! COMPAT(2027-03-11): Insights' quarter-hour rollups (#5599), shared by the box's Insights and a backup's restore:
 //! records older than 40 days are folded into 15-minute totals, each kept with what every view
 //! groups or filters by, and the keys of the records folded are kept, so none comes back as a
 //! record and counts twice (`superseded`: a turn's record its calls' records were counted in place
 //! of, which hides nothing). Both tables are new to `insights-2.sqlite`, made beside the format's
 //! schema rather than as a step of it: an older box opens the file as before and never reads them.
+//! Goes when supported upgrades, restores and rollbacks no longer need the old records.
 use rusqlite::{Connection, functions::FunctionFlags};
 use sha2::{Digest, Sha256};
 

@@ -200,6 +200,7 @@ function checkManifest(manifest, version, address, keys, where) {
   for (const target of TARGETS) {
     if (manifest.packs?.[target]?.url !== at(`box-${version}-${target}.tar.gz`)) fault(`${where}: ${target}'s pack is at ${manifest.packs?.[target]?.url}.`);
   }
+  // COMPAT(2027-03-11): Require the signed transition pack until no supported update uses it.
   if (!manifest.bridge) return fault(`${where}: names no TypeScript bridge.`);
   const bridge = bridgeOf(manifest, keys, where);
   if (bridge && bridge.pack?.url !== at(`box-${bridge.version}.tar.gz`)) fault(`${where}: its bridge's pack is at ${bridge.pack?.url}, not on its own tag.`);

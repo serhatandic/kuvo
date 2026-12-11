@@ -1,5 +1,6 @@
-//! Compatibility endpoint used by existing one-off commands and the browser.
+//! COMPAT(2027-03-11): Compatibility endpoint used by existing one-off commands and the browser.
 //! Only the resident owns unlock state. Each connection gets one request.
+//! Goes when all supported peers, clients and rollback releases use the replacement.
 use std::{collections::BTreeMap, fs, io, path::Path, sync::Arc, time::Duration};
 
 use base64::{

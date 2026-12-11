@@ -153,6 +153,7 @@ if [ -n "${RUST_PROGRAMS:-}" ]; then
         done
     done
 fi
+# COMPAT(2027-03-11): Accept the signed transition pack until no supported returning release needs it.
 if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
     [ -n "${RUST_PROGRAMS:-}" ] || { echo "TYPESCRIPT_BRIDGE goes with RUST_PROGRAMS." >&2; exit 2; }
     TYPESCRIPT_BRIDGE=$(cd "$TYPESCRIPT_BRIDGE" && pwd -P)
@@ -289,6 +290,7 @@ for target in $RUST_TARGETS; do
     fi
 done
 if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
+    # COMPAT(2027-03-11): Sign the bridge alongside native packs until all supported updates use native packs.
     set -- "$@" --bridge "$TYPESCRIPT_BRIDGE/boxes.json"
 fi
 KUVO_BOX_SIGNING_KEY="$BOX_SIGNING_KEY" "$NODE" scripts/sign-box.mjs "$VERSION" "$RELEASE_DIR/box-$VERSION.tar.gz" "$BOX_URL" \
@@ -296,6 +298,7 @@ KUVO_BOX_SIGNING_KEY="$BOX_SIGNING_KEY" "$NODE" scripts/sign-box.mjs "$VERSION" 
 mv "$work/boxes.json" "$RELEASE_DIR/boxes.json"
 if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
     for name in $(named_packs "$RELEASE_DIR/boxes.json"); do
+        # COMPAT(2027-03-11): Carry the bridge pack until no supported returning release takes it.
         [ -f "$RELEASE_DIR/$name" ] || cp -p "$TYPESCRIPT_BRIDGE/$name" "$RELEASE_DIR/" ||
             { echo "TYPESCRIPT_BRIDGE has no $name, its pack." >&2; exit 2; }
     done

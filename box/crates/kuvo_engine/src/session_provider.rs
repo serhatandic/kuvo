@@ -219,7 +219,8 @@ pub fn resolve_session_provider(
     None
 }
 
-/// Session inventory's saved model, including legacy Auto selections.
+/// COMPAT(2027-03-11): Session inventory's saved model, including legacy Auto selections.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 pub fn model_provider(model: &Value) -> Option<String> {
     resolve_session_provider(model["providerID"].as_str(), model["id"].as_str(), None)
 }

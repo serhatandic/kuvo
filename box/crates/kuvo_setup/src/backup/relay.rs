@@ -497,6 +497,7 @@ impl<S: Scope> Receiver<S> {
             }
             return yes(json!({}));
         }
+        // COMPAT(2027-03-11): Resume the unversioned relay upload reservation. Goes when supported upgrades, restores and rollbacks no longer need the old records.
         let legacy = same && saved.as_ref().is_some_and(|(_, legacy)| *legacy);
         let size = info
             .as_ref()

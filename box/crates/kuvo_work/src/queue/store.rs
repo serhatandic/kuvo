@@ -250,9 +250,10 @@ impl Store {
 
     fn read_shared_items(&self, pending: Option<&PendingRead>) -> Result<Arc<Vec<Item>>, Error> {
         let view = pending.and_then(|read| Some((read, read.pending.own.as_ref()?)));
-        // (A computer whose own items went to the main keeps their files where they were, set
+        // COMPAT(2027-03-11): (A computer whose own items went to the main keeps their files where they were, set
         // aside: read no more here, and found as they were by an older version.)
         // (A main taking over reads its whole queue from the journal, its moved one included.)
+        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
         if !matches!(view, Some((_, Folder::Exactly(_)))) && super::items::moved_path(self).exists() {
             return Ok(Arc::new(Vec::new()));
         }
@@ -537,7 +538,8 @@ impl Store {
             let Some(rows) = super::storage::owner_rows_except(&file, owner, &skip)? else {
                 continue;
             };
-            // (A legacy file's own rows: its item files are all made new.)
+            // COMPAT(2027-03-11): (A legacy file's own rows: its item files are all made new.)
+            // Goes when supported upgrades, restores and rollbacks no longer need the old records.
             let items = rows.iter()
                 .filter(|row| !row.value["id"].as_str().is_some_and(|id| skip.contains(id)))
                 .filter_map(|row| row.item(owner).cloned())
@@ -780,8 +782,9 @@ impl Item {
             })
             .into_iter()
             .map(|mut entry| {
-                // (A file kept without its type, as an older version kept it: typed by its name,
+                // COMPAT(2027-03-11): (A file kept without its type, as an older version kept it: typed by its name,
                 // as a file attached now is.)
+                // Goes when supported upgrades, restores and rollbacks no longer need the old records.
                 if !entry["type"].is_string() {
                     entry["type"] = super::attachments::staging::media_type(entry["name"].as_str().unwrap_or_default()).into();
                 }

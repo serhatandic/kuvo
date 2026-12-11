@@ -618,10 +618,11 @@ impl SessionStore {
             }
             let db = folder.join(TRANSCRIPT);
             if !db.try_exists()? && folder.join("messages.json").try_exists()? {
-                // A transcript kept as one array (an older release's) is taken into the database
+                // COMPAT(2027-03-11): A transcript kept as one array (an older release's) is taken into the database
                 // as it's first read, once: every page after reads only its own rows, not the
                 // whole array again. (The array stays, for going back a version.) Where it can't
                 // be now (another read or write taking it in, a full disk), it's read as before.
+                // Goes when supported upgrades, restores and rollbacks no longer need the old records.
                 match adopt_legacy(&folder, &id, &lock, attachments.as_deref()) {
                     Ok(true) => {}
                     Ok(false) => return Ok(None),
@@ -1403,9 +1404,10 @@ fn cut_threads(
                 .collect();
             slot.insert("seenSteers".into(), Value::Array(steers));
         } else {
-            // Older boxes didn't save the pre-prompt cursor. An ordinary
+            // COMPAT(2027-03-11): Older boxes didn't save the pre-prompt cursor. An ordinary
             // completed single-prompt turn on this maker is a known boundary;
             // ambiguous mixed-maker or steered history takes portable replay.
+            // Goes when all supported peers, clients and rollback releases use the replacement.
             let seen_removed = slot
                 .get("seen")
                 .and_then(Value::as_str)
@@ -1770,8 +1772,9 @@ fn write_messages_retaining(
     defer_checkpoint: bool,
 ) -> io::Result<()> {
     let destination = folder.join(TRANSCRIPT);
-    // Seed a staging database when adopting a legacy array. An interrupted
+    // COMPAT(2027-03-11): Seed a staging database when adopting a legacy array. An interrupted
     // import leaves the legacy transcript authoritative until the rename.
+    // Goes when supported upgrades, restores and rollbacks no longer need the old records.
     let staging = (!destination.try_exists()?)
         .then(|| tempfile::tempdir_in(folder))
         .transpose()?;
@@ -1887,8 +1890,9 @@ fn write_messages_retaining(
     Ok(())
 }
 
-/// A streaming legacy import keeps one message in memory; only pictures in an opened legacy chat
+/// COMPAT(2027-03-11): A streaming legacy import keeps one message in memory; only pictures in an opened legacy chat
 /// cause its rollback array to be normalized. The DB is not published until complete.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 fn import_legacy(
     folder: &Path,
     transaction: &rusqlite::Transaction<'_>,

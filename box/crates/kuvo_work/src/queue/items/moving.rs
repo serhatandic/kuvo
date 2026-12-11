@@ -5,12 +5,13 @@
 //! sets its own queue files aside where they are (`moved.json`): this version reads them no more,
 //! and going back a version finds them as they were. One that's off sends when it's back.
 //!
-//! Mail: the items in pages (`copyMove`, each with the attachments of its rows), each attachment in
+//! COMPAT(2027-03-11): Mail: the items in pages (`copyMove`, each with the attachments of its rows), each attachment in
 //! chunks (`copyMoveFile`), the main's answer (`copyMoved`). A move is named by what's sent (the
 //! queue files' names and contents): sent again after a change, it's another move, never mixed with
 //! the first; and an older version that changed the files after a rollback has them sent again. The
 //! main keeps the names of the moves it took (`taken.json`): one sent again is answered again, never
 //! merged twice.
+//! Goes when supported upgrades, restores and rollbacks no longer need the old records.
 
 use super::*;
 use crate::queue::{
@@ -90,8 +91,9 @@ pub(in crate::queue) struct Moved {
     pub main: String,
     pub at: i64,
     pub items: usize,
-    /// The name of the queue files' contents when sent: changed since (by an older version), they
+    /// COMPAT(2027-03-11): The name of the queue files' contents when sent: changed since (by an older version), they
     /// go again.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     #[serde(default)]
     pub stamp: String,
 }

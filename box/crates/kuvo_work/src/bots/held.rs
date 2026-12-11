@@ -294,7 +294,8 @@ impl Bots {
         Some(link_of(&link, self.inner.is_mac, self.inner.setup.as_ref()))
     }
 
-    /// The edits lock (`run/.bots-held.lock`), as the TypeScript box takes it.
+    /// COMPAT(2027-03-11): The edits lock (`run/.bots-held.lock`), as the TypeScript box takes it.
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     async fn held_lock(&self) -> Option<kuvo_store::locks::StaleLock> {
         let lock = self.inner.run.join(".bots-held.lock");
         for _ in 0..60 {

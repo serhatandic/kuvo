@@ -1032,6 +1032,7 @@ impl Runner {
 
     /// The seat `bot` had in this chat from before bots spoke in their own conversations,
     /// retired where it lives.
+    // COMPAT(2027-03-11): Retire the previous seat conversation on its bot’s next group turn. Goes when supported upgrades, restores and rollbacks no longer need the old records.
     fn retire_old_seat(&mut self, bot: &str) -> io::Result<()> {
         let mut record = self.kept.record.clone();
         let group = &mut record.group;

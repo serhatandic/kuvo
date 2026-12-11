@@ -27,12 +27,14 @@ mod legacy;
 
 pub use legacy::{Mac as ReleasedMac, Writer as RecordWriter};
 
-/// How many released Macs enrolled a computer with this link outside a setup.
+/// COMPAT(2027-03-11): How many released Macs enrolled a computer with this link outside a setup.
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 pub fn released_macs(fields: &serde_json::Map<String, Value>) -> usize {
     legacy::enrollers(fields).len()
 }
 
-/// Computers named by a released Mac's accepted legacy word, outside a setup.
+/// COMPAT(2027-03-11): Computers named by a released Mac's accepted legacy word, outside a setup.
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 pub fn legacy_members(fields: &serde_json::Map<String, Value>, static_key: Option<&str>) -> Vec<Member> {
     let here = static_key
         .and_then(decode_exact::<32>)
@@ -137,8 +139,9 @@ impl DeviceRoster {
     }
 }
 
-/// A released beta.1 Mac's roster as it stands: the Macs that enrolled this machine and the
+/// COMPAT(2027-03-11): A released beta.1 Mac's roster as it stands: the Macs that enrolled this machine and the
 /// computers they listed. Empty in a setup.
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 #[derive(Clone, Default)]
 pub struct LegacyRoster {
     pub macs: Vec<ComputerKey>,
@@ -341,12 +344,14 @@ impl Devices {
         self.legacy.borrow().clone()
     }
 
-    /// Follows the released Macs' roster as it changes.
+    /// COMPAT(2027-03-11): Follows the released Macs' roster as it changes.
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     pub(crate) fn legacy_watch(&self) -> watch::Receiver<Arc<LegacyRoster>> {
         self.legacy.clone()
     }
 
-    /// Lets a released beta.1 Mac go from this machine's list; false when it isn't one.
+    /// COMPAT(2027-03-11): Lets a released beta.1 Mac go from this machine's list; false when it isn't one.
+    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     pub async fn leave_legacy(&self, mac: ComputerKey) -> io::Result<bool> {
         if self.managed.is_some() {
             return Ok(false);

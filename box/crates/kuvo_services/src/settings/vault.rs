@@ -971,7 +971,8 @@ fn add_menu(known: &Facts, computer: &str, local_caller: bool) -> Value {
     if local_caller {
         menu.push(json!({"id":"import","title":"Import from a Password Manager…","icon":"download","sheet":"vault-import","divider":true}));
     }
-    // (An app from before the menu adds a sign-in, as it did.)
+    // COMPAT(2027-03-11): (An app from before the menu adds a sign-in, as it did.)
+    // Goes when all supported peers, clients and rollback releases use the replacement.
     json!({"id":"add","title":"Add…","menu":menu,"form":add_form(known, Adds::SignIn, computer, None, None)})
 }
 /// When something happened, as the page says it: "today", "yesterday", "Nov 28", "Nov 28, 2025".
@@ -1571,7 +1572,8 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
     let id = text(&at["id"]);
     let action = text(&action["id"]);
     if id == "items" && action == "import" {
-        // (An app from before these sheets presses them as actions: they're the app's own.)
+        // COMPAT(2027-03-11): (An app from before these sheets presses them as actions: they're the app's own.)
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         return Err(refused(StatusCode::CONFLICT, "Update Kuvo Code on this computer to do this here."));
     }
     if let Some(adds) = adding(id, action) {

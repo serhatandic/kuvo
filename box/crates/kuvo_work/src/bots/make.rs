@@ -361,8 +361,9 @@ impl Bots {
             return no(503, &format!("The bot couldn’t be made: {error}"));
         }
         let session = session.expect("made");
-        // The explicit field also fills the composer, as a shared job did before. A request
+        // COMPAT(2027-03-11): The explicit field also fills the composer, as a shared job did before. A request
         // from an older client with only a template still gets its original first message.
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         let first = match typed {
             Some((_, first)) => Some(first),
             None => template.as_ref().map(|template| {

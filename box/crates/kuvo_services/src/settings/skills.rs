@@ -1,4 +1,5 @@
-//! The compatibility page for Skills; files and trash remain owned by the skills routes.
+//! COMPAT(2027-03-11): The compatibility page for Skills; files and trash remain owned by the skills routes.
+//! Goes when all supported peers, clients and rollback releases use the replacement.
 use super::pages::said;
 use super::*;
 use crate::skills::names::{skill_about, skill_name};

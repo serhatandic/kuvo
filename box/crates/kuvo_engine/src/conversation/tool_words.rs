@@ -182,8 +182,9 @@ impl ToolWords {
         }
     }
 
-    /// Compatibility for stored steps from releases before the box marked the result.
+    /// COMPAT(2027-03-11): Compatibility for stored steps from releases before the box marked the result.
     /// New starts normally carry the structured mark; a native transcript can arrive too late to mark.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     fn old_started_session(&self, engine: &Engine, name: &str, state: &Value) -> Option<Value> {
         if !own(name, "start_session")
             || state["status"] != "completed"

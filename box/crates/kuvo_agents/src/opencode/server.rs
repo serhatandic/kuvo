@@ -377,7 +377,8 @@ pub struct Caller {
 }
 
 impl Caller {
-    /// A request of its own to one of its routes (an older Mac's, passed through as it sent it).
+    /// COMPAT(2027-03-11): A request of its own to one of its routes (an older Mac's, passed through as it sent it).
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
         self.inner.request(&self.record, method, path)
     }
@@ -1130,9 +1131,10 @@ impl Inner {
         for (name, ask) in super::ASKS {
             config["permission"][name] = Value::String(ask.into());
         }
-        // Older installations may keep Kuvo's skill store beside the current
+        // COMPAT(2027-03-11): Older installations may keep Kuvo's skill store beside the current
         // home. OpenCode's XDG_CONFIG_HOME is contained in this home, so name
         // that configured store as an additional native location.
+        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
         let skills = kuvo_store::skills::store(&self.root);
         if (!self.legacy_private || skills != self.root.join("config/opencode/skills"))
             && kuvo_store::skills::plain_store_root(&self.root, &skills)
@@ -1184,9 +1186,10 @@ impl Inner {
         Ok(config)
     }
 
-    /// Released clients can still send a raw OpenCode turn through the compatibility
+    /// COMPAT(2027-03-11): Released clients can still send a raw OpenCode turn through the compatibility
     /// routes. No Rust thread holds those turns, and an event watcher is not a user.
     /// Ask OpenCode itself only at a stop boundary, never on a periodic list read.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
     async fn native_busy(&self, running: &Running) -> Option<bool> {
         if self.native_sign_ins.is_some() {
             // It owns no sessions. A terminal turn using the same DB is not its turn.

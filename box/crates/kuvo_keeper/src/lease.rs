@@ -1,7 +1,8 @@
-//! Recoverable, process-identified ownership of the keeper and staging locks.
+//! COMPAT(2027-03-11): Recoverable, process-identified ownership of the keeper and staging locks.
 //! Keep the original kernel locks so an older release cannot write alongside
 //! a newer one. An expired lease authorizes stopping its verified owner, never
 //! unlinking a live kernel lock.
+//! Goes when all supported peers, clients and rollback releases use the replacement.
 use std::{
     fs::File,
     io,
@@ -322,8 +323,9 @@ fn legacy_keeper(home: &Home, name: &str, owner_file: &str) -> io::Result<Option
     }))
 }
 
-/// Recover the kernel lock only by proving its existing owner gone. Legacy
+/// COMPAT(2027-03-11): Recover the kernel lock only by proving its existing owner gone. Legacy
 /// staging locks have no record; the first observation starts their grace.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub(crate) fn recover(home: &Home, name: &'static str, observe_legacy: bool) -> io::Result<bool> {
     recover_at(home, name, observe_legacy, clock(home)?)
 }
@@ -406,8 +408,9 @@ fn recover_at(home: &Home, name: &'static str, observe_legacy: bool, now: i64) -
     else {
         return Ok(false);
     };
-    // A renewed or replaced lease invalidates this recovery decision. Legacy
+    // COMPAT(2027-03-11): A renewed or replaced lease invalidates this recovery decision. Legacy
     // observations never overwrite the active owner's record.
+    // Goes when supported upgrades, restores and rollbacks no longer need the old records.
     if files::read_state::<Record>(&published)?.as_ref() != Some(&record)
         || (record.observed
             && files::read_state::<Record>(&record_path)?

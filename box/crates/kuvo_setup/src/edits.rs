@@ -222,6 +222,7 @@ impl Outgoing {
         let setup = &link.setup()?.position;
         let nonce = edit.operation.clone();
         let preferred = fingerprint(&json!([setup.id, nonce]));
+        // COMPAT(2027-03-11): Read pending edits under their old operation fingerprint. Goes when supported upgrades, restores and rollbacks no longer need the old records.
         let legacy = fingerprint(&json!([setup.id, own, nonce]));
         let previous = read_outgoing(files, &preferred)?.or(read_outgoing(files, &legacy)?);
         let operation = previous

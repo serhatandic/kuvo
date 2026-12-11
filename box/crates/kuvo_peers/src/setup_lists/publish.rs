@@ -220,7 +220,8 @@ async fn publish_round(
     let ready = view.local.knows_its_own();
     let lists = view.local_lists.as_ref().filter(|_| ready);
     let mut older_lists = None;
-    // The frozen reference validates the entire old shape, including each session row.
+    // COMPAT(2027-03-11): The frozen reference validates the entire old shape, including each session row.
+    // Goes when all supported peers, clients and rollback releases use the replacement.
     let mut without_primary_facts = None;
     let activity = activity::local(&view.local);
     let activity_digest: [u8; 32] =
@@ -288,8 +289,9 @@ async fn publish_round(
         "working":working, "atWork":active, "waiting":waiting, "asking":asking,
         "systemType":match std::env::consts::OS { "macos" => "mac", "windows" => "windows", "linux" => "linux", _ => "unknown" },
     }});
-    // A starting announcement has metadata but no new directory. Older readers reject
+    // COMPAT(2027-03-11): A starting announcement has metadata but no new directory. Older readers reject
     // announcements without a list, preserving their last good copy as well.
+    // Goes when all supported peers, clients and rollback releases use the replacement.
     if !ready {
         let state = state.as_object_mut().expect("announcement object");
         state.remove("list");
@@ -311,8 +313,9 @@ async fn publish_round(
         state["computer"]["engine"] = json!(engine);
     }
     let offer = |update: &UpdateFacts, normal: bool| {
-        // A legacy recipient must get only the bridge's signed facts. Do not
+        // COMPAT(2027-03-11): A legacy recipient must get only the bridge's signed facts. Do not
         // expose a selected Rust version while the first update facts are pending.
+        // Goes when all supported peers, clients and rollback releases use the replacement.
         let metadata = normal && (view.bridge.is_none() || update.kuvo.is_some());
         let mut state = state.clone();
         if let (Some(computer), Ok(Value::Object(update))) = (

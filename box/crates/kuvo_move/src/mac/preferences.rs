@@ -1,3 +1,4 @@
+//! COMPAT(2027-03-11): Read the retired Mac app preferences. Goes when no supported upgrade or recovery starts from those installations.
 use super::invalid;
 use crate::{Disk, Error, entries, json_at, metadata, save_json};
 use kuvo_store::{

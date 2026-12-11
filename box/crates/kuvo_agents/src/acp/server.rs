@@ -646,6 +646,7 @@ impl Shared {
             object("turns"),
             object("sessions"),
         );
+        // COMPAT(2027-03-11): Take up the older ACP holder record. Goes once no supported old holder can remain or be resumed.
         if legacy_holder
             || crate::program_updates::store::is_outdated_executable(
                 self.home.root(),

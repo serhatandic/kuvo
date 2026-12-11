@@ -1,4 +1,5 @@
-//! Compatibility with Git preferences held by pre-0.8 Macs and boxes.
+//! COMPAT(2027-03-11): Compatibility with Git preferences held by pre-0.8 Macs and boxes.
+//! Goes once no supported upgrade, repair or rollback can reach this older installation.
 use crate::config::{
     ConfigPaths, SettingChange, SettingsChanged, SettingsRead, UNOWNED_SETTINGS,
     write_settings_file,

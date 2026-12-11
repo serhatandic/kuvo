@@ -185,6 +185,7 @@ pub fn app_check(run: &Path, selected: &str) -> Option<String> {
 
 /// The old Mac app's advertised version was kept in its link configuration.
 /// A launch version takes precedence, as it did before the own-home move.
+// COMPAT(2027-03-11): Read the last settings kept by the retired Mac app. Goes when no supported upgrade or recovery starts from those installations.
 fn legacy_config(home: &Path) -> Option<Value> {
     let saved = read_value(&home.join("run/mac-link.json"))?;
     saved["phones"].as_bool()?;

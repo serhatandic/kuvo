@@ -173,8 +173,9 @@ pub fn opencode_database(root: &Path) -> PathBuf {
     }
 }
 
-/// The legacy raw API can still create a Kuvo-owned session. Record its id
+/// COMPAT(2027-03-11): The legacy raw API can still create a Kuvo-owned session. Record its id
 /// before acknowledging creation so none of the terminal's rows becomes owned.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub fn remember_raw_opencode_session(root: &Path, id: &str) -> io::Result<()> {
     if !valid_opencode_id(id) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "Unrecognized OpenCode conversation ID."));

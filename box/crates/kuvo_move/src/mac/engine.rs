@@ -9,8 +9,9 @@ use std::{
     time::Duration,
 };
 
-/// What the released Macs' engines leave: 2.0.31 (Kuvo Code 0.5.0 and 0.5.1) and 2.0.32 (0.5.2
+/// COMPAT(2027-03-11): What the released Macs' engines leave: 2.0.31 (Kuvo Code 0.5.0 and 0.5.1) and 2.0.32 (0.5.2
 /// to 0.7.2, 0.8.0-beta.1) make the same 50 migrations and the same schema.
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 const OLD: (u64, &str) = (50, "20261010180456_project_time_archived");
 /// Historical 2.2.6 database schema, not a required OpenCode version.
 pub(super) const PINNED: (u64, &str) = (59, "20261030054400_job");

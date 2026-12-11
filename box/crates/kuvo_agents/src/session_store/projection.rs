@@ -141,9 +141,10 @@ fn fields(value: &Value, keys: &[&str]) -> Map<String, Value> {
         .collect()
 }
 
-/// The narrow legacy array reader for Insights. Serde skips unknown map fields
+/// COMPAT(2027-03-11): The narrow legacy array reader for Insights. Serde skips unknown map fields
 /// without allocating their strings, so a tool's large output or a user's
 /// inline picture never becomes a conversation-sized JSON value.
+/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub fn legacy_insight(file: &std::path::Path) -> std::io::Result<Vec<Value>> {
     use serde::{Deserialize, Serialize};
 

@@ -241,8 +241,9 @@ pub(crate) async fn end(home: &Home, updater: ProcessIdentity) -> io::Result<()>
     ended.await.map_err(io::Error::other)?
 }
 
-/// Whether the keeper that runs is one from before updaters replaced themselves. It can't be replaced by
+/// COMPAT(2027-03-11): Whether the keeper that runs is one from before updaters replaced themselves. It can't be replaced by
 /// itself, so the box does it ([`replace_the_old`]).
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 pub fn is_old(home: &Home) -> bool {
     let runs = Runs::read(home.root()).map(|runs| runs.process);
     here(home) && owner(home, "keeper-owner").is_some_and(|owner| Some(owner) != runs)
@@ -485,8 +486,9 @@ pub async fn judge(home: &Home, reads: impl Future<Output = bool>) -> io::Result
     Ok(())
 }
 
-/// The box replaces a keeper from before updaters did that themselves, with its own release's updater. It
+/// COMPAT(2027-03-11): The box replaces a keeper from before updaters did that themselves, with its own release's updater. It
 /// waits for the box's release to be confirmed, and is tried again later where it doesn't work.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
 pub async fn replace_the_old(home: Home) {
     while here(&home) {
         if is_old(&home) && !home.run().join("previous").exists() && !crate::fleet::stopped(&home) {

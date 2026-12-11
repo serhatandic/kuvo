@@ -1034,10 +1034,11 @@ pub(super) fn restore(
             "agents/usage/insights.sqlite" | "agents/usage/insights-2.sqlite"
         ) && let Some(scope) = &insights
         {
-            // Either index (the one from before #5574, or its new path) goes to the new path,
+            // COMPAT(2027-03-11): Either index (the one from before #5574, or its new path) goes to the new path,
             // where whole bodies read as well as slim ones. A computer still on the older index
             // has it copied there first, as its move would: what it holds stays its own, and the
             // backup is merged into it.
+            // Goes when supported upgrades, restores and rollbacks no longer need the old records.
             let older = to.with_file_name("insights.sqlite");
             let to = to.with_file_name("insights-2.sqlite");
             if stat(&to)?.is_none() && stat(&older)?.is_some() {

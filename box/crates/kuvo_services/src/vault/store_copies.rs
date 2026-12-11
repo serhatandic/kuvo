@@ -738,8 +738,9 @@ impl Vault {
             .iter()
             .any(|old| old.id == item.id && old.fleet_setup != item.fleet_setup && !adopt)
         {
-            // When the same legacy ID is being adopted the caller is settling
+            // COMPAT(2027-03-11): When the same legacy ID is being adopted the caller is settling
             // its durable intent, not accepting an unsolicited peer copy.
+            // Goes when supported upgrades, restores and rollbacks no longer need the old records.
             return Err(Error::refused(
                 409,
                 "An older vault item needs to be brought over first.",

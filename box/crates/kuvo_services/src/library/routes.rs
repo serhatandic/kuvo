@@ -156,6 +156,7 @@ pub fn register(registry: &mut Registry, handle: LibraryHandle, peers: Option<Ar
             let mut local_rx = match &h { LibraryHandle::Ready(s) => Some(s.store().subscribe()), _ => None };
             let mut peer_rx = p.as_deref().map(LibraryPeers::changes);
             let mut there = p.as_deref().map_or_else(Vec::new, |peers| peers.kept_peers(&query));
+            // COMPAT(2027-03-11): Merge the older peer Library replies with current inventory. Goes when no supported peer, client or rollback release uses the earlier protocol.
             let mut legacy = Vec::<Asked>::new();
             let mut keys = std::collections::BTreeSet::new();
             let mut next_legacy = None;
