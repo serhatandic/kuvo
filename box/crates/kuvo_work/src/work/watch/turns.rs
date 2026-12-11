@@ -485,10 +485,8 @@ fn next_request(work: &[Value], newest: usize, first: usize, starter: &str) -> O
 }
 
 /// A lead's request of a session it started: its newest message (`from_starter`) not answered yet
-/// (`id`), when the first of those was written (`at`, `order`: what the session left running since
-/// then holds its finish), whether a turn has ended since the newest, and each turn since the first,
-/// newest first. The session answers it once: its finish is told when nothing it left running holds
-/// it, and the turns it begins by itself after that are told nothing.
+/// (`id`), when the first was written (`at`, `order`), whether its turn has ended, and each turn
+/// since the first, newest first. Background completions after the report send no further report.
 ///
 /// A request whose finish was told is re-opened by the user's late answer to what the session
 /// asked within it (`late_answer`): it's then the turns since that answer (`at`, `order`), told
@@ -496,9 +494,7 @@ fn next_request(work: &[Value], newest: usize, first: usize, starter: &str) -> O
 ///
 /// Where the starter wrote again after the first of those had ended (a message that waited for
 /// the session's turn to end, not one written into it), that first one is `earlier`: its own
-/// request, with its own turns and report, up to when the next was written (`before`). Its finish
-/// is told on its own where nothing it left running held it as the next began (`Watch::finish`);
-/// otherwise they're one request, as they always were.
+/// request, with its own turns and report up to when the next was written.
 #[derive(Clone, Debug)]
 pub struct Request {
     pub id: String,
@@ -508,7 +504,6 @@ pub struct Request {
     pub turns: Vec<TurnSaid>,
     pub reopened: Option<String>,
     pub earlier: Option<Box<Request>>,
-    pub before: Option<(u64, Option<super::background::WorkOrder>)>,
 }
 
 /// Whether a reply says enough to be a report, not a line or two ("those tasks are done").
@@ -532,7 +527,6 @@ impl Request {
                 turns: turns_in(&work[next + 1..=first], starter),
                 reopened: None,
                 earlier: None,
-                before: time_of(Some(&work[next])).map(|at| (at, order_of(&work[next]))),
             }))
         });
         Some(Self {
@@ -544,7 +538,6 @@ impl Request {
             turns: turns_in(&work[..=next.filter(|_| earlier.is_some()).unwrap_or(first)], starter),
             reopened: None,
             earlier,
-            before: None,
         })
     }
 
@@ -586,7 +579,7 @@ impl Request {
     /// begun only by what it left running ending never stands in for that one: one where nothing
     /// else said enough can be the report). The last word after it goes after it, whole, marked as
     /// later; with no substantive reply at all, the last word alone. Where it's told with the
-    /// request before it (`earlier`, held then by what it left running), that one's report, where
+    /// request before it (`earlier`, still pending then), that one's report, where
     /// it said enough, comes first.
     pub fn report(&self) -> Option<String> {
         let own = report_of(&self.turns);
@@ -870,7 +863,7 @@ mod tests {
     // The lead writes again before its first request is answered, into the running turn: one
     // request, from the first message, so what began since then still holds it; and one whose
     // turn hasn't ended isn't answered yet. (One written after that turn ended is a request of its
-    // own, unless what it left running held the first then: `Watch::finish_earlier`.)
+    // own, unless the first was still pending then: `Watch::finish_earlier`.)
     #[tokio::test]
     async fn messages_from_the_lead_before_its_answer_are_one_request() {
         let lead = |id: &str, at: u64, words: &str| {
@@ -971,12 +964,11 @@ mod tests {
         assert_eq!((request.id.as_str(), request.ended), ("msg_next", false));
         let earlier = request.earlier.clone().expect("the brief is a request of its own");
         assert_eq!((earlier.id.as_str(), earlier.at, earlier.ended), ("msg_brief", Some(10), true));
-        assert_eq!(earlier.before.as_ref().map(|(at, _)| *at), Some(20));
         assert_eq!(
             earlier.report().unwrap(),
             format!("{}\n\n(Its last message, after that: Already handled.)", report.trim())
         );
-        // Told together (what it left running held the brief as the next began): both reports.
+        // Told together (the brief was pending as the next began): both reports.
         assert_eq!(
             request.report().unwrap(),
             format!(

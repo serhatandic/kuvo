@@ -4,7 +4,6 @@
 //!
 //! The rings are their own view ([`Rings`]): a limits update redraws only the rings.
 
-use kuvo_ui::WithScrollbar as _;
 use kuvo_ui::Raised as _;
 use kuvo_ui::anchor::{Placement, Popover};
 use std::{cell::Cell, rc::Rc, time::Duration};
@@ -1863,8 +1862,7 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .children(rows)
-                .with_scrollbar_of(&state.plans),
+                .children(rows),
         )
         .child(div().mt(space::S1).child(kuvo_ui::Divider::horizontal().strong()))
         .child(div().debug_selector(|| "ledger-details".into()).pb(space::S1).child(one_place(details, selected)))

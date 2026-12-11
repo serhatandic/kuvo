@@ -221,7 +221,7 @@ impl Work {
             _ => "idle",
         };
         // As Kuvo knows it, not as its agent says: a stop at a usage limit, and what it left
-        // running (its turn's end is no finish while that goes on).
+        // running (listed separately from the turn's outcome).
         let limit = engine.limit_stop(id).await;
         let left = super::background::Running::left_by(engine, id)
             .await
@@ -238,8 +238,6 @@ impl Work {
             "limit"
         } else if at_rest {
             "stopped"
-        } else if !left.is_empty() && matches!(ended, "finished" | "idle") {
-            "waiting"
         } else {
             ended
         };

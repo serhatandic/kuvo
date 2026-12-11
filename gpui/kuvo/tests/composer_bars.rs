@@ -1505,6 +1505,28 @@ fn activity_caps_every_section_and_lists_all_of_one_apart(cx: &mut TestAppContex
     assert!(shown(cx, "activity-all-side-chats") && shown(cx, "activity-side-chat-ses_many_side005"));
 }
 
+#[gpui::test]
+fn activity_scrolls_with_the_wheel_and_a_click_on_its_edge_keeps_our_place(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    kuvo::stand_in::activity_many::conversation(&stand_in, "ses_signup", NOW);
+    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
+    cx.simulate_resize(size(px(1240.), px(820.)));
+    cx.run_until_parked();
+    click(cx, "conversation-activity-button");
+    let card = bounds(cx, "conversation-activity-popover").unwrap();
+    let heading = bounds(cx, "activity-sessions-header").unwrap();
+    cx.simulate_click(gpui::point(card.right() - px(2.), card.bottom() - px(16.)), Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(bounds(cx, "activity-sessions-header"), Some(heading));
+
+    cx.simulate_mouse_move(card.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_event(gpui::ScrollEvent { position: card.center(), delta: gpui::ScrollDelta::Lines(gpui::point(0., -100.)), ..Default::default() });
+    cx.run_until_parked();
+    assert!(bounds(cx, "activity-sessions-header").unwrap().top() < heading.top());
+    assert!(bounds(cx, "activity-customize").unwrap().bottom() <= card.bottom());
+}
+
 /// A bot's card at the smallest window (720 px, #5314): the chat keeps its narrowest beside it; the
 /// Sessions heading says what waits on you first and whole, the working count giving way before
 /// Stop All; and the pictures' "+N" tile stays within the card.

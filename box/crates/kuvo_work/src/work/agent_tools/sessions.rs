@@ -100,10 +100,9 @@ impl Work {
                 }
             }
             "limit" => format!("stopped at a usage limit: {}", text("limit")),
-            "waiting" => format!(
-                "its turn ended; waiting on what it left running: {}",
-                left.join(", ")
-            ),
+            "waiting" | "finished" if !left.is_empty() => {
+                format!("finished (still running: {})", left.join(", "))
+            }
             "working" if !left.is_empty() => {
                 format!("working (and left running: {})", left.join(", "))
             }

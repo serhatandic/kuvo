@@ -125,11 +125,17 @@ struct Kept {
 struct State {
     commands: HashMap<String, Kept>,
     /// Each session's tasks, by the agent thread that keeps them.
-    tasks: HashMap<String, Vec<Helper>>,
-    /// Native results still awaiting either native delivery or durable inbox admission.
-    pending_completions: BTreeSet<String>,
-    routed_completions: BTreeSet<String>,
+    tasks: HashMap<String, SessionTasks>,
     children: HashMap<String, ChildWork>,
+}
+
+/// Finished tasks whose results still need delivery keep their holder and conversation
+/// alive. They aren't running processes to name in a report.
+#[derive(PartialEq)]
+struct SessionTasks {
+    live: Vec<Helper>,
+    pending: Vec<Helper>,
+    routed: Vec<Helper>,
 }
 
 struct ChildWork {
@@ -404,12 +410,7 @@ impl Background {
     }
 
     pub(crate) fn has_helpers(&self, session: &str) -> bool {
-        self.read(|state| {
-            state
-                .tasks
-                .get(session)
-                .is_some_and(|tasks| !tasks.is_empty())
-        })
+        self.read(|state| state.tasks.contains_key(session))
     }
 
     pub(crate) fn has_child(&self, id: &str) -> bool {
@@ -434,60 +435,65 @@ impl Background {
                 .values()
                 .any(|kept| kept.job.session == session && kept.job.running)
                 || state.children.values().any(|child| child.parent == session)
-                || state
-                    .tasks
-                    .get(session)
-                    .is_some_and(|tasks| !tasks.is_empty())
+                || state.tasks.contains_key(session)
         })
     }
 
     pub(crate) fn completion_pending(&self, session: &str) -> bool {
-        self.read(|state| state.pending_completions.contains(session))
+        self.read(|state| state.tasks.get(session).is_some_and(|tasks| !tasks.pending.is_empty()))
     }
 
     pub(crate) fn completion_routed(&self, session: &str) -> bool {
-        self.read(|state| state.routed_completions.contains(session))
+        self.read(|state| state.tasks.get(session).is_some_and(|tasks| !tasks.routed.is_empty()))
     }
 
-    pub(crate) fn set_completions(&self, session: &str, pending: bool, routed: bool) {
-        if self.completion_pending(session) == pending && self.completion_routed(session) == routed {
-            return;
-        }
-        self.change(|state| {
-            for (sessions, present) in [
-                (&mut state.pending_completions, pending),
-                (&mut state.routed_completions, routed),
-            ] {
-                if present {
-                    sessions.insert(session.into());
-                } else {
-                    sessions.remove(session);
-                }
-            }
-        });
-    }
-
-    /// The tasks an agent keeps going for `session` now (neither commands nor subagents).
     pub fn set_tasks(&self, session: &str, tasks: Vec<Helper>) {
-        if self.read(|state| {
-            state.tasks.get(session) == Some(&tasks)
-                || (tasks.is_empty() && !state.tasks.contains_key(session))
-        }) {
+        self.set_tasks_with_completions(session, tasks, Vec::new(), Vec::new());
+    }
+
+    pub(crate) fn set_tasks_with_completions(
+        &self,
+        session: &str,
+        live: Vec<Helper>,
+        pending: Vec<Helper>,
+        routed: Vec<Helper>,
+    ) {
+        let empty = live.is_empty() && pending.is_empty() && routed.is_empty();
+        let tasks = (!empty).then_some(SessionTasks { live, pending, routed });
+        if self.read(|state| state.tasks.get(session) == tasks.as_ref()) {
             return;
         }
-        self.change(|state| {
-            if tasks.is_empty() {
-                state.tasks.remove(session);
-            } else {
-                state.tasks.insert(session.to_owned(), tasks);
-            }
+        self.change(|state| match tasks {
+            Some(tasks) => { state.tasks.insert(session.to_owned(), tasks); }
+            None => { state.tasks.remove(session); }
         });
+    }
+
+    /// A lead can stop only work still in progress, not a result awaiting delivery.
+    pub fn left_running(&self, session: &str) -> Option<Work> {
+        self.collect_work(false, |tasks| tasks.live.clone()).remove(session)
     }
 
     /// What still runs for each session besides its own turn: commands it left running and other
     /// tasks its agent keeps going. With `foreground` (what clients list), the commands its turn
     /// waits on too.
     pub fn work(&self, foreground: bool) -> BTreeMap<String, Work> {
+        self.collect_work(foreground, |tasks| {
+            let mut held = tasks.live.clone();
+            if !tasks.pending.is_empty() || !tasks.routed.is_empty() {
+                held.extend(tasks.pending.iter().chain(&tasks.routed).cloned());
+                held.sort_by(|a, b| a.since.cmp(&b.since).then_with(|| a.id.cmp(&b.id)));
+                held.dedup_by(|a, b| a.id == b.id);
+            }
+            held
+        })
+    }
+
+    fn collect_work(
+        &self,
+        foreground: bool,
+        helpers: impl Fn(&SessionTasks) -> Vec<Helper>,
+    ) -> BTreeMap<String, Work> {
         let mut all: BTreeMap<String, Work> = BTreeMap::new();
         for job in self.commands() {
             if job.running && (foreground || !job.foreground) {
@@ -510,10 +516,7 @@ impl Background {
                     .push(child.helper.clone());
             }
             for (session, tasks) in &state.tasks {
-                all.entry(session.clone())
-                    .or_default()
-                    .tasks
-                    .extend(tasks.iter().cloned());
+                all.entry(session.clone()).or_default().tasks = helpers(tasks);
             }
         });
         all.retain(|_, work| !work.is_empty());

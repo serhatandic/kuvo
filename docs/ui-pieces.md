@@ -70,7 +70,6 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 ## Scrolling
 
-- `Scrollbar`: the thumb along the edge of anything that scrolls (lists, the conversation, panels, dialogs, and code, output and diffs sideways); it reads the same `ScrollHandle`, `ListState` or `UniformListScrollHandle` the scroller tracks. `Scrollbar::on` wraps a scroller with one. `WithScrollbar` (`.with_scrollbar()`, `.with_sideways_scrollbar()`, and the `_of(handle)` forms for a scroller that already tracks a handle) gives any `overflow_*_scroll` div its scrollbar in place, as a `ScrollArea` that keeps its position. Every scroll area has one.
 - `ScrollFade`: a fade over an edge that's cut short.
 
 ## States

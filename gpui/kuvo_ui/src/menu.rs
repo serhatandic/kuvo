@@ -565,9 +565,9 @@ impl Render for Menu {
             .popover_inset(crate::popover::Inset::Menu, cx)
             // A long one (every time zone) scrolls inside itself, never off the window.
             .max_h(px(MOST_HEIGHT))
-            .relative()
-            .child(div().id("menu-rows").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).children(rows))
-            .child(crate::Scrollbar::vertical("menu-scrollbar", self.scroll.clone()))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .children(rows)
     }
 }
 

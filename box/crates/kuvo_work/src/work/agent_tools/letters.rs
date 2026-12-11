@@ -196,7 +196,7 @@ impl Work {
                     .map(|about| format!(": {about}"))
                     .unwrap_or_default();
                 let gets = if Some(agent.session.as_str()) == starter {
-                    " (your starter: your last message reaches them by itself, once for each of their requests, when your turn has ended and anything you left running is done; report that way, not with send_message)"
+                    " (your starter: your last message reaches them by itself, once for each of their requests, when your turn ends; report that way, not with send_message)"
                 } else {
                     ""
                 };

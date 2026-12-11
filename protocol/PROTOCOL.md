@@ -918,12 +918,8 @@ and another ask names its own news. Other computers receive the same Activity fa
   request of the starter's (its task, or its `send_message` to the session) is answered once: a
   `[Session finished]` with the request's last reply of 200 characters or more (a shorter last
   word after it is added; with none that long, its last), kept in `run/work/wakes.json` until
-  it's sent. A turn begun only by what it left running ending never stands in for a reply of the
-  request's own turns: what it says comes after the report, marked `(Later, after something it
-  had left running ended, it said:)`. A message of the starter's that waited for the session's
-  turn to end (not one written into that turn) is a request of its own, told with its own report;
-  where what the first left running still held it then, both are told together, the first's
-  report first, then `(After your next message:)` and what came since. A failure or a stop answers
+  it's sent. A message that waited for the session's turn to end is a separate request
+  with its own report. A failure or a stop answers
   it too. Kuvo begins no turn for what ended that Claude Code already handed its model: one that
   ended in a turn under way before Claude Code asked the model again (`status: requesting`). Turns the session begins by itself (what it left
   running ending, a timer), the user's own and other agents' messages never wake the starter; a `send_message` from the session to its starter isn't
@@ -943,15 +939,14 @@ and another ask names its own news. Other computers receive the same Activity fa
   session in Ask First always asks you**, whatever the bot's mode, on every computer.
 - **Limits you set** (`atOnce`, `perDay`, `depth`, `tokensPerDay`). Each start is noted before the
   check, so starts at the same moment count each other.
-- **Background work** is one fact, worked out on the box. `[Session finished]` waits while anything
-  the session left is still running, but services that only listen don't hold it. A one-off
-  wake-up the session scheduled for itself within the request, due within the background work
-  limit of it, holds it too (until it's sent and its turn has begun), and that wake-up's turn is
-  part of the request; repeating wake-ups and watches don't. The user's late answer (`[The user
-  answered]`) to what the session asked within a request whose finish was told re-opens it: its
-  finish is told once more. Nothing is told meanwhile: `list_sessions` shows it waiting on what it
-  left running (not on its own wake-up).
-  (`[Session still working]` came only from older boxes.)
+- **Background work.** The conversation follows its own turn through the owner's runtime
+  and execution events. A lead's count also includes sessions at work under it.
+  `[Session finished]` names any commands and helpers still running when the turn ends.
+  Their completion alone sends no further report. A one-off wake-up that the session
+  scheduled for itself within the request, due within the background work limit of it,
+  continues the request and holds its report until that turn ends. Repeating wake-ups
+  and watches do not. The user's late answer (`[The user answered]`) to what the session
+  asked within a request whose finish was told re-opens it and sends one more report.
   The process list and output read the same shell on its box. The box validates the session
   when resolving a shell by ID after it leaves the active list. Claude Code supplies a live SDK
   tail and a final output file. Codex reports liveness through its terminal list and output

@@ -6,6 +6,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub const CLAUDE_SKILL_PLUGIN: &str = "kuvo";
+
+/// Accept the plugin names used in current and earlier Claude Code conversations.
+pub fn strip_claude_skill_plugin(name: &str) -> Option<&str> {
+    let (plugin, skill) = name.split_once(':')?;
+    matches!(plugin, CLAUDE_SKILL_PLUGIN | "kuvo-code").then_some(skill)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillAbout {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,7 +69,7 @@ pub struct Usable {
     /// Its name (SKILL.md's, else its folder's).
     pub name: String,
     /// Its folder in what Kuvo delivers (`delivery_names`): Claude Code knows it as
-    /// `kuvo-code:<delivery>`.
+    /// `kuvo:<delivery>`.
     pub delivery: String,
 }
 

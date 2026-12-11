@@ -17,7 +17,6 @@
 //!   doesn't allow Kuvo Helper something yet, the first run's step for it. They land in their
 //!   sessions (the box counts a moved Mac as welcomed).
 
-use kuvo_ui::WithScrollbar as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -782,7 +781,7 @@ impl Launch {
                 .children(starting.clone().map(|_| spinner("launch-starting", IconSize::Nav, c.text_muted)))
                 .child(div().debug_selector(|| "launch-note".into()).child(starting.unwrap_or_else(|| "This takes a few minutes.".into()))),
         };
-        card.push(div().id("launch-body").min_h_0().flex().flex_col().overflow_y_scroll().child(self.steps(moving, cx)).with_scrollbar().into_any_element());
+        card.push(div().id("launch-body").min_h_0().flex().flex_col().overflow_y_scroll().child(self.steps(moving, cx)).into_any_element());
         card.push(foot.into_any_element());
         card_alone(card, cx)
     }
@@ -847,7 +846,7 @@ impl Launch {
         }
         let way_on = Button::new("launch-next", next).primary().shortcut("↵").size(ButtonSize::Medium).on_click(cx.listener(|this, _, window, cx| this.go_on(window, cx)));
         card_alone(
-            vec![head, div().id("launch-body").min_h_0().flex().flex_col().gap(space::S4).overflow_y_scroll().children(body).with_scrollbar().into_any_element(), div().flex().flex_none().items_center().pt(space::S1).child(div().flex_1()).child(way_on).into_any_element()],
+            vec![head, div().id("launch-body").min_h_0().flex().flex_col().gap(space::S4).overflow_y_scroll().children(body).into_any_element(), div().flex().flex_none().items_center().pt(space::S1).child(div().flex_1()).child(way_on).into_any_element()],
             cx,
         )
     }
@@ -867,7 +866,7 @@ impl Launch {
             .when(asks, |d| d.child(Button::new("launch-not-now", "Not Now").ghost().on_click(cx.listener(|this, _, window, cx| this.not_now(window, cx)))))
             .child(Button::new("launch-next", "Open Kuvo").primary().shortcut("↵").size(ButtonSize::Medium).disabled(asks).on_click(cx.listener(|this, _, window, cx| this.go_on(window, cx))))
             .into_any_element();
-        card_alone(vec![heading(&title, Some(&line), cx), div().id("launch-body").min_h_0().flex().flex_col().gap(space::S4).overflow_y_scroll().child(allow).with_scrollbar().into_any_element(), foot], cx)
+        card_alone(vec![heading(&title, Some(&line), cx), div().id("launch-body").min_h_0().flex().flex_col().gap(space::S4).overflow_y_scroll().child(allow).into_any_element(), foot], cx)
     }
 
     /// The window's quiet middle, as it waits for a box that's here: "Starting…", or why not.

@@ -97,22 +97,20 @@ impl Work {
         format!("{STOPPED_OPENING} {named} was stopped by the user. {rest}")
     }
 
-    /// A finished session's line: its report, whole (`turns::Request::report`), and what it still
-    /// serves.
+    /// A finished session's line: its report, whole (`turns::Request::report`), and what still runs.
     pub(super) fn finished_line(
         &self,
         session: &Value,
         reply: Option<String>,
-        serving: &[String],
+        running: &[String],
     ) -> String {
         let named = self.named_of(session);
         let reply = reply.unwrap_or_else(|| "(It ended without a reply.)".into());
-        // (A service it left up, a dev server, which its finish didn't wait on.)
-        let services = match serving {
+        let left = match running {
             [] => String::new(),
-            serving => format!("\n(Still serving: {}.)", serving.join(", ")),
+            running => format!("\n(Still running: {}. See Activity to stop it.)", running.join(", ")),
         };
-        format!("[Session finished] {named}{}:\n{reply}{services}", self.since_line(session))
+        format!("[Session finished] {named}{}:\n{reply}{left}", self.since_line(session))
     }
 
     /// How long ago a session started, as a line says it: ", after 14 min".

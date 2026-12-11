@@ -8,6 +8,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - The usage card for an agent with several plans keeps one height while it's open: each plan is one line, and clicking one shows its details underneath. The card no longer jumps or closes under the pointer.
 - The usage ring shows the limit that controls what’s left. When an agent has several accounts, its ring follows one with room or the one that comes back first. You can choose which account the ring shows with the pin at the end of its line in the usage card, and that choice follows you across computers.
+- Lists, conversations and wide content scroll again without bars along their edges.
+- Claude Code now lists Kuvo skills under the `kuvo` plugin name.
+- A conversation clears Working and Stop when its own turn ends, even if other sessions are busy. A lead gets the reply then, with a list of what’s still running. Claude Code’s watches on task output no longer count as separate commands.
 
 - On a Mac, stopping an agent reports its exit even when its subprocesses are shutting down at the same time.
 - Each usage ring on the rail is grey only when its own numbers are old: a current 5-hour keeps its colour beside an old week, and a ring greys when its numbers stop being current even while the computer is offline. Bringing Kuvo forward or waking the computer asks for fresh numbers.
@@ -20,8 +23,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Mac updates, short-lived commands and interrupted OpenCode service cleanup no longer wait on processes that have already exited just because macOS has kept their exit records.
 - Keyboard shortcuts such as ⌘⇧L work again right after you pick an option in a set of buttons, like Light or Dark in Appearance.
 - The app no longer grows to gigabytes after days of pictures: pictures you've scrolled past or conversations you've left give their memory back, and come back as soon as you look at them again.
-- Tables in a message keep their columns readable and scroll sideways when the chat is narrower. Every list, menu and page that scrolls now shows the same scrollbar, and a diff's sideways scrollbar sits under its code.
-- Lists, the conversation, panels, dialogs and code that runs past its edge show a scrollbar you can drag. A bot’s Delete Bot now sits under a Manage Bot heading.
+- Tables in a message keep their columns readable and scroll sideways when the chat is narrower.
+- A bot’s Delete Bot now sits under a Manage Bot heading.
 - Computers answer sooner after a restart or update, even with a large Work Queue. Its items and counts wait for the saved work to be read instead of showing an empty queue.
 - The computer’s command-line launcher no longer tries to restart the old engine. It points to Restart in Settings instead.
 - The computer’s command-line launcher no longer tries to restart the old engine. It points to Restart in Settings instead. If Kuvo cannot start its background keeper, the launcher reports the failure and keeps its startup log.

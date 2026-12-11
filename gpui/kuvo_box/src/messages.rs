@@ -938,12 +938,17 @@ impl Conversation {
                 self.running = true;
                 Applied::Changed
             }
+            "session.idle" if self.running => {
+                self.running = false;
+                Applied::ChangedAndReadAgain
+            }
             "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => {
                 self.running = false;
                 Applied::ChangedAndReadAgain
             }
+            // Transcript events can be replayed on top of a newer runtime read. Only the
+            // box's execution events and runtime reads say whether the turn runs.
             "session.step.started" => {
-                self.running = true;
                 if self.step(&step).is_none() && !step.is_empty() {
                     let created = data.get("started").and_then(Value::as_f64).unwrap_or(0.0);
                     self.messages.push(Message::Assistant(Step {
@@ -960,7 +965,6 @@ impl Conversation {
                 Applied::Changed
             }
             "session.text.started" | "session.reasoning.started" => {
-                self.running = true;
                 let text = kind == "session.text.started";
                 match self.step(&step) {
                     Some(found) => {
@@ -1300,6 +1304,30 @@ fn new_part(delta: &str, at: Option<usize>, text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_leads_idle_event_ends_its_turn_while_its_sessions_keep_streaming() {
+        let mut lead = Conversation::new("ses_lead", Where::Agents);
+        let event = |kind, session| serde_json::json!({"type":kind,"data":{"sessionID":session}});
+        lead.apply(&event("session.execution.started", "ses_lead"));
+        assert!(lead.running);
+        for child in ["ses_a", "ses_b", "ses_c", "ses_d"] {
+            lead.apply(&event("session.execution.started", child));
+        }
+        // The follow missed the execution result, but the box still says this turn is idle.
+        lead.apply(&event("session.idle", "ses_lead"));
+        lead.apply(&event("session.step.started", "ses_a"));
+        assert!(!lead.running);
+    }
+
+    #[test]
+    fn replaying_transcript_events_cannot_restart_an_ended_agent_turn() {
+        let mut chat = Conversation::new("ses_a", Where::Agents);
+        let during = ["session.step.started", "session.text.started", "session.reasoning.started"]
+            .map(|kind| serde_json::json!({"type":kind,"data":{"sessionID":"ses_a","assistantMessageID":"msg_reply"}}));
+        chat.catch_up(vec![], None, &during, Some(false));
+        assert!(!chat.running);
+    }
 
     #[test]
     fn an_authoritative_delivery_streams_the_transcript_row_once() {
