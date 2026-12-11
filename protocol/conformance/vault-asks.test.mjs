@@ -156,3 +156,96 @@ test("a request asked on one computer and answered from the app on another leave
   for (const proc of [studioProc, labProc]) assert.ok(!proc.log().includes(secret), "no log holds the value");
   await lab.agents.finishTurn(session.id);
 });
+
+test("a bot's overnight Vault request survives restart, can be answered, and wakes the bot", { timeout: 90000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const box = await computer("Studio");
+  const session = scout(box);
+  const first = box.start();
+  const ask = box.connect(await first.ready());
+  const item = await addKey(ask, "STAGING_TOKEN", "fixture-overnight");
+  const args = { need: "the overnight token", why: "Finish the pending task.", kind: "api-key" };
+  await asking(box, session, args);
+  const pending = ask("POST", VAULT + "/tools", { session: session.id, name: "vault_ask", arguments: args });
+  pending.catch(() => {});
+  const card = await until(async () => (await ask("GET", VAULT + "/asks", undefined, header)).json?.asks?.[0], "The request never arrived.");
+  // The turn and its HTTP waiter can go away without withdrawing the request.
+  await box.agents.finishTurn(session.id);
+  await first.stop();
+  const record = await box.start().ready();
+  const resumed = box.connect(record);
+  const restored = (await resumed("GET", VAULT + "/asks", undefined, header)).json.asks;
+  assert.equal(restored[0].id, card.id);
+  assert.equal(restored[0].at, card.at);
+  await until(async () => rowFor(await bell(record), card.id)?.row, "The restored request wasn't in the bell.");
+  const answer = await resumed("POST", `kuvo/sessions/${session.id}/asks/${card.id}`, { answer: "once", item: item.id }, header);
+  assert.equal(answer.status, 200, answer.text);
+  await until(() => box.agents.prompts().some(prompt => prompt.includes(card.id) && prompt.includes("STAGING_TOKEN")), "The answer never reached the bot.", 30000);
+  assert.ok(!box.agents.prompts().some(prompt => prompt.includes("fixture-overnight")));
+  await until(async () => !rowFor(await bell(record), card.id), "Answered request stayed in the bell.");
+});
+
+test("a bot can withdraw its own open Vault request", { timeout: 60000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const box = await computer("Studio");
+  const session = scout(box);
+  const record = await box.start().ready();
+  const ask = box.connect(record);
+  const args = { need: "a token", why: "A task that may be cancelled." };
+  await asking(box, session, args);
+  const pending = ask("POST", VAULT + "/tools", { session: session.id, name: "vault_ask", arguments: args });
+  pending.catch(() => {});
+  const card = await until(async () => (await ask("GET", VAULT + "/asks", undefined, header)).json?.asks?.[0], "The request never arrived.");
+  await box.agents.finishTurn(session.id);
+  const withdraw = { id: card.id };
+  await box.agents.holdTurn(session.id, { name: "vault_withdraw", args: withdraw });
+  const answer = await ask("POST", VAULT + "/tools", { session: session.id, name: "vault_withdraw", arguments: withdraw });
+  assert.equal(answer.json.isError, false, answer.text);
+  assert.match(answer.json.text, /withdrawn/);
+  assert.deepEqual((await ask("GET", VAULT + "/asks", undefined, header)).json.asks, []);
+  await until(async () => !rowFor(await bell(record), card.id), "Withdrawn request stayed in the bell.");
+  await box.agents.finishTurn(session.id);
+});
+
+test("a late Vault command permission lets the bot repeat just that invocation once", { timeout: 120000, skip: process.platform === "win32" }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const box = await computer("Studio");
+  const session = scout(box);
+  const first = box.start();
+  const ask = box.connect(await first.ready());
+  const secret = "fixture-command-" + randomBytes(12).toString("base64url");
+  const added = await ask("POST", VAULT + "/items", { kind: "key", name: "COMMAND_KEY", values: { value: secret }, who: [] }, header);
+  assert.equal(added.status, 200, added.text);
+  const args = { command: 'printf "%s" "$KEY"', variables: { KEY: "COMMAND_KEY" }, why: "Verify the staged configuration." };
+  await box.agents.holdTurn(session.id, { name: "vault_run", args });
+  const pending = ask("POST", VAULT + "/tools", { session: session.id, name: "vault_run", arguments: args });
+  pending.catch(() => {});
+  const card = await until(async () => (await ask("GET", VAULT + "/asks", undefined, header)).json?.asks?.[0], "The command permission didn't arrive.");
+  assert.equal(card.kind, "use");
+  await box.agents.finishTurn(session.id);
+  await first.stop();
+  const record = await box.start().ready();
+  const resumed = box.connect(record);
+  const restored = (await resumed("GET", VAULT + "/asks", undefined, header)).json.asks[0];
+  assert.equal(restored.id, card.id);
+  assert.equal(restored.detached, true);
+  const response = await resumed("POST", `kuvo/sessions/${session.id}/asks/${card.id}`, { answer: "once" }, header);
+  assert.equal(response.status, 200, response.text);
+  await until(() => box.agents.prompts().some(prompt => prompt.includes(card.id) && prompt.includes("Repeat the identical invocation")), "The approval didn't reach the bot.", 30000);
+  const run = async args => {
+    await box.agents.holdTurn(session.id, { name: "vault_run", args });
+    return resumed("POST", VAULT + "/tools", { session: session.id, name: "vault_run", arguments: args });
+  };
+  const ran = await run(args);
+  assert.equal(ran.json.isError, false, ran.text);
+  assert.ok(ran.json.text.includes("[vault: COMMAND_KEY]") && !ran.json.text.includes(secret));
+  assert.deepEqual((await resumed("GET", VAULT + "/asks", undefined, header)).json.asks, []);
+  await box.agents.finishTurn(session.id);
+  const again = run(args);
+  again.catch(() => {});
+  const next = await until(async () => (await resumed("GET", VAULT + "/asks", undefined, header)).json?.asks?.[0], "The consumed one-use permission was reused.");
+  assert.notEqual(next.id, card.id);
+  assert.equal((await resumed("POST", VAULT + "/asks/" + next.id, { answer: "no" }, header)).status, 200);
+  assert.match((await again).json.text, /didn't let you use/);
+  await box.agents.finishTurn(session.id);
+});

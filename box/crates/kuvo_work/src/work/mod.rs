@@ -178,6 +178,12 @@ impl Work {
                     location: Value::Null,
                 };
                 work.unanswering.follow(&heard, engine.as_ref()).await;
+                if matches!(heard.kind.as_str(), "permission.replied" | "form.replied" | "form.cancelled")
+                    && let (Some(session), Some(id)) = (heard.data["sessionID"].as_str(),
+                        heard.data["requestID"].as_str().or(heard.data["id"].as_str()))
+                {
+                    work.notices.retire_request(session, id);
+                }
                 work.news(&heard.kind, heard.data, Value::Null);
             }
         })
@@ -193,12 +199,19 @@ impl Work {
     ) -> tokio::task::JoinHandle<()> {
         let work = self.clone();
         tokio::spawn(async move {
-            let mut told = std::collections::BTreeSet::new();
+            let mut told = std::collections::BTreeMap::<String, String>::new();
             loop {
                 let open: Vec<_> = waiting.borrow_and_update().iter().cloned().collect();
-                told.retain(|id: &String| open.iter().any(|ask| &ask.id == id));
+                told.retain(|id, session| {
+                    if open.iter().any(|ask| &ask.id == id) {
+                        true
+                    } else {
+                        work.notices.retire_request(session, id);
+                        false
+                    }
+                });
                 for ask in open {
-                    if !told.insert(ask.id.clone()) {
+                    if told.contains_key(&ask.id) {
                         continue;
                     }
                     let engine = work.list.engine().work_engine();
@@ -208,11 +221,17 @@ impl Work {
                         names: &work.names,
                     };
                     if let Some(notice) = news.vault_notice(&ask).await {
-                        work.notices.tell(notice);
+                        if matches!(work.notices.keep_at(notice, false, ask.at.min(i64::MAX as u64) as i64, |_| None), Some(Ok(_))) {
+                            told.insert(ask.id.clone(), ask.session.clone());
+                        }
                     }
                 }
-                if waiting.changed().await.is_err() {
-                    return;
+                // At startup the restored request may precede the agent's session
+                // directory. Retry only publication, not the ask or its time.
+                tokio::select! {
+                    changed = waiting.changed() => if changed.is_err() { return; },
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(2)),
+                        if waiting.borrow().iter().any(|ask| !told.contains_key(&ask.id)) => {},
                 }
             }
         })

@@ -159,7 +159,9 @@ impl BrowserAsks {
         tokio::select! {
             reply=answer=>reply.unwrap_or_else(|_|json!({"type":"lost"})),
             ()=cancel.cancelled()=>json!({"type":"cancelled"}),
-            ()=tokio::time::sleep(Duration::from_secs(900))=>json!({"type":"timedOut"}),
+            // A code is tied to a live challenge; sign-in and manual approval
+            // remain available for the lifetime of their originating page.
+            ()=tokio::time::sleep(Duration::from_secs(900)), if params["kind"] == "code" =>json!({"type":"timedOut"}),
         }
     }
 }
@@ -221,6 +223,29 @@ impl Drop for Guard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_live_code_challenge_times_out() {
+        let home = tempfile::tempdir().unwrap();
+        let asks = BrowserAsks::new(home.path().join("run"), broadcast::channel(8).0);
+        let mut changes = asks.changes();
+        let sign_in = tokio::spawn({
+            let asks = asks.clone();
+            async move { asks.ask(json!({"kind":"signIn","host":"fixture.test"}), &CancellationToken::new()).await }
+        });
+        changes.changed().await.unwrap();
+        let id = asks.pending()[0]["id"].as_str().unwrap().to_owned();
+        let code = tokio::spawn({
+            let asks = asks.clone();
+            async move { asks.ask(json!({"kind":"code","host":"fixture.test"}), &CancellationToken::new()).await }
+        });
+        changes.changed().await.unwrap();
+        tokio::time::advance(Duration::from_secs(901)).await;
+        assert_eq!(code.await.unwrap()["type"], "timedOut");
+        assert_eq!(asks.pending().len(), 1);
+        assert!(asks.answer(&id, json!({"type":"declined"})));
+        assert_eq!(sign_in.await.unwrap()["type"], "declined");
+    }
 
     #[tokio::test]
     async fn a_claimed_answer_cannot_be_taken_twice_or_delivered_after_the_page_closes() {

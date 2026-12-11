@@ -100,6 +100,9 @@ fn listed(ask: &Map<String, Value>, machine: Option<&str>, asker: Option<&str>) 
     if let Some(session) = ask.get("session").filter(|session| session.is_string()) {
         listed["session"] = session.clone();
     }
+    if let Some(group) = ask.get("group").filter(|group| group.is_string()) {
+        listed["group"] = group.clone();
+    }
     if let Some(asker) = asker.filter(|asker| !asker.is_empty()) {
         listed["asker"] = json!(asker);
     }
@@ -485,10 +488,10 @@ mod tests {
             json!({ "id": "a1", "kind": "signIn", "host": "example.com", "machine": "Lab", "session": "ses_x",
                     "asker": "Trips", "username": false, "password": true, "saved": [], "offersToSave": false })
         );
-        let code = ask(json!({ "id": "a2", "kind": "code", "passkey": true }));
+        let code = ask(json!({ "id": "a2", "kind": "code", "passkey": true, "group": "grp_team" }));
         assert_eq!(
             listed(&code, None, None),
-            json!({ "id": "a2", "kind": "code", "host": "", "prompt": "", "passkey": true })
+            json!({ "id": "a2", "kind": "code", "host": "", "prompt": "", "passkey": true, "group": "grp_team" })
         );
     }
 

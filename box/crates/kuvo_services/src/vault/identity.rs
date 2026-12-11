@@ -124,6 +124,10 @@ impl Reader {
         let _ = self.engine.set(engine);
     }
 
+    pub async fn turn_group(&self, session: &str) -> Option<kuvo_engine::group_turn::TurnGroup> {
+        self.engine.get()?.turn_group(session).await
+    }
+
     pub async fn native_running(&self, id: &str) -> bool {
         let Some(engine) = self.engine.get() else {
             return false;
@@ -503,6 +507,41 @@ fn json_equal(a: &Value, b: &Value) -> bool {
 
 impl super::Resident {
     pub fn attach_engine(&self, engine: kuvo_engine::Engine) {
-        self.broker.reader.attach_engine(engine);
+        self.broker.reader.attach_engine(engine.clone());
+        let resident = self.me.clone();
+        let mut changes = self.broker.asks.events();
+        // No task holds the resident alive between rounds. A late answer survives
+        // another restart as an informational message, until the engine accepts it.
+        tokio::spawn(async move {
+            loop {
+                let Some(here) = resident.upgrade() else { return; };
+                changes.borrow_and_update();
+                here.deliver_vault_answers(&engine).await;
+                let pending = !here.broker.asks.deliveries().is_empty();
+                drop(here);
+                tokio::select! {
+                    changed = changes.changed() => if changed.is_err() { return; },
+                    _ = tokio::time::sleep(Duration::from_secs(2)), if pending => {},
+                }
+            }
+        });
+    }
+
+    async fn deliver_vault_answers(&self, engine: &kuvo_engine::Engine) {
+        let book = &self.broker.asks;
+        let Some(wake) = engine.agents_wake_engine() else { return; };
+        for (ask, text) in book.deliveries() {
+            let Some(session) = ask.session.as_deref() else { continue; };
+            if wake.tell(session, kuvo_engine::BoxMessage {
+                id: format!("msg_vault{}", ask.id.trim_start_matches("q_")),
+                text: text.clone(),
+                metadata: ask.group.as_ref().map(|group| serde_json::json!({"kuvo":{"groupCard":group}})),
+                from: "Vault",
+                words: &text,
+                steer: false,
+            }).await.is_ok() {
+                let _ = book.remove(&ask.id, None);
+            }
+        }
     }
 }

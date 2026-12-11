@@ -156,7 +156,8 @@
       "description": "What a version changed since the one before (or `from=<m>`): words, lines, or a pair to show side by side."
     },
     "GET kuvo/asks": {
-      "area": "asks"
+      "area": "asks",
+      "description": "Live browser requests. The original group is named where a group turn asked; answer only the live page, not the conversation."
     },
     "GET kuvo/asks/events": {
       "area": "asks"
@@ -1705,18 +1706,18 @@
     },
     "GET kuvo/vault/asks": {
       "area": "vault",
-      "description": "What agents wait on you for: to use an item they may only use by asking, or one they need."
+      "description": "What agents wait on you for: to use an item they may only use by asking, or one they need. A bot’s request stays here until answered or withdrawn; detached means its originating tool is no longer waiting."
     },
     "GET kuvo/vault/asks/events": {
       "area": "vault"
     },
     "POST kuvo/vault/asks/:id": {
       "area": "vault",
-      "description": "Answers one (`{answer: once | always | no, item?}`); unanswered after 15 minutes counts as no."
+      "description": "Answers one (`{answer: once | always | no, item?}`); A bot’s unanswered request survives the calling turn and computer restart. A later answer goes to its conversation; a command is not replayed automatically."
     },
     "GET kuvo/vault/tools": {
       "area": "vault",
-      "description": "The agents' vault tools (`vault_items`, `vault_ask`, `vault_run`), for a tool server to list."
+      "description": "The agents' vault tools (`vault_items`, `vault_ask`, `vault_withdraw`, `vault_run`), for a tool server to list."
     },
     "POST kuvo/vault/tools": {
       "area": "vault",

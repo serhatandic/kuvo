@@ -172,6 +172,17 @@ impl Resident {
             "vault_items" => self.list_tool(&caller).await,
             "vault_ask" => self.ask_for_item(&caller, &args, cancel).await,
             "vault_run" => self.run_tool(&caller, &args, cancel).await,
+            "vault_withdraw" => {
+                let Some(id) = text(&args, "id") else { return Ok(Answer::failure("Name the request to withdraw.")); };
+                let owns = self.broker.asks.list().iter().any(|ask| ask.id == id
+                    && ask.session.as_deref() == Some(&caller.root)
+                    && ask.bot.as_deref() == caller.bot.as_ref().map(|bot| bot.id.as_str()));
+                if owns && self.broker.asks.cancel_for(&caller.root, id) {
+                    Ok(Answer::spoken("Request withdrawn."))
+                } else {
+                    Ok(Answer::failure("That request isn't waiting in your conversation."))
+                }
+            },
             _ => Ok(Answer::failure(format!(
                 "There's no vault tool “{}”.",
                 one_line(name, 40)
@@ -180,6 +191,22 @@ impl Resident {
     }
 
     async fn list_tool(&self, caller: &Identity) -> Result<Answer> {
+        let caller = caller.clone();
+        let pending = self.broker.asks.list().into_iter().filter(|ask| ask.session.as_deref() == Some(&caller.root)
+            && ask.bot.as_deref() == caller.bot.as_ref().map(|bot| bot.id.as_str()))
+            .map(|ask| format!("{}: {}", ask.id, super::session_asks::title(&ask))).collect::<Vec<_>>();
+        let mut answer = match self.list_available(&caller).await {
+            Ok(answer) => answer,
+            Err(error) if !pending.is_empty() => Answer::failure(error.message),
+            Err(error) => return Err(error),
+        };
+        if !pending.is_empty() {
+            answer.text += &format!("\nYour open requests (use vault_withdraw to take one back):\n{}", pending.join("\n"));
+        }
+        Ok(answer)
+    }
+
+    async fn list_available(&self, caller: &Identity) -> Result<Answer> {
         let caller = caller.clone();
         self.on_lane(move |resident| {
             // (Items another computer keeps are in the setup's list, not this vault.)
@@ -255,17 +282,26 @@ impl Resident {
         };
         let asker = caller.clone();
         self.block(move |local| local.note_agent(Action::Asked, None, &asker, &place, None, None)).await?;
-        let mut question = self.broker.question(AskKind::Item, caller);
+        let mut question = self.broker.question(AskKind::Item, caller).await;
         question.need = Some(need.into());
         question.want_kind = text(args, "kind").filter(|kind| ASKED_KINDS.contains(kind)).map(str::to_owned);
         question.want_name = text(args, "name").map(|name| one_line(name, 120).trim().to_owned()).filter(|name| !name.is_empty());
         question.why = Some(why.into());
         question.site = site;
         let given = self.broker.wait(question, cancel).await?;
+        let (answer, once) = self.give_item(caller, given).await?;
+        if let Some(item) = once { self.broker.allow_once(caller, &item); }
+        Ok(answer)
+    }
+
+    pub(super) async fn give_item(
+        self: &Arc<Self>, caller: &Identity, mut given: super::asks::Answer,
+    ) -> Result<(Answer, Option<String>)> {
         let chosen = given.item.clone();
         let item = self.block(move |local| chosen.as_deref().map(|id| local.vault.item(id)).transpose().map(Option::flatten)).await?;
         let Some(item) = item.filter(|item| given.decision != Decision::No && item.for_agents()) else {
-            return Ok(Answer::spoken("The user didn't give you anything for this. Go on without it, or say what's missing in your report."));
+            given.acknowledge()?;
+            return Ok((Answer::spoken("The user didn't give you anything for this. Go on without it, or say what's missing in your report."), None));
         };
         let who = (given.decision == Decision::Always).then(|| caller.always_for(&self.broker.account)).flatten();
         let once = who.is_none();
@@ -278,9 +314,9 @@ impl Resident {
             let (allowed, asker, by) = (item.clone(), caller.clone(), given.by.clone());
             self.block(move |local| local.note_agent(Action::Allowed, Some(&allowed), &asker,
                 &Where::default(), Some("once"), by.as_deref())).await?;
-            self.broker.allow_once(caller, &item.id);
         }
-        Ok(Answer::spoken(gave_item(&item, once)))
+        given.acknowledge()?;
+        Ok((Answer::spoken(gave_item(&item, once)), once.then(|| item.id.clone())))
     }
 }
 
@@ -366,7 +402,7 @@ fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "vault_ask", "title": "Ask for a vault item",
-            "description": "Ask the user for something vault_items doesn't list: a sign-in, an SSH key, an API key, a file or a note. They pick one or say no; you get its name.",
+            "description": "Ask the user for something vault_items doesn't list: a sign-in, an SSH key, an API key, a file or a note. They pick one or say no; you get its name. If the turn stops waiting, the request stays open and you get the answer in a later turn. Withdraw it with vault_withdraw if you no longer need it.",
             "inputSchema": { "type": "object", "properties": {
               "need": { "type": "string", "description": "What you need, in a few words, like “a sign-in for play.google.com” or “an OpenAI API key”." },
               "why": { "type": "string", "description": "Why you need it, in one sentence the user reads." },
@@ -374,6 +410,13 @@ fn definitions() -> Vec<Value> {
               "kind": { "type": "string", "enum": ASKED_KINDS, "description": "What kind of item it is, if you know: an API key, a website sign-in, an SSH key, a file or a note." },
               "name": { "type": "string", "description": "The name to save it under, if you know one, like OPENAI_API_KEY." }
             }, "required": ["need", "why"], "additionalProperties": false }
+        }),
+        json!({
+            "name": "vault_withdraw", "title": "Withdraw a vault request",
+            "description": "Take back a still-open vault request from your conversation, if you no longer need it. The request id is in the waiting result.",
+            "inputSchema": { "type": "object", "properties": {
+                "id": { "type": "string", "description": "The request id." }
+            }, "required": ["id"], "additionalProperties": false }
         }),
         json!({
             "name": "vault_run", "title": "Run with vault items",

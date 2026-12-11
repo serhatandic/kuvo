@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Using a found OpenCode key now answers if OpenCode is missing or slow to start, instead of leaving the request waiting.
+- A bot’s Vault request stays open when its turn stops waiting or its computer restarts. It can be answered later or withdrawn by the bot; a waiting request no longer drops out of the bell after ten minutes.
 
 - Kuvo can hold new turns at a share of a plan’s 5-hour or weekly limit, with defaults, account caps and conversation overrides. Waiting messages go on after the reset.
 - Pressing Stop just as an agent finishes no longer says it couldn’t stop. What waits stays paused as usual.

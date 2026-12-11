@@ -271,7 +271,6 @@ pub async fn run(
         &identity.home,
         vault_machine,
     );
-    vault.attach_engine(engine.clone());
     vault.attach_computers(peers.reader());
     if let Some(relay) = peers.relay_handle() {
         vault.start_fleet(setup.handle(), peers.reader(), relay);
@@ -286,8 +285,11 @@ pub async fn run(
             owners.clone(),
         )))
         .with_model_stars(Arc::new(super::model_stars::SetupStars(setup.handle())))
-        .with_peer_waiting(waiting_source)
-        .with_external_asks(Arc::new(super::vault_asks::VaultAsks::new(vault.clone(), reset_asks.clone())));
+        .with_peer_waiting(waiting_source);
+    // The answer's wake-up must use the ownership fence as other box messages do.
+    // Attach before the external ask holder to avoid a resident/engine cycle.
+    vault.attach_engine(engine.clone());
+    let engine = engine.with_external_asks(Arc::new(super::vault_asks::VaultAsks::new(vault.clone(), reset_asks.clone())));
     // (OpenCode's models and sign-ins read on its one server, the agent's.)
     let engine = match opencode.clone() {
         Some(server) => engine.with_opencode_server(Arc::new(agents::OpenCodePort(server))),

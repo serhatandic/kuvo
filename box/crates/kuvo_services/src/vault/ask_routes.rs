@@ -73,18 +73,20 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
             let id = call
                 .param("id")
                 .and_then(|id| percent_encoding::percent_decode_str(id).decode_utf8().ok());
-            if !id.is_some_and(|id| {
-                resident.broker.asks.answer(
-                    &id,
-                    Answer {
-                        decision,
-                        item,
-                        by: Some(by),
-                    },
-                )
-            }) {
-                return Err(Refusal::json(StatusCode::NOT_FOUND, json!({})));
+            let id = id.ok_or_else(|| Refusal::json(StatusCode::NOT_FOUND, json!({})))?;
+            let ask = resident.broker.asks.list().into_iter().find(|ask| ask.id == &*id)
+                .ok_or_else(|| Refusal::json(StatusCode::NOT_FOUND, json!({})))?;
+            if decision == Decision::Always && (!ask.always || ask.group.is_some()) {
+                return Err(Error::refused(400, "This ask can be given once.").into());
             }
+            if decision != Decision::No && matches!(ask.kind, super::asks::AskKind::Item) && item.is_none() {
+                return Err(Error::refused(400, "Say which item to give it.").into());
+            }
+            if item.is_some() && (decision == Decision::No || matches!(ask.kind, super::asks::AskKind::Use)) {
+                return Err(Error::refused(400, "This answer doesn't choose an item.").into());
+            }
+            let reply = resident.broker.asks.reply(&id, None, Answer { decision, item, by: Some(by), ..Answer::default() })?;
+            resident.finish_reply(reply).await?;
             typed::<_, 200>(json!({}))
         }
     });

@@ -458,7 +458,7 @@ test("a closed gate still fills a pre-approved sign-in once for its running brow
   box.engine.sessions.push(session);
   const grant = { item: item.id, who: { everyone: true }, how: "own" };
   assert.equal((await ask("POST", vault + "/grants", grant, header)).status, 200);
-  assert.deepEqual((await ask("GET", vault + "/tools")).json.tools.map(tool=>tool.name), ["vault_items","vault_ask","vault_run"]);
+  assert.deepEqual((await ask("GET", vault + "/tools")).json.tools.map(tool=>tool.name), ["vault_items","vault_ask","vault_withdraw","vault_run"]);
   assert.equal((await ask("POST", vault + "/fill", { session: session.id, purpose: "field", item: item.id })).status, 403);
   const input = { session: session.id, origin: "https://example.test", purpose: "sign-in" };
   calling(box, session, "browser_sign_in", {}, "call_fill");
@@ -876,7 +876,7 @@ test("a default bot grant can be limited to named bots and a narrower Ask wins",
   const {ask,item}=await create(box,value());
   const grants=()=>ask("GET",vault+"/grants",undefined,header);
   assert.ok((await grants()).json.grants.some(g=>g.item===item.id && g.who.bots===true && g.how==="own"));
-  assert.deepEqual((await ask("GET",vault+"/tools")).json.tools.map(tool=>tool.name),["vault_items","vault_ask","vault_run"]);
+  assert.deepEqual((await ask("GET",vault+"/tools")).json.tools.map(tool=>tool.name),["vault_items","vault_ask","vault_withdraw","vault_run"]);
   const fill=(id,callID)=>{
     calling(box,box.engine.sessions.find(row=>row.id===id),"browser_sign_in",{item:item.id},callID);
     return ask("POST",vault+"/fill",{session:id,origin:"https://example.test",purpose:"sign-in",item:item.id},header);
@@ -932,7 +932,7 @@ test("a bot runs a command with an API key, a file and a note, asks for the one 
   const creds = (await add({ kind: "file", name: "Service account", fileName: "service.json", values: { file: file.toString("base64") } })).json.item;
   const notes = (await add({ kind: "note", name: "Deploy notes", values: { text: note }, who: [] })).json.item;
   assert.equal(creds.fileSize, file.length);
-  assert.deepEqual((await ask("GET", vault + "/tools")).json.tools.map(tool => tool.name), ["vault_items", "vault_ask", "vault_run"]);
+  assert.deepEqual((await ask("GET", vault + "/tools")).json.tools.map(tool => tool.name), ["vault_items", "vault_ask", "vault_withdraw", "vault_run"]);
   const post = (name, args) => ask("POST", vault + "/tools", { session: session.id, name, arguments: args });
 
   calling(box, session, "vault_items", {}, "call_items");

@@ -113,7 +113,7 @@ impl Broker {
             home: home.to_owned(),
             machine,
             reader: Reader::new(home, bots),
-            asks: Arc::new(Book::default()),
+            asks: Arc::new(Book::new(home)),
             once: Mutex::default(),
             filled: Mutex::default(),
         }
@@ -153,7 +153,9 @@ impl Broker {
         valid
     }
 
-    pub fn question(&self, kind: AskKind, caller: &Identity) -> Question {
+    pub async fn question(&self, kind: AskKind, caller: &Identity) -> Question {
+        let turn_group = self.reader.turn_group(&caller.root).await;
+        let group = caller.group.clone().or_else(|| turn_group.as_ref().map(|group| group.id.clone()));
         Question {
             kind,
             session: (!caller.root.is_empty()).then(|| caller.root.clone()),
@@ -162,8 +164,9 @@ impl Broker {
             bot: caller.bot.as_ref().map(|bot| bot.id.clone()),
             bot_name: caller.bot.as_ref().map(|bot| bot.name.clone()),
             machine: self.machine.clone(),
-            group: caller.group.clone(),
-            always: caller.always_for(&self.account).is_some(),
+            group_name: turn_group.and_then(|group| group.name),
+            always: group.is_none() && caller.always_for(&self.account).is_some(),
+            group,
             ..Question::default()
         }
     }
@@ -198,11 +201,14 @@ impl Resident {
             Weighed::Allowed(allowed) => Ok(Ok(allowed)),
             Weighed::Refused(why) => Ok(Err(UseDenied::Refused(why))),
             Weighed::Ask => {
-                let mut question = self.broker.question(AskKind::Use, caller);
+                let mut question = self.broker.question(AskKind::Use, caller).await;
                 question.item = Some(item.id.clone());
                 question.item_name = Some(item.name.clone());
                 question.site = place.site.clone();
                 question.why = place.why.clone();
+                question.context = Some(super::asks::context(&serde_json::json!([
+                    item.id, item.changed, item.revision, caller.folder, place.program, place.site
+                ])));
                 let answer = self.broker.wait(question, cancel).await?;
                 Ok(self.settle(std::slice::from_ref(item), caller, place, answer).await?.map(|allowed| allowed[0]))
             }
@@ -276,12 +282,13 @@ impl Resident {
         items: &[Item],
         caller: &Identity,
         place: &Where,
-        answer: Answer,
+        mut answer: Answer,
     ) -> Result<std::result::Result<Vec<Allowed>, UseDenied>> {
         if answer.decision == Decision::No {
             let (declined, caller, place, by) = (items.to_vec(), caller.clone(), place.clone(), answer.by.clone());
             self.block(move |local| declined.iter().try_for_each(|item| local.note_agent(Action::Declined, Some(item), &caller, &place, None, by.as_deref()))).await?;
             let names = items.iter().map(|item| format!("“{}”", item.name)).collect::<Vec<_>>().join(" and ");
+            answer.acknowledge()?;
             return Ok(Err(UseDenied::Refused(if names.is_empty() {
                 "The user didn't let it run.".into()
             } else {
@@ -312,6 +319,7 @@ impl Resident {
                 Allowed::Once
             });
         }
+        answer.acknowledge()?;
         Ok(Ok(allowed))
     }
 

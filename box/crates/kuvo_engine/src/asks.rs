@@ -777,6 +777,8 @@ async fn found_on(
     // (Asked in a turn a group chat began: that group's, shown and answered there too.)
     if !found.is_empty() && let Some(group) = engine.turn_group(session).await {
         for ask in &mut found {
+            // The Vault keeps which turn asked, even when that turn's long gone.
+            if matches!(ask.answer, Answer::External(ExternalAskKind::Vault)) { continue; }
             ask.card["group"] = json!(group.id);
         }
     }
