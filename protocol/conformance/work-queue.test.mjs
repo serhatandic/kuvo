@@ -88,6 +88,20 @@ async function connectQueue(computer, resident) {
   return ask;
 }
 
+// Revision-aware writes can be saved as pending while the main takes up the
+// queue. These scenarios expect its immediate decision, so first read the
+// owner's revision view. The queue being open for lists is not enough.
+async function revisionQueueReady(ask, ref, app) {
+  const route = "kuvo/data/edits?" + new URLSearchParams(ref);
+  await until(async () => {
+    const answer = await ask("GET", route, undefined, app);
+    if (answer.status === 409 && answer.json?.message === "This computer could not confirm the current record.") return false;
+    assert.equal(answer.status, 200, answer.text);
+    assert.equal(answer.json.stale, false);
+    return true;
+  }, "The main did not confirm the revision's owner.", 20000);
+}
+
 async function withQueue(run) {
   const root = scratch();
   const home = path.join(root, "box");
@@ -1746,6 +1760,7 @@ test("ordinary revision-aware queue routes and the outbox replay the same decisi
   const app = { "x-kuvo-from": "app" };
   const id = "wqi_BBBBBBBBBBBBBBBBBBBB";
   const ref = { kind: "queueItems", id, queue: "usr_you" };
+  await revisionQueueReady(ask, ref, app);
   const address = "kuvo/work-queue/items/" + id;
   const submit = edit => ask("POST", "kuvo/data/edits", { ref, ...edit }, app);
   const create = { operation: "first-offline-replay", baseRevision: null, create: true, fields: { title: "Original" } };
@@ -4736,13 +4751,15 @@ test("revision-aware queue edits merge large passages and require a fresh choice
   if (setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "No numbering lease.");
   const app = { "x-kuvo-from": "app" };
   const id = "wqi_" + "A".repeat(20), ref = { kind: "queueItems", id, queue: "usr_you", computer: setup.json.you.key };
+  await revisionQueueReady(ask, ref, app);
   const route = "kuvo/work-queue/items/" + id;
   const submit = async edit => {
     const response = await ask("POST", "kuvo/data/edits", { ref, ...edit }, app);
     if (response.status === 202) {
       return until(async () => {
-        const kept = await ask("GET", "kuvo/data/edits/" + edit.operation, undefined, app);
-        return kept.json?.receipt && kept.json.receipt.status !== "pending" && kept.json.receipt;
+        const kept = await ask("GET", "kuvo/data/edits/" + response.json.operation, undefined, app);
+        assert.equal(kept.status, 200, kept.text);
+        return kept.json.receipt.status !== "pending" && kept.json.receipt;
       }, "The revision decision did not settle.", 20000);
     }
     assert.ok([200, 409].includes(response.status), response.text);
@@ -5433,9 +5450,10 @@ test("a retired work revision refuses a late draft, and the saved creation still
   const setup=await ask("GET","kuvo/setup");
   const app={"x-kuvo-from":"app"}, id="wqi_"+"A".repeat(20);
   const ref={kind:"queueItems",id,queue:"usr_you",computer:setup.json.you.key};
+  await revisionQueueReady(ask, ref, app);
   const submit=async edit=>{
     const response=await ask("POST","kuvo/data/edits",{ref,...edit},app);
-    if(response.status===202)return until(async()=>{const result=await ask("GET","kuvo/data/edits/"+edit.operation,undefined,app);return result.json?.receipt && result.json.receipt.status!=="pending" && result.json.receipt;},"The edit was not decided.",20000);
+    if(response.status===202)return until(async()=>{const result=await ask("GET","kuvo/data/edits/"+response.json.operation,undefined,app);assert.equal(result.status,200,result.text);return result.json.receipt.status!=="pending" && result.json.receipt;},"The edit was not decided.",20000);
     assert.ok([200,409].includes(response.status),response.text);
     return response.json;
   };
@@ -5606,12 +5624,13 @@ test("saved oversized passage hunks refine after an upgrade, including insertion
   const file=path.join(studio.home,"run","work-queue","queues","usr_you.json"), route="kuvo/work-queue/items/";
   const submit=async(id,edit)=>{
     const response=await ask("POST","kuvo/data/edits",{ref:{kind:"queueItems",id,queue:"usr_you",computer:setup.json.you.key},...edit},app);
-    if(response.status===202)return until(async()=>{const next=await ask("GET","kuvo/data/edits/"+edit.operation,undefined,app);return next.json?.receipt && next.json.receipt.status!=="pending" && next.json.receipt;},"The edit did not settle.",20000);
+    if(response.status===202)return until(async()=>{const next=await ask("GET","kuvo/data/edits/"+response.json.operation,undefined,app);assert.equal(next.status,200,next.text);return next.json.receipt.status!=="pending" && next.json.receipt;},"The edit did not settle.",20000);
     assert.ok([200,409].includes(response.status),response.text);return response.json;
   };
   const words=Array.from({length:601},(_,i)=>String(i)), base=words.join(" ");
   for(const variant of ["ends","insertions"]){
     const id="wqi_"+(variant==="ends"?"A":"B").repeat(20);
+    await revisionQueueReady(ask, {kind:"queueItems",id,queue:"usr_you",computer:setup.json.you.key}, app);
     const original=await submit(id,{operation:"legacy-create-"+variant,baseRevision:null,create:true,fields:{title:variant,body:base}});
     assert.equal(original.status,"committed");
     const first=words.with(0,"first"), ends=first.with(600,"last");
