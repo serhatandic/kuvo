@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A conversation clears Working and Stop when its own turn ends, even if other sessions are busy. A lead gets the reply then, with a list of what’s still running. Claude Code’s watches on task output no longer count as separate commands.
+
 - On a Mac, stopping an agent reports its exit even when its subprocesses are shutting down at the same time.
 - A conversation on another computer no longer goes back to Working just after its finished reply is read.
 - A message handed to an agent that never starts it no longer keeps the conversation working forever. It ends with a retryable failure and Send Now does not report a queue-save error.

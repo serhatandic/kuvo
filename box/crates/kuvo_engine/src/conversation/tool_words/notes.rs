@@ -19,7 +19,7 @@ impl Notes {
     pub(super) fn new() -> Result<Self, regex::Error> {
         Ok(Self {
             header: Regex::new(r#"(?m)^\[Session ([a-z ]+)\] "(.*?)"[^"\n]*?\(address ([^)\s]+)\)"#)?,
-            serving: Regex::new(r"\n?\(Still serving: [^\n]*\)\s*$")?,
+            serving: Regex::new(r"\n?\(Still (?:serving|running): [^\n]*\)\s*$")?,
             background: Regex::new(
                 r"\n?\(Still running in the background: [\s\S]+\. It may write again once that ends\.\)\s*$",
             )?,

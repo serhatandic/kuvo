@@ -699,13 +699,13 @@ impl Kept {
         }
     }
 
-    /// A finish waiting for what its session left running, if it waits.
+    /// A finish waiting on a turn or a scheduled wake-up, if it waits.
     pub fn waited(&self, session: &str) -> Option<Waited> {
         let told = self.told()?;
         serde_json::from_value(told["waiting"][session].clone()).ok()
     }
 
-    /// Each finish waiting for what its session left running.
+    /// Each finish waiting on a turn or a scheduled wake-up.
     pub fn all_waited(&self) -> Vec<(String, Waited)> {
         let told = self.told().unwrap_or_default();
         let waiting = told["waiting"].as_object().cloned().unwrap_or_default();
@@ -720,7 +720,7 @@ impl Kept {
         self.change_told(|told| told["waiting"][session] = json!(waited), None, now());
     }
 
-    /// A finish waiting for what its session left running, no longer.
+    /// A finish waiting on a turn or a scheduled wake-up, no longer.
     pub fn let_go_of(&self, session: &str) {
         if self.waited(session).is_none() {
             return;
@@ -741,8 +741,8 @@ impl Kept {
     }
 }
 
-/// A finish waiting for what its session left running: the place it runs, since when, and when the
-/// question its turn answered was asked (what ran before that doesn't hold it).
+/// A finish waiting on a turn or a scheduled wake-up: the place it runs, since when, and when the
+/// question its turn answered was asked.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Waited {
     pub from: String,

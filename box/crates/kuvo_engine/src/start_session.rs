@@ -1053,7 +1053,7 @@ pub fn started_instructions(name: &str, address: &str, provider: &str) -> String
         "end your turn with the question"
     };
     format!(
-        "{name} (address {address}) started you and can hand you work. Your last message reaches {name} by itself, once for each of {name}'s requests: when your turn has ended and anything you started in the background has finished (a server left listening doesn't count). So report once, after your checks finish: no progress updates, and not with send_message, which doesn't reach {name}. To ask {name} something, {asks}."
+        "{name} (address {address}) started you and can hand you work. Your last message reaches {name} by itself, once for each of {name}'s requests: when your turn ends. Kuvo includes what is still running. So report once, after your checks finish: no progress updates, and not with send_message, which doesn't reach {name}. To ask {name} something, {asks}."
     )
 }
 
@@ -1061,7 +1061,7 @@ pub fn started_instructions(name: &str, address: &str, provider: &str) -> String
 /// finish is told its bot with its last reply. A review is the bot's to ask for, in its task.
 pub fn session_note(bot: &str, heard: bool) -> String {
     let told = if heard {
-        format!(" {bot} gets that report once you and anything you left running are done.")
+        format!(" {bot} gets that report when your turn ends.")
     } else {
         format!(" {bot} reads it here.")
     };
