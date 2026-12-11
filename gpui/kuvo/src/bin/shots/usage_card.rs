@@ -4,6 +4,8 @@
 //! - `usage-card-a-select`: one line per plan, none opening; under them, the selected plan's
 //!   details in an area as tall as the tallest plan's, whichever is selected.
 //! - `usage-card-b-scroll`: rows that open in place, in an area of a fixed height that scrolls.
+//! - `usage-card-pin-1-heading`, `usage-card-pin-2-row`: A, with a plan pinned to the ring from
+//!   the details' heading, or from a pin at each line's end.
 //!
 //! Each in its states: one plan; two plans, the first selected, then the second; a plan whose week
 //! is used up; a plan not read yet; four plans. Pictures to pick from: nothing here is used by the
@@ -22,6 +24,10 @@ pub enum Draft {
     Select,
     /// Rows that open in place, in an area that scrolls.
     Scroll,
+    /// A, with a plan pinned to the ring from the details' heading.
+    PinHeading,
+    /// A, with a plan pinned to the ring from a pin at its line's end.
+    PinRow,
 }
 
 pub struct UsageCards {
@@ -119,19 +125,33 @@ struct State {
     also: Option<usize>,
     /// B only: scrolled to its end.
     scrolled: bool,
+    /// The plan pinned to the ring, where one is.
+    pinned: Option<usize>,
+    /// The line under the pointer.
+    hovered: Option<usize>,
 }
 
 fn states(draft: Draft) -> Vec<State> {
+    if matches!(draft, Draft::PinHeading | Draft::PinRow) {
+        let two = || vec![used_up_local(), serhat()];
+        let state = |label, selected, pinned, hovered| State { label, plans: two(), selected, also: None, scrolled: false, pinned, hovered };
+        return vec![
+            state("Nothing pinned · the ring shows the box's pick", 1, None, None),
+            if draft == Draft::PinHeading { state("Another plan selected · it can be pinned", 0, None, None) } else { state("The pointer on a line · its pin shows", 1, None, Some(0)) },
+            state("mini-local pinned · selected", 0, Some(0), None),
+            state("mini-local pinned · another selected", 1, Some(0), None),
+        ];
+    }
     let mut states = vec![
-        State { label: "One plan", plans: vec![serhat()], selected: 0, also: None, scrolled: false },
-        State { label: "Two plans · the first selected", plans: vec![serhat(), team()], selected: 0, also: None, scrolled: false },
-        State { label: "Two plans · the second selected", plans: vec![serhat(), team()], selected: 1, also: None, scrolled: false },
-        State { label: "A plan whose week is used up", plans: vec![used_up_local(), serhat()], selected: 0, also: None, scrolled: false },
-        State { label: "A plan not read yet", plans: vec![serhat(), not_read()], selected: 1, also: None, scrolled: false },
-        State { label: "Four plans · the ring's selected", plans: vec![used_up_local(), serhat(), team(), not_read()], selected: 1, also: None, scrolled: false },
+        State { label: "One plan", plans: vec![serhat()], selected: 0, also: None, scrolled: false, pinned: None, hovered: None },
+        State { label: "Two plans · the first selected", plans: vec![serhat(), team()], selected: 0, also: None, scrolled: false, pinned: None, hovered: None },
+        State { label: "Two plans · the second selected", plans: vec![serhat(), team()], selected: 1, also: None, scrolled: false, pinned: None, hovered: None },
+        State { label: "A plan whose week is used up", plans: vec![used_up_local(), serhat()], selected: 0, also: None, scrolled: false, pinned: None, hovered: None },
+        State { label: "A plan not read yet", plans: vec![serhat(), not_read()], selected: 1, also: None, scrolled: false, pinned: None, hovered: None },
+        State { label: "Four plans · the ring's selected", plans: vec![used_up_local(), serhat(), team(), not_read()], selected: 1, also: None, scrolled: false, pinned: None, hovered: None },
     ];
     if draft == Draft::Scroll {
-        states.push(State { label: "Two opened · the second scrolled into view", plans: vec![used_up_local(), serhat()], selected: 0, also: Some(1), scrolled: true });
+        states.push(State { label: "Two opened · the second scrolled into view", plans: vec![used_up_local(), serhat()], selected: 0, also: Some(1), scrolled: true, pinned: None, hovered: None });
     }
     states
 }
@@ -142,6 +162,8 @@ impl Render for UsageCards {
         let (title, says) = match self.draft {
             Draft::Select => ("A · Pick a plan, its details below", "One line per plan; they never open. Clicking one selects it and swaps the details under the list. The details area is as tall as the tallest plan's, so the card keeps one height while it's open."),
             Draft::Scroll => ("B · Rows open in place, in an area that scrolls", "Rows open as today, inside an area of one fixed height: room for the list and one plan's details. A second plan opened scrolls; with none opened, the room stays empty."),
+            Draft::PinHeading => ("Pin 1 · From the details' heading", "The selected plan's heading offers Pin to Ring; once pinned it says Pinned, and pressing it again lets the ring pick. The pinned plan's line carries a small pin wherever it is. Selecting a line never pins it."),
+            Draft::PinRow => ("Pin 2 · A pin at each line's end", "Each line keeps room for a pin at its end: it shows under the pointer, and stays on the pinned line. Pressing the pin pins or unpins; pressing anywhere else on the line selects it."),
         };
         let cells: Vec<AnyElement> = states(self.draft).into_iter().map(|state| cell(self.draft, state, cx)).collect();
         div()
@@ -168,22 +190,27 @@ impl Render for UsageCards {
 fn cell(draft: Draft, state: State, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
     let card = match draft {
-        Draft::Select => select_card(&state, cx),
+        Draft::Select => select_card(&state, None, cx),
         Draft::Scroll => scroll_card(&state, cx),
+        Draft::PinHeading | Draft::PinRow => select_card(&state, Some(draft), cx),
     };
+    // (The ring shows the pinned plan, else the box's pick: the one with room.)
+    let ringed = state.pinned.map(|ix| state.plans[ix].clone()).unwrap_or_else(|| state.plans.iter().find(|plan| plan.windows.iter().all(|w| w.tone != Tone::Danger)).cloned().unwrap_or_else(|| state.plans[0].clone()));
     div()
         .w(px(420.))
         .flex()
         .flex_col()
         .gap(space::S3)
         .child(div().text_ui(TypeSize::Small).medium().text_color(c.text_muted).child(state.label))
-        .child(div().flex().items_start().gap(space::S2).child(ring(state.plans.len(), cx)).child(card))
+        .child(div().flex().items_start().gap(space::S2).child(ring(&ringed, state.plans.len(), cx)).child(card))
         .into_any_element()
 }
 
 /// The rail's ring the card opens from, with its count where there are several.
-fn ring(count: usize, cx: &App) -> AnyElement {
+fn ring(plan: &Plan, count: usize, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
+    let arc = |ix: usize| plan.windows.get(ix).map(|w| (if w.tone == Tone::Danger { 0. } else { w.left }, tone_fill(w.tone, cx))).unwrap_or((0., c.text_faint));
+    let ((outer, outer_color), (inner, inner_color)) = (arc(0), arc(1));
     let size = px(34.);
     div()
         .relative()
@@ -201,8 +228,8 @@ fn ring(count: usize, cx: &App) -> AnyElement {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(div().absolute().top_0().left_0().child(kuvo_ui::small::ring(size, px(2.5), 0.88, c.success, c.border)))
-                .child(div().absolute().top(px(4.)).left(px(4.)).child(kuvo_ui::small::ring(size - px(8.), px(2.5), 0.12, c.warning, c.border)))
+                .child(div().absolute().top_0().left_0().child(kuvo_ui::small::ring(size, px(2.5), outer, outer_color, c.border)))
+                .child(div().absolute().top(px(4.)).left(px(4.)).child(kuvo_ui::small::ring(size - px(8.), px(2.5), inner, inner_color, c.border)))
                 .children(kuvo_ui::icon::Mark::of_service("claude").map(|mark| mark.in_tile(px(14.))))
                 .when(count > 1, |d| {
                     d.child(
@@ -280,7 +307,7 @@ fn numbers_width() -> Pixels {
 }
 
 /// A plan's name and the computer it's on, quietly after it.
-fn plan_name(plan: &Plan, chevron: Option<bool>, cx: &App) -> AnyElement {
+fn plan_name(plan: &Plan, chevron: Option<bool>, pin: bool, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
     div()
         .flex_1()
@@ -290,6 +317,7 @@ fn plan_name(plan: &Plan, chevron: Option<bool>, cx: &App) -> AnyElement {
         .gap(space::S2)
         .children(chevron.map(|open| div().flex_none().w(px(12.)).flex().justify_center().child(kuvo_ui::Disclosure::new(open).color(if open { c.text_muted } else { c.text_faint }))))
         .child(div().flex_none().text_color(c.text).child(plan.plan))
+        .when(pin, |d| d.child(Icon::new(IconName::Pin).size(IconSize::XSmall).color(c.text_muted)))
         .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(plan.who))
         .into_any_element()
 }
@@ -334,7 +362,7 @@ fn details_height(plans: &[Plan]) -> Pixels {
     HEADING + ROW * rows + foot + space::S1
 }
 
-fn select_card(state: &State, cx: &App) -> AnyElement {
+fn select_card(state: &State, pin: Option<Draft>, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
     let selected = &state.plans[state.selected];
     let many = state.plans.len() > 1;
@@ -344,10 +372,31 @@ fn select_card(state: &State, cx: &App) -> AnyElement {
         .enumerate()
         .map(|(ix, plan)| {
             let on = ix == state.selected;
-            kuvo_ui::column_row().when(on, |d| d.bg(c.selected)).child(plan_name(plan, None, cx)).children(line_end(plan, cx)).into_any_element()
+            let (pinned, hovered) = (state.pinned == Some(ix), state.hovered == Some(ix));
+            // (Pin 2: room for the pin at every line's end, so it never moves the columns.)
+            let slot = (pin == Some(Draft::PinRow)).then(|| {
+                let color = if pinned { c.text } else { c.text_faint };
+                div().flex_none().size(px(20.)).rounded(radius::NAV).flex().items_center().justify_center().when(pinned || hovered, |d| d.child(Icon::new(IconName::Pin).size(IconSize::XSmall).color(color)))
+            });
+            kuvo_ui::column_row()
+                .when(hovered && !on, |d| d.bg(c.hover))
+                .when(on, |d| d.bg(c.selected))
+                .child(plan_name(plan, None, pinned && pin == Some(Draft::PinHeading), cx))
+                .children(line_end(plan, cx))
+                .children(slot)
+                .into_any_element()
         })
         .collect();
-    let details = details(selected, many, &state.plans, cx);
+    let offer = (pin == Some(Draft::PinHeading)).then(|| {
+        let pinned = state.pinned == Some(state.selected);
+        let button = if pinned {
+            kuvo_ui::Button::new("pin", "Pinned").size(kuvo_ui::ButtonSize::Small).ghost().icon(IconName::Pin).selected(true)
+        } else {
+            kuvo_ui::Button::new("pin", "Pin to Ring").size(kuvo_ui::ButtonSize::Small).ghost().icon(IconName::Pin)
+        };
+        button.into_any_element()
+    });
+    let details = details(selected, many, &state.plans, offer, cx);
     frame(
         div()
             .flex()
@@ -360,7 +409,7 @@ fn select_card(state: &State, cx: &App) -> AnyElement {
 }
 
 /// The selected plan's details, at the height of the tallest plan's.
-fn details(plan: &Plan, many: bool, plans: &[Plan], cx: &App) -> AnyElement {
+fn details(plan: &Plan, many: bool, plans: &[Plan], offer: Option<AnyElement>, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
     let body: Vec<AnyElement> = if plan.windows.is_empty() {
         plan.note.map(|note| div().px(PAD).py(space::S1_5).text_ui(TypeSize::Small).text_color(c.text_muted).child(note).into_any_element()).into_iter().collect()
@@ -377,7 +426,8 @@ fn details(plan: &Plan, many: bool, plans: &[Plan], cx: &App) -> AnyElement {
         .text_ui(TypeSize::Caption)
         .text_color(c.text_muted)
         .child(div().medium().child(plan.plan))
-        .child(div().text_color(c.text_faint).child(format!("· {}", plan.who)));
+        .child(div().text_color(c.text_faint).child(format!("· {}", plan.who)))
+        .children(offer.map(|offer| div().flex_1().flex().justify_end().mb(px(-4.)).mr(px(-6.)).child(offer)));
     let foot = (!plan.foot.is_empty()).then(|| div().h(FOOT).px(PAD).flex().items_center().child(foot_words(plan, cx)));
     div()
         .when(many, |d| d.h(details_height(plans)))
@@ -394,7 +444,7 @@ fn details(plan: &Plan, many: bool, plans: &[Plan], cx: &App) -> AnyElement {
 fn scroll_card(state: &State, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
     if state.plans.len() == 1 {
-        return select_card(state, cx);
+        return select_card(state, None, cx);
     }
     // (Room for the list and one plan's details: a second one opened scrolls.)
     let tallest = state.plans.iter().map(|plan| plan.windows.len().max(1)).max().unwrap_or(1) as f32;
@@ -402,7 +452,7 @@ fn scroll_card(state: &State, cx: &App) -> AnyElement {
     let mut rows: Vec<AnyElement> = Vec::new();
     for (ix, plan) in state.plans.iter().enumerate() {
         let open = ix == state.selected || state.also == Some(ix);
-        rows.push(kuvo_ui::column_row().child(plan_name(plan, Some(open), cx)).when(!open, |d| d.children(line_end(plan, cx))).into_any_element());
+        rows.push(kuvo_ui::column_row().child(plan_name(plan, Some(open), false, cx)).when(!open, |d| d.children(line_end(plan, cx))).into_any_element());
         if open {
             if plan.windows.is_empty() {
                 rows.extend(plan.note.map(|note| div().py(space::S1_5).pl(PAD + INDENT).pr(PAD).text_ui(TypeSize::Small).text_color(c.text_muted).child(note).into_any_element()));
@@ -430,7 +480,7 @@ fn scroll_card(state: &State, cx: &App) -> AnyElement {
 /// The pictures: each draft in light and dark, `screens-usage-card-<draft>-<appearance>.png`.
 pub fn shots(cx: &mut gpui::HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
     use kuvo_ui::{Appearance, Theme};
-    for (slug, draft, height) in [("usage-card-a-select", Draft::Select, 900.), ("usage-card-b-scroll", Draft::Scroll, 1220.)] {
+    for (slug, draft, height) in [("usage-card-a-select", Draft::Select, 900.), ("usage-card-b-scroll", Draft::Scroll, 1220.), ("usage-card-pin-1-heading", Draft::PinHeading, 920.), ("usage-card-pin-2-row", Draft::PinRow, 920.)] {
         if !only.is_empty() && !only.iter().any(|only| only == slug || only == "usage-card") {
             continue;
         }
