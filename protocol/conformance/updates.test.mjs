@@ -1,5 +1,7 @@
 // The update command admits only signed manifests and checks the selected pack before staging.
 // Each scenario uses freshly generated test signing keys and isolated local packs.
+// The legacy returning-member scenario requires the stored beta.60 executable in
+// KUVO_CONFORMANCE_BETA60_BOX_BIN; the independent-updater scenario uses KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.
 import { releasedFixture, releasedPack } from "./released-pack.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -13,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { gzipSync } from "node:zlib";
 
-import { boxBinary, boxCommand, helperFixtureKeeper, isolatedEnv, launch, localRelay, openLine, readJSON, relayAddress, request, scratch, startBox, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
+import { queueReady, boxBinary, boxCommand, helperFixtureKeeper, isolatedEnv, launch, localRelay, openLine, readJSON, relayAddress, request, scratch, startBox, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { askFirst, canUse, claudeEnvironment, headers, heldClaude, holderRecords, result, seedSession, settingsEngine, startClaudeBridge, stopFixtureHolders, stopPids, transcript } from "./claude.mjs";
 import { agentsOn } from "./acp.mjs";
@@ -892,7 +894,7 @@ test("a Mac app-owned home refuses the own-home app registration", async t => {
       assert.equal(answer.status, 409, answer.text);
       assert.deepEqual(answer.json, { message: "Only Kuvo on a Mac in its own folder has its app register with it." });
     }
-    const menu = await request(resident, "GET", "kuvo/box/at-work");
+    const menu = await queueReady((method, route) => request(resident, method, route), "kuvo/box/at-work");
     assert.equal(menu.status, 200, menu.text);
     assert.equal(menu.json.applies, false);
     const stop = await request(resident, "POST", "kuvo/box/stop", {});
@@ -2237,12 +2239,17 @@ test("scheduled keepers switch independently with a mixed earlier released resid
 
 // Releases before the independent updater (beta.60 and earlier) learn a release from their main
 // computer, not from its channel. Once the main runs this build it sends no packs, only what it runs.
-test("a released computer that was off while its main updated takes the release its main runs", { timeout: 300000 }, async t => {
+// Later releases no longer follow that offer: they must take the signed release from their own feed.
+for (const legacy of [true, false]) test(legacy
+  ? "a released computer that was off while its main updated takes the release its main runs"
+  : "a released independent updater that returns after its main updated switches from its own feed",
+{ timeout: 300000 }, async t => {
   const binary = boxBinary();
-  const older = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
-  if (process.platform === "win32" || !older) return t.skip("Requires the earlier released Unix Rust executable");
+  const variable = legacy ? "KUVO_CONFORMANCE_BETA60_BOX_BIN" : "KUVO_CONFORMANCE_PREVIOUS_BOX_BIN";
+  const older = process.env[variable];
+  if (process.platform === "win32" || !older) return t.skip(`Supply the released Unix Rust executable in ${variable}.`);
   const { main, member } = await pairedUpdateComputers(t);
-  const version = "0.8.0", previous = "0.8.0-beta.57", engine = "2.2.6";
+  const version = "0.8.0", previous = legacy ? "0.8.0-beta.60" : "0.8.0-beta.63", engine = "2.2.6";
   const initial = `versions/${previous}-000000000000/bin`;
   const native = fs.readFileSync(releaseProgram(binary));
   const source = path.join(main.env.HOME, "pack");
@@ -2253,8 +2260,15 @@ test("a released computer that was off while its main updated takes the release 
   const archive = path.join(main.env.HOME, "pack.tar");
   assert.equal(spawnSync("tar", ["cf", archive, "-C", source, "box.json", "bin"], { timeout: 90000 }).status, 0);
   const offer = await fixtureReleaseFeed(t, gzipSync(fs.readFileSync(archive), { level: 1 }));
-  // The returning computer's own channel names nothing newer.
-  const empty = createServer((_req, res) => res.writeHead(404).end());
+  // The returning computer's own channel initially names nothing newer.
+  let feedAvailable = false, feedChecks = 0, firstMemberOfferDownloads;
+  const empty = createServer((_req, res) => {
+    feedChecks++;
+    if (feedAvailable) {
+      firstMemberOfferDownloads ??= offer.downloaded();
+      res.end(offer.signed);
+    } else res.writeHead(404).end();
+  });
   empty.listen(0, "127.0.0.1");
   await once(empty, "listening");
   t.after(() => { empty.closeAllConnections(); empty.close(); });
@@ -2282,11 +2296,35 @@ test("a released computer that was off while its main updated takes the release 
     start(main);
     await until(() => confirmed(main), diagnostics, releaseReturnMs);
     assert.equal(active(member), initial);
+    const initialDownloads = offer.downloaded();
+    assert.ok(initialDownloads >= 1, "the main fetched its signed pack");
     const back = performance.now();
     start(member);
+    if (!legacy) {
+      // Its main is up, but the returning independent updater has not yet reached
+      // a signed offer of its own. A peer's advertised version is not permission to install.
+      let checked, seen;
+      await until(async () => {
+        if (!feedChecks) return false;
+        try {
+          // A 404 means there is no release in the channel, not a failed check.
+          checked = readJSON(path.join(member.home, "run/update.json")).last;
+          const answer = await request(readJSON(path.join(member.home, "run/serve.json")), "GET", "kuvo/computers");
+          seen = answer.json.computers?.find(row => row.name === "Main");
+          return checked?.result === "current" && checked.version === previous
+            && seen?.reach === "connected" && seen.kuvo === version;
+        } catch { return false; }
+      }, () => `Feed checks: ${feedChecks}, last check: ${JSON.stringify(checked)}, main: ${JSON.stringify(seen)}\n${diagnostics()}`, 30000);
+      assert.equal(active(member), initial);
+      assert.equal(offer.downloaded(), initialDownloads, "the returning computer does not follow its main's offer");
+      feedAvailable = true;
+      write(path.join(member.home, "run/keeper-check-now"), "");
+    }
     await until(() => confirmed(member), diagnostics, releaseReturnMs);
-    t.diagnostic(`the returning computer took its main's release in ${Math.round(performance.now() - back)} ms`);
-    assert.ok(offer.downloaded() >= 2, "each computer fetched the signed pack itself");
+    if (!legacy) assert.equal(firstMemberOfferDownloads, initialDownloads,
+      "the member received its own signed manifest before downloading its pack");
+    t.diagnostic(`the returning computer updated in ${Math.round(performance.now() - back)} ms`);
+    assert.ok(offer.downloaded() > initialDownloads, "each computer fetched the signed pack itself");
     const serving = readJSON(path.join(member.home, "run/serve.json"));
     assert.equal((await request(serving, "GET", "kuvo/update")).json.version, version);
   } finally {
@@ -4401,7 +4439,11 @@ test("the Mac installer waits for a live move", async t => {
   const bundle = macInstallerBundle(env.HOME, "run.kuvo.code.wait-fixture");
   const home = path.join(env.HOME, ".kuvo-code");
   const lock = path.join(home, "updates/rehome/lock/pid");
-  const holder = launch(process.execPath, ["-e", "console.log('ready');process.stdin.resume()", "rehome"], env, env.HOME, "pipe");
+  // A released move worker's actual entrypoint and arguments, not just the word
+  // "rehome" somewhere in an unrelated process's command line.
+  const worker = path.join(env.HOME, "kuvo-link.js");
+  write(worker, "console.log('ready');process.stdin.resume()");
+  const holder = launch(process.execPath, [worker, "rehome", home], env, env.HOME, "pipe");
   const ask = verb => macInstallerRequest(fixture, bundle, verb);
   try {
     await once(holder.child.stdout, "data");
@@ -4977,7 +5019,7 @@ test("the Helper menu uses authenticated peer facts, and omits unknown and away 
   await here.agents.holdTurn(local.id);
   await peer.ready();
   const menu = async () => {
-    const answer = await request(resident, "GET", "kuvo/box/at-work");
+    const answer = await queueReady((method, route) => request(resident, method, route), "kuvo/box/at-work");
     assert.equal(answer.status, 200, answer.text);
     return answer.json;
   };
@@ -5060,7 +5102,7 @@ test("the Helper menu projects account rings and follows readings and sign-out",
   publish(rows);
   const resident = await here.start().ready();
   const menu = async () => {
-    const answer = await request(resident, "GET", "kuvo/box/at-work");
+    const answer = await queueReady((method, route) => request(resident, method, route), "kuvo/box/at-work");
     assert.equal(answer.status, 200, answer.text);
     return answer.json;
   };
@@ -5100,7 +5142,7 @@ test("the Helper menu applies only to an own-home Mac", async t => {
   const child = startBox({ binary, home: here.home, relay, env: here.env, mac: true });
   try {
     const resident = await child.ready();
-    const answer = await request(resident, "GET", "kuvo/box/at-work");
+    const answer = await queueReady((method, route) => request(resident, method, route), "kuvo/box/at-work");
     assert.equal(answer.status, 200, answer.text);
     assert.deepEqual([answer.json.applies, answer.json.working, answer.json.background, answer.json.busy], [true, 0, 0, false]);
     assert.equal(answer.json.computers[0].kind, "mac");
@@ -5125,7 +5167,7 @@ test("the Helper menu counts a known session's background work, without calling 
   await menuBackground(file, { [session.id]: task("task_local"), ses_orphan: task("task_orphan") });
   const resident = await here.start().ready();
   const read = async () => {
-    const answer = await request(resident, "GET", "kuvo/box/at-work");
+    const answer = await queueReady((method, route) => request(resident, method, route), "kuvo/box/at-work");
     assert.equal(answer.status, 200, answer.text);
     return answer.json;
   };

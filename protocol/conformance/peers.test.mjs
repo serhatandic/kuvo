@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import os from "node:os";
 import path from "node:path";
-import { readJSON, until } from "./adapter.mjs";
+import { queueReady, readJSON, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { seedAwaySession, seedPeerSetup } from "./peer-fixture.mjs";
 
@@ -15,8 +15,7 @@ test("an away computer's last session keeps its owner and offers no actions", { 
   const found = await request("GET", "kuvo/sessions/ses_far/location");
   assert.equal(found.status, 200, found.text);
   assert.deepEqual(found.json, { on: { ...peer, away: true, lastSeen: seen, actions: [] } });
-  const waiting = await request("GET", "kuvo/setup/waiting/counts");
-  assert.equal(waiting.status, 200, waiting.text);
+  const waiting = await queueReady(request, "kuvo/setup/waiting/counts", "The waiting counts aren’t ready yet.");
   assert.equal(waiting.json.dock, 0);
   assert.deepEqual(waiting.json.pendingComputers, []);
 });

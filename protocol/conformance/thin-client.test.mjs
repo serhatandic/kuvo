@@ -301,7 +301,7 @@ describe("a client with no rules of its own", () => {
       return row?.card?.lines?.length && row.card;
     }, async () => `Codex's card never filled in: ${JSON.stringify((await client.limits()).json?.data?.rows)}`, 45000, 250);
     const drawn = draw.usageCard(card);
-    assert.equal(drawn.title, "Codex");
+    assert.equal(drawn.title, "Codex · Plan not checked · you@example.test");
     // (Each reset is a time the box gives, written out by no client's rule here: #5624.)
     assert.deepEqual(drawn.lines.map(each => [each.title, each.words, each.times]),
       [["5-hour", "60% left · resets ", [{ at: (reset - 2 * 86400) * 1000, as: "time" }]],

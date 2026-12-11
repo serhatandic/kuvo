@@ -7,7 +7,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
-import { request, until, write } from "./adapter.mjs";
+import { queueReady, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
 const headers = { "x-kuvo-from": "app" };
@@ -64,6 +64,7 @@ test("seeded resident crashes preserve confirmed work, messages, wakes and outpu
     assert.equal(reply.status, 200, reply.text);
     return reply.json;
   };
+  await queueReady(ask);
   const heard = words => here.agents.prompts().filter(prompt => prompt.includes(words)).length;
   const verify = async (released = false) => {
     const rows = (await ok("GET", "kuvo/work-queue?owner=all")).items;
@@ -152,6 +153,7 @@ test("seeded resident crashes preserve confirmed work, messages, wakes and outpu
     t.diagnostic(`seed=${seed} round=${i+1} confirmed-before-cut=${before} delay-ms=${milliseconds}`);
     child = here.start();
     record = await child.ready();
+    await queueReady(ask);
     // Retry a lost Wake Now response under the very same occurrence ID.
     // It was confirmed scheduled before the cut, so it must be recoverable.
     if (!saved.woken) {

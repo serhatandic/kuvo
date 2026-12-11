@@ -5,6 +5,8 @@
 // GitHub. Stand-ins: the app (`kuvo-app-stand-in`), and an updater that's broken (`kuvo-updater-stand-in`).
 // The tasks themselves are the test's: it runs the starter as each does. It runs on every system, in a home
 // that says so (KUVO_TEST_STARTER): elsewhere than on Windows an updater is replaced in another way.
+// For the first updater handover, supply the stored beta.62 executable in KUVO_CONFORMANCE_BETA62_BOX_BIN;
+// the ordinary predecessor (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN) can already replace itself.
 //
 //   KUVO_BOX_BIN=… KUVO_CONFORMANCE_KEEPER_BIN=… KUVO_CONFORMANCE_APP_BIN=… node --test protocol/conformance/updater-itself.test.mjs
 import assert from "node:assert/strict";
@@ -33,7 +35,7 @@ const refused = pc => { try { return readJSON(path.join(pc.home, "rescue/keeper.
 /** The sign-in task (or the rescue task, with `--rescue`) from here on: its starter, run again whenever it ended. */
 function tasks(pc, folder, ...args) {
   const tick = () => {
-    if (fs.existsSync(path.join(pc.run, "off"))) return;
+    if (pc.closing() || fs.existsSync(path.join(pc.run, "off"))) return;
     pc.start(folder, ...args).exited.then(() => setTimeout(tick, 1000).unref());
   };
   tick();
@@ -192,9 +194,11 @@ for (const how of ["starts", "rescues"]) {
   });
 }
 
-test("from a keeper people run now, a first updater that can't read the feed makes way again, and the next release arrives", { timeout: 300000 }, async t => {
-  const released = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
-  if (!released || skip) return t.skip("Supply the released executable people run now in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.");
+test("from a keeper before self-replacement, a first updater that can't read the feed makes way again, and the next release arrives", { timeout: 300000 }, async t => {
+  // The first released updater that could replace itself and judge its successor
+  // was beta.63. This case requires the older protocol, not just any previous release.
+  const released = process.env.KUVO_CONFORMANCE_BETA62_BOX_BIN;
+  if (!released || skip) return t.skip("Supply the released pre-self-replacement executable in KUVO_CONFORMANCE_BETA62_BOX_BIN.");
   // (That one can't be asked whether it can read the feed: it's gone back to after a longer while.)
   const pc = await computer(t, { binary: boxBinary(released), starts: true, env: { KUVO_TEST_UPDATER_PROVES: "3000", KUVO_TEST_UPDATER_LAST_CHANCE: "3000" } });
   pc.offer("0.8.1", { updater: "blind" });
@@ -242,9 +246,9 @@ test("run by a real scheduled task, the new updater and the box outlive the task
   assert.equal(readJSON(path.join(pc.run, "serve.json")).pid, box);
 });
 
-test("a keeper people run now, which can't replace itself, is replaced by the new box", { timeout: 300000 }, async t => {
-  const released = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
-  if (!released || skip) return t.skip("Supply the released executable people run now in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.");
+test("a keeper before self-replacement, which can't replace itself, is replaced by the new box", { timeout: 300000 }, async t => {
+  const released = process.env.KUVO_CONFORMANCE_BETA62_BOX_BIN;
+  if (!released || skip) return t.skip("Supply the released pre-self-replacement executable in KUVO_CONFORMANCE_BETA62_BOX_BIN.");
   const pc = await computer(t, { binary: boxBinary(released), starts: true });
   const old = pc.updater();
   pc.offer("0.8.1", { updater: "works" });

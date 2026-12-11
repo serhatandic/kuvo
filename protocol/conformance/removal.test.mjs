@@ -15,6 +15,12 @@ import { hasWire, relayDesktop } from "./paired.mjs";
 const fromMac = { "x-kuvo-from": "mac" };
 const applicant = process.env.KUVO_CONFORMANCE_JOIN_BIN
   ? boxBinary(process.env.KUVO_CONFORMANCE_JOIN_BIN) : boxBinary();
+// Daily backups stopped making new points in beta.64. The released computer
+// can still start a wipe that way, and its already-held records must survive
+// upgrading. Use the actual released writer for those records.
+const backupRelease = process.env.KUVO_CONFORMANCE_BETA63_BOX_BIN
+  ? boxBinary(process.env.KUVO_CONFORMANCE_BETA63_BOX_BIN) : undefined;
+const needsBackupRelease = "Supply released beta.63 in KUVO_CONFORMANCE_BETA63_BOX_BIN.";
 
 test("the computers list shows signed pending wipes and omits resolved removals", { timeout: 30000 }, async t => {
   const { computer, relay } = await bench(t);
@@ -94,8 +100,8 @@ test("a removed Unix member wipes on reconnect and retries the sealed completion
   skip: process.platform === "win32", timeout: 60000,
 }, t => unixMemberWipe(t));
 
-test("an offline member keeps its data until its configured pre-wipe backup can be verified", {
-  skip: process.platform === "win32", timeout: 110000,
+test("an offline member on the released backup writer keeps its data until its configured pre-wipe backup can be verified", {
+  skip: process.platform === "win32" || (!backupRelease && needsBackupRelease), timeout: 110000,
 }, t => unixMemberWipe(t, { makesBackup: true }));
 
 test("a removed Unix member completes a pending wipe after the main computer hands over", {
@@ -179,7 +185,9 @@ async function unixMemberWipe(t, { makesBackup = false, handover = false } = {})
   });
   t.after(stopIntercepting);
   // The source removed at the primary still starts from its prior, signed roster.
-  lab.start();
+  // The beta.63 source still has automatic backup preparation. Its current main
+  // must keep the pending operation until that released source can verify its backup.
+  lab.start(makesBackup ? backupRelease : undefined);
   if (makesBackup) {
     const diagnostic = path.join(lab.home, "run", "uninstall.log");
     await until(() => fs.existsSync(diagnostic) && fs.readFileSync(diagnostic, "utf8").includes(disk),
@@ -240,8 +248,8 @@ async function unixMemberWipe(t, { makesBackup = false, handover = false } = {})
 test("an unsupported wipe can be cancelled after the source holds its work for review", { timeout: 80000 },
   t => cancelHeldWipe(t));
 
-test("a revoked member with Relay backups holds its work for a separate export across restart", {
-  skip: process.platform === "win32", timeout: 80000,
+test("a revoked released member with Relay backups holds its work for a separate export across update", {
+  skip: process.platform === "win32" || (!backupRelease && needsBackupRelease), timeout: 80000,
 }, t => cancelHeldWipe(t, { relayBackup: true }));
 
 async function cancelHeldWipe(t, { relayBackup = false } = {}) {
@@ -267,7 +275,7 @@ async function cancelHeldWipe(t, { relayBackup = false } = {}) {
       dest: { kind: "computer", computer: accepted.you.key }, projects: [],
     }), { mode: 0o600 });
   }
-  const source = lab.start();
+  const source = lab.start(relayBackup ? backupRelease : undefined);
   let there = lab.connect(await source.ready());
   const key = (await there("GET", "kuvo/setup")).json.you.key;
   const route = `kuvo/computers/${key}/unlink-and-wipe`;
@@ -299,6 +307,7 @@ async function cancelHeldWipe(t, { relayBackup = false } = {}) {
       return false;
     });
     t.after(stop);
+    // The saved review survives both the retired schedule and a newer executable.
     there = lab.connect(await lab.start().ready());
     await until(() => replies >= 2, "The returning source did not answer a new signed wipe instruction.");
     stop();
@@ -610,8 +619,8 @@ test("the installer finishes an authorized stopped Mac wipe without its helper",
   skip: process.platform !== "darwin", timeout: 55_000,
 }, t => appOwnedWipe(t, false, { resumeWithoutHelper: true }));
 
-test("an app-owned Mac keeps its data when the verified backup disappears during keeper stop", {
-  skip: process.platform !== "darwin", timeout: 70_000,
+test("an app-owned Mac keeps its data across update when the verified backup disappears during keeper stop", {
+  skip: process.platform !== "darwin" || (!backupRelease && needsBackupRelease), timeout: 70_000,
 }, t => appOwnedWipe(t, false, { diskDisconnects: true }));
 
 async function appOwnedWipe(t, member, { resumeWithoutHelper = false, diskDisconnects = false } = {}) {
@@ -735,7 +744,7 @@ printf 'keychain %s\\n' "$5" >> '${steps}'
     ...env, KUVO_BOX: "mac", KUVO_KEYS_ON_HOST: "1", KUVO_ENGINE_CONFIG: path.join(app, "engine-config"),
     KUVO_TEST_UNINSTALL_TOOLS: tools, OPENCODE_PASSWORD: "fixture-serve",
   };
-  const resident = startBox({ binary, home, relay, env: residentEnv });
+  const resident = startBox({ binary: diskDisconnects ? backupRelease : binary, home, relay, env: residentEnv });
   t.after(async () => {
     await Promise.all([resident.stop(), keeper.stop()]);
     helper.closeAllConnections();
@@ -796,8 +805,17 @@ printf 'keychain %s\\n' "$5" >> '${steps}'
     const point = readJSON(path.join(home, "run", "link.json")).localWipe.backup;
     const archive = path.join("kuvo-backups", backupSource, `${point.id}.kuvo`);
     const saved = fs.readFileSync(path.join(unplugged, archive));
-    fs.renameSync(unplugged, disk);
+    await resident.exited;
+    await until(() => !fs.existsSync(app + "-wipe.lock"), "The released wipe worker still holds the operation.");
     fs.rmSync(keeperFile, { force: true });
+    // The new installer, not the old backup writer, must refuse to cross the
+    // erase commit while the journaled point is still unavailable.
+    const unavailable = await install();
+    assert.deepEqual([unavailable.verdict, unavailable.verb, unavailable.offer], ["waits", null, undefined]);
+    assert.equal(readJSON(marker).phase, "stopping");
+    assert.equal(fs.readFileSync(work, "utf8"), "old app data");
+    assert.equal(fs.readFileSync(steps, "utf8"), "helper\nkeeper\n" + identityCleared);
+    fs.renameSync(unplugged, disk);
     status = await install();
     assert.deepEqual(fs.readFileSync(path.join(disk, archive)), saved);
   }

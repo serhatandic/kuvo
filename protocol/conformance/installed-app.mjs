@@ -19,6 +19,72 @@ export const program = `kuvo${exe}`, carriedLauncher = `launcher${exe}`;
 const engine = "2.2.6";
 const root = new URL("../../", import.meta.url);
 
+// Worker records can outlive their processes. A power cut may signal only a
+// process from this disposable installation, never a later owner of its PID.
+function fixtureProcess(home, env, { pid, startIdentity }) {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  let command, started;
+  if (windows) {
+    const answer = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `
+$one = Get-Process -Id ${pid} -ErrorAction SilentlyContinue
+if ($one -and !$one.HasExited) {
+  @{command=$one.Path; started=$one.StartTime.ToFileTimeUtc().ToString()} | ConvertTo-Json -Compress
+}`], { encoding: "utf8" }).trim();
+    if (!answer) return false;
+    ({ command, started } = JSON.parse(answer));
+  } else if (process.platform === "linux") {
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      if (["Z", "X", "x"].includes(fields[0])) return false;
+      started = `${fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()}:${fields[19]}`;
+      command = fs.readlinkSync(`/proc/${pid}/exe`);
+    } catch (error) {
+      if (["ENOENT", "ESRCH"].includes(error.code)) return false;
+      throw error;
+    }
+  } else {
+    let answer;
+    try {
+      answer = execFileSync("/bin/ps", ["-E", "-ww", "-p", String(pid), "-o", "stat=,lstart=,command="], {
+        encoding: "utf8", env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
+      });
+    } catch (error) {
+      if (error.status === 1 && !error.stdout?.trim()) return false;
+      throw error;
+    }
+    const found = answer.match(/^\s*(\S+)\s+(\w{3} \w{3}\s+\d{1,2} \d{2}:\d{2}:\d{2} \d{4})\s+(.*)$/m);
+    assert.ok(found, `Could not read the recorded process ${pid}`);
+    if (found[1].startsWith("Z")) return false;
+    // ps on the Mac gives seconds rather than the stored microseconds. Also
+    // require the executable's full disposable-home prefix below.
+    started = String(Date.parse(found[2] + " UTC") / 1000);
+    if (startIdentity) startIdentity = startIdentity.split(":")[0];
+    command = found[3];
+  }
+  if (startIdentity && started !== startIdentity) return false;
+  const normal = value => windows ? value.toLowerCase() : value;
+  const homes = [home, fs.realpathSync(home)];
+  if (typeof command === "string" && homes.some(folder => normal(command).startsWith(normal(folder + path.sep)))) return true;
+  // A process started from the build's executable can also belong to this
+  // computer, but only with both its unique test scope and this exact home.
+  const scope = env.KUVO_TEST_HOME_PROCESS_SCOPE;
+  if (!scope || windows) return false;
+  let has;
+  if (process.platform === "linux") {
+    try {
+      const values = fs.readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+      has = value => values.includes(value);
+    } catch (error) {
+      if (["ENOENT", "ESRCH", "EACCES", "EPERM"].includes(error.code)) return false;
+      throw error;
+    }
+  } else {
+    has = value => command.includes(` ${value} `) || command.endsWith(` ${value}`);
+  }
+  return has(`KUVO_TEST_HOME_PROCESS_SCOPE=${scope}`) && homes.some(folder => has(`KUVO_HOME=${folder}`));
+}
+
 // MARK: What a release is
 
 /** An archive of `files` ({name: bytes}), each a plain file, as a release's are. */
@@ -163,14 +229,17 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
   const env = { ...(agents ? claudeEnvironment(binary, home, here.env, { turns: true }) : here.env), KUVO_SANDBOX: "off",
     KUVO_TEST_RELEASE_FEED: `${feed.url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_APP_FOLDER: folder,
     KUVO_TEST_APP_PROVES: "4000", KUVO_TEST_APP_RETRIES: "600000", KUVO_TEST_APP_SETTLES: "0", KUVO_TEST_UPDATER_STAYS: "1000", ...more, HOME: here.env.HOME, KUVO_HOME: home };
-  let keeper, itsFirst;
-  const residents = new Set(), opened = [], logs = [];
+  let keeper, itsFirst, closing = false;
+  const keepers = new Set(), residents = new Set(), opened = [], logs = [];
   // (A test starts it as the sign-in task does, or the rescue task.)
   const start = (folder = "bin", ...args) => {
+    assert.equal(closing, false, "The test computer has stopped.");
     keeper = starts ? runs(path.join(home, folder, starter), args, { ...env, KUVO_TEST_STARTER: "1", KUVO_TEST_RELAY: relay.url, KUVO_RELAY_URL: relay.url }, home) : boxCommand(binary, home, env, relay, ["keep"], {}, "pipe");
+    keepers.add(keeper);
     return keeper;
   };
-  const updater = () => { try { return readJSON(path.join(run, rescues && fs.existsSync(path.join(run, "keeper-updater-owner")) ? "keeper-updater-owner" : "keeper-owner")).pid; } catch { return undefined; } };
+  const updaterRecord = () => { try { return readJSON(path.join(run, rescues && fs.existsSync(path.join(run, "keeper-updater-owner")) ? "keeper-updater-owner" : "keeper-owner")); } catch { return undefined; } };
+  const updater = () => updaterRecord()?.pid;
   const log = () => [...logs, keeper?.log(), JSON.stringify(app.journal()), app.versions().join(" "), ...["update.json", "serve.json", "previous", "fleet-ready.json", "fleet-cannot.json", "keeper-updater-owner", "keeper-owner", ".keeper-updater.lock.owner.json", "keeper.log", "keeper-updates.log"].map(name => {
     const file = path.join(run, name);
     return fs.existsSync(file) ? `${name}: ${fs.readFileSync(file, "utf8").slice(-3000)}` : "";
@@ -186,8 +255,23 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
   }, () => `Kuvo ${version} should run and be confirmed\n${log()}`, 120000, 50);
   /** The power goes: everything of Kuvo's is gone at once. The app's own windows stay, as a test's. */
   const powerGoes = async () => {
-    for (const pid of [keeper.child.pid, updater(), readJSON(path.join(run, "serve.json")).pid].filter(Boolean)) { try { process.kill(pid, "SIGKILL"); } catch {} }
-    await keeper.exited;
+    // During a switch the old resident can have withdrawn its address before
+    // the new one publishes it. The keeper's worker record covers startup too.
+    const recorded = name => {
+      try { return readJSON(path.join(run, name)); }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
+    };
+    const liveKeepers = [...keepers].filter(each => each.child.pid
+      && each.child.exitCode === null && each.child.signalCode === null);
+    const recordedProcesses = [updaterRecord(), recorded("keeper-resident.json")?.identity, recorded("serve.json")].filter(Boolean);
+    const stopped = new Set(liveKeepers.map(each => each.child.pid));
+    for (const each of liveKeepers) each.child.kill("SIGKILL");
+    for (const identity of recordedProcesses) {
+      if (stopped.has(identity.pid) || !fixtureProcess(home, env, identity)) continue;
+      try { process.kill(identity.pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+      stopped.add(identity.pid);
+    }
+    await Promise.all(liveKeepers.map(each => each.exited));
     logs.push(keeper.log());
   };
   /** Opens the app as its launcher does; it's read from the same files. */
@@ -213,15 +297,21 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
   };
   const look = () => write(path.join(run, "keeper-check-now"), "");
   ends = async () => {
+    closing = true; // Stop the fixture's recurring tasks before removing their stop marker.
     write(path.join(run, "off"), "");
     for (const child of opened) {
       if (child.exitCode !== null || child.signalCode !== null) continue;
       child.kill("SIGKILL");
       await once(child, "exit");
     }
-    await keeper?.stop();
+    await Promise.all([...keepers].map(each => each.stop()));
     await itsFirst?.stop();
-    await stopPids([...residents, ...(starts || rescues ? [updater()].filter(Boolean) : [])]);
+    const remaining = [...residents].map(pid => ({ pid }));
+    const currentUpdater = (starts || rescues) && updaterRecord();
+    if (currentUpdater) remaining.push(currentUpdater);
+    // Confirm each recorded owner again immediately before signalling it. A
+    // prior generation's numeric PID may now be an unrelated process.
+    await Promise.all(remaining.map(record => fixtureProcess(home, env, record) ? stopPids([record.pid]) : undefined));
     await stopFixtureHolders(home);
   };
   if (first) {
@@ -230,7 +320,7 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
   }
   start();
   await on(version);
-  return { home, first: itsFirst, run, env, app, feed, offer, look, on, open, say, tell, updater, start, powerGoes, log, signed, relay,
+  return { home, first: itsFirst, run, env, app, feed, offer, look, on, open, say, tell, updater, start, powerGoes, log, signed, relay, closing: () => closing,
     app_: async record => (await request(record, "GET", "kuvo/box/app")).json?.update,
     becomes: (version, why = "") => until(() => app.current() === `v_${version}`, () => `the app should open as ${version} ${why}\n${log()}`, 60000) };
 }

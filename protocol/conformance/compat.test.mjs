@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, relayAddress, until, write } from "./adapter.mjs";
+import { queueReady, boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, relayAddress, until, write } from "./adapter.mjs";
 import { currentChecks } from "./compat/current-checks.mjs";
 import { standInEngine } from "./engine.mjs";
 import { providers, seedAcpSession } from "./acp.mjs";
@@ -302,9 +302,19 @@ test("a rename on a beta.1 machine is handed to the Mac that keeps its records",
       const told = path.join(home, "run/peer-agents.json");
       return existsSync(told) && readJSON(told)[key]?.features?.includes("computers.manage");
     }, "the Mac's features did not arrive");
+    // The received announcement is saved before the in-memory view is
+    // published. The route exposes that view's list of advertised features.
+    await until(async () => {
+      const answer = await request(server, "GET", "kuvo/computers");
+      assert.equal(answer.status, 200, answer.text);
+      return answer.json.computers.find(row => row.key === key)?.features?.includes("computers.manage");
+    }, "The Mac's rename capability was not published");
     const renamed = rename(roster.second.key, "  Bench  ");
     let act;
-    while (!act) act = open(await mac.next(20000)).workQueue?.act;
+    while (!act) act = open(await Promise.race([
+      mac.next(20000),
+      renamed.then(answer => assert.fail("The rename answered without forwarding: " + answer.text)),
+    ])).workQueue?.act;
     assert.deepEqual({ area: act.area, item: act.item, method: act.method, body: act.body },
       { area: "computers", item: roster.second.key, method: "PATCH", body: { name: "Bench" } });
     mac.send(recipient, seal({ at: at + 21, workQueue: { acted: { id: act.id, status: 200, value: { name: "Bench" } } } }));
@@ -410,9 +420,18 @@ test("the current TypeScript beta's durable records survive opening at layout 23
   try {
     const binary = boxBinary();
     const { home, directory, env } = generateCurrent(root);
+    // The immutable TypeScript capture predates automatic summaries. Add the native
+    // additive settings and header here, as a newer computer's saved home carries them.
+    const summaryFiles = ["conversation-compaction.json", "conversation-compaction-bots.json", "conversation-compaction-sessions.json"];
+    for (const [index, file] of summaryFiles.entries()) {
+      write(path.join(home, "box", file), JSON.stringify(String(600000 + index * 100000)));
+    }
+    const summaryHeader = path.join(home, "agents/sessions/ses_golden/session.json");
+    write(summaryHeader, JSON.stringify({ ...readJSON(summaryHeader), summarizeLimit: "900000" }));
     const families = currentChecks(root);
     const durable = [
       "folder-version.json", "box/projects.json", "box/opencode.json", "box/time-zone.json",
+      ...summaryFiles.map(file => "box/" + file),
       "bots/personalities.json", "run/work-queue/labels.json",
       "agents/usage/settings.json",
       "box/vault/key.json", "box/vault/items.json", "box/vault/grants.json", "box/vault/paused.json",
@@ -444,7 +463,8 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     const setup = await get("kuvo/setup");
     assert.equal(setup.setup, "set_8gOLfHXdUhmcVfSh9NOsAQ");
     assert.deepEqual(setup.computers.map(({ name, role }) => [name, role]), [["Golden Computer", "primary"]]);
-    const { item } = await get("kuvo/work-queue/items/wqi_golden12345678901234");
+    const queueReply = await queueReady((method, route) => request(server, method, route), "kuvo/work-queue/items/wqi_golden12345678901234");
+    const { item } = queueReply.json;
     assert.equal(item.title, "Keep this item");
     assert.equal(item.number, 1);
     assert.deepEqual((await get("kuvo/bots")).bots.map(bot => bot.name), ["Golden Bot"]);
