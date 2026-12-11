@@ -1,7 +1,7 @@
 use gpui::{AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, StatefulInteractiveElement as _, Styled, Window, div, px};
 use kuvo_ui::{
     ActiveTheme, ColumnAlign, ColumnRowHeight, Icon, IconName, IconSize, Meter, StyledType, TypeSize, WithScrollbar as _, column, column_row,
-    pressable_column_row, pressable_column_row_of,
+    pressable_column_row, pressable_column_row_of, selectable_column_row,
     theme::{radius, space},
 };
 
@@ -13,6 +13,7 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
         "A table's rows: the first cell takes the room left, each column after it keeps its width so the figures line up from row to row. Rows that lead a group stand taller. What runs past its room scrolls under the shared scrollbar.",
         vec![
             section("Column rows: an account's limits", limits(cx), cx),
+            section("Rows to pick one from: the selected one keeps its fill, under the pointer too", picked(cx), cx),
             section("Tall rows that open, with a share bar, and their sessions under them", usage(cx), cx),
             section("A list that scrolls, and a table that scrolls sideways", scrolling(cx), cx),
         ],
@@ -45,6 +46,23 @@ fn limits(cx: &App) -> impl IntoElement {
         .child(line("Five hours", 0.62, "in 2 h 10 m"))
         .child(line("This week", 0.18, "Mon 09:00"))
         .child(line("Opus this week", 0.04, "Mon 09:00"))
+}
+
+fn picked(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let line = |id: &'static str, plan: &'static str, computer: &'static str, left: f32, when: &'static str, selected: bool| {
+        selectable_column_row(id, selected, cx)
+            .child(div().flex_1().min_w_0().flex().items_center().gap(space::S2)
+                .child(div().flex_none().text_color(c.text).child(plan))
+                .child(div().min_w_0().truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(computer)))
+            .child(column(METER, ColumnAlign::Center).child(Meter::new(left).width(METER).thin()))
+            .child(column(PERCENT, ColumnAlign::End).text_color(c.text_muted).child(format!("{}%", (left * 100.).round() as u32)))
+            .child(column(WHEN, ColumnAlign::End).text_color(c.text_faint).child(when))
+    };
+    frame_card(cx)
+        .child(line("t-pick-1", "Max", "mini-local", 0.0, "Sat 05:00", false))
+        .child(line("t-pick-2", "Max", "serhat-mbp", 0.12, "Fri 22:00", true))
+        .child(line("t-pick-3", "Pro", "hetzner", 0.58, "Mon 09:00", false))
 }
 
 fn figures(cost: &'static str, tokens: &'static str, cache: &'static str, strong: bool, cx: &App) -> [gpui::Div; 3] {

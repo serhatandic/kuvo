@@ -418,6 +418,20 @@ pub fn pressable_column_row_of(id: impl Into<ElementId>, height: ColumnRowHeight
         .focus_visible(move |s| s.bg(hover).border_1().border_color(accent))
 }
 
+/// A [`pressable_column_row`] in a list where one is picked to show more of it (an agent's plans
+/// in its usage card): the selected one keeps the selection's fill, under the pointer too, so it
+/// never reads as a row only hovered.
+pub fn selectable_column_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
+    let c = &cx.theme().colors;
+    let (hover, selected_bg, accent) = (c.hover, c.selected, c.accent);
+    column_row()
+        .id(id)
+        .cursor_pointer()
+        .when(selected, |row| row.bg(selected_bg))
+        .when_selected_or(selected, selected_bg, hover)
+        .focus_visible(move |s| s.border_1().border_color(accent))
+}
+
 /// A column's cell in a [`column_row`]: `width` wide (scaled with the text), its contents placed
 /// by `align` and cut short rather than pushing the next column on.
 pub fn column(width: Pixels, align: ColumnAlign) -> Div {
