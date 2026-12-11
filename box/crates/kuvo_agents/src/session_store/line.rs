@@ -12,8 +12,8 @@ pub struct Line {
     pub inputs: Vec<Input>,
     /// What the box holds (a Stop held it): it stays in line until it's steered or let go.
     pub held: Vec<String>,
-    /// The box hands what's queued over in its own order (it keeps a message of its own among
-    /// them): after a turn only what's steered starts by itself.
+    /// The box hands what's queued over in its own order (it keeps a message or an
+    /// ordering of its own): after a turn only what's steered starts by itself.
     pub in_turn: bool,
     /// Handoff tokens whose late POST must not arrive (`cancelledPromptHandoffs`).
     pub cancelled_handoffs: Map<String, Value>,
@@ -49,6 +49,8 @@ struct QueueAdmission {
     held: Vec<String>,
     #[serde(default)]
     waiting: Vec<Value>,
+    #[serde(default)]
+    order: Vec<String>,
 }
 
 impl SessionStore {
@@ -71,7 +73,8 @@ impl SessionStore {
                         let state = queues.remove(&id).unwrap_or_default();
                         kuvo_store::format::check_version("Conversation queue", state.version.as_ref(), 0, 1)
                             .map_err(io::Error::other)?;
-                        (state.held, !state.waiting.is_empty())
+                        let in_turn = !state.waiting.is_empty() || !state.held.is_empty() || !state.order.is_empty();
+                        (state.held, in_turn)
                     }
                     None => (line.held.clone(), line.in_turn),
                 };
