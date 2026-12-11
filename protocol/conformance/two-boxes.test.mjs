@@ -5,7 +5,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { boxBinary, isolatedEnv, readJSON, relayAddress, until, write } from "./adapter.mjs";
+import { queueReady, boxBinary, isolatedEnv, readJSON, relayAddress, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { hasWire, loadWire, relayDesktop } from "./paired.mjs";
 import { execFileSync } from "node:child_process";
@@ -96,6 +96,7 @@ test("solo numbers stay unique when another computer joins", { timeout: 90000 },
   assert.equal(leases.calls.length, 0, "an idle single computer does not read or renew a relay lease");
   const app = { "x-kuvo-from": "app" };
   const add = async (call, operation) => {
+    await queueReady(call);
     const made = await call("POST", "kuvo/work-queue/items", { title: operation, operation: operation.toLowerCase().replaceAll(" ", "-") }, app);
     assert.equal(made.status, 200, made.text);
     return until(async () => (await call("GET", "kuvo/work-queue/items/" + made.json.item.id)).json?.item?.number,

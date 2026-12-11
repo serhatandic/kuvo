@@ -13,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { gzipSync } from "node:zlib";
 
-import { boxBinary, boxCommand, helperFixtureKeeper, isolatedEnv, launch, localRelay, openLine, readJSON, relayAddress, request, scratch, startBox, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
+import { queueReady, boxBinary, boxCommand, helperFixtureKeeper, isolatedEnv, launch, localRelay, openLine, readJSON, relayAddress, request, scratch, startBox, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { askFirst, canUse, claudeEnvironment, headers, heldClaude, holderRecords, result, seedSession, settingsEngine, startClaudeBridge, stopFixtureHolders, stopPids, transcript } from "./claude.mjs";
 import { agentsOn } from "./acp.mjs";
@@ -892,7 +892,7 @@ test("a Mac app-owned home refuses the own-home app registration", async t => {
       assert.equal(answer.status, 409, answer.text);
       assert.deepEqual(answer.json, { message: "Only Kuvo on a Mac in its own folder has its app register with it." });
     }
-    const menu = await request(resident, "GET", "kuvo/box/at-work");
+    const menu = await queueReady((method, route) => request(resident, method, route), "kuvo/box/at-work");
     assert.equal(menu.status, 200, menu.text);
     assert.equal(menu.json.applies, false);
     const stop = await request(resident, "POST", "kuvo/box/stop", {});
@@ -4977,7 +4977,7 @@ test("the Helper menu uses authenticated peer facts, and omits unknown and away 
   await here.agents.holdTurn(local.id);
   await peer.ready();
   const menu = async () => {
-    const answer = await request(resident, "GET", "kuvo/box/at-work");
+    const answer = await queueReady((method, route) => request(resident, method, route), "kuvo/box/at-work");
     assert.equal(answer.status, 200, answer.text);
     return answer.json;
   };
@@ -5060,7 +5060,7 @@ test("the Helper menu projects account rings and follows readings and sign-out",
   publish(rows);
   const resident = await here.start().ready();
   const menu = async () => {
-    const answer = await request(resident, "GET", "kuvo/box/at-work");
+    const answer = await queueReady((method, route) => request(resident, method, route), "kuvo/box/at-work");
     assert.equal(answer.status, 200, answer.text);
     return answer.json;
   };
@@ -5100,7 +5100,7 @@ test("the Helper menu applies only to an own-home Mac", async t => {
   const child = startBox({ binary, home: here.home, relay, env: here.env, mac: true });
   try {
     const resident = await child.ready();
-    const answer = await request(resident, "GET", "kuvo/box/at-work");
+    const answer = await queueReady((method, route) => request(resident, method, route), "kuvo/box/at-work");
     assert.equal(answer.status, 200, answer.text);
     assert.deepEqual([answer.json.applies, answer.json.working, answer.json.background, answer.json.busy], [true, 0, 0, false]);
     assert.equal(answer.json.computers[0].kind, "mac");
@@ -5125,7 +5125,7 @@ test("the Helper menu counts a known session's background work, without calling 
   await menuBackground(file, { [session.id]: task("task_local"), ses_orphan: task("task_orphan") });
   const resident = await here.start().ready();
   const read = async () => {
-    const answer = await request(resident, "GET", "kuvo/box/at-work");
+    const answer = await queueReady((method, route) => request(resident, method, route), "kuvo/box/at-work");
     assert.equal(answer.status, 200, answer.text);
     return answer.json;
   };

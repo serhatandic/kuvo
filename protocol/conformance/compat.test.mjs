@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, relayAddress, until, write } from "./adapter.mjs";
+import { queueReady, boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, relayAddress, until, write } from "./adapter.mjs";
 import { currentChecks } from "./compat/current-checks.mjs";
 import { standInEngine } from "./engine.mjs";
 import { providers, seedAcpSession } from "./acp.mjs";
@@ -453,7 +453,8 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     const setup = await get("kuvo/setup");
     assert.equal(setup.setup, "set_8gOLfHXdUhmcVfSh9NOsAQ");
     assert.deepEqual(setup.computers.map(({ name, role }) => [name, role]), [["Golden Computer", "primary"]]);
-    const { item } = await get("kuvo/work-queue/items/wqi_golden12345678901234");
+    const queueReply = await queueReady((method, route) => request(server, method, route), "kuvo/work-queue/items/wqi_golden12345678901234");
+    const { item } = queueReply.json;
     assert.equal(item.title, "Keep this item");
     assert.equal(item.number, 1);
     assert.deepEqual((await get("kuvo/bots")).bots.map(bot => bot.name), ["Golden Bot"]);

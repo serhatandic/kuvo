@@ -7,7 +7,7 @@ import * as fsPromises from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome, readJSON, relayAddress, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome, queueOpening, queueReady, readJSON, relayAddress, request, scratch, startBox, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { recordRelayLease } from "./stand-ins/relay-lease-stand-in.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
@@ -80,15 +80,6 @@ async function manualQueue(ask) {
 }
 
 
-// The health route now answers independently of the queue's first saved-data read.
-// Wait only for that explicit opening refusal; other errors remain assertions in each case.
-const queueOpening = answer => answer.status === 503 &&
-  answer.json?.message === "The Work Queue is still starting. Try again in a moment.";
-async function queueStarted(ask) {
-  await until(async () => !queueOpening(await ask("GET", "kuvo/work-queue?owner=all&glance=1&rows=0")),
-    "The Work Queue never opened.", 20000);
-}
-
 async function withQueue(run) {
   const root = scratch();
   const home = path.join(root, "box");
@@ -104,7 +95,7 @@ async function withQueue(run) {
       const resident = await box.ready();
       const ask = (route, method = "GET", body, headers) => request(resident, method, route, body, headers);
       ask.events = query => openLine(resident, query, "kuvo/work-queue/events");
-      await queueStarted((method, route) => ask(route, method));
+      await queueReady((method, route) => ask(route, method));
       return ask;
     });
   } finally {
@@ -3640,7 +3631,7 @@ test("a migrated queue never recreates removed labels, even if its model marker 
   write(file, original);
   let resident = lab.start();
   let ask = lab.connect(await resident.ready());
-  await queueStarted(ask);
+  await queueReady(ask);
   const route = "kuvo/work-queue?owner=all&glance=1";
   assert.equal((await ask("GET", route)).json.items[0].status, "backlog");
   const app = { "x-kuvo-from": "app" };
@@ -3655,7 +3646,7 @@ test("a migrated queue never recreates removed labels, even if its model marker 
   await resident.stop();
   resident = lab.start();
   ask = lab.connect(await resident.ready());
-  await queueStarted(ask);
+  await queueReady(ask);
   let seen = await ask("GET", route);
   assert.deepEqual([seen.json.items[0].status, seen.json.items[0].priority, seen.json.items[0].labels], ["waiting", "high", []]);
   assert.ok(!seen.json.labels.some(label => label.id === "lbl_parked"));
@@ -3666,7 +3657,7 @@ test("a migrated queue never recreates removed labels, even if its model marker 
   rmSync(path.join(queue, "model.json"));
   resident = lab.start();
   ask = lab.connect(await resident.ready());
-  await queueStarted(ask);
+  await queueReady(ask);
   seen = await ask("GET", route);
   assert.equal(seen.status, 200, seen.text);
   assert.deepEqual([seen.json.items[0].status, seen.json.items[0].priority, seen.json.items[0].labels], ["waiting", "high", []]);
@@ -3687,7 +3678,7 @@ test("legacy labels retain their order and ownership and a future format is not 
   write(labelFile, JSON.stringify(old));
   write(modelFile, JSON.stringify({ model: 2 }));
   const ask = lab.connect(await lab.start().ready());
-  await queueStarted(ask);
+  await queueReady(ask);
   const route = "kuvo/work-queue?owner=all&glance=1";
   const app = { "x-kuvo-from": "app" };
   const labels = "kuvo/work-queue/labels";
@@ -3700,7 +3691,7 @@ test("legacy labels retain their order and ownership and a future format is not 
   const spare = await computer("Spare");
   const spareProcess = spare.start();
   const far = spare.connect(await spareProcess.ready());
-  await queueStarted(far);
+  await queueReady(far);
   assert.equal((await far("GET", route)).status, 200);
   const newer = path.join(spare.home, "run", "work-queue");
   const futureLabelFile = path.join(newer, "labels.json");

@@ -260,13 +260,17 @@ export async function until(check, why, timeout = 10000, interval = 15) {
 
 /** The resident answers health before the Work Queue is loaded (c0b922fd20).
  * Wait for the particular read a scenario needs, not for all routes at startup. */
-export async function queueReady(call, route = "kuvo/work-queue?owner=all&glance=1&rows=0") {
-  await until(async () => {
-    const answer = await call("GET", route);
-    if (answer.status === 503 && answer.json?.message === "The Work Queue is still starting. Try again in a moment.") return false;
+const queueOpeningMessage = "The Work Queue is still starting. Try again in a moment.";
+export const queueOpening = (answer, message = queueOpeningMessage) =>
+  answer.status === 503 && answer.json?.message === message;
+export async function queueReady(call, route = "kuvo/work-queue?owner=all&glance=1&rows=0", message = queueOpeningMessage) {
+  let answer;
+  return until(async () => {
+    answer = await call("GET", route);
+    if (queueOpening(answer, message)) return false;
     assert.equal(answer.status, 200, answer.text);
-    return true;
-  }, "The Work Queue never opened.", 20000);
+    return answer;
+  }, () => `The read never left its opening state: ${answer?.text}`, 20000);
 }
 
 /** The runtime and the starter belong beside the native Windows executable in every release fixture. */
