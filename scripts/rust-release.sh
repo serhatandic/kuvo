@@ -5,7 +5,7 @@
 #   scripts/rust-release.sh <version> <bridge>
 #       builds kuvo-box for aarch64-apple-darwin, x86_64-apple-darwin, x86_64-unknown-linux-musl,
 #       aarch64-unknown-linux-musl, x86_64-pc-windows-gnullvm and aarch64-pc-windows-gnullvm (each
-#       with kuvo-starter.exe and libunwind.dll) from this checkout's HEAD, which has no changes, in one build through the box's
+#       with kuvo-starter.exe and libunwind.dll) from this checkout's HEAD, which has no changes, in pairs through the box's
 #       lane; checks every program is the target's and carries HEAD's commit (build.rs compiles it in);
 #       self-tests the ones this Mac runs; and stages them, with the TypeScript bridge (<bridge>: a
 #       folder with its signed boxes.json and the pack it names, checked), in
@@ -28,7 +28,7 @@
 #   ZIG               existing zig override, whose cc builds the Linux programs' C (default ~/.kuvo-code-build/tools/ziglang/zig);
 #                     they link with the toolchain's rust-lld
 #   CARGO_BUILD_JOBS  Cargo parallel jobs for the release build (default 2, to fit 16 GB RAM under fat LTO)
-#   KUVO_HEAVY_LIMIT  heavy.sh lane time limit for the release build (default 5h)
+#   KUVO_HEAVY_LIMIT  heavy.sh lane time limit per pair (default 5h)
 #
 # Self-tests: the Apple silicon program here; the Intel Mac one where Rosetta is installed. The
 # Linux and Windows programs aren't run here: say so, and they're run where they run (a lokum
@@ -275,30 +275,36 @@ release() {
     toolchain "$BUILD_HOME/tools/rust-release-wrappers"
     clean_checkout || die "building the generated files changed the checkout: commit them first."
 
-    # One build, every target, in the box's lane; the commit compiled in as the release
-    # pipeline's (build.rs reads GITHUB_SHA), and help for this exact release.
-    # No incremental caches for a release. Limit jobs to 2 by default so fat LTO across
-    # six targets fits 16 GB RAM, and give the lane 5 hours unless the caller set its own.
-    set --
-    for target in $TARGETS; do set -- "$@" --target "$target"; done
+    # Two fat LTO links can use about 10 GB on the 16 GB Mini. Keep one box slot
+    # and give queued sessions a turn between pairs, even on a priority release.
+    # Copy each pair into the private staging folder before queuing the next.
     target_dir=$(cd box && cargo metadata --format-version 1 --no-deps --locked | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
-    CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-5h}" \
-        GITHUB_SHA="$commit" KUVO_APP_VERSION="$version" CARGO_INCREMENTAL=0 \
-        ./scripts/cargo-box.sh build --locked --release -p kuvo-box --bin kuvo-box --bin kuvo-starter -p kuvo_keeper --bin kuvo-keeper "$@"
-    [ "$(git rev-parse HEAD)" = "$commit" ] && clean_checkout ||
-        die "the checkout changed while it built: nothing staged."
-
     programs="$work/programs"
-    for target in $TARGETS; do
-        mkdir -p "$programs/rust-program-$target"
-        built="$target_dir/$target/release"
-        case "$target" in
-            *-windows-*)
-                cp "$built/kuvo-box.exe" "$built/kuvo-keeper.exe" "$built/kuvo-starter.exe" "$programs/rust-program-$target/"
-                cp "$LLVM_MINGW/${target%%-*}-w64-mingw32/bin/libunwind.dll" "$programs/rust-program-$target/"
-                ;;
-            *) cp "$built/kuvo-box" "$built/kuvo-keeper" "$programs/rust-program-$target/" ;;
-        esac
+    priority=${KUVO_HEAVY_PRIORITY:-normal}
+    # shellcheck disable=SC2086 # Each target triple is a separate argument.
+    set -- $TARGETS
+    while [ "$#" -gt 0 ]; do
+        CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-5h}" \
+            KUVO_HEAVY_PRIORITY="$priority" GITHUB_SHA="$commit" KUVO_APP_VERSION="$version" CARGO_INCREMENTAL=0 \
+            ./scripts/cargo-box.sh build --locked --release -p kuvo-box --bin kuvo-box --bin kuvo-starter \
+                -p kuvo_keeper --bin kuvo-keeper --target "$1" --target "$2"
+        if [ "$(git rev-parse HEAD)" != "$commit" ] || ! clean_checkout; then
+            die "the checkout changed while it built: nothing staged."
+        fi
+
+        for target in "$1" "$2"; do
+            mkdir -p "$programs/rust-program-$target"
+            built="$target_dir/$target/release"
+            case "$target" in
+                *-windows-*)
+                    cp "$built/kuvo-box.exe" "$built/kuvo-keeper.exe" "$built/kuvo-starter.exe" "$programs/rust-program-$target/"
+                    cp "$LLVM_MINGW/${target%%-*}-w64-mingw32/bin/libunwind.dll" "$programs/rust-program-$target/"
+                    ;;
+                *) cp "$built/kuvo-box" "$built/kuvo-keeper" "$programs/rust-program-$target/" ;;
+            esac
+        done
+        shift 2
+        priority=normal
     done
     check "$programs" "$commit" || die "nothing staged: a program isn't what the release needs."
 

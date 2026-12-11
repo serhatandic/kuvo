@@ -77,8 +77,9 @@ The build scheduler gives desktop Rust (`rust`) and box Rust (`rust-box`) one sl
 each, and gives `mac-build` and `box` two slots each. Waiting jobs take turns in ticket order
 across checkouts, even if a busy computer delays a waiter. Dead waiters leave the queue.
 `scripts/heavy.sh status` shows their holders and queues.
-Set `KUVO_HEAVY_WAIT=0` to exit 75 if a job would wait, or
-`KUVO_HEAVY_PRIORITY=high` to move ahead of waiting normal-priority jobs. Jobs run at normal
+Set `KUVO_HEAVY_WAIT=0` to exit 75 if a job would wait. Only release builds may use
+`KUVO_HEAVY_PRIORITY=high` to go first. The six release targets take three turns in pairs,
+with normal priority after the first pair so waiting sessions get a turn. Jobs run at normal
 process priority; `KUVO_HEAVY_LOW=1` requests lower process priority.
 `KUVO_HEAVY_LIMIT` sets the command's time limit (`90m`, `600s`, `2h` or
 `0` for none). Keep demo and test runs in their own app copies and box homes.

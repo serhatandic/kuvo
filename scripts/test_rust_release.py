@@ -4,6 +4,7 @@ The real archives are checked separately by fetch-tools in an empty BUILD_HOME."
 import json
 import os
 import platform
+import select
 import shutil
 import subprocess
 import tempfile
@@ -269,6 +270,19 @@ while i < len(args):
     else:
         i += 1
 
+if "TEST_ORDER" in os.environ:
+    order = pathlib.Path(os.environ["TEST_ORDER"])
+    first = not order.exists()
+    with order.open("a") as log:
+        print(*targets, file=log)
+    if first:
+        print("compiling", file=sys.stderr, flush=True)
+        deadline = time.monotonic() + 15
+        while not order.with_suffix(".go").exists():
+            if time.monotonic() >= deadline:
+                sys.exit("no session queued")
+            time.sleep(0.05)
+
 for target in targets:
     out_dir = target_dir / target / "release"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -284,8 +298,8 @@ PY
 """,
         )
 
-    def run_release(self, version: str, log_path: Path, extra_env=None):
-        env = {
+    def release_env(self, log_path: Path):
+        return {
             "HOME": str(self.home),
             "BUILD_HOME": str(self.build_home),
             "OUT": str(self.out),
@@ -296,6 +310,9 @@ PY
             "TEST_CARGO_LOG": str(log_path),
             "PATH": f"{self.bin}:{self.node_dir}:/usr/bin:/bin",
         }
+
+    def run_release(self, version: str, log_path: Path, extra_env=None):
+        env = self.release_env(log_path)
         if extra_env:
             env.update(extra_env)
         return subprocess.run(
@@ -304,6 +321,32 @@ PY
             text=True,
             env=env,
         )
+
+    def test_waiting_session_runs_between_release_pairs_even_for_a_priority_release(self):
+        order = self.scratch / "order"
+        env = self.release_env(self.scratch / "cargo.json")
+        with subprocess.Popen(
+            ["sh", str(self.repo / "scripts/rust-release.sh"), "0.9.0-beta.1", str(self.bridge)],
+            env=dict(env, TEST_ORDER=str(order), KUVO_HEAVY_PRIORITY="high"),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        ) as release:
+            self.assertTrue(select.select([release.stderr], [], [], 15)[0])
+            self.assertEqual(release.stderr.readline().strip(), "compiling")
+            with subprocess.Popen(
+                [str(self.repo / "scripts/heavy.sh"), "rust-box", "sh", "-c",
+                 'echo session >> "$1"', "sh", str(order)],
+                env=env, stderr=subprocess.PIPE, text=True,
+            ) as session:
+                try:
+                    self.assertTrue(select.select([session.stderr], [], [], 10)[0])
+                    self.assertIn("Waiting", session.stderr.readline())
+                finally:
+                    order.with_suffix(".go").touch()
+                self.assertEqual(session.wait(timeout=15), 0)
+                self.assertEqual(release.wait(timeout=20), 0, release.stderr.read())
+        self.assertEqual(order.read_text().splitlines(), [
+            " ".join(TARGETS[:2]), "session", " ".join(TARGETS[2:4]), " ".join(TARGETS[4:]),
+        ])
 
     def test_retry_reuses_same_tool_paths_and_wrappers_work_with_spaces(self):
         log1 = self.scratch / "cargo-run1.json"
