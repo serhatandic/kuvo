@@ -397,12 +397,10 @@ pub(crate) struct Head {
     pub line: Option<(crate::stale::Line, bool)>,
 }
 
-/// A tab not read yet: nothing for a moment, then one quiet line, then (no answer) Try Again.
+/// A tab not read yet: one quiet "Reading…" (kuvo_ui's `LoadingLabel`, which shows nothing for
+/// its first moment: most tabs come before it would), then (no answer) Try Again.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Waiting {
-    /// Just asked: nothing is drawn yet (most tabs come before anything would show).
-    Quiet,
-    /// Past [`QUIET`]: "Reading…".
     Reading,
     /// No answer past [`UNANSWERED`].
     Unanswered,
@@ -410,8 +408,6 @@ pub(crate) enum Waiting {
     Failed(String),
 }
 
-/// How long a tab not read yet draws nothing.
-pub const QUIET: Duration = Duration::from_millis(200);
 /// How long a tab waits for its answer before it offers Try Again.
 pub const UNANSWERED: Duration = Duration::from_secs(8);
 
@@ -1330,10 +1326,9 @@ impl SettingsView {
             (Standing::Reading(words), _) if self.side == Side::Computer && !self.shows_page() => items.push(Item::Note { key: "settings-reading-computers".into(), words: words.clone(), busy: true, warning: false }),
             (Standing::Not { title, words, .. }, _) if self.side == Side::Computer && !self.shows_page() => items.push(Item::Aside { key: "settings-away", icon: IconName::Computer, title: title.clone(), words: words.clone() }),
             (_, Some(_)) if let Some(line) = unreached.clone() => items.push(Item::Unreached(line)),
-            // A tab read whole, not read yet: nothing for a moment, then one quiet line; no answer,
+            // A tab read whole, not read yet: one quiet line (nothing its first moment); no answer,
             // Try Again. Never part of it.
             (_, Some(entry)) if let Some(waiting) = self.tab_waiting(&entry.id) => match waiting {
-                Waiting::Quiet => {}
                 Waiting::Reading => items.push(Item::Note { key: "settings-tab-reading".into(), words: "Reading…".into(), busy: true, warning: false }),
                 Waiting::Unanswered => items.push(Item::Unanswered { title: format!("{name} didn’t answer"), words: format!("Its {} settings couldn’t be read in time.", entry.title) }),
                 Waiting::Failed(why) => items.push(Item::Unanswered { title: format!("{}’s {} couldn’t be read", name, entry.title), words: why }),
@@ -2131,7 +2126,7 @@ impl SettingsView {
         if !self.reads_whole_tabs() || self.tabs_read.contains(tab) {
             return None;
         }
-        Some(self.tab_wait.as_ref().filter(|(waiting, _)| waiting == tab).map_or(Waiting::Quiet, |(_, wait)| wait.clone()))
+        Some(self.tab_wait.as_ref().filter(|(waiting, _)| waiting == tab).map_or(Waiting::Reading, |(_, wait)| wait.clone()))
     }
 
     /// Reads the tab open whole: followed while it's shown where the box streams, else asked once
@@ -2195,31 +2190,29 @@ impl SettingsView {
         self.tasks.insert("tab-read".into(), task);
     }
 
-    /// A tab not read yet is asked for: nothing drawn for [`QUIET`], then "Reading…", then past
+    /// A tab not read yet is asked for: "Reading…" (quiet its first moment), then past
     /// [`UNANSWERED`], Try Again.
     fn start_waiting(&mut self, tab: &str, cx: &mut Context<Self>) {
-        if self.tabs_read.contains(tab) || self.tab_wait.as_ref().is_some_and(|(waiting, wait)| waiting == tab && matches!(wait, Waiting::Quiet | Waiting::Reading)) {
+        if self.tabs_read.contains(tab) || self.tab_wait.as_ref().is_some_and(|(waiting, wait)| waiting == tab && *wait == Waiting::Reading) {
             return;
         }
-        self.tab_wait = Some((tab.to_owned(), Waiting::Quiet));
-        for (after, then, name) in [(QUIET, Waiting::Reading, "tab-quiet"), (UNANSWERED, Waiting::Unanswered, "tab-unanswered")] {
-            let tab = tab.to_owned();
-            let task = cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(after).await;
-                this.update(cx, |this, cx| {
-                    if let Some((waiting, wait)) = &mut this.tab_wait
-                        && *waiting == tab
-                        && matches!(wait, Waiting::Quiet | Waiting::Reading)
-                        && !this.tabs_read.contains(&tab)
-                    {
-                        *wait = then;
-                        this.rebuild(cx);
-                    }
-                })
-                .ok();
-            });
-            self.tasks.insert(name.into(), task);
-        }
+        self.tab_wait = Some((tab.to_owned(), Waiting::Reading));
+        let tab = tab.to_owned();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(UNANSWERED).await;
+            this.update(cx, |this, cx| {
+                if let Some((waiting, wait)) = &mut this.tab_wait
+                    && *waiting == tab
+                    && *wait == Waiting::Reading
+                    && !this.tabs_read.contains(&tab)
+                {
+                    *wait = Waiting::Unanswered;
+                    this.rebuild(cx);
+                }
+            })
+            .ok();
+        });
+        self.tasks.insert("tab-unanswered".into(), task);
     }
 
     /// What reading a tab whole came to: every section it has, drawn at once; or what's said in
@@ -2239,7 +2232,6 @@ impl SettingsView {
                 self.tabs_read.insert(tab.to_owned());
                 if self.tab_wait.as_ref().is_some_and(|(waiting, _)| waiting == tab) {
                     self.tab_wait = None;
-                    self.tasks.remove("tab-quiet");
                     self.tasks.remove("tab-unanswered");
                 }
                 // Without streaming, read again when the box says, while it's on screen.
@@ -2265,7 +2257,6 @@ impl SettingsView {
             Err(error) => {
                 if self.tab_wait.as_ref().is_some_and(|(waiting, _)| waiting == tab) {
                     self.tab_wait = Some((tab.to_owned(), Waiting::Failed(said(&error))));
-                    self.tasks.remove("tab-quiet");
                     self.tasks.remove("tab-unanswered");
                 }
             }
@@ -2276,7 +2267,7 @@ impl SettingsView {
     fn stop_tab(&mut self) {
         self.tab_follow = None;
         self.tab_wait = None;
-        for name in ["tab-follow", "tab-read", "tab-again", "tab-quiet", "tab-unanswered"] {
+        for name in ["tab-follow", "tab-read", "tab-again", "tab-unanswered"] {
             self.tasks.remove(name);
         }
         for key in std::mem::take(&mut self.awaiting_tab) {

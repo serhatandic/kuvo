@@ -1083,6 +1083,15 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings5799-vault", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings5799_vault) },
     Screen { slug: "settings1129-this-mac-vault", width: 1280., height: 2700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_vault) },
     Screen { slug: "settings1129-this-mac-storage", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
+    // Settings' tabs read whole (#5807), from a box that answers them so: Accounts with Usage,
+    // Agents with Models, and Storage, each whole and as it's read (one quiet line, nothing else).
+    Screen { slug: "tabs5807-accounts", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_accounts) },
+    Screen { slug: "tabs5807-accounts-reading", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_accounts) },
+    Screen { slug: "tabs5807-models", width: 1280., height: 1900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
+    Screen { slug: "tabs5807-models-reading", width: 1280., height: 1900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
+    Screen { slug: "tabs5807-storage", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
+    Screen { slug: "tabs5807-storage-measuring", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
+    Screen { slug: "tabs5807-storage-reading", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
     Screen { slug: "settings1129-this-mac-advanced", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_advanced) },
     Screen { slug: "settings1205-advanced-copied", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1205_advanced_copied) },
     Screen { slug: "settings1129-devbox-overview", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_devbox_overview) },
@@ -5334,6 +5343,11 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "settings5799-vault" {
                 stand_in.with_vault(|vault| vault.drawn("three"));
             }
+            if screen.slug.starts_with("tabs5807-") {
+                stand_in.settings_tabs(true);
+                // (As it's read: its answer held back until the picture is taken.)
+                stand_in.hold_settings_tabs(screen.slug.ends_with("-reading"));
+            }
             if screen.slug == "thinking-replies" {
                 thinking_replies(&stand_in);
             }
@@ -6021,10 +6035,10 @@ fn main() -> anyhow::Result<()> {
                     stand_in.add_settings_section(section, page);
                 }
             }
-            if screen.slug.starts_with("settings1129-") {
+            if screen.slug.starts_with("settings1129-") || screen.slug.starts_with("tabs5807-") {
                 // Every tab filled: Git, Worktrees and Storage as the box describes them,
                 // MCP servers, agents and the vault.
-                for (section, page) in kuvo::stand_in::settings::described_pages(false) {
+                for (section, page) in kuvo::stand_in::settings::described_pages(screen.slug == "tabs5807-storage-measuring") {
                     stand_in.add_settings_section(section, page);
                 }
                 stand_in.show_mcp();
@@ -6767,6 +6781,32 @@ fn main() -> anyhow::Result<()> {
                 });
             })?;
             cx.run_until_parked();
+            // A tab read whole comes on a thread of its own: waited for here; one held back is
+            // shown past its quiet moment, at its "Reading…".
+            if screen.slug.starts_with("tabs5807-") {
+                if screen.slug.ends_with("-reading") {
+                    // ("Reading…" is quiet its first moment, on the wall's clock: drawn past it.)
+                    cx.update_window(any, |_, window, _| window.refresh())?;
+                    cx.run_until_parked();
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    cx.update_window(any, |_, window, _| window.refresh())?;
+                    cx.run_until_parked();
+                } else {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                    loop {
+                        let mut read = false;
+                        cx.update_window(any, |root, _, cx| {
+                            let workspace = root.downcast::<Workspace>().expect("the workspace");
+                            read = workspace.read(cx).area_view(workspace.read(cx).area()).and_then(|view| view.read(cx).settings().cloned()).is_some_and(|view| !view.read(cx).page_rows().is_empty());
+                        })?;
+                        if read || std::time::Instant::now() > deadline {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                        cx.run_until_parked();
+                    }
+                }
+            }
             // Create Project's sheet browsing devbox's folders (#5855), once its computers are read.
             if screen.slug == "ui1127-create-project-browse" {
                 cx.update_window(any, |root, _, cx| {
@@ -7352,6 +7392,10 @@ fn main() -> anyhow::Result<()> {
             let image = cx.capture_screenshot(any)?;
             let name = format!("screens-{}-{}.png", screen.slug, theme.unwrap_or(appearance.slug()));
             image.save(out.join(&name))?;
+            // (A tab's answer held back for its picture goes now.)
+            if screen.slug.starts_with("tabs5807-") {
+                shell.hold_settings_tabs(false);
+            }
             println!("{name}: {}x{}", image.width(), image.height());
             cx.update_window(any, |_, window, cx| {
                 if screen.slug == "composer-queue-dragging" {

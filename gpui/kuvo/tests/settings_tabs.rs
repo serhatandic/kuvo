@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
-use kuvo::settings::{QUIET, SettingsView, UNANSWERED};
+use kuvo::settings::{SettingsView, UNANSWERED};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
@@ -81,21 +81,22 @@ fn this_computer(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> E
 }
 
 /// The user's (12-09): "most setting views load sections in parallel which causes gradual layout
-/// shift". A tab is drawn whole or not at all: nothing for a moment, then one quiet "Reading…",
-/// then all of its sections at once, from one answer.
+/// shift". A tab is drawn whole or not at all: one quiet "Reading…" (kuvo_ui's, which shows
+/// nothing its first moment), then all of its sections at once, from one answer.
 #[gpui::test]
-fn a_tab_shows_nothing_then_one_reading_line_then_all_of_it_at_once(cx: &mut TestAppContext) {
+fn a_tab_shows_one_reading_line_then_all_of_it_at_once(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.settings_tabs(true);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = this_computer(&workspace, cx);
     stand_in.hold_settings_tabs(true);
     click(cx, "settings-tab-accounts");
-    // Just asked: nothing of it, and no line yet.
-    assert!(rows(&view, cx).is_empty(), "nothing drawn yet: {:?}", rows(&view, cx));
-    assert!(!view.read_with(cx, |view, _| view.page_words()).contains("Reading…"));
-    // A moment on: one quiet line, and still none of its parts.
-    cx.executor().advance_clock(QUIET);
+    // Asked: one quiet line in place of all of it, and none of its parts.
+    assert!(rows(&view, cx).is_empty(), "nothing of it yet: {:?}", rows(&view, cx));
+    assert_eq!(view.read_with(cx, |view, _| view.page_words()).trim(), "Reading…");
+    assert!(bounds(cx, "page-loading").is_some(), "the page's one loading line");
+    // A moment on, still only that.
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |view, _| view.page_words()).trim(), "Reading…");
     assert!(rows(&view, cx).is_empty());
@@ -123,10 +124,10 @@ fn a_tab_with_no_answer_offers_try_again(cx: &mut TestAppContext) {
     let view = this_computer(&workspace, cx);
     stand_in.hold_settings_tabs(true);
     click(cx, "settings-tab-browser");
-    cx.executor().advance_clock(QUIET);
+    cx.executor().advance_clock(UNANSWERED - std::time::Duration::from_secs(1));
     cx.run_until_parked();
     assert!(bounds(cx, "settings-tab-unanswered").is_none(), "not yet");
-    cx.executor().advance_clock(UNANSWERED);
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
     assert!(bounds(cx, "settings-tab-unanswered").is_some() && bounds(cx, "settings-tab-unanswered-retry").is_some(), "Try Again");
     assert!(rows(&view, cx).is_empty());
