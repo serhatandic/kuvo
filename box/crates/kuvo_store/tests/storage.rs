@@ -1,7 +1,7 @@
 //! Real files, subprocess-owned locks, and SQLite connections in scratch homes.
 
 use kuvo_store::{
-    declarations::{Backup, DATA_DECLARATIONS, Owner, data},
+    declarations::{Backup, DATA_DECLARATIONS, Owner, Restore, data},
     files,
     format::{self, Error as VersionError, ObjectFormat},
     home::Home,
@@ -537,7 +537,17 @@ fn declarations_cover_each_required_kind_and_family_with_queue_specific_authorit
         .flat_map(|row| row.families.iter().copied())
         .collect();
     assert_eq!(families, inventory);
-    assert_eq!(families.len(), 56);
+    assert_eq!(families.len(), 57);
+
+    for (kind, owner) in [
+        ("localSettingsAndPermissions", Owner::LocalComputer),
+        ("conversations", Owner::SessionComputer),
+    ] {
+        let row = data(kind).unwrap();
+        assert!(row.families.contains(&"Automatic conversation summaries"));
+        assert_eq!(row.owner.owner(None), Some(owner));
+        assert_eq!(row.restore, Restore::Portable);
+    }
 
     for kind in [
         "queueItems",

@@ -273,6 +273,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
             Location::bytes("engine/storage/session/"),
             Location::bytes("engine/storage/message/"),
             Location::bytes("engine/storage/part/"),
+            // The conversation's own summarizeLimit travels in this header.
             Location::bytes("agents/sessions/*/session.json"),
             Location::bytes("agents/sessions/*/agent.json"),
             Location::bytes("agents/sessions/*/messages.json"),
@@ -286,6 +287,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         families: &[
             "Engine database",
             "Conversation metadata and queue",
+            "Automatic conversation summaries",
             "Coding agent native storage",
             "Legacy Mac source",
         ],
@@ -1285,6 +1287,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         conflict: Conflict::Fields,
         backup: Backup::Storage(&[
             Location::bytes("home/box/settings.json"),
+            // These defaults belong to this computer, not a moved conversation.
             Location::bytes("home/box/conversation-compaction.json"),
             Location::bytes("home/box/conversation-compaction-bots.json"),
             Location::bytes("home/box/conversation-compaction-sessions.json"),
@@ -1313,6 +1316,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         restore: Restore::Portable,
         families: &[
             "Computer settings and local tools",
+            "Automatic conversation summaries",
             "Local fences and audit",
         ],
         shared: None,
