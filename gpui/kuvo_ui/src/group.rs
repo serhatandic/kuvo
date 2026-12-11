@@ -135,6 +135,7 @@ pub struct Empty {
     icon: Option<IconName>,
     words: SharedString,
     then: Option<SharedString>,
+    then_selector: Option<String>,
     actions: Vec<AnyElement>,
     notes: Vec<AnyElement>,
     busy: bool,
@@ -145,7 +146,7 @@ pub struct Empty {
 impl Empty {
     /// What's so ("No sessions older than 90 days.").
     pub fn new(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), selector: None, icon: None, words: words.into(), then: None, actions: Vec::new(), notes: Vec::new(), busy: false, warning: false, form: Form::Row }
+        Self { id: id.into(), selector: None, icon: None, words: words.into(), then: None, then_selector: None, actions: Vec::new(), notes: Vec::new(), busy: false, warning: false, form: Form::Row }
     }
 
     pub fn selector(mut self, selector: impl Into<String>) -> Self {
@@ -164,6 +165,12 @@ impl Empty {
         if !then.is_empty() {
             self.then = Some(then);
         }
+        self
+    }
+
+    /// What its [`Self::then`] line is found by in tests (`{selector}-then` unless given).
+    pub fn then_selector(mut self, selector: impl Into<String>) -> Self {
+        self.then_selector = Some(selector.into());
         self
     }
 
@@ -270,6 +277,7 @@ impl RenderOnce for Empty {
         let c = &cx.theme().colors;
         let selector = self.selector.unwrap_or_else(|| format!("{}", self.id));
         let words_selector = format!("{selector}-words");
+        let then_selector = self.then_selector.unwrap_or_else(|| format!("{selector}-then"));
         let actions = if self.busy { Vec::new() } else { self.actions };
         let busy_id = SharedString::from(format!("{selector}-busy"));
         let notes = self.notes;
@@ -290,7 +298,7 @@ impl RenderOnce for Empty {
                         .flex()
                         .flex_col()
                         .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Small).text_color(c.text_muted).child(self.words))
-                        .children(self.then.map(|then| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(then))),
+                        .children(self.then.map(|then| div().debug_selector(move || then_selector).text_ui(TypeSize::Caption).text_color(c.text_faint).child(then))),
                 )
                 .when(!actions.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap(space::S2).children(actions)))
                 .into_any_element(),
@@ -323,7 +331,7 @@ impl RenderOnce for Empty {
                         .flex_col()
                         .gap(space::S0_5)
                         .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Small).text_color(c.text_muted).child(self.words))
-                        .children(self.then.map(|then| div().text_ui(TypeSize::Small).text_color(c.text_faint).child(then))),
+                        .children(self.then.map(|then| div().debug_selector(move || then_selector).text_ui(TypeSize::Small).text_color(c.text_faint).child(then))),
                 )
                 .when(!actions.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap(space::S2).children(actions)))
                 .into_any_element(),
@@ -342,7 +350,7 @@ impl RenderOnce for Empty {
                 .px(space::S5)
                 .text_center()
                 .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Small).medium().text_color(c.text_muted).child(self.words))
-                .children(self.then.map(|then| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(then)))
+                .children(self.then.map(|then| div().debug_selector(move || then_selector).text_ui(TypeSize::Caption).text_color(c.text_faint).child(then)))
                 .when(!actions.is_empty(), |d| d.child(div().pt(space::S2).flex().flex_wrap().justify_center().gap(space::S2).children(actions)))
                 .into_any_element(),
             Form::Whole { fill } => div()
@@ -364,7 +372,7 @@ impl RenderOnce for Empty {
                 }
                 .map(|mark| div().mb(space::S1).flex().items_center().justify_center().size(px(48.)).rounded(radius::PILL).bg(c.sunken).child(mark)))
                 .child(div().debug_selector(move || words_selector).max_w(px(480.)).text_ui(TypeSize::Title).medium().text_color(c.text).child(self.words))
-                .children(self.then.map(|then| div().max_w(px(420.)).text_ui(TypeSize::Body).text_color(c.text_muted).child(then)))
+                .children(self.then.map(|then| div().debug_selector(move || then_selector).max_w(px(420.)).text_ui(TypeSize::Body).text_color(c.text_muted).child(then)))
                 .children(notes.into_iter().map(|note| div().max_w(px(420.)).text_left().child(note)))
                 .when(!actions.is_empty(), |d| d.child(div().pt(space::S2).flex().gap(space::S2).children(actions)))
                 .into_any_element(),
@@ -383,7 +391,7 @@ impl RenderOnce for Empty {
                 .border_dashed()
                 .border_color(c.border_strong)
                 .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Small).text_color(c.text_muted).child(self.words))
-                .children(self.then.map(|then| div().max_w(px(480.)).text_ui(TypeSize::Small).text_color(c.text_faint).child(then)))
+                .children(self.then.map(|then| div().debug_selector(move || then_selector).max_w(px(480.)).text_ui(TypeSize::Small).text_color(c.text_faint).child(then)))
                 .when(!actions.is_empty(), |d| d.child(div().pt(space::S2).flex().flex_wrap().justify_center().gap(space::S2).children(actions)))
                 .into_any_element(),
             Form::Tile => div()
@@ -401,7 +409,7 @@ impl RenderOnce for Empty {
                 .text_center()
                 .children(self.icon.map(|icon| Icon::new(icon).size(IconSize::Card).color(c.text_faint)))
                 .child(div().debug_selector(move || words_selector).max_w_full().text_ui(TypeSize::Caption).text_color(c.text_muted).line_clamp(3).child(self.words))
-                .children(self.then.map(|then| div().max_w_full().text_ui(TypeSize::Caption).text_color(c.text_faint).line_clamp(2).child(then)))
+                .children(self.then.map(|then| div().debug_selector(move || then_selector).max_w_full().text_ui(TypeSize::Caption).text_color(c.text_faint).line_clamp(2).child(then)))
                 .when(!actions.is_empty(), |d| d.child(div().flex().flex_wrap().justify_center().gap(space::S2).children(actions)))
                 .into_any_element(),
             Form::Viewer => {
@@ -423,7 +431,7 @@ impl RenderOnce for Empty {
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .children(self.icon.map(|icon| Icon::new(icon).size(IconSize::Card).color(v.text_muted)))
                     .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Body).text_color(v.text).child(self.words))
-                    .children(self.then.map(|then| div().max_w(px(420.)).text_ui(TypeSize::Small).text_color(v.text_muted).child(then)))
+                    .children(self.then.map(|then| div().debug_selector(move || then_selector).max_w(px(420.)).text_ui(TypeSize::Small).text_color(v.text_muted).child(then)))
                     .when(!actions.is_empty(), |d| d.child(div().flex().gap(space::S2).children(actions)))
                     .into_any_element()
             }
@@ -448,7 +456,7 @@ impl RenderOnce for Empty {
                             .flex_col()
                             .gap(space::S0_5)
                             .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Body).text_color(c.text_muted).child(self.words))
-                            .children(self.then.map(|then| div().text_ui(TypeSize::Small).text_color(c.text_faint).child(then))),
+                            .children(self.then.map(|then| div().debug_selector(move || then_selector).text_ui(TypeSize::Small).text_color(c.text_faint).child(then))),
                     )
                     .when(!actions.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap(space::S2).children(actions)));
                 let outer = match card {

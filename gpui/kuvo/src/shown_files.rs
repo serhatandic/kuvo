@@ -12,15 +12,14 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Hsla, Image, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div,
+    SharedString, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use kuvo_box::BoxClient;
 use kuvo_box::shown_files::{FileInfo, FileKind, ShownFile};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize,
-    small::spinner,
-    theme::{radius, space},
+    ActiveTheme, Button, ButtonSize, ButtonStyle, IconName, IconSize, StyledType, TypeSize,
+    theme::space,
 };
 
 use crate::pictures::{self, Read as PictureRead};
@@ -271,370 +270,113 @@ fn pictures_in_flow(items: &[&ViewModel], actions: &Actions, cx: &App) -> AnyEle
 
 fn file_card(file: &ViewModel, actions: &Actions, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    let tint = badge_tint(file.kind, cx);
-    let tag = badge_tag(&file.name, file.kind);
     let kind_name = kind_label(&file.name, file.kind);
     let loading = matches!(file.state, State::Loading);
     let (opening, open_error) = match &file.state {
         State::Ready { opening, open_error, .. } => (*opening, open_error.clone()),
         _ => (false, None),
     };
+    let open_id = SharedString::from(format!("shown-open-{}", file.id));
 
-    let badge = div()
-        .size(px(38.))
-        .flex_none()
-        .rounded(radius::NAV)
-        .bg(tint.opacity(0.11))
-        .border_1()
-        .border_color(tint.opacity(0.24))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_ui(TypeSize::Caption)
-        .medium()
-        .text_color(tint)
-        .child(tag);
-
-    let subline: AnyElement = if loading {
-        div()
-            .flex()
-            .items_center()
-            .gap(space::S1)
-            .text_ui(TypeSize::Caption)
-            .text_color(c.text_muted)
-            .child(spinner(SharedString::from(format!("shown-info-{}", file.id)), IconSize::XSmall, c.text_faint))
-            .child(format!("{kind_name} · Checking…"))
-            .into_any_element()
+    let card = kuvo_ui::FileCard::new(SharedString::from(format!("shown-file-{}", file.id)), file.name.clone())
+        .tag(badge_tag(&file.name, file.kind), badge_tint(file.kind, cx))
+        .max_w(px(CARD_MAX_W));
+    let card = if loading {
+        card.checking(format!("{kind_name} · Checking…"))
     } else {
-        let meta = match file.size {
+        card.line(match file.size {
             Some(size) => format!("{kind_name} · {}", format_size(size)),
             None => kind_name.to_owned(),
-        };
-        div()
-            .truncate()
-            .text_ui(TypeSize::Caption)
-            .text_color(c.text_muted)
-            .child(meta)
-            .into_any_element()
+        })
     };
-
-    let action_area: Option<AnyElement> = if loading {
-        None
+    let card = if loading {
+        card
     } else if opening {
-        Some(
-            div()
-                .flex_none()
-                .h(px(26.))
-                .px(space::S2)
-                .rounded(radius::NAV)
-                .bg(c.surface)
-                .border_1()
-                .border_color(c.border)
-                .flex()
-                .items_center()
-                .gap(space::S1)
-                .text_ui(TypeSize::Caption)
-                .text_color(c.text_muted)
-                .child(spinner(SharedString::from(format!("shown-open-{}", file.id)), IconSize::XSmall, c.text_faint))
-                .child("Opening…")
-                .into_any_element(),
-        )
+        card.action(Button::new(open_id, "Opening…").size(ButtonSize::Small).loading(true))
     } else if file.kind == Kind::Text
         && let Some(preview) = actions.preview_file.clone()
     {
         let preview_path = file.path.clone();
-        let open = actions.open_file.clone();
-        let open_id = file.id.clone();
-        Some(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(space::S1)
-                .child(action_pill(
-                    SharedString::from(format!("shown-preview-{}", file.id)),
-                    "Preview",
-                    IconName::PanelRight,
-                    move |window, cx| preview(&preview_path, window, cx),
-                    cx,
-                ))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("shown-open-{}", file.id)))
-                        .debug_selector({
-                            let selector = format!("shown-open-{}", file.id);
-                            move || selector
-                        })
-                        .size(px(26.))
-                        .rounded(radius::NAV)
-                        .border_1()
-                        .border_color(c.border)
-                        .bg(c.surface)
-                        .hover(|s| s.bg(c.hover))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("Open").build(cx))
-                        .on_click(move |_, window, cx| open(&open_id, window, cx))
-                        .child(Icon::new(IconName::External).size(IconSize::XSmall).color(c.text_muted)),
-                )
-                .into_any_element(),
+        let (open, file_id) = (actions.open_file.clone(), file.id.clone());
+        card.action(
+            Button::new(SharedString::from(format!("shown-preview-{}", file.id)), "Preview")
+                .size(ButtonSize::Small)
+                .icon_after(IconName::PanelRight)
+                .icon_size(IconSize::XSmall)
+                .icon_color(c.text_muted)
+                .on_click(move |_, window, cx| preview(&preview_path, window, cx)),
+        )
+        .action(
+            Button::icon_only(open_id, IconName::External, "Open")
+                .style(ButtonStyle::Secondary)
+                .size(ButtonSize::Small)
+                .icon_size(IconSize::XSmall)
+                .icon_color(c.text_muted)
+                .on_click(move |_, window, cx| open(&file_id, window, cx)),
         )
     } else {
-        let open = actions.open_file.clone();
-        let open_id = file.id.clone();
-        Some(
-            div()
-                .flex_none()
-                .child(action_pill(
-                    SharedString::from(format!("shown-open-{}", file.id)),
-                    "Open",
-                    IconName::External,
-                    move |window, cx| open(&open_id, window, cx),
-                    cx,
-                ))
-                .into_any_element(),
+        let (open, file_id) = (actions.open_file.clone(), file.id.clone());
+        card.action(
+            Button::new(open_id, "Open")
+                .size(ButtonSize::Small)
+                .icon_after(IconName::External)
+                .icon_size(IconSize::XSmall)
+                .icon_color(c.text_muted)
+                .on_click(move |_, window, cx| open(&file_id, window, cx)),
         )
     };
 
-    let selector = format!("shown-file-{}", file.id);
     div()
         .flex()
         .flex_col()
         .gap(space::S1)
-        .child(
-            kuvo_ui::Card::new().flush().selector(selector).w_full().max_w(px(CARD_MAX_W)).child(
-                div()
-                    .px(space::S3)
-                    .py(space::S2)
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .child(badge)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_ui(TypeSize::Small)
-                                    .medium()
-                                    .text_color(c.text)
-                                    .child(file.name.clone()),
-                            )
-                            .child(subline),
-                    )
-                    .children(action_area),
-            ),
-        )
+        .child(card)
         .when_some(open_error, |d, error| {
             d.child(div().max_w(px(CARD_MAX_W)).child(kuvo_ui::Notice::said("shown-file-open-error", kuvo_ui::Tone::Error, error)))
         })
-        .when_some(file.caption.as_ref(), |d, caption| {
-            d.child(
-                div()
-                    .max_w(px(CARD_MAX_W))
-                    .text_ui(TypeSize::Small)
-                    .text_color(c.text_muted)
-                    .child(caption.clone()),
-            )
-        })
+        .when_some(file.caption.as_ref(), |d, caption| d.child(caption_under(caption, c.text_muted)))
         .into_any_element()
+}
+
+/// A shown file's caption, under its card.
+fn caption_under(caption: &str, color: Hsla) -> impl IntoElement {
+    div().max_w(px(CARD_MAX_W)).text_ui(TypeSize::Small).text_color(color).child(caption.to_owned())
+}
+
+fn file_icon(file: &ViewModel) -> IconName {
+    if file.kind == Kind::Picture { IconName::Image } else { IconName::File }
 }
 
 fn missing_row(file: &ViewModel, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    let icon = if file.kind == Kind::Picture { IconName::Image } else { IconName::File };
-    let subline = match &file.folder {
+    let line = match &file.folder {
         Some(folder) => format!("No longer on disk · {folder}/"),
         None => "No longer on disk".to_owned(),
     };
-    let selector = format!("shown-missing-{}", file.id);
     div()
         .flex()
         .flex_col()
         .gap(space::S1)
-        .child(
-            div()
-                .debug_selector(move || selector)
-                .w_full()
-                .max_w(px(CARD_MAX_W))
-                .px(space::S3)
-                .py(space::S2)
-                .rounded(radius::POPOVER)
-                .bg(c.sunken)
-                .border_1()
-                .border_dashed()
-                .border_color(c.border_strong)
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .child(
-                    div()
-                        .size(px(32.))
-                        .flex_none()
-                        .rounded(radius::NAV)
-                        .bg(c.surface)
-                        .border_1()
-                        .border_color(c.border)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Icon::new(icon).size(IconSize::Nav).color(c.text_faint)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .truncate()
-                                .text_ui(TypeSize::Small)
-                                .text_color(c.text_muted)
-                                .child(file.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_ui(TypeSize::Caption)
-                                .text_color(c.text_faint)
-                                .child(subline),
-                        ),
-                )
-                .child(kuvo_ui::Chip::new("shown-file-missing", "Missing").pill().quiet()),
-        )
-        .when_some(file.caption.as_ref(), |d, caption| {
-            d.child(
-                div()
-                    .max_w(px(CARD_MAX_W))
-                    .text_ui(TypeSize::Small)
-                    .text_color(c.text_faint)
-                    .child(caption.clone()),
-            )
-        })
+        .child(kuvo_ui::FileCard::new(SharedString::from(format!("shown-missing-{}", file.id)), file.name.clone()).icon(file_icon(file)).missing(line).max_w(px(CARD_MAX_W)))
+        .when_some(file.caption.as_ref(), |d, caption| d.child(caption_under(caption, c.text_faint)))
         .into_any_element()
 }
 
 fn failed_row(file: &ViewModel, why: &str, again: bool, actions: &Actions, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    let icon = if file.kind == Kind::Picture { IconName::Image } else { IconName::File };
-    let selector = format!("shown-failed-{}", file.id);
-    let retry_id = file.id.clone();
-    let retry = actions.retry.clone();
+    let card = kuvo_ui::FileCard::new(SharedString::from(format!("shown-failed-{}", file.id)), file.name.clone()).icon(file_icon(file)).failed(why.to_owned()).max_w(px(CARD_MAX_W));
+    let card = if again {
+        let (retry, retry_id) = (actions.retry.clone(), file.id.clone());
+        card.action(Button::new(SharedString::from(format!("shown-again-{}", file.id)), "Try Again").size(ButtonSize::Small).on_click(move |_, window, cx| retry(&retry_id, window, cx)))
+    } else {
+        card
+    };
     div()
         .flex()
         .flex_col()
         .gap(space::S1)
-        .child(
-            div()
-                .debug_selector(move || selector)
-                .w_full()
-                .max_w(px(CARD_MAX_W))
-                .px(space::S3)
-                .py(space::S2)
-                .rounded(radius::POPOVER)
-                .bg(c.sunken)
-                .border_1()
-                .border_color(c.border)
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .child(
-                    div()
-                        .size(px(32.))
-                        .flex_none()
-                        .rounded(radius::NAV)
-                        .bg(c.surface)
-                        .border_1()
-                        .border_color(c.border)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Icon::new(icon).size(IconSize::Nav).color(c.text_faint)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .truncate()
-                                .text_ui(TypeSize::Small)
-                                .text_color(c.text_muted)
-                                .child(file.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_ui(TypeSize::Caption)
-                                .text_color(c.text_faint)
-                                .child(why.to_owned()),
-                        ),
-                )
-                .when(again, |d| {
-                    let retry_selector = format!("shown-again-{}", file.id);
-                    d.child(
-                        div()
-                            .flex_none()
-                            .debug_selector(move || retry_selector)
-                            .child(
-                                Button::new(SharedString::from(format!("shown-again-{}", file.id)), "Try Again")
-                                    .size(ButtonSize::Small)
-                                    .on_click(move |_, window, cx| retry(&retry_id, window, cx)),
-                            ),
-                    )
-                }),
-        )
-        .when_some(file.caption.as_ref(), |d, caption| {
-            d.child(
-                div()
-                    .max_w(px(CARD_MAX_W))
-                    .text_ui(TypeSize::Small)
-                    .text_color(c.text_faint)
-                    .child(caption.clone()),
-            )
-        })
-        .into_any_element()
-}
-
-fn action_pill(
-    id: SharedString,
-    label: &'static str,
-    icon: IconName,
-    on_click: impl Fn(&mut Window, &mut App) + 'static,
-    cx: &App,
-) -> AnyElement {
-    let c = &cx.theme().colors;
-    let selector = id.to_string();
-    div()
-        .id(id)
-        .debug_selector(move || selector)
-        .h(px(26.))
-        .px(space::S2)
-        .rounded(radius::NAV)
-        .bg(c.surface)
-        .border_1()
-        .border_color(c.border)
-        .hover(|s| s.bg(c.hover))
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .gap(space::S1)
-        .text_ui(TypeSize::Caption)
-        .medium()
-        .text_color(c.text)
-        .on_click(move |_, window, cx| on_click(window, cx))
-        .child(label)
-        .child(Icon::new(icon).size(IconSize::XSmall).color(c.text_muted))
+        .child(card)
+        .when_some(file.caption.as_ref(), |d, caption| d.child(caption_under(caption, c.text_faint)))
         .into_any_element()
 }
 

@@ -167,6 +167,9 @@ pub struct Button {
     said: bool,
     shrinks: bool,
     label_max_w: Option<Pixels>,
+    /// What tests find its label and detail by, where they read the words (`model-chip-name-…`).
+    label_selector: Option<String>,
+    detail_selector: Option<String>,
     on_click: Option<ClickHandler>,
 }
 
@@ -205,6 +208,8 @@ impl Button {
             said: false,
             shrinks: false,
             label_max_w: None,
+            label_selector: None,
+            detail_selector: None,
             on_click: None,
         }
     }
@@ -441,6 +446,18 @@ impl Button {
         self
     }
 
+    /// The debug selector tests find its label by, where they read its words.
+    pub fn label_selector(mut self, selector: impl Into<String>) -> Self {
+        self.label_selector = Some(selector.into());
+        self
+    }
+
+    /// The debug selector tests find its detail by.
+    pub fn detail_selector(mut self, selector: impl Into<String>) -> Self {
+        self.detail_selector = Some(selector.into());
+        self
+    }
+
     pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Rc::new(handler));
         self
@@ -559,8 +576,9 @@ impl RenderOnce for Button {
         };
         let disabled = self.disabled;
 
-        // Found by its id in tests (`debug_bounds`).
+        // Found by its id in tests (`debug_bounds`), its dot as `{id}-dot`.
         let selector = self.id.to_string();
+        let dot_selector = format!("{selector}-dot");
         let mut button = div()
             .id(self.id)
             .debug_selector(move || selector)
@@ -632,7 +650,8 @@ impl RenderOnce for Button {
                 button = button.on_click(move |event, window, cx| handler(event, window, cx));
             }
         }
-        if let Some(text) = self.tooltip {
+        // (Empty words are no tooltip: one that's open says nothing over itself.)
+        if let Some(text) = self.tooltip.filter(|text| !text.is_empty()) {
             let keys = self.tooltip_keys.clone();
             button = button.tooltip(move |_window, cx| {
                 let tip = crate::menu::Tooltip::new(text.clone());
@@ -657,20 +676,32 @@ impl RenderOnce for Button {
         let dot = self.dot.map(|color| {
             // (Over an icon-only button's mark, at its corner; on one with words, at its own.)
             let inset = if self.square { px(4.) } else { px(3.) };
-            div().absolute().top(inset).right(inset).child(crate::marks::StatusDot::new(color).size(if self.square { crate::marks::DotSize::Medium } else { crate::marks::DotSize::Small }))
+            div().debug_selector(move || dot_selector).absolute().top(inset).right(inset).child(crate::marks::StatusDot::new(color).size(if self.square { crate::marks::DotSize::Medium } else { crate::marks::DotSize::Small }))
         });
+        let (label_selector, detail_selector) = (self.label_selector, self.detail_selector);
         button
             .when_some(self.truncate_at, |button, width| button.max_w(width))
             .children(leading)
             .children(self.label.map(|label| {
-                if cut {
-                    div().min_w_0().flex_shrink_1().truncate().when_some(label_max_w, |d, w| d.max_w(w)).child(label).into_any_element()
+                if cut || label_selector.is_some() {
+                    div()
+                        .when_some(label_selector, |d, selector| d.debug_selector(move || selector))
+                        .when(cut, |d| d.min_w_0().flex_shrink_1().truncate())
+                        .when_some(label_max_w, |d, w| d.max_w(w))
+                        .child(label)
+                        .into_any_element()
                 } else {
                     label.into_any_element()
                 }
             }))
             .children(self.detail.map(|detail| {
-                div().min_w_0().when(cut, |d| d.flex_shrink(0.001).truncate()).font_weight(crate::theme::REGULAR).text_color(detail_color).child(detail)
+                div()
+                    .when_some(detail_selector, |d, selector| d.debug_selector(move || selector))
+                    .min_w_0()
+                    .when(cut, |d| d.flex_shrink(0.001).truncate())
+                    .font_weight(crate::theme::REGULAR)
+                    .text_color(detail_color)
+                    .child(detail)
             }))
             .children(self.icon_after.map(|i| Icon::new(i).size(size).color(icon_color)))
             .children(mark.map(|i| Icon::new(i).size(IconSize::Nav).color(mark_color)))

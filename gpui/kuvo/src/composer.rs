@@ -2953,29 +2953,18 @@ impl Composer {
 
     /// A group chat's bots, each a still face that asks it by name.
     fn member_faces(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let c = cx.theme().colors.clone();
         let held = self.client.gate().is_held();
         self.members
             .iter()
             .map(|member| {
                 let name = member.name.clone();
-                let selector = format!("ask-{}", member.id);
                 let face = crate::groups::chat::face(&member.id, member.look.as_ref(), px(20.));
-                div()
-                    .id(SharedString::from(selector.clone()))
-                    .debug_selector(move || selector)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(30.))
-                    .h(px(28.))
-                    .rounded(radius::PILL)
-                    .when(!held, |d| d.cursor_pointer().hover(|s| s.bg(c.hover)).on_click(cx.listener(move |this, _, window, cx| this.ask(&name, window, cx))))
-                    .tooltip({
-                        let tip = format!("Ask {}", member.name);
-                        move |_, cx| kuvo_ui::menu::Tooltip::new(tip.clone()).build(cx)
-                    })
-                    .child(face)
+                Button::mark_only(SharedString::from(format!("ask-{}", member.id)), face, format!("Ask {}", member.name))
+                    .pill()
+                    .size(ButtonSize::Row)
+                    // (Held: the face as it is, asking nothing.)
+                    .when(held, |face| face.said())
+                    .on_click(cx.listener(move |this, _, window, cx| this.ask(&name, window, cx)))
                     .into_any_element()
             })
             .collect()
@@ -3114,22 +3103,13 @@ impl Composer {
 
     /// A chip that says what's so and offers no choice (a subagent's model, or its conversation's
     /// approval): as the others look, with why on hover.
-    fn said_chip(&self, id: &'static str, label: String, icon: Option<IconName>, tip: &'static str, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        div()
-            .id(id)
-            .debug_selector(move || id.into())
-            .flex()
-            .items_center()
-            .gap(space::S1)
-            .px(space::S2)
-            .h(px(24.))
-            .text_ui(TypeSize::Small)
-            .text_color(c.text_muted)
-            .children(icon.map(|icon| Icon::new(icon).size(IconSize::Nav).color(c.text_faint)))
-            .child(label)
-            .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(tip).build(cx))
-            .into_any_element()
+    fn said_chip(&self, id: &'static str, label: String, icon: Option<IconName>, tip: &'static str, _cx: &mut Context<Self>) -> AnyElement {
+        let chip = row_chip(id, label).quiet().said().tooltip(tip);
+        match icon {
+            Some(icon) => chip.icon(icon),
+            None => chip,
+        }
+        .into_any_element()
     }
 
     /// "✲ Opus 5.5 High": the model's provider, name and effort, opening the picker, where its
@@ -3307,10 +3287,16 @@ pub fn quote_chip<V: 'static>(id: (&'static str, usize), text: &str, with_reply:
         .child(Icon::new(IconName::Quote).size(IconSize::Nav).color(c.text_faint))
         .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(words))
         .when(with_reply, |d| {
-            d.child(div().debug_selector(move || format!("{name}-with-reply-{at}")).flex_none().px(space::S1_5).py(px(1.)).rounded(radius::SMALL).bg(c.hover).text_ui(TypeSize::Caption).text_color(c.text_muted).child("With reply"))
+            d.child(kuvo_ui::Chip::new(SharedString::from(format!("{name}-with-reply-{at}")), "With reply").small().quiet())
         })
         .child(div().debug_selector(move || format!("un{name}-{at}")).child(Button::icon_only(("un-quote", at), IconName::Close, "Remove Quote").ghost().size(ButtonSize::Small).on_click(remove)))
         .into_any_element()
+}
+
+/// A chip on the composer's row (the mode, a subagent's model): a small ghost button, its words
+/// at the row's size and weight.
+fn row_chip(id: &'static str, label: impl Into<SharedString>) -> Button {
+    Button::new(id, label).ghost().size(ButtonSize::Small).label_size(TypeSize::Small).regular()
 }
 
 /// The +: the system's file picker, for files to attach (on the row under the box).
@@ -3805,28 +3791,14 @@ impl Composer {
         let held = self.client.gate().is_held();
         let title = shown.title_of(&shown.approval).to_owned();
         let holding = shown.holding().map(|why| format!("{title} asks first for now. {}", why.why));
-        let tip: SharedString = holding.clone().unwrap_or_else(|| format!("Permissions: {}", shown.detail_of(&shown.approval))).into();
-        let selector = format!("mode-chip-{title}");
-        let trigger = div()
-            .id("mode-chip")
-            .debug_selector(|| "mode-chip".into())
-            .relative()
-            .flex()
-            .flex_shrink(1.)
-            .min_w_0()
-            .items_center()
-            .gap(space::S1)
-            .h(px(24.))
-            .px(space::S2)
-            .rounded(radius::NAV)
-            .text_ui(TypeSize::Small)
-            .text_color(c.text)
-            .when(held, |d| d.opacity(0.5))
-            .when(!held, |d| d.cursor_pointer().hover(|d| d.bg(c.hover)))
-            .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(tip.clone()).build(cx))
-            .child(div().flex_none().child(Icon::new(approval_icon(&shown.approval)).size(IconSize::Nav).color(c.icon)))
-            .child(div().debug_selector(move || selector).min_w_0().truncate().child(title))
-            .children(holding.is_some().then(|| div().debug_selector(|| "mode-chip-holding".into()).absolute().top(px(3.)).left(px(16.)).child(kuvo_ui::StatusDot::new(c.warning).size(kuvo_ui::DotSize::Small))));
+        let tip = holding.clone().unwrap_or_else(|| format!("Permissions: {}", shown.detail_of(&shown.approval)));
+        let trigger = row_chip("mode-chip", title.clone())
+            .label_selector(format!("mode-chip-{title}"))
+            .icon(approval_icon(&shown.approval))
+            .shrinks()
+            .disabled(held)
+            .tooltip(tip)
+            .when(holding.is_some(), |chip| chip.dot(c.warning));
         if held {
             return Some(trigger.into_any_element());
         }

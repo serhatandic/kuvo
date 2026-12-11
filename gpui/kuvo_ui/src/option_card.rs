@@ -54,6 +54,7 @@ pub struct OptionCard {
     id: SharedString,
     title: SharedString,
     description: Option<SharedString>,
+    description_lines: usize,
     title_end: Option<AnyElement>,
     leading: Option<AnyElement>,
     below: Vec<AnyElement>,
@@ -76,6 +77,7 @@ impl OptionCard {
             id: id.into(),
             title: title.into(),
             description: None,
+            description_lines: 0,
             title_end: None,
             leading: None,
             below: Vec::new(),
@@ -103,6 +105,13 @@ impl OptionCard {
     pub fn description(mut self, words: impl Into<SharedString>) -> Self {
         let words: SharedString = words.into();
         self.description = (!words.is_empty()).then_some(words);
+        self
+    }
+
+    /// Room for at least this many lines of its words, so cards side by side line up under them
+    /// (shown even with no words).
+    pub fn description_lines(mut self, lines: usize) -> Self {
+        self.description_lines = lines;
         self
     }
 
@@ -245,7 +254,10 @@ impl RenderOnce for OptionCard {
                     )
                     .children(self.title_end.map(|end| div().flex_none().text_ui(TypeSize::Small).text_color(c.text_muted).child(end))),
             )
-            .children(self.description.map(|words| div().text_ui(if self.compact { TypeSize::Caption } else { TypeSize::Small }).text_color(c.text_muted).child(words)))
+            .when(self.description.is_some() || self.description_lines > 0, |d| {
+                let size = if self.compact { TypeSize::Caption } else { TypeSize::Small };
+                d.child(div().min_h(size.line_height() * self.description_lines as f32).text_ui(size).text_color(c.text_muted).children(self.description))
+            })
             .children(self.below.into_iter().map(|below| if raised { div().pt(space::S1_5 + space::S1).child(below).into_any_element() } else { below }));
         let base = div()
             .id(ElementId::Name(self.id))

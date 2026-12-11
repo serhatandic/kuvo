@@ -1,6 +1,6 @@
 //! Plans as the user picked it (#5586, draft A): one centred, compact stack. The headline, a slim
 //! strip showing this computer asleep beside a sandbox of the plan picked, Monthly or Yearly, the
-//! plans as spotlight cards, only the licence under them, the trust line; and a bar at the foot
+//! plans as raised option cards, only the licence under them, the trust line; and a bar at the foot
 //! from the start, the box's recommended plan picked, with what it costs and the one action:
 //! Continue to Payment on sale, Notify Me When Sales Open while paused.
 //!
@@ -10,12 +10,12 @@
 
 use kuvo_ui::Raised as _;
 use gpui::{
-    AnyElement, App, BoxShadow, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, point,
+    AnyElement, App, BoxShadow, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, point,
     prelude::FluentBuilder as _, px,
 };
 use kuvo_box::plans::{Availability, Billing, PlanOffer};
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Chip, ChipTone, Divider, Icon, IconName, IconSize, Meter, Notice, OptionCard, OptionMark, Segment, Segmented, StyledType, Tone, TypeSize,
     button::{Button, ButtonSize},
     theme::{Colors, radius, scaled, space},
 };
@@ -168,38 +168,23 @@ impl PlansView {
             .or_else(|| availability.plans.first())
     }
 
-    /// Monthly or Yearly, as a pill, with the year's saving on Yearly.
+    /// Monthly or Yearly, as the page's one big switch, with the year's saving on Yearly.
     fn billing_pill(&self, saving: Option<String>, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let shadow = cx.theme().card_shadow();
         let segment = |id: &'static str, label: &'static str, billing: Billing, badge: Option<String>, cx: &mut Context<Self>| {
             let picked = self.billing == billing;
-            div()
-                .id(id)
-                .debug_selector(move || format!("{id}{}", if picked { "-picked" } else { "" }))
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .px(space::S4)
-                .h(px(30.))
-                .rounded(radius::PILL)
-                .text_ui(TypeSize::Small)
-                .when(picked, |d| d.bg(c.card).text_color(c.text).medium().shadow(shadow.clone()))
-                .when(!picked, |d| d.text_color(c.text_muted).cursor_pointer().hover(|d| d.text_color(c.text)))
-                .child(label)
-                .children(badge.map(|badge| kuvo_ui::Chip::new(SharedString::from(format!("{id}-saving")), badge).small().pill().strong().tone(kuvo_ui::ChipTone::Success)))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_billing(billing, cx)))
+            let segment = Segment::new(label)
+                .id(if picked { format!("{id}-picked") } else { id.to_owned() })
+                .selected(picked)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_billing(billing, cx)));
+            match badge {
+                Some(badge) => segment.trailing(Chip::new(SharedString::from(format!("{id}-saving")), badge).small().pill().strong().tone(ChipTone::Success)),
+                None => segment,
+            }
         };
-        div()
-            .flex()
-            .items_center()
-            .p(px(3.))
-            .rounded(radius::PILL)
-            .bg(c.sunken)
-            .border_1()
-            .border_color(c.border)
-            .child(segment("plans-monthly", "Monthly", Billing::Monthly, None, cx))
-            .child(segment("plans-yearly", "Yearly", Billing::Yearly, saving, cx))
+        Segmented::new("plans-billing")
+            .pill()
+            .segment(segment("plans-monthly", "Monthly", Billing::Monthly, None, cx))
+            .segment(segment("plans-yearly", "Yearly", Billing::Yearly, saving, cx))
             .into_any_element()
     }
 
@@ -340,90 +325,38 @@ impl PlansView {
         });
         let monthly = (self.billing == Billing::Yearly).then(|| div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(format!("{} a month", money(plan.price.yearly_cents / 12, &plan.price.currency))));
         let (steps, most) = power(plan, availability);
-        let meter = div().debug_selector(|| "plans-power".into()).flex().flex_none().gap(px(3.)).children((0..most).map(|ix| div().w(px(10.)).h(px(6.)).rounded(px(2.)).bg(if ix < steps { c.accent } else { tint(c.text, 0.10) })));
         let sold_out = availability.open() && !plan.available;
-        let pill = |selector: &'static str, words: &'static str, filled: bool| {
-            div()
-                .debug_selector(move || selector.into())
-                .flex_none()
-                .px(space::S2)
-                .h(px(20.))
-                .flex()
-                .items_center()
-                .rounded(radius::PILL)
-                .text_ui(TypeSize::Caption)
-                .font_weight(FontWeight::SEMIBOLD)
-                .when(filled, |d| d.bg(c.accent).text_color(c.text_on_accent))
-                .when(!filled, |d| d.border_1().border_color(c.border_strong).text_color(c.text_muted))
-                .child(words)
-        };
-        let selector = format!("plans-pick-{}{}", plan.id, if picked { "-picked" } else { "" });
-        let pick_id = plan.id.clone();
-        let hover_id = plan.id.clone();
-        div()
-            .id(SharedString::from(format!("plans-pick-{}", plan.id)))
-            .debug_selector(move || selector)
-            .flex_1()
-            .min_w(px(280.))
-            .max_w(px(480.))
+        let mark = |id: &'static str, words: &'static str| Chip::new(id, words).small().pill().strong().quiet();
+        let marks = div()
+            .flex()
+            .items_center()
+            .gap(space::S2)
+            .when(sold_out, |d| d.child(mark("plans-sold-out", "Sold out")))
+            .when(current, |d| d.child(mark("plans-current", "Current")))
+            .when(plan.recommended && !current, |d| d.child(Chip::new("plans-recommended", "Recommended").small().pill().strong().tone(ChipTone::Accent).solid()));
+        let price = div()
             .flex()
             .flex_col()
-            .gap(space::S4)
-            // (The picked card's border is a pixel wider: its padding a pixel less, so nothing moves.)
-            .p(if picked { space::S5 - px(1.) } else { space::S5 })
-            .rounded(radius::CARD)
-            .bg(c.card)
-            .border_1()
-            .border_color(if picked { c.accent } else { c.border })
-            .when(!picked, |d| d.shadow(cx.theme().card_shadow()))
-            .when(picked, |d| d.border_2().shadow(glow(cx, tint(c.accent, 0.30))))
-            .when(pickable && !picked, |d| d.cursor_pointer().hover(|d| d.border_color(c.border_strong)))
-            .when(pickable, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick(Some(Choice::Plan(pick_id.clone())), cx))))
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                let pointed = hovered.then(|| hover_id.clone());
-                // (Leaving one card for the next says both, in either order.)
-                if pointed.is_some() || this.pointed.as_deref() == Some(hover_id.as_str()) {
-                    this.pointed = pointed;
-                    cx.notify();
-                }
-            }))
+            .gap(space::S1)
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(space::S1_5)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S2)
-                            .child(semibold(18., 24.).flex_1().text_color(c.text).child(plan.price.name.clone()))
-                            .when(sold_out, |d| d.child(pill("plans-sold-out", "Sold out", false)))
-                            .when(current, |d| d.child(pill("plans-current", "Current", false)))
-                            .when(plan.recommended && !current, |d| d.child(pill("plans-recommended", "Recommended", true))),
-                    )
-                    .when(pitched, |d| d.child(div().min_h(TypeSize::Small.line_height() * 3.).text_ui(TypeSize::Small).text_color(c.text_muted).children(plan.pitch.clone()))),
+                    .items_center()
+                    .gap(space::S2)
+                    .child(div().flex_1().flex().items_baseline().gap(space::S1_5).child(semibold(36., 40.).text_color(c.text).child(money(cents, &plan.price.currency))).child(div().text_ui(TypeSize::Body).text_color(c.text_muted).child(per_short(self.billing))))
+                    // (Its power beside the other plans', like a signal.)
+                    .child(Meter::steps(steps, most).selector("plans-power")),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S1)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S2)
-                            .child(div().flex_1().flex().items_baseline().gap(space::S1_5).child(semibold(36., 40.).text_color(c.text).child(money(cents, &plan.price.currency))).child(div().text_ui(TypeSize::Body).text_color(c.text_muted).child(per_short(self.billing))))
-                            // (Its power beside the other plans', like a signal.)
-                            .child(meter),
-                    )
-                    .child(under)
-                    .children(monthly)
-                    .children(plan_size(plan).map(|size| div().pt(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child(size))),
-            )
-            .when(!plan.points.is_empty() || plan.note.is_some(), |d| {
-                d.child(div().h(px(1.)).w_full().bg(c.border)).child(
+            .child(under)
+            .children(monthly)
+            .children(plan_size(plan).map(|size| div().pt(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child(size)));
+        let points = (!plan.points.is_empty() || plan.note.is_some()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::S4)
+                .child(Divider::horizontal())
+                .child(
                     div()
                         .flex()
                         .flex_col()
@@ -433,54 +366,54 @@ impl PlansView {
                         // (A limit, said plainly: no check beside it.)
                         .children(plan.note.clone().map(|note| div().debug_selector(|| "plans-note".into()).pl(px(20.)).text_ui(TypeSize::Small).text_color(c.text_muted).child(note))),
                 )
+        });
+        let selector = format!("plans-pick-{}{}", plan.id, if picked { "-picked" } else { "" });
+        let pick_id = plan.id.clone();
+        let hover = cx.entity().downgrade();
+        let hover_id = plan.id.clone();
+        // (Room for the longest pitch in every card, so their prices line up.)
+        let card = OptionCard::new(format!("plans-pick-{}", plan.id), plan.price.name.clone())
+            .selector(selector)
+            .mark(OptionMark::None)
+            .raised()
+            .selected(picked)
+            .title_end(marks)
+            .when_some(plan.pitch.clone(), |card, pitch| card.description(pitch))
+            .when(pitched, |card| card.description_lines(3))
+            .below(price)
+            .when_some(points, |card, points| card.below(points))
+            .on_hover(move |hovered, _, cx| {
+                hover
+                    .update(cx, |this, cx| {
+                        let pointed = hovered.then(|| hover_id.clone());
+                        // (Leaving one card for the next says both, in either order.)
+                        if pointed.is_some() || this.pointed.as_deref() == Some(hover_id.as_str()) {
+                            this.pointed = pointed;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
             })
-            .into_any_element()
+            .when(pickable, |card| card.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick(Some(Choice::Plan(pick_id.clone())), cx))));
+        div().flex_1().min_w(px(280.)).max_w(px(480.)).flex().child(card).into_any_element()
     }
 
-    /// Only the licence, under the plans, while it isn't held: picked like a card.
+    /// Only the licence, under the plans, while it isn't held: picked like a card, with a radio
+    /// while it can be.
     fn licence_row(&mut self, availability: &Availability, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let pickable = self.licence_pickable(availability, cx);
         let picked = self.choice == Some(Choice::Licence);
         let licence = &availability.licence;
         let selector = if picked { "plans-pick-licence-picked" } else { "plans-pick-licence" };
-        div()
-            .id("plans-pick-licence")
-            .debug_selector(move || selector.into())
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .px(if picked { space::S5 - px(1.) } else { space::S5 })
-            .h(px(48.))
-            .rounded(radius::POPOVER)
-            .bg(c.card)
-            .border_1()
-            .border_color(if picked { c.accent } else { c.border })
-            .when(picked, |d| d.border_2().shadow(glow(cx, tint(c.accent, 0.24))))
-            .when(!picked, |d| d.shadow(cx.theme().card_shadow()))
-            .when(pickable && !picked, |d| d.cursor_pointer().hover(|d| d.border_color(c.border_strong)))
-            .when(pickable, |d| d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick(Some(Choice::Licence), cx))))
-            .child(Icon::new(IconName::Shield).size(IconSize::Nav).color(if picked { c.accent_text } else { c.text_muted }))
-            .child(div().flex_none().text_ui(TypeSize::Small).medium().text_color(c.text).child("Only need the work licence?"))
-            .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(LICENCE_LINE))
-            .child(div().flex_none().text_ui(TypeSize::Small).medium().text_color(c.text).child(format!("{} {}", money(licence.cents(self.billing), &licence.currency), per(self.billing))))
-            // (A radio while it can be picked, as the cards can.)
-            .when(pickable || picked, |d| {
-                d.child(
-                    div()
-                        .debug_selector(|| "plans-licence-radio".into())
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(18.))
-                        .rounded(radius::PILL)
-                        .border_1()
-                        .border_color(if picked { c.accent } else { c.border_strong })
-                        .when(picked, |d| d.bg(c.accent).child(div().size(px(6.)).rounded(radius::PILL).bg(c.text_on_accent))),
-                )
-            })
+        OptionCard::new("plans-pick-licence", "Only need the work licence?")
+            .selector(selector)
+            .mark(if pickable || picked { OptionMark::Radio } else { OptionMark::None })
+            .selected(picked)
+            .leading(Icon::new(IconName::Shield).size(IconSize::Nav).color(if picked { c.accent_text } else { c.text_muted }))
+            .title_end(div().text_color(c.text).medium().child(format!("{} {}", money(licence.cents(self.billing), &licence.currency), per(self.billing))))
+            .description(LICENCE_LINE)
+            .when(pickable, |card| card.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick(Some(Choice::Licence), cx))))
             .into_any_element()
     }
 
@@ -582,17 +515,8 @@ impl PlansView {
                 .child(Button::new("plans-continue", if changing { "Change Plan" } else { "Continue to Payment" }).accent().size(ButtonSize::Large).disabled(busy).loading(busy).on_click(cx.listener(|this, _, _, cx| this.go_on(cx))))
                 .into_any_element(),
             Act::Notify { told: true } => div()
-                .debug_selector(|| "plans-waitlisted".into())
                 .flex_none()
-                .flex()
-                .items_center()
-                .gap(space::S1_5)
-                .px(space::S4)
-                .h(px(40.))
-                .rounded(radius::NAV)
-                .bg(tint(c.success, 0.10))
-                .child(Icon::new(IconName::Check).size(IconSize::XSmall).color(c.success))
-                .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(match self.account.read(cx).email() {
+                .child(Notice::inline("plans-waitlisted", Tone::Success, match self.account.read(cx).email() {
                     Some(email) => format!("You’re on the list. We’ll email {email}."),
                     None => "You’re on the list".to_owned(),
                 }))

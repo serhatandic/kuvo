@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::BoxClient;
 use kuvo_box::settings_pages::{Changed, Check, Checked, Choice, Field, FieldKind, FieldWords, Folder, Form, MOST_FILE_BYTES, Sent, WordsTone, file_value, for_check};
@@ -1170,25 +1170,15 @@ impl FormSheet {
                         .children(many.choices.iter().map(|choice| {
                             let on = picked.contains(&choice.id);
                             let (list, pick) = (many.id.clone(), choice.id.clone());
-                            let selector = format!("settings-form-{list}-{pick}");
-                            div()
-                                .id(SharedString::from(selector.clone()))
-                                .debug_selector(move || selector)
-                                .flex()
-                                .items_center()
-                                .gap(space::S1_5)
-                                .h(px(30.))
-                                .pl(space::S1_5)
-                                .pr(space::S3)
-                                .rounded(radius::PILL)
-                                .border_1()
-                                .border_color(if on { c.accent } else { c.border })
-                                .when(on, |d| d.border_2())
-                                .bg(c.card)
-                                .when(!disabled, |d| d.cursor_pointer().hover(|s| s.bg(c.hover)).on_click(cx.listener(move |this, _, _, cx| this.toggle_many(&list, &pick, cx))))
-                                .children(choice.face.as_ref().map(|face| crate::bot_face::bot_face(&face.bot, &face.look, px(20.))))
-                                .child(div().text_ui(TypeSize::Small).text_color(if on { c.text } else { c.text_muted }).when(on, |d| d.medium()).child(choice.title.clone()))
-                                .when(on, |d| d.child(Icon::new(IconName::Check).size(IconSize::Indicator).color(c.accent)))
+                            let face = choice.face.as_ref().map(|face| crate::bot_face::bot_face(&face.bot, &face.look, px(20.)));
+                            Button::new(SharedString::from(format!("settings-form-{list}-{pick}")), choice.title.clone())
+                                .outlined()
+                                .pill()
+                                .when_some(face, |button, face| button.leading(face))
+                                .selected(on)
+                                .when(on, |button| button.icon_after(IconName::Check).icon_color(c.accent))
+                                .disabled(disabled)
+                                .on_click(cx.listener(move |this, _, _, cx| this.toggle_many(&list, &pick, cx)))
                         }))
                 });
                 div()

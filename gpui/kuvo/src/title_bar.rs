@@ -371,27 +371,16 @@ fn buttons(child: impl IntoElement) -> impl IntoElement {
 /// The title bar's update button (H1, #5283): an icon button like its neighbours, with nothing to
 /// read in the bar: a lone spinner while an update runs, a mark only where it wants you; the box's
 /// title as its tooltip, the rest in the menu it opens.
-fn update_button(id: &'static str, mark: AnyElement, how: String, wants_you: bool, open: bool, title: String, cx: &Context<Workspace>) -> gpui::Stateful<gpui::Div> {
+fn update_button(id: &'static str, mark: AnyElement, how: String, wants_you: bool, open: bool, title: String, cx: &Context<Workspace>) -> Button {
     let c = cx.theme().colors.clone();
-    let selected = c.selected;
-    let hover = c.hover;
     let how = format!("{id}-{how}");
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(32.))
-        .rounded(radius::NAV)
-        .cursor_pointer()
-        .when(open, |d| d.bg(selected))
-        .hover(move |s| s.bg(if open { selected } else { hover }))
-        .child(div().debug_selector(move || how).flex().items_center().justify_center().child(mark))
-        .when(wants_you, |d| d.child(div().debug_selector(move || format!("{id}-dot")).absolute().top(px(4.)).right(px(4.)).child(status_dot(c.accent))))
-        .when(!open && !title.is_empty(), |d| d.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(title.clone()).build(cx)))
+    // (Its mark found as `{id}-{how}`; no tooltip while its menu is open.)
+    let mark = div().debug_selector(move || how).flex().items_center().justify_center().child(mark);
+    Button::mark_only(id, mark, if open { String::new() } else { title })
+        .ghost()
+        .size(ButtonSize::Medium)
+        .selected(open)
+        .when(wants_you, |button| button.dot(c.accent))
 }
 
 /// While the box this window shows waits for its update: the update button at the title bar's

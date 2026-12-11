@@ -480,36 +480,26 @@ impl QueueView {
     #[allow(clippy::too_many_arguments)]
     fn chip(&mut self, target: &Target, field: Field, mark: AnyElement, words: String, set: bool, enabled: bool, danger: bool, why: Option<&String>, in_sheet: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let selector = format!("chip-{}", field.slug());
+        let id = SharedString::from(format!("chip-{}", field.slug()));
         let open = self.picker.as_ref().is_some_and(|picker| &picker.target == target && picker.field == field);
         let act = Act::Pick { target: target.clone(), field };
-        let chip = div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .flex()
-            .items_center()
-            .gap(space::S1_5)
-            .h(px(28.))
-            .max_w(px(240.))
-            .px(px(10.))
-            .rounded(if in_sheet { radius::PILL } else { radius::NAV })
-            .text_ui(TypeSize::Small)
-            // One that opens a menu is a control: a card with an edge (a stronger one on a dark
-            // sheet, where the quiet one is lost). One that can't be changed is a fact: no edge,
-            // no fill, quieter words.
-            .when(enabled && in_sheet, |d| d.border_1().border_color(if open { c.border_strong } else { c.border }).bg(c.element))
-            .when(enabled, |d| d.text_color(if danger { c.danger } else if set { c.text } else { c.text_muted }))
-            .when(!in_sheet, |d| d.px(space::S1))
-            .when(!enabled, |d| {
-                let selector = format!("chip-{}-fact", field.slug());
-                d.px(space::S1).text_color(if danger { c.danger } else { c.text_muted }).child(div().debug_selector(move || selector))
-            })
-            .when(open, |d| d.bg(c.hover))
-            .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(c.hover)).on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))))
-            // One that doesn't open says why, in the box's words, when rested on.
-            .when_some(why.filter(|_| !enabled).cloned(), |d, why| d.tooltip(move |_, cx| Tooltip::new(why.clone()).build(cx)))
-            .child(mark)
-            .child(div().truncate().child(words));
+        // One that opens a menu is a control (in a sheet, an outlined pill). One that can't be
+        // changed is a fact: no edge, no fill, quieter words, why in the box's words when rested on.
+        let button = Button::new(id, words)
+            .size(ButtonSize::Row)
+            .label_size(TypeSize::Small)
+            .regular()
+            .truncate_at(px(240.))
+            .leading(mark)
+            .label_color(if danger { c.danger } else if set && enabled { c.text } else { c.text_muted });
+        let chip = if enabled {
+            let button = if in_sheet { button.outlined().pill() } else { button.ghost() };
+            button.selected(open).on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))).into_any_element()
+        } else {
+            let selector = format!("chip-{}-fact", field.slug());
+            let button = button.ghost().said().when_some(why.cloned(), |button, why| button.tooltip(why));
+            div().debug_selector(move || selector).flex_none().child(button).into_any_element()
+        };
         // Its menu, under it (over it where there's no room below).
         let menu = open.then(|| {
             let menu = self.picker_view(cx);
