@@ -146,3 +146,18 @@ fn a_queue_handoff_uses_the_new_composer_height_on_the_first_frame(cx: &mut Test
     assert!(first.iter().any(|quad| quad.bounds.origin.y == settled.scale(scale)),
         "no bubble at {settled:?} in the handoff frame");
 }
+
+#[gpui::test]
+fn a_late_queue_update_cannot_bring_back_an_invisible_wake(cx: &mut TestAppContext) {
+    let (cx, view, mut chat) = open(cx);
+    chat.messages.push(serde_json::from_value(json!({
+        "type":"user", "id":"wake", "time":{"created":NOW}, "text":"Watch the merges",
+        "metadata":{"kuvo":{"note":{"from":"Its sessions","line":"Still working"},"news":[]}}
+    })).unwrap());
+    view.update(cx, |v, cx| v.take(ConversationUpdate::Conversation(chat), cx));
+    cx.run_until_parked();
+    view.update(cx, |v, cx| v.take_queue(wake(true), cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("entry-wake").is_none());
+    assert!(cx.debug_bounds("queued-wake").is_none());
+}
