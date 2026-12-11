@@ -9,6 +9,7 @@ pub mod fence;
 pub mod file_kinds;
 pub mod files;
 pub mod message_files;
+pub mod message_origin;
 pub mod format;
 pub mod home;
 pub mod insight_rollup;

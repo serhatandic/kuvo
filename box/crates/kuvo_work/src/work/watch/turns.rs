@@ -121,21 +121,6 @@ pub fn last_turn_end(rows: &[Value]) -> Option<Value> {
         .find(|row| row["type"] == "idle")
 }
 
-/// Messages the box writes of its own accord, or passes on: none of them written by you.
-const NOT_YOURS: &[&str] = &[
-    "[Message from ",
-    "[Wake-up]",
-    "[Work from ",
-    "[Session ",
-    "[Goal started]",
-    "[Goal changed]",
-    "[Goal's end]",
-    "[Goal resumed]",
-    "[Goal] Nothing of the goal is at work now.",
-    "[Not now]",
-    "[Limit reset]",
-    "[The user answered]",
-];
 // What the box passes on from someone: a letter or work from an agent, or what you answered,
 // approved or picked.
 const FROM_SOMEONE: &[&str] = &[
@@ -148,7 +133,7 @@ const FROM_SOMEONE: &[&str] = &[
 pub(crate) fn written_by_you(message: &Value) -> bool {
     let text = message["text"].as_str().unwrap_or_default();
     !message["metadata"]["kuvo"]["note"].is_object()
-        && !NOT_YOURS.iter().any(|start| text.starts_with(start))
+        && !kuvo_store::message_origin::has_automated_opening(text)
 }
 
 fn boxs_own_word(message: &Value) -> bool {

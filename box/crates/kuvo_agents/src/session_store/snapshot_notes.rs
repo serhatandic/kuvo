@@ -2,7 +2,7 @@
 //! trees and ignored paths live in the shared repository's own object store.
 
 use super::{SessionStore, TRANSCRIPT, open_transcript, read_agent, write_messages};
-use kuvo_store::{files, sqlite};
+use kuvo_store::{files, message_origin::has_automated_opening, sqlite};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
@@ -96,29 +96,15 @@ impl Following {
     }
 }
 
-/// How the messages the person didn't type open (as the engine's queue knows them, `own_steer`):
-/// another agent's letter, a wake-up, a group chat's work or news, the box's notes, an answer
-/// given on a card. Some carry no mark of their own.
-pub(super) const AUTOMATED: &[&str] = &[
-    "[Message from ",
-    "[Wake-up]",
-    "[Work from ",
-    "[Group chat \"",
-    "[Session ",
-    "[Goal started]",
-    "[Goal changed]",
-    "[Goal's end]",
-    "[Goal resumed]",
-    "[Goal] Nothing of the goal is at work now.",
-    "[Not now]",
-    "[Limit reset]",
-    "[The user answered]",
-];
-
 /// Whether a user row is the person's own words: not another agent's letter, a wake-up, a group
 /// chat's work or one of the box's notes, by their marks or by how they open.
 pub(super) fn written_by_you(marks: &Marks, text: &str) -> bool {
-    !(marks.mail || marks.wake || marks.note || AUTOMATED.iter().any(|opening| text.starts_with(opening)))
+    // Group chat prompts belong to the group chat, not to this conversation's edits.
+    !(marks.mail
+        || marks.wake
+        || marks.note
+        || text.starts_with("[Group chat \"")
+        || has_automated_opening(text))
 }
 
 pub(super) fn notes(agent: &Map<String, Value>) -> BTreeMap<String, Note> {
@@ -1000,6 +986,7 @@ mod tests {
         rows.push(user("msg_old_letter", "[Message from Ada · ses_ada]\n\nAnd the docs"));
         rows.push(user("msg_old_wake", "[Wake-up] Every morning"));
         rows.push(user("msg_group_work", "[Work from Team · Ada]\n\nWrite the release notes"));
+        rows.push(user("msg_group_chat", "[Group chat \"Team\"]\n\nDiscuss the release notes"));
         rows.push(user("msg_again", "And the docs too"));
         rows.extend(answer("msg_again"));
         let store = conversation(
@@ -1012,7 +999,7 @@ mod tests {
         .await;
         assert_eq!(editable(&store, id).await, ["msg_yours", "msg_again"]);
         assert!(store.edit_available(id, "msg_yours", true).await.unwrap());
-        for theirs in ["msg_letter", "msg_wake", "msg_note", "msg_old_letter", "msg_old_wake", "msg_group_work"] {
+        for theirs in ["msg_letter", "msg_wake", "msg_note", "msg_old_letter", "msg_old_wake", "msg_group_work", "msg_group_chat"] {
             assert!(!store.edit_available(id, theirs, true).await.unwrap(), "{theirs}");
             let refused = store
                 .edit_resend(id, theirs, replacement("Mine now"), None, None)
@@ -1020,7 +1007,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(refused.to_string(), NOT_EDITABLE);
         }
-        assert_eq!(user_rows(&store, id).await.len(), 8, "nothing was taken out");
+        assert_eq!(user_rows(&store, id).await.len(), 9, "nothing was taken out");
     }
 
     // In a chat's folder: editing takes the conversation back to the message and sends the new
