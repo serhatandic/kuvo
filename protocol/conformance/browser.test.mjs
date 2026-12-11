@@ -775,6 +775,37 @@ test("a loaded page's tab keeps its own title, and an untitled page is named aft
   }
 });
 
+// A page that goes on to another as soon as it loads: when its load is told, Chrome is already on
+// its way to the next (asked, it names no address yet, or the next one). Each is in the history
+// under its own title, the first as the page that loaded.
+test("a page that moves on as it loads is in history under its own title, and so is the next",{timeout:90000,skip:!chromeBuild},async t=>{
+  const {computer}=await bench(t),fs=await import("node:fs"),http=await import("node:http"),{once}=await import("node:events"),{until}=await import("./adapter.mjs");
+  let port;
+  const server=http.createServer((req,res)=>{res.writeHead(200,{"content-type":"text/html"});res.end(req.url==="/next"?"<!doctype html><title>Next page</title><h1>Next</h1>":`<!doctype html><title>Moving page</title><h1>Moving on</h1><script>addEventListener("load",()=>location.replace("http://127.0.0.1:${port}/next"))</script>`);});
+  server.listen(0,"127.0.0.1");await once(server,"listening");port=server.address().port;t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const box=await computer("Moving",undefined,()=>({KUVO_BROWSER_IDLE:"15"}));
+  fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});
+  fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
+  const record=await box.start().ready(),ask=box.connect(record);
+  await ask("GET","kuvo/info");
+  let view;
+  try{
+    view=await openView(record);
+    const first=await view.until(m=>m.method==="Kuvo.pages"&&m.params.pages.length);
+    const target=first.params.active||first.params.pages[0].targetId;
+    view.send({id:1,method:"Kuvo.go",params:{targetId:target,input:`http://localhost:${port}/`}});
+    assert.ok((await view.until(m=>m.id===1)).result);
+    await view.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.targetId===target&&p.url===`http://127.0.0.1:${port}/next`&&p.title==="Next page"));
+    let sites=[];
+    try{
+      await until(async()=>{sites=(await ask("GET","kuvo/browser/history")).json.sites;return sites.length===2;},"two sites in history",10000);
+    }catch{}
+    assert.deepEqual(sites.map(s=>[s.host,s.title]).sort(),[[`127.0.0.1:${port}`,"Next page"],[`localhost:${port}`,"Moving page"]]);
+  }finally{
+    await view?.close();
+  }
+});
+
 // Tiny WebSocket client for the same authenticated loopback boundary as the app.
 async function openView(record,app=false,query=""){
   const net=await import("node:net"),crypto=await import("node:crypto"),{once}=await import("node:events"),{until}=await import("./adapter.mjs");

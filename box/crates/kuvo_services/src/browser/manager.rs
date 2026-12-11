@@ -714,16 +714,19 @@ impl Living {
                     }
                     // A fact may be older than a title already asked for (`learn_title`,
                     // `refresh_targets`): the one sent as a page commits names the address in place
-                    // of a title not read yet. For the address the tab is at, Chrome's title now.
+                    // of a title not read yet. For the address the tab is at, Chrome's title now,
+                    // else the one known.
                     if event.method == "Target.targetInfoChanged"
-                        && tabs
+                        && let Some(known) = tabs
                             .targets
                             .iter()
-                            .any(|old| old.target_id == id && old.url == target.url)
-                        && let Some(now) = self.target_now(&id).await
-                        && now.url == target.url
+                            .find(|old| old.target_id == id && old.url == target.url)
+                            .map(|old| old.title.clone())
                     {
-                        target.title = now.title;
+                        target.title = match self.target_now(&id).await {
+                            Some(now) if now.url == target.url => now.title,
+                            _ => known,
+                        };
                     }
                     if tabs
                         .passkeys
@@ -1051,8 +1054,8 @@ impl Living {
     /// A page's own title, once its document is read, kept for its tab. Chrome says a title only when
     /// asked: the fact it sends as a page commits names its address in place of a title not read
     /// yet, and none follows when the title is read. Asked under the tabs' lock, so an answer is
-    /// never applied over a newer one from `refresh_targets`. What Chrome says now (the tab's last
-    /// known fact if it can't be asked), or nothing for a tab not kept.
+    /// never applied over a newer one from `refresh_targets`. The tab's fact, the page whose
+    /// document was read, or nothing for a tab not kept.
     async fn learn_title(&self, id: &str) -> Option<Target> {
         let mut tabs = self.tabs.lock().await;
         if tabs.closing.contains(id) {
@@ -1060,20 +1063,19 @@ impl Living {
         }
         let now = self.target_now(id).await;
         let kept = tabs.targets.iter_mut().find(|t| t.target_id == id)?;
-        let Some(now) = now else {
-            return Some(kept.clone());
-        };
-        // A newer page in the tab has its own commit fact on its way, then is asked again.
-        if now.url == kept.url {
-            kept.title.clone_from(&now.title);
+        // Chrome may have moved on already (a page leaving as it loads: no address yet, or the
+        // next one's), and the next page has its own commit fact on its way, then is asked again.
+        if let Some(now) = now.filter(|now| now.url == kept.url) {
+            kept.title = now.title;
         }
-        Some(now)
+        Some(kept.clone())
     }
-    /// What Chrome says of a tab now.
+    /// What Chrome says of a tab now. Asked under the tabs' lock, so a busy Chrome is waited on
+    /// briefly: a title can be asked for again, and the tabs' facts can't wait long.
     async fn target_now(&self, id: &str) -> Option<Target> {
         let answer = self
             .pipe
-            .call("Target.getTargetInfo", json!({"targetId":id}), None)
+            .call_for("Target.getTargetInfo", json!({"targetId":id}), None, Duration::from_secs(2))
             .await
             .ok()?;
         serde_json::from_value(answer["targetInfo"].clone()).ok()
