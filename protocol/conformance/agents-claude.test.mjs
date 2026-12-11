@@ -98,6 +98,11 @@ for (const restart of [false, true]) test(
 test("Claude's definitive model and window catalog is kept through a restart", {timeout:60000}, async t => {
   await withClaude(t, {turns:true}, async (listener,_home,env,restart) => {
     await warmCatalog(listener);
+    // A completed turn also asks Claude for its plan usage. Count that process
+    // before the restart, not as a new catalog probe after it.
+    const heard=path.join(env.HOME,"claude-heard.jsonl");
+    await until(()=>fs.readFileSync(heard,"utf8").trim().split("\n").map(JSON.parse)
+      .some(row=>row.request?.subtype==="get_usage"),"The completed turn did not request its plan usage.");
     const models=async box=>(await request(box,"GET",picker,undefined,headers)).json.models.filter(model=>model.providerID===provider);
     const before=await models(listener);
     assert.ok(before.length&&before.every(model=>!model.provisional));
