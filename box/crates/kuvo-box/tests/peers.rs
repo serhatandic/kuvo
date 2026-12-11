@@ -212,6 +212,20 @@ async fn request(
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 
+/// Health can answer before the Work Queue's saved data has opened. A dependent
+/// read must report its explicit not-ready state until it can return its facts.
+async fn get_after_loading(record: &Value, path: &str, app: bool, not_ready: &str) -> Value {
+    loop {
+        let (status, value) = request(record, "GET", path, None, app).await;
+        if status == 200 {
+            return value;
+        }
+        assert_eq!(status, 503, "{value}");
+        assert_eq!(value["message"], not_ready, "{value}");
+        tokio::task::yield_now().await;
+    }
+}
+
 /// The merged list followed with only the rows changed (`changes=rows`), put together line by
 /// line as an app does, until it's the list as it is whole now (read anew after each line, so
 /// it's never behind the line): a row told wrong, or not told, never comes right, and the
@@ -4913,8 +4927,8 @@ async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart()
         }
         // While recovery cannot commit, a read shows the queue as its pending copy
         // makes it: the whole item, never a partial queue or a refusal.
-        let (code, shown) = request(&a, "GET", &item, None, true).await;
-        assert_eq!(code, 200, "{shown}");
+        let shown = get_after_loading(&a, &item, true,
+            "The Work Queue is still starting. Try again in a moment.").await;
         assert_eq!((&shown["item"]["title"], &shown["item"]["status"]), (&json!("Before restart"), &json!("todo")), "{shown}");
         // The main answers a request it cannot yet take, not an away computer.
         // A relation edit cannot be staged as an offline draft.
@@ -4979,7 +4993,15 @@ async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart()
             if code == 200 && shown["item"]["status"] == "in-progress" { break; }
             tokio::task::yield_now().await;
         }
-        assert!(!member.join("run/work-queue/copy-transition.json").exists());
+        // A read can already present the journal's complete logical copy; that
+        // is not evidence that the background writer has replayed it to disk.
+        let transition = member.join("run/work-queue/copy-transition.json");
+        let mut recovery = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+        recovery.set_files(vec![transition.clone()]);
+        while transition.exists() {
+            recovery.changed().await;
+        }
+        assert!(!transition.exists());
         let (code, shown) = request(&b, "PATCH", &item,
             Some(json!({"status":"in-review"})), true).await;
         assert_eq!(code, 200, "{shown}");
