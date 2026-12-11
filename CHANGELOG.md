@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Disconnect in Accounts now removes the selected OpenCode provider’s older sign-ins and API keys too.
+- When a coding agent’s update fails, Accounts says why again, without the updater’s raw output.
 
 - Lists, conversations and wide content scroll again without bars along their edges.
 - Claude Code now lists Kuvo skills under the `kuvo` plugin name.

@@ -17,6 +17,30 @@ fn unavailable(id: &str, title: &str, words: &str) -> Value {
     )
 }
 
+/// Why a program's update failed, as the person can be told: the first paragraph, Kuvo's own
+/// sentence. What the program printed after it can name folders or keys, so it's never shown, and
+/// a sentence that looks like either isn't either (the notice then just says it failed).
+fn failure_reason(message: &str) -> Option<&str> {
+    let first = message.split("\n\n").next()?.trim();
+    let private = |word: &str| {
+        let word = word.trim_matches(|c: char| "“”\"'‘’()[],.;:".contains(c));
+        let long_token = word.len() >= 32
+            && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
+        word.starts_with(['/', '~', '\\'])
+            || word.contains('\\')
+            || word.contains("://")
+            || word.contains('=')
+            || word.get(1..3) == Some(":/")
+            || ["sk-", "ghp_", "gho_", "xox", "Bearer"].iter().any(|start| word.starts_with(start))
+            || long_token
+    };
+    (!first.is_empty()
+        && first.chars().count() <= 200
+        && !first.contains(['\n', '\r'])
+        && !first.split_whitespace().any(private))
+    .then_some(first)
+}
+
 fn account_row(entry: &Value, here: bool, fallback_side: &str) -> Value {
     let id = entry["id"].as_str().unwrap_or_default();
     let name = entry["name"].as_str().unwrap_or_default();
@@ -72,7 +96,11 @@ fn account_row(entry: &Value, here: bool, fallback_side: &str) -> Value {
         row["tone"] = json!("warning");
     }
     if update["state"] == "failed" {
-        row["notice"] = json!({"words":format!("Couldn’t update {name}"),"tone":"warning"});
+        let words = match update["message"].as_str().and_then(failure_reason) {
+            Some(reason) => format!("Couldn’t update {name}\n{reason}"),
+            None => format!("Couldn’t update {name}"),
+        };
+        row["notice"] = json!({"words":words,"tone":"warning"});
     } else if update["state"] == "updating" {
         row["busy"] = json!("Updating…");
     }
@@ -537,6 +565,36 @@ mod tests {
             None
         );
         assert_eq!(notifications(&json!({})), None);
+    }
+
+    #[test]
+    fn a_failed_update_says_why_in_kuvos_words_and_never_the_programs_output() {
+        let notice = |message: Value| {
+            let entry = json!({"id":"codex-cli","name":"Codex","state":"signedIn",
+                "metadata":{"programUpdate":{"state":"failed","version":"1.0.0","message":message}}});
+            account_row(&entry, true, "agents")["notice"].clone()
+        };
+        assert_eq!(
+            notice(json!("Codex is still 1.0.0 after “npm install -g @openai/codex@latest”.\n\nnpm ERR! EACCES /Users/someone/.npm\nOPENAI_API_KEY=sk-fixture")),
+            json!({"words":"Couldn’t update Codex\nCodex is still 1.0.0 after “npm install -g @openai/codex@latest”.","tone":"warning"})
+        );
+        assert_eq!(
+            notice(json!("OpenCode 1.4.0 or newer is required. Update OpenCode."))["words"],
+            "Couldn’t update Codex\nOpenCode 1.4.0 or newer is required. Update OpenCode."
+        );
+        for unsafe_or_absent in [
+            Value::Null,
+            json!(""),
+            json!("Couldn't open /Users/someone/.codex/auth.json."),
+            json!("Couldn't open C:\\Users\\someone\\codex."),
+            json!("Failed with token=abc123."),
+            json!("Rejected sk-ant-api03-something."),
+            json!("Couldn't reach https://user:pass@example.com."),
+            json!("Rejected 0123456789abcdef0123456789abcdef."),
+            json!("x".repeat(201)),
+        ] {
+            assert_eq!(notice(unsafe_or_absent.clone())["words"], "Couldn’t update Codex", "{unsafe_or_absent}");
+        }
     }
 
     #[test]

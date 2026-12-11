@@ -214,6 +214,34 @@ test("the bell's update follows the owner's progress and settles in place", { ti
     assert.match((await box.settled()).programUpdate.message, /no network/);
   }));
 
+test("Settings › Accounts says why an update failed, without the program's output, and clears it once a retry works", { timeout: 90000 }, () =>
+  withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: codex => {
+    // What the updater prints can name the person's folders and keys.
+    write(path.join(codex.root, "codex-update-fails"), "EACCES /Users/someone/.codex/auth.json\nOPENAI_API_KEY=sk-fixture-secret\n");
+    write(path.join(codex.root, "codex-update-to"), "2.0.0");
+  } }, async box => {
+    const accountsRow = async () => {
+      const tab = await request(box.listener, "GET", "kuvo/settings/tabs/accounts", undefined, headers, 30000);
+      assert.equal(tab.status, 200, tab.text);
+      const found = tab.json.sections.flatMap(s => s.groups ?? []).flatMap(g => g.rows ?? []).find(r => r.id === `account-agents-${provider}`);
+      assert.ok(found, tab.text);
+      return found;
+    };
+    await box.known();
+    await box.ask(updates + "/" + provider);
+    assert.equal((await box.settled()).programUpdate.state, "failed");
+    const failed = await accountsRow();
+    assert.deepEqual(failed.notice, { words: "Couldn’t update Codex\nCodex is still 1.0.0 after “codex update”.", tone: "warning" });
+    assert.doesNotMatch(JSON.stringify(failed), /sk-fixture|auth\.json|someone|no network/);
+
+    fs.rmSync(path.join(box.codex.root, "codex-update-fails"));
+    await box.ask(updates + "/" + provider);
+    await until(async () => (await box.rows())[provider].programUpdate?.state === "updated", "The retry never finished.", 30000);
+    const retried = await accountsRow();
+    assert.equal(retried.notice, undefined, JSON.stringify(retried));
+    assert.equal(retried.versionWords, "2.0.0");
+  }));
+
 for (const fails of [false, true]) test(`a newer version replaces an updating row without inheriting the older ${fails ? "failure" : "success"}`, { timeout: 90000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: codex => {
     codex.go("codex-update-waits");
