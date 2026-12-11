@@ -28,6 +28,15 @@ pub struct Areas {
     pub usage_refresh_failed: bool,
     /// The resets used (`limits/reset`, confirmed): Codex's card has that many fewer.
     pub resets_used: u32,
+    /// The accounts pinned to their agents' rings (`limits/ring-pin`), by agent, and how many
+    /// times they've changed (`ringPinsVersion`).
+    pub ring_pins: std::collections::BTreeMap<String, String>,
+    pub ring_pins_version: u32,
+    /// A pin waits for the main computer (202) until it's taken (`StandIn::take_ring_pin`).
+    pub ring_pin_held: bool,
+    pub ring_pin_waiting: Option<(String, Option<String>)>,
+    /// Until when the rings' readings hold (`meter.freshUntil`), where the box says.
+    pub meters_fresh_until: Option<f64>,
     /// How many times the limits were refreshed (`limits/refresh`, a card's ↻).
     pub usage_refreshes: u32,
     /// How this computer's backups stand, where its box serves backup status.
@@ -246,7 +255,7 @@ pub enum UsageSample {
     /// Claude's three plans behind one ring (#5916): Max on mini-local with its week used up, Max
     /// on serhat-mbp on pace to run out of its week, and Max 20x on devbox not read yet.
     CardsPlans,
-    /// The Cards sample with Antigravity's ring showing Lab 30, far down its list.
+    /// The Cards sample with Lab 30, far down Antigravity's list, pinned to its ring.
     CardsRingLow,
 }
 
@@ -328,6 +337,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
                 UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsRingLow | UsageSample::Landing | UsageSample::LandingOut => {
                     let (mut rows, mut rail) = carded(now, areas.usage, areas.resets_used);
                     updated(&mut rows, &mut rail);
+                    ringed(&mut rows, &mut rail, areas);
                     (rows, Some(rail))
                 }
                 sample => (accounts(now, sample), None),
@@ -338,6 +348,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
                 "refreshCompletedAt": areas.usage_refresh_completed.then_some(now) });
             if let Some(rail) = rail {
                 data["rail"] = rail;
+                data["ringPinsVersion"] = json!(format!("pins-{}", areas.ring_pins_version));
             }
             json!({ "data": data })
         }
@@ -1107,6 +1118,57 @@ fn updated(rows: &mut [Value], rail: &mut Value) {
     }
 }
 
+/// Each ring as the box picks it (`limits_view::rail`): the account pinned to it, else one with
+/// room (the tightest), else a used-up one that comes back first; its `meter` from that account's
+/// card; which can be pinned (`pinOptions`, `card.ringPin`, in the box's words).
+fn ringed(rows: &mut [Value], rail: &mut Value, areas: &Areas) {
+    let pins = &areas.ring_pins;
+    let allowed = |row: &Value| row["agent"].is_string() && row["ended"] != true && row["card"]["action"]["id"] != "sign-in";
+    for row in rows.iter_mut() {
+        let pinned = row["agent"].as_str().and_then(|agent| pins.get(agent)).is_some_and(|id| *id == row["id"]);
+        row["card"]["ringPin"] = if !allowed(row) {
+            json!({ "allowed": false })
+        } else if pinned {
+            json!({ "allowed": true, "label": "Choose automatically", "status": "Shown on ring" })
+        } else {
+            json!({ "allowed": true, "label": "Show on ring" })
+        };
+    }
+    // Used up first, then the soonest back (`insight_rank`).
+    let back = |row: &Value| {
+        let words = row["card"]["insights"][0]["words"].as_array().cloned().unwrap_or_default();
+        let used_up = words.iter().any(|word| word["tone"] == "danger");
+        (!used_up, words.iter().rev().find_map(|word| word["at"].as_f64()).unwrap_or(f64::MAX))
+    };
+    let left = |row: &Value| ["short", "long"].iter().filter_map(|span| row["rings"][*span]["used"].as_f64()).map(|used| 1. - used).reduce(f64::min).or_else(|| row["card"]["left"].as_f64()).unwrap_or(1.);
+    for item in rail.as_array_mut().into_iter().flatten() {
+        let members: Vec<&Value> = item["rows"].as_array().into_iter().flatten().filter_map(|id| rows.iter().find(|row| row["id"] == *id)).collect();
+        let key = item["key"].as_str().unwrap_or_default().to_owned();
+        let pin = members.iter().copied().find(|row| allowed(row) && pins.get(&key).is_some_and(|id| *id == row["id"]));
+        let room = members.iter().copied().filter(|row| matches!(row["card"]["tone"].as_str(), Some("calm" | "warning"))).min_by(|a, b| left(a).total_cmp(&left(b)));
+        let soonest = members.iter().copied().filter(|row| row["card"]["tone"] == "danger").min_by(|a, b| back(a).partial_cmp(&back(b)).unwrap_or(std::cmp::Ordering::Equal));
+        let ring = pin.or(room).or(soonest).or_else(|| members.first().copied());
+        if let Some(ring) = ring {
+            let card = &ring["card"];
+            // (A card whose readings are all old has no figure on the box: its tone is unknown.)
+            let mut meter = json!({ "tone": if card["stale"] == true { json!("unknown") } else { card["tone"].clone() } });
+            if let Some(left) = card.get("left").filter(|_| card["stale"] != true) {
+                meter["left"] = left.clone();
+                if let Some(window) = card.get("line") {
+                    meter["window"] = window.clone();
+                }
+                if let Some(until) = areas.meters_fresh_until {
+                    meter["freshUntil"] = json!(until);
+                }
+            }
+            item["ring"] = ring["id"].clone();
+            item["meter"] = meter;
+        }
+        item["pinned"] = json!(pin.map(|row| row["id"].clone()));
+        item["pinOptions"] = json!(members.iter().filter(|row| allowed(row)).map(|row| row["id"].clone()).collect::<Vec<_>>());
+    }
+}
+
 fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value) {
     let sep = json!({ "text": " · ", "tone": "faint" });
     let five = |at: f64| (at / (5.0 * MINUTE)).round() * 5.0 * MINUTE;
@@ -1422,11 +1484,7 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
                 let twenties = claude["insights"].as_array().unwrap().iter().filter(|insight| insight["row"] == twenty["id"]).cloned().collect::<Vec<_>>();
                 claude["insights"] = json!(twenties);
             }
-            let mut agy = group(labs.clone());
-            if sample == UsageSample::CardsRingLow {
-                agy["ring"] = json!("antigravity#lab-30");
-            }
-            let rail = json!([claude, single(&codex), agy]);
+            let rail = json!([claude, single(&codex), group(labs.clone())]);
             let mut rows = vec![max, twenty, codex];
             rows.extend(labs);
             (rows, rail)

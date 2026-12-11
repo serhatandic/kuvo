@@ -86,25 +86,25 @@ fn several_plans_show_the_rings_details_and_a_click_selects_another(cx: &mut Tes
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
     assert!(shown(cx, "ring-0-count"), "its count beside it, as Antigravity's many");
     rest_on(cx, "ring-0");
-    // ($20 is the plan the box's ring shows.)
-    assert!(shown(cx, "ledger-claude-$20-selected") && shown(cx, "ledger-claude-Max-unselected"), "the ring's plan selected at first");
-    assert!(shown(cx, "ledger-details-claude-$20") && shown(cx, "card-claude-$20-line-five_hour"), "its details under the list");
-    assert!(!shown(cx, "ledger-details-claude-Max") && !shown(cx, "card-claude-Max-line-five_hour"), "only its");
+    // (Max, with room left, is the plan the box's ring shows; $20 is used up.)
+    assert!(shown(cx, "ledger-claude-Max-selected") && shown(cx, "ledger-claude-$20-unselected"), "the ring's plan selected at first");
+    assert!(shown(cx, "ledger-details-claude-Max") && shown(cx, "card-claude-Max-line-five_hour"), "its details under the list");
+    assert!(!shown(cx, "ledger-details-claude-$20") && !shown(cx, "card-claude-$20-line-five_hour"), "only its");
     assert!(!shown(cx, "ring-card-aside"), "nothing beside the name");
-    assert_eq!(bounds(cx, "ledger-claude-Max").unwrap().size.height, px(32.), "one line");
+    assert_eq!(bounds(cx, "ledger-claude-$20").unwrap().size.height, px(32.), "one line");
     assert!(!shown(cx, "ring-card-resets"), "Claude has no reset to use");
 
-    click(cx, "ledger-claude-Max");
-    assert!(shown(cx, "ledger-claude-Max-selected") && shown(cx, "ledger-claude-$20-unselected"), "Max selected");
-    let five = bounds(cx, "card-claude-Max-line-five_hour").expect("its 5-hour");
-    let week = bounds(cx, "card-claude-Max-line-seven_day").expect("its week");
+    click(cx, "ledger-claude-$20");
+    assert!(shown(cx, "ledger-claude-$20-selected") && shown(cx, "ledger-claude-Max-unselected"), "$20 selected");
+    let five = bounds(cx, "card-claude-$20-line-five_hour").expect("its 5-hour");
+    let week = bounds(cx, "card-claude-$20-line-seven_day").expect("its week");
     let list = bounds(cx, "ledger-rows").unwrap();
     assert!(list.bottom() <= five.top() && five.bottom() <= week.top(), "under the list");
-    assert!(!shown(cx, "card-claude-$20-line-five_hour"), "$20's gone");
-    assert!(shown(cx, "ring-claude-$20-arc-0-level"), "the ring still shows the box's plan");
+    assert!(!shown(cx, "card-claude-Max-line-five_hour"), "Max's gone");
+    assert!(shown(cx, "ring-claude-Max-arc-0-level"), "the ring still shows the box's plan");
 
-    click(cx, "ledger-claude-Max");
-    assert!(shown(cx, "ledger-claude-Max-selected"), "a click again keeps it selected");
+    click(cx, "ledger-claude-$20");
+    assert!(shown(cx, "ledger-claude-$20-selected"), "a click again keeps it selected");
 }
 
 /// #5916 (and #5502 before it): opening or switching a plan's details changed the card's height,
@@ -114,9 +114,9 @@ fn several_plans_show_the_rings_details_and_a_click_selects_another(cx: &mut Tes
 #[gpui::test]
 fn the_card_keeps_its_height_and_place_through_every_switch(cx: &mut TestAppContext) {
     for (sample, ring, plans) in [
-        (UsageSample::Cards, "ring-0", vec!["ledger-claude-Max", "ledger-claude-$20", "ledger-claude-Max"]),
+        (UsageSample::Cards, "ring-0", vec!["ledger-claude-$20", "ledger-claude-Max", "ledger-claude-$20"]),
         (UsageSample::CardsPlans, "ring-0", vec!["ledger-claude-serhat-mbp", "ledger-claude-devbox", "ledger-claude-mini-local", "ledger-claude-devbox"]),
-        (UsageSample::Cards, "ring-2", vec!["ledger-antigravity-Lab 12", "ledger-antigravity-Research", "ledger-antigravity-Lab 07"]),
+        (UsageSample::Cards, "ring-2", vec!["ledger-antigravity-Lab 07", "ledger-antigravity-Research", "ledger-antigravity-Lab 12"]),
     ] {
         // (640: the shortest window with all three rings on the rail; the low ring's card is raised.)
         for height in [900., 640.] {
@@ -189,14 +189,14 @@ fn the_rings_plan_is_in_view_when_its_card_opens(cx: &mut TestAppContext) {
 fn a_card_shown_again_starts_at_the_rings_plan(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
     rest_on(cx, "ring-0");
-    click(cx, "ledger-claude-Max");
-    assert!(shown(cx, "ledger-claude-Max-selected"));
+    click(cx, "ledger-claude-$20");
+    assert!(shown(cx, "ledger-claude-$20-selected"));
     cx.simulate_mouse_move(gpui::point(px(900.), px(100.)), None, Modifiers::default());
     cx.executor().advance_clock(kuvo::rail::CARD_GRACE * 3);
     cx.run_until_parked();
     assert!(!shown(cx, "ring-card"), "closed");
     rest_on(cx, "ring-0");
-    assert!(shown(cx, "ledger-claude-$20-selected") && !shown(cx, "card-claude-Max-line-five_hour"));
+    assert!(shown(cx, "ledger-claude-Max-selected") && !shown(cx, "card-claude-$20-line-five_hour"));
 }
 
 /// An account with nothing to count yet: its row says why, in the box's words, where its numbers
@@ -207,7 +207,8 @@ fn an_account_with_nothing_counted_says_why_in_its_row(cx: &mut TestAppContext) 
     rest_on(cx, "ring-2");
     let row = bounds(cx, "ledger-antigravity-Lab 08").expect("Lab 08's row");
     let note = bounds(cx, "ledger-antigravity-Lab 08-note").expect("why there's nothing");
-    assert!(row.contains(&note.center()) && note.left() > row.center().x - px(60.), "in its numbers' place");
+    // (Its name on the left, the note where numbers would be, then the place of its pin.)
+    assert!(row.contains(&note.center()) && note.left() > row.left() + row.size.width / 4., "in its numbers' place: {row:?} {note:?}");
     assert!(!shown(cx, "ledger-antigravity-Lab 08-percent-calm"));
     assert!(shown(cx, "ledger-antigravity-Lab 07-when"), "a counted one says when it resets");
 }
@@ -234,14 +235,14 @@ fn a_plan_that_needs_you_is_coloured_and_named_at_its_foot(cx: &mut TestAppConte
     rest_on(cx, "ring-0");
     assert!(shown(cx, "ledger-claude-$20-percent-danger"), "used up, in its colour");
     assert!(shown(cx, "ledger-claude-Max-percent-warning"), "running out, in its colour");
-    let foot = bounds(cx, "ledger-foot-claude-$20-five_hour").expect("$20's foot");
-    assert!(foot.top() >= bounds(cx, "card-claude-$20-line-seven_day").unwrap().bottom(), "under its windows");
-    assert!(!shown(cx, "ledger-foot-claude-Max-five_hour"), "only the selected plan's");
-    // (Estimates go on the foot only: the lines say what's left and when it resets.)
-    click(cx, "ledger-claude-Max");
-    assert!(shown(cx, "ledger-foot-claude-Max-five_hour") && !shown(cx, "ledger-foot-claude-$20-five_hour"));
+    let foot = bounds(cx, "ledger-foot-claude-Max-five_hour").expect("Max's foot");
+    assert!(foot.top() >= bounds(cx, "card-claude-Max-line-seven_day").unwrap().bottom(), "under its windows");
+    assert!(!shown(cx, "ledger-foot-claude-$20-five_hour"), "only the selected plan's");
     assert!(shown(cx, "card-claude-Max-line-five_hour-percent-warning"));
     assert_eq!(bounds(cx, "card-claude-Max-line-five_hour").unwrap().size.height, px(32.));
+    // (Estimates go on the foot only: the lines say what's left and when it resets.)
+    click(cx, "ledger-claude-$20");
+    assert!(shown(cx, "ledger-foot-claude-$20-five_hour") && !shown(cx, "ledger-foot-claude-Max-five_hour"));
 }
 
 /// The user's card (#977): "Use a reset" asked in a popover half over the card, and pressing its
@@ -328,12 +329,12 @@ fn an_agents_many_accounts_are_one_ring_and_its_card_a_row_each(cx: &mut TestApp
     // Claude's two, Codex, and Antigravity's twenty as one ring with their count.
     assert!(shown(cx, "ring-2") && shown(cx, "ring-2-count") && !shown(cx, "ring-3"));
     rest_on(cx, "ring-2");
-    // The ring's, the emptiest (Lab 07), selected; not the one in use.
-    assert!(shown(cx, "ledger-antigravity-Lab 07-selected") && shown(cx, "ledger-antigravity-Lab 12-unselected"));
-    assert!(shown(cx, "card-antigravity-Lab 07-line-gemini-5h") && !shown(cx, "card-antigravity-Lab 12-line-gemini-5h"));
-    click(cx, "ledger-antigravity-Lab 12");
-    assert!(shown(cx, "card-antigravity-Lab 12-line-gemini-5h"), "Lab 12's, once picked");
-    assert!(!shown(cx, "card-antigravity-Lab 07-line-gemini-5h"));
+    // The ring's, the one with the least room left (Lab 12; Lab 07 is used up), selected.
+    assert!(shown(cx, "ledger-antigravity-Lab 12-selected") && shown(cx, "ledger-antigravity-Lab 07-unselected"));
+    assert!(shown(cx, "card-antigravity-Lab 12-line-gemini-5h") && !shown(cx, "card-antigravity-Lab 07-line-gemini-5h"));
+    click(cx, "ledger-antigravity-Lab 07");
+    assert!(shown(cx, "card-antigravity-Lab 07-line-gemini-5h"), "Lab 07's, once picked");
+    assert!(!shown(cx, "card-antigravity-Lab 12-line-gemini-5h"));
 }
 
 #[gpui::test]
@@ -351,12 +352,11 @@ fn a_card_whose_numbers_arent_current_keeps_them_and_says_as_of_when(cx: &mut Te
 #[gpui::test]
 fn old_readings_are_drawn_muted_and_current_ones_in_their_colour(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsAsOf);
-    // Antigravity's readings are all old: its ring muted, never in a level's colour.
-    assert!(shown(cx, "ring-antigravity-arc-0-muted") && shown(cx, "ring-antigravity-arc-1-muted"));
-    assert!(!shown(cx, "ring-antigravity-arc-0-level"));
-    // Codex is current but for its week: its ring in its levels.
-    assert!(shown(cx, "ring-codex-arc-0-level") && shown(cx, "ring-codex-arc-1-level"));
-    assert!(!shown(cx, "ring-codex-arc-0-muted"));
+    // Antigravity's readings are all old: the box's meter is unknown, its arc muted, never in a
+    // level's colour.
+    assert!(shown(cx, "ring-antigravity-arc-0-muted") && !shown(cx, "ring-antigravity-arc-0-level"));
+    // Codex's meter is current: its arc in its tone.
+    assert!(shown(cx, "ring-codex-arc-0-level") && !shown(cx, "ring-codex-arc-0-muted"));
 
     rest_on(cx, "ring-0");
     assert!(shown(cx, "card-antigravity-line-gemini-5h-muted") && shown(cx, "card-antigravity-line-gemini-weekly-muted"));
@@ -404,6 +404,7 @@ fn a_plans_line_and_its_foot_say_what_the_box_says(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsSaid);
     rest_on(cx, "ring-0");
     assert!(shown(cx, "ledger-claude-Max-percent-calm") && !shown(cx, "ledger-claude-Max-percent-warning"), "the window the box names");
+    click(cx, "ledger-claude-$20");
     assert!(shown(cx, "ledger-foot-claude-$20-five_hour"), "the selected plan's, as its card says");
 }
 
@@ -422,7 +423,7 @@ fn a_signed_out_account_offers_sign_in_which_opens_accounts(cx: &mut TestAppCont
     assert!(shown(cx, "account-claude-code"), "Accounts opens");
     // (Shown again, it's as it was: Sign In on its line.)
     rest_on(cx, "ring-0");
-    assert!(shown(cx, "card-claude-$20-action") && shown(cx, "ledger-claude-$20-selected"));
+    assert!(shown(cx, "card-claude-$20-action") && shown(cx, "ledger-claude-Max-selected"));
 }
 
 /// A row's tooltip and each window's reset are the box's words (`tip`, `resets`), the reset
@@ -499,4 +500,126 @@ fn windows_of_a_group_go_under_its_heading(cx: &mut TestAppContext) {
         }
     }
     assert!(!shown(cx, "card-antigravity-group-gemini-weekly"), "one heading for a group");
+}
+
+/// Presses a line's pin: the pointer comes to its line's end first, where it shows.
+fn press_pin(cx: &mut VisualTestContext, plan: &str) {
+    let slot = [format!("{plan}-pin-unpinned"), format!("{plan}-pin-pinned")].into_iter().find_map(|selector| bounds(cx, &selector)).unwrap_or_else(|| panic!("{plan}'s pin isn't there"));
+    cx.simulate_mouse_move(slot.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    cx.simulate_click(slot.center(), Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn pins_asked(stand_in: &StandIn) -> Vec<serde_json::Value> {
+    stand_in.seen_at("PUT", "kuvo/agents/api/kuvo/limits/ring-pin").into_iter().map(|seen| seen.body.unwrap_or_default()).collect()
+}
+
+/// The user (#5916): showing a plan on the ring is apart from picking one to read. Each line's pin,
+/// at its end, puts its plan on the ring; the card stays as it was (what's selected, its height,
+/// its place) and the pinned line keeps its pin in sight. Pressing it again lets the box choose.
+#[gpui::test]
+fn a_plans_pin_puts_it_on_the_ring_and_pressing_it_again_lets_the_box_choose(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
+    assert!(shown(cx, "ring-claude-Max-arc-0-level"), "the box's choice: Max, with room left");
+    rest_on(cx, "ring-0");
+    let card = bounds(cx, "ring-card").unwrap();
+    assert!(shown(cx, "ledger-claude-$20-pin-unpinned") && shown(cx, "ledger-claude-Max-pin-unpinned"), "nothing pinned");
+
+    press_pin(cx, "ledger-claude-$20");
+    assert_eq!(pins_asked(&stand_in), vec![serde_json::json!({ "agent": "claude", "row": "claude#twenty", "based": "pins-0" })]);
+    assert!(shown(cx, "ring-claude-$20-arc-0-level") && !shown(cx, "ring-claude-Max-arc-0-level"), "the ring shows $20, used up");
+    assert!(shown(cx, "ledger-claude-$20-pin-pinned") && shown(cx, "ledger-claude-Max-pin-unpinned"));
+    assert!(shown(cx, "ledger-claude-Max-selected") && shown(cx, "card-claude-Max-line-five_hour"), "what's selected stays");
+    let now = bounds(cx, "ring-card").expect("the card stays open");
+    assert_eq!((now.top(), now.bottom()), (card.top(), card.bottom()), "same height, same place");
+
+    press_pin(cx, "ledger-claude-$20");
+    assert_eq!(pins_asked(&stand_in)[1], serde_json::json!({ "agent": "claude", "row": null, "based": "pins-1" }), "unpinned, as of the pin read");
+    assert!(stand_in.ring_pins().is_empty());
+    assert!(shown(cx, "ring-claude-Max-arc-0-level") && shown(cx, "ledger-claude-$20-pin-unpinned"), "the box chooses again");
+    assert!(shown(cx, "ledger-claude-Max-selected"));
+    let now = bounds(cx, "ring-card").unwrap();
+    assert_eq!((now.top(), now.bottom()), (card.top(), card.bottom()));
+}
+
+/// A plan whose week is used up, pinned: the ring shows it, in the box's tone and with nothing left;
+/// the box's own choice is a plan with room.
+#[gpui::test]
+fn a_used_up_week_pinned_to_the_ring_is_shown_on_it(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx) = open(cx, UsageSample::CardsPlans);
+    assert!(shown(cx, "ring-claude-serhat-mbp-arc-0-level"), "the box's choice: the plan with room");
+    rest_on(cx, "ring-0");
+    // (devbox, signed in but not read yet, can be pinned too.)
+    assert!(shown(cx, "ledger-claude-devbox-pin-unpinned"));
+    press_pin(cx, "ledger-claude-mini-local");
+    assert_eq!(stand_in.ring_pins().get("claude").map(String::as_str), Some("claude#mini-local"));
+    assert!(shown(cx, "ring-claude-mini-local-arc-0-level"));
+    assert!(shown(cx, "ledger-claude-mini-local-pin-pinned") && shown(cx, "ledger-claude-serhat-mbp-selected"));
+}
+
+/// A pin the main computer hasn't taken yet (202) turns in its place until the limits have it; the
+/// card doesn't move. One that never comes stops turning, and the card shows what the box says.
+#[gpui::test]
+fn a_pin_waiting_for_the_main_computer_turns_until_its_taken(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, UsageSample::Cards);
+    stand_in.hold_ring_pins();
+    rest_on(cx, "ring-0");
+    let card = bounds(cx, "ring-card").unwrap();
+    press_pin(cx, "ledger-claude-$20");
+    assert!(shown(cx, "ledger-claude-$20-pin-pending"), "it turns");
+    assert!(shown(cx, "ring-claude-Max-arc-0-level"), "the ring as the box still has it");
+    let now = bounds(cx, "ring-card").unwrap();
+    assert_eq!((now.top(), now.bottom()), (card.top(), card.bottom()));
+
+    stand_in.take_ring_pin();
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "ledger-claude-$20-pin-pinned") && shown(cx, "ring-claude-$20-arc-0-level"), "taken");
+
+    // (The next never comes: after a while it stops turning, and the card says what's so.)
+    stand_in.hold_ring_pins();
+    press_pin(cx, "ledger-claude-$20");
+    assert!(shown(cx, "ledger-claude-$20-pin-pending"));
+    cx.executor().advance_clock(kuvo::rail::PIN_WAIT);
+    cx.run_until_parked();
+    assert!(shown(cx, "ledger-claude-$20-pin-pinned") && !shown(cx, "ledger-claude-$20-pin-pending"), "still pinned, as the box says");
+}
+
+/// Pins changed elsewhere since the card read them (409): nothing's pinned over them; the card
+/// reads them again, and the next press is as of the new ones.
+#[gpui::test]
+fn a_pin_over_pins_changed_elsewhere_reads_them_again(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
+    rest_on(cx, "ring-0");
+    stand_in.change_ring_pins_elsewhere();
+    let reads = stand_in.seen_at("GET", "kuvo/agents/api/kuvo/limits").len();
+    press_pin(cx, "ledger-claude-$20");
+    assert!(stand_in.ring_pins().is_empty(), "nothing pinned");
+    assert!(stand_in.seen_at("GET", "kuvo/agents/api/kuvo/limits").len() > reads, "read again");
+    assert!(shown(cx, "ledger-claude-$20-pin-unpinned") && !shown(cx, "ring-card-pin-said"), "as it was, nothing to say");
+    press_pin(cx, "ledger-claude-$20");
+    assert_eq!(pins_asked(&stand_in)[1]["based"], "pins-1");
+    assert!(shown(cx, "ring-claude-$20-arc-0-level"));
+}
+
+/// The ring draws the box's arc (`meter`), one for the window that limits the plan, in its tone
+/// while the box says it's current (`freshUntil`); after that it's muted, never drawn as known.
+#[gpui::test]
+fn the_rings_arc_is_the_boxs_meter_and_muted_once_its_old(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, UsageSample::Cards);
+    stand_in.set_meters_fresh_until(NOW + 60_000.);
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "ring-claude-Max-arc-0-level") && !shown(cx, "ring-claude-Max-arc-1"), "one arc, in its tone");
+    assert!(shown(cx, "ring-codex-arc-0-level"));
+
+    let rings = workspace.read_with(cx, |workspace, _| workspace.rings().clone());
+    workspace.update_in(cx, |workspace, _, cx| workspace.set_now(NOW + 61_000., cx));
+    rings.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(shown(cx, "ring-claude-Max-arc-0-muted") && !shown(cx, "ring-claude-Max-arc-0-level"), "muted once it's old");
+    assert!(shown(cx, "ring-codex-arc-0-muted"));
 }

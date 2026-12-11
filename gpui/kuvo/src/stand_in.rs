@@ -1433,7 +1433,46 @@ impl StandIn {
     }
 
     pub fn set_usage_sample(&self, sample: areas::UsageSample) {
-        self.state().areas.usage = sample;
+        let mut state = self.state();
+        state.areas.usage = sample;
+        if sample == areas::UsageSample::CardsRingLow {
+            state.areas.ring_pins.insert("antigravity".into(), "antigravity#lab-30".into());
+        }
+    }
+
+    /// Pins wait for the main computer (`limits/ring-pin` answers 202) until `take_ring_pin`.
+    pub fn hold_ring_pins(&self) {
+        self.state().areas.ring_pin_held = true;
+    }
+
+    /// The main computer takes the pin that waited: the limits say it, and followers hear it.
+    pub fn take_ring_pin(&self) {
+        let mut state = self.state();
+        state.areas.ring_pin_held = false;
+        if let Some((agent, row)) = state.areas.ring_pin_waiting.take() {
+            match row {
+                Some(row) => state.areas.ring_pins.insert(agent, row),
+                None => state.areas.ring_pins.remove(&agent),
+            };
+            state.areas.ring_pins_version += 1;
+        }
+        state.usage_followers.retain(|_, sender| sender.send("{}".into()).is_ok());
+    }
+
+    /// Another client changes the pins (`ringPinsVersion` moves on): a pin based on the old ones is
+    /// refused (409) until the limits are read again.
+    pub fn change_ring_pins_elsewhere(&self) {
+        self.state().areas.ring_pins_version += 1;
+    }
+
+    /// The rings' readings hold until `at` (`meter.freshUntil`, Unix ms).
+    pub fn set_meters_fresh_until(&self, at: f64) {
+        self.state().areas.meters_fresh_until = Some(at);
+    }
+
+    /// The accounts pinned to their agents' rings, by agent.
+    pub fn ring_pins(&self) -> std::collections::BTreeMap<String, String> {
+        self.state().areas.ring_pins.clone()
     }
 
     /// How many times a card's ↻ refreshed the limits (`limits/refresh`).
@@ -3718,6 +3757,25 @@ impl StandIn {
         }
         if (method, route) == ("POST", "kuvo/agents/api/kuvo/limits/refresh") {
             state.areas.usage_refreshes += 1;
+        }
+        // Pinning an account to its agent's ring (`limits/ring-pin`), as of the pins read.
+        if (method, route) == ("PUT", "kuvo/agents/api/kuvo/limits/ring-pin") {
+            let agent = body["agent"].as_str().unwrap_or_default().to_owned();
+            let row = body["row"].as_str().map(str::to_owned);
+            if body["based"] != json!(format!("pins-{}", state.areas.ring_pins_version)) {
+                return answer(409, json!({ "message": "The ring changed. Read the usage card and choose again." }));
+            }
+            if state.areas.ring_pin_held {
+                state.areas.ring_pin_waiting = Some((agent, row));
+                return answer(202, json!({ "data": { "operation": "op_ring_pin", "status": "pending" } }));
+            }
+            match row {
+                Some(row) => state.areas.ring_pins.insert(agent, row),
+                None => state.areas.ring_pins.remove(&agent),
+            };
+            state.areas.ring_pins_version += 1;
+            let (_, limits) = state.area("GET", "kuvo/agents/api/kuvo/limits").unwrap_or((200, json!({})));
+            return answer(200, limits);
         }
         // Back Up Now, as a computer's row offers it: started, and its row says so.
         if (method, route) == ("POST", "kuvo/box/backups/now") && state.areas.backup.is_some() {

@@ -13,7 +13,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Task, Window, canvas, div, prelude::FluentBuilder as _, px, relative,
 };
-use kuvo_box::areas::{Account, BotState, Waiting, Card, CardAction, CardInsight, CardLine, CardResets, CardTone, CardWord, Level, RailItem, UsageSnapshot};
+use kuvo_box::areas::{Account, BotState, Waiting, Card, CardAction, CardInsight, CardLine, CardResets, CardTone, CardWord, Level, RailItem, RingPinOutcome, UsageSnapshot};
 use kuvo_box::error::Offered;
 use kuvo_box::{BoxClient, Refusal, follow::Followed};
 use kuvo_ui::{
@@ -233,6 +233,19 @@ pub struct Rings {
     /// The tallest the open card has been drawn: it never grows shorter while it's open (a plan's
     /// last reset used, a reading that comes back with less), so it never leaves the pointer.
     tallest: Rc<Cell<Pixels>>,
+    /// Which saved pins the last reading saw (`ringPinsVersion`), sent with a pin as `based`.
+    ring_pins_version: Option<String>,
+    /// A pin under way: the ring (its rail key) and the row asked for (none: the box chooses);
+    /// it stays until a reading shows it, or the wait for the main computer runs out.
+    pinning: Option<(String, Option<String>)>,
+    pin_task: Option<Task<()>>,
+    pin_wait: Option<Task<()>>,
+    /// The box's words for a pin it didn't take, at the card's head until the card closes.
+    pin_said: Option<String>,
+    /// A plan's line drawn as if the pointer were on it (shots).
+    pointed: Option<String>,
+    /// Redraws the rings when the soonest arc stops being current (`meter.freshUntil`).
+    fresh: Option<Task<()>>,
     /// The account whose card asks before using a reset, the reset being used, and what the box said
     /// where it wasn't.
     confirming: Option<String>,
@@ -274,7 +287,7 @@ pub struct Rings {
 
 impl Rings {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> Rings {
-        let mut rings = Rings { client, live, accounts: None, rail: None, selected: None, plans: ScrollHandle::new(), reveal: false, tallest: Rc::default(), confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0 };
+        let mut rings = Rings { client, live, accounts: None, rail: None, selected: None, plans: ScrollHandle::new(), reveal: false, tallest: Rc::default(), ring_pins_version: None, pinning: None, pin_task: None, pin_wait: None, pin_said: None, pointed: None, fresh: None, confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0 };
         if live {
             if rings.client.streams() {
                 let follow = rings.client.follow_usage();
@@ -340,7 +353,15 @@ impl Rings {
                 self.accounts = Some(snapshot.rows);
                 self.rail = snapshot.rail;
                 self.box_reading = snapshot.refresh_pending;
+                self.ring_pins_version = snapshot.ring_pins_version;
                 self.agents = None;
+                // (A pin that's in the reading is done.)
+                let rail = self.rail.as_deref().unwrap_or_default();
+                if self.pinning.as_ref().is_some_and(|(key, row)| rail.iter().any(|item| item.key == *key && item.pinned == *row)) {
+                    self.pinning = None;
+                    self.pin_wait = None;
+                }
+                self.follow_freshness(cx);
             }
             Err(error) => {
                 if let Some(refusal) = error.refusal().filter(|refusal| refusal.about_agents()) {
@@ -348,6 +369,82 @@ impl Rings {
                 }
             }
         }
+        cx.notify();
+    }
+
+    /// Draws the rings again once the soonest arc the box sent stops being current.
+    fn follow_freshness(&mut self, cx: &mut Context<Self>) {
+        self.fresh = None;
+        if !self.live {
+            return;
+        }
+        let now = self.now();
+        let soonest = self.rail.iter().flatten().filter_map(|item| item.meter.as_ref()?.fresh_until).filter(|until| *until > now).reduce(f64::min);
+        if let Some(until) = soonest {
+            let wait = Duration::from_millis((until - now).max(0.) as u64 + 50);
+            self.fresh = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.follow_freshness(cx);
+                })
+                .ok();
+            }));
+        }
+    }
+
+    /// Pins `row` to an agent's ring (its rail `key`), or (`None`) lets the box choose again, as of
+    /// the pins last read. Saved, the card shows it at once; waiting for the main computer, its pin
+    /// turns until a reading has it; changed since it was read, it's read again; refused, its head
+    /// says why. What's selected in the card stays as it was.
+    pub fn pin(&mut self, agent: String, key: String, row: Option<String>, cx: &mut Context<Self>) {
+        if self.pin_task.is_some() {
+            return;
+        }
+        self.pinning = Some((key, row.clone()));
+        self.pin_said = None;
+        let based = self.ring_pins_version.clone();
+        let client = self.client.clone();
+        let after = |this: &mut Rings, done: kuvo_box::Result<RingPinOutcome>, cx: &mut Context<Rings>| {
+            this.pin_task = None;
+            match done {
+                Ok(RingPinOutcome::Saved(snapshot)) => {
+                    this.take(Ok(*snapshot), cx);
+                    this.pinning = None;
+                }
+                Ok(RingPinOutcome::Pending) => {
+                    this.pin_wait = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(PIN_WAIT).await;
+                        this.update(cx, |this, cx| {
+                            this.pinning = None;
+                            this.pin_wait = None;
+                            this.read_again(cx);
+                        })
+                        .ok();
+                    }));
+                    this.read_again(cx);
+                }
+                Ok(RingPinOutcome::Changed) => {
+                    this.pinning = None;
+                    this.read_again(cx);
+                }
+                Err(error) => {
+                    this.pinning = None;
+                    this.pin_said = Some(error.refusal().map(|refusal| refusal.message.clone()).unwrap_or_else(|| error.to_string()));
+                    this.read_again(cx);
+                }
+            }
+            cx.notify();
+        };
+        if !self.live {
+            let done = client.set_ring_pin(&agent, row.as_deref(), based.as_deref());
+            after(self, done, cx);
+            return;
+        }
+        self.pin_task = Some(cx.spawn(async move |this, cx| {
+            let done = cx.background_executor().spawn(async move { client.set_ring_pin(&agent, row.as_deref(), based.as_deref()) }).await;
+            this.update(cx, |this, cx| after(this, done, cx)).ok();
+        }));
         cx.notify();
     }
 
@@ -441,6 +538,12 @@ impl Rings {
             })
             .ok();
         }));
+        cx.notify();
+    }
+
+    /// Draws a plan's line as if the pointer were on it, its pin in sight (shots).
+    pub fn point_at_plan(&mut self, row: String, cx: &mut Context<Self>) {
+        self.pointed = Some(row);
         cx.notify();
     }
 
@@ -604,6 +707,7 @@ impl Rings {
         self.selected = None;
         self.reveal = true;
         self.tallest.set(px(0.));
+        self.pin_said = None;
     }
 
     /// Opens a ring's card as if the pointer rested on it (shots).
@@ -669,9 +773,16 @@ impl Render for Rings {
             self.closing = None;
         }
         let card = self.card;
+        // An open card keeps the plan it opened at, the ring's then: pinning another to the ring
+        // (or the box choosing another) doesn't change what's being read.
+        if self.selected.is_none()
+            && let Some(ring) = card.and_then(|ix| accounts.get(ix)).and_then(|shown| shown.item.as_ref()).map(|item| item.ring.clone())
+        {
+            self.selected = Some(ring);
+        }
         // (Restarting: each card says so, in the box's words, under what was last read.)
         let updating = self.agents.as_ref().filter(|_| restarting).map(|state| state.message.clone());
-        let state = CardState { selected: self.selected.clone(), plans: self.plans.clone(), reveal: std::mem::take(&mut self.reveal), tallest: self.tallest.clone(), confirming: self.confirming.clone(), resetting: self.resetting.is_some(), said: self.reset_said.clone(), refreshing: self.refreshing.is_some() || self.refresh_held || self.box_reading };
+        let state = CardState { selected: self.selected.clone(), plans: self.plans.clone(), reveal: std::mem::take(&mut self.reveal), tallest: self.tallest.clone(), pinning: self.pinning.clone(), pin_said: self.pin_said.clone(), pointed: self.pointed.clone(), confirming: self.confirming.clone(), resetting: self.resetting.is_some(), said: self.reset_said.clone(), refreshing: self.refreshing.is_some() || self.refresh_held || self.box_reading };
         let mut rings: Vec<AnyElement> = accounts.iter().take(most).enumerate().map(|(ix, shown)| ring_button(ix, shown, now, card == Some(ix), updating.clone(), &state, cx)).collect();
         // Past the rail's room: "+N", opening the rest beside it, laid out as the rail lays them
         // out; each opens its card as a rail ring does.
@@ -845,7 +956,29 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
     // old (its card's `stale`) are drawn muted, never in a level's colour.
     let rings = account.rings();
     let stale = account.card.as_ref().is_some_and(|card| card.stale);
-    let arcs_drawn: Vec<AnyElement> = if rings.is_empty() {
+    // The box's arc (`meter`): what's left of the window that stops the account, in its tone,
+    // while it's current; else unknown, a bare track. (A box before it: the account's rings.)
+    let meter = shown.item.as_ref().and_then(|item| item.meter.as_ref());
+    let drawn_arcs = if meter.is_some() { 1 } else { rings.len() };
+    let arcs_drawn: Vec<AnyElement> = if let Some(meter) = meter {
+        let left = meter.left_at(now);
+        let (color, how) = match (left, tone_color(meter.tone, cx)) {
+            (Some(_), Some(color)) => (color, "level"),
+            _ => (c.text_muted, "muted"),
+        };
+        let selector = format!("ring-{}-arc-0", account_key(account));
+        let drawn = format!("ring-{}-arc-0-{how}", account_key(account));
+        vec![
+            div()
+                .debug_selector(move || selector)
+                .absolute()
+                .top_0()
+                .left_0()
+                .size(RING)
+                .child(div().debug_selector(move || drawn).absolute().top_0().left_0().size(RING).child(arcs(RING, STROKE, left.unwrap_or(0.), color, c.border)))
+                .into_any_element(),
+        ]
+    } else if rings.is_empty() {
         vec![arcs(RING, STROKE, 0., c.text_muted, c.border).into_any_element()]
     } else {
         rings
@@ -870,7 +1003,7 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
             .collect()
     };
     // The mark sits in the circle inside the innermost ring: the standard's share of it.
-    let innermost = RING - (STROKE + INNER_GAP) * 2. * rings.len().saturating_sub(1) as f32;
+    let innermost = RING - (STROKE + INNER_GAP) * 2. * drawn_arcs.saturating_sub(1) as f32;
     let mark: AnyElement = match kuvo_ui::icon::Mark::of_service(&account.service) {
         Some(mark) => mark.in_tile(innermost - STROKE * 2.).into_any_element(),
         // A service a newer box names, with no mark here: its first letter.
@@ -1061,6 +1194,11 @@ struct CardState {
     reveal: bool,
     /// The tallest the open card has been (see [`Rings`]'s).
     tallest: Rc<Cell<Pixels>>,
+    /// A pin under way, and what the box said of one it didn't take (see [`Rings`]'s).
+    pinning: Option<(String, Option<String>)>,
+    pin_said: Option<String>,
+    /// A plan's line drawn as if the pointer were on it (shots).
+    pointed: Option<String>,
     confirming: Option<String>,
     resetting: bool,
     said: Option<(String, String)>,
@@ -1246,6 +1384,10 @@ const COLUMN_GAP: Pixels = space::S2;
 const BAR_WIDTH: Pixels = px(56.);
 const PERCENT_WIDTH: Pixels = px(40.);
 const WHEN_WIDTH: Pixels = px(72.);
+/// How long a pin waiting for the main computer turns before it's read again as it stands.
+pub const PIN_WAIT: Duration = Duration::from_secs(30);
+/// The pin at a plan line's end: a small square button.
+const PIN_SLOT: Pixels = px(24.);
 /// How many of an agent's plans its list shows before it scrolls (Antigravity's twenty).
 const MOST_PLAN_LINES: f32 = 6.;
 /// The details' heading: the plan they're about.
@@ -1276,7 +1418,7 @@ fn ledger_row() -> gpui::Div {
 /// The card's head: the agent's mark and its name; at its right, when its numbers were read, as
 /// the box says it ("Updated 3m ago"; where they aren't current, when they're from, as a bare
 /// faint time), and its ↻, which reads them again (turning while it does).
-fn ledger_head(service: &str, title: String, old: Option<String>, updated: Option<String>, refreshing: bool, cx: &mut Context<Rings>) -> AnyElement {
+fn ledger_head(service: &str, title: String, old: Option<String>, updated: Option<String>, said: Option<String>, refreshing: bool, cx: &mut Context<Rings>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let mark: AnyElement = match kuvo_ui::icon::Mark::of_service(service) {
         Some(mark) => mark.in_tile(px(14.)).into_any_element(),
@@ -1306,7 +1448,8 @@ fn ledger_head(service: &str, title: String, old: Option<String>, updated: Optio
         .child(mark)
         .child(div().debug_selector(|| "ring-card-title".into()).flex_1().min_w_0().truncate().medium().text_color(c.text).child(title))
         .children(old.map(|old| div().debug_selector(|| "ring-card-aside".into()).flex_none().text_color(c.text_faint).child(old)))
-        .children(updated.map(|updated| {
+        .children(said.clone().map(|said| div().debug_selector(|| "ring-card-pin-said".into()).min_w_0().truncate().text_ui(TypeSize::Caption).text_color(c.danger).child(said)))
+        .children(updated.filter(|_| said.is_none()).map(|updated| {
             // (Named for tests with its words too: "ring-card-updated-Updated 2m ago".)
             let selector = format!("ring-card-updated-{updated}");
             div().debug_selector(|| "ring-card-updated".into()).flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(div().debug_selector(move || selector).child(updated))
@@ -1420,7 +1563,7 @@ fn window_row(account: &Account, line: &CardLine, now: f64, cx: &App) -> AnyElem
 /// after it, then the window the box says it shows (`line`), what it offers (Sign In), or why
 /// there's nothing yet. Its tooltip is the box's (`tip`). A click selects it: its details show
 /// under the list. The selected one keeps the selection's fill.
-fn account_row(account: &Account, card: &Card, line: Option<&str>, selected: bool, now: f64, cx: &mut Context<Rings>) -> AnyElement {
+fn account_row(account: &Account, card: &Card, line: Option<&str>, selected: bool, pin: Option<Pin>, now: f64, cx: &mut Context<Rings>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let key = account_key(account);
     let row = account.id.clone().unwrap_or_default();
@@ -1447,15 +1590,73 @@ fn account_row(account: &Account, card: &Card, line: Option<&str>, selected: boo
     let action = action.map(|button| div().w(numbers_width()).flex_none().flex().justify_end().child(button));
     let note_selector = format!("{prefix}-note");
     let note = note.map(|note| div().debug_selector(move || note_selector).w(numbers_width()).flex_none().truncate().text_right().text_color(c.text_faint).child(note));
+    let group = SharedString::from(format!("ledger-line-{row}"));
+    let pointed = pin.as_ref().is_some_and(|pin| pin.pointed) && !selected;
+    let pin = pin.map(|pin| pin_slot(pin, &key, group.clone(), cx));
     kuvo_ui::selectable_column_row(SharedString::from(format!("ledger-row-{row}")), selected, cx)
+        .when(pointed, |d| d.bg(c.hover))
+        .group(group)
         .debug_selector(move || selector)
         .child(name)
         .children(columns)
         .children(note)
         .children(action)
+        .children(pin)
         .when_some(tip, |d, tip| d.tooltip(move |_, cx| Tooltip::new(tip.clone()).build(cx)))
         .on_click(cx.listener(move |this, _, _, cx| this.select_account(row.clone(), cx)))
         .into_any_element()
+}
+
+/// A plan's pin to its agent's ring, as the box offers it (`card.ringPin`, `rail[].pinned`).
+struct Pin {
+    agent: String,
+    key: String,
+    row: String,
+    allowed: bool,
+    pinned: bool,
+    /// Being saved, or waiting for the main computer.
+    pending: bool,
+    /// The box's words: where it's pinned, what that is; then what pressing it does.
+    tip: String,
+    /// Drawn as under the pointer (shots).
+    pointed: bool,
+}
+
+fn pin_of(item: &RailItem, account: &Account, card: &Card, state: &CardState) -> Pin {
+    let row = account.id.clone().unwrap_or_default();
+    let offer = card.ring_pin.as_ref();
+    let allowed = offer.is_some_and(|offer| offer.allowed) && item.pin_options.contains(&row);
+    let pinned = item.pinned.as_deref() == Some(row.as_str());
+    let pending = state.pinning.as_ref().is_some_and(|(key, target)| *key == item.key && (target.as_deref() == Some(row.as_str()) || (target.is_none() && pinned)));
+    let tip = offer.map(|offer| [offer.status.clone(), offer.label.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ")).unwrap_or_default();
+    let pointed = state.pointed.as_deref() == Some(row.as_str());
+    Pin { agent: account.agent.clone().unwrap_or_else(|| account.service.clone()), key: item.key.clone(), row, allowed, pinned, pending, tip, pointed }
+}
+
+/// The pin at a plan line's end: under the pointer, and always on the pinned plan; turning while
+/// it's saved. Pressing it pins the plan, or, pinned, lets the box choose again; it never selects
+/// the line. Where the plan can't be pinned, its room stays empty.
+fn pin_slot(pin: Pin, key: &str, group: SharedString, cx: &mut Context<Rings>) -> AnyElement {
+    let c = cx.theme().colors.clone();
+    let slot = div().flex_none().size(PIN_SLOT).flex().items_center().justify_center();
+    if !pin.allowed {
+        return slot.into_any_element();
+    }
+    let selector = format!("ledger-{key}-pin-{}", if pin.pending { "pending" } else if pin.pinned { "pinned" } else { "unpinned" });
+    if pin.pending {
+        return slot.child(div().debug_selector(move || selector).child(spinner(SharedString::from(format!("ledger-{key}-pin-spinner")), IconSize::XSmall, c.text_muted))).into_any_element();
+    }
+    let Pin { agent, key: ring, row, pinned, tip, pointed, .. } = pin;
+    let target = (!pinned).then_some(row);
+    let button = Button::icon_only(SharedString::from(format!("ledger-{key}-pin")), IconName::Pin, tip)
+        .size(ButtonSize::Small)
+        .icon_color(if pinned { c.text } else { c.text_muted })
+        .on_click(cx.listener(move |this, _, _, cx| {
+            // (Not the line's own click, which selects it.)
+            cx.stop_propagation();
+            this.pin(agent.clone(), ring.clone(), target.clone(), cx);
+        }));
+    slot.child(div().debug_selector(move || selector).when(!pinned && !pointed, |d| d.invisible().group_hover(group, |s| s.visible())).child(button)).into_any_element()
 }
 
 /// The computers an account is signed in on, as its line and its details' heading name them.
@@ -1541,7 +1742,7 @@ fn one_card(account: &Account, card: &Card, now: f64, updating: Option<String>, 
     div()
         .flex()
         .flex_col()
-        .child(ledger_head(&account.service, card.title.clone(), bare_time(card, now), first_written(&card.updated, now), state.refreshing, cx))
+        .child(ledger_head(&account.service, card.title.clone(), bare_time(card, now), first_written(&card.updated, now), None, state.refreshing, cx))
         .children(rows)
         .children(rest)
         .children(ledger_foot(&card.insights, &[(account, card)], now, cx))
@@ -1564,7 +1765,16 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
         .collect();
     let at = |row: &str| marked.iter().position(|(account, _, _)| account.id.as_deref() == Some(row));
     let selected = state.selected.as_deref().and_then(at).or_else(|| at(&item.ring)).unwrap_or(0);
-    let rows: Vec<AnyElement> = marked.iter().enumerate().map(|(ix, (account, card, line))| account_row(account, card, *line, ix == selected, now, cx)).collect();
+    // (Where any can be pinned to the ring, each line keeps room for its pin, so they line up.)
+    let pins = !item.pin_options.is_empty();
+    let rows: Vec<AnyElement> = marked
+        .iter()
+        .enumerate()
+        .map(|(ix, (account, card, line))| {
+            let pin = pins.then(|| pin_of(item, account, card, state));
+            account_row(account, card, *line, ix == selected, pin, now, cx)
+        })
+        .collect();
     // (Just opened: from the list's top, the selected one in view.)
     if state.reveal {
         let past = (selected + 1).saturating_sub(MOST_PLAN_LINES as usize) as f32;
@@ -1575,7 +1785,7 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
     div()
         .flex()
         .flex_col()
-        .child(ledger_head(&service, item.title.clone(), None, first_written(&item.updated, now), state.refreshing, cx))
+        .child(ledger_head(&service, item.title.clone(), None, first_written(&item.updated, now), state.pin_said.clone(), state.refreshing, cx))
         // (Past six, the list scrolls: its height is the same whichever is selected.)
         .child(
             div()
