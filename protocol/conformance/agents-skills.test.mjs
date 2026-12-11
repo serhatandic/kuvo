@@ -33,11 +33,11 @@ function delivered(folder, enabled, disabled, version) {
   assert.equal(fs.existsSync(path.join(folder, disabled)), false);
   assert.equal(fs.existsSync(path.join(folder, "outside-proof")), false);
 }
-function plugin(start) {
+function plugin(start, name) {
   const flag = start?.argv?.indexOf("--plugin-dir") ?? -1;
   assert.ok(flag >= 0, JSON.stringify(start));
   const root = start.argv[flag + 1];
-  assert.equal(JSON.parse(fs.readFileSync(path.join(root, ".claude-plugin", "plugin.json"), "utf8")).name, "kuvo-code");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, ".claude-plugin", "plugin.json"), "utf8")).name, name);
   return path.join(root, "skills");
 }
 async function turns(harness, id, read, root, onProfile = false) {
@@ -73,7 +73,7 @@ test("Claude Code receives enabled Kuvo skills as a plugin; the switch updates t
       const heard = h.heard();
       const user = heard.filter(row => row.type === "user").at(-1);
       const start = heard.find(row => row.argv && row.pid === user?.pid);
-      return { folder: plugin(start), started: start.pid };
+      return { folder: plugin(start, "kuvo"), started: start.pid };
     }, root);
   } finally { await h.close(); }
 });
@@ -103,7 +103,7 @@ test("Grok receives enabled Kuvo skills as a plugin; the switch updates the next
     for (const text of ["First", "Second"]) h.script(text, [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } } }]);
     await turns(h, id, () => {
       const start = h.started("grok").at(-1);
-      return { folder: plugin(start), started: start.pid };
+      return { folder: plugin(start, "kuvo-code"), started: start.pid };
     }, root);
   } finally { await h.close(); }
 });
@@ -160,7 +160,7 @@ test("A cached Claude plugin never follows a linked folder or completion file", 
     const heard = h.heard();
     const user = heard.filter(row => row.type === "user").at(-1);
     const start = heard.find(row => row.argv && row.pid === user?.pid);
-    const root = path.dirname(plugin(start));
+    const root = path.dirname(plugin(start, "kuvo"));
     const outside = path.join(h.env.HOME, ".claude", "skills", "outside-proof");
     const outsideMarker = path.join(outside, ".complete");
     fs.writeFileSync(outsideMarker, "");

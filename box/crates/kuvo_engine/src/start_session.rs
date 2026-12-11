@@ -8,6 +8,7 @@ use std::{
 use http::StatusCode;
 use kuvo_protocol::routes::post_kuvo_sessions as start;
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
+use kuvo_store::skills::{CLAUDE_SKILL_PLUGIN, strip_claude_skill_plugin};
 use kuvo_wire::keys;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -921,7 +922,7 @@ pub const SIDE: &str = "kuvo.side";
 /// the side.
 /// The skills a start names (`skills`: names from Marketplace, or as Claude Code lists them),
 /// each by the name the new session's agent (`provider`'s) knows it by: Claude Code's are in
-/// Kuvo's plugin (`kuvo-code:<name>`), every other agent's by their own name. One that isn't on
+/// Kuvo's plugin (`kuvo:<name>`), every other agent's by their own name. One that isn't on
 /// this computer (`computer`) is refused, with the list of what is.
 fn named_skills(
     home: &Path,
@@ -943,7 +944,7 @@ fn named_skills(
     let mut known = Vec::new();
     for name in names {
         let name = name.trim();
-        let bare = name.strip_prefix("kuvo-code:").unwrap_or(name);
+        let bare = strip_claude_skill_plugin(name).unwrap_or(name);
         let Some(skill) = here.iter().find(|skill| skill.name == bare || skill.delivery == bare)
         else {
             return Err(if here.is_empty() {
@@ -954,7 +955,7 @@ fn named_skills(
             });
         };
         let named = if provider == "claude-code" {
-            format!("kuvo-code:{}", skill.delivery)
+            format!("{CLAUDE_SKILL_PLUGIN}:{}", skill.delivery)
         } else {
             skill.name.clone()
         };

@@ -4,7 +4,12 @@ use crate::{
     permissions::{Effect, Rule, matches_glob},
     session::{PermissionAsk, Preflight, TurnSink},
 };
-use kuvo_store::{files, home::Home, settings, skills::skill_about};
+use kuvo_store::{
+    files,
+    home::Home,
+    settings,
+    skills::{CLAUDE_SKILL_PLUGIN, skill_about},
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -354,19 +359,19 @@ fn write_skill(folder: &Path, skill: &Skill) -> io::Result<()> {
 }
 
 impl SkillSet {
-    pub(crate) fn fingerprint(&self) -> String {
+    fn fingerprint(&self, manifest: &Value) -> String {
         let rows: Vec<_> = self
             .enabled
             .iter()
             .map(|s| (&s.folder, &s.delivery_name, &s.stamp))
             .collect();
         hex::encode(Sha256::digest(
-            serde_json::to_vec(&(rows, &self.disabled)).expect("skill stamps serialize"),
+            serde_json::to_vec(&(manifest, rows, &self.disabled)).expect("skill set serializes"),
         ))
     }
 
     /// A complete immutable plugin, shared by agents with the same enabled skills.
-    pub(crate) fn plugin_sync(&self, home: &Home) -> io::Result<Option<PathBuf>> {
+    fn plugin_sync(&self, home: &Home, manifest: &Value) -> io::Result<Option<PathBuf>> {
         if self.enabled.is_empty() {
             return Ok(None);
         }
@@ -378,7 +383,7 @@ impl SkillSet {
         }
         files::private_folder(&root)?;
         let _guard = kuvo_store::locks::file_lock(&root.join(".lock"))?;
-        let folder = root.join(self.fingerprint());
+        let folder = root.join(self.fingerprint(manifest));
         if reuse_snapshot(&folder)? {
             return Ok(Some(folder));
         }
@@ -399,14 +404,9 @@ impl SkillSet {
                 write_skill(&cursor.join("skills").join(&skill.delivery_name), skill)?;
             }
         }
-        let manifest = staging.path().join(".claude-plugin/plugin.json");
-        fs::create_dir_all(manifest.parent().expect("manifest folder"))?;
-        files::write_new(
-            &manifest,
-            &serde_json::to_vec(
-                &json!({"name":"kuvo-code","description":"Skills in Kuvo Code.","version":"1.0.0"}),
-            )?,
-        )?;
+        let manifest_path = staging.path().join(".claude-plugin/plugin.json");
+        fs::create_dir_all(manifest_path.parent().expect("manifest folder"))?;
+        files::write_new(&manifest_path, &serde_json::to_vec(manifest)?)?;
         files::write_new(&staging.path().join(".complete"), b"")?;
         fs::remove_file(staging.path().join(".staging"))?;
         match fs::rename(staging.path(), &folder) {
@@ -423,7 +423,21 @@ impl SkillSet {
     pub(crate) async fn plugin(&self, home: &Home) -> io::Result<Option<PathBuf>> {
         let set = self.clone();
         let home = home.clone();
-        tokio::task::spawn_blocking(move || set.plugin_sync(&home)).await?
+        tokio::task::spawn_blocking(move || {
+            set.plugin_sync(
+                &home,
+                &json!({"name":CLAUDE_SKILL_PLUGIN,"description":"Skills in Kuvo.","version":"1.0.0"}),
+            )
+        })
+        .await?
+    }
+
+    pub(crate) fn grok_plugin(&self, home: &Home) -> io::Result<Option<PathBuf>> {
+        // Grok already gets a separate plugin named "kuvo" for custom subagents.
+        self.plugin_sync(
+            home,
+            &json!({"name":"kuvo-code","description":"Skills in Kuvo Code.","version":"1.0.0"}),
+        )
     }
 
     /// Codex's app-server shares extra roots between threads. Give it the
@@ -747,5 +761,57 @@ mod read_tests {
         );
         assert_eq!(read_skill(&format!("{set}/skills/ux-copy/notes.md")), None);
         assert_eq!(read_skill("/work/app/docs/SKILL.md"), None);
+    }
+}
+
+#[cfg(test)]
+mod plugin_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_existing_plugin_with_the_old_manifest_gets_a_new_snapshot() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::new(temp.path().to_owned()).unwrap();
+        let source = kuvo_store::skills::store(home.root()).join("ux-copy");
+        fs::create_dir_all(&source).unwrap();
+        let markdown = "---\nname: ux-copy\ndescription: Write interface copy.\n---\n";
+        fs::write(source.join("SKILL.md"), markdown).unwrap();
+        let set = SkillSet {
+            enabled: discover(home.root()).unwrap(),
+            ..SkillSet::default()
+        };
+
+        // The previous build hashed the skills and disabled paths alone.
+        let [skill] = set.enabled.as_slice() else {
+            panic!("expected one installed skill");
+        };
+        let rows = [(&skill.folder, &skill.delivery_name, &skill.stamp)];
+        let old_hash = hex::encode(Sha256::digest(
+            serde_json::to_vec(&(rows, &set.disabled)).unwrap(),
+        ));
+        let old = home.run().join("agents/skills").join(old_hash);
+        let manifest = ".claude-plugin/plugin.json";
+        let old_manifest =
+            br#"{"name":"kuvo-code","description":"Skills in Kuvo Code.","version":"1.0.0"}"#;
+        fs::create_dir_all(old.join(".claude-plugin")).unwrap();
+        fs::write(old.join(manifest), old_manifest).unwrap();
+        fs::create_dir_all(old.join("skills/ux-copy")).unwrap();
+        fs::write(old.join("skills/ux-copy/SKILL.md"), markdown).unwrap();
+        fs::write(old.join(".complete"), b"").unwrap();
+
+        let plugin = set.plugin(&home).await.unwrap().unwrap();
+        assert_ne!(plugin, old, "the previous manifest was reused");
+        let current: Value =
+            serde_json::from_slice(&fs::read(plugin.join(manifest)).unwrap()).unwrap();
+        assert_eq!(
+            current,
+            json!({"name":"kuvo","description":"Skills in Kuvo.","version":"1.0.0"})
+        );
+        assert_eq!(
+            fs::read_to_string(plugin.join("skills/ux-copy/SKILL.md")).unwrap(),
+            markdown
+        );
+        assert_eq!(fs::read(old.join(manifest)).unwrap(), old_manifest);
+        assert_eq!(set.plugin(&home).await.unwrap(), Some(plugin));
     }
 }
