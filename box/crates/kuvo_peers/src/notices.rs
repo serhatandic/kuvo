@@ -178,6 +178,16 @@ fn data<'a>(entry: &'a Merged, key: &str) -> Option<&'a str> {
     entry.notice.data.as_ref()?.get(key).map(String::as_str).filter(|value| !value.is_empty())
 }
 
+/// Whether a bell row offers its agent's update to start now: not one at work or over, not one
+/// that couldn't, nor one whose computer is away (those offer Try Again). Update All starts these.
+fn offers_update(entry: &Merged) -> bool {
+    entry.notice.category == "update"
+        && data(entry, "action") == Some("update")
+        && data(entry, "provider").is_some()
+        && !matches!(data(entry, "updateState"), Some("updating" | "updated" | "failed"))
+        && data(entry, "awayReason").is_none()
+}
+
 /// A bell row as a client draws it (#5619): its two lines, where it opens, whether it's been
 /// seen, and its one button or progress, all in the box's words. An agent's update names its
 /// computer first on its second line, where a long title can't cut it off; the rest name what
@@ -208,10 +218,11 @@ fn bell_row(entry: &Merged, now: Millis) -> BellRow {
     };
     let offers = update && data(entry, "action") == Some("update") && data(entry, "provider").is_some();
     let label = data(entry, "updateLabel");
-    let update_action = |title: &str, primary: bool| BellAction {
+    // (A row's Update is never the bell's main action: only Update All, over them, is.)
+    let update_action = |title: &str| BellAction {
         id: "update".into(),
         title: title.into(),
-        primary: Some(primary),
+        primary: Some(false),
         busy: Some("Updating…".into()),
         again: Some("Try Again".into()),
     };
@@ -221,16 +232,16 @@ fn bell_row(entry: &Merged, now: Millis) -> BellRow {
         (Some("updated"), _) => (named(&body), None, Some(progress("updated", "Updated"))),
         (Some("failed"), true) => (
             why(data(entry, "updateError").unwrap_or("The update could not be installed.")),
-            Some(update_action(label.unwrap_or("Try Again"), false)),
+            Some(update_action(label.unwrap_or("Try Again"))),
             None,
         ),
         // (Its computer can't be reached now: why, with Try Again, as the setup says.)
         (_, true) if data(entry, "awayReason").is_some() => (
             why(data(entry, "awayReason").unwrap_or_default()),
-            Some(update_action("Try Again", false)),
+            Some(update_action("Try Again")),
             None,
         ),
-        (_, true) => (named(&body), Some(update_action(label.unwrap_or("Update"), true)), None),
+        (_, true) => (named(&body), Some(update_action(label.unwrap_or("Update"))), None),
         // (An agent's update there's nothing to do about: it goes once it's over.)
         (_, false) if update && data(entry, "update").is_some() => (named(&body), None, None),
         (_, false) => (
@@ -465,10 +476,8 @@ fn on_computers(names: &[&str]) -> String {
 
 /// Update All, where two or more of the bell's rows offer Update (not one that couldn't, nor one
 /// whose computer is away, which offer Try Again): the rows it starts, and the computers they're on.
-fn update_all(rows: &[BellRow]) -> Option<UpdateAll> {
-    let offered: Vec<&BellRow> = rows.iter()
-        .filter(|row| row.action.as_ref().is_some_and(|action| action.id == "update" && action.primary == Some(true)))
-        .collect();
+fn update_all(listed: &[&Merged], rows: &[BellRow]) -> Option<UpdateAll> {
+    let offered: Vec<&BellRow> = listed.iter().zip(rows).filter(|(entry, _)| offers_update(entry)).map(|(_, row)| row).collect();
     if offered.len() < 2 {
         return None;
     }
@@ -645,10 +654,10 @@ impl View {
             .filter(|entry| in_bell(entry) && !hidden.hides(&entry.notice.category))
             .collect();
         let clearable = listed.iter().filter(|entry| clears(entry)).count();
-        let bell: Vec<BellRow> = listed.into_iter().map(|entry| bell_row(entry, now)).collect();
+        let bell: Vec<BellRow> = listed.iter().map(|entry| bell_row(entry, now)).collect();
         let unseen_count = bell.iter().filter(|row| !row.seen).count();
         get_kuvo_setup_notices_events::Status200 {
-            update_all: update_all(&bell),
+            update_all: update_all(&listed, &bell),
             clearable: Some(Number::from(clearable)),
             bell_count: Some(Number::from(bell.len())),
             unseen_count: Some(Number::from(unseen_count)),
@@ -700,12 +709,12 @@ mod bell_tests {
     #[test]
     fn an_updates_row_is_worded_in_each_state_as_the_app_worded_it() {
         let cases: [(&[(&str, &str)], &str, (&str, Option<(&str, bool)>, Option<&str>)); 8] = [
-            (&[("action", "update"), ("updateState", "available"), ("updateLabel", "Update")], "You have 1.0.", ("Office · You have 1.0.", Some(("Update", true)), None)),
-            (&[("action", "update"), ("updateState", "updating"), ("updateLabel", "Updating…")], "You have 1.0.", ("Office · You have 1.0.", None, Some("Updating…"))),
-            (&[("updateState", "updated"), ("updateLabel", "Updated")], "You have 2.0.", ("Office · You have 2.0.", None, Some("Updated"))),
-            (&[("update", "updated"), ("updateState", "updated")], "It was 1.0.", ("Office · It was 1.0.", None, Some("Updated"))),
+            (&[("action", "update"), ("updateState", "available"), ("updateLabel", "Update")], "", ("Office", Some(("Update", false)), None)),
+            (&[("action", "update"), ("updateState", "updating"), ("updateLabel", "Updating…")], "", ("Office", None, Some("Updating…"))),
+            (&[("updateState", "updated"), ("updateLabel", "Updated")], "", ("Office", None, Some("Updated"))),
+            (&[("update", "updated"), ("updateState", "updated")], "", ("Office", None, Some("Updated"))),
             (&[("action", "update"), ("updateState", "failed"), ("updateError", "spawn npm ENOENT"), ("updateLabel", "Try Again")], "", ("Office · spawn npm ENOENT", Some(("Try Again", false)), None)),
-            (&[("updateState", "failed"), ("updateError", "spawn npm ENOENT")], "You have 1.0.", ("Office · You have 1.0.", None, None)),
+            (&[("updateState", "failed"), ("updateError", "Update it with “npm i -g codex”.")], "Update it with “npm i -g codex”.", ("Office · Update it with “npm i -g codex”.", None, None)),
             (&[("action", "update"), ("updateState", "available"), ("awayReason", "It may be asleep or offline."), ("updateLabel", "Try Again")], "", ("Office · It may be asleep or offline.", Some(("Try Again", false)), None)),
             (&[("action", "update"), ("updateState", "failed"), ("updateError", "Office can’t be reached.")], "", ("Office can’t be reached.", Some(("Try Again", false)), None)),
         ];
