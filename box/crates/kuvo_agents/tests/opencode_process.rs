@@ -157,6 +157,9 @@ async fn startup_retires_only_recorded_auxiliary_servers() {
     server.recover().await;
     assert!(sign_in.exists(), "an active auxiliary service must be left alone");
     assert!(!owned.has_exited().unwrap());
+    // Release the lock itself, not just our descriptor: a concurrent test
+    // spawning a child may temporarily hold an inherited copy until exec.
+    active.unlock().unwrap();
     drop(active);
 
     server.recover().await;
