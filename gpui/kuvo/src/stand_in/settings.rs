@@ -1195,7 +1195,7 @@ pub fn said_of(account: &Value, offered: &Value, agents: bool, ended: Option<&st
         ("ended", _) => "Sign-in ended".into(),
         ("problem", Some(first)) => first.3.clone(),
         ("unchecked", _) => "Couldn’t check just now".into(),
-        ("signedIn", Some(first)) if agents && meta["unchecked"] == true && first.1.is_empty() => "Couldn’t check just now".into(),
+        ("signedIn", Some(_)) if agents && meta["unchecked"] == true => "Couldn’t check just now".into(),
         ("signedIn", Some(first)) => {
             let line = if first.2 { format!("Signed in {} {}", if listed[0]["what"] == true { "with" } else { "as" }, first.1) } else { first.0["line"].as_str().unwrap_or_default().to_owned() };
             let line = if said.len() > 1 { format!("{line} · {} accounts", said.len()) } else { line };

@@ -144,13 +144,14 @@ fn a_new_session_starts_in_a_worktree_and_in_the_mode_picked(cx: &mut TestAppCon
     click(cx, "worktree-chip");
     click(cx, "menu-item-Worktree");
     permissions(cx);
-    click(cx, "model-permission-askFirst");
+    // (Not this computer's default, Ask First: a pick that changes the mode.)
+    click(cx, "model-permission-acceptEdits");
     workspace.update_in(cx, |workspace, window, cx| window.focus(&gpui::Focusable::focus_handle(workspace.landing().read(cx), cx), cx));
     cx.simulate_input("Fix the footer");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let starts = stand_in.starts();
-    assert_eq!(starts.last().map(|start| (start["worktree"].clone(), start["approval"].clone())), Some((json!(true), json!("askFirst"))));
+    assert_eq!(starts.last().map(|start| (start["worktree"].clone(), start["approval"].clone())), Some((json!(true), json!("acceptEdits"))));
 
     // A chat has no project to make a worktree of: nothing to pick.
     workspace.update_in(cx, |workspace, window, cx| {
@@ -982,7 +983,7 @@ fn activity_shows_the_boxs_context_with_its_summarize_mark(cx: &mut TestAppConte
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "activity-context-words-382k of 1M"));
     let bar = bounds(cx, "activity-context-bar").unwrap();
-    let tick = bounds(cx, "activity-context-tick").unwrap();
+    let tick = bounds(cx, "activity-context-bar-tick").unwrap();
     let at = (tick.left() - bar.left()) / bar.size.width;
     assert!((at - 0.4).abs() < 0.01, "the mark sits at 400k of 1M, not {at}");
     assert!(shown(cx, "activity-context-near"), "382k is near 400k: it says it summarizes there");
