@@ -2,7 +2,7 @@
 
 use std::{collections::{HashMap, HashSet}, ops::Range, path::PathBuf, rc::Rc};
 
-use gpui::{AnyElement, App, Context, StatefulInteractiveElement, StyledImage as _, ObjectFit, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window, div, img, px, prelude::FluentBuilder as _};
+use gpui::{AnyElement, App, Context, StatefulInteractiveElement, StyledImage as _, ObjectFit, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window, div, px, prelude::FluentBuilder as _};
 use kuvo_box::{pictures::{Picture, Source}, work_queue::Whole};
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, ButtonStyle, IconName, StyledType, TypeSize, ViewerPill, markdown, theme::{radius, space}};
 
@@ -193,7 +193,7 @@ impl Cards {
                 .on_click(move |_, window, cx| {
                     open.update(cx, |page, cx| page.open_picture(picture.clone(), window, cx)).ok();
                 })
-                .child(img(thumb.clone()).size_full().rounded(px(8.)).object_fit(ObjectFit::Contain))
+                .child(kuvo_ui::picture(thumb.clone(), cx).size_full().rounded(px(8.)).object_fit(ObjectFit::Contain))
                 .child(tools).into_any_element();
         }
         if file.image {

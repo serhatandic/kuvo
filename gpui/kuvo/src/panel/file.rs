@@ -6,7 +6,7 @@ use std::{rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage as _, Subscription, Task, Window, ObjectFit, div, img, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement, Styled, StyledImage as _, Subscription, Task, Window, ObjectFit, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::BoxClient;
 use kuvo_ui::code_block::CodeBlock;
@@ -355,7 +355,7 @@ impl FileView {
                         Some(Read::Shown { thumb, width, height, .. }) => div()
                             .id("file-markdown-picture").debug_selector(|| "file-markdown-picture".into())
                             .w_full().max_w(px(*width as f32)).aspect_ratio(*width as f32 / *height as f32).max_h(px(360.))
-                            .child(img(thumb.clone()).size_full().object_fit(ObjectFit::Contain)).into_any_element(),
+                            .child(kuvo_ui::picture(thumb.clone(), cx).size_full().object_fit(ObjectFit::Contain)).into_any_element(),
                         read => {
                             let name = if alt.is_empty() { url } else { alt };
                             let id = SharedString::from(format!("file-markdown-picture-{url}"));
@@ -378,7 +378,7 @@ impl FileView {
             Drawing::Picture(Read::Shown { thumb, width, height, .. }) => div().id("file-picture").debug_selector(|| "file-picture".into())
                 .flex().flex_col().items_center().gap(space::S3).p(space::S4)
                 .child(div().w_full().max_w(px(*width as f32)).aspect_ratio(*width as f32 / *height as f32).max_h(px(520.))
-                    .child(img(thumb.clone()).size_full().object_fit(ObjectFit::Contain)))
+                    .child(kuvo_ui::picture(thumb.clone(), cx).size_full().object_fit(ObjectFit::Contain)))
                 .child(Button::new("files-open-image", "View Image").icon(IconName::ExpandEditor).size(ButtonSize::Small)
                     .on_click(cx.listener(|this, _, window, cx| this.open_image_in_viewer(window, cx)))).into_any_element(),
             // (Still being read: never said as failed before it has.)
@@ -397,7 +397,7 @@ impl FileView {
                     .into_any_element()
             }
             Drawing::Pdf(picture) => div().flex().flex_col().items_center().gap(space::S3).p(space::S4)
-                .children(picture.as_ref().map(|picture| img(picture.clone()).w_full().h(px(360.)).object_fit(ObjectFit::Contain)))
+                .children(picture.as_ref().map(|picture| kuvo_ui::picture(picture.clone(), cx).w_full().h(px(360.)).object_fit(ObjectFit::Contain)))
                 .child(Button::new("file-pdf-open", "Open PDF").size(ButtonSize::Small).icon_after(IconName::External)
                     .on_click(cx.listener(|this, _, _, cx| this.pdf_open(cx))))
                 .children(self.open_error.clone().map(|why| div().text_color(c.text_muted).child(why))).into_any_element(),

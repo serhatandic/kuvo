@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Image, ImageFormat, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage as _, Window, div, img, px,
+    StyledImage as _, Window, div, px,
 };
 use kuvo_box::BoxClient;
 use kuvo_box::pictures::{self, PICTURE_MOST, Picture, Source};
@@ -236,7 +236,7 @@ pub fn picture(picture: &Picture, most_w: f32, most_h: f32, looks: &Looks, cx: &
                 .h(px(h))
                 .cursor_pointer()
                 .on_click(move |_, window, cx| open(&id, window, cx))
-                .child(drawn(thumb.clone()))
+                .child(drawn(thumb.clone(), cx))
                 .into_any_element()
         }
         read => {
@@ -283,12 +283,12 @@ const SHORTEST: f32 = 110.;
 const NARROWEST: f32 = 130.;
 
 /// A picture drawn whole, filling what holds it (shaped as the picture is), its corners rounded.
-fn drawn(thumb: Arc<Image>) -> AnyElement {
-    img(thumb).size_full().rounded(CORNERS).object_fit(ObjectFit::Cover).into_any_element()
+fn drawn(thumb: Arc<Image>, cx: &App) -> AnyElement {
+    kuvo_ui::picture(thumb, cx).size_full().rounded(CORNERS).object_fit(ObjectFit::Cover).into_any_element()
 }
 
 /// A read picture in the flow, shaped as it is and as wide as the room allows; a click opens it.
-pub fn in_flow(id: &str, thumb: Arc<Image>, width: u32, height: u32, open: impl Fn(&mut Window, &mut App) + 'static) -> Flowed {
+pub fn in_flow(id: &str, thumb: Arc<Image>, width: u32, height: u32, open: impl Fn(&mut Window, &mut App) + 'static, cx: &App) -> Flowed {
     let selector = format!("picture-{id}");
     let body = div()
         .id(SharedString::from(selector.clone()))
@@ -297,7 +297,7 @@ pub fn in_flow(id: &str, thumb: Arc<Image>, width: u32, height: u32, open: impl 
         .aspect_ratio(width as f32 / height as f32)
         .cursor_pointer()
         .on_click(move |_, window, cx| open(window, cx))
-        .child(drawn(thumb))
+        .child(drawn(thumb, cx))
         .into_any_element();
     Flowed { key: id.to_owned(), shape: Shape::Picture { width, height }, body, caption: None }
 }
@@ -355,7 +355,7 @@ pub fn pictures(list: &[Picture], one: (f32, f32), many: (f32, f32), looks: &Loo
     let pieces = list.iter().map(|each| match looks.read.get(each.id.as_str()) {
         Some(Read::Shown { thumb, width, height, .. }) => {
             let (id, open) = (each.id.clone(), looks.open.clone());
-            let mut piece = in_flow(&each.id, thumb.clone(), *width, *height, move |window, cx| open(&id, window, cx));
+            let mut piece = in_flow(&each.id, thumb.clone(), *width, *height, move |window, cx| open(&id, window, cx), cx);
             piece.caption = each.caption.clone();
             piece
         }

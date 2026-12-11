@@ -245,7 +245,7 @@ fn pictures_in_flow(items: &[&ViewModel], actions: &Actions, cx: &App) -> AnyEle
         let mut piece = match &file.state {
             State::Ready { picture: Some(pic), .. } => {
                 let (id, open) = (file.id.clone(), actions.open_picture.clone());
-                pictures::in_flow(&file.id, pic.thumb.clone(), pic.width, pic.height, move |window, cx| open(&id, window, cx))
+                pictures::in_flow(&file.id, pic.thumb.clone(), pic.width, pic.height, move |window, cx| open(&id, window, cx), cx)
             }
             _ => {
                 let selector = format!("picture-{}", file.id);
