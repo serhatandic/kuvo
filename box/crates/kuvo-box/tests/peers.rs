@@ -1047,6 +1047,10 @@ async fn menu_bar_shows_peer_projects_and_bots_and_accepts_older_announcements()
         }}});
         older.sender.mail(host(1), Envelope(mail.as_object().unwrap().clone())).await.unwrap();
         older.sender.mail(host(2), Envelope(mail.as_object().unwrap().clone())).await.unwrap();
+        // The menu includes the Work Queue's waiting count: subscribe once the
+        // box can answer it, rather than expecting a count during startup.
+        get_after_loading(&record, "kuvo/box/at-work", false,
+            "The Work Queue is still starting. Try again in a moment.").await;
         let (status, mut states) = request_start(&record, "GET", "kuvo/box/at-work/events", None, false).await;
         assert_eq!(status, 200);
         loop {
