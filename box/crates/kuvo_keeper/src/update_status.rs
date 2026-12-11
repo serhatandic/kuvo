@@ -272,22 +272,86 @@ fn rolled_back(fields: &mut Fields, from: &str, to: &str, at: i64) -> Value {
 }
 
 /// A released updater can leave its old process marker in a migrated home.
-/// Only a live updater (or the just-created lock before it records its PID)
-/// is active; a stale phase is not an update in progress.
-// COMPAT(2027-03-11): Recognize the old TypeScript installer worker while it repairs an installation. Goes when no supported upgrade or recovery starts from those installations.
+/// A live updater, an updater that cannot be observed, or a just-created lock is busy.
+/// A stale phase is not an update in progress.
+// COMPAT(2027-03-11): Recognize the old TypeScript installer worker while it repairs an installation.
+// Goes when no supported upgrade or recovery starts from those installations.
 pub fn legacy_updating(home: &Home) -> bool {
+    legacy_update_lock_active(home, |pid| {
+        // Preserve the TypeScript Mac app's convention that its own PID records are
+        // kept up to date; the handover's stricter check does not use that convention.
+        #[cfg(target_os = "macos")]
+        if kuvo_os::process::legacy_process_runs(pid, "kuvo-link") {
+            return Ok(true);
+        }
+        #[cfg(unix)]
+        return updater_running(pid);
+        #[cfg(windows)]
+        {
+            let _ = pid;
+            Ok(false)
+        }
+    })
+}
+
+/// The two readers of the old update lock must not start another operation just because a
+/// recorded process's arguments couldn't be read. Only a confirmed non-updater is inactive.
+pub(crate) fn legacy_update_lock_active(home: &Home, check: impl FnOnce(u32) -> io::Result<bool>) -> bool {
     let lock = home.run().join(".updating");
     if let Some(pid) = files::text_of(&lock.join("pid"))
         .and_then(|text| text.trim().parse::<u32>().ok())
         .filter(|pid| *pid != 0)
     {
-        return kuvo_os::process::legacy_process_runs(pid, "kuvo-link");
+        return pid > 1 && pid <= i32::MAX as u32 && check(pid).unwrap_or(true);
     }
     fs::metadata(lock)
         .and_then(|meta| meta.modified())
         .ok()
         .and_then(|time| time.elapsed().ok())
         .is_some_and(|age| age < Duration::from_secs(60))
+}
+
+/// The released lock could belong to a runtime running kuvo-link.js, or to kuvo-box update.
+/// A native program can be invoked by a short name or via a differently named link.
+#[cfg(unix)]
+pub(crate) fn updater_running(pid: u32) -> io::Result<bool> {
+    use kuvo_os::process::ProcessIdentity;
+
+    let Some(process) = ProcessIdentity::read(pid)? else {
+        return Ok(false);
+    };
+    let Some(line) = process.command_line()? else {
+        return Ok(false);
+    };
+    let is_link = |path: &Path| {
+        path.file_name()
+            .is_some_and(|name| name == "kuvo-link" || name == "kuvo-link.js")
+    };
+    if line.names("kuvo-link")
+        || line.args().iter().any(|arg| {
+            let path = Path::new(arg);
+            path.is_absolute() && path.canonicalize().is_ok_and(|path| is_link(&path))
+        })
+    {
+        return Ok(true);
+    }
+    let [program, command, ..] = line.args() else {
+        return Ok(false);
+    };
+    if command != "update" {
+        return Ok(false);
+    }
+    let native = |path: &Path| {
+        path.file_name()
+            .is_some_and(|name| name == "kuvo-box" || name == "kuvo-box (deleted)")
+    };
+    if native(Path::new(program)) {
+        return Ok(true);
+    }
+    // argv[0] need not name the real executable at all; consult the OS in that case.
+    Ok(process.executable_path()?.is_some_and(|path| {
+        native(&path) || path.canonicalize().is_ok_and(|path| native(&path))
+    }))
 }
 
 fn legacy_trial_busy(home: &Home) -> bool {
@@ -547,5 +611,87 @@ mod tests {
         assert_eq!(last["to"], "0.8.0-beta.2");
         let log = fs::read_to_string(home.run().join("fleet-update.log")).unwrap();
         assert!(log.contains("\"step\":\"rollback\""), "{log}");
+    }
+    #[test]
+    fn an_unreadable_update_process_does_not_clear_the_lock() {
+        let (_dir, home) = scratch();
+        let lock = home.run().join(".updating");
+        fs::create_dir(&lock).unwrap();
+        fs::write(lock.join("pid"), std::process::id().to_string()).unwrap();
+        // The real lock with an OS read that couldn't be made (for example an inaccessible PID).
+        assert!(legacy_update_lock_active(&home, |_| Err(
+            io::ErrorKind::PermissionDenied.into()
+        )));
+        assert!(!legacy_update_lock_active(&home, |_| Ok(false)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_updater_running_through_a_symlink_still_holds_its_lock() {
+        use std::os::unix::{
+            fs::{PermissionsExt, symlink},
+            process::CommandExt,
+        };
+        use std::process::{Command, Stdio};
+
+        let (dir, home) = scratch();
+        let program = dir.path().join("kuvo-box");
+        let alias = dir.path().join("updater");
+        // Copy the bytes, not macOS system-file metadata, before ad-hoc signing.
+        fs::write(&program, fs::read("/bin/bash").unwrap()).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        #[cfg(target_os = "macos")]
+        assert!(
+            Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&program)
+                .status()
+                .unwrap()
+                .success()
+        );
+        symlink(&program, &alias).unwrap();
+        fs::write(dir.path().join("update"), "read -r line\n").unwrap();
+        let mut child = Command::new(&alias)
+            .arg0("updater")
+            .arg("update")
+            .current_dir(dir.path())
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lock = home.run().join(".updating");
+        fs::create_dir(&lock).unwrap();
+        fs::write(lock.join("pid"), child.id().to_string()).unwrap();
+        let during = legacy_updating(&home);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(during);
+        assert!(!legacy_updating(&home));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_updater_running_the_released_script_through_a_symlink_still_holds_its_lock() {
+        use std::os::unix::fs::symlink;
+        use std::process::{Command, Stdio};
+
+        let (dir, home) = scratch();
+        let script = dir.path().join("kuvo-link.js");
+        let alias = dir.path().join("old-updater");
+        fs::write(&script, "read -r line\n").unwrap();
+        symlink(&script, &alias).unwrap();
+        let mut child = Command::new("/bin/sh")
+            .arg(alias)
+            .arg("update")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lock = home.run().join(".updating");
+        fs::create_dir(&lock).unwrap();
+        fs::write(lock.join("pid"), child.id().to_string()).unwrap();
+        let during = legacy_updating(&home);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(during);
+        assert!(!legacy_updating(&home));
     }
 }

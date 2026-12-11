@@ -74,13 +74,48 @@ impl ProcessIdentity {
     }
 
     /// The executable of this exact live process, not one that reused its PID.
+    /// A process whose identity can't be confirmed is an error, not gone.
     #[cfg(unix)]
     pub fn executable_path(&self) -> io::Result<Option<PathBuf>> {
-        if self.state() != ProcessState::Live {
-            return Ok(None);
+        match self.state() {
+            ProcessState::Stale => return Ok(None),
+            ProcessState::Unknown => return Err(unknown_process()),
+            ProcessState::Live => {}
         }
-        let path = sys::executable(self.pid)?;
-        Ok((self.state() == ProcessState::Live).then_some(path))
+        let read = sys::executable(self.pid);
+        match self.state() {
+            ProcessState::Stale => Ok(None),
+            ProcessState::Unknown => Err(unknown_process()),
+            ProcessState::Live => read.map(Some),
+        }
+    }
+
+    /// The arguments this exact process was started with, as the system keeps them; none
+    /// only once it is gone (or its PID is another's). Unreadable arguments or an unconfirmed
+    /// process are errors, not evidence that the process is gone.
+    pub fn command_line(&self) -> io::Result<Option<CommandLine>> {
+        match self.state() {
+            ProcessState::Stale => return Ok(None),
+            ProcessState::Unknown => return Err(unknown_process()),
+            ProcessState::Live => {}
+        }
+        let read = sys::arguments(self.pid);
+        match self.state() {
+            ProcessState::Stale => Ok(None),
+            ProcessState::Unknown => Err(unknown_process()),
+            ProcessState::Live => {
+                let arguments = read?;
+                if arguments.is_empty() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "unreadable process arguments",
+                    ));
+                }
+                #[cfg(windows)]
+                let arguments = arguments.into_iter().map(OsString::from).collect();
+                Ok(Some(CommandLine(arguments)))
+            }
+        }
     }
 
     pub fn state(&self) -> ProcessState {
@@ -105,10 +140,35 @@ impl ProcessIdentity {
     }
 }
 
-/// COMPAT(2027-03-11): Recognize legacy PID-only records kept by the TypeScript box. Never signal
-/// the process and never infer a match from a PID alone where it can be reused.
+fn unknown_process() -> io::Error {
+    io::Error::other("Kuvo couldn't confirm which process this is.")
+}
+
+/// What a process was started with: its arguments as a list, the program first. Recognize a
+/// process by whole arguments here, never by searching the text `ps` prints, which quoting and
+/// look-alike words fool.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommandLine(pub Vec<OsString>);
+
+impl CommandLine {
+    pub fn args(&self) -> &[OsString] {
+        &self.0
+    }
+
+    /// Whether it runs `name`: one of its arguments is that word (`… box tool-command-worker`)
+    /// or a file of that name, or that name with `.js` (the program `…/opencode`, the script a
+    /// runtime runs, `…/kuvo-link.js`). A longer name, or the name inside another argument, isn't.
+    pub fn names(&self, name: &str) -> bool {
+        let script = format!("{name}.js");
+        self.0.iter().any(|arg| {
+            Path::new(arg)
+                .file_name()
+                .is_some_and(|file| file == name || file == script.as_str())
+        })
+    }
+}
+
 /// A program's exit code as a shell says it: 128 and the signal that stopped it, -1 for neither.
-/// Goes once no supported upgrade, repair or rollback can reach this older installation.
 pub fn exit_code(status: ExitStatus) -> i32 {
     #[cfg(unix)]
     {
@@ -122,27 +182,51 @@ pub fn exit_code(status: ExitStatus) -> i32 {
     status.code().unwrap_or(-1)
 }
 
+/// Recognize legacy PID-only records kept by the TypeScript box: the process `pid` runs `name`
+/// (`CommandLine::names`). Never signal the process. The Mac app's own PID records retain
+/// their predecessor's convention; otherwise a failed observation uses the old reader.
+/// Queries guarding an update use the fallible process reads, so uncertainty stays busy.
+// COMPAT(2027-03-11): Old TypeScript PID-only records. Goes once no supported upgrade,
+// repair or rollback can reach those installations.
+#[cfg(unix)]
 pub fn legacy_process_runs(pid: u32, name: &str) -> bool {
-    if pid <= 1 || matches!(ProcessIdentity::read(pid), Ok(None)) {
+    if pid <= 1 || pid > i32::MAX as u32 {
         return false;
     }
-    legacy_command_contains(pid, name)
-}
-
-#[cfg(target_os = "linux")]
-fn legacy_command_contains(pid: u32, name: &str) -> bool {
-    std::fs::read(format!("/proc/{pid}/cmdline"))
-        .is_ok_and(|line| String::from_utf8_lossy(&line).contains(name))
-}
-
-#[cfg(target_os = "macos")]
-fn legacy_command_contains(pid: u32, name: &str) -> bool {
+    let identity = ProcessIdentity::read(pid);
+    if matches!(identity, Ok(None)) {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
     if crate::mac_box::started_by_mac_app()
         || (std::env::var_os("KUVO_AGENTS_HOME").is_some()
             && std::env::var_os("KUVO_AGENTS_REMOTE").is_none())
     {
         return true;
     }
+    let line = match identity {
+        Ok(Some(process)) => process.command_line(),
+        Ok(None) => return false,
+        // The start couldn't be read; its arguments may still be, as before.
+        Err(_) => sys::arguments(pid).map(|arguments| Some(CommandLine(arguments))),
+    };
+    match line {
+        Ok(Some(line)) => line.names(name),
+        Ok(None) => false,
+        Err(_) => legacy_unreadable(pid, name),
+    }
+}
+
+/// Only when the structured read failed: the released Linux reader's answer.
+#[cfg(target_os = "linux")]
+fn legacy_unreadable(pid: u32, name: &str) -> bool {
+    std::fs::read(format!("/proc/{pid}/cmdline"))
+        .is_ok_and(|line| String::from_utf8_lossy(&line).contains(name))
+}
+
+/// Only when the structured read failed: the released Mac reader's answer.
+#[cfg(target_os = "macos")]
+fn legacy_unreadable(pid: u32, name: &str) -> bool {
     std::process::Command::new("/bin/ps")
         .args(["-ww", "-o", "command=", "-p", &pid.to_string()])
         .output()
@@ -152,7 +236,7 @@ fn legacy_command_contains(pid: u32, name: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn legacy_command_contains(_pid: u32, _name: &str) -> bool {
+pub fn legacy_process_runs(_pid: u32, _name: &str) -> bool {
     // The TypeScript box never matched old PID-only records on Windows.
     false
 }

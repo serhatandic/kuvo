@@ -282,15 +282,20 @@ pub(super) fn no_workers(home: &Home) -> Result<()> {
     {
         return Err(Error::Message("Finish the update before restoring."));
     }
-    let runs = |pid: u64, name| {
-        u32::try_from(pid)
-            .ok()
-            .is_some_and(|pid| kuvo_os::process::legacy_process_runs(pid, name))
+    // COMPAT(2027-03-11): The 0.7 shell keeper runs as bin/.kuvo-start-keeper.
+    // Goes with kuvo-start's keeper_path fallback.
+    const KEEPER: &[&str] = &["kuvo-start", ".kuvo-start-keeper"];
+    let runs = |pid: u64, names: &[&str]| {
+        u32::try_from(pid).ok().is_some_and(|pid| {
+            names
+                .iter()
+                .any(|name| kuvo_os::process::legacy_process_runs(pid, name))
+        })
     };
     for (file, name) in [
-        ("engine.json", "opencode"),
-        ("bridge.json", "kuvo-agents"),
-        ("keeper.json", "kuvo-start"),
+        ("engine.json", &["opencode"][..]),
+        ("bridge.json", &["kuvo-agents"][..]),
+        ("keeper.json", KEEPER),
     ] {
         if let Some(record) = json_at(&run.join(file))?
             && let Some(pid) = record.get("pid").and_then(Value::as_u64)
@@ -316,7 +321,7 @@ pub(super) fn no_workers(home: &Home) -> Result<()> {
     }
     if files::text_of(&run.join("box.pid"))
         .and_then(|pid| pid.trim().parse().ok())
-        .is_some_and(|pid| runs(pid, "kuvo-start"))
+        .is_some_and(|pid| runs(pid, KEEPER))
     {
         return Err(Error::Message("Stop the keeper before restoring."));
     }
@@ -1185,5 +1190,31 @@ mod placement_tests {
         );
         assert_eq!(fs::read(&live).unwrap(), b"local data");
         assert_eq!(fs::read(recovery.join(entry)).unwrap(), b"archived data");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_keeper_running_as_its_07_copy_stops_a_restore() {
+        let folder = tempfile::tempdir().unwrap();
+        let home = Home::new(folder.path().to_owned()).unwrap();
+        fs::create_dir_all(home.run()).unwrap();
+        // As kuvo-start's keeper starts itself: `exec sh "$(keeper_path)" keep`.
+        fs::create_dir_all(home.bin()).unwrap();
+        let script = home.bin().join(".kuvo-start-keeper");
+        fs::write(&script, "read -r line\n").unwrap();
+        let mut keeper = std::process::Command::new("/bin/sh")
+            .stdin(std::process::Stdio::piped())
+            .arg(script)
+            .arg("keep")
+            .spawn()
+            .unwrap();
+        fs::write(home.run().join("box.pid"), keeper.id().to_string()).unwrap();
+        let refused = no_workers(&home);
+        keeper.kill().unwrap();
+        keeper.wait().unwrap();
+        assert!(matches!(
+            refused,
+            Err(Error::Message("Stop the keeper before restoring."))
+        ));
     }
 }

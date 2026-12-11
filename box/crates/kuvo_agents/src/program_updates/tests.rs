@@ -770,3 +770,13 @@ fn open_code_only_stages_the_checked_program_and_retires_it_after_its_lease() {
     assert!(!first.exists());
     assert!(next.is_dir());
 }
+
+#[test]
+fn a_program_under_a_projects_node_modules_or_mise_is_told_by_its_folders() {
+    assert!(someone_elses(Path::new("/work/app/node_modules/.bin/codex")));
+    assert!(someone_elses(Path::new("/home/me/.local/share/mise/installs/codex/1.0/bin/codex")));
+    // Folders whose names only start or end like them are someone's own.
+    assert!(!someone_elses(Path::new("/work/node_modules-old/bin/codex")));
+    assert!(!someone_elses(Path::new("/opt/premise/bin/codex")));
+    assert!(!someone_elses(Path::new("/home/me/.codex/bin/codex")));
+}
