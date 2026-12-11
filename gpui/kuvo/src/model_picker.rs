@@ -159,17 +159,14 @@ pub struct RailEntry {
 pub struct AccountChoice {
     /// Its provider (`claude-code@w0rk`): its models', and what a model picked under it runs on.
     pub provider: SharedString,
+    /// The box's whole name for it, its plan in it ("Claude Code · Max · sam@studio.example").
     pub name: SharedString,
-    pub plan: Option<SharedString>,
 }
 
 impl AccountChoice {
-    /// "Work · Max".
+    /// As it's said wherever it's shown: the box's name.
     pub fn line(&self) -> String {
-        match &self.plan {
-            Some(plan) => format!("{} · {plan}", self.name),
-            None => self.name.to_string(),
-        }
+        self.name.to_string()
     }
 }
 
@@ -251,30 +248,28 @@ impl Catalog {
         for model in offered.models.iter().filter(|model| model.is_offered() && keep(model)) {
             let provider = offered.providers.iter().find(|each| each.id == model.provider_id);
             let name = provider.map(|each| each.name.clone()).unwrap_or_else(|| model.provider_id.clone());
-            let label = provider.and_then(|each| each.label.clone());
             let (group, mark) = match kuvo_ui::icon::provider_mark(&model.provider_id) {
                 Some((group, path)) => (group.to_owned(), Some(path)),
                 None => (model.provider_id.clone(), None),
             };
+            let account = provider.and_then(|each| each.account.as_ref());
             let rail = match catalog.rails.iter().position(|rail| rail.id.as_ref() == group) {
                 Some(at) => at,
                 None => {
-                    catalog.rails.push(RailEntry { id: group.into(), name: name.clone().into(), mark, color: kuvo_ui::icon::provider_mark_color(&model.provider_id), accounts: Vec::new() });
+                    // (A coding agent's rail is its agent's, not its first account's.)
+                    let rail_name = account.map_or(&name, |account| &account.agent_name).clone();
+                    catalog.rails.push(RailEntry { id: group.into(), name: rail_name.into(), mark, color: kuvo_ui::icon::provider_mark_color(&model.provider_id), accounts: Vec::new() });
                     catalog.rails.len() - 1
                 }
             };
-            let mut line = name.clone();
-            if let Some(label) = &label {
-                line.push_str(" · ");
-                line.push_str(label);
-            }
+            let mut line = provider.map_or(name, kuvo_box::models::Provider::named);
             if model.free {
                 line.push_str(" · Free");
             }
-            if let Some(account) = provider.and_then(|each| each.account.as_ref()) {
+            if let Some(account) = account {
                 let accounts = &mut catalog.rails[rail].accounts;
                 if !accounts.iter().any(|each| each.provider.as_ref() == model.provider_id) {
-                    accounts.push(AccountChoice { provider: model.provider_id.clone().into(), name: account.name.clone().into(), plan: account.plan.clone().map(Into::into) });
+                    accounts.push(AccountChoice { provider: model.provider_id.clone().into(), name: account.name.clone().into() });
                 }
             }
             catalog.entries.push(Entry {
@@ -316,11 +311,7 @@ impl Catalog {
                 detail = Some(account.line());
             } else if shared[entry.rail] {
                 let provider = offered.providers.iter().find(|each| each.id == entry.provider.as_ref());
-                let mut named = provider.map(|each| each.name.clone()).unwrap_or_else(|| entry.provider.to_string());
-                if let Some(label) = provider.and_then(|each| each.label.as_ref()) {
-                    named = format!("{named} · {label}");
-                }
-                detail = Some(named);
+                detail = Some(provider.map_or_else(|| entry.provider.to_string(), kuvo_box::models::Provider::named));
             }
             if free {
                 detail = Some(detail.map_or_else(|| "Free".to_owned(), |detail| format!("{detail} · Free")));
@@ -1533,7 +1524,6 @@ impl ModelPicker {
         let switch_bg = (!open).then(|| c.elevated.blend(c.hover));
         let switch_faint = switch_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT));
         let switch_text = switch_bg.map_or(c.text, |bg| ensure_minimum_contrast(c.text, bg, APCA_BODY));
-        let switch_muted = switch_bg.map_or(c.text_muted, |bg| ensure_minimum_contrast(c.text_muted, bg, APCA_MUTED));
         let switch_icon = switch_bg.map_or(c.icon, |bg| ensure_minimum_contrast(c.icon, bg, APCA_FAINT));
         Some(
             div()
@@ -1559,7 +1549,6 @@ impl ModelPicker {
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_accounts(window, cx)))
                         .child(div().flex_none().text_ui(TypeSize::Caption).text_color(switch_faint).child("Account"))
                         .child(div().min_w_0().truncate().text_ui(TypeSize::Caption).medium().text_color(switch_text).child(account.name.clone()))
-                        .children(account.plan.clone().map(|plan| div().flex().flex_none().gap(space::S1_5).text_ui(TypeSize::Caption).child(div().text_color(switch_faint).child("·")).child(div().text_color(switch_muted).child(plan))))
                         .child(div().flex_1())
                         .child(kuvo_ui::Disclosure::new(open).vertical().color(switch_icon)),
                 )
@@ -1567,7 +1556,7 @@ impl ModelPicker {
         )
     }
 
-    /// The account switch's list, open over the models: each account by name and plan, the one
+    /// The account switch's list, open over the models: each account by the box's name, the one
     /// shown checked, and a filter from `FILTERED` accounts up.
     fn account_list(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let rail = self.switch_rail().filter(|_| self.accounts_open)?;
@@ -1581,7 +1570,7 @@ impl ModelPicker {
         let items = listed.iter().map(|&at| {
             let account = &accounts[at];
             let current = Some(&account.provider) == shown.as_ref();
-            let item = PickerItem::new(SharedString::from(format!("model-account-{}", account.provider)), account.name.clone())
+            PickerItem::new(SharedString::from(format!("model-account-{}", account.provider)), account.name.clone())
                 .checked(current)
                 .highlighted(at == self.account_highlight)
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -1590,11 +1579,7 @@ impl ModelPicker {
                         cx.notify();
                     }
                 }))
-                .on_click(cx.listener(move |this, _, window, cx| this.choose_account(rail, at, window, cx)));
-            match account.plan.clone() {
-                Some(plan) => item.detail(plan),
-                None => item,
-            }
+                .on_click(cx.listener(move |this, _, window, cx| this.choose_account(rail, at, window, cx)))
         });
         // (Over the models, under the switch: as tall as its accounts, up to `MOST_ACCOUNTS`.)
         let picker = PickerList::new("model-account-list")
@@ -2069,6 +2054,34 @@ mod tests {
         assert_eq!(catalog.entries.iter().map(|entry| entry.detail.as_deref().unwrap_or("").to_owned()).collect::<Vec<_>>(), ["", "", "", "OpenCode Zen · Free", "OpenCode Go", ""]);
         // A model named by another id it's known by is that one.
         assert_eq!(catalog.position(&ModelRef { provider_id: "claude-code".into(), id: "default".into(), variant: None }), Some(5));
+    }
+
+    /// Two accounts of one agent, each named whole by the box (its plan as read now, and whose):
+    /// the rail is the agent's, and each account is said in the box's words, nothing added.
+    #[test]
+    fn two_accounts_of_one_agent_are_drawn_by_the_boxs_names() {
+        let ultra = "Claude Code · Ultra · sam@example.com";
+        let max = "Claude Code · Max · sam@studio.example · Work";
+        let offered: Offered = serde_json::from_value(json!({
+            "models": [
+                { "providerID": "claude-code", "id": "opus", "name": "Opus", "side": "agents", "efforts": [], "aliases": [] },
+                { "providerID": "claude-code@w0rk", "id": "opus", "name": "Opus", "side": "agents", "efforts": [], "aliases": [] }
+            ],
+            "providers": [
+                { "id": "claude-code", "name": ultra, "account": { "agent": "claude", "id": "default", "agentName": "Claude Code", "name": ultra, "plan": "Ultra" } },
+                { "id": "claude-code@w0rk", "name": max, "label": "Work", "account": { "agent": "claude", "id": "w0rk", "agentName": "Claude Code", "name": max, "plan": "Max" } }
+            ],
+            "known": { "engine": true, "agents": true }
+        })).unwrap();
+        let catalog = Catalog::new(&offered, |_| true);
+        assert_eq!(catalog.rails.iter().map(|rail| rail.name.to_string()).collect::<Vec<_>>(), ["Claude Code"]);
+        assert_eq!(catalog.rails[0].accounts.iter().map(AccountChoice::line).collect::<Vec<_>>(), [ultra, max]);
+        assert_eq!(catalog.entries.iter().map(|entry| entry.line.to_string()).collect::<Vec<_>>(), [ultra, max]);
+        assert_eq!(catalog.entries.iter().map(|entry| entry.detail.as_deref().unwrap_or("").to_owned()).collect::<Vec<_>>(), [ultra, max]);
+        // One account alone: its line is the box's name, its label not said twice.
+        let one = Catalog::new(&offered, |model| model.provider_id == "claude-code@w0rk");
+        assert_eq!(one.entries.iter().map(|entry| entry.line.to_string()).collect::<Vec<_>>(), [max]);
+        assert_eq!(one.rails[0].name.as_ref(), "Claude Code");
     }
 
     /// An agent not signed in on the conversation's computer (#5579): none of its account's models

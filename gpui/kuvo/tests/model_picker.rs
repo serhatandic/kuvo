@@ -304,7 +304,7 @@ fn a_star_set_and_taken_away_at_once_ends_as_shown(cx: &mut TestAppContext) {
 }
 
 // Your accounts with a coding agent (#833): a provider with two or more lists its models once,
-// under a switch between the accounts (by name and plan, as the box names them); a model picked
+// under a switch between the accounts (each by its name, whole, as the box names it); a model picked
 // there runs on the account shown.
 
 /// The app with no conversation open: a new one starts from its composer.
