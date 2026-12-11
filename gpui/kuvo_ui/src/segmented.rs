@@ -216,6 +216,9 @@ impl RenderOnce for Segmented {
                 let off = all_off || segment.disabled;
                 let chosen = segment.selected;
                 let icon_color = if chosen { c.text } else { c.text_muted };
+                // (The chosen one stays focusable: one clicked becomes chosen, and focus dropped with it
+                // would leave the window's shortcuts with nowhere to go.)
+                let focusable = segment.on_click.is_some() && !off;
                 let on_click = segment.on_click.filter(|_| !off && !chosen);
                 div()
                     .id(ElementId::Name(id))
@@ -233,8 +236,9 @@ impl RenderOnce for Segmented {
                     .when(chosen, |d| d.bg(c.element_raised).text_color(c.text).medium().shadow(theme.card_shadow()))
                     .when(!chosen, |d| d.text_color(c.text_muted))
                     .when(off, |d| d.opacity(0.5))
+                    .when(focusable, |d| d.tab_index(0).focus_visible(|s| s.shadow(crate::button::focus_ring(c.focus_ring))))
                     .when_some(on_click, |d, on_click| {
-                        d.cursor_pointer().hover(|s| s.text_color(c.text)).tab_index(0).focus_visible(|s| s.shadow(crate::button::focus_ring(c.focus_ring))).on_click(move |event, window, cx| on_click(event, window, cx))
+                        d.cursor_pointer().hover(|s| s.text_color(c.text)).on_click(move |event, window, cx| on_click(event, window, cx))
                     })
                     .when_some(segment.tooltip, |d, text| d.tooltip(move |_, cx| Tooltip::new(text.clone()).build(cx)))
                     .children(segment.icon.map(|icon| Icon::new(icon).size(IconSize::Nav).color(icon_color)))
