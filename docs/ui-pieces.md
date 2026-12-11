@@ -64,6 +64,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `status_words`: a status line where only what waits on you is coloured.
 - `KeyCap`, `Keystrokes`: keys and shortcuts as caps.
 - `PathLine`, `middle_cut`: a path on one line, cut in its middle.
+- `picture`: a picture people bring (pasted, sent, an agent's, the Library's, a file's preview), never GPUI's `img`: it gives its memory back once off screen and over the budget, and shows a quiet tile while it's decoded again. `img` is only for the app's own marks and icons.
 - `ViewerPill`: the picture viewer's pills.
 - `FileCard`: one file as a card.
 
