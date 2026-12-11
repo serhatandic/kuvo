@@ -28,8 +28,23 @@ pub struct Areas {
     pub usage_refresh_failed: bool,
     /// The resets used (`limits/reset`, confirmed): Codex's card has that many fewer.
     pub resets_used: u32,
+    /// The accounts pinned to their agents' rings (`limits/ring-pin`), by agent, and how many
+    /// times they've changed (`ringPinsVersion`).
+    pub ring_pins: std::collections::BTreeMap<String, String>,
+    pub ring_pins_version: u32,
+    /// A pin waits for the main computer (202) until it's taken (`StandIn::take_ring_pin`).
+    pub ring_pin_held: bool,
+    pub ring_pin_waiting: Option<(String, Option<String>)>,
+    /// Until when the rings' readings hold (`meter.freshUntil`), where the box says.
+    pub meters_fresh_until: Option<f64>,
+    /// A box before the rings' `meter` and pins (79e6955c34): its rings drawn from `rows[].rings`.
+    pub before_meters: bool,
     /// How many times the limits were refreshed (`limits/refresh`, a card's ↻).
     pub usage_refreshes: u32,
+    /// How many times the app asked for a read on attention (`limits/attention`), answered or not;
+    /// `attention_route`: this box has the route (an older one answers 404).
+    pub usage_attentions: u32,
+    pub attention_route: bool,
     /// How this computer's backups stand, where its box serves backup status.
     pub backup: Option<BackupSample>,
     pub usage_refresh_delayed: bool,
@@ -240,9 +255,17 @@ pub enum UsageSample {
     /// One Antigravity account just read by a ↻ while it wasn't running (#5305), with the numbers
     /// the Mac mini's ↻ read on Dec 9: Gemini's week nearly used, Claude and GPT's barely.
     CardsRead,
+    /// The Cards sample with each ring's own state (#5803): Antigravity's readings three hours old,
+    /// Claude's and Codex's current.
+    CardsOneOld,
     /// The Cards sample where the box says other than this app would guess: Max's closed row shows
     /// its week, the foot names only $20's 5-hour, and $20's sign-in has expired (Sign In).
     CardsSaid,
+    /// Claude's three plans behind one ring (#5916): Max on mini-local with its week used up, Max
+    /// on serhat-mbp on pace to run out of its week, and Max 20x on devbox not read yet.
+    CardsPlans,
+    /// The Cards sample with Lab 30, far down Antigravity's list, pinned to its ring.
+    CardsRingLow,
 }
 
 /// A machine whose Kuvo the stand-in brings up to date (`computers.update`).
@@ -287,7 +310,11 @@ fn update_said(updating: &Updating, name: &str) -> (Value, Option<Value>) {
 /// Its answer to `method route`, if it's one of the areas' routes. `needing`: how many of its
 /// sessions "Needs you" lists.
 pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize, bots_asking: usize) -> Option<(u16, Value)> {
-    let refresh = (method, route) == ("POST", "kuvo/agents/api/kuvo/limits/refresh");
+    let attention = (method, route) == ("POST", "kuvo/agents/api/kuvo/limits/attention");
+    if attention && !areas.attention_route {
+        return Some((404, json!({ "message": "Not found." })));
+    }
+    let refresh = (method, route) == ("POST", "kuvo/agents/api/kuvo/limits/refresh") || attention;
     if refresh && areas.usage_refresh_failed {
         return Some((503, json!({ "message": "Usage could not be refreshed." })));
     }
@@ -317,12 +344,13 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
             }
             list
         }
-        "kuvo/agents/api/kuvo/limits" | "kuvo/agents/api/kuvo/limits/refresh" => {
+        "kuvo/agents/api/kuvo/limits" | "kuvo/agents/api/kuvo/limits/refresh" | "kuvo/agents/api/kuvo/limits/attention" => {
             let (rows, rail) = match areas.usage {
                 _ if areas.empty => (Vec::new(), None),
-                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::Landing | UsageSample::LandingOut => {
+                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {
                     let (mut rows, mut rail) = carded(now, areas.usage, areas.resets_used);
                     updated(&mut rows, &mut rail);
+                    ringed(&mut rows, &mut rail, areas);
                     (rows, Some(rail))
                 }
                 sample => (accounts(now, sample), None),
@@ -333,6 +361,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
                 "refreshCompletedAt": areas.usage_refresh_completed.then_some(now) });
             if let Some(rail) = rail {
                 data["rail"] = rail;
+                data["ringPinsVersion"] = json!(format!("pins-{}", areas.ring_pins_version));
             }
             json!({ "data": data })
         }
@@ -952,7 +981,7 @@ fn accounts(now: f64, sample: UsageSample) -> Vec<Value> {
     ];
     match sample {
         // (Served with their cards, `carded`.)
-        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::Landing | UsageSample::LandingOut => {}
+        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::Landing | UsageSample::LandingOut => {}
         UsageSample::Many => {
             rows.insert(4, row("antigravity", "Antigravity", Some("antigravity"), "", "Pro", vec![
                 window("gemini-5h", "Gemini · 5-hour", 0.35, 4.0 * HOUR, Some(300), None, Some("Gemini · 5-hour")),
@@ -987,6 +1016,21 @@ fn accounts(now: f64, sample: UsageSample) -> Vec<Value> {
 }
 
 /// The stand-in supplies display facts the same way the live route does.
+/// Each ring's own state, as a box that says it does (`rings.*.state`, `readAt`, `freshUntil`):
+/// current until 30 minutes after its window was read, old from then.
+fn say_ring_states(row: &mut Value, now: f64) {
+    let windows = row["windows"].as_array().cloned().unwrap_or_default();
+    for ring in row["rings"].as_object_mut().into_iter().flat_map(|rings| rings.values_mut()) {
+        let Some(read) = windows.iter().find(|window| window["id"] == ring["window"]).and_then(|window| window["read"].as_f64()) else { continue };
+        let until = read + 30.0 * MINUTE;
+        ring["readAt"] = json!(read);
+        ring["state"] = json!(if until > now { "fresh" } else { "stale" });
+        if until > now {
+            ring["freshUntil"] = json!(until);
+        }
+    }
+}
+
 fn usage_display(row: &Value, now: f64) -> Value {
     let windows = row["windows"].as_array().unwrap();
     let title = row["title"].as_str().unwrap_or_default();
@@ -1099,6 +1143,66 @@ fn updated(rows: &mut [Value], rail: &mut Value) {
         }
         let newest = members.iter().filter_map(|member| member["card"]["updated"][0]["at"].as_f64()).max_by(f64::total_cmp);
         item["updated"] = json!([{ "text": "Updated ", "at": newest, "as": "ago", "tone": "faint" }]);
+    }
+}
+
+/// Each ring as the box picks it (`limits_view::rail`): the account pinned to it, else one with
+/// room (the tightest), else a used-up one that comes back first; its `meter` from that account's
+/// card; which can be pinned (`pinOptions`, `card.ringPin`, in the box's words).
+fn ringed(rows: &mut [Value], rail: &mut Value, areas: &Areas) {
+    if areas.before_meters {
+        return;
+    }
+    let pins = &areas.ring_pins;
+    let allowed = |row: &Value| row["agent"].is_string() && row["ended"] != true && row["card"]["action"]["id"] != "sign-in";
+    for row in rows.iter_mut() {
+        let pinned = row["agent"].as_str().and_then(|agent| pins.get(agent)).is_some_and(|id| *id == row["id"]);
+        row["card"]["ringPin"] = if !allowed(row) {
+            json!({ "allowed": false })
+        } else if pinned {
+            json!({ "allowed": true, "label": "Choose automatically", "status": "Shown on ring" })
+        } else {
+            json!({ "allowed": true, "label": "Show on ring" })
+        };
+    }
+    // Used up first, then the soonest back (`insight_rank`).
+    let back = |row: &Value| {
+        let words = row["card"]["insights"][0]["words"].as_array().cloned().unwrap_or_default();
+        let used_up = words.iter().any(|word| word["tone"] == "danger");
+        (!used_up, words.iter().rev().find_map(|word| word["at"].as_f64()).unwrap_or(f64::MAX))
+    };
+    let left = |row: &Value| ["short", "long"].iter().filter_map(|span| row["rings"][*span]["used"].as_f64()).map(|used| 1. - used).reduce(f64::min).or_else(|| row["card"]["left"].as_f64()).unwrap_or(1.);
+    for item in rail.as_array_mut().into_iter().flatten() {
+        let members: Vec<&Value> = item["rows"].as_array().into_iter().flatten().filter_map(|id| rows.iter().find(|row| row["id"] == *id)).collect();
+        let key = item["key"].as_str().unwrap_or_default().to_owned();
+        let pin = members.iter().copied().find(|row| allowed(row) && pins.get(&key).is_some_and(|id| *id == row["id"]));
+        let room = members.iter().copied().filter(|row| matches!(row["card"]["tone"].as_str(), Some("calm" | "warning"))).min_by(|a, b| left(a).total_cmp(&left(b)));
+        let soonest = members.iter().copied().filter(|row| row["card"]["tone"] == "danger").min_by(|a, b| back(a).partial_cmp(&back(b)).unwrap_or(std::cmp::Ordering::Equal));
+        let ring = pin.or(room).or(soonest).or_else(|| members.first().copied());
+        if let Some(ring) = ring {
+            let card = &ring["card"];
+            // (The box has a figure for an account used up, or one whose readings are all current;
+            // else its tone is unknown. It's current until the soonest of its rings' `freshUntil`,
+            // a used-up one's own window's alone.)
+            let danger = card["tone"] == "danger";
+            let current = card["stale"] != true && !card["lines"].as_array().into_iter().flatten().any(|line| line["stale"] == true);
+            let mut meter = json!({ "tone": if danger || current { card["tone"].clone() } else { json!("unknown") } });
+            if let Some(left) = card.get("left").filter(|_| danger || current) {
+                meter["left"] = left.clone();
+                if let Some(window) = card.get("line") {
+                    meter["window"] = window.clone();
+                }
+                let rings = ring["rings"].as_object().into_iter().flat_map(|rings| rings.values());
+                let fresh = rings.filter(|each| each["state"] == "fresh" && (!danger || each["window"] == card["line"])).filter_map(|each| each["freshUntil"].as_f64()).reduce(f64::min);
+                if let Some(until) = areas.meters_fresh_until.or(fresh) {
+                    meter["freshUntil"] = json!(until);
+                }
+            }
+            item["ring"] = ring["id"].clone();
+            item["meter"] = meter;
+        }
+        item["pinned"] = json!(pin.map(|row| row["id"].clone()));
+        item["pinOptions"] = json!(members.iter().filter(|row| allowed(row)).map(|row| row["id"].clone()).collect::<Vec<_>>());
     }
 }
 
@@ -1292,6 +1396,24 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             rows.push(codex);
             (rows, rail)
         }
+        UsageSample::CardsPlans => {
+            let on = |mut row: Value, computer: &str| {
+                row["boxes"] = json!([{ "key": format!("{computer}-key"), "name": computer, "here": true }]);
+                row
+            };
+            let local = on(row("claude#mini-local", "claude", "Claude · Max", "mini-local", "Max 20x", vec![
+                window("five_hour", "5-hour", 0.36, 2.2 * HOUR, 300, None, true),
+                window("seven_day", "Weekly", 1.0, 1.4 * DAY, 10080, None, true),
+            ], json!({ "title": "Claude · Max", "name": "Max" })), "mini-local");
+            let serhat = on(row("claude#serhat-mbp", "claude", "Claude · Max", "serhat-mbp", "Max 20x", vec![
+                window("five_hour", "5-hour", 0.12, 3.6 * HOUR, 300, None, true),
+                window("seven_day", "Weekly", 0.88, 2.4 * DAY, 10080, Some(1.6 * DAY), true),
+            ], json!({ "title": "Claude · Max", "name": "Max" })), "serhat-mbp");
+            let mut devbox = on(row("claude#devbox", "claude", "Claude · Max 20x", "devbox", "Max 20x", Vec::new(), json!({ "title": "Claude · Max 20x", "name": "Max 20x", "note": "Fills in once a session runs on this account" })), "devbox");
+            devbox.as_object_mut().unwrap().remove("checked");
+            let rail = json!([group(vec![local.clone(), serhat.clone(), devbox.clone()]), single(&codex(false))]);
+            (vec![local, serhat, devbox, codex(false)], rail)
+        }
         UsageSample::CardsAsOf => {
             let read = now - 3.0 * HOUR;
             let mut only = row("antigravity#own", "antigravity", "Antigravity", "", "Pro", vec![
@@ -1316,6 +1438,9 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             let week = &mut codex["card"]["lines"][1];
             week["stale"] = json!(true);
             week["words"].as_array_mut().unwrap().extend([sep.clone(), json!({ "text": "as of ", "at": read, "as": "time", "tone": "muted" })]);
+            // (And each ring's own state, as a box from #5803 says it: Codex's 5-hour current, its week old.)
+            say_ring_states(&mut only, now);
+            say_ring_states(&mut codex, now);
             let rail = json!([single(&only), single(&codex)]);
             (vec![only, codex], rail)
         }
@@ -1399,9 +1524,29 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
                 let twenties = claude["insights"].as_array().unwrap().iter().filter(|insight| insight["row"] == twenty["id"]).cloned().collect::<Vec<_>>();
                 claude["insights"] = json!(twenties);
             }
+            if sample == UsageSample::CardsOneOld {
+                // (Antigravity, last read three hours ago: all its readings old, as the box says.)
+                let read = now - 3.0 * HOUR;
+                for lab in &mut labs {
+                    for window in lab["windows"].as_array_mut().unwrap() {
+                        window["read"] = json!(read);
+                    }
+                    lab["card"]["asOf"] = json!([{ "text": "as of ", "at": read, "as": "time", "tone": "faint" }]);
+                    lab["card"]["stale"] = json!(true);
+                    for line in lab["card"]["lines"].as_array_mut().unwrap() {
+                        line["stale"] = json!(true);
+                    }
+                    lab["usage"] = usage_display(lab, now);
+                }
+            }
             let rail = json!([claude, single(&codex), group(labs.clone())]);
             let mut rows = vec![max, twenty, codex];
             rows.extend(labs);
+            if sample == UsageSample::CardsOneOld {
+                for row in &mut rows {
+                    say_ring_states(row, now);
+                }
+            }
             (rows, rail)
         }
     }

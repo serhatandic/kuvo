@@ -8,6 +8,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Disconnect in Accounts now removes the selected OpenCode provider’s older sign-ins and API keys too.
 
+- The usage card for an agent with several plans keeps one height while it's open: each plan is one line, and clicking one shows its details underneath. The card no longer jumps or closes under the pointer.
+- The usage ring shows the limit that controls what’s left. When an agent has several accounts, its ring follows one with room or the one that comes back first. You can choose which account the ring shows with the pin at the end of its line in the usage card, and that choice follows you across computers.
 - Lists, conversations and wide content scroll again without bars along their edges.
 - Claude Code now lists Kuvo skills under the `kuvo` plugin name.
 - A conversation clears Working and Stop when its own turn ends, even if other sessions are busy. A lead gets the reply then, with a list of what’s still running. Claude Code’s watches on task output no longer count as separate commands.
@@ -15,6 +17,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Switching agents keeps recent work and earlier decisions in view. After substantial changes, Kuvo can start a fresh thread within the same conversation to avoid sending a long, outdated history again.
 
 - On a Mac, stopping an agent reports its exit even when its subprocesses are shutting down at the same time.
+- Each usage ring on the rail is grey only when its own numbers are old: a current 5-hour keeps its colour beside an old week, and a ring greys when its numbers stop being current even while the computer is offline. Bringing Kuvo forward or waking the computer asks for fresh numbers.
 - A conversation on another computer no longer goes back to Working just after its finished reply is read.
 - A message handed to an agent that never starts it no longer keeps the conversation working forever. It ends with a retryable failure and Send Now does not report a queue-save error.
 

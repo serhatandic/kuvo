@@ -945,6 +945,22 @@ pub struct Ring {
     pub resets_at: Option<f64>,
     #[serde(default)]
     pub level: Level,
+    /// How its reading stands, in the box's word (`state`: `fresh`, `stale`, `expired`), and until
+    /// when a `fresh` one is current (`freshUntil`); none from a box before it said them.
+    #[serde(default, deserialize_with = "readable_one")]
+    pub state: Option<String>,
+    #[serde(default, rename = "freshUntil", deserialize_with = "readable_one")]
+    pub fresh_until: Option<f64>,
+}
+
+impl Ring {
+    /// Whether its reading is current at `now`, as the box says: one it calls `fresh` until its
+    /// `freshUntil` passes, with or without word from the box since; any other word is old. None
+    /// where the box says nothing of it.
+    pub fn current_at(&self, now: f64) -> Option<bool> {
+        let state = self.state.as_deref()?;
+        Some(state == "fresh" && self.fresh_until.is_none_or(|until| now < until))
+    }
 }
 
 /// An account's rings: the short window (a 5-hour session) outside, the long one (the week) inside;
@@ -988,6 +1004,17 @@ fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(des
     Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
+/// How a ring pin went (`limits/ring-pin`).
+#[derive(Debug)]
+pub enum RingPinOutcome {
+    /// Saved: the limits as they are now.
+    Saved(Box<UsageSnapshot>),
+    /// Waiting for the main computer: the limits' events say when it's taken.
+    Pending,
+    /// The pins changed since the card was read: read it again.
+    Changed,
+}
+
 /// Display-ready plan limits for the Usage page.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct LimitDisplay {
@@ -1027,6 +1054,10 @@ pub struct UsageSnapshot {
     pub refresh_pending: bool,
     #[serde(default)]
     pub refresh_failed: bool,
+    /// Which saved ring pins this reading saw (`ringPinsVersion`), sent back with a pin as `based`;
+    /// none from a box before pins.
+    #[serde(default)]
+    pub ring_pins_version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -1227,6 +1258,45 @@ pub struct Card {
     pub tip: Vec<CardWord>,
     #[serde(default, deserialize_with = "lenient")]
     pub action: Option<CardAction>,
+    /// Whether this account can be pinned to its agent's ring, the box's words for doing it, and
+    /// where it's pinned, what that is (`ringPin`); none from a box before pins.
+    #[serde(default, deserialize_with = "lenient")]
+    pub ring_pin: Option<RingPin>,
+}
+
+/// Pinning an account to its agent's ring, as the box offers it (`card.ringPin`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RingPin {
+    #[serde(default)]
+    pub allowed: bool,
+    /// What pressing it does, in the box's words ("Show on ring", "Choose automatically").
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Where it's pinned, what that is ("Shown on ring").
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
+/// The arc a ring draws, as the box says it (`rail[].meter`): what's left of the window that
+/// stops its account, in its tone, until `freshUntil` (Unix ms). No `left`: unknown, no figure.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RailMeter {
+    #[serde(default)]
+    pub window: Option<String>,
+    #[serde(default)]
+    pub left: Option<f32>,
+    #[serde(default)]
+    pub tone: CardTone,
+    #[serde(default)]
+    pub fresh_until: Option<f64>,
+}
+
+impl RailMeter {
+    /// What's left as of `now`, where it's known and still current.
+    pub fn left_at(&self, now: f64) -> Option<f32> {
+        self.left.filter(|_| self.tone != CardTone::Unknown && self.fresh_until.is_none_or(|until| now < until))
+    }
 }
 
 /// One account's mark in an agent's strip.
@@ -1271,6 +1341,15 @@ pub struct RailItem {
     /// isn't current, and from an older box.
     #[serde(default, deserialize_with = "readable")]
     pub updated: Vec<CardWord>,
+    /// Its ring's arc (`meter`); none from a box before it, which draws the account's `rings`.
+    #[serde(default, deserialize_with = "lenient")]
+    pub meter: Option<RailMeter>,
+    /// The account pinned to this ring (its row), where one is.
+    #[serde(default)]
+    pub pinned: Option<String>,
+    /// The accounts that can be pinned to it (their rows).
+    #[serde(default, rename = "pinOptions")]
+    pub pin_options: Vec<String>,
 }
 
 /// A computer an account is signed in on, as a row says it: `here`, the computer whose box answered.
@@ -1307,7 +1386,23 @@ impl Account {
     /// its long one (one where it says one, none where none). One whose window started over is
     /// empty, in its place, as the box says it (PROTOCOL.md, "Rings and levels").
     pub fn rings(&self) -> Vec<(f32, Level)> {
-        [&self.rings.short, &self.rings.long].into_iter().flatten().map(|ring| (ring.used, ring.level)).collect()
+        self.each_ring().map(|ring| (ring.used, ring.level)).collect()
+    }
+
+    /// The same rings, as the box says each.
+    pub fn each_ring(&self) -> impl Iterator<Item = &Ring> {
+        [&self.rings.short, &self.rings.long].into_iter().flatten()
+    }
+
+    /// Whether a ring's reading is old at `now`: as the box says of that ring, where it does (#5803);
+    /// else as it says of the whole card (`card.stale`, a box before it).
+    pub fn ring_old_at(&self, ring: &Ring, now: f64) -> bool {
+        ring.current_at(now).map_or_else(|| self.card.as_ref().is_some_and(|card| card.stale), |current| !current)
+    }
+
+    /// When the next of its rings stops being current, after `now` (its `freshUntil`).
+    pub fn next_old_at(&self, now: f64) -> Option<f64> {
+        self.each_ring().filter(|ring| ring.state.as_deref() == Some("fresh")).filter_map(|ring| ring.fresh_until).filter(|until| *until > now).min_by(f64::total_cmp)
     }
 
     /// Signed in on the computer whose box answered (one of its `boxes` is `here`).
@@ -1501,6 +1596,12 @@ impl BoxClient {
         self.read_usage(&Request::post("kuvo/agents/api/kuvo/limits/refresh", serde_json::json!({})))
     }
 
+    /// Asks the box for a read without starting coding agents, as the app comes to the user's
+    /// attention (`limits/attention`), answered with the snapshot. An older box has no such route.
+    pub fn attend_limits(&self) -> Result<UsageSnapshot> {
+        self.read_usage(&Request::post("kuvo/agents/api/kuvo/limits/attention", serde_json::json!({})))
+    }
+
     fn read_usage(&self, request: &Request) -> Result<UsageSnapshot> {
         #[derive(Deserialize)]
         struct Answer {
@@ -1534,6 +1635,25 @@ impl BoxClient {
             "reset" | "unconfirmed" => None,
             _ => Some(done.message.unwrap_or_else(|| "The reset wasn\u{2019}t used.".to_owned())),
         })
+    }
+
+    /// Pins `row` to `agent`'s ring, or (`None`) lets the box choose again (`limits/ring-pin`),
+    /// `based` on the pins the card was read with (`ringPinsVersion`).
+    pub fn set_ring_pin(&self, agent: &str, row: Option<&str>, based: Option<&str>) -> Result<RingPinOutcome> {
+        let request = Request::put("kuvo/agents/api/kuvo/limits/ring-pin", serde_json::json!({ "agent": agent, "row": row, "based": based }));
+        let response = self.send(&request)?;
+        match response.status {
+            200 => {
+                #[derive(Deserialize)]
+                struct Answer {
+                    data: UsageSnapshot,
+                }
+                Ok(RingPinOutcome::Saved(Box::new(serde_json::from_slice::<Answer>(&response.body).map_err(|error| Error::BadAnswer(error.to_string()))?.data)))
+            }
+            202 => Ok(RingPinOutcome::Pending),
+            409 => Ok(RingPinOutcome::Changed),
+            status => Err(Error::Refused(crate::error::Refusal::from_answer(status, &response.body))),
+        }
     }
 
     /// A signal to read the latest snapshot, also sent when first connecting to cover missed events.

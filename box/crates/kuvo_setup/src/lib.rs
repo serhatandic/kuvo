@@ -2,6 +2,7 @@
 
 mod custody;
 pub mod activity_card;
+pub mod ring_pins;
 pub mod auto_archive;
 mod actor;
 pub mod marketplace_data;

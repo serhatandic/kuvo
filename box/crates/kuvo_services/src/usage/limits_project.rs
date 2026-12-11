@@ -558,12 +558,21 @@ impl Service {
             .filter(|n| n.forwarder.as_deref() == Some(self.key.as_str()))
             .cloned()
             .collect::<Vec<_>>();
-        let rail = view::rail(&rows);
+        let ring_pins = self.settings.ring_pins().ok();
+        let empty_pins = serde_json::Map::new();
+        let pins = ring_pins.as_ref().map(|(pins, _)| pins);
+        for row in &mut rows {
+            row["card"]["ringPin"] = view::pin_control(row, pins);
+        }
+        let rail = view::rail(&rows, pins.unwrap_or(&empty_pins));
         self.menu.publish(&rows, now);
         let mut data = json!({"accounts":accounts,"rows":rows,"rail":rail,"services":services,"pendingComputers":pending,"refreshPending":self.refreshing.try_lock().is_err(),"refreshFailed":self.cache_error.is_some()||self.refresh_failed.load(std::sync::atomic::Ordering::Relaxed),"notificationAvailability":settings::notification_availability(),"notices":notices,"ownNotices":own_notices});
         let completed = self
             .refresh_completed
             .load(std::sync::atomic::Ordering::Relaxed);
+        if let Some((_, version)) = ring_pins {
+            data["ringPinsVersion"] = json!(version);
+        }
         if completed > 0 {
             data["refreshCompletedAt"] = json!(completed);
         }

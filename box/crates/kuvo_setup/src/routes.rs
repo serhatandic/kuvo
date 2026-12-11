@@ -411,10 +411,15 @@ impl SetupHandle {
     /// Changes one unit of the setup's display settings (`setupUsageDisplay`) from this
     /// computer, through the setup's edits: the main computer accepts it at once; a member's waits
     /// in its outbox until the main computer does (`202`, pending).
-    pub async fn edit_usage_unit(&self, unit: &str, value: Value) -> Result<(u16, Value), Refusal> {
+    pub async fn edit_usage_unit(
+        &self,
+        unit: &str,
+        value: Value,
+        based: Option<crate::UsageSetup>,
+    ) -> Result<(u16, Value), Refusal> {
         let target: crate::edits::Target = serde_json::from_value(json!({"kind": crate::SharedKind::SetupUsageDisplay}))
             .map_err(|_| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "The display settings couldn't be named."))?;
-        let view = self.request(Command::ReadEdit(target)).await?;
+        let view = self.request(Command::ReadEdit(target, based)).await?;
         if view.status != 200 {
             return Err(response_refusal(view));
         }

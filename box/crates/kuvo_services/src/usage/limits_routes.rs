@@ -15,6 +15,26 @@ impl RouteSpec for Get {
 impl JsonStatus<200> for Get {
     type Body = Value;
 }
+struct RingPin;
+impl RouteSpec for RingPin {
+    type Body = Value;
+    const ROUTE: &'static Route = &Route {
+        method: "PUT",
+        path: "kuvo/agents/api/kuvo/limits/ring-pin",
+        feature: "",
+        answers: &[
+            (200, &Shape::Primitive(Primitive::Any)),
+            (202, &Shape::Primitive(Primitive::Any)),
+        ],
+        body: Some(&Shape::Primitive(Primitive::Any)),
+    };
+}
+impl JsonStatus<200> for RingPin {
+    type Body = Value;
+}
+impl JsonStatus<202> for RingPin {
+    type Body = Value;
+}
 pub(super) struct Refresh;
 impl RouteSpec for Refresh {
     type Body = Value;
@@ -353,6 +373,9 @@ pub fn register_refresh<F, Fut, V, Checked>(
         let (service,read)=(service.clone(),read.clone());
         async move {
             let mut changed=service.changes.subscribe();
+            let mut setup=service.settings.setup_handle();
+            let mut pins=service.settings.ring_pins().ok();
+            let mut follow_setup=true;
             let mut heartbeat=timer_fires::interval(Timer::UsageLimitHeartbeat, std::time::Duration::from_secs(15));
             let mut demand=timer_fires::interval(Timer::UsageDemand, std::time::Duration::from_secs(60));
             heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -366,6 +389,14 @@ pub fn register_refresh<F, Fut, V, Checked>(
                             if update.is_err(){break;}
                             yield kuvo_server::JsonLine::new(json!({"changed":true}))?;
                         }
+                        watching=setup.changed(), if follow_setup=>{
+                            follow_setup=watching;
+                            let current=service.settings.ring_pins().ok();
+                            if current!=pins {
+                                pins=current;
+                                yield kuvo_server::JsonLine::new(json!({"changed":true}))?;
+                            }
+                        },
                         _=heartbeat.tick()=>yield kuvo_server::JsonLine::new(json!({"heartbeat":true}))?,
                         _=demand.tick()=>{start_read(&service,read.clone(),false,false,None,false);},
                     }
@@ -515,19 +546,58 @@ fn launch_read<F, Fut>(
     });
 }
 
+async fn read_limits(service: Service) -> Result<Value, Refusal> {
+    tokio::task::spawn_blocking(move || service.answer(now()))
+        .await
+        .map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
+}
+
 pub fn register<F, Fut>(routes: &mut Registry, service: Service, verify: F)
 where
     F: Fn() -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
 {
+    let service_pin = service.clone();
+    let verify = Arc::new(verify);
+    let verify_pin = verify.clone();
+    routes.register::<RingPin, _, _>(Access::Any, move |call| {
+        let service = service_pin.clone();
+        let verify = verify_pin();
+        async move {
+            let body = call.body;
+            let agent = body["agent"].as_str()
+                .filter(|name| view::ring_agent(name))
+                .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Choose a coding agent."))?;
+            let based = body.get("based").filter(|v| v.is_string() || v.is_null())
+                .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Read the usage card before changing its ring."))?;
+            let row = match body.get("row") {
+                Some(Value::Null) => None,
+                Some(Value::String(row)) => Some(row.as_str()),
+                _ => return Err(Refusal::new(StatusCode::BAD_REQUEST, "Choose an account, or clear the choice.")),
+            };
+            verify.await;
+            if let Some(row) = row {
+                let limits = read_limits(service.clone()).await?;
+                let allowed = limits["data"]["rows"].as_array().is_some_and(|rows| {
+                    rows.iter().any(|r| r["agent"] == agent && r["id"] == row && view::pin_allowed(r))
+                });
+                if !allowed {
+                    return Err(Refusal::new(StatusCode::NOT_FOUND, "This account is no longer available. Read the usage card and choose again."));
+                }
+            }
+            if let Some(receipt) = service.settings.set_ring_pin(agent, row, based).await? {
+                return Ok(RouteReply::json::<202>(json!({"data":receipt})));
+            }
+            service.changes.send_modify(|n| *n = n.wrapping_add(1));
+            read_limits(service).await.map(RouteReply::json::<200>)
+        }
+    });
     routes.register::<Get, _, _>(Access::Any, move |_| {
         let service = service.clone();
         let verify = verify();
         async move {
             verify.await;
-            tokio::task::spawn_blocking(move || RouteReply::json::<200>(service.answer(now())))
-                .await
-                .map_err(|e| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+            read_limits(service).await.map(RouteReply::json::<200>)
         }
     });
 }

@@ -660,6 +660,12 @@ impl Workspace {
             area_subscriptions.push(cx.observe_in(bots, window, |this: &mut Workspace, _, window, cx| { this.bots_changed(window, cx); cx.notify(); }));
         }
         let rings = cx.new(|cx| Rings::new(client.clone(), live, cx));
+        // The app brought forward or its window focused: the box is asked for a read of the limits.
+        area_subscriptions.push(cx.observe_window_activation(window, |this: &mut Workspace, window, cx| {
+            if window.is_window_active() {
+                this.rings.update(cx, |rings, cx| rings.attend(cx));
+            }
+        }));
         let image_viewer = cx.new(|cx| crate::image_viewer::ImageViewer::new(live, cx));
         crate::image_viewer::register(window, &image_viewer, cx);
         area_subscriptions.push(cx.observe_global::<crate::yours::Store>(|this: &mut Workspace, cx| {

@@ -4,11 +4,32 @@ use super::Owner;
 use crate::{Error, edits, lease};
 
 impl Owner {
+    pub(super) async fn seed_ring_pin_preferences(&mut self) -> Result<(), Error> {
+        let kind = crate::SharedKind::SetupUsageDisplay;
+        if self.link.value(kind).is_none()
+            && let Some(value) = crate::ring_pins::initial_preferences(
+                &self.files, &self.link.setup()?.position.id,
+            )?
+        {
+            self.save(kind, value, Some(0), None).await?;
+        }
+        Ok(())
+    }
+
     async fn settle_edit(&mut self, envelope: &edits::Envelope) -> Result<Option<Value>, Error> {
         if self.link.setup()?.position.id != envelope.setup || self.can_write().is_err() {
             return Ok(None);
         }
         let op = &envelope.edit.operation;
+        if envelope.edit.reference.kind == crate::SharedKind::SetupUsageDisplay
+            && envelope.edit.fields.as_ref().is_some_and(|fields| fields.contains_key(crate::ring_pins::UNIT))
+            && envelope.can_edit(&self.link)
+            && self.seed_ring_pin_preferences().await.is_err()
+        {
+            return Ok(Some(edits::interrupted(
+                op, "The main computer couldn't keep its usage preferences. Try again.",
+            )));
+        }
         let (next, receipt) = match edits::apply(&self.files, &self.link, self.own()?, envelope) {
             Ok(result) => result,
             Err(Error::Capacity) => {

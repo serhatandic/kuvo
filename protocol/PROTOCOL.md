@@ -1296,7 +1296,23 @@ What a client must know that the routes don't say.
   `over`) and the words; a client sets no threshold. `rail` has one item for an agent's one account,
   and one shared item from two (its `strip`, a row each). `card.name` names the account, independently of the computer
   suffixes in row titles. The box decides what a card says, and a client draws it, absent on older
-  boxes: `card.line` (copied to `strip[].line`) is the window a closed row shows; `card.insights`
+  boxes: `card.line` (copied to `strip[].line`) is the window a closed row shows, with the
+  account's `left` (0 to 1) and `tone`. The rail item names the account in `ring` and supplies
+  its `meter` for the arc. Draw its `window`, `left`, and `tone` until its `freshUntil` when
+  supplied (Unix milliseconds). `meter.tone: "unknown"` omits the figure. The box chooses an
+  account with confirmed room first, then a used-up account with the soonest return. An older
+  box omits `meter` and supplies `rows[].rings` for the arcs.
+  `rail[].pinned` is the effective pinned row ID or null. `rail[].pinOptions` lists eligible
+  row IDs, including signed-in accounts waiting for readings. Their `card.ringPin` supplies
+  `allowed`, the action `label` when allowed, and `status` when pinned. Send
+  `PUT kuvo/agents/api/kuvo/limits/ring-pin` with `{agent, row, based}`. Use the row ID or
+  null to clear, and send `data.ringPinsVersion` as `based` (a string or null). An accepted
+  change returns the limits snapshot (200). A member awaiting the main computer returns
+  `data.operation` and `data.status: "pending"` (202). Follow limits events for the accepted
+  pin or read its receipt at `GET kuvo/data/edits/:operation`. On 409, read the card again.
+  An absent or signed-out account's stored pin is ignored.
+  `selected` is the box's initial row suggestion. Opening another row has no bearing on the
+  saved pin. `card.insights`
   (a shared item's `insights`, each naming its account and `row`) is what needs you, at most two,
   the most pressing first; `card.tip` is a row's tooltip; `card.action` is Sign In where a sign-in
   expired (a client opens its own Accounts; the tooltip names the computers holding the account);
