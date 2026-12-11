@@ -3,7 +3,8 @@
 //! current Rust setup/list/activity projections do not normally emit them.
 //! The open route's `workingTitle` (#5615), a queue's `actions`, `shownIn` and `bar` (#5616), an
 //! ask's `of` and `keys` (#5617), and the first run's `welcome` and `kuvo/info`'s `thisComputer`
-//! (#5629) are what a client draws instead of deciding it.
+//! (#5629) are what a client draws instead of deciding it. A conversation's refusals may say it's
+//! `held` while its owner changes (#5232).
 
 use super::{Answers, Child, Compound, Shape, shape};
 use std::error::Error;
@@ -82,6 +83,11 @@ fn add_owned(value: &mut Shape, path: &[&str], name: &'static str, kind: String)
 
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     for route in &mut answers.routes {
+        if route.route.split_once(' ').is_some_and(|(_, path)| path.starts_with("kuvo/sessions/:id"))
+            && let Some(refused) = route.answers.get_mut(&409)
+        {
+            held_reason(refused)?;
+        }
         let Some(answer) = route.answers.get_mut(&200) else {
             continue;
         };
@@ -216,6 +222,36 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 )?);
             }
             _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// While a conversation's owner changes, its routes refuse with `{"message", "reason": "held"}`
+/// (#5232): each refusal a conversation's route lists may say so, unless it has its own reasons.
+fn held_reason(refused: &mut Shape) -> Result<(), Box<dyn Error>> {
+    let mut shapes: Vec<&mut Shape> = match refused {
+        Shape::Compound(Compound::OneOf(children)) => children
+            .to_mut()
+            .iter_mut()
+            .filter_map(|child| match child {
+                Child::Owned(shape) | Child::Named { shape, .. } => Some(&mut **shape),
+                Child::Static(_) => None,
+            })
+            .collect(),
+        shape => vec![shape],
+    };
+    for shape in &mut shapes {
+        let Shape::Compound(Compound::Object(fields)) = &mut **shape else {
+            continue;
+        };
+        let says = fields.0.iter().any(|field| field.name == "message" && !field.optional);
+        if says && !fields.0.iter().any(|field| field.name == "reason") {
+            fields.0.to_mut().push(shape::Field {
+                name: "reason".into(),
+                optional: true,
+                shape: serde_json::from_str(r#"{"literal":"held"}"#)?,
+            });
         }
     }
     Ok(())

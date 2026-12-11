@@ -91,7 +91,7 @@ pub(super) const PROVIDERS_AGENT_ID: &str = "opencode-agent";
 /// Its name, as its accounts' rows name it.
 const PROVIDERS_AGENT_NAME: &str = "OpenCode";
 /// Kuvo's own GitHub sign-in for Work Queue: an engine account, but none of OpenCode's.
-pub(super) const WORK_QUEUE: &str = "github-work-queue";
+pub(crate) const WORK_QUEUE: &str = "github-work-queue";
 
 /// Accounts' rows as one list (`kuvo/accounts/catalog?layout=rows`), every agent's the same way:
 /// each coding agent's row with its accounts right under it. OpenCode's accounts are the providers
@@ -599,7 +599,7 @@ mod tests {
     use super::*;
 
     fn vectors() -> Value {
-        serde_json::from_str(include_str!("../../../../../../protocol/vectors/sign-in.json")).unwrap()
+        serde_json::from_str(include_str!("../../../../../protocol/vectors/sign-in.json")).unwrap()
     }
 
     #[test]

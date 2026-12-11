@@ -38,7 +38,6 @@ async fn an_agent_update_notice_stays_after_seen_and_goes_when_its_version_arriv
             roster.clone(),
             None,
             None,
-            true,
             Arc::new(move || later),
         )
     };
@@ -122,7 +121,7 @@ async fn a_newer_update_notice_replaces_earlier_rows_even_from_an_old_store() {
         ],
     }).to_string()).unwrap();
     let roster = Roster { here: Some([42;32]), name: "Office".into(), main: None, members: vec![] };
-    let peers = ResidentPeers::start(home.path(), roster, None, None, true, Arc::new(|| 4)).await.unwrap();
+    let peers = ResidentPeers::start(home.path(), roster, None, None, Arc::new(|| 4)).await.unwrap();
     let got = serde_json::to_value(peers.reader().view().merged_notices(4)).unwrap();
     let rows = got["notices"].as_array().unwrap();
     assert_eq!(rows.len(), 1, "{got}");

@@ -68,7 +68,6 @@ async fn seeing_a_bot_reads_the_answer_even_before_the_list_hears_it_ended() {
         },
         None,
         None,
-        false,
         Arc::new(system_clock),
     )
     .await

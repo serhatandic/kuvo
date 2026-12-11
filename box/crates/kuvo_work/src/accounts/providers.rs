@@ -612,7 +612,7 @@ mod tests {
 
     /// The cases every client and both boxes are held to.
     fn vectors() -> Value {
-        serde_json::from_str(include_str!("../../../../../../protocol/vectors/sign-in.json")).unwrap()
+        serde_json::from_str(include_str!("../../../../../protocol/vectors/sign-in.json")).unwrap()
     }
 
     #[test]

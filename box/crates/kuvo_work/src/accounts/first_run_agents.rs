@@ -118,7 +118,7 @@ mod tests {
 
     #[test]
     fn each_mix_of_agents_is_the_welcome_the_vectors_say() {
-        let vectors: Value = serde_json::from_str(include_str!("../../../../../../protocol/vectors/first-run-agents.json")).unwrap();
+        let vectors: Value = serde_json::from_str(include_str!("../../../../../protocol/vectors/first-run-agents.json")).unwrap();
         for case in vectors["cases"].as_array().unwrap() {
             let agents = case["agents"].as_array().unwrap();
             let engine_ready = case["engineReady"].as_bool();

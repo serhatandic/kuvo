@@ -24,7 +24,7 @@ const SETTINGS: &str = "box/crates/kuvo_services/src/settings";
 /// The settings pages whose words are the box's alone, shared with the app's stand-in.
 const PAGES: &str = "box/crates/kuvo_protocol/src/settings_pages";
 const SYSTEMS: &[&str] = &["mac", "linux", "windows"];
-const ACCOUNT_FACTS: &str = "box/crates/kuvo_work/src/queue/github/account_facts.rs";
+const ACCOUNT_FACTS: &str = "box/crates/kuvo_work/src/accounts/account_facts.rs";
 
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     for file in fs::read_dir(dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display())) {

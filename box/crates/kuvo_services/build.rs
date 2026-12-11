@@ -18,7 +18,7 @@ fn main() {
         "box/help",
         "box/crates/kuvo_services/src/marketplace",
         "box/crates/kuvo_agents/src/account_rows.rs",
-        "box/crates/kuvo_work/src/queue/github/account_facts.rs",
+        "box/crates/kuvo_work/src/accounts/account_facts.rs",
         "box/crates/kuvo_engine/src/sessions.rs",
         "box/crates/kuvo_peers/src/manage.rs",
         "box/crates/kuvo_setup/src/preferences.rs",

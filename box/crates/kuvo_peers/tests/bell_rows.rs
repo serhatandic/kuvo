@@ -31,7 +31,7 @@ async fn bell(hide: Option<&str>) -> Value {
     std::fs::create_dir_all(told.parent().unwrap()).unwrap();
     std::fs::write(&told, news.to_string()).unwrap();
     let roster = Roster { here: Some([42; 32]), name: "Office".into(), main: None, members: vec![] };
-    let peers = ResidentPeers::start(home.path(), roster, None, None, true, Arc::new(move || now)).await.unwrap();
+    let peers = ResidentPeers::start(home.path(), roster, None, None, Arc::new(move || now)).await.unwrap();
     serde_json::to_value(peers.reader().view().merged_notices_hiding(now, &Hidden::of(hide))).unwrap()
 }
 

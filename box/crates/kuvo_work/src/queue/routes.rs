@@ -45,7 +45,6 @@ pub async fn register(
     engine: Engine,
     setup: SetupHandle,
     network: Network,
-    limits: kuvo_services::usage::limits::Service,
 ) -> Result<Runtime, Box<dyn std::error::Error>> {
     let Network {
         peers,
@@ -86,18 +85,11 @@ pub async fn register(
         .unwrap_or(sign_in_directory);
     let sign_in_directory = kuvo_os::platform::windows_conventional_path(&sign_in_directory)
         .unwrap_or(sign_in_directory);
-    github::sign_in::SignIn::new(
+    let github_sign_in = github::GitHubSignIn::new(
         store.root.with_file_name("github-sign-in"),
         sign_in_directory,
-        &home.join("run"),
-    )
-    .with_engine(engine.clone())
-    .with_limits(limits)
-    .with_name({
-        let peers = peers.clone();
-        move || kuvo_peers::calls::plain(&peers.view().roster.name, 100)
-    })
-    .register(registry);
+    );
+    github_sign_in.register(registry);
     let lists = Views {
         github: github.clone(),
         store: store.clone(),
@@ -231,12 +223,15 @@ pub async fn register(
     Ok(Runtime {
         _writer: runtime,
         reads,
+        github_sign_in,
     })
 }
 
 pub struct Runtime {
     _writer: items::Runtime,
     reads: Reads,
+    /// GitHub for Work Queue's sign-in, which Accounts lists among the rest.
+    pub(crate) github_sign_in: github::GitHubSignIn,
 }
 
 impl Runtime {
@@ -554,7 +549,7 @@ pub(super) fn internal(error: impl std::fmt::Display) -> Refusal {
     Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
 }
 
-pub(super) fn typed<R: JsonStatus<200>>(value: Value) -> Result<RouteReply<R>, Refusal>
+pub(crate) fn typed<R: JsonStatus<200>>(value: Value) -> Result<RouteReply<R>, Refusal>
 where
     <R as JsonStatus<200>>::Body: DeserializeOwned,
 {
@@ -567,7 +562,7 @@ pub(super) fn work_queue_client(caller: &Caller) -> bool {
     local_work_queue_app(caller) || caller.pairing().is_some_and(|pairing| pairing.is_current())
 }
 
-pub(super) fn local_work_queue_app(caller: &Caller) -> bool {
+pub(crate) fn local_work_queue_app(caller: &Caller) -> bool {
     matches!(
         caller,
         Caller::Local(Transport::Http {

@@ -259,10 +259,9 @@ impl ResidentPeers {
         roster: Roster,
         relay: Option<Relay>,
         devices: Option<Devices>,
-        telling: bool,
         clock: Clock,
     ) -> io::Result<Self> {
-        Self::start_with_bridge(home, roster, relay, devices, telling, clock, None, &[], false).await
+        Self::start_with_bridge(home, roster, relay, devices, clock, None, &[], false).await
     }
 
     /// `served`: what this computer's `kuvo/info` serves, which its other computers judge it by.
@@ -272,7 +271,6 @@ impl ResidentPeers {
         roster: Roster,
         relay: Option<Relay>,
         devices: Option<Devices>,
-        telling: bool,
         clock: Clock,
         bridge: Option<BridgeAdmission>,
         served: &[&'static str],
@@ -283,7 +281,7 @@ impl ResidentPeers {
         let files = Arc::new(run.clone());
         let endpoint = relay.as_ref().map(|relay| Arc::new(relay.endpoint.clone()));
         let mut resident =
-            tokio::task::spawn_blocking(move || Resident::load(run, roster, telling, endpoint))
+            tokio::task::spawn_blocking(move || Resident::load(run, roster, endpoint))
                 .await?;
         resident.view.bridge = bridge.map(Arc::new);
         resident.view.served = served.into();
@@ -560,7 +558,6 @@ impl Resident {
     fn load(
         run: PathBuf,
         roster: Roster,
-        telling: bool,
         endpoint: Option<Arc<relay::Endpoint>>,
     ) -> Self {
         let mut lists = read_copies(&run, &roster, LIST_FILE);
@@ -594,7 +591,7 @@ impl Resident {
             archive_copies,
             activities,
             announced: Arc::new(read_announced(&run)),
-            notices: Arc::new(notices::load(&run, telling)),
+            notices: Arc::new(notices::load(&run)),
             bell_marks: Arc::new(bell_marks),
             live_requests: None,
             awaiting_live_requests: false,
@@ -747,7 +744,7 @@ impl Resident {
                         continue;
                     }
                     Some(Change::RefreshNotices) => {
-                        self.view.notices = Arc::new(notices::load(&self.run, true));
+                        self.view.notices = Arc::new(notices::load(&self.run));
                         if let Some(publisher) = &mut publisher {
                             publisher.request(self.view.clone(), clock(), Refresh::None);
                         }
@@ -1366,7 +1363,7 @@ fn take_copy<T: DeserializeOwned + Serialize>(
 /// An explicitly advanced directory publication for testing consumers of its watch stream.
 #[cfg(test)]
 pub(crate) fn controlled_reader(run: PathBuf, roster: Roster, bridge: BridgeAdmission, clock: Millis) -> (Reader, watch::Sender<Arc<View>>) {
-    let mut view = Resident::load(run.clone(), roster, false, None).view;
+    let mut view = Resident::load(run.clone(), roster, None).view;
     view.bridge = Some(Arc::new(bridge));
     let (publish, views) = watch::channel(Arc::new(view));
     let (_, agent_mail) = watch::channel(AgentMail::new());
@@ -1414,7 +1411,7 @@ mod announced_tests {
             "unreadable": {"at": "yesterday", "list": {}},
         }).to_string()).unwrap();
         let roster = Roster { here: None, name: "Here".into(), main: None, members: vec![] };
-        let told = Resident::load(run.path().to_owned(), roster, false, None).view.announced;
+        let told = Resident::load(run.path().to_owned(), roster, None).view.announced;
         assert_eq!(told.keys().collect::<Vec<_>>(), ["kept"]);
         assert_eq!(told["kept"].list[0].id.as_deref(), Some("bot_one"));
     }
@@ -1426,7 +1423,7 @@ mod announced_tests {
     fn a_view_is_unchanged_until_a_part_of_it_is_replaced() {
         let run = tempfile::tempdir().unwrap();
         let roster = Roster { here: None, name: "Here".into(), main: None, members: vec![] };
-        let published = Resident::load(run.path().to_owned(), roster, false, None).view;
+        let published = Resident::load(run.path().to_owned(), roster, None).view;
         let mut view = published.clone();
         assert!(view.unchanged_since(&published));
         Arc::make_mut(&mut view.reach);
@@ -1442,7 +1439,7 @@ mod announced_tests {
     #[test]
     fn move_features_distinguish_starting_workers_from_missing_ones() {
         let run = tempfile::tempdir().unwrap();
-        let mut view = Resident::load(run.path().to_owned(), other_computer(), false, None).view;
+        let mut view = Resident::load(run.path().to_owned(), other_computer(), None).view;
         view.served = ["moves", "moves.check", "moves.two-computers", "moves.agents"].into();
         let starting = view.features();
         assert!(starting.contains(&crate::moves::STARTING));
@@ -1471,7 +1468,7 @@ mod announced_tests {
     #[test]
     fn conversation_reads_held_back_while_starting_are_said_to_be_starting() {
         let run = tempfile::tempdir().unwrap();
-        let mut view = Resident::load(run.path().to_owned(), other_computer(), false, None).view;
+        let mut view = Resident::load(run.path().to_owned(), other_computer(), None).view;
         view.served = [crate::memory_read::FEATURE, crate::memory_read::PROJECT_REMOVAL_FEATURE, crate::owner_read::FEATURE].into();
         let starting = view.features();
         assert!(starting.contains(&crate::memory_read::STARTING), "{starting:?}");
@@ -1488,7 +1485,7 @@ mod announced_tests {
     #[test]
     fn a_name_no_computer_reads_is_served_but_not_told() {
         let run = tempfile::tempdir().unwrap();
-        let mut view = Resident::load(run.path().to_owned(), other_computer(), false, None).view;
+        let mut view = Resident::load(run.path().to_owned(), other_computer(), None).view;
         view.served = ["vault", "vault.system-key"].into();
         let told = view.features();
         assert!(told.contains(&"vault"));
@@ -1509,7 +1506,7 @@ mod announced_tests {
     #[test]
     fn a_computer_away_again_replaces_nothing() {
         let run = tempfile::tempdir().unwrap();
-        let mut resident = Resident::load(run.path().to_owned(), other_computer(), false, None);
+        let mut resident = Resident::load(run.path().to_owned(), other_computer(), None);
         resident.receive(relay::Event::Unreachable([8; 16]), 1_000).unwrap();
         let away = resident.view.reach.clone();
         assert_eq!(away.away_since(&encode(&[7; 32])), Some(1_000));
@@ -1521,7 +1518,7 @@ mod announced_tests {
     #[test]
     fn a_notice_copy_goes_away_only_when_its_computer_goes_quiet() {
         let run = tempfile::tempdir().unwrap();
-        let mut view = Resident::load(run.path().to_owned(), other_computer(), false, None).view;
+        let mut view = Resident::load(run.path().to_owned(), other_computer(), None).view;
         assert_eq!(view.next_shown_change(1_000), None);
         let row = |version: &str, at: i64| serde_json::from_value(json!({
             "id": format!("codex-available-{version}"), "at": at,
@@ -1562,7 +1559,7 @@ mod announced_tests {
     fn letters_wait_on_when_what_was_told_of_the_agents_stops() {
         use futures_util::FutureExt;
         let run = tempfile::tempdir().unwrap();
-        let view = Resident::load(run.path().to_owned(), other_computer(), false, None).view;
+        let view = Resident::load(run.path().to_owned(), other_computer(), None).view;
         let (views, watched) = watch::channel(Arc::new(view.clone()));
         let (told, agent_mail) = watch::channel(AgentMail::new());
         let mut reader = Reader { views: watched, agent_mail, clock: Arc::new(|| 0), run: Arc::new(run.path().to_owned()) };
@@ -1579,7 +1576,7 @@ mod announced_tests {
     fn a_restarted_box_takes_the_others_bots_before_its_own_are_read() {
         let run = tempfile::tempdir().unwrap();
         let roster = Roster { here: None, name: "Here".into(), main: None, members: vec![] };
-        let resident = Resident::load(run.path().to_owned(), roster, false, None);
+        let resident = Resident::load(run.path().to_owned(), roster, None);
         assert!(resident.view.local.bots.is_none());
         assert!(resident.view.features().contains(&lists::BOT_FEATURE));
     }
@@ -1628,7 +1625,7 @@ mod move_expiry_tests {
             return;
         }
         let clock: Clock = Arc::new(move || told_at + 180_001);
-        let peers = ResidentPeers::start(home.path(), roster, None, None, false, clock).await.unwrap();
+        let peers = ResidentPeers::start(home.path(), roster, None, None, clock).await.unwrap();
         let began = tokio::time::Instant::now();
         for n in 0..10 {
             let versions = LocalVersions { version: Some(format!("0.9.{n}")), ..Default::default() };

@@ -298,6 +298,8 @@ enum Answers {
     Takes,
     /// Not there (the relay couldn't reach it), said only once the test lets the try end.
     NotNowOnceLet,
+    /// Held while the conversation's owner changes, in words other than this computer's own.
+    Moving,
 }
 
 /// The conversation's computer, answering each try as it's told (the last answer from then on),
@@ -394,6 +396,10 @@ impl crate::SessionOwnership for Answering {
                     Err(crate::Unanswered::Refused(refusal()))
                 }
                 Answers::Lost => Err(crate::Unanswered::Lost(refusal())),
+                Answers::Moving => Ok(crate::OwnedReply {
+                    status: 409,
+                    body: json!({ "message": "Wait until it has moved.", "reason": "held" }),
+                }),
                 Answers::Custody => Err(crate::Unanswered::Custody),
                 Answers::Never => std::future::pending().await,
                 Answers::Takes => {
@@ -516,6 +522,33 @@ async fn a_conversations_messages_go_in_order_through_its_lane() {
         let (_, receipt) = request(&dispatcher, Method::GET, &format!("kuvo/data/messages/{operation}"), json!({})).await;
         assert_eq!(receipt["status"], "committed", "{receipt}");
     }
+}
+
+/// Its computer holds the conversation while its owner changes: the message isn't failed, it
+/// waits and goes once that computer takes it. The refusal is known by its reason, whatever
+/// words that computer said it in (#5232).
+#[tokio::test]
+async fn a_message_held_while_its_conversation_moves_waits_and_goes_after() {
+    let other = Answering::new(&[Answers::Moving, Answers::Takes]);
+    let (_home, dispatcher) = held_for(other.clone());
+    let operation = hold(&dispatcher, "msg_whileMoving", "After the move").await;
+    for _ in 0..1600 {
+        if other.asked().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(other.asked(), ["msg_whileMoving", "msg_whileMoving"]);
+    let receipt = format!("kuvo/data/messages/{operation}");
+    for _ in 0..400 {
+        let (_, read) = request(&dispatcher, Method::GET, &receipt, json!({})).await;
+        if read["status"] == "committed" {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let (_, read) = request(&dispatcher, Method::GET, &receipt, json!({})).await;
+    panic!("not sent after the move: {read}");
 }
 
 /// A lane is woken when its messages change; not by the outbox's other writes (its lanes' own,
