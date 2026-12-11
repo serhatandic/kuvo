@@ -61,6 +61,8 @@ struct Script {
     /// Where its agents offer turns they begin on their own, once a thread opened.
     own_turns: Option<kuvo_agents::session::OwnTurns>,
     runs: Vec<String>,
+    continuity: bool,
+    closed: Vec<String>,
     instructions: Vec<String>,
     judgment: Option<String>,
     judgment_wait: bool,
@@ -87,6 +89,8 @@ fn script() -> Shared {
         fails_to_open: false,
         own_turns: None,
         runs: Vec::new(),
+        continuity: false,
+        closed: Vec::new(),
         instructions: Vec::new(),
         judgment: None,
         judgment_wait: false,
@@ -162,9 +166,14 @@ impl Agent for StandAgent {
             if script.lock().unwrap().fails_to_open {
                 return Err(std::io::Error::other("It couldn't start."));
             }
-            let thread: Arc<dyn Thread> = Arc::new(StandThread(script));
+            let thread: Arc<dyn Thread> = Arc::new(StandThread(script, context.state.is_empty()));
             Ok(thread)
         })
+    }
+
+    fn close_thread(&self, session: &str) -> AdapterCall<'_, ()> {
+        self.0.lock().unwrap().closed.push(session.to_owned());
+        Box::pin(async { Ok(()) })
     }
 
     fn shutdown(&self) -> AdapterCall<'_, ()> {
@@ -172,7 +181,7 @@ impl Agent for StandAgent {
     }
 }
 
-struct StandThread(Shared);
+struct StandThread(Shared, bool);
 
 impl Thread for StandThread {
     fn start(
@@ -182,7 +191,16 @@ impl Thread for StandThread {
     ) -> AdapterCall<'_, Arc<dyn ActiveTurn>> {
         let script = self.0.clone();
         Box::pin(async move {
+            let continuity = script.lock().unwrap().continuity;
             let text = match &input.kind {
+                TurnKind::Prompt(prompt) if continuity => {
+                    let mut prompt = prompt.clone();
+                    if self.1 {
+                        sink.save_fresh_state(json!({"nativeID":"replacement"}).as_object().unwrap().clone()).await?;
+                    }
+                    sink.handover(&prompt.id, self.1).await?.apply(&mut prompt);
+                    prompt.text
+                }
                 TurnKind::Prompt(prompt) => prompt.text.clone(),
                 _ => String::new(),
             };
@@ -2591,4 +2609,63 @@ async fn claude_small_pass_uses_haiku_and_still_wakes_when_it_says_so() {
     case.settled(&session, 1).await;
     assert_eq!(case.runs(), ["New result for Claude"]);
     assert_eq!(case.with(|script| script.judged.iter().map(|(_, model)| model.clone()).collect::<Vec<_>>()), ["haiku"]);
+}
+
+// Real resident and turn startup. Only the native agent is scripted.
+#[tokio::test]
+async fn continuity_replaces_an_expensive_native_thread_only_after_substantial_changes() {
+    let mut case = Case::new().await;
+    case.with(|script| script.continuity = true);
+    let id = case.create("ses_continuity");
+    let mut events = case.runs.events();
+    case.send(&id, "Ship on Monday", Delivery::Steer).await;
+    turn_idle(&mut events, &id).await;
+    case.store.write_messages(&id, vec![
+        json!({"id":"change","type":"user","text":"Ship on Tuesday instead."}),
+        json!({"id":"reply","type":"assistant","model":{"providerID":"claude-code","id":"opus"},
+            "content":[{"type":"text","text":"Updated schedule."}]}),
+        json!({"id":"done","type":"idle","outcome":"succeeded"}),
+    ]).await.unwrap();
+    case.send(&id, "Check dates", Delivery::Steer).await;
+    turn_idle(&mut events, &id).await;
+    let runs = case.runs();
+    assert!(runs[1].contains("Ship on Tuesday"));
+    assert!(!runs[1].contains("Ship on Monday"));
+    assert!(case.with(|s| s.closed.is_empty()));
+
+    let mut step = case
+        .rows(&id)
+        .await
+        .into_iter()
+        .rev()
+        .find(|r| r["type"] == "assistant")
+        .unwrap();
+    step["tokens"] = json!({"input":93110});
+    let mut rows = vec![
+        step,
+        json!({"id":"latest","type":"user","text":"Correction: ship on Friday."}),
+    ];
+    rows.extend((0..60).map(|i| {
+        json!({"type":"assistant","id":format!("other{i}"),
+        "model":{"providerID":"claude-code","id":"opus"},
+        "content":[{"type":"text","text":"Build log. ".repeat(64)}]})
+    }));
+    rows.push(json!({"id":"finished","type":"idle","outcome":"succeeded"}));
+    case.store.write_messages(&id, rows).await.unwrap();
+    case.send(&id, "What day?", Delivery::Steer).await;
+    turn_idle(&mut events, &id).await;
+    assert_eq!(case.with(|s| s.closed.clone()), [id.clone()]);
+    let runs = case.runs();
+    assert!(runs[2].contains("Ship on Monday"));
+    assert!(runs[2].contains("Correction: ship on Friday."));
+    assert_eq!(runs[2].matches("What day?").count(), 1);
+    assert!(runs[2].ends_with("User message:\nWhat day?"));
+    assert_eq!(
+        case.rows(&id)
+            .await
+            .iter()
+            .filter(|r| r["type"] == "user" && r["text"] == "What day?")
+            .count(),
+        1
+    );
 }

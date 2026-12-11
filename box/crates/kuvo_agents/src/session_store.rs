@@ -1777,6 +1777,8 @@ fn write_messages_retaining(
     pictures: Option<(&Path, &str)>,
     defer_checkpoint: bool,
 ) -> io::Result<()> {
+    let settled = rows.iter().rev().find(|row| row["type"] == "idle")
+        .and_then(|row| row["id"].as_str()).map(str::to_owned);
     let destination = folder.join(TRANSCRIPT);
     // COMPAT(2027-03-11): Seed a staging database when adopting a legacy array. An interrupted
     // import leaves the legacy transcript authoritative until the rename.
@@ -1885,6 +1887,10 @@ fn write_messages_retaining(
         }
     }
     transaction.commit().map_err(io::Error::other)?;
+    // A failed summary can be rebuilt. Never roll back or fail the transcript for it.
+    if let Some(end) = settled {
+        let _ = handover::summary::checkpoint(&mut db, &end);
+    }
     if staging.is_some() {
         db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
             .map_err(io::Error::other)?;

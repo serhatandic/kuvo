@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Switching agents keeps recent work and earlier decisions in view. After substantial changes, Kuvo can start a fresh thread within the same conversation to avoid sending a long, outdated history again.
+
 - On a Mac, stopping an agent reports its exit even when its subprocesses are shutting down at the same time.
 - A conversation on another computer no longer goes back to Working just after its finished reply is read.
 - A message handed to an agent that never starts it no longer keeps the conversation working forever. It ends with a retryable failure and Send Now does not report a queue-save error.

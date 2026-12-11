@@ -2402,23 +2402,55 @@ impl Service {
     }
 
     async fn thread(&self, session: &str, provider: &str) -> io::Result<Arc<dyn Thread>> {
-        let parsed = Provider::of_model(provider).ok_or_else(|| {
-            io::Error::new(ErrorKind::InvalidInput, "Choose a coding-agent model.")
-        })?;
+        self.open_for(session, provider, None).await
+    }
+
+    async fn open_for(
+        &self,
+        session: &str,
+        provider: &str,
+        request: Option<(&str, &str)>,
+    ) -> io::Result<Arc<dyn Thread>> {
+        let parsed = Provider::of_model(provider)
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "Choose a coding-agent model."))?;
         let roster = self.agents.roster();
         let entry = roster.find(&parsed).ok_or_else(|| {
             io::Error::new(ErrorKind::NotFound, "That coding-agent account isn't here.")
         })?;
         if entry.account.pending_sign_in {
-            return Err(io::Error::new(ErrorKind::InvalidInput, "Finish signing in to this account first."));
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "Finish signing in to this account first.",
+            ));
         }
-        let context = self
+        let mut context = self
             .store
             .context(session, provider)
             .await?
             .ok_or_else(|| {
                 io::Error::new(ErrorKind::NotFound, "That coding-agent session isn't here.")
             })?;
+        if let Some((prompt, model)) = request
+            && !context.state.is_empty()
+            && !self.store.background().keeps_working(session)
+            && self
+                .store
+                .prefer_fresh(
+                    session,
+                    provider,
+                    prompt,
+                    entry.known_window(model).await,
+                    kuvo_store::now_ms_u64(),
+                )
+                .await
+                .unwrap_or(false)
+            && !entry.agent.keeps_working(session).await.unwrap_or(true)
+        {
+            // Evict the idle adapter too. Leave the durable state intact
+            // until the adapter actually obtains its replacement.
+            entry.agent.close_thread(session).await?;
+            context.state.clear();
+        }
         entry.agent.open_thread(context).await
     }
 
@@ -2448,7 +2480,11 @@ impl Service {
             prompt.text = format!("{}\n\nOriginal message:\n{}", prompt.text, original.text);
             prompt.files = original.files;
         }
-        let thread = self.thread(session, &input.model.provider).await?;
+        let request = match &input.kind {
+            TurnKind::Prompt(prompt) if prompt.id == input.id => Some((prompt.id.as_str(), input.model.id.as_str())),
+            _ => None,
+        };
+        let thread = self.open_for(session, &input.model.provider, request).await?;
         let rules = Arc::new(TurnRules {
             settings: self.settings.clone(),
             current: policy,

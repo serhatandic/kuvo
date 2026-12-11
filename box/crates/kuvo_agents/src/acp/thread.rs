@@ -817,7 +817,12 @@ impl Actor {
             state.remove("acpInstructed");
         }
         state.insert("acpSession".into(), native.clone().into());
-        if let Err(error) = sink.save_state(state.clone()).await {
+        let saved = if previous.is_none() || started_over {
+            sink.save_fresh_state(state.clone()).await
+        } else {
+            sink.save_state(state.clone()).await
+        };
+        if let Err(error) = saved {
             self.shared.opened(process, &self.session, None, false);
             // Never publish or use a native session whose identity was not committed.
             self.opened_with = None;
