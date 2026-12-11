@@ -271,7 +271,7 @@ pub struct NewBot {
     pub request: String,
 }
 
-/// A bot the box made: the bot, and (from a template) its job for your composer, to edit and send.
+/// A bot the box made and any unsent first message for the composer.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Made {
     pub bot: Bot,
@@ -331,6 +331,10 @@ impl NewBot {
             }
             job.insert("details".into(), json!(details));
             body.insert("job".into(), Value::Object(job));
+            // Older boxes ignore this and still return an unsent firstMessage.
+            if keeps_job {
+                body.insert("startJob".into(), json!(true));
+            }
         }
         for (field, value) in [("project", &self.project), ("template", &template.cloned())] {
             if let Some(value) = value {

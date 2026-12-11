@@ -267,7 +267,7 @@ impl BotsView {
                 })
                 .collect()
         } else {
-            vec![(self.runs_on_name(None), String::new(), Act::FormRunsOn(None), true)]
+            vec![(self.runs_on_name(None), String::new(), Act::FormRunsOn(None), self.form.on.is_none())]
         };
         let elsewhere = self.form.on.is_some();
         let trigger = pill("new-runs-on", icon(IconName::Computer, elsewhere), self.runs_on_name(self.form.on.as_deref()), elsewhere);
