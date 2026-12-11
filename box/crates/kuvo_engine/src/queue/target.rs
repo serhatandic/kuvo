@@ -36,13 +36,22 @@ pub(crate) struct Target<'a>(pub(crate) &'a dyn AgentSessionSource);
 /// The agents' errors in the engine's terms, so the queue's checks (a
 /// missing message, a refusal) hold for both.
 fn answered(error: io::Error) -> api::Error {
-    let status = match error.kind() {
+    api::Error::Status(io_status(&error), error.to_string())
+}
+
+/// A direct agent prompt's queue or agent I/O failure, with the same status as
+/// the agent's route would give it. A move fence already supplies its own Refusal.
+pub(super) fn refusal(error: io::Error) -> kuvo_server::Refusal {
+    kuvo_server::Refusal::new(io_status(&error), error.to_string())
+}
+
+fn io_status(error: &io::Error) -> StatusCode {
+    match error.kind() {
         io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
         io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported => StatusCode::BAD_REQUEST,
         io::ErrorKind::AlreadyExists => StatusCode::CONFLICT,
         _ => StatusCode::SERVICE_UNAVAILABLE,
-    };
-    api::Error::Status(status, error.to_string())
+    }
 }
 
 impl Target<'_> {

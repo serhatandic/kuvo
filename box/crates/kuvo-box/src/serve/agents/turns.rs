@@ -277,7 +277,7 @@ pub(crate) fn register(
             if handoff.is_none() && engine.keep_agent_prompt_at_cap(&id, kuvo_engine::AgentLinePrompt {
                 id: input.id.clone(), text: input.text.clone(), files: input.files.clone(),
                 queue: input.delivery == Delivery::Queue, send_now: false, metadata: input.metadata.clone(),
-            }).await.map_err(super::refuse)? {
+            }).await? {
                 return Ok(RouteReply::json::<200>(prompt::Status200 {}));
             }
             let _admitted = engine.admit_agent_prompt(&id).await?;
