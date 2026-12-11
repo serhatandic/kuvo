@@ -33,6 +33,30 @@ pub struct Sizes {
     pub home: u64,
     pub parts: Vec<Part>,
     pub outside: Vec<Outside>,
+    /// Each session's own worktree, by its folder's real path. (A measurement kept by an older box
+    /// has none: they're measured again.)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub trees: BTreeMap<PathBuf, u64>,
+    /// Each session's own folder (`agents/sessions/<id>`), by its id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sessions: BTreeMap<String, u64>,
+}
+
+impl Sizes {
+    /// A worktree's size as measured, by its folder as recorded.
+    pub(super) fn tree(&self, path: &Path) -> Option<u64> {
+        self.trees.get(&real(path)).copied()
+    }
+
+    /// What a session keeps of its own, as measured: none where its folder wasn't yet, nothing
+    /// where it has none (one kept in the engine's database, which deleting it doesn't shrink).
+    pub(super) fn session(&self, home: &Path, id: &str) -> Option<u64> {
+        match self.sessions.get(id) {
+            Some(bytes) => Some(*bytes),
+            None if home.join(SESSIONS).join(id).exists() => None,
+            None => Some(0),
+        }
+    }
 }
 pub struct Measurement {
     state: Mutex<Standing>,
@@ -114,6 +138,8 @@ fn part(id: &str, title: &str, bytes: u64, folders: Vec<Folder>) -> Part {
 }
 /// Where the engine writes its logs, under Kuvo's home.
 const ENGINE_LOGS: &str = "data/opencode/log";
+/// Where the coding agents keep each session's own folder, under Kuvo's home.
+const SESSIONS: &str = "agents/sessions";
 /// Where the Library keeps its own copies of images, under Kuvo's home.
 const LIBRARY_IMAGES: &str = "library/images";
 
@@ -150,7 +176,8 @@ pub fn delete_logs(root: &Path) -> io::Result<u64> {
     Ok(freed)
 }
 
-fn worktree_roots(root: &Path, fallback: &Path) -> BTreeSet<PathBuf> {
+/// Every worktree recorded, by its folder's real path, where it's there.
+fn recorded_roots(root: &Path) -> BTreeSet<PathBuf> {
     let records: Value = std::fs::read(root.join("box/worktrees.json"))
         .ok()
         .and_then(|v| serde_json::from_slice(&v).ok())
@@ -163,8 +190,13 @@ fn worktree_roots(root: &Path, fallback: &Path) -> BTreeSet<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .map(|p| real(&p))
-        .filter(|p| !p.starts_with(&fallback) && p.exists())
+        .filter(|p| p.exists())
         .collect::<BTreeSet<_>>()
+}
+
+/// The worktrees recorded outside the engine's own worktree folder (`fallback`), measured as one.
+fn worktree_roots(root: &Path, fallback: &Path) -> BTreeSet<PathBuf> {
+    recorded_roots(root).into_iter().filter(|p| !p.starts_with(fallback)).collect()
 }
 
 /// The folders already named in the worktree index. Their rows need not wait
@@ -188,7 +220,9 @@ async fn measure_sizes(home: &Path) -> io::Result<Sizes> {
     let home_bytes = of(&root);
     let fallback = real(&root.join("data/opencode/worktree"));
     let roots = worktree_roots(&root, &fallback);
-    let root_sizes = kuvo_os::disk_usage::measure(roots.iter().cloned().collect(), 0).await?;
+    // (Each worktree on its own too, those in the engine's folder with them, for Clean Up.)
+    let recorded = recorded_roots(&root);
+    let root_sizes = kuvo_os::disk_usage::measure(recorded.iter().cloned().collect(), 0).await?;
     let sized = |p: &Path| {
         sizes
             .get(p)
@@ -310,10 +344,17 @@ async fn measure_sizes(home: &Path) -> io::Result<Sizes> {
             bytes: remainder,
         });
     }
+    let trees_by_path = recorded.iter().map(|p| (p.clone(), sized(p))).collect();
+    let session_folders = real(&root.join(SESSIONS));
+    let sessions_by_id = sizes
+        .iter()
+        .filter(|(path, _)| path.parent() == Some(session_folders.as_path()))
+        .filter_map(|(path, bytes)| Some((path.file_name()?.to_str()?.to_owned(), *bytes)))
+        .collect();
     let parts = vec![
         part("sessions", "Sessions", sessions_bytes, vec![]),
         part("worktrees", "Worktrees", trees + outside_bytes, vec![]),
-        part("made", "What agents made", made, vec![]),
+        part("made", "Outputs", made, vec![]),
         part("browser", "Browser", browser, vec![]),
         part("library", "Library", library, vec![]),
         part("logs", "Logs", logs_bytes, vec![]),
@@ -325,6 +366,8 @@ async fn measure_sizes(home: &Path) -> io::Result<Sizes> {
         home: home_bytes,
         parts,
         outside,
+        trees: trees_by_path,
+        sessions: sessions_by_id,
     })
 }
 

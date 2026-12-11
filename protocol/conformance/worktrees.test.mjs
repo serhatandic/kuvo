@@ -526,6 +526,58 @@ test("Remove Unused Worktrees… removes the ones with nothing uncommitted and n
   assert.equal(after.actions[0].can.why,"None now.");
 });
 
+test("Storage's Clean Up removes only the worktrees safe to remove, with their size, and says how many others stay", {timeout:90000}, async t=>{
+  const {computer}=await bench(t);
+  const here=await computer("worktree-storage");
+  fs.rmSync(path.join(here.home, "run", "engine.json"), { force: true });
+  const env=isolatedEnv(path.dirname(here.home));
+  allowFixtureGit(env, here.env);
+  const project=path.join(here.home,"project");
+  write(path.join(project,"file"),"Initial\n");
+  git(env,project,"init","-q","-b","main");
+  git(env,project,"add","-A");
+  git(env,project,"commit","-qm","First");
+  write(path.join(here.home,"box/kuvo-settings-v1.json"),"{}\n");
+  write(path.join(here.home,"box","projects.json"),JSON.stringify({projects:[{directory:project}]}));
+  const ask=here.connect(await here.start().ready());
+  const make=async()=>{
+    const made=await ask("POST","kuvo/worktrees",{project},undefined,45000);
+    assert.equal(made.status,200,made.text);
+    return made.json.root;
+  };
+  const dirty=await make();
+  const ahead=await make();
+  const safe=await make();
+  write(path.join(safe,"big"),Buffer.alloc(300000,7));
+  git(env,safe,"add","-A");
+  git(env,safe,"commit","-qm","Merged");
+  git(env,project,"merge","-q","--ff-only",git(env,safe,"rev-parse","HEAD").trim());
+  fs.writeFileSync(path.join(dirty,"draft"),"Not committed\n");
+  git(env,ahead,"commit","-qm","Not merged yet","--allow-empty");
+  const row=(shown,id)=>shown.groups.flatMap(g=>g.rows).find(r=>r.id===id);
+  const page=async()=>{
+    const result=await ask("GET","kuvo/settings/storage");
+    assert.equal(result.status,200,result.text);
+    return result.json;
+  };
+  // Measured, the row says what removing them frees.
+  await ask("POST","kuvo/settings/storage/used/refresh",{was:row(await page(),"used").revision});
+  const shown=await until(async()=>{
+    const trees=row(await page(),"worktrees-safe");
+    return /^[\d.]+ (KB|MB)$/.test(trees?.aside??"")&&trees;
+  },"Storage to measure the safe worktree",30000);
+  assert.deepEqual(shown.value.map(tree=>tree.path),[safe]);
+  assert.equal(shown.title,"1 worktree safe to remove");
+  assert.match(shown.line,/The other 2 \([\d.]+ (bytes|KB|MB)\) are in use or have work not merged yet\.$/);
+  assert.equal(shown.actions[0].confirm.title,"Remove 1 worktree?");
+  const removed=await ask("POST","kuvo/settings/storage/worktrees-safe/remove-safe",{was:shown.revision},undefined,45000);
+  assert.equal(removed.status,200,removed.text);
+  assert.deepEqual([fs.existsSync(safe),fs.existsSync(dirty),fs.existsSync(ahead)],[false,true,true]);
+  const after=row(await page(),"worktrees-safe");
+  assert.equal(after.title,"No worktrees safe to remove");
+  assert.equal(after.actions[0].can.why,"None now.");
+});
+
 test("new checkouts use the chosen folder and current commit, and a refused branch leaves nothing behind", { timeout: 60000 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const here = await computer("native-checkout");

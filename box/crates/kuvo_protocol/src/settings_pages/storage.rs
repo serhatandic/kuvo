@@ -1,5 +1,5 @@
-//! Storage's page: how much Kuvo keeps on a computer, by part and by folder; how much older
-//! versions of what agents made keep; and what can be cleaned up.
+//! Storage's page: how much Kuvo keeps on a computer, by part and by folder; its Outputs and how
+//! much of their older versions it keeps; and what can be cleaned up, right there.
 
 use serde_json::{Value, json};
 
@@ -38,7 +38,7 @@ pub struct Folder {
     pub opens: Option<String>,
 }
 
-/// What agents made, as the box keeps it (`kuvo/artifacts/storage`).
+/// Outputs, as the box keeps them (`kuvo/artifacts/storage`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Made {
     pub copies: u64,
@@ -63,17 +63,50 @@ pub struct Read {
     pub home: Folder,
     /// Folders outside it with worktrees in, and how many.
     pub outside: Vec<(usize, Folder)>,
-    /// What agents made, or why it couldn't be read, in words.
+    /// Outputs, or why they couldn't be read, in words.
     pub made: Result<Made, String>,
     /// Clean Up's age.
     pub days: u64,
     /// The sessions older than it, each as read (`id`, `was`), or why they couldn't be read, in
     /// words; none where they weren't read (a search).
     pub old: Option<Result<Vec<Value>, String>>,
+    /// Sessions' own worktrees, or why they couldn't be read, in words; none where they weren't
+    /// read (a search).
+    pub trees: Option<Result<Trees, String>>,
+    /// The archived sessions, or why they couldn't be read, in words; none where they weren't read.
+    pub archived: Option<Result<Archived, String>>,
     /// The size of Kuvo's logs.
     pub logs: u64,
     /// How much of the Library's pictures is kept at most.
     pub library_limit: u64,
+}
+
+/// A session's own worktree, as Clean Up weighs it.
+#[derive(Clone, Debug)]
+pub struct Tree {
+    /// What removing it sends (`worktrees::removal`).
+    pub removal: Value,
+    /// Its size as last measured; none where it wasn't yet.
+    pub bytes: Option<u64>,
+    /// Safe to remove (`worktrees::safe`).
+    pub safe: bool,
+}
+
+/// Sessions' own worktrees.
+#[derive(Clone, Debug, Default)]
+pub struct Trees {
+    pub trees: Vec<Tree>,
+    /// Whether the coding agents' conversations were read, so none can be at work unseen.
+    pub ready: bool,
+}
+
+/// The archived sessions.
+#[derive(Clone, Debug, Default)]
+pub struct Archived {
+    /// Each as read (`id`, `was`).
+    pub sessions: Vec<Value>,
+    /// What they take, as last measured; none where one wasn't measured yet.
+    pub bytes: Option<u64>,
 }
 
 /// Keeping less of older versions than they take now: what's asked first.
@@ -118,6 +151,81 @@ fn measured_words(minutes: u64) -> String {
     }
 }
 
+/// What Outputs are, under their heading.
+const OUTPUTS: &str = "Each version of the files agents write or change, so you can see what changed and put one back. Never what looks like a secret; for code, only the changes git keeps.";
+
+/// A sum of sizes, where every one of them was measured.
+fn total(sizes: impl IntoIterator<Item = Option<u64>>) -> Option<u64> {
+    sizes.into_iter().try_fold(0u64, |sum, bytes| Some(sum + bytes?))
+}
+
+/// A size beside a row's buttons (`aside`): in words, or that it's being measured or isn't known
+/// (never 0).
+fn size_words(bytes: Option<u64>, measuring: bool) -> String {
+    match bytes {
+        Some(bytes) => file_size(bytes),
+        None if measuring => "Measuring…".into(),
+        None => "Size not known".into(),
+    }
+}
+
+fn worktrees_words(n: usize) -> String {
+    if n == 1 { "1 worktree".into() } else { format!("{n} worktrees") }
+}
+
+/// Sessions' worktrees safe to remove, with Remove… for all of them; how many others stay.
+fn trees_row(read: &Trees, measuring: bool, where_: &str) -> Value {
+    let (safe, others): (Vec<&Tree>, Vec<&Tree>) = read.trees.iter().partition(|tree| tree.safe);
+    let them = worktrees_words(safe.len());
+    let bytes = total(safe.iter().map(|tree| tree.bytes));
+    let mut line = "No session at work in them, and git sees nothing in them that isn’t committed or merged.".to_owned();
+    if !others.is_empty() {
+        let size = total(others.iter().map(|tree| tree.bytes)).map(|bytes| format!(" ({})", file_size(bytes))).unwrap_or_default();
+        let (are, have) = if others.len() == 1 { ("is", "has") } else { ("are", "have") };
+        line = match safe.len() {
+            0 => format!("The {}{size} on {where_} {are} in use or {have} work not merged yet.", worktrees_words(others.len())),
+            _ => format!("{line} The other {}{size} {are} in use or {have} work not merged yet.", others.len()),
+        };
+    }
+    let title = match safe.len() {
+        0 if others.is_empty() => "No worktrees".to_owned(),
+        0 => "No worktrees safe to remove".to_owned(),
+        _ => format!("{them} safe to remove"),
+    };
+    let freed = bytes.map(|bytes| format!(" ({})", file_size(bytes))).unwrap_or_default();
+    let can = if safe.is_empty() {
+        json!({"why":"None now."})
+    } else if !read.ready {
+        json!({"why":"The coding agents aren't ready, so worktrees stay. Try again once they're ready."})
+    } else {
+        json!(true)
+    };
+    let mut row = json!({"id":"worktrees-safe","title":title,"line":if read.trees.is_empty() { "Sessions’ own copies of a project.".to_owned() } else { line },"kind":"actions",
+        "value":safe.iter().map(|tree| &tree.removal).collect::<Vec<_>>(),
+        "actions":[{"id":"remove-safe","title":"Remove…","style":"destructive","can":can,
+            "confirm":{"title":format!("Remove {them}?"),"body":format!("Their folders go from {where_}{freed}. Git sees nothing in them that isn’t committed or merged. Their sessions’ conversations stay."),"button":"Remove"}}]});
+    if !safe.is_empty() {
+        row["aside"] = json!(size_words(bytes, measuring));
+    }
+    row
+}
+
+/// The archived sessions, with Delete… for all of them. (Unarchiving one is in the sidebar's Archived.)
+fn archived_row(read: &Archived, measuring: bool, where_: &str) -> Value {
+    let n = read.sessions.len();
+    let words = format!("{n} archived {}", if n == 1 { "session" } else { "sessions" });
+    let mut row = json!({"id":"archived-sessions","title":if n == 0 { "No archived sessions".to_owned() } else { words.clone() },
+        "line":"To keep one, unarchive it from Archived in the sidebar first.","kind":"actions","value":read.sessions,
+        "actions":[{"id":"delete-archived","title":"Delete…","style":"destructive","can":if n == 0 { json!({"why":"None now."}) } else { json!(true) },
+            "confirm":{"title":format!("Delete {words}?"),"body":format!("Their conversations, wake-ups and watches go from {where_}, for good. The files in your projects stay."),"button":"Delete"}}]});
+    if n > 0 {
+        row["aside"] = json!(size_words(read.bytes, measuring));
+    } else {
+        row["line"] = json!("Archive a session from its menu to put it away.");
+    }
+    row
+}
+
 pub fn page(read: &Read) -> Value {
     let where_ = in_words(&read.computer);
     let mut meter = unmeasured_meter();
@@ -127,7 +235,9 @@ pub fn page(read: &Read) -> Value {
         }
         meter["title"] = json!(format!("{} used by Kuvo", file_size(measured.total)));
         meter["parts"] = json!(measured.parts.iter().map(|p| {
-            let mut part = json!({"id":p.id,"title":p.title,"value":p.bytes,"words":part_words(&p.id, p.bytes, read.library_limit)});
+            // (A measurement kept by an older box says Outputs the old way.)
+            let title = if p.id == "made" { "Outputs" } else { p.title.as_str() };
+            let mut part = json!({"id":p.id,"title":title,"value":p.bytes,"words":part_words(&p.id, p.bytes, read.library_limit)});
             if !p.folders.is_empty() {
                 part["parts"] = json!(p.folders.iter().map(|(title, bytes)| json!({"title":title,"value":bytes,"words":file_size(*bytes)})).collect::<Vec<_>>());
             }
@@ -173,18 +283,28 @@ pub fn page(read: &Read) -> Value {
             let (copies, budget, older) = (*copies, *budget, *older);
             let confirmation = budget_confirmation(older);
             let unit_budget = if budget < 1_000_000_000 { json!({"name":"MB","factor":1_000_000,"decimals":2,"rounding":"nearest"}) } else { json!({"name":"GB","factor":1_000_000_000,"decimals":2,"rounding":"nearest"}) };
-            groups.push(titled("agents-made", "What Agents Made", vec![
-                json!({"id":"copies","title":"Copies of what agents made","line":"Each version of the files agents write or change, so you can see what changed and put one back. Never what looks like a secret, and only the changes for code git keeps.","kind":"status","value":copies,"unit":unit(copies)}),
-                json!({"id":"older-budget","title":"Older versions keep up to","line":"Past it, the oldest go first. The newest version of each file, memory, skills and what’s kept always stay.","kind":"number","value":budget,"unit":unit_budget,"min":0,"can":true,"suggestions":[{"value":250000000,"title":"0.25 GB"},{"value":500000000,"title":"0.5 GB"},{"value":1000000000,"title":"1 GB"},{"value":2000000000u64,"title":"2 GB"},{"value":5000000000u64,"title":"5 GB"},{"value":10000000000u64,"title":"10 GB"}],"confirmBelow":{"value":older,"confirm":{"title":confirmation.title,"body":confirmation.body,"button":confirmation.button}}}),
-                json!({"id":"older-copies","title":"Older versions","line":if older == 0 {"None kept.".into()}else{format!("{} now.",file_size(older))},"kind":"actions","value":older,"actions":[{"id":"clear","title":"Clear…","style":"destructive","can":if older > 0 {json!(true)} else {json!({"why":"None kept."})},"confirm":{"title":"Clear older versions?","body":"Their copies go; each stays listed, without one. The newest version of each file, memory, skills and what’s kept stay.","button":"Clear"}}]}),
-            ]));
+            let mut clear = json!({"id":"older-copies","title":"Older versions","line":if older == 0 { "None kept." } else { "The newest version of each file, memory, skills and what’s kept always stay." },"kind":"actions","value":older,
+                "actions":[{"id":"clear","title":"Clear…","style":"destructive","can":if older > 0 {json!(true)} else {json!({"why":"None kept."})},"confirm":{"title":"Clear older versions?","body":"Their copies go; each stays listed, without one. The newest version of each file, memory, skills and what’s kept stay.","button":"Clear"}}]});
+            if older > 0 {
+                clear["unit"] = unit(older);
+            }
+            let mut outputs = titled("outputs", "Outputs", vec![
+                clear,
+                json!({"id":"older-budget","title":"Keep older versions up to","line":"Past it, the oldest go first.","kind":"number","value":budget,"unit":unit_budget,"min":0,"can":true,"suggestions":[{"value":250000000,"title":"0.25 GB"},{"value":500000000,"title":"0.5 GB"},{"value":1000000000,"title":"1 GB"},{"value":2000000000u64,"title":"2 GB"},{"value":5000000000u64,"title":"5 GB"},{"value":10000000000u64,"title":"10 GB"}],"confirmBelow":{"value":older,"confirm":{"title":confirmation.title,"body":confirmation.body,"button":confirmation.button}}}),
+            ]);
+            outputs["note"] = json!(format!("{}. {OUTPUTS}", file_size(copies)));
+            groups.push(outputs);
             if let Some(floor) = low {
                 notes.push(json!({"words":format!("The disk is nearly full, so only the newest version of each file keeps a copy until {} is free again.",file_size(*floor)),"tone":"warning"}));
             }
         }
-        Err(words) => groups.push(titled("agents-made", "What Agents Made", vec![json!({"id":"copies","title":words,"kind":"status","tone":"warning"})])),
+        Err(words) => {
+            let mut outputs = titled("outputs", "Outputs", vec![json!({"id":"copies","title":words,"kind":"status","tone":"warning"})]);
+            outputs["note"] = json!(OUTPUTS);
+            groups.push(outputs);
+        }
     }
-    // Clean up: old sessions, by age; Kuvo's logs.
+    // Clean up: old sessions, by age; sessions' worktrees safe to remove; archived sessions; Kuvo's logs.
     let days = read.days;
     let since = AGES.iter().find(|(each, _)| *each == days).map_or("90 days", |(_, words)| words).to_lowercase();
     let mut clean = vec![json!({"id":"older-than","title":"Sessions not used for","kind":"choice","value":days.to_string(),"can":true,
@@ -204,15 +324,21 @@ pub fn page(read: &Read) -> Value {
         }
         Some(Err(words)) => clean.push(json!({"id":"old-sessions","title":"Old sessions","line":words,"kind":"status","tone":"warning"})),
     }
+    match &read.trees {
+        None => {}
+        Some(Ok(trees)) => clean.push(trees_row(trees, read.measuring, &where_)),
+        Some(Err(words)) => clean.push(json!({"id":"worktrees-safe","title":"Worktrees","line":words,"kind":"status","tone":"warning"})),
+    }
+    match &read.archived {
+        None => {}
+        Some(Ok(archived)) => clean.push(archived_row(archived, read.measuring, &where_)),
+        Some(Err(words)) => clean.push(json!({"id":"archived-sessions","title":"Archived sessions","line":words,"kind":"status","tone":"warning"})),
+    }
     let logs = read.logs;
     clean.push(json!({"id":"logs","title":"Logs","line":if logs == 0 { "None now.".to_owned() } else { format!("{} now. What Kuvo and its engine write down as they run, to find what went wrong.", file_size(logs)) },"kind":"actions","value":logs,
         "actions":[{"id":"delete","title":"Delete…","style":"destructive","can":if logs > 0 {json!(true)} else {json!({"why":"None now."})},
             "confirm":{"title":format!("Delete Kuvo’s logs on {where_}?"),"body":"Logs being written start again from nothing. Your sessions, settings and files stay.","button":"Delete Logs"}}]}));
     groups.push(titled("clean-up", "Clean Up", clean));
-    groups.push(titled("manage", "Manage", vec![
-        json!({"id":"manage-worktrees","title":"Worktrees","line":"Sessions’ own copies of a project, and where they go.","kind":"open","section":"worktrees"}),
-        json!({"id":"manage-archived","title":"Archived Sessions","line":"Bring sessions back, or delete them for good.","kind":"open","section":"archived"}),
-    ]));
     let mut page = made("storage", "Storage", groups);
     if !notes.is_empty() {
         page["notes"] = json!(notes);
@@ -228,6 +354,84 @@ mod tests {
     fn the_librarys_copies_are_said_with_their_limit() {
         assert_eq!(part_words("library", 1_200_000_000, 5 * 1024 * 1024 * 1024), "1.2 GB of 5.4 GB");
         assert_eq!(part_words("browser", 300_000_000, 5 * 1024 * 1024 * 1024), "300 MB");
+    }
+
+    fn read(measured: bool) -> Read {
+        let tree = |name: &str, bytes: Option<u64>, safe: bool| Tree { removal: json!({"path": format!("/trees/{name}"), "was": {"uncommitted": false, "ahead": 0}}), bytes, safe };
+        Read {
+            computer: "This Mac".into(),
+            measured: measured.then(|| Measured { minutes_ago: Some(5), total: 9_000_000_000, parts: vec![Part { id: "made".into(), title: "What agents made".into(), bytes: 400_000_000, folders: Vec::new() }] }),
+            measuring: !measured,
+            problem: None,
+            unmeasured: false,
+            home: Folder { shown: "~/.kuvo-code".into(), bytes: None, opens: None },
+            outside: Vec::new(),
+            made: Ok(Made { copies: 1_200_000_000, budget: 1_000_000_000, older: 805_000_000, low: None }),
+            days: AGE,
+            old: Some(Ok(Vec::new())),
+            trees: Some(Ok(Trees {
+                trees: vec![
+                    tree("a", measured.then_some(3_000_000_000), true),
+                    tree("b", measured.then_some(800_000_000), true),
+                    tree("c", measured.then_some(1_800_000_000), false),
+                ],
+                ready: true,
+            })),
+            archived: Some(Ok(Archived { sessions: vec![json!({"id": "ses_a", "was": {"updated": 1, "archived": true}})], bytes: measured.then_some(310_000_000) })),
+            logs: 0,
+            library_limit: 5_000_000_000,
+        }
+    }
+
+    fn row<'a>(page: &'a Value, id: &str) -> &'a Value {
+        page["groups"].as_array().unwrap().iter().flat_map(|g| g["rows"].as_array().unwrap()).find(|r| r["id"] == id).unwrap_or_else(|| panic!("no row {id}"))
+    }
+
+    /// Outputs: a card with its size in the note, and two rows that each do something.
+    #[test]
+    fn outputs_are_a_card_of_two_rows_that_do_something() {
+        let page = page(&read(true));
+        let outputs = page["groups"].as_array().unwrap().iter().find(|g| g["id"] == "outputs").expect("an Outputs card");
+        assert_eq!(outputs["title"], "Outputs");
+        assert!(outputs["note"].as_str().unwrap().starts_with("1.2 GB. Each version"), "{outputs}");
+        let rows: Vec<&str> = outputs["rows"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(rows, ["older-copies", "older-budget"]);
+        assert_eq!(row(&page, "older-copies")["title"], "Older versions");
+        assert_eq!(row(&page, "older-copies")["unit"]["name"], "MB");
+        assert_eq!(row(&page, "older-budget")["title"], "Keep older versions up to");
+        // The meter's part says Outputs, even from a measurement an older box kept.
+        assert_eq!(row(&page, "used")["parts"][0]["title"], "Outputs");
+        let text = page.to_string().to_lowercase();
+        assert!(!text.contains("what agents made") && !text.contains("agents-made"), "{text}");
+    }
+
+    /// Clean Up removes the worktrees safe to remove and deletes archived sessions right there;
+    /// no row only sends you to another page.
+    #[test]
+    fn worktrees_and_archived_sessions_act_in_clean_up() {
+        let page = page(&read(true));
+        let trees = row(&page, "worktrees-safe");
+        assert_eq!(trees["title"], "2 worktrees safe to remove");
+        assert_eq!(trees["aside"], "3.8 GB");
+        assert!(trees["line"].as_str().unwrap().ends_with("The other 1 (1.8 GB) is in use or has work not merged yet."), "{trees}");
+        assert_eq!(trees["value"].as_array().unwrap().len(), 2, "only the safe ones go");
+        assert_eq!(trees["actions"][0]["confirm"]["title"], "Remove 2 worktrees?");
+        let archived = row(&page, "archived-sessions");
+        assert_eq!(archived["title"], "1 archived session");
+        assert_eq!(archived["aside"], "310 MB");
+        assert_eq!(archived["actions"][0]["confirm"]["title"], "Delete 1 archived session?");
+        assert!(page["groups"].as_array().unwrap().iter().all(|g| g["id"] != "manage"));
+        assert!(!page.to_string().contains("\"section\""), "no row opens another section");
+    }
+
+    /// Before they're measured, their sizes say so: never 0.
+    #[test]
+    fn unmeasured_sizes_in_clean_up_are_measuring() {
+        let page = page(&read(false));
+        assert_eq!(row(&page, "worktrees-safe")["aside"], "Measuring…");
+        assert!(!row(&page, "worktrees-safe")["line"].as_str().unwrap().contains('('), "no size for the others");
+        assert_eq!(row(&page, "archived-sessions")["aside"], "Measuring…");
+        assert!(!row(&page, "worktrees-safe")["actions"][0]["confirm"]["body"].as_str().unwrap().contains("0 bytes"));
     }
 
     #[test]

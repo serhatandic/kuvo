@@ -106,8 +106,8 @@ pub const SECTIONS: [Described; 20] = [
         title: "Storage",
         group: "System",
         icon: "drive",
-        line: "How much Kuvo keeps on this computer, and how much older versions of what agents made keep.",
-        keywords: &["copies", "older versions", "budget", "disk", "clear", "space", "size", "folder"],
+        line: "How much Kuvo keeps on this computer, its outputs’ older versions, and what to clean up.",
+        keywords: &["outputs", "copies", "older versions", "budget", "disk", "clear", "space", "size", "folder", "worktrees", "archived"],
         tab: Some("storage"),
     },
     Described {
