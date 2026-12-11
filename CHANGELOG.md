@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo Help puts the Windows Accounts menu ahead of unrelated plan controls when you ask where to see your accounts.
 - A message sent directly to a conversation during a move now says it is held, rather than that its computer is unavailable.
 - Moving an earlier Mac installation now checks that its recorded background keeper is really Kuvo before asking it to stop.
 - Moving an earlier Mac installation no longer mistakes folder names for running workers or password handovers.

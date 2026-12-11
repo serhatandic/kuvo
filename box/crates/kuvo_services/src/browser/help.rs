@@ -107,7 +107,22 @@ fn overlap(query: &BTreeSet<String>, candidate: &str) -> usize {
 }
 
 fn map_paths(question: &str, platform: Option<&str>) -> Vec<Value> {
-    let query = words(question);
+    // "See" asks for a place rather than naming one (e.g. See Plans is not an
+    // answer to where to see accounts). A named OS is a filter, not a topic;
+    // remove it before stemming so Windows doesn't become a generic window.
+    let mut named_platform = false;
+    let query = question
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| {
+            if platform.is_some_and(|name| word.eq_ignore_ascii_case(name)) {
+                named_platform = true;
+                false
+            } else {
+                !word.eq_ignore_ascii_case("see")
+            }
+        })
+        .flat_map(words)
+        .collect();
     let mut candidates: Vec<_> = corpus()
         .0
         .entries
@@ -124,6 +139,10 @@ fn map_paths(question: &str, platform: Option<&str>) -> Vec<Value> {
             );
             let score = 4 * matched + 3 * synonyms + 2 * context;
             let score = score + usize::from(score > 0 && actionable);
+            // When the question explicitly names the platform, a matching
+            // control specific to it gets the weight of one extra label match.
+            let specific = named_platform && actionable && matched > 0 && entry.platforms.len() == 1;
+            let score = score + 4 * usize::from(specific);
             (score > 0).then_some((score, entry))
         })
         .collect();

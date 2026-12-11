@@ -134,6 +134,22 @@ async fn help_an_agent_asks_offline_about_this_release_and_setup() {
         true
     );
 
+    // The platform-specific menu is a better answer to a navigation question
+    // than a tooltip or an unrelated control that happens to contain "see".
+    for question in [
+        "Where do I see my accounts on Windows?",
+        "How can I view my accounts on Windows?",
+    ] {
+        let answer = ask(json!({"question":question,"platform":"windows"})).await;
+        assert_eq!(answer["isError"], false, "{answer}");
+        let reply: Value = serde_json::from_str(answer["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            reply["paths"][0]["steps"],
+            json!(["Title bar", "App menu", "Accounts…"]),
+            "{question}: {}", reply["paths"]
+        );
+    }
+
     let questions: Vec<Value> =
         serde_json::from_str(include_str!("../../../help/questions.json")).unwrap();
     assert!(questions.len() >= 48);
