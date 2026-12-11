@@ -1,7 +1,6 @@
 //! Bot wake-up chips and their schedule popover. Timing, notes and active wake turns come from
 //! the bot's computer. Relative dates are formatted here like other times in the app.
 
-use kuvo_ui::WithScrollbar as _;
 use kuvo_ui::Raised as _;
 use gpui::{
     AnyElement, App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable,
@@ -588,8 +587,7 @@ impl Render for WakeSchedule {
                                     ))
                                     .children(watch_rows),
                             )
-                        })
-                        .with_scrollbar(),
+                        }),
                 )
             })
             .when(hidden > 0, |d| {

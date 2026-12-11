@@ -8,7 +8,6 @@
 //! (`crate::groups`): its conversation, its editor, New Group. So is the Work Queue's
 //! (`crate::queue`): the queue and an item's page; and Computers' (`crate::computers`).
 
-use kuvo_ui::WithScrollbar as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, EventEmitter, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px,
@@ -1050,8 +1049,7 @@ impl Render for AreaView {
                     .pt(space::S2)
                     .pb(space::S4)
                     .when(compact, |d| d.flex().flex_col().items_center().gap(space::S1))
-                    .children(rows)
-                    .with_scrollbar_of(if compact { &self.strip_scroll } else { &self.list_scroll }),
+                    .children(rows),
             )
     }
 }

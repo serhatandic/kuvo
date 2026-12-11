@@ -4,7 +4,6 @@
 //! source (the sidebar: All, each bot, Your sessions) and kind (the tabs), as a grid or a list, and
 //! sends what you do: open, show in conversation, remove from the Library.
 
-use kuvo_ui::WithScrollbar as _;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -614,8 +613,7 @@ impl LibraryView {
                     .child(all)
                     .when(!bots.is_empty(), |d| d.child(rule()).children(bots))
                     .child(rule())
-                    .child(yours)
-                    .with_scrollbar_of(&self.sidebar_scroll),
+                    .child(yours),
             )
             .into_any_element()
     }
@@ -980,11 +978,10 @@ impl Render for LibraryView {
         let body = if items.is_empty() {
             self.empty(cx)
         } else {
-            let list = match self.mode {
+            match self.mode {
                 Mode::Grid => self.grid(items, cx),
                 Mode::List => self.list(items, cx),
-            };
-            kuvo_ui::Scrollbar::vertical("library-scrollbar", self.scroll.clone()).on(list).into_any_element()
+            }
         };
         let more = matches!(&self.library, Reading::Ready(library) if library.more);
         div()

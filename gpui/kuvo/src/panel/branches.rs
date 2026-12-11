@@ -4,7 +4,6 @@
 //! title and description the box drafts and you can change. What each does, and why one can't, is
 //! the box's to say.
 
-use kuvo_ui::WithScrollbar as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
@@ -434,7 +433,7 @@ impl Render for BranchesView {
                     Some(writing) => self.pull_request(writing, cx),
                     None => self.list(&branches, cx),
                 };
-                div().id("branches").flex().flex_col().size_full().overflow_y_scroll().child(current).children(said).child(middle).with_scrollbar().into_any_element()
+                div().id("branches").flex().flex_col().size_full().overflow_y_scroll().child(current).children(said).child(middle).into_any_element()
             }
         };
         div().key_context("Branches").track_focus(&self.focus).flex().flex_col().size_full().child(content)

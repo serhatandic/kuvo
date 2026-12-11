@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Lists, conversations and wide content scroll again without bars along their edges.
 - Claude Code now lists Kuvo skills under the `kuvo` plugin name.
 - A conversation clears Working and Stop when its own turn ends, even if other sessions are busy. A lead gets the reply then, with a list of what’s still running. Claude Code’s watches on task output no longer count as separate commands.
 - Codex usage now follows the reset time set when you start using your plan. Agents report when current usage is unknown instead of quoting an old percentage.
@@ -21,8 +22,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Mac updates, short-lived commands and interrupted OpenCode service cleanup no longer wait on processes that have already exited just because macOS has kept their exit records.
 - Keyboard shortcuts such as ⌘⇧L work again right after you pick an option in a set of buttons, like Light or Dark in Appearance.
 - The app no longer grows to gigabytes after days of pictures: pictures you've scrolled past or conversations you've left give their memory back, and come back as soon as you look at them again.
-- Tables in a message keep their columns readable and scroll sideways when the chat is narrower. Every list, menu and page that scrolls now shows the same scrollbar, and a diff's sideways scrollbar sits under its code.
-- Lists, the conversation, panels, dialogs and code that runs past its edge show a scrollbar you can drag. A bot’s Delete Bot now sits under a Manage Bot heading.
+- Tables in a message keep their columns readable and scroll sideways when the chat is narrower.
+- A bot’s Delete Bot now sits under a Manage Bot heading.
 - Computers answer sooner after a restart or update, even with a large Work Queue. Its items and counts wait for the saved work to be read instead of showing an empty queue.
 - The computer’s command-line launcher no longer tries to restart the old engine. It points to Restart in Settings instead.
 - The computer’s command-line launcher no longer tries to restart the old engine. It points to Restart in Settings instead. If Kuvo cannot start its background keeper, the launcher reports the failure and keeps its startup log.

@@ -7,7 +7,6 @@
 //! and the box's forms. An older box (without `marketplace.integrations`) is drawn as it was: its
 //! categories in the sidebar, grouped, and Apps › Your Servers.
 
-use kuvo_ui::WithScrollbar as _;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -1711,7 +1710,7 @@ impl MarketplaceView {
                     .child(SectionHeader::new("market-categories-header", "Categories"))
                     // (Room round the rows inside the scroll, so the picked one's edge isn't cut by
                     // it; the rows stay lined up with those above.)
-                    .child(div().id("market-categories").debug_selector(|| "market-categories".into()).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.categories_scroll).mx(px(-4.)).px(px(4.)).mt(px(-2.)).pt(px(2.)).pb(px(4.)).flex().flex_col().gap(px(2.)).children(picks).with_scrollbar_of(&self.categories_scroll))
+                    .child(div().id("market-categories").debug_selector(|| "market-categories".into()).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.categories_scroll).mx(px(-4.)).px(px(4.)).mt(px(-2.)).pt(px(2.)).pb(px(4.)).flex().flex_col().gap(px(2.)).children(picks))
             })
             .into_any_element()
     }
@@ -2820,8 +2819,7 @@ impl MarketplaceView {
                     .text_size(px(12.))
                     .text_color(c.text)
                     .whitespace_normal()
-                    .children(text.lines().map(|line| div().min_h(px(16.)).child(line.to_owned())).collect::<Vec<_>>())
-                    .with_scrollbar(),
+                    .children(text.lines().map(|line| div().min_h(px(16.)).child(line.to_owned())).collect::<Vec<_>>()),
             )
             .into_any_element()
     }
@@ -3112,7 +3110,6 @@ impl Render for MarketplaceView {
                         ),
                     ),
             )
-            .child(kuvo_ui::Scrollbar::vertical("market-scrollbar", self.page_scroll.clone()))
             .children(sheet)
     }
 }

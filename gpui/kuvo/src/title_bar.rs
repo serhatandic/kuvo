@@ -3,7 +3,6 @@
 //! after them; then the main view's title, and the side panel's button.
 //! Dragging it moves the window.
 
-use kuvo_ui::WithScrollbar as _;
 use kuvo_ui::Raised as _;
 use kuvo_ui::motion::{MotionExt as _};
 use gpui::{
@@ -333,7 +332,7 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
             )
             .children(empty)
             .children(rows);
-        title_anchored_popover(card.with_scrollbar().into_any_element())
+        title_anchored_popover(card.into_any_element())
     });
     div().relative().flex_none().child(trigger.around(buttons(bell))).children(dot).children(card).into_any_element()
 }
@@ -636,7 +635,7 @@ fn fleet_card(workspace: &Workspace, summary: &kuvo_box::areas::FleetUpdateSumma
                 .children(summary.note.as_ref().or_else(|| summary.detail.as_ref().filter(|_| summary.warning != Some(true))).map(|words| div().debug_selector(|| "fleet-card-detail".into()).text_ui(TypeSize::Caption).text_color(c.text_faint).child(words.clone()))),
         )
         // (Many computers: the list scrolls, the sentence and the foot stay.)
-        .when(news.is_none(), |d| d.child(div().id("fleet-card-rows").max_h(px(360.)).overflow_y_scroll().flex().flex_col().children(checklist).with_scrollbar()))
+        .when(news.is_none(), |d| d.child(div().id("fleet-card-rows").max_h(px(360.)).overflow_y_scroll().flex().flex_col().children(checklist)))
         .children(workspace.fleet_error().map(|error| div().px(px(10.)).py(space::S1).child(kuvo_ui::Notice::said("fleet-card-error", kuvo_ui::Tone::Error, error.to_owned()))))
         .when(news.is_none(), |d| d.child(kuvo_ui::Divider::horizontal().strong().mx(px(10.)).my(space::S1_5)))
         .children(news)

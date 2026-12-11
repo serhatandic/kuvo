@@ -259,8 +259,7 @@ impl InteractiveElement for Modal {
 impl StatefulInteractiveElement for Modal {}
 
 impl RenderOnce for Modal {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let body_scroll = self.body_scroll.clone().unwrap_or_else(|| window.use_keyed_state(ElementId::Name(SharedString::from(format!("{}-body-scroll", self.id))), cx, |_, _| ScrollHandle::new()).read(cx).clone());
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = cx.theme().colors.clone();
         let has_footer = !self.footer.is_empty() || self.footer_start.is_some();
         let close_off = self.close_off;
@@ -315,14 +314,14 @@ impl RenderOnce for Modal {
                 // (Its words sit close under the title, as one heading.)
                 .children(description.map(|d| div().flex_none().px(space::S6).mt(px(-6.)).pb(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(d)))
                 .children(self.under_title.into_iter().map(|under| div().flex_none().px(space::S6).pb(space::S2).child(under)))
-                .child(div().relative().flex_1().min_h_0().flex().flex_col().child(
+                .child(
                     div()
                         .id(ElementId::Name(SharedString::from(format!("{}-body", self.id))))
                         .debug_selector({
                             let id = self.id.clone();
                             move || format!("{id}-body")
                         })
-                        .track_scroll(&body_scroll)
+                        .when_some(self.body_scroll, |d, handle| d.track_scroll(&handle))
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
@@ -332,7 +331,7 @@ impl RenderOnce for Modal {
                         .flex_col()
                         .gap(space::S4)
                         .children(self.children),
-                ).child(crate::Scrollbar::vertical(ElementId::Name(SharedString::from(format!("{}-scrollbar", self.id))), body_scroll.clone())))
+                )
                 .when(has_footer, |d| {
                     d.child(
                         div()

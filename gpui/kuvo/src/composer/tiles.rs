@@ -5,7 +5,6 @@
 //! conversation's composer and a side chat's draw theirs so, and a sent message the same tile (no ×)
 //! over its bubble, in a row that wraps (#5555); the app draws only what the box said.
 
-use kuvo_ui::WithScrollbar as _;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -210,7 +209,7 @@ pub fn strip<V: 'static>(
             .debug_selector(|| "attachments".into())
             .relative()
             .w_full()
-            .child(div().id("attachment-tiles").w_full().overflow_x_scroll().flex().gap(space::S2).pr(space::S1).children(tiles).with_sideways_scrollbar())
+            .child(div().id("attachment-tiles").w_full().overflow_x_scroll().flex().gap(space::S2).pr(space::S1).children(tiles))
             .children(count)
             .into_any_element(),
     )

@@ -6,7 +6,6 @@
 //! The view that draws them owns whether each is shown whole, as it owns a thinking block's being
 //! open: these hold no state.
 
-use crate::WithScrollbar as _;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -266,7 +265,6 @@ pub fn well_units_shaped(text: &str, command: Option<&str>, whole: bool, shape: 
 
 impl RenderOnce for OutputWell {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let across = window.use_keyed_state((self.id.clone(), "across"), cx, |_, _| gpui::ScrollHandle::new()).read(cx).clone();
         let c = &cx.theme().colors;
         // (Wrapped: the rows drawn are folded, and the button counts the lines it has.)
         let columns = self.wrap.as_ref().map(|width| width.get()).filter(|width| *width > px(0.)).map(|width| {
@@ -317,12 +315,10 @@ impl RenderOnce for OutputWell {
                     .w_full()
                     .overflow_x_scroll()
                     .restrict_scroll_to_axis()
-                    .track_scroll(&across)
                     .text_mono(TypeSize::Small)
                     .whitespace_nowrap()
                     .child(div().flex().flex_col().flex_none().gap(space::S0_5).px(space::S3).py(space::S2).children(command).children(earlier).children(body).children(empty).children(more)),
             )
-            .child(crate::Scrollbar::horizontal((self.id.clone(), "scrollbar"), across))
             .children(fold_button(self.id, button, self.on_toggle, cx))
     }
 }
@@ -569,8 +565,7 @@ pub fn diff_units(lines: &[DiffLine], whole: bool, base: &[u32]) -> Vec<Unit> {
 }
 
 impl RenderOnce for DiffView {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let across = window.use_keyed_state((self.id.clone(), "across"), cx, |_, _| gpui::ScrollHandle::new()).read(cx).clone();
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = cx.theme().colors.clone();
         // Folded by its unchanged stretches, or to its first lines.
         let (shown, button, unshown): (Vec<Shown>, Option<String>, usize) = match &self.folding {
@@ -706,10 +701,7 @@ impl RenderOnce for DiffView {
                             .min_w_0()
                             .overflow_x_scroll()
                             .restrict_scroll_to_axis()
-                            .track_scroll(&across)
-                            .child(div().flex().flex_col().flex_none().min_w_full().py(space::S1).children(codes))
-                            // (Its scrollbar under the code, not the numbers.)
-                            .with_sideways_scrollbar_of(&across),
+                            .child(div().flex().flex_col().flex_none().min_w_full().py(space::S1).children(codes)),
                     ),
             )
             .children(more)
@@ -737,7 +729,7 @@ mod tests {
         assert_eq!(wrap_rows("abcdefghijklmnopqrstuvwxyz", 12), ["abcdefghijkl", "  mnopqrstuv", "  wxyz"]);
     }
 
-    /// A command's well and a diff, in a column narrower than their longest lines.
+    /// A command's well, a diff and a code block in a column narrower than their longest lines.
     struct Narrow {
         selection: crate::selection::SelectionState,
         focus: gpui::FocusHandle,
@@ -756,7 +748,8 @@ mod tests {
                 .flex_col()
                 .gap(px(8.))
                 .child(div().h(px(120.)).child(OutputWell::new("well", LONG).command("cargo build").selectable(Selectable::new(self.selection.clone(), "well", &[]))))
-                .child(div().h(px(120.)).child(DiffView::new("diff", Rc::new(parse_patch(PATCH))).selectable(Selectable::new(self.selection.clone(), "diff", &[]))));
+                .child(div().h(px(120.)).child(DiffView::new("diff", Rc::new(parse_patch(PATCH))).selectable(Selectable::new(self.selection.clone(), "diff", &[]))))
+                .child(crate::code_block::CodeBlock::new("code", LONG).selectable(Some((self.selection.clone(), crate::selection::UnitId::new("code".to_owned(), &[])))));
             crate::selection::SelectionArea::new(self.selection.clone(), self.focus.clone(), blocks)
         }
     }
@@ -783,14 +776,16 @@ mod tests {
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
         };
-        // The well: its output's end is past the card's right edge, then scrolled into view.
-        let end = at(cx, "well", &[1], LONG.len());
-        assert!(end.x > px(320.), "its line runs past the card: {end:?}");
-        scroll(cx, point(px(100.), end.y), point(px(0.), px(-200.)));
-        assert_eq!(at(cx, "well", &[1], LONG.len()), end, "up and down doesn't move it sideways");
-        scroll(cx, point(px(100.), end.y), point(px(-2000.), px(0.)));
-        let scrolled = at(cx, "well", &[1], LONG.len());
-        assert!(scrolled.x <= px(320.) && scrolled.x < end.x, "scrolled to its end: {scrolled:?}");
+        // Long lines in output and code scroll independently.
+        for (row, path) in [("well", &[1][..]), ("code", &[][..])] {
+            let end = at(cx, row, path, LONG.len());
+            assert!(end.x > px(320.), "{row} runs past the card: {end:?}");
+            scroll(cx, point(px(100.), end.y), point(px(0.), px(-200.)));
+            assert_eq!(at(cx, row, path, LONG.len()), end, "up and down doesn't move {row} sideways");
+            scroll(cx, point(px(100.), end.y), point(px(-2000.), px(0.)));
+            let scrolled = at(cx, row, path, LONG.len());
+            assert!(scrolled.x <= px(320.) && scrolled.x < end.x, "scrolled to the end of {row}: {scrolled:?}");
+        }
 
         // The diff: its added line's end comes into view; its numbers don't move.
         let line = parse_patch(PATCH)[1].text.clone();
@@ -802,9 +797,10 @@ mod tests {
         assert!(scrolled.x <= px(320.) && scrolled.x < end.x, "scrolled to its end: {scrolled:?}");
         assert!(at(cx, "diff", &[1], 0).x < start.x, "its code moved");
         assert_eq!(cx.debug_bounds("diff-gutter"), Some(numbers), "its numbers stayed put");
-        // Its scrollbar runs under the code, beside the numbers, not along the whole card's foot.
-        let bar = cx.debug_bounds("diff-scrollbar").expect("its scrollbar");
-        assert!(bar.left() >= numbers.right(), "the scrollbar starts where the code does: {bar:?}, numbers {numbers:?}");
+        // A click along the bottom edge must not grab a track and jump back to the start.
+        cx.simulate_click(point(numbers.right() + px(4.), numbers.bottom() - px(2.)), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(at(cx, "diff", &[1], line.len()), scrolled, "the bottom edge belongs to the diff");
     }
 
     #[test]
